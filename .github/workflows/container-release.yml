@@ -53,6 +53,15 @@ jobs:
       - name: Test release validation and scan policy
         run: node --test hosting/docker/release.test.mjs
 
+      - name: Validate first-publication registry access without writing
+        if: steps.source.outputs.publish != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_PREFIX: ${{ steps.source.outputs.prefix }}
+          IMAGE_VERSION: v0.0.0-registry-preflight
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: node hosting/docker/check-published.mjs
+
       - name: Set up Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
@@ -70,6 +79,9 @@ jobs:
             org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
             org.opencontainers.image.version=${{ steps.source.outputs.version }}
             org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.title=Tsuzunowa API
+            org.opencontainers.image.description=Tsuzunowa collaboration workspace API
+            org.opencontainers.image.url=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=server
           cache-to: type=gha,scope=server,mode=max
 
@@ -87,6 +99,9 @@ jobs:
             org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
             org.opencontainers.image.version=${{ steps.source.outputs.version }}
             org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.title=Tsuzunowa Web
+            org.opencontainers.image.description=Tsuzunowa collaboration workspace Web client
+            org.opencontainers.image.url=https://github.com/${{ github.repository }}
           cache-from: type=gha,scope=web
           cache-to: type=gha,scope=web,mode=max
 
@@ -174,6 +189,9 @@ jobs:
             org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
             org.opencontainers.image.version=${{ steps.source.outputs.version }}
             org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.title=Tsuzunowa API
+            org.opencontainers.image.description=Tsuzunowa collaboration workspace API
+            org.opencontainers.image.url=https://github.com/${{ github.repository }}
           sbom: true
           provenance: mode=max
 
@@ -193,6 +211,9 @@ jobs:
             org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
             org.opencontainers.image.version=${{ steps.source.outputs.version }}
             org.opencontainers.image.licenses=Apache-2.0
+            org.opencontainers.image.title=Tsuzunowa Web
+            org.opencontainers.image.description=Tsuzunowa collaboration workspace Web client
+            org.opencontainers.image.url=https://github.com/${{ github.repository }}
           sbom: true
           provenance: mode=max
 
