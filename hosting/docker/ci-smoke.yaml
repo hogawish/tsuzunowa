@@ -1,0 +1,6 @@
+# Applies only to the disposable CI project selected by the workflow.
+services:
+  server:
+    ports: !override ['127.0.0.1:19300:3000']
+  web:
+    ports: !override ['127.0.0.1:19400:8080']

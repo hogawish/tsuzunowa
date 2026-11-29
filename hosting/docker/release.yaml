@@ -1,0 +1,75 @@
+# Paired, versioned images. Keep this project name when upgrading the source preview.
+name: colanode-fork-preview
+services:
+  postgres:
+    image: pgvector/pgvector:pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd
+    environment:
+      POSTGRES_USER: colanode
+      POSTGRES_PASSWORD: local-preview
+      POSTGRES_DB: colanode
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD, pg_isready, -U, colanode, -d, colanode]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  valkey:
+    image: valkey/valkey:8.1@sha256:5032c4dd7abe08d6fd9382054608183e2bf1f7e3895ef619b8784698454325f7
+    volumes:
+      - valkey:/data
+    healthcheck:
+      test: [CMD, valkey-cli, ping]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  server:
+    image: ${TSUZUNOWA_SERVER_IMAGE:-ghcr.io/hogawish/tsuzunowa-server:v0.2.0-alpha.3}
+    platform: linux/amd64
+    environment:
+      POSTGRES_URL: postgres://colanode:local-preview@postgres:5432/colanode
+      REDIS_URL: redis://valkey:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:3000:3000'
+    volumes:
+      - uploads:/app/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          "fetch('http://127.0.0.1:3000/config').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+  web:
+    image: ${TSUZUNOWA_WEB_IMAGE:-ghcr.io/hogawish/tsuzunowa-web:v0.2.0-alpha.3}
+    platform: linux/amd64
+    ports:
+      - '127.0.0.1:4000:8080'
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+volumes:
+  postgres:
+  valkey:
+  uploads:

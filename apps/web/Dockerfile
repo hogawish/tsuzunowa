@@ -1,4 +1,4 @@
-FROM node:22-alpine AS build
+FROM node:22-alpine@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS build
 
 WORKDIR /app
 
@@ -38,23 +38,38 @@ RUN npm run build -w @colanode/core && \
     npm prune --production
 
 
-FROM nginx:stable-alpine
+FROM nginx/nginx-unprivileged:stable-alpine@sha256:637c35e46af7bc0dd3d3bcf7162e004e13ab3b370fde7cd416e2ac410b5a985a
+
+USER 0
+RUN apk add --no-cache --upgrade libxml2=2.13.9-r5 zlib=1.4-r0
 
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html
 
 RUN cat <<'EOF' > /etc/nginx/conf.d/default.conf
 server {
-    listen 80;
+    listen 8080;
     server_name _;
     root /usr/share/nginx/html;
     index index.html;
 
+    location = /index.html {
+        add_header Cache-Control "no-store" always;
+    }
+    location = /service.js {
+        add_header Cache-Control "no-cache" always;
+        try_files $uri =404;
+    }
+    location /assets/ {
+        try_files $uri =404;
+    }
     location / {
+        add_header Cache-Control "no-store" always;
         try_files $uri $uri/ /index.html;
     }
 }
 EOF
 
-EXPOSE 80
+USER 101
+EXPOSE 8080
 
 CMD ["nginx", "-g", "daemon off;"]

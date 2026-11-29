@@ -1,0 +1,221 @@
+name: Build and publish release containers
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Exact vX.Y.Z tag; leave empty for a build-only check of main'
+        type: string
+        required: false
+      publish:
+        description: 'Publish the tagged, tested images to GHCR'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: containers-${{ github.event.release.tag_name || inputs.release_tag || github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    env:
+      COMPOSE_PROJECT_NAME: tsuzunowa-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Checkout trusted workflow source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Validate immutable release input
+        id: source
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || inputs.release_tag }}
+          PUBLISH_IMAGES: ${{ github.event_name == 'release' || inputs.publish }}
+        run: node hosting/docker/prepare-release.mjs
+
+      - name: Checkout the exact source commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.source.outputs.commit }}
+          persist-credentials: false
+
+      - name: Test release validation and scan policy
+        run: node --test hosting/docker/release.test.mjs
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build API for testing
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: apps/server/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: ${{ steps.source.outputs.prefix }}-server:ci-${{ steps.source.outputs.commit }}
+          build-args: SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
+            org.opencontainers.image.version=${{ steps.source.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=server
+          cache-to: type=gha,scope=server,mode=max
+
+      - name: Build Web for testing
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: ${{ steps.source.outputs.prefix }}-web:ci-${{ steps.source.outputs.commit }}
+          build-args: SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
+            org.opencontainers.image.version=${{ steps.source.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+
+      - name: Prepare test image references
+        env:
+          PREFIX: ${{ steps.source.outputs.prefix }}
+          COMMIT: ${{ steps.source.outputs.commit }}
+        run: |
+          echo "TSUZUNOWA_SERVER_IMAGE=$PREFIX-server:ci-$COMMIT" >> "$GITHUB_ENV"
+          echo "TSUZUNOWA_WEB_IMAGE=$PREFIX-web:ci-$COMMIT" >> "$GITHUB_ENV"
+          mkdir -p container-reports
+
+      - name: Audit production API dependencies
+        run: |
+          docker buildx build --target build --file apps/server/Dockerfile --load --tag tsuzunowa-api-audit:ci .
+          docker run --rm --entrypoint npm tsuzunowa-api-audit:ci audit --omit=dev --audit-level=high --json > container-reports/npm-audit.json
+
+      - name: Scan API runtime
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.76.2
+          image-ref: ${{ env.TSUZUNOWA_SERVER_IMAGE }}
+          scanners: vuln
+          format: json
+          output: container-reports/server-vulnerabilities.json
+          exit-code: '0'
+
+      - name: Scan Web runtime
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.76.2
+          image-ref: ${{ env.TSUZUNOWA_WEB_IMAGE }}
+          scanners: vuln
+          format: json
+          output: container-reports/web-vulnerabilities.json
+          exit-code: '0'
+
+      - name: Enforce vulnerability gate
+        run: |
+          node hosting/docker/scan-gate.mjs container-reports/server-vulnerabilities.json
+          node hosting/docker/scan-gate.mjs container-reports/web-vulnerabilities.json
+
+      - name: Boot a fresh disposable deployment
+        run: docker compose -f hosting/docker/release.yaml -f hosting/docker/ci-smoke.yaml up -d --wait --wait-timeout 180
+
+      - name: Verify API non-root, storage, native image processing and HTTP
+        run: docker compose -f hosting/docker/release.yaml -f hosting/docker/ci-smoke.yaml exec -T server node --input-type=module < hosting/docker/runtime-smoke.mjs
+
+      - name: Verify Web non-root and HTTP behavior
+        run: |
+          test "$(docker compose -f hosting/docker/release.yaml -f hosting/docker/ci-smoke.yaml exec -T web id -u)" != 0
+          node hosting/docker/web-smoke.mjs
+
+      - name: Log in to GHCR after checks pass
+        if: steps.source.outputs.publish == 'true'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check release tags before publishing
+        if: steps.source.outputs.publish == 'true'
+        id: existing
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_PREFIX: ${{ steps.source.outputs.prefix }}
+          IMAGE_VERSION: ${{ steps.source.outputs.version }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+        run: node hosting/docker/check-published.mjs
+
+      - name: Publish tested API with SBOM and provenance
+        if: steps.source.outputs.publish == 'true' && steps.existing.outputs.server_exists != 'true'
+        id: server
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: apps/server/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.source.outputs.prefix }}-server:${{ steps.source.outputs.version }}
+          build-args: SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
+            org.opencontainers.image.version=${{ steps.source.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          sbom: true
+          provenance: mode=max
+
+      - name: Publish tested Web with SBOM and provenance
+        if: steps.source.outputs.publish == 'true' && steps.existing.outputs.web_exists != 'true'
+        id: web
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.source.outputs.prefix }}-web:${{ steps.source.outputs.version }}
+          build-args: SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
+            org.opencontainers.image.version=${{ steps.source.outputs.version }}
+            org.opencontainers.image.licenses=Apache-2.0
+          sbom: true
+          provenance: mode=max
+
+      - name: Record published image digests
+        if: steps.source.outputs.publish == 'true'
+        env:
+          PREFIX: ${{ steps.source.outputs.prefix }}
+          VERSION: ${{ steps.source.outputs.version }}
+          COMMIT: ${{ steps.source.outputs.commit }}
+          SERVER_DIGEST: ${{ steps.server.outputs.digest || steps.existing.outputs.server_digest }}
+          WEB_DIGEST: ${{ steps.web.outputs.digest || steps.existing.outputs.web_digest }}
+        run: |
+          node -e 'const fs=require("node:fs"),e=process.env;fs.writeFileSync("container-reports/images.json",JSON.stringify({version:e.VERSION,commit:e.COMMIT,server:e.PREFIX+"-server@"+e.SERVER_DIGEST,web:e.PREFIX+"-web@"+e.WEB_DIGEST},null,2)+"\n")'
+          cat container-reports/images.json >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload scan and release evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: container-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: container-reports/
+          if-no-files-found: warn
+
+      - name: Remove only the disposable CI deployment
+        if: always()
+        run: docker compose -f hosting/docker/release.yaml -f hosting/docker/ci-smoke.yaml down --volumes --remove-orphans

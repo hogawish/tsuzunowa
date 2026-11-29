@@ -19,7 +19,7 @@ who can work with it.
 > or service. We retain the upstream Apache 2.0 license and attribution.
 > See [FORK.md](FORK.md) for the development history and changes.
 
-[Latest source preview](https://github.com/hogawish/tsuzunowa/releases/tag/v0.2.0-alpha.2)
+[Latest alpha release](https://github.com/hogawish/tsuzunowa/releases/tag/v0.2.0-alpha.3)
 · [Roadmap and discussion](https://github.com/hogawish/tsuzunowa/issues/1)
 · [Report a problem](https://github.com/hogawish/tsuzunowa/issues)
 · [Apache 2.0](LICENSE)
@@ -57,20 +57,21 @@ Page editing, database operations, and access administration have distinct
 permission rules. See [sharing and Space views](docs/sharing-and-space-views.md)
 before setting up a shared project.
 
-## Try the source preview
+## Try the alpha
 
-**Tsuzunowa is in alpha.** The current public release is a source preview for
-the self-hosted Web client and API, tagged `v0.2.0-alpha.2`. The earlier
-`fork-0.2.0-alpha.1` tag remains available. There are no Tsuzunowa-branded desktop installers or
-prebuilt container releases yet. The official Colanode apps and cloud service
+**Tsuzunowa is in alpha.** `v0.2.0-alpha.3` provides matched, versioned
+`linux/amd64` container images for the self-hosted Web client and API.
+Earlier source-preview tags remain available. Native desktop/mobile installers
+are not included. The official Colanode apps and cloud service
 do not include these fork-specific features.
 
 With Git, Docker, and Docker Compose installed:
 
 ```sh
-git clone --branch v0.2.0-alpha.2 https://github.com/hogawish/tsuzunowa.git tsuzunowa
+git clone --branch v0.2.0-alpha.3 https://github.com/hogawish/tsuzunowa.git tsuzunowa
 cd tsuzunowa
-docker compose -p colanode-fork-preview -f hosting/docker/fork-preview.yaml up -d --build
+docker compose -p colanode-fork-preview -f hosting/docker/release.yaml pull
+docker compose -p colanode-fork-preview -f hosting/docker/release.yaml up -d --wait
 ```
 
 1. Open the [local Web app](http://localhost:4000).
@@ -86,11 +87,12 @@ exposing a server to other people.
 To stop the preview and keep its data:
 
 ```sh
-docker compose -p colanode-fork-preview -f hosting/docker/fork-preview.yaml down
+docker compose -p colanode-fork-preview -f hosting/docker/release.yaml down
 ```
 
 For upgrades and recovery, follow the
-[release notes](docs/releases/v0.2.0-alpha.2.md), including backing up both
+[release notes](docs/releases/v0.2.0-alpha.3.md) and
+[container guide](docs/container-images.md), including backing up both
 the database and uploaded files. Deploy matching Web and API versions.
 
 Some application, package, and configuration names still use `colanode` while

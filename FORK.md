@@ -21,6 +21,14 @@ Follow the [fork roadmap](https://github.com/hogawish/tsuzunowa/issues/1) for
 page-sharing development and discussion. Fork preview tags identify source
 snapshots for local builds.
 
+## Container release `v0.2.0-alpha.3`
+
+The same self-hosted Web/API application is available as matched, versioned
+`linux/amd64` container images, with runtime checks, vulnerability reports,
+SBOM and provenance. See the [container guide](docs/container-images.md) and
+[release notes](docs/releases/v0.2.0-alpha.3.md), particularly non-root uploads
+ownership and the Web container's internal port 8080 when upgrading.
+
 ## Source preview `v0.2.0-alpha.2`
 
 The first Tsuzunowa-named source tag adds the approved two-notebook/circular-ring
