@@ -194,6 +194,11 @@ export type CreateNodePath = Insertable<NodePathTable>;
 export type UpdateNodePath = Updateable<NodePathTable>;
 
 interface CollaborationTable {
+  group_role: ColumnType<
+    'viewer' | 'editor' | null,
+    'viewer' | 'editor' | null | undefined,
+    'viewer' | 'editor' | null
+  >;
   node_id: ColumnType<string, string, never>;
   collaborator_id: ColumnType<string, string, never>;
   workspace_id: ColumnType<string, string, never>;
@@ -329,7 +334,35 @@ interface PageInvitationTable {
   expires_at: ColumnType<Date, Date, Date>;
 }
 
+interface WorkspaceGroupTable {
+  id: string;
+  workspace_id: string;
+  name: string;
+  description: string;
+  created_by: string;
+  created_at: ColumnType<Date, Date | undefined, never>;
+  updated_by: string;
+  updated_at: ColumnType<Date, Date | undefined, Date>;
+}
+interface WorkspaceGroupMemberTable {
+  workspace_id: string;
+  group_id: string;
+  user_id: string;
+  created_by: string;
+  created_at: ColumnType<Date, Date | undefined, never>;
+}
+interface WorkspaceGroupGrantTable {
+  workspace_id: string;
+  group_id: string;
+  target_id: string;
+  role: 'viewer' | 'editor';
+  created_by: string;
+  created_at: ColumnType<Date, Date | undefined, never>;
+}
 export interface DatabaseSchema {
+  workspace_groups: WorkspaceGroupTable;
+  workspace_group_members: WorkspaceGroupMemberTable;
+  workspace_group_grants: WorkspaceGroupGrantTable;
   accounts: AccountTable;
   devices: DeviceTable;
   workspaces: WorkspaceTable;

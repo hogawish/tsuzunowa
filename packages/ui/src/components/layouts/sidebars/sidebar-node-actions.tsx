@@ -62,7 +62,9 @@ export const SidebarNodeActions = ({
     spaceQuery.data?.type === 'space'
       ? (spaceQuery.data as LocalSpaceNode)
       : null;
-  const role = space ? extractNodeRole(space, workspace.userId) : null;
+  const role = space
+    ? extractNodeRole(space, workspace.userId, workspace.groupRoles)
+    : null;
   const canReorder = !!role && hasNodeRole(role, 'admin');
   const canEdit = !!role && hasNodeRole(role, 'editor');
   const canDelete = !!role && hasNodeRole(role, 'admin');

@@ -23,7 +23,7 @@ export const useSpaceSidebarVisibility = (space: LocalSpaceNode) => {
       .filter((child) => child.archived)
       .map((child) => child.id)
   );
-  const role = extractNodeRole(space, workspace.userId);
+  const role = extractNodeRole(space, workspace.userId, workspace.groupRoles);
   const canArchive = !!role && hasNodeRole(role, 'admin');
 
   const setHidden = async (id: string, hidden: boolean) => {

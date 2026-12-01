@@ -371,6 +371,7 @@ export const createNodeFromMutation = async (
     user: {
       id: workspace.user.id,
       role: workspace.user.role,
+      groupRoles: workspace.user.groupRoles,
       workspaceId: workspace.id,
       accountId: workspace.user.accountId,
     },
@@ -529,6 +530,7 @@ const tryUpdateNodeFromMutation = async (
     user: {
       id: workspace.user.id,
       role: workspace.user.role,
+      groupRoles: workspace.user.groupRoles,
       workspaceId: workspace.id,
       accountId: workspace.user.accountId,
     },
@@ -652,6 +654,7 @@ export const deleteNodeFromMutation = async (
     user: {
       id: workspace.user.id,
       role: workspace.user.role,
+      groupRoles: workspace.user.groupRoles,
       workspaceId: workspace.id,
       accountId: workspace.user.accountId,
     },

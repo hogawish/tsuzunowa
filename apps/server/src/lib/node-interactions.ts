@@ -35,7 +35,11 @@ export const markNodeAsSeen = async (
   }
 
   const rootNode = mapNode(root);
-  const role = extractNodeRole(rootNode, workspace.user.id);
+  const role = extractNodeRole(
+    rootNode,
+    workspace.user.id,
+    workspace.user.groupRoles
+  );
   if (!role || !hasNodeRole(role, 'viewer')) {
     return MutationStatus.FORBIDDEN;
   }
@@ -116,7 +120,11 @@ export const markNodeAsOpened = async (
   }
 
   const rootNode = mapNode(root);
-  const role = extractNodeRole(rootNode, workspace.user.id);
+  const role = extractNodeRole(
+    rootNode,
+    workspace.user.id,
+    workspace.user.groupRoles
+  );
   if (!role || !hasNodeRole(role, 'viewer')) {
     return MutationStatus.FORBIDDEN;
   }

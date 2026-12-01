@@ -34,6 +34,7 @@ export const createNodeReaction = async (
     user: {
       id: workspace.user.id,
       role: workspace.user.role,
+      groupRoles: workspace.user.groupRoles,
       accountId: workspace.user.accountId,
       workspaceId: workspace.id,
     },
@@ -103,6 +104,7 @@ export const deleteNodeReaction = async (
     user: {
       id: workspace.user.id,
       role: workspace.user.role,
+      groupRoles: workspace.user.groupRoles,
       accountId: workspace.user.accountId,
       workspaceId: workspace.id,
     },

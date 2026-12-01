@@ -24,6 +24,14 @@ export class CollaborationService {
     }
   }
 
+  public getGroupRoles(): Record<string, import('@colanode/core').NodeRole> {
+    return Object.fromEntries(
+      this.getActiveCollaborations().flatMap((row) =>
+        row.group_role ? [[row.node_id, row.group_role]] : []
+      )
+    );
+  }
+
   public getActiveCollaborations() {
     return Array.from(this.collaborations.values()).filter(
       (collaboration) => !collaboration.deleted_at
@@ -45,6 +53,7 @@ export class CollaborationService {
       .values({
         node_id: collaboration.nodeId,
         role: collaboration.role,
+        group_role: collaboration.groupRole ?? null,
         created_at: collaboration.createdAt,
         updated_at: collaboration.updatedAt,
         deleted_at: collaboration.deletedAt,
@@ -55,6 +64,7 @@ export class CollaborationService {
           .columns(['node_id'])
           .doUpdateSet({
             role: collaboration.role,
+            group_role: collaboration.groupRole ?? null,
             revision: collaboration.revision,
             updated_at: collaboration.updatedAt,
             deleted_at: collaboration.deletedAt,
@@ -63,13 +73,33 @@ export class CollaborationService {
       )
       .executeTakeFirst();
 
-    this.collaborations.set(
-      collaboration.nodeId,
-      upsertedCollaboration as SelectCollaboration
-    );
+    if (!upsertedCollaboration) return;
+    this.collaborations.set(collaboration.nodeId, upsertedCollaboration);
 
     if (collaboration.deletedAt) {
       this.collaborations.delete(collaboration.nodeId);
+      await this.workspace.synchronizer.revokeRoot(collaboration.nodeId);
+      const revokedNodes = await this.workspace.database
+        .selectFrom('nodes')
+        .select('id')
+        .where('root_id', '=', collaboration.nodeId)
+        .execute();
+      // Reuse ordinary node deletion so documents, indexes, local files, and
+      // node-backed queries are invalidated as well as the sidebar rows.
+      for (const node of revokedNodes)
+        await this.workspace.nodes.syncServerNodeDelete({
+          id: node.id,
+          rootId: collaboration.nodeId,
+          workspaceId: this.workspace.workspaceId,
+          deletedBy: collaboration.deletedBy ?? collaboration.createdBy,
+          deletedAt: collaboration.deletedAt,
+          revision: collaboration.revision,
+        });
+      // Drop cursors even when no live root synchronizer existed (e.g. reconnect).
+      await this.workspace.database
+        .deleteFrom('cursors')
+        .where('key', 'like', collaboration.nodeId + '.%')
+        .execute();
 
       await this.workspace.database
         .deleteFrom('nodes')

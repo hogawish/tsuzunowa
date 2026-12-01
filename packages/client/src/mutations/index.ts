@@ -45,6 +45,8 @@ export * from './nodes/node-update';
 export * from './nodes/page-share';
 export * from './nodes/record-field-set';
 
+export * from './groups';
+
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface MutationMap {}
 

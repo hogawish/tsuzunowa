@@ -9,13 +9,14 @@ import { useWorkspace } from '@colanode/ui/contexts/workspace';
 const buildContextValue = (
   node: LocalNode,
   parentContext: NodeContextValue | null,
-  userId: string
+  userId: string,
+  groupRoles?: Record<string, import('@colanode/core').NodeRole>
 ): NodeContextValue | null => {
   const breadcrumb = parentContext
     ? [...parentContext.breadcrumb, node]
     : [node];
   const root = parentContext ? parentContext.root : node;
-  const role = extractNodeRole(root, userId);
+  const role = extractNodeRole(root, userId, groupRoles);
 
   if (!role) return null;
 
@@ -59,7 +60,12 @@ export const NodeProvider = ({
   }
 
   const renderNode = (parentContext: NodeContextValue | null) => {
-    const value = buildContextValue(node, parentContext, workspace.userId);
+    const value = buildContextValue(
+      node,
+      parentContext,
+      workspace.userId,
+      workspace.groupRoles
+    );
     if (!value) {
       if (fallback !== undefined) return fallback;
       throw new Error('Node role not found');

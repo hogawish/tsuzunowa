@@ -29,6 +29,7 @@ export * from './synchronizers';
 export * from './lib/nodes';
 export * from './lib/texts';
 export * from './lib/permissions';
+export * from './types/groups';
 export * from './types/api';
 export * from './lib/debugger';
 export * from './types/crdt';

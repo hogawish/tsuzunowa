@@ -71,6 +71,7 @@ export class NodeService {
       user: {
         id: this.workspace.userId,
         role: this.workspace.role,
+        groupRoles: this.workspace.collaborations.getGroupRoles(),
         workspaceId: this.workspace.workspaceId,
         accountId: this.workspace.accountId,
       },
@@ -242,6 +243,7 @@ export class NodeService {
       user: {
         id: this.workspace.userId,
         role: this.workspace.role,
+        groupRoles: this.workspace.collaborations.getGroupRoles(),
         workspaceId: this.workspace.workspaceId,
         accountId: this.workspace.accountId,
       },
@@ -431,6 +433,7 @@ export class NodeService {
       user: {
         id: this.workspace.userId,
         role: this.workspace.role,
+        groupRoles: this.workspace.collaborations.getGroupRoles(),
         workspaceId: this.workspace.workspaceId,
         accountId: this.workspace.accountId,
       },
@@ -627,6 +630,7 @@ export class NodeService {
       user: {
         id: this.workspace.userId,
         role: this.workspace.role,
+        groupRoles: this.workspace.collaborations.getGroupRoles(),
         workspaceId: this.workspace.workspaceId,
         accountId: this.workspace.accountId,
       },

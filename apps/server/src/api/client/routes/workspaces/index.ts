@@ -4,6 +4,7 @@ import { accountAuthenticator } from '@colanode/server/api/client/plugins/accoun
 import { workspaceAuthenticator } from '@colanode/server/api/client/plugins/workspace-auth';
 
 import { fileRoutes } from './files';
+import { groupRoutes } from './groups';
 import { mutationsRoutes } from './mutations';
 import { pageInvitationAcceptRoute } from './page-invitation-accept';
 import { pageSharesRoutes } from './page-shares';
@@ -27,6 +28,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(workspaceGetRoute);
       subInstance.register(workspaceUpdateRoute);
 
+      subInstance.register(groupRoutes, { prefix: '/groups' });
       subInstance.register(fileRoutes, { prefix: '/files' });
       subInstance.register(pageSharesRoutes, { prefix: '/page-shares' });
       subInstance.register(userRoutes, { prefix: '/users' });

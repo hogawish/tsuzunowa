@@ -26,6 +26,7 @@ export type SharedPage = {
   content: RichTextContent | null;
   revision: string | null;
   canEdit: boolean;
+  groupSources?: import('@colanode/core').GroupAccessSource[];
   pages: SharedChild[];
   pagePlacements?: Placement[];
   databases?: SharedChild[];

@@ -1,5 +1,10 @@
 import { QueryHandler } from '@colanode/client/lib/types';
 import { QueryMap } from '@colanode/client/queries';
+import type {
+  GroupListQueryInput,
+  GroupTargetQueryInput,
+  GroupAccessQueryInput,
+} from '@colanode/client/queries/groups';
 import { AppService } from '@colanode/client/services/app-service';
 
 import { AccountListQueryHandler } from './accounts/accounts-list';
@@ -20,6 +25,7 @@ import { FileDownloadRequestGetQueryHandler } from './files/file-download-reques
 import { LocalFileGetQueryHandler } from './files/local-file-get';
 import { TempFileListQueryHandler } from './files/temp-file-list';
 import { UploadListQueryHandler } from './files/upload-list';
+import { GroupQueryHandler } from './groups';
 import { IconCategoryListQueryHandler } from './icons/icon-category-list';
 import { IconListQueryHandler } from './icons/icon-list';
 import { IconSearchQueryHandler } from './icons/icon-search';
@@ -41,6 +47,9 @@ export type QueryHandlerMap = {
 
 export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
   return {
+    'group.list': new GroupQueryHandler<GroupListQueryInput>(app),
+    'group.target': new GroupQueryHandler<GroupTargetQueryInput>(app),
+    'group.access': new GroupQueryHandler<GroupAccessQueryInput>(app),
     'metadata.list': new MetadataListQueryHandler(app),
     'avatar.get': new AvatarGetQueryHandler(app),
     'account.list': new AccountListQueryHandler(app),

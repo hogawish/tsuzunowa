@@ -18,6 +18,7 @@ import {
 import { Fragment, useState } from 'react';
 
 import { LocalSpaceNode } from '@colanode/client/types';
+import { extractNodeRole } from '@colanode/core';
 import { ChannelCreateDialog } from '@colanode/ui/components/channels/channel-create-dialog';
 import { DatabaseCreateDialog } from '@colanode/ui/components/databases/database-create-dialog';
 import { FolderCreateDialog } from '@colanode/ui/components/folders/folder-create-dialog';
@@ -53,7 +54,8 @@ export const SpaceSidebarDropdown = ({
 }: SpaceSidebarDropdownProps) => {
   const navigate = useNavigate({ from: '/workspace/$userId' });
   const app = useApp();
-  const { userId } = useWorkspace();
+  const { userId, groupRoles } = useWorkspace();
+  const effectiveRole = extractNodeRole(space, userId, groupRoles);
 
   const [openCreatePage, setOpenCreatePage] = useState(false);
   const [openCreateChannel, setOpenCreateChannel] = useState(false);
@@ -76,7 +78,7 @@ export const SpaceSidebarDropdown = ({
         </DropdownMenuTrigger>
         <DropdownMenuContent className="ml-1 w-72">
           <DropdownMenuLabel>{space.name ?? 'Unnamed'}</DropdownMenuLabel>
-          {['admin', 'editor'].includes(space.collaborators[userId] ?? '') && (
+          {['admin', 'editor'].includes(effectiveRole ?? '') && (
             <DropdownMenuItem onSelect={() => setOpenImport(true)}>
               <Upload className="size-4" /> Import from Notion
             </DropdownMenuItem>
@@ -102,13 +104,14 @@ export const SpaceSidebarDropdown = ({
               {hidden ? 'Show Space again' : 'Hide Space for me'}
             </DropdownMenuItem>
           )}
-          {app.type === 'web' && space.collaborators[userId] === 'admin' && (
+          {app.type === 'web' && effectiveRole === 'admin' && (
             <DropdownMenuItem onSelect={() => setOpenReferences(true)}>
               <Link2 className="size-4" /> Page references
             </DropdownMenuItem>
           )}
           <DropdownMenuItem
             onSelect={() => setOpenCreatePage(true)}
+            disabled={!['admin', 'editor'].includes(effectiveRole ?? '')}
             className="flex flex-row items-center gap-2 cursor-pointer"
           >
             <StickyNote className="size-4" />
@@ -116,6 +119,7 @@ export const SpaceSidebarDropdown = ({
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => setOpenCreateChannel(true)}
+            disabled={!['admin', 'editor'].includes(effectiveRole ?? '')}
             className="flex flex-row items-center gap-2 cursor-pointer"
           >
             <MessageCircle className="size-4" />
@@ -123,6 +127,7 @@ export const SpaceSidebarDropdown = ({
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => setOpenCreateDatabase(true)}
+            disabled={!['admin', 'editor'].includes(effectiveRole ?? '')}
             className="flex flex-row items-center gap-2 cursor-pointer"
           >
             <Database className="size-4" />
@@ -130,6 +135,7 @@ export const SpaceSidebarDropdown = ({
           </DropdownMenuItem>
           <DropdownMenuItem
             onSelect={() => setOpenCreateFolder(true)}
+            disabled={!['admin', 'editor'].includes(effectiveRole ?? '')}
             className="flex flex-row items-center gap-2 cursor-pointer"
           >
             <Folder className="size-4" />

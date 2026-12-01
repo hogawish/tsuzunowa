@@ -61,6 +61,7 @@ export class DocumentService {
       user: {
         id: this.workspace.userId,
         role: this.workspace.role,
+        groupRoles: this.workspace.collaborations.getGroupRoles(),
         accountId: this.workspace.accountId,
         workspaceId: this.workspace.workspaceId,
       },

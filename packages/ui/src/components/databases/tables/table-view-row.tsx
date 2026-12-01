@@ -38,7 +38,9 @@ export const TableViewRow = ({
   const workspace = useWorkspace();
   const database = useDatabase();
   const view = useDatabaseView();
-  const role = extractNodeRole(record, workspace.userId) ?? database.role;
+  const role =
+    extractNodeRole(record, workspace.userId, workspace.groupRoles) ??
+    database.role;
   const selection = useTableSelection();
   const row = useRef<HTMLDivElement>(null);
 

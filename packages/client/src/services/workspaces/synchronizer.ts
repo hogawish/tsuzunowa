@@ -34,6 +34,8 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   private status: SynchronizerStatus = 'idle';
   private cursor: string = '0';
   private initialized: boolean = false;
+  private destroyed = false;
+  private processing: Promise<void> | null = null;
 
   constructor(
     workspace: WorkspaceService,
@@ -93,12 +95,12 @@ export class Synchronizer<TInput extends SynchronizerInput> {
 
   private handleMessage(message: Message) {
     if (message.type === 'synchronizer.output' && message.id === this.id) {
-      this.sync(message as SynchronizerOutputMessage<TInput>);
+      this.processing = this.sync(message as SynchronizerOutputMessage<TInput>);
     }
   }
 
   private async sync(message: SynchronizerOutputMessage<TInput>) {
-    if (message.id !== this.id) {
+    if (this.destroyed || message.id !== this.id) {
       return;
     }
 
@@ -111,13 +113,14 @@ export class Synchronizer<TInput extends SynchronizerInput> {
 
     try {
       for (const item of message.items) {
+        if (this.destroyed) break;
         await this.processor(item.data);
         lastCursor = item.cursor;
       }
     } catch (error) {
       debug(`Error consuming items: ${error}`);
     } finally {
-      if (lastCursor !== null) {
+      if (!this.destroyed && lastCursor !== null) {
         this.cursor = lastCursor;
         await this.saveCursor(lastCursor);
       }
@@ -128,6 +131,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   }
 
   private initConsumer() {
+    if (this.destroyed) return;
     if (this.status === 'processing') {
       return;
     }
@@ -180,12 +184,14 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   }
 
   public destroy() {
+    this.destroyed = true;
     this.eventLoop.stop();
     eventBus.unsubscribe(this.eventSubscriptionId);
   }
 
   public async delete() {
     this.destroy();
+    await this.processing;
 
     await this.workspace.database
       .deleteFrom('cursors')

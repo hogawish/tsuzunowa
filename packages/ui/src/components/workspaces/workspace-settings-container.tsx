@@ -7,6 +7,7 @@ import { Separator } from '@colanode/ui/components/ui/separator';
 import { WorkspaceCloud } from '@colanode/ui/components/workspaces/workspace-cloud';
 import { WorkspaceDelete } from '@colanode/ui/components/workspaces/workspace-delete';
 import { WorkspaceForm } from '@colanode/ui/components/workspaces/workspace-form';
+import { WorkspaceGroups } from '@colanode/ui/components/workspaces/workspace-groups';
 import { WorkspaceNotFound } from '@colanode/ui/components/workspaces/workspace-not-found';
 import { WorkspaceSettingsBreadcrumb } from '@colanode/ui/components/workspaces/workspace-settings-breadcrumb';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -73,6 +74,7 @@ export const WorkspaceSettingsContainer = () => {
           />
         </div>
 
+        <WorkspaceGroups />
         <WorkspaceCloud />
 
         <div className="space-y-6">

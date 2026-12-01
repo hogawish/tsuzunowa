@@ -8,12 +8,14 @@ import {
   generateId,
   IdType,
   WorkspaceStatus,
+  extractNodeRole,
+  hasNodeRole,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { redis } from '@colanode/server/data/redis';
 import { config } from '@colanode/server/lib/config';
 import { generateUrl } from '@colanode/server/lib/fastify';
-import { mapNode, updateNode } from '@colanode/server/lib/nodes';
+import { fetchNodeTree, mapNode, updateNode } from '@colanode/server/lib/nodes';
 import { storage } from '@colanode/server/lib/storage';
 import { RedisLocker } from '@colanode/server/lib/storage/tus/redis-locker';
 
@@ -61,14 +63,22 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
         .where('id', '=', fileId)
         .executeTakeFirst();
 
-      if (!node) {
+      if (!node || node.workspace_id !== workspaceId) {
         return reply.code(404).send({
           code: ApiErrorCode.FileNotFound,
           message: 'File not found.',
         });
       }
 
-      if (node.created_by !== user.id) {
+      const tree = (await fetchNodeTree(fileId)).map(mapNode);
+      const role = extractNodeRole(tree, user.id, user.groupRoles);
+      const requiredRole =
+        tree.at(-2)?.type === 'message' ? 'collaborator' : 'editor';
+      if (
+        !role ||
+        !hasNodeRole(role, requiredRole) ||
+        node.created_by !== user.id
+      ) {
         return reply.code(403).send({
           code: ApiErrorCode.FileOwnerMismatch,
           message: 'You do not have permission to upload to this file.',

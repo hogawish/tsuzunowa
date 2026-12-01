@@ -71,6 +71,7 @@ export class CollaborationSynchronizer extends BaseSynchronizer<SyncCollaboratio
         workspaceId: collaboration.workspace_id,
         collaboratorId: collaboration.collaborator_id,
         role: collaboration.role,
+        groupRole: collaboration.group_role,
         createdBy: collaboration.created_by,
         updatedBy: collaboration.updated_by,
         createdAt: collaboration.created_at.toISOString(),

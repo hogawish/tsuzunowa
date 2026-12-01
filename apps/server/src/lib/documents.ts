@@ -165,6 +165,7 @@ const tryUpdateDocumentFromMutation = async (
     user: {
       id: workspace.user.id,
       role: workspace.user.role,
+      groupRoles: workspace.user.groupRoles,
       workspaceId: workspace.id,
       accountId: workspace.user.accountId,
     },

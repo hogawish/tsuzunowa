@@ -29,8 +29,8 @@ export const BoardViewColumnRecords = () => {
   const records = useMemo(() => {
     if (!savedOrder?.length) return data;
     const byId = new Map(data.map((record) => [record.id, record]));
-    return orderRecordIds([...byId.keys()], savedOrder).map((id) =>
-      byId.get(id)!
+    return orderRecordIds([...byId.keys()], savedOrder).map(
+      (id) => byId.get(id)!
     );
   }, [data, savedOrder]);
 
@@ -65,7 +65,9 @@ export const BoardViewColumnRecords = () => {
   return (
     <div className="mt-3 flex flex-col gap-2">
       {records.map((record) => {
-        const role = extractNodeRole(record, workspace.userId) ?? database.role;
+        const role =
+          extractNodeRole(record, workspace.userId, workspace.groupRoles) ??
+          database.role;
 
         return (
           <RecordProvider key={record.id} record={record} role={role}>

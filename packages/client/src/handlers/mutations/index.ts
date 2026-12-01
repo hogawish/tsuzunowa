@@ -22,6 +22,7 @@ import { DocumentUpdateMutationHandler } from './documents/document-update';
 import { FileCreateMutationHandler } from './files/file-create';
 import { FileDownloadMutationHandler } from './files/file-download';
 import { TempFileCreateMutationHandler } from './files/temp-file-create';
+import { GroupManageMutationHandler } from './groups';
 import { MessageCreateMutationHandler } from './messages/message-create';
 import { BoardCardReorderMutationHandler } from './nodes/board-card-reorder';
 import { NodeCollaboratorCreateMutationHandler } from './nodes/node-collaborator-create';
@@ -57,6 +58,7 @@ export const buildMutationHandlerMap = (
   app: AppService
 ): MutationHandlerMap => {
   return {
+    'group.manage': new GroupManageMutationHandler(app),
     'email.login': new EmailLoginMutationHandler(app),
     'email.register': new EmailRegisterMutationHandler(app),
     'email.verify': new EmailVerifyMutationHandler(app),

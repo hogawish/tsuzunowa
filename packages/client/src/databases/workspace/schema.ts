@@ -131,6 +131,11 @@ export type CreateNodeText = Insertable<NodeTextTable>;
 export type UpdateNodeText = Updateable<NodeTextTable>;
 
 interface CollaborationTable {
+  group_role: ColumnType<
+    'viewer' | 'editor' | null,
+    'viewer' | 'editor' | null | undefined,
+    'viewer' | 'editor' | null
+  >;
   node_id: ColumnType<string, string, never>;
   role: ColumnType<string, string, string>;
   revision: ColumnType<string, string, string>;

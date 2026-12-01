@@ -214,6 +214,8 @@ export const DocumentEditor = ({
     useState<Editor | null>(null);
 
   const hasPendingChanges = useRef(false);
+  const editingAllowed = useRef(canEdit);
+  editingAllowed.current = canEdit;
   const revisionRef = useRef(state?.revision ?? 0);
   const ydocRef = useRef<YDoc>(buildYDoc(state, updates));
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
@@ -221,6 +223,7 @@ export const DocumentEditor = ({
   const debouncedSave = useMemo(
     () =>
       debounce(async (content: JSONContent) => {
+        if (!editingAllowed.current) return;
         const beforeContent = ydocRef.current.getObject<RichTextContent>();
         const beforeBlocks = beforeContent?.blocks;
         const indexMap = new Map<string, string>();
@@ -358,7 +361,7 @@ export const DocumentEditor = ({
           spellCheck: 'false',
         },
         handleKeyDown: (_, event) => {
-          if (!editorRef.current) {
+          if (!editorRef.current || !editorRef.current.isEditable) {
             return false;
           }
 
@@ -410,7 +413,7 @@ export const DocumentEditor = ({
       shouldRerenderOnTransaction: false,
       autofocus: autoFocus,
       onUpdate: async ({ editor, transaction }) => {
-        if (transaction.docChanged) {
+        if (transaction.docChanged && editingAllowed.current) {
           hasPendingChanges.current = true;
           debouncedSave(editor.getJSON());
         }
@@ -418,6 +421,18 @@ export const DocumentEditor = ({
     },
     [node.id]
   );
+
+  useEffect(() => {
+    editor?.setEditable(canEdit, false);
+    if (!canEdit) {
+      debouncedSave.cancel();
+      if (hasPendingChanges.current) {
+        toast.error('Editing access changed. Unsaved changes were not saved.');
+        hasPendingChanges.current = false;
+      }
+    }
+    return () => debouncedSave.cancel();
+  }, [editor, canEdit, debouncedSave]);
 
   useEffect(() => {
     if (!editor) {

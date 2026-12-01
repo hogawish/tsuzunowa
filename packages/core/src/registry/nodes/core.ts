@@ -17,6 +17,7 @@ export interface NodeMutationUser {
   role: WorkspaceRole;
   workspaceId: string;
   accountId: string;
+  groupRoles?: Record<string, NodeRole>;
 }
 
 export type CanCreateNodeContext = {

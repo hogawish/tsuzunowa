@@ -39,7 +39,8 @@ export const extractNodeAvatar = (
 
 export const extractNodeRole = (
   tree: Node | Node[],
-  collaboratorId: string
+  collaboratorId: string,
+  groupRoles: Record<string, NodeRole> = {}
 ): NodeRole | null => {
   const nodes = Array.isArray(tree) ? tree : [tree];
   let role: NodeRole | null = null;
@@ -51,6 +52,18 @@ export const extractNodeRole = (
     }
   }
 
+  // Preserve individual inheritance, then combine independent group allows.
+  const ranks: Record<NodeRole, number> = {
+    viewer: 1,
+    collaborator: 2,
+    editor: 3,
+    admin: 4,
+  };
+  for (const node of nodes) {
+    const groupRole = groupRoles[node.id];
+    if (groupRole && (!role || ranks[groupRole] > ranks[role]))
+      role = groupRole;
+  }
   return role;
 };
 

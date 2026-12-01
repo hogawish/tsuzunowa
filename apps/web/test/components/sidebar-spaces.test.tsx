@@ -18,6 +18,7 @@ import { buildSpaceViewLink } from '@colanode/ui/lib/space-views';
 
 const fixture = vi.hoisted(() => ({
   userId: 'a',
+  groupRoles: {} as Record<string, 'viewer' | 'editor'>,
   hash: '',
   appType: 'desktop',
   preferences: new Map<string, unknown>(),
@@ -43,6 +44,7 @@ vi.mock('@colanode/ui/contexts/workspace', () => ({
     userId: fixture.userId,
     workspaceId: 'demo',
     role: 'guest',
+    groupRoles: fixture.groupRoles,
     collections: { nodes: fixture.nodes, users: fixture.users },
   }),
 }));
@@ -97,6 +99,7 @@ vi.mock('@colanode/ui/components/spaces/space-sidebar-item', () => ({
 
 beforeEach(() => {
   fixture.userId = 'a';
+  fixture.groupRoles = {};
   fixture.hash = '';
   fixture.appType = 'desktop';
   fixture.preferences.clear();
@@ -148,6 +151,19 @@ beforeEach(() => {
         },
       ],
     })
+  );
+});
+
+it('shows a group-granted Space without a direct collaborator entry and hides it after the grant is removed', async () => {
+  fixture.groupRoles = { '03': 'viewer' };
+  const { rerender } = render(<SidebarSpaces />);
+  await screen.findByRole('button', { name: 'Private B' });
+  fixture.groupRoles = {};
+  rerender(<SidebarSpaces />);
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('button', { name: 'Private B' })
+    ).not.toBeInTheDocument()
   );
 });
 

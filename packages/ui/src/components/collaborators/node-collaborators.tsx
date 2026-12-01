@@ -1,6 +1,7 @@
 import { Fragment } from 'react';
 
 import { Node, NodeRole, extractNodeName, hasNodeRole } from '@colanode/core';
+import { GroupAccess } from '@colanode/ui/components/collaborators/group-access';
 import { NodeCollaborator } from '@colanode/ui/components/collaborators/node-collaborator';
 import { NodeCollaboratorCreate } from '@colanode/ui/components/collaborators/node-collaborator-create';
 import { Separator } from '@colanode/ui/components/ui/separator';
@@ -31,6 +32,9 @@ export const NodeCollaborators = ({
 
   return (
     <div className="flex flex-col gap-2">
+      {isAdmin && (node.type === 'space' || node.type === 'page') && (
+        <GroupAccess targetId={node.id} />
+      )}
       {canAddCollaborator && (
         <Fragment>
           <NodeCollaboratorCreate

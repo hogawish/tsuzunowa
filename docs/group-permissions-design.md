@@ -1,6 +1,6 @@
 # Workspace groups and group permissions
 
-Status: initial design proposal, not implemented. Tracks [Tsuzunowa #3](https://github.com/hogawish/tsuzunowa/issues/3).
+Status: design basis for the unreleased `feature/group-permissions` candidate. Additive permissions without deny were approved for the initial implementation; see [the feature guide](group-permissions.md) for its implemented scope and limitations. Tracks [Tsuzunowa #3](https://github.com/hogawish/tsuzunowa/issues/3).
 
 This proposal was checked against public `main` at `face65a23a9c92a6ece732c4e30b8ccb5881563e`. It does not include the separate static-export or local-agent-plugin experiments. Source observations below are static inspection, not runtime reproductions or completed security tests.
 
