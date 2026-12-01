@@ -811,6 +811,8 @@ export class NodeService {
             created_by: update.createdBy,
             local_revision: '0',
             server_revision: update.revision,
+            has_document:
+              update.hasDocument == null ? null : Number(update.hasDocument),
           })
           .executeTakeFirst();
 
@@ -946,6 +948,10 @@ export class NodeService {
             updated_by: update.createdBy,
             local_revision: localRevision.toString(),
             server_revision: update.revision,
+            has_document:
+              update.hasDocument == null
+                ? existingNode.has_document
+                : Number(update.hasDocument),
           })
           .where('id', '=', existingNode.id)
           .where('local_revision', '=', existingNode.local_revision)

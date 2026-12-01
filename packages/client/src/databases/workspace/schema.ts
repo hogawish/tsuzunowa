@@ -29,6 +29,11 @@ export type CreateUser = Insertable<UserTable>;
 export type UpdateUser = Updateable<UserTable>;
 
 interface NodeTable {
+  has_document: ColumnType<
+    number | null,
+    number | null | undefined,
+    number | null
+  >;
   id: ColumnType<string, string, never>;
   type: ColumnType<NodeType, never, never>;
   parent_id: ColumnType<string | null, never, never>;

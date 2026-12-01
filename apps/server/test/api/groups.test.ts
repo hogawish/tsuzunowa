@@ -16,12 +16,14 @@ import {
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
+import { createDocument } from '@colanode/server/lib/documents';
 import {
   canSyncRoot,
   getUserSpaceGroupRoles,
 } from '@colanode/server/lib/groups';
 import { createNode, updateNode } from '@colanode/server/lib/nodes';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
+import { NodeUpdatesSynchronizer } from '@colanode/server/synchronizers/node-updates';
 
 import { buildTestApp } from '../helpers/app';
 import {
@@ -92,6 +94,61 @@ const fixture = async () => {
 };
 
 describe('workspace groups', () => {
+  it('marks saved documents during root resynchronization so the client can wait for their content', async () => {
+    const f = await fixture();
+    const space = await createSpaceNode({
+      workspaceId: f.workspace.id,
+      userId: f.owner.id,
+    });
+    const page = await createPageNode({
+      workspaceId: f.workspace.id,
+      userId: f.owner.id,
+      rootId: space,
+      parentId: space,
+    });
+    const empty = await createPageNode({
+      workspaceId: f.workspace.id,
+      userId: f.owner.id,
+      rootId: space,
+      parentId: space,
+    });
+    const blockId = generateId(IdType.Block);
+    await createDocument({
+      workspaceId: f.workspace.id,
+      userId: f.owner.id,
+      nodeId: page,
+      content: {
+        type: 'rich_text',
+        blocks: {
+          [blockId]: {
+            id: blockId,
+            parentId: page,
+            index: 'a0',
+            type: 'paragraph',
+            content: [{ type: 'text', text: 'Single saved update' }],
+          },
+        },
+      },
+    });
+    const sync = new NodeUpdatesSynchronizer(
+      'saved-body',
+      {
+        userId: f.owner.id,
+        workspaceId: f.workspace.id,
+        accountId: f.ownerAccount.id,
+        deviceId: f.ownerDevice.device.id,
+      },
+      { type: 'node.updates', rootId: space },
+      '0'
+    );
+    const output = await sync.fetchData();
+    expect(
+      output?.items.find((item) => item.data.nodeId === page)?.data.hasDocument
+    ).toBe(true);
+    expect(
+      output?.items.find((item) => item.data.nodeId === empty)?.data.hasDocument
+    ).toBe(false);
+  });
   it('applies group permissions to CRDT mutations, database reads, export and pending uploads', async () => {
     const f = await fixture();
     const space = await createSpaceNode({

@@ -75,6 +75,7 @@ export const mapNode = (row: SelectNode): LocalNode => {
     updatedBy: row.updated_by,
     localRevision: row.local_revision,
     serverRevision: row.server_revision,
+    hasDocument: row.has_document == null ? undefined : row.has_document === 1,
     ...attributes,
   };
 };
@@ -89,6 +90,7 @@ export const mapNodeAttributes = (node: LocalNode): NodeAttributes => {
     updatedBy: _updatedBy,
     localRevision: _localRevision,
     serverRevision: _serverRevision,
+    hasDocument: _hasDocument,
     ...attributes
   } = node;
 

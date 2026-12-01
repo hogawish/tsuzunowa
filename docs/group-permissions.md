@@ -20,7 +20,7 @@ A disconnected client may still hold previously received content, and files alre
 
 ## Upgrade and review
 
-The candidate adds server migration 35 (groups, memberships, grants, and a group-role field on the collaboration projection) and client workspace migration 21. Existing individual grants remain in their original storage. Use matching server and client versions for the feature; old clients do not understand the additional group role. Take the usual database and attachment backup together before any deployed upgrade.
+The candidate adds server migration 35 (groups, memberships, grants, and a group-role field on the collaboration projection) and client workspace migrations 21–22 (group roles and a server-reported saved-document marker). Existing individual grants remain in their original storage. Use matching server and client versions for the feature; old clients do not understand the additional group role. Take the usual database and attachment backup together before any deployed upgrade.
 
 Group changes are serialized per workspace and recompute affected effective Space collaborations from the individual and group sources. The projection supports the existing sync protocol; it is not the source of authorization. Page-only group grants use the existing shared-page HTTP paths instead of subscribing the user to a private Space root.
 

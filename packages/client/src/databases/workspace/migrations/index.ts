@@ -21,6 +21,7 @@ import { createLocalFilesTable } from './00018-create-local-files-table';
 import { createUploadsTable } from './00019-create-uploads-table';
 import { createDownloadsTable } from './00020-create-downloads-table';
 import { addCollaborationGroupRole } from './00021-add-collaboration-group-role';
+import { addNodeHasDocument } from './00022-add-node-has-document';
 
 export const workspaceDatabaseMigrations: Record<string, Migration> = {
   '00001-create-users-table': createUsersTable,
@@ -44,4 +45,5 @@ export const workspaceDatabaseMigrations: Record<string, Migration> = {
   '00019-create-uploads-table': createUploadsTable,
   '00020-create-downloads-table': createDownloadsTable,
   '00021-add-collaboration-group-role': addCollaborationGroupRole,
+  '00022-add-node-has-document': addNodeHasDocument,
 };
