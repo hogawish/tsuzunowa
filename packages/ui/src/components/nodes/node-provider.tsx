@@ -56,7 +56,14 @@ export const NodeProvider = ({
 
   const node = nodeQuery.data;
   if (!node) {
-    return fallback ?? null;
+    return (
+      fallback ?? (
+        <p role="status" className="p-6 text-sm text-muted-foreground">
+          This content is unavailable. Your access may have changed or it may
+          have been deleted.
+        </p>
+      )
+    );
   }
 
   const renderNode = (parentContext: NodeContextValue | null) => {
@@ -68,7 +75,11 @@ export const NodeProvider = ({
     );
     if (!value) {
       if (fallback !== undefined) return fallback;
-      throw new Error('Node role not found');
+      return (
+        <p role="status" className="p-6 text-sm text-muted-foreground">
+          You no longer have access to this content.
+        </p>
+      );
     }
     return (
       <NodeContext.Provider value={value}>{children}</NodeContext.Provider>

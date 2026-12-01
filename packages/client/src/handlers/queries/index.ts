@@ -4,6 +4,7 @@ import type {
   GroupListQueryInput,
   GroupTargetQueryInput,
   GroupAccessQueryInput,
+  GroupSourcesQueryInput,
 } from '@colanode/client/queries/groups';
 import { AppService } from '@colanode/client/services/app-service';
 
@@ -50,6 +51,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'group.list': new GroupQueryHandler<GroupListQueryInput>(app),
     'group.target': new GroupQueryHandler<GroupTargetQueryInput>(app),
     'group.access': new GroupQueryHandler<GroupAccessQueryInput>(app),
+    'group.sources': new GroupQueryHandler<GroupSourcesQueryInput>(app),
     'metadata.list': new MetadataListQueryHandler(app),
     'avatar.get': new AvatarGetQueryHandler(app),
     'account.list': new AccountListQueryHandler(app),

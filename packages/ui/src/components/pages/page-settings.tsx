@@ -55,7 +55,11 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
     <Fragment>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <button type="button" aria-label="Page settings">
+          <button
+            type="button"
+            aria-label="Page settings"
+            className="inline-flex size-8 items-center justify-center rounded-md hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
             <Settings className="size-4 cursor-pointer text-muted-foreground hover:text-foreground" />
           </button>
         </DropdownMenuTrigger>

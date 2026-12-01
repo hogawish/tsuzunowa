@@ -17,6 +17,22 @@ export class GroupQueryHandler<T extends GroupQueryInput>
     if (input.type === 'group.access')
       return workspace.collaborations.getGroupRoles();
     const base = `v1/workspaces/${workspace.workspaceId}/groups`;
+    if (input.type === 'group.sources') {
+      const data = await workspace.account.client.get(base + '/mine').json<{
+        grants: {
+          group_id: string;
+          target_id: string;
+          name: string;
+          role: 'viewer' | 'editor';
+        }[];
+      }>();
+      return data.grants.map((grant) => ({
+        groupId: grant.group_id,
+        targetId: grant.target_id,
+        name: grant.name,
+        role: grant.role,
+      }));
+    }
     if (input.type === 'group.list') {
       const data = await workspace.account.client
         .get(base + '/')
@@ -31,7 +47,8 @@ export class GroupQueryHandler<T extends GroupQueryInput>
     if (
       'workspace' in event &&
       event.workspace.userId === input.userId &&
-      (event.type === 'collaboration.created' ||
+      (event.type === 'workspace.updated' ||
+        event.type === 'collaboration.created' ||
         event.type === 'collaboration.deleted')
     )
       return { hasChanges: true };

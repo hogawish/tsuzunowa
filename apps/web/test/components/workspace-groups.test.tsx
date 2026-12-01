@@ -150,6 +150,14 @@ describe('group management UI', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Add group' }));
     const access = await screen.findByLabelText('Access for Animation');
     expect(access).toHaveValue('editor');
+    await waitFor(() => expect(choose).toHaveValue(''));
+    expect(screen.getByRole('button', { name: 'Add group' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('New group access'), {
+      target: { value: 'viewer' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Add group' }));
+    expect(mutate).toHaveBeenCalledTimes(1);
+    expect(access).toHaveValue('editor');
     fireEvent.change(access, { target: { value: 'viewer' } });
     await waitFor(() =>
       expect(screen.getByLabelText('Access for Animation')).toHaveValue(

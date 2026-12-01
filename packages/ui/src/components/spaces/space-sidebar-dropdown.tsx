@@ -162,6 +162,7 @@ export const SpaceSidebarDropdown = ({
             <span>Settings</span>
           </DropdownMenuItem>
           <DropdownMenuItem
+            disabled={effectiveRole !== 'admin'}
             onClick={() =>
               navigate({
                 to: '$nodeId',

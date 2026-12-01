@@ -61,51 +61,50 @@ export const SpaceForm = ({
       onSubmit: formSchema,
     },
     onSubmit: async ({ value }) => {
-      onSubmit(value);
+      if (!readOnly) onSubmit(value);
     },
   });
 
   const name = useStore(form.store, (state) => state.values.name);
   const avatar = useStore(form.store, (state) => state.values.avatar);
+  const avatarDisplay = (
+    <div
+      className={cn('pt-3', isMobile ? 'flex justify-center pb-4' : 'size-40')}
+    >
+      <div className={cn('group relative', !readOnly && 'cursor-pointer')}>
+        <Avatar
+          id={id.current}
+          name={name.length > 0 ? name : 'New space'}
+          avatar={avatar}
+          className={isMobile ? 'size-24' : 'size-32'}
+        />
+        {!readOnly && (
+          <div className="absolute left-0 top-0 hidden h-32 w-32 items-center justify-center overflow-hidden bg-accent/70 group-hover:inline-flex">
+            <Edit className="size-5 text-foreground" />
+          </div>
+        )}
+      </div>
+    </div>
+  );
 
   return (
     <form
       className="flex flex-col"
       onSubmit={(e) => {
         e.preventDefault();
-        form.handleSubmit();
+        if (!readOnly) form.handleSubmit();
       }}
     >
       <div className={cn('flex gap-1', isMobile ? 'flex-col' : 'flex-row')}>
-        <AvatarPopover
-          onPick={(newAvatar) => {
-            form.setFieldValue('avatar', newAvatar);
-          }}
-        >
-          <div
-            className={cn(
-              'pt-3',
-              isMobile ? 'flex justify-center pb-4' : 'size-40'
-            )}
+        {readOnly ? (
+          avatarDisplay
+        ) : (
+          <AvatarPopover
+            onPick={(newAvatar) => form.setFieldValue('avatar', newAvatar)}
           >
-            <div className="group relative cursor-pointer">
-              <Avatar
-                id={id.current}
-                name={name.length > 0 ? name : 'New space'}
-                avatar={avatar}
-                className={isMobile ? 'size-24' : 'size-32'}
-              />
-              <div
-                className={cn(
-                  `absolute left-0 top-0 hidden h-32 w-32 items-center justify-center overflow-hidden bg-accent/70 group-hover:inline-flex`,
-                  readOnly && 'hidden group-hover:hidden'
-                )}
-              >
-                <Edit className="size-5 text-foreground" />
-              </div>
-            </div>
-          </div>
-        </AvatarPopover>
+            {avatarDisplay}
+          </AvatarPopover>
+        )}
 
         <div
           className={cn('space-y-4 py-2 pb-4', isMobile ? 'w-full' : 'grow')}
@@ -127,6 +126,7 @@ export const SpaceForm = ({
                       onChange={(e) => field.handleChange(e.target.value)}
                       aria-invalid={isInvalid}
                       readOnly={readOnly}
+                      disabled={readOnly}
                       placeholder="Name"
                     />
                     {isInvalid && (
@@ -152,6 +152,7 @@ export const SpaceForm = ({
                       onChange={(e) => field.handleChange(e.target.value)}
                       aria-invalid={isInvalid}
                       readOnly={readOnly}
+                      disabled={readOnly}
                       placeholder="Write a short description about the space"
                     />
                     {isInvalid && (
@@ -173,6 +174,7 @@ export const SpaceForm = ({
                     onBlur={field.handleBlur}
                     onChange={(e) => field.handleChange(e.target.value)}
                     readOnly={readOnly}
+                    disabled={readOnly}
                     placeholder="Separate tags with commas"
                   />
                 </Field>

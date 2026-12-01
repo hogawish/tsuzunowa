@@ -1,4 +1,9 @@
-import type { GroupTarget, NodeRole, WorkspaceGroup } from '@colanode/core';
+import type {
+  GroupAccessSource,
+  GroupTarget,
+  NodeRole,
+  WorkspaceGroup,
+} from '@colanode/core';
 
 export type GroupListQueryInput = { type: 'group.list'; userId: string };
 export type GroupTargetQueryInput = {
@@ -7,10 +12,12 @@ export type GroupTargetQueryInput = {
   targetId: string;
 };
 export type GroupAccessQueryInput = { type: 'group.access'; userId: string };
+export type GroupSourcesQueryInput = { type: 'group.sources'; userId: string };
 export type GroupQueryInput =
   | GroupListQueryInput
   | GroupTargetQueryInput
-  | GroupAccessQueryInput;
+  | GroupAccessQueryInput
+  | GroupSourcesQueryInput;
 declare module '@colanode/client/queries' {
   interface QueryMap {
     'group.list': { input: GroupListQueryInput; output: WorkspaceGroup[] };
@@ -18,6 +25,10 @@ declare module '@colanode/client/queries' {
     'group.access': {
       input: GroupAccessQueryInput;
       output: Record<string, NodeRole>;
+    };
+    'group.sources': {
+      input: GroupSourcesQueryInput;
+      output: (GroupAccessSource & { targetId: string })[];
     };
   }
 }

@@ -15,6 +15,11 @@ export const GroupAccess = ({ targetId }: { targetId: string }) => {
   const [role, setRole] = useState<GroupRole>('viewer');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const availableGroups =
+    query.data?.groups.filter(
+      (group) => !query.data.grants.some((grant) => grant.groupId === group.id)
+    ) ?? [];
+  const canAdd = !busy && availableGroups.some((group) => group.id === groupId);
   const apply = async (action: GroupAction) => {
     setBusy(true);
     setError('');
@@ -26,6 +31,7 @@ export const GroupAccess = ({ targetId }: { targetId: string }) => {
       });
       if (!result.success) throw Error(result.error.message);
       await query.refetch();
+      if (action.action === 'grant.set') setGroupId('');
     } catch (error) {
       setError(
         error instanceof Error
@@ -40,8 +46,10 @@ export const GroupAccess = ({ targetId }: { targetId: string }) => {
     <section className="space-y-2 border-t pt-3" aria-label="Group access">
       <h4 className="text-sm font-medium">Group access</h4>
       <p className="text-xs text-muted-foreground">
-        Access combines with individual and inherited permissions. Removing a
-        group grant does not remove other access.
+        These grants apply directly to this item. Groups with access to an
+        ancestor may also have access here. Access combines with individual and
+        inherited permissions. Removing a group grant does not remove other
+        access.
       </p>
       {(query.isError || error) && (
         <p role="alert" className="text-sm text-destructive">
@@ -96,7 +104,7 @@ export const GroupAccess = ({ targetId }: { targetId: string }) => {
             className="flex flex-wrap gap-2"
             onSubmit={(event) => {
               event.preventDefault();
-              if (groupId && !busy)
+              if (canAdd)
                 void apply({ action: 'grant.set', targetId, groupId, role });
             }}
           >
@@ -108,18 +116,11 @@ export const GroupAccess = ({ targetId }: { targetId: string }) => {
               className="min-w-0 flex-1 rounded border bg-background p-2 text-sm"
             >
               <option value="">Choose a group</option>
-              {query.data.groups
-                .filter(
-                  (group) =>
-                    !query.data.grants.some(
-                      (grant) => grant.groupId === group.id
-                    )
-                )
-                .map((group) => (
-                  <option key={group.id} value={group.id}>
-                    {group.name}
-                  </option>
-                ))}
+              {availableGroups.map((group) => (
+                <option key={group.id} value={group.id}>
+                  {group.name}
+                </option>
+              ))}
             </select>
             <select
               aria-label="New group access"
@@ -131,7 +132,7 @@ export const GroupAccess = ({ targetId }: { targetId: string }) => {
               <option value="viewer">Can view</option>
               <option value="editor">Can edit</option>
             </select>
-            <Button size="sm" disabled={busy || !groupId}>
+            <Button size="sm" disabled={!canAdd}>
               Add group
             </Button>
           </form>
