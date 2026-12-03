@@ -160,7 +160,18 @@ export const modalNodeRouteMask = createRouteMask({
   },
 });
 
+export const integrationsRouteMask = createRouteMask({
+  routeTree,
+  from: '/workspace/$userId/integrations',
+  to: '/$workspaceId/integrations',
+  params: (ctx) => ({
+    workspaceId:
+      collections.workspaces.get(ctx.userId)?.workspaceId ?? 'unknown',
+  }),
+});
+
 export const routeMasks = [
+  integrationsRouteMask,
   workspaceRouteMask,
   workspaceHomeRouteMask,
   nodeRouteMask,

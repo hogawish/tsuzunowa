@@ -30,6 +30,7 @@ import {
   generateFractionalIndex,
   generateId,
   IdType,
+  serverIntegrationsConfigSchema,
 } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:app');
@@ -267,6 +268,9 @@ export class AppService {
 
     const attributes: ServerAttributes = {
       sha: config.sha,
+      integrations: serverIntegrationsConfigSchema.safeParse(
+        config.integrations
+      ).data,
       pathPrefix: config.pathPrefix,
       insecure: url.protocol === 'http:',
       account: config.account?.google.enabled

@@ -34,6 +34,10 @@ import {
 } from '@colanode/ui/routes/workspace/home';
 import { infoMaskRoute, infoRoute } from '@colanode/ui/routes/workspace/info';
 import {
+  integrationsMaskRoute,
+  integrationsRoute,
+} from '@colanode/ui/routes/workspace/integrations';
+import {
   logoutMaskRoute,
   logoutRoute,
 } from '@colanode/ui/routes/workspace/logout';
@@ -83,6 +87,7 @@ export const routeTree = rootRoute.addChildren([
     accountSettingsRoute,
     logoutRoute,
     infoRoute,
+    integrationsRoute,
     appAppearanceRoute,
   ]),
   workspaceMaskRoute.addChildren([
@@ -99,6 +104,7 @@ export const routeTree = rootRoute.addChildren([
     accountSettingsMaskRoute,
     logoutMaskRoute,
     infoMaskRoute,
+    integrationsMaskRoute,
     appAppearanceMaskRoute,
   ]),
 ]);

@@ -2,6 +2,8 @@ import fs from 'fs';
 
 import { z } from 'zod/v4';
 
+import { serverIntegrationsConfigSchema } from '@colanode/core';
+
 import { accountConfigSchema } from './account';
 import { aiConfigSchema } from './ai';
 import { corsSchema } from './cors';
@@ -37,6 +39,7 @@ const configSchema = z.object({
   pathPrefix: z.string().optional().transform(resolveOptionalConfigReference),
   cors: corsSchema,
   account: accountConfigSchema,
+  integrations: serverIntegrationsConfigSchema.optional(),
   postgres: postgresConfigSchema,
   redis: redisConfigSchema,
   storage: storageConfigSchema,

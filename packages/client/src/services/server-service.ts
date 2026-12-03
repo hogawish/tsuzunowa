@@ -11,7 +11,11 @@ import {
   ServerAttributes,
   ServerState,
 } from '@colanode/client/types/servers';
-import { createDebugger, ServerConfig } from '@colanode/core';
+import {
+  createDebugger,
+  ServerConfig,
+  serverIntegrationsConfigSchema,
+} from '@colanode/core';
 
 const debug = createDebugger('desktop:service:server');
 
@@ -103,6 +107,9 @@ export class ServerService {
       const attributes: ServerAttributes = {
         ...this.attributes,
         sha: config.sha,
+        integrations: serverIntegrationsConfigSchema.safeParse(
+          config.integrations
+        ).data,
         account: config.account?.google.enabled
           ? {
               google: {

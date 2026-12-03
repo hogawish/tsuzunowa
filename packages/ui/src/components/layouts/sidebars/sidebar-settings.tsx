@@ -4,6 +4,7 @@ import {
   Info,
   LogOut,
   Palette,
+  Plug,
   Settings,
   Upload,
   Users,
@@ -116,6 +117,15 @@ export const SidebarSettings = () => {
       </div>
       <div className="flex w-full min-w-0 flex-col gap-1">
         <SidebarHeader title="App settings" />
+        <Link from="/workspace/$userId" to="integrations">
+          {({ isActive }) => (
+            <SidebarSettingsItem
+              title="Integrations"
+              icon={Plug}
+              isActive={isActive}
+            />
+          )}
+        </Link>
         <Link from="/workspace/$userId" to="appearance">
           {({ isActive }) => (
             <SidebarSettingsItem
