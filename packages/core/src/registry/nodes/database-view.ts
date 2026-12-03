@@ -1,8 +1,11 @@
 import { z } from 'zod/v4';
 
+
 import { extractNodeRole } from '@colanode/core/lib/nodes';
 import { hasNodeRole } from '@colanode/core/lib/permissions';
 import { NodeModel } from '@colanode/core/registry/nodes/core';
+
+import { databaseCanvasSchema } from './database-canvas';
 
 export const databaseViewFieldAttributesSchema = z.object({
   id: z.string(),
@@ -63,7 +66,7 @@ export type DatabaseViewFilterAttributes = z.infer<
 export const databaseViewAttributesSchema = z.object({
   type: z.literal('database_view'),
   parentId: z.string(),
-  layout: z.enum(['table', 'board', 'calendar']),
+  layout: z.enum(['table', 'board', 'calendar', 'canvas']),
   name: z.string(),
   avatar: z.string().nullable().optional(),
   index: z.string(),
@@ -87,13 +90,14 @@ export const databaseViewAttributesSchema = z.object({
   boardCardOrder: z
     .record(z.string(), z.array(z.string()).readonly())
     .optional(),
+  canvas: databaseCanvasSchema.optional(),
   nameWidth: z.number().nullable().optional(),
 });
 
 export type DatabaseViewAttributes = z.infer<
   typeof databaseViewAttributesSchema
 >;
-export type DatabaseViewLayout = 'table' | 'board' | 'calendar';
+export type DatabaseViewLayout = 'table' | 'board' | 'calendar' | 'canvas';
 
 export const databaseViewModel: NodeModel = {
   type: 'database_view',

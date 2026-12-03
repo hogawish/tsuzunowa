@@ -1,5 +1,5 @@
 import { useNavigate } from '@tanstack/react-router';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { match } from 'ts-pattern';
 
 import {
@@ -18,6 +18,7 @@ import {
 } from '@colanode/core';
 import { BoardView } from '@colanode/ui/components/databases/boards/board-view';
 import { CalendarView } from '@colanode/ui/components/databases/calendars/calendar-view';
+import { CanvasView } from '@colanode/ui/components/databases/canvas/canvas-view';
 import { TableView } from '@colanode/ui/components/databases/tables/table-view';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { DatabaseViewContext } from '@colanode/ui/contexts/database-view';
@@ -52,6 +53,12 @@ export const View = ({ view }: ViewProps) => {
     .filter((field) => field.display)
     .sort((a, b) => compareString(a.index, b.index));
 
+  const filters = useMemo(
+    () => Object.values(view.filters ?? {}),
+    [view.filters]
+  );
+  const sorts = useMemo(() => Object.values(view.sorts ?? {}), [view.sorts]);
+
   const [isSearchBarOpened, setIsSearchBarOpened] = useState(false);
   const [isSortsOpened, setIsSortsOpened] = useState(false);
   const [openedFieldFilters, setOpenedFieldFilters] = useState<string[]>([]);
@@ -64,8 +71,8 @@ export const View = ({ view }: ViewProps) => {
         avatar: view.avatar,
         layout: view.layout,
         fields,
-        filters: Object.values(view.filters ?? {}),
-        sorts: Object.values(view.sorts ?? {}),
+        filters,
+        sorts,
         groupBy: view.groupBy,
         boardCardOrder: view.boardCardOrder,
         manualSort: view.layout === 'table' && view.manualSort,
@@ -217,6 +224,7 @@ export const View = ({ view }: ViewProps) => {
     >
       <div className="w-full h-full group/database">
         {match(view.layout)
+          .with('canvas', () => <CanvasView viewNode={view} />)
           .with('table', () => <TableView />)
           .with('board', () => <BoardView />)
           .with('calendar', () => <CalendarView />)
