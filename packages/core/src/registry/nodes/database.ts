@@ -15,6 +15,7 @@ export type DatabaseNameFieldAttributes = z.infer<
 
 export const databaseAttributesSchema = z.object({
   type: z.literal('database'),
+  publicationId: z.string().min(1).optional(),
   name: z.string(),
   avatar: z.string().nullable().optional(),
   parentId: z.string(),
@@ -29,6 +30,12 @@ export const databaseModel: NodeModel = {
   type: 'database',
   attributesSchema: databaseAttributesSchema,
   canCreate: (context) => {
+    if (
+      context.tree.some((n) => 'publicationId' in n && !!n.publicationId) ||
+      ('publicationId' in context.attributes &&
+        !!context.attributes.publicationId)
+    )
+      return false;
     if (context.tree.length === 0) {
       return false;
     }
@@ -45,6 +52,8 @@ export const databaseModel: NodeModel = {
     return hasNodeRole(role, 'editor');
   },
   canUpdateAttributes: (context) => {
+    if (context.tree.some((n) => 'publicationId' in n && !!n.publicationId))
+      return false;
     if (context.tree.length === 0) {
       return false;
     }
@@ -64,6 +73,8 @@ export const databaseModel: NodeModel = {
     return false;
   },
   canDelete: (context) => {
+    if (context.tree.some((n) => 'publicationId' in n && !!n.publicationId))
+      return false;
     if (context.tree.length === 0) {
       return false;
     }

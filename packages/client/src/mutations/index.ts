@@ -163,3 +163,4 @@ export enum MutationErrorCode {
 }
 
 export * from './nodes/canvas-update';
+export * from './nodes/content-review';

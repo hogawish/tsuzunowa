@@ -8,6 +8,7 @@ import { fieldValueSchema } from '@colanode/core/registry/nodes/field-value';
 
 export const recordAttributesSchema = z.object({
   type: z.literal('record'),
+  publicationId: z.string().min(1).optional(),
   parentId: z.string(),
   databaseId: z.string(),
   name: z.string(),
@@ -22,6 +23,12 @@ export const recordModel: NodeModel = {
   attributesSchema: recordAttributesSchema,
   documentSchema: richTextContentSchema,
   canCreate: (context) => {
+    if (
+      context.tree.some((n) => 'publicationId' in n && !!n.publicationId) ||
+      ('publicationId' in context.attributes &&
+        !!context.attributes.publicationId)
+    )
+      return false;
     if (context.tree.length === 0) {
       return false;
     }
@@ -38,6 +45,8 @@ export const recordModel: NodeModel = {
     return hasNodeRole(role, 'collaborator');
   },
   canUpdateAttributes: (context) => {
+    if (context.tree.some((n) => 'publicationId' in n && !!n.publicationId))
+      return false;
     if (context.tree.length === 0) {
       return false;
     }
@@ -58,6 +67,8 @@ export const recordModel: NodeModel = {
     return hasNodeRole(role, 'editor');
   },
   canUpdateDocument: (context) => {
+    if (context.tree.some((n) => 'publicationId' in n && !!n.publicationId))
+      return false;
     if (context.tree.length === 0) {
       return false;
     }
@@ -78,6 +89,8 @@ export const recordModel: NodeModel = {
     return hasNodeRole(role, 'editor');
   },
   canDelete: (context) => {
+    if (context.tree.some((n) => 'publicationId' in n && !!n.publicationId))
+      return false;
     if (context.tree.length === 0) {
       return false;
     }

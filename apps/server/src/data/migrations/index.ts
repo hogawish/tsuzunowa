@@ -35,6 +35,7 @@ import { cleanupCounterTriggers } from './00032-cleanup-counter-triggers';
 import { createPageSharesTable } from './00033-create-page-shares-table';
 import { createPageInvitationsTable } from './00034-create-page-invitations-table';
 import { createWorkspaceGroups } from './00035-create-workspace-groups';
+import { createContentReviews } from './00036-create-content-reviews';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -76,4 +77,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00033_create_page_shares_table': createPageSharesTable,
   '00034_create_page_invitations_table': createPageInvitationsTable,
   '00035_create_workspace_groups': createWorkspaceGroups,
+  '00036_create_content_reviews': createContentReviews,
 };

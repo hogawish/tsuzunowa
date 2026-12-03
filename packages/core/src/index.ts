@@ -42,3 +42,4 @@ export * from './types/auth';
 export * from './types/page-export';
 
 export * from './registry/nodes/database-canvas';
+export * from './registry/content-review';

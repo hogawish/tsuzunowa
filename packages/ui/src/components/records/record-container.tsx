@@ -17,7 +17,8 @@ export const RecordContainer = ({ record, role }: RecordContainerProps) => {
   const workspace = useWorkspace();
 
   const canEdit =
-    record.createdBy === workspace.userId || hasNodeRole(role, 'editor');
+    !record.publicationId &&
+    (record.createdBy === workspace.userId || hasNodeRole(role, 'editor'));
   return (
     <RecordDatabase id={record.databaseId} role={role}>
       <PageExport title={record.name} nodeId={record.id}>

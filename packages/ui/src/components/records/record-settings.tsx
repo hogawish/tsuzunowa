@@ -25,7 +25,8 @@ export const RecordSettings = ({ record, role }: RecordSettingsProps) => {
   const workspace = useWorkspace();
   const [showDeleteDialog, setShowDeleteModal] = useState(false);
   const canDelete =
-    record.createdBy === workspace.userId || hasNodeRole(role, 'editor');
+    !record.publicationId &&
+    (record.createdBy === workspace.userId || hasNodeRole(role, 'editor'));
 
   return (
     <Fragment>
