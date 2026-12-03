@@ -24,6 +24,7 @@ import { FileDownloadMutationHandler } from './files/file-download';
 import { TempFileCreateMutationHandler } from './files/temp-file-create';
 import { MessageCreateMutationHandler } from './messages/message-create';
 import { BoardCardReorderMutationHandler } from './nodes/board-card-reorder';
+import { ContentReviewMutationHandler } from './nodes/content-review';
 import { NodeCollaboratorCreateMutationHandler } from './nodes/node-collaborator-create';
 import { NodeCollaboratorDeleteMutationHandler } from './nodes/node-collaborator-delete';
 import { NodeCollaboratorUpdateMutationHandler } from './nodes/node-collaborator-update';
@@ -64,6 +65,7 @@ export const buildMutationHandlerMap = (
     'node.delete': new NodeDeleteMutationHandler(app),
     'node.create': new NodeCreateMutationHandler(app),
     'node.update': new NodeUpdateMutationHandler(app),
+    'content.review': new ContentReviewMutationHandler(app),
     'page.share': new PageShareMutationHandler(app),
     'page.invitation.accept': new PageInvitationAcceptHandler(app),
     'board.card.reorder': new BoardCardReorderMutationHandler(app),

@@ -313,6 +313,9 @@ const tryUpdateDocument = async (
     return { type: 'error', error: 'Node not found' };
   }
 
+  if ('publicationId' in node.attributes && node.attributes.publicationId)
+    return { type: 'error', error: 'Published versions are read-only.' };
+
   const model = getNodeModel(node.type);
   if (!model.documentSchema) {
     return { type: 'error', error: 'Node does not support documents' };

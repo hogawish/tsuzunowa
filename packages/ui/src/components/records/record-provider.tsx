@@ -18,6 +18,7 @@ export const RecordProvider = ({
 
   const canEdit =
     !database.shared &&
+    !record.publicationId &&
     (record.createdBy === workspace.userId || hasNodeRole(role, 'editor'));
 
   return (

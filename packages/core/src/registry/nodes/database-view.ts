@@ -99,6 +99,8 @@ export const databaseViewModel: NodeModel = {
   type: 'database_view',
   attributesSchema: databaseViewAttributesSchema,
   canCreate: (context) => {
+    if (context.tree.some((n) => 'publicationId' in n && !!n.publicationId))
+      return false;
     if (context.tree.length === 0) {
       return false;
     }
@@ -111,6 +113,8 @@ export const databaseViewModel: NodeModel = {
     return hasNodeRole(role, 'editor');
   },
   canUpdateAttributes: (context) => {
+    if (context.tree.some((n) => 'publicationId' in n && !!n.publicationId))
+      return false;
     if (context.tree.length === 0) {
       return false;
     }
@@ -126,6 +130,8 @@ export const databaseViewModel: NodeModel = {
     return false;
   },
   canDelete: (context) => {
+    if (context.tree.some((n) => 'publicationId' in n && !!n.publicationId))
+      return false;
     if (context.tree.length === 0) {
       return false;
     }

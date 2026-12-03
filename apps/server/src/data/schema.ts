@@ -6,6 +6,7 @@ import {
   Updateable,
 } from 'kysely';
 
+import type { ContentReviewStatus } from '@colanode/core';
 import {
   NodeAttributes,
   NodeRole,
@@ -16,6 +17,7 @@ import {
   DocumentContent,
   UpdateMergeMetadata,
 } from '@colanode/core';
+import type { ReviewSnapshot } from '@colanode/server/lib/content-review';
 import { AccountAttributes } from '@colanode/server/types/accounts';
 
 interface AccountTable {
@@ -329,7 +331,24 @@ interface PageInvitationTable {
   expires_at: ColumnType<Date, Date, Date>;
 }
 
+interface ContentReviewTable {
+  id: string;
+  workspace_id: string;
+  node_id: string;
+  target_space_id: string;
+  version: number;
+  status: ContentReviewStatus;
+  snapshot: JSONColumnType<ReviewSnapshot>;
+  submitted_by: string;
+  submitted_at: Date;
+  decided_by: string | null;
+  decided_at: Date | null;
+  comment: string;
+  published_node_id: string | null;
+}
+
 export interface DatabaseSchema {
+  content_reviews: ContentReviewTable;
   accounts: AccountTable;
   devices: DeviceTable;
   workspaces: WorkspaceTable;

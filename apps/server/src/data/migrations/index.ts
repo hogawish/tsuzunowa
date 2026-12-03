@@ -34,6 +34,7 @@ import { addCreatedAtIndexToUploads } from './00031-add-created-at-index-to-uplo
 import { cleanupCounterTriggers } from './00032-cleanup-counter-triggers';
 import { createPageSharesTable } from './00033-create-page-shares-table';
 import { createPageInvitationsTable } from './00034-create-page-invitations-table';
+import { createContentReviews } from './00035-create-content-reviews';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -74,4 +75,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00032_cleanup_counter_triggers': cleanupCounterTriggers,
   '00033_create_page_shares_table': createPageSharesTable,
   '00034_create_page_invitations_table': createPageInvitationsTable,
+  '00035_create_content_reviews': createContentReviews,
 };

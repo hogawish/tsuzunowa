@@ -1,5 +1,6 @@
 import { Outlet } from '@tanstack/react-router';
 
+import { hasNodeRole } from '@colanode/core';
 import { ChannelContainer } from '@colanode/ui/components/channels/channel-container';
 import { ChatContainer } from '@colanode/ui/components/chats/chat-container';
 import { DatabaseContainer } from '@colanode/ui/components/databases/database-container';
@@ -13,6 +14,7 @@ import { NodeSettings } from '@colanode/ui/components/nodes/node-settings';
 import { PageContainer } from '@colanode/ui/components/pages/page-container';
 import { PageExportProvider } from '@colanode/ui/components/pages/page-export';
 import { RecordContainer } from '@colanode/ui/components/records/record-container';
+import { ContentReviewDialog } from '@colanode/ui/components/reviews/content-review-dialog';
 import { SpaceContainer } from '@colanode/ui/components/spaces/space-container';
 import { ContainerType } from '@colanode/ui/contexts/container';
 import { useNode } from '@colanode/ui/contexts/node';
@@ -36,9 +38,33 @@ const NodeContent = ({ type, onFullscreen }: NodeContentProps) => {
     <Container
       type={type}
       breadcrumb={<NodeBreadcrumb nodes={data.breadcrumb} />}
-      actions={<NodeSettings node={data.node} role={data.role} />}
+      actions={
+        <div className="flex items-center gap-2">
+          {(data.node.type === 'page' || data.node.type === 'record') &&
+            !data.node.publicationId &&
+            hasNodeRole(data.role, 'editor') && (
+              <ContentReviewDialog
+                nodeId={data.node.id}
+                rootId={data.node.rootId}
+              />
+            )}
+          <NodeSettings
+            node={data.node}
+            role={
+              'publicationId' in data.node && data.node.publicationId
+                ? 'viewer'
+                : data.role
+            }
+          />
+        </div>
+      }
       onFullscreen={onFullscreen}
     >
+      {'publicationId' in data.node && data.node.publicationId && (
+        <p className="mb-4 rounded border p-2 text-sm text-muted-foreground">
+          Published version · read-only
+        </p>
+      )}
       {data.node.type === 'space' && (
         <SpaceContainer space={data.node} role={data.role} />
       )}

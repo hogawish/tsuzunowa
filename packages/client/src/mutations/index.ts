@@ -159,3 +159,5 @@ export enum MutationErrorCode {
   NodeReactionCreateForbidden = 'node_reaction_create_forbidden',
   DownloadFailed = 'download_failed',
 }
+
+export * from './nodes/content-review';
