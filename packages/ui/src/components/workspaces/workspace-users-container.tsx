@@ -6,6 +6,7 @@ import { WorkspaceRole } from '@colanode/core';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { Button } from '@colanode/ui/components/ui/button';
+import { Link } from '@colanode/ui/components/ui/link';
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { WorkspaceUserInvite } from '@colanode/ui/components/workspaces/workspace-user-invite';
 import { WorkspaceUserPageAccess } from '@colanode/ui/components/workspaces/workspace-user-page-access';
@@ -43,6 +44,15 @@ export const WorkspaceUsersContainer = () => {
   return (
     <Container type="full" breadcrumb={<WorkspaceUsersBreadcrumb />}>
       <div className="max-w-4xl space-y-8">
+        {canEditUsers && (
+          <Link
+            from="/workspace/$userId"
+            to="groups"
+            className="inline-flex rounded-md border px-3 py-2 text-sm"
+          >
+            Manage groups
+          </Link>
+        )}
         {canEditUsers && (
           <div className="space-y-6">
             <div>

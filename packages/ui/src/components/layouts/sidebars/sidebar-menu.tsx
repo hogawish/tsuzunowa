@@ -44,6 +44,7 @@ export const SidebarMenu = ({ value, onChange }: SidebarMenuProps) => {
       <SidebarMenuHeader />
       <div className="flex flex-col gap-1 mt-2 w-full p-2 items-center grow">
         <SidebarMenuIcon
+          label="Show chats navigation"
           icon={MessageCircle}
           onClick={() => {
             onChange('chats');
@@ -56,6 +57,7 @@ export const SidebarMenu = ({ value, onChange }: SidebarMenuProps) => {
           }}
         />
         <SidebarMenuIcon
+          label="Show Spaces navigation"
           icon={LayoutGrid}
           onClick={() => {
             onChange('spaces');
@@ -69,6 +71,7 @@ export const SidebarMenu = ({ value, onChange }: SidebarMenuProps) => {
         />
         <div className="mt-auto" />
         <SidebarMenuIcon
+          label="Show settings navigation"
           icon={Settings}
           onClick={() => {
             onChange('settings');

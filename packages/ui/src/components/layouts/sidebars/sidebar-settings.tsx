@@ -7,6 +7,7 @@ import {
   Settings,
   Upload,
   Users,
+  UsersRound,
 } from 'lucide-react';
 
 import { UploadStatus } from '@colanode/client/types';
@@ -63,6 +64,17 @@ export const SidebarSettings = () => {
             />
           )}
         </Link>
+        {(workspace.role === 'owner' || workspace.role === 'admin') && (
+          <Link from="/workspace/$userId" to="groups">
+            {({ isActive }) => (
+              <SidebarSettingsItem
+                title="Groups"
+                icon={UsersRound}
+                isActive={isActive}
+              />
+            )}
+          </Link>
+        )}
         <Link from="/workspace/$userId" to="uploads">
           {({ isActive }) => (
             <SidebarSettingsItem
@@ -115,11 +127,7 @@ export const SidebarSettings = () => {
         </Link>
         <Link from="/workspace/$userId" to="info">
           {({ isActive }) => (
-            <SidebarSettingsItem
-              title="Info"
-              icon={Info}
-              isActive={isActive}
-            />
+            <SidebarSettingsItem title="Info" icon={Info} isActive={isActive} />
           )}
         </Link>
       </div>

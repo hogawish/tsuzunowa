@@ -3,11 +3,11 @@ import { toast } from 'sonner';
 
 import { collections } from '@colanode/ui/collections';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
+import { Link } from '@colanode/ui/components/ui/link';
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { WorkspaceCloud } from '@colanode/ui/components/workspaces/workspace-cloud';
 import { WorkspaceDelete } from '@colanode/ui/components/workspaces/workspace-delete';
 import { WorkspaceForm } from '@colanode/ui/components/workspaces/workspace-form';
-import { WorkspaceGroups } from '@colanode/ui/components/workspaces/workspace-groups';
 import { WorkspaceNotFound } from '@colanode/ui/components/workspaces/workspace-not-found';
 import { WorkspaceSettingsBreadcrumb } from '@colanode/ui/components/workspaces/workspace-settings-breadcrumb';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -74,7 +74,15 @@ export const WorkspaceSettingsContainer = () => {
           />
         </div>
 
-        <WorkspaceGroups />
+        {(workspace.role === 'owner' || workspace.role === 'admin') && (
+          <Link
+            from="/workspace/$userId"
+            to="groups"
+            className="block text-sm underline"
+          >
+            Manage groups →
+          </Link>
+        )}
         <WorkspaceCloud />
 
         <div className="space-y-6">
