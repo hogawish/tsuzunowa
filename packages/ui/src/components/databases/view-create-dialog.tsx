@@ -1,6 +1,6 @@
 import { useForm } from '@tanstack/react-form';
 import { useMutation } from '@tanstack/react-query';
-import { Calendar, Columns, Table } from 'lucide-react';
+import { Calendar, Columns, Table, Network } from 'lucide-react';
 import { FC } from 'react';
 import { toast } from 'sonner';
 import { z } from 'zod/v4';
@@ -35,7 +35,7 @@ import { cn } from '@colanode/ui/lib/utils';
 
 const formSchema = z.object({
   name: z.string(),
-  type: z.enum(['table', 'board', 'calendar']),
+  type: z.enum(['table', 'board', 'calendar', 'canvas']),
 });
 
 type ViewCreateFormValues = z.infer<typeof formSchema>;
@@ -48,10 +48,11 @@ const defaultValues: ViewCreateFormValues = {
 interface ViewTypeOption {
   name: string;
   icon: FC;
-  type: 'table' | 'board' | 'calendar';
+  type: 'table' | 'board' | 'calendar' | 'canvas';
 }
 
 const viewTypes: ViewTypeOption[] = [
+  { name: 'Canvas', icon: Network, type: 'canvas' },
   {
     name: 'Table',
     icon: Table,
@@ -196,7 +197,7 @@ export const ViewCreateDialog = ({
               <form.Field
                 name="type"
                 children={(field) => (
-                  <div className="grid grid-cols-3 gap-4">
+                  <div className="grid grid-cols-2 gap-4">
                     {viewTypes.map((viewType) => (
                       <div
                         role="presentation"
