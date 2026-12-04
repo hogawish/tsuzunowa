@@ -59,6 +59,9 @@ before setting up a shared project.
 
 ## Try the alpha
 
+For the unreleased groups, database canvas, content review, and Bridge settings
+on this branch, see the [unified trial guide](docs/unified-trial.md).
+
 **Tsuzunowa is in alpha.** `v0.2.0-alpha.3` provides matched, versioned
 `linux/amd64` container images for the self-hosted Web client and API.
 Earlier source-preview tags remain available. Native desktop/mobile installers
