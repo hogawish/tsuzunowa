@@ -1,0 +1,11 @@
+{
+  "name": "notion-to-tsuzunowa-skill",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "engines": {"node": ">=22"},
+  "dependencies": {
+    "fflate": "0.8.2",
+    "playwright": "1.65.1"
+  }
+}
