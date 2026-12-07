@@ -12,7 +12,8 @@ const [action, configPath] = process.argv.slice(2);
 assert(['plan', 'apply', 'verify'].includes(action) && configPath,
   'Usage: node run.mjs plan|apply|verify config.json');
 const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
-const { zip, output, workspaceId, parentId, userId, visual, ledgerParentId } = config;
+const { zip, output, workspaceId, parentId, userId: expectedUserId, visual, ledgerParentId } = config;
+let userId;
 const web = new URL(config.web).origin;
 const apiConfig = new URL(config.apiConfig);
 const email = process.env.NOTION_MIGRATION_EMAIL;
@@ -22,7 +23,12 @@ assert(apiConfig.pathname === '/config' && !apiConfig.username && !apiConfig.pas
   !apiConfig.search && !apiConfig.hash && ['http:', 'https:'].includes(apiConfig.protocol),
   'Use a Tsuzunowa /config URL');
 assert(['http:', 'https:'].includes(new URL(web).protocol), 'Use a Tsuzunowa Web origin');
-assert([workspaceId, parentId, userId].every((id) => /^[a-z0-9]+$/.test(id)), 'Expected Tsuzunowa IDs');
+assert([workspaceId, parentId].every((id) => typeof id === 'string' && /^[a-z0-9]+$/.test(id)),
+  'Expected Tsuzunowa workspace and page IDs');
+if (expectedUserId !== undefined) {
+  assert(typeof expectedUserId === 'string' && /^[a-z0-9]+$/.test(expectedUserId),
+    'Expected a Tsuzunowa workspace user ID');
+}
 if (ledgerParentId !== undefined) {
   assert(typeof ledgerParentId === 'string' && /^[a-z0-9]+pg$/.test(ledgerParentId) &&
     ledgerParentId !== parentId, 'Set the ledger to a separate existing Tsuzunowa page');
@@ -31,8 +37,6 @@ assert(path.isAbsolute(zip) && path.isAbsolute(output), 'Use absolute ZIP and ou
 assert((await fs.stat(zip)).size <= 256 * 1024 * 1024, 'ZIP exceeds the importer limit');
 const archive = await fs.readFile(zip);
 const sha256 = createHash('sha256').update(archive).digest('hex');
-const selection = { sha256, web, apiConfig: apiConfig.href, workspaceId, parentId, userId,
-  ...(ledgerParentId ? { ledgerParentId } : {}) };
 const target = web + '/' + workspaceId + '/' + parentId;
 await fs.mkdir(output, { recursive: true });
 const planFile = path.join(output, 'plan.json');
@@ -41,11 +45,9 @@ const writeJson = (file, data, flags = {}) =>
   fs.writeFile(file, JSON.stringify(data) + '\n', flags);
 const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
 const priorPlan = action === 'plan' ? null : await readJson(planFile);
-if (priorPlan) assert.deepEqual(priorPlan.selection, selection, 'ZIP, target, or identity changed since plan');
 if (priorPlan) assert(priorPlan.linkPlan, 'Run plan again to index the ZIP page links');
 const priorImport = action === 'verify' ? await readJson(receiptFile) : null;
 if (priorImport) {
-  assert.deepEqual(priorImport.selection, selection);
   assert(priorImport.rootId && /^[a-z0-9]+$/.test(priorImport.rootId), 'No imported root to verify');
 }
 
@@ -69,8 +71,15 @@ try {
   const identity = await page.evaluate(async () => {
     return window.colanode.executeQuery({ type: 'workspace.list' });
   });
-  assert(identity.some((row) => row.workspaceId === workspaceId && row.userId === userId),
+  const matches = identity.filter((row) => row.workspaceId === workspaceId &&
+    (expectedUserId === undefined || row.userId === expectedUserId));
+  assert(matches.length === 1 && /^[a-z0-9]+$/.test(matches[0].userId),
     'Connected account does not match the requested workspace user');
+  userId = matches[0].userId;
+  const selection = { sha256, web, apiConfig: apiConfig.href, workspaceId, parentId, userId,
+    ...(ledgerParentId ? { ledgerParentId } : {}) };
+  if (priorPlan) assert.deepEqual(priorPlan.selection, selection, 'ZIP, target, or identity changed since plan');
+  if (priorImport) assert.deepEqual(priorImport.selection, selection, 'Import receipt does not match this run');
 
   if (action === 'verify') {
     const result = await verifyImport(page, priorImport, [version, sha].filter(Boolean).join(' / ') || 'Unknown');

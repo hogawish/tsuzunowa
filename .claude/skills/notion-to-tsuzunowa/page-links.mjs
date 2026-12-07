@@ -163,7 +163,7 @@ function notionPageId(href) {
   try {
     const url = new URL(href.startsWith('//') ? 'https:' + href : href);
     if (!['https:', 'http:'].includes(url.protocol) ||
-        !/(^|\.)(notion\.so|notion\.site)$/i.test(url.hostname)) return null;
+        !(url.hostname === 'app.notion.com' || /(^|\.)(notion\.so|notion\.site)$/i.test(url.hostname))) return null;
     return identifier(decodeURIComponent(url.pathname.split('/').filter(Boolean).at(-1) ?? ''));
   } catch {
     return null;

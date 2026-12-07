@@ -1,43 +1,67 @@
-# Notion to Tsuzunowa
+# Move a Notion page to Tsuzunowa
 
-Open Claude Code at the repository root and enter `/notion-to-tsuzunowa`. Run the shell commands below from this skill directory. Install its pinned dependencies with `npm ci`. Use Microsoft Edge on Windows or install Chromium with `npx playwright install chromium`. Set `NOTION_MIGRATION_BROWSER` to a Playwright channel if needed.
+Use `/notion-to-tsuzunowa` in Claude Code to import a Notion HTML ZIP, check what arrived, and optionally record the differences in Tsuzunowa. The same commands work in a terminal. The skill uses the running Tsuzunowa Web app's **Import from Notion** dialog and its existing permissions.
 
-Export a Notion page as HTML with subpages and attachments. Use the ZIP as downloaded. Start with a staging page that the migration account can edit. Pass account credentials as `NOTION_MIGRATION_EMAIL` and `NOTION_MIGRATION_PASSWORD` from an approved local source. Keep values out of prompts, command arguments, configuration files and reports.
+## Before you start
 
-Save a local JSON config with absolute paths for `zip` and `output`, then invoke the same config for all three commands.
+1. In Notion, open the page's **••• → Export** menu. Choose **HTML** and turn on **Include subpages** for the whole tree. Keep the ZIP intact.
+2. In Tsuzunowa, choose a destination page you can edit. Start with a disposable page for your first run. If you want a migration ledger, choose a separate page to hold it.
+3. Use Node.js 22 or later. In `.claude/skills/notion-to-tsuzunowa`, run `npm ci`. The default browser is Microsoft Edge on Windows. On other platforms, install Chromium with `npx playwright install chromium`. Set `NOTION_MIGRATION_BROWSER` to a Playwright channel to choose a different browser.
+4. Set `NOTION_MIGRATION_EMAIL` and `NOTION_MIGRATION_PASSWORD` in the shell that will run the commands. Use the Tsuzunowa sign-in for the destination. Keep these values in your local credential source and out of Claude prompts and files.
+
+## Create a run configuration
+
+Save a JSON file outside the repository. Use absolute paths for the ZIP and output directory. In a Tsuzunowa page link, the first path segment is the workspace ID and the last is the page ID. Use the Web and API addresses from your own deployment. This example uses the ports in the self-hosted Docker guide.
 
 ```json
 {
-  "web": "http://localhost:19610",
-  "apiConfig": "http://localhost:19611/config",
+  "web": "http://localhost:4000",
+  "apiConfig": "http://localhost:3000/config",
   "workspaceId": "<workspace ID>",
   "parentId": "<destination page ID>",
-  "userId": "<migration account's workspace user ID>",
-  "zip": "<absolute ZIP path>",
-  "output": "<absolute path to a directory for this run>",
-  "ledgerParentId": "<optional separate Tsuzunowa page ID for the migration ledger>",
-  "visual": {"sourcePath": "Parent.html", "targetName": "Parent"}
+  "zip": "/absolute/path/to/notion-export.zip",
+  "output": "/absolute/path/to/migration-output"
 }
 ```
 
+You can also add:
+
+| Key | Use |
+| --- | --- |
+| `ledgerParentId` | Page ID of a separate Tsuzunowa page where the skill can create or reuse the ledger. |
+| `visual` | For example, `{"sourcePath":"Parent.html","targetName":"Parent"}`. Pick one HTML file in the ZIP and its unique imported page title. |
+| `userId` | Pin a specific workspace user ID. By default the skill identifies the signed-in user in the selected workspace and binds the plan to that identity. |
+
+## Import and verify
+
+Open Claude Code in the repository and enter `/notion-to-tsuzunowa`, or run these commands from the skill directory:
+
 ```sh
-node run.mjs plan /path/to/config.json
-node run.mjs apply /path/to/config.json
-node run.mjs verify /path/to/config.json
+node run.mjs plan /absolute/path/to/migration.json
+node run.mjs apply /absolute/path/to/migration.json
+node run.mjs verify /absolute/path/to/migration.json
 ```
 
-The browser uses the existing **Import from Notion** dialog. `plan` returns its counts and warning count. `apply` checks ZIP SHA-256, target, identity and counts again, then imports as new pages. It keeps the browser open until the tree and attachment counts are visible on the server. One output directory is one import attempt. If `apply` ends with `awaiting-server` or `partial`, inspect the receipt and the destination before starting a new attempt.
+| Step | What to check |
+| --- | --- |
+| `plan` | Check the destination link, page and database counts, attachments, and unresolved source links before importing. |
+| `apply` | Use the same ZIP, account, target, and output directory. The command creates a new page tree and waits for server read-back. |
+| `verify` | Confirm counts and internal links from a fresh signed-in browser session. The result includes links to the import and, if configured, the ledger. With `visual`, open the side-by-side `comparison.png` for the selected page. |
 
-`verify` signs in to a fresh browser context and calls Tsuzunowa's server-backed export reader. It compares saved page, DB, row and attachment counts to the plan and checks the destinations of retained internal links. Use the optional `visual` setting for one HTML page in a flat ZIP or at a known path inside it. The comparison uses a local rendering of the export and the saved Tsuzunowa editor view, so typography and app layout may differ. Claude needs only the compact output from each command and the single `comparison.png` for visual checks. Keep the ZIP, full HTML, browser responses and detailed receipts local unless a specific issue needs inspection.
+Each output directory is for one import attempt. The local receipt preserves the new root and the state of the attempt. If a run was interrupted or reports `awaiting-server` or `partial`, check the destination and run `verify` when the receipt has a root ID. Starting another import into a new output directory can create another copy.
 
-The HTML ZIP link check inventories page references in the body of every imported page and subpage. Relative references and Notion page URLs that match a page ID in the ZIP are redirected to that page's new Tsuzunowa location. The server read-back checks each source and destination pair, including back-links and repeated links. A link whose target is outside the ZIP is reported for review without expanding the import. Standalone page and DB links can become Tsuzunowa blocks. Section links open the destination page; preserving the exact heading scroll position is outside this preview. Full-fidelity equivalence, sharing permissions, comments, relations, formulas and views are also outside this preview.
+The script handles the ZIP and detailed receipts locally. Claude needs the compact summaries and the comparison image when layout matters.
 
-The skill and first-party scripts are Apache-2.0 and include the full [license](LICENSE). The existing importer remains part of Tsuzunowa and retains its upstream notices. Playwright and fflate retain their own licenses. This license applies to the software and leaves the rights in users' exported content with their existing holders.
+## Use the migration ledger
 
-## Migration ledger
+With `ledgerParentId` set, **Notion移行台帳** gets one row for each matched ordinary HTML page. The row includes the original Notion URL where available, the destination link, an automated status, and difference reasons. The temporary or existing destination pages keep their usual appearance. The skill also records the server build, skill fingerprint, and first saved body hash in the ledger.
 
-Set `ledgerParentId` before running `plan` to record this import. Choose a separate existing page you are authorized to use for migration management. The skill creates or reuses a dedicated **Notion移行台帳** database there during `verify`. It adds no fields or blocks to the imported pages or their ordinary views. Omit the setting for verification without a ledger.
+Open **再移行候補** and use **差分理由** to filter on an improvement, such as columns or callouts. `verify` can read existing ledger rows back without creating duplicates or replacing a manual assessment. Use a new import and review the comparison before replacing an edited destination.
 
-Each matched ordinary HTML page gets a record with its Notion URL, clickable Tsuzunowa destination, automated fidelity status, and filterable difference reasons. The source URL comes from the HTML or an exported page ID; the URL is left empty when unavailable. Reasons include detected columns, callouts, embeds, and missing or incomplete link checks. **自動検査OK** means the current automated checks found no issue for that page. It is not a visual or semantic equivalence score. Database definitions and rows are included in the normal import counts; this ledger tracks ordinary pages.
+## What to expect
 
-Open **再移行候補** in the ledger and filter **差分理由** to the feature improved in the new version. The ledger keeps the skill fingerprint, server build, and first saved body hash for later comparison. Re-running `verify` reads the same records back without duplicating them or replacing a manual assessment. The ledger does not re-import or overwrite a page.
+Internal page links with a matching page in the ZIP are retargeted to the imported page, including links from subpages and back-links. The report lists links that lack a destination in the ZIP. A heading link opens the destination page at page level.
+
+The import supports page hierarchies, databases, rows, and referenced attachments. CSV fields initially import as text. Callouts, columns, embeds, database views, formulas, relations, original permissions, comments, and edit history can differ or require manual work. The ledger's **自動検査OK** status reports that the automated checks passed for that page. For layout, inspect the optional screenshot.
+
+The skill and first-party scripts are licensed under [Apache 2.0](LICENSE). The importer retains its existing Tsuzunowa notices. Dependencies and the content you migrate retain their own terms.

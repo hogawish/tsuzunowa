@@ -125,6 +125,10 @@ This is content migration, not continuous synchronization or a complete backup:
 See [the import/export guide](docs/page-export.md) for supported content,
 file limits, setup, and validation evidence.
 
+To move a Notion HTML export into Tsuzunowa with Claude Code, use
+[`/notion-to-tsuzunowa`](.claude/skills/notion-to-tsuzunowa/RUN.md). The guide
+walks through the import preview, saved link checks, and optional migration ledger.
+
 ## Development
 
 Use Node.js 22.13 or later in the supported Node 22 line, the committed lockfile,
