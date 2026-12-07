@@ -14,7 +14,7 @@ COPY ../../packages/crdt/package.json packages/crdt/package.json
 COPY ../../apps/server/package.json apps/server/package.json
 
 # Install dependencies
-RUN npm ci
+RUN npm ci --workspace=@colanode/server --include-workspace-root
 
 # Copy source files
 COPY ../../packages/core packages/core
