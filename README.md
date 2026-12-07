@@ -135,6 +135,9 @@ Use Node.js 26 LTS. The [.node-version](.node-version) file pins the version
 used by CI, including its bundled npm. Install dependencies from the committed
 lockfile and use Docker for the supporting services and server tests.
 
+The official Node.js binary for Linux requires libatomic. On Ubuntu, install
+the `libatomic1` package if it is missing.
+
 ```sh
 git clone https://github.com/hogawish/tsuzunowa.git tsuzunowa
 cd tsuzunowa
