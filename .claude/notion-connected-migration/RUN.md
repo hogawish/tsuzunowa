@@ -39,7 +39,7 @@ If you use a local environment file, set `NOTION_MIGRATION_TOKEN` and `TSUZUNOWA
 
 Install the [official Notion plugin for Claude Code](https://developers.notion.com/guides/mcp/get-started-with-mcp#option-2-install-the-notion-plugin), or follow the manual MCP setup on that page. Use Claude Code's `/mcp` to authorize the intended Notion Workspace. Run `/notion-to-tsuzunowa-plugin`. This variant uses the existing Notion connection.
 
-The skill writes a local snapshot with one entry per fetched page. `children` contains actual subpages only, with a separate snapshot entry for each. Ordinary links belong in `markdown`. Mark a truncated fetch with `"incomplete": true` so the plan stops. Add short reason codes for unsupported material, such as `database` or `file`. Remove temporary file URLs and keep attachment captions as text.
+The skill writes a local snapshot with one entry per fetched page. `children` contains actual subpages only, with a separate snapshot entry for each. Put the contents of the fetch result's `<content>` element in `markdown`. Keep ordinary links, native page mentions and child page tags as returned. Mark a truncated fetch with `"incomplete": true` so the plan stops. Add short reason codes for unsupported material, such as `database` or `file`. Remove temporary file URLs and keep attachment captions as text.
 
 ```json
 {

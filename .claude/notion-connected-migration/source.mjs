@@ -144,21 +144,49 @@ export function createPluginReader(snapshot) {
     if (page.incomplete === true) throw new Error('Refetch the incomplete Notion plugin page before applying');
     const differences = new Set(page.differences);
     const body = [];
+    const children = page.children.map((url) => {
+      const child = notionId(url);
+      assert(child && pages.has(child), 'The Notion plugin snapshot is missing a listed child page');
+      return child;
+    });
+    const tagUrl = (tag) => tag.match(/\surl="([^"]+)"/)?.[1];
     function inline(tokens, marks = [], href) {
+      let mention;
       return tokens.flatMap((token) => {
+        const link = mention ?? href;
         switch (token.type) {
-          case 'strong': return inline(token.tokens, [...marks, 'bold'], href);
-          case 'em': return inline(token.tokens, [...marks, 'italic'], href);
-          case 'del': return inline(token.tokens, [...marks, 'strike'], href);
+          case 'strong': return inline(token.tokens, [...marks, 'bold'], link);
+          case 'em': return inline(token.tokens, [...marks, 'italic'], link);
+          case 'del': return inline(token.tokens, [...marks, 'strike'], link);
           case 'link': {
             const target = safeLink(token.href);
             if (!target) differences.add('unusable-link');
             return inline(token.tokens, marks, target);
           }
-          case 'codespan': return [{ text: token.text, marks: [...marks, 'code'], href }];
+          case 'html': {
+            if (/^<\/mention\s*>$/i.test(token.raw)) {
+              mention = undefined;
+              return [];
+            }
+            if (/^<mention\b[^<>]*>$/i.test(token.raw)) {
+              const url = tagUrl(token.raw);
+              const target = notionId(url);
+              if (!target || /\btype="(?:database|data_source)"/i.test(token.raw)) {
+                differences.add('markdown:mention');
+                return [];
+              }
+              const source = safeLink(url);
+              if (/\/\s*>$/.test(token.raw)) return [{ text: 'Linked page', page: target, href: source, marks }];
+              mention = source;
+              return [];
+            }
+            differences.add('markdown:html');
+            return [];
+          }
+          case 'codespan': return [{ text: token.text, marks: [...marks, 'code'], href: link }];
           case 'br': return [{ text: '\n' }];
           case 'text':
-          case 'escape': return token.tokens ? inline(token.tokens, marks, href) : [{ text: token.text, marks, href }];
+          case 'escape': return token.tokens ? inline(token.tokens, marks, link) : [{ text: token.text, marks, href: link }];
           default:
             differences.add('markdown:' + token.type);
             return [];
@@ -172,6 +200,13 @@ export function createPluginReader(snapshot) {
           if (token.depth > 3) differences.add('markdown:heading-depth');
           const runs = inline(token.tokens ?? [token]);
           if (runs.some((run) => run.text)) body.push({ runs, level: token.depth ? Math.min(3, token.depth) : undefined });
+        } else if (token.type === 'html' && /^<page\b[^<>]*>[\s\S]*<\/page>\s*$/i.test(token.raw)) {
+          assert(children.includes(notionId(tagUrl(token.raw))), 'The Notion plugin snapshot omitted a native child page');
+        } else if (token.type === 'html' && /^<p\s*\/>\s*$/i.test(token.raw)) {
+          continue;
+        } else if (token.type === 'html' && /^<mention\b[^<>]*\/\s*>\s*$/i.test(token.raw)) {
+          const runs = inline([{ ...token, raw: token.raw.trim() }]);
+          if (runs.length) body.push({ runs });
         } else if (token.type === 'list') {
           differences.add('markdown:list');
           for (const item of token.items) blocks(item.tokens);
@@ -185,11 +220,6 @@ export function createPluginReader(snapshot) {
       }
     }
     blocks(marked.lexer(page.markdown));
-    const children = page.children.map((url) => {
-      const child = notionId(url);
-      assert(child && pages.has(child), 'The Notion plugin snapshot is missing a listed child page');
-      return child;
-    });
     for (const child of children)
       body.push({ runs: [{ text: pages.get(child).title, page: child }] });
     return { title: page.title.trim() || 'Untitled', url: safeLink(page.url),

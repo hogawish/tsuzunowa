@@ -130,14 +130,16 @@ test('Notion API pagination, throttle and child scope feed a resumable transfer'
 test('plugin snapshots use the same link and save checks and reject incomplete children', async (t) => {
   const output = await fixtureDirectory(t);
   const first = { url: notion(root), title: 'Root', children: [notion(child)], differences: [],
-    markdown: '# Root\n\n**Go** [forward](' + notion(child) + ')' };
+    markdown: '# Root\n\n**Go** <mention url="' + notion(child) + '">forward</mention>\n\n' +
+      '<page url="' + notion(child) + '">\nChild\n</page>' };
   const second = { url: notion(child), title: 'Child', children: [], differences: [],
-    markdown: '[Back](' + notion(root) + ')' };
+    markdown: '[Back](' + notion(root) + ')\n\n<mention url="' + notion(root) + '" />' };
   await assert.rejects(createPluginReader({ pages: [first] })(root), /missing a listed child/);
   await assert.rejects(createPluginReader({ pages: [{ ...first, incomplete: true }, second] })(root), /incomplete/);
   const plan = await planMigration({ output, root, target, mode: 'plugin',
     pluginHash: 'synthetic', readPage: createPluginReader({ pages: [first, second] }) });
   assert.deepEqual(plan.differences, {});
+  assert.equal(plan.insideLinks, 4);
   const mock = bridgeFixture();
   const args = { output, root, target, bridge: mock.bridge };
   await transfer({ ...args, apply: true });
