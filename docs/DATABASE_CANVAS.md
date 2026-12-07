@@ -17,5 +17,5 @@ relation fields, task dependencies, or access grants. Up to 100 records load at 
 time; use **Load more records** to fetch subsequent pages. Multi-database cards,
 freehand drawing, auto-layout, and shared cursor presence are outside this version.
 
-The server and clients must understand the new `canvas` layout before it is used
-in an existing installation. This development branch has not been merged or released.
+Use matching Web and API builds that support the `canvas` layout. The published
+`v0.2.0-alpha.3` images do not include this preview.

@@ -35,5 +35,5 @@ Published content rejects ordinary node/document edits, including the shared-pag
 document update path. The publication Space's existing read permissions apply.
 The workflow requires an online server and is not an offline approval queue.
 
-This branch adds a server migration and must be integrated and migration-tested
-with other unreleased branches before deployment. It has not been merged or released.
+Content review requires server migration 36. Use matching Web and API builds.
+The published `v0.2.0-alpha.3` images do not include this preview.
