@@ -146,6 +146,11 @@ const config: ForgeConfig = {
 
       const srcNodeModules = '../../node_modules';
       const destNodeModules = './node_modules';
+      const desktopWorkspaceLink = path.resolve(
+        srcNodeModules,
+        '@colanode',
+        'desktop'
+      );
 
       // First clear the node_modules directory
       await fs.rm(destNodeModules, {
@@ -162,6 +167,10 @@ const config: ForgeConfig = {
       await fs.cp(srcNodeModules, destNodeModules, {
         recursive: true,
         force: true,
+        // Materialize npm junctions on Windows without creating new links.
+        dereference: process.platform === 'win32',
+        // The desktop workspace points back to the directory we are filling.
+        filter: (source) => path.resolve(source) !== desktopWorkspaceLink,
       });
     },
     postPackage: async () => {
