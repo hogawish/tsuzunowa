@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { preparePageLinks, verifyPageLinks } from './page-links.mjs';
 import { comparePages } from './visual.mjs';
 
 const [action, configPath] = process.argv.slice(2);
@@ -35,6 +36,7 @@ const writeJson = (file, data, flags = {}) =>
 const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
 const priorPlan = action === 'plan' ? null : await readJson(planFile);
 if (priorPlan) assert.deepEqual(priorPlan.selection, selection, 'ZIP, target, or identity changed since plan');
+if (priorPlan) assert(priorPlan.linkPlan, 'Run plan again to index the ZIP page links');
 const priorImport = action === 'verify' ? await readJson(receiptFile) : null;
 if (priorImport) {
   assert.deepEqual(priorImport.selection, selection);
@@ -69,14 +71,18 @@ try {
     await writeJson(path.join(output, 'verification.json'), result);
     console.log(JSON.stringify(result.summary));
     if (!result.summary.countsMatch || result.summary.danglingInternalLinks ||
+        result.summary.pageLinks.verified !== result.summary.pageLinks.expected ||
+        result.summary.pageLinks.outsideZip ||
         result.summary.visual?.imagesMatch === false) process.exitCode = 2;
   } else {
+    const prepared = await preparePageLinks(page, archive);
+    if (priorPlan) assert.deepEqual(prepared.plan, priorPlan.linkPlan, 'Page link plan changed');
     await page.goto(target);
     await page.getByRole('button', { name: 'Page settings', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Import from Notion' }).click();
     const dialog = page.getByRole('dialog');
     await dialog.getByLabel('Notion export ZIP').setInputFiles({
-      name: path.basename(zip), mimeType: 'application/zip', buffer: archive,
+      name: path.basename(zip), mimeType: 'application/zip', buffer: prepared.archive,
     });
     const importButton = dialog.getByRole('button', { name: 'Import as new pages' });
     await importButton.or(dialog.getByRole('alert')).first().waitFor();
@@ -88,9 +94,10 @@ try {
     const counts = { pages: +pages, databases: +databases, rows: +rows, attachments: +images + +other };
     const warnings = await dialog.locator('div.space-y-2 > p.text-muted-foreground').allTextContents();
     const summary = { destination: target, counts, warnings: warnings.length,
-      warningSample: warnings.slice(0, 2).map((text) => text.slice(0, 160)) };
+      warningSample: warnings.slice(0, 2).map((text) => text.slice(0, 160)),
+      pageLinks: { expected: prepared.plan.links.length, outsideZip: prepared.plan.unresolved.length } };
     if (action === 'plan') {
-      await writeJson(planFile, { selection, counts, warnings });
+      await writeJson(planFile, { selection, counts, warnings, linkPlan: prepared.plan });
       console.log(JSON.stringify(summary));
     } else {
       assert.deepEqual(counts, priorPlan.counts, 'Import preview differs from the plan');
@@ -123,6 +130,7 @@ async function verifyImport(page, receipt) {
   await page.goto(rootUrl);
   const { counts, countsMatch, danglingInternalLinks, internalLinks, details, imagePages } =
     await inspectTree(page, receipt.rootId);
+  const pageLinks = verifyPageLinks(priorPlan.linkPlan, receipt.rootId, details, internalLinks);
   let comparison;
   if (visual) {
     const samples = details.filter((node) => node.kind === 'page' && node.name === visual.targetName);
@@ -135,10 +143,12 @@ async function verifyImport(page, receipt) {
   }
   return {
     summary: { root: rootUrl, serverReadback: true, counts, countsMatch, internalLinks: internalLinks.length,
-      danglingInternalLinks, visual: comparison ?? null },
+      danglingInternalLinks, pageLinks: pageLinks.summary, visual: comparison ?? null },
     expectedCounts: priorPlan.counts,
     details,
     references: internalLinks,
+    missingPageLinks: pageLinks.missing,
+    linksOutsideZip: priorPlan.linkPlan.unresolved,
   };
 }
 
@@ -149,7 +159,10 @@ async function waitForServer(page, rootId) {
       if (error.message.endsWith('Export content is unavailable.')) return null;
       throw error;
     });
-    if (report?.countsMatch && !report.danglingInternalLinks) return true;
+    if (report?.countsMatch && !report.danglingInternalLinks &&
+        !verifyPageLinks(priorPlan.linkPlan, rootId, report.details, report.internalLinks).missing.length) {
+      return true;
+    }
     await new Promise((resolve) => setTimeout(resolve, 2000));
   } while (Date.now() < deadline);
   return false;
@@ -157,12 +170,12 @@ async function waitForServer(page, rootId) {
 
 async function inspectTree(page, rootId) {
   const counts = { pages: 0, databases: 0, rows: 0, attachments: 0 };
-  const queue = [rootId];
+  const queue = [{ id: rootId, parent: null }];
   const seen = new Set();
   const details = [];
   const internalLinks = [];
   const imagePages = [];
-  for (const id of queue) {
+  for (const { id, parent } of queue) {
     if (seen.has(id)) continue;
     seen.add(id);
     let offset = 0;
@@ -178,26 +191,27 @@ async function inspectTree(page, rootId) {
         }
         counts.attachments += snapshot.files.length;
         if (snapshot.files.some((file) => file.subtype === 'image')) imagePages.push(id);
-        details.push({ id, name: snapshot.name, kind: snapshot.kind });
+        details.push({ id, parent, name: snapshot.name, kind: snapshot.kind });
         for (const block of Object.values(snapshot.content?.blocks ?? {})) {
           // Tsuzunowa uses the linked node ID as the stored block ID for these widgets.
           if (['page', 'database'].includes(block.type)) {
             internalLinks.push({ from: id, to: block.id, kind: block.type });
           }
+          let previousHref;
           for (const part of block.content ?? []) {
-            for (const mark of part.marks ?? []) {
-              const href = mark.attrs?.href;
-              if (typeof href !== 'string') continue;
-              if (href.startsWith('import:')) internalLinks.push({ from: id, to: href, kind: 'unresolved' });
-              const url = URL.canParse(href, web) ? new URL(href, web) : null;
-              if (url?.origin === web && url.pathname.startsWith('/' + workspaceId + '/')) {
-                internalLinks.push({ from: id, to: url.pathname.split('/').at(-1), kind: 'link' });
-              }
+            const href = part.marks?.find((mark) => mark.type === 'link')?.attrs?.href;
+            const continued = href === previousHref;
+            previousHref = href;
+            if (typeof href !== 'string' || continued) continue;
+            if (href.startsWith('import:')) internalLinks.push({ from: id, to: href, kind: 'unresolved' });
+            const url = URL.canParse(href, web) ? new URL(href, web) : null;
+            if (url?.origin === web && url.pathname.startsWith('/' + workspaceId + '/')) {
+              internalLinks.push({ from: id, to: url.pathname.split('/').at(-1), kind: 'link' });
             }
           }
         }
       }
-      queue.push(...snapshot.children.map((child) => child.id));
+      queue.push(...snapshot.children.map((child) => ({ id: child.id, parent: id })));
       offset = snapshot.nextOffset;
     } while (offset !== null);
   }
