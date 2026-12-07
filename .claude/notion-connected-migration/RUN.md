@@ -1,0 +1,81 @@
+# Move a Notion page tree to Tsuzunowa
+
+Use `/notion-to-tsuzunowa-api` for scripted reads from Notion. It keeps page bodies in local files and sends a compact summary to Claude. Use `/notion-to-tsuzunowa-plugin` if you already use the Notion plugin in Claude Code and want to move a smaller selection. The plugin's fetched page content enters the Claude conversation. Both variants save through Tsuzunowa Bridge.
+
+## Set up Tsuzunowa
+
+1. Install Node.js 22 or later. From the Tsuzunowa checkout, run `npm ci --prefix .claude/notion-connected-migration`. Open Claude Code in the same checkout.
+2. Follow the [Tsuzunowa Bridge guide](https://github.com/hogawish/tsuzunowa-bridge) to connect a Tsuzunowa account. Select the destination Workspace in Bridge Admin and choose an editable Space or page. Use a disposable destination for the first run.
+3. Put the Bridge key in `TSUZUNOWA_MIGRATION_BRIDGE_KEY` in your shell or a local environment file outside the repository. In Bridge REST, `/v1/health` identifies the Bridge account and `/v1/workspaces` provides the Workspace and user IDs. Use the node ID from the destination link.
+4. Save the run configuration outside the repository. Use a private local output directory. It contains the source snapshots and a receipt with source URLs, destination URLs, and difference reasons.
+
+```json
+{
+  "source": "https://www.notion.so/Project-0123456789abcdef0123456789abcdef",
+  "output": "/absolute/path/to/migration-run",
+  "target": {
+    "bridgeUrl": "http://127.0.0.1:8786",
+    "webUrl": "http://localhost:4000",
+    "bridgeAccountId": "<acc_… from Bridge health>",
+    "workspaceId": "<destination workspace ID>",
+    "userId": "<workspace user ID>",
+    "parentId": "<destination Space or page ID>"
+  }
+}
+```
+
+## Via Notion API
+
+1. In [Notion's connections dashboard](https://www.notion.so/my-integrations), create an internal connection for the company's Workspace. Enable **Read content**. Ask the Workspace owner to set up the connection if your role cannot create it.
+2. On the Notion root page use **••• → Connections → Add connection** and select that connection. The preview only follows actual child pages it can read. A URL pointing elsewhere does not expand the import scope.
+3. Put the connection's internal token in `NOTION_MIGRATION_TOKEN` in the local environment. Keep the token out of Claude prompts, the run JSON, and version control.
+4. In Claude Code run `/notion-to-tsuzunowa-api`, or run the API plan command below. Pagination and Notion's `Retry-After` response are handled by the local script. A successful source snapshot is reused when resuming the same plan.
+
+[Notion connection setup](https://developers.notion.com/guides/notion-api/quick-start) · [Notion request limits](https://developers.notion.com/reference/request-limits)
+
+If you use a local environment file, set `NOTION_MIGRATION_TOKEN` and `TSUZUNOWA_MIGRATION_BRIDGE_KEY` as separate `NAME=value` lines. Use the actual token and key only in that local file. The API plan uses the Notion token. Apply and verify use the Bridge key.
+
+## Via Notion plugin
+
+Install the [official Notion plugin for Claude Code](https://developers.notion.com/guides/mcp/get-started-with-mcp#option-2-install-the-notion-plugin), or follow the manual MCP setup on that page. Use Claude Code's `/mcp` to authorize the intended Notion Workspace. Run `/notion-to-tsuzunowa-plugin`. This variant uses the existing Notion connection.
+
+The skill writes a local snapshot with one entry per fetched page. `children` contains actual subpages only, with a separate snapshot entry for each. Ordinary links belong in `markdown`. Mark a truncated fetch with `"incomplete": true` so the plan stops. Add short reason codes for unsupported material, such as `database` or `file`. Remove temporary file URLs and keep attachment captions as text.
+
+```json
+{
+  "pages": [
+    {
+      "url": "https://www.notion.so/Project-0123456789abcdef0123456789abcdef",
+      "title": "Project",
+      "markdown": "See the [brief](https://www.notion.so/Brief-fedcba9876543210fedcba9876543210).",
+      "children": ["https://www.notion.so/Brief-fedcba9876543210fedcba9876543210"],
+      "differences": []
+    },
+    {
+      "url": "https://www.notion.so/Brief-fedcba9876543210fedcba9876543210",
+      "title": "Brief",
+      "markdown": "This is the project brief.",
+      "children": [],
+      "differences": []
+    }
+  ]
+}
+```
+
+Set `snapshot` in the run configuration to the absolute path to that file. Use `plan-plugin` in place of `plan-api`. The Notion API token is only used by `plan-api`.
+
+## Preview, apply, and verify
+
+Run the commands from the checkout. Omit `--env-file` when the shell already has the credentials.
+
+```sh
+node --env-file=/absolute/path/to/migration.env .claude/notion-connected-migration/run.mjs plan-api /absolute/path/to/run.json
+node --env-file=/absolute/path/to/migration.env .claude/notion-connected-migration/run.mjs apply /absolute/path/to/run.json
+node --env-file=/absolute/path/to/migration.env .claude/notion-connected-migration/run.mjs verify /absolute/path/to/run.json
+```
+
+Review the destination, counts, links that leave the selected tree, and content differences before applying. When you accept the differences, add `--allow-differences` to `apply`. Check the returned root link and read-back count. Keep the same directory to resume. After an interrupted creation, the script searches for its temporary page name before continuing. If the page cannot be identified, inspect the destination before starting another import. A leftover lock file contains the process ID. Remove it only after making sure that migration process has ended.
+
+This preview copies page trees, basic text and headings, and rewrites links to pages included in the same migration, even when the target comes later in the tree. Within the copied tree, heading anchors open at page level. Outside links retain a Notion URL. The script reads one page at a time and can resume from the recorded page snapshots and destination IDs. Databases, uploaded attachments, special layouts, and Notion permissions are outside the preview's conversion scope. For database rows and original attachments, use the [HTML ZIP skill](../skills/notion-to-tsuzunowa/RUN.md).
+
+Licensed under [Apache 2.0](../../LICENSE).

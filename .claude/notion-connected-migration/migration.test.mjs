@@ -1,0 +1,151 @@
+// SPDX-License-Identifier: Apache-2.0
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createNotionReader, createPluginReader } from './source.mjs';
+import { createBridge, planMigration, readJson, targetOf, transfer, withLock } from './transfer.mjs';
+
+const root = '1'.repeat(32);
+const child = '2'.repeat(32);
+const outside = '3'.repeat(32);
+const notion = (id) => 'https://app.notion.com/Example-' + id;
+const target = targetOf({ target: {
+  bridgeUrl: 'http://127.0.0.1:8786', webUrl: 'https://migration.example.invalid',
+  bridgeAccountId: 'acc_fixture', workspaceId: 'workspace01', userId: 'migrationuser01', parentId: 'destination01',
+} });
+const json = (data) => Response.json(data);
+const text = (plain_text, href) => ({ type: 'text', plain_text, href });
+const block = (type, attrs, id = '4'.repeat(32)) => ({ type, id, [type]: attrs });
+
+async function fixtureDirectory(t) {
+  const output = await mkdtemp(join(tmpdir(), 'tsuzunowa-migration-'));
+  t.after(() => rm(output, { recursive: true, force: true }));
+  return output;
+}
+
+function bridgeFixture({ interrupt = false } = {}) {
+  let creates = 0;
+  let patches = 0;
+  const pages = new Map();
+  const bridge = createBridge(target, 'fixture-key', async (input, options) => {
+    const url = new URL(input);
+    assert.equal(url.origin, target.bridgeUrl);
+    assert.equal(options.headers.Authorization, 'Bearer fixture-key');
+    const [, , type, id, action] = url.pathname.split('/');
+    if (type === 'health') return json({ ok: true, account_id: target.bridgeAccountId });
+    if (type === 'workspaces') return json([{ workspaceId: target.workspaceId, userId: target.userId }]);
+    if (type === 'nodes' && action === 'pages' && options.method === 'POST') {
+      const body = JSON.parse(options.body);
+      const page = { id: 'newpage' + String(++creates).padStart(3, '0'), name: body.name, type: 'page', parentId: id };
+      pages.set(page.id, { page, document: null });
+      if (interrupt && creates === 1) throw new Error('Response lost after create');
+      return json(page);
+    }
+    if (type === 'nodes' && action === 'children')
+      return json([...pages.values()].map(({ page }) => page).filter((page) => page.parentId === id));
+    if (type === 'nodes' && id === target.parentId) return json({ id, type: 'page', workspaceId: target.workspaceId });
+    if (type === 'pages' && pages.has(id)) {
+      const item = pages.get(id);
+      if (options.method === 'PATCH') {
+        const { name, content } = JSON.parse(options.body);
+        patches++;
+        item.page.name = name;
+        item.document = { content, serverRevision: '1000000001' };
+      }
+      return json(item);
+    }
+    assert.fail('Unexpected Bridge call ' + url.pathname);
+  });
+  return { bridge, pages, counters: () => ({ creates, patches }) };
+}
+
+test('Notion API pagination, throttle and child scope feed a resumable transfer', async (t) => {
+  const output = await fixtureDirectory(t);
+  let blocked = true;
+  const sleeps = [];
+  const requested = [];
+  const readPage = createNotionReader('notion-fixture', {
+    delay: async (milliseconds) => sleeps.push(milliseconds),
+    request: async (input, options) => {
+      const url = new URL(input);
+      assert.equal(url.origin, 'https://api.notion.com');
+      assert.equal(options.headers.Authorization, 'Bearer notion-fixture');
+      assert.equal(options.headers['Notion-Version'], '2026-03-11');
+      assert.equal(options.redirect, 'error');
+      const [, , route, id] = url.pathname.split('/');
+      assert([root, child].includes(id), 'Ordinary links must not widen source scope');
+      requested.push(id);
+      if (blocked) {
+        blocked = false;
+        return new Response(null, { status: 429, headers: { 'Retry-After': '2' } });
+      }
+      if (route === 'pages')
+        return json({ object: 'page', id, url: notion(id),
+          properties: { Name: { type: 'title', title: [text(id === root ? 'Root' : 'Child')] } } });
+      if (id === root && !url.searchParams.has('start_cursor')) return json({ results: [
+        block('paragraph', { rich_text: [text('Child link', notion(child)), text('Other page', notion(outside))] }),
+      ], has_more: true, next_cursor: 'next page' });
+      if (id === root) {
+        assert.equal(url.searchParams.get('start_cursor'), 'next page');
+        return json({ results: [block('child_page', { title: 'Child' }, child),
+          block('child_database', { title: 'Excluded database' })], has_more: false });
+      }
+      return json({ results: [block('paragraph', { rich_text: [text('Back', notion(root))] })], has_more: false });
+    },
+  });
+  const summary = await withLock(output, () => planMigration({ output, root, target, mode: 'api', readPage }));
+  assert.equal(summary.pages, 2);
+  assert.equal(summary.outsideLinks, 1);
+  assert.deepEqual(summary.differences, { 'block:child_database': 1 });
+  assert.deepEqual(sleeps, [2000]);
+  assert(requested.length >= 6);
+  assert(!((await readFile(join(output, 'pages', root + '.json'), 'utf8')).includes('notion-fixture')));
+
+  const mock = bridgeFixture({ interrupt: true });
+  const args = { output, root, target, bridge: mock.bridge, apply: true, delay: async () => {} };
+  await assert.rejects(transfer(args), /Review the plan/);
+  assert.deepEqual(mock.counters(), { creates: 0, patches: 0 });
+  await assert.rejects(transfer({ ...args, allowDifferences: true }), /Response lost after create/);
+  await transfer({ ...args, allowDifferences: true });
+  const report = await transfer({ ...args, apply: false });
+  assert.equal(report.verified, 2);
+  assert.deepEqual(mock.counters(), { creates: 2, patches: 2 });
+  const receipt = await readJson(join(output, 'receipt.json'));
+  const fields = [...mock.pages.values()].flatMap(({ document }) =>
+    Object.values(document.content.blocks).flatMap(({ content }) => content));
+  const links = Object.fromEntries(fields.map((run) => [run.text, run.marks?.find((mark) => mark.type === 'link')?.attrs.href]));
+  assert.equal(links['Child link'], receipt.pages[child].destinationUrl);
+  assert.equal(links.Back, receipt.pages[root].destinationUrl);
+  assert.equal(links['Other page'], notion(outside));
+  await transfer({ ...args, allowDifferences: true });
+  assert.deepEqual(mock.counters(), { creates: 2, patches: 2 });
+  const saved = mock.pages.get(receipt.pages[child].id).document.content;
+  Object.values(saved.blocks)[0].content[0].text = 'Edited since migration';
+  await assert.rejects(transfer({ ...args, apply: false }), /Saved content differs/);
+  assert.deepEqual(mock.counters(), { creates: 2, patches: 2 });
+});
+
+test('plugin snapshots use the same link and save checks and reject incomplete children', async (t) => {
+  const output = await fixtureDirectory(t);
+  const first = { url: notion(root), title: 'Root', children: [notion(child)], differences: [],
+    markdown: '# Root\n\n**Go** [forward](' + notion(child) + ')' };
+  const second = { url: notion(child), title: 'Child', children: [], differences: [],
+    markdown: '[Back](' + notion(root) + ')' };
+  await assert.rejects(createPluginReader({ pages: [first] })(root), /missing a listed child/);
+  await assert.rejects(createPluginReader({ pages: [{ ...first, incomplete: true }, second] })(root), /incomplete/);
+  const plan = await planMigration({ output, root, target, mode: 'plugin',
+    pluginHash: 'synthetic', readPage: createPluginReader({ pages: [first, second] }) });
+  assert.deepEqual(plan.differences, {});
+  const mock = bridgeFixture();
+  const args = { output, root, target, bridge: mock.bridge };
+  await transfer({ ...args, apply: true });
+  assert.equal((await transfer({ ...args, apply: false })).verified, 2);
+  assert.deepEqual(mock.counters(), { creates: 2, patches: 2 });
+  const receipt = await readJson(join(output, 'receipt.json'));
+  const rootBlocks = Object.values(mock.pages.get(receipt.pages[root].id).document.content.blocks);
+  assert.equal(rootBlocks[0].type, 'heading1');
+  const forward = rootBlocks[1].content.find((run) => run.text === 'forward');
+  assert.equal(forward.marks[0].attrs.href, receipt.pages[child].destinationUrl);
+});
