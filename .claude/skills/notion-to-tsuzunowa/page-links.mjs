@@ -53,6 +53,14 @@ export async function preparePageLinks(page, archive) {
     const title = template.content.querySelector('h1.page-title,header h1,title')?.textContent?.trim();
     return {
       title,
+      canonical: template.content.querySelector('link[rel="canonical"]')?.getAttribute('href') ??
+        template.content.querySelector('meta[property="og:url"]')?.getAttribute('content'),
+      differences: [
+        ['columns', '.column-list, [data-type="column_list"]'],
+        ['callout', 'figure.callout, .callout, [data-type="callout"]'],
+        ['embeds', 'iframe, [data-type="embed"]'],
+        ['database-view', 'table.collection-content'],
+      ].filter(([, selector]) => scope.querySelector(selector)).map(([code]) => code),
       anchors: anchors.map((a) => a.getAttribute('href')),
       attachments: [...template.content.querySelectorAll('a[download], figure.file a[href]')]
         .map((a) => a.getAttribute('href')?.trim()).filter(Boolean),
@@ -92,6 +100,7 @@ export async function preparePageLinks(page, archive) {
 
   const links = [];
   const unresolved = [];
+  const originalUrls = new Map();
   let prewritten = 0;
   for (const [from, doc] of documents) {
     const updates = [];
@@ -104,6 +113,10 @@ export async function preparePageLinks(page, archive) {
         const canonical = !htmlFile.test(to)
           ? ([...documents.keys()].find((name) => stem(name) === stem(to)) ?? to) : to;
         links.push({ from, to: canonical });
+        if (notionId && !originalUrls.has(canonical)) originalUrls.set(canonical, notionUrl(href));
+        if (href.includes('#') && !doc.differences.includes('heading-link')) {
+          doc.differences.push('heading-link');
+        }
         if (notionId || href.startsWith('#') || href !== originalHref) {
           const relative = path.posix.relative(path.posix.dirname(from), canonical);
           updates.push([index, encodePath(relative) + (href.includes('#') ? '#' + href.split('#').at(-1) : '')]);
@@ -127,7 +140,16 @@ export async function preparePageLinks(page, archive) {
   const pages = [...targets].map(([file, title]) => {
     let dir = path.posix.dirname(file);
     while (dir !== '.' && !byStem.has(dir)) dir = path.posix.dirname(dir);
-    return { file, title, parent: byStem.get(dir) ?? null };
+    const document = documents.get(file);
+    const canonical = notionUrl(document?.canonical);
+    const givenUrl = canonical ?? originalUrls.get(file);
+    const id = identifier(stem(path.posix.basename(file)));
+    return {
+      file, title, parent: byStem.get(dir) ?? null, html: !!document,
+      sourceUrl: givenUrl ?? (id ? 'https://www.notion.so/' + id : null),
+      sourceUrlBasis: givenUrl ? 'HTML' : id ? 'ファイル名のページID' : '取得不可',
+      differences: document?.differences ?? [],
+    };
   });
   const prepared = prewritten ? Buffer.from(zipSync(Object.fromEntries(files), { level: 3 })) : archive;
   return { archive: prepared, plan: { pages, links, unresolved, prewritten } };
@@ -146,6 +168,12 @@ function notionPageId(href) {
   } catch {
     return null;
   }
+}
+
+function notionUrl(href) {
+  if (!href || !notionPageId(href)) return null;
+  const url = new URL(href.startsWith('//') ? 'https:' + href : href);
+  return url.origin + url.pathname;
 }
 
 function relativeTarget(from, href) {
@@ -183,7 +211,7 @@ export function verifyPageLinks(plan, rootId, nodes, references) {
     edges.set(edge, edges.get(edge) - 1);
     return false;
   });
-  return { missing, summary: {
+  return { mapped, missing, summary: {
     expected: plan.links.length,
     verified: plan.links.length - missing.length,
     outsideZip: plan.unresolved.length,

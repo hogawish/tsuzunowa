@@ -5,13 +5,14 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { chromium } from 'playwright';
 import { preparePageLinks, verifyPageLinks } from './page-links.mjs';
+import { recordMigration } from './ledger.mjs';
 import { comparePages } from './visual.mjs';
 
 const [action, configPath] = process.argv.slice(2);
 assert(['plan', 'apply', 'verify'].includes(action) && configPath,
   'Usage: node run.mjs plan|apply|verify config.json');
 const config = JSON.parse(await fs.readFile(configPath, 'utf8'));
-const { zip, output, workspaceId, parentId, userId, visual } = config;
+const { zip, output, workspaceId, parentId, userId, visual, ledgerParentId } = config;
 const web = new URL(config.web).origin;
 const apiConfig = new URL(config.apiConfig);
 const email = process.env.NOTION_MIGRATION_EMAIL;
@@ -22,11 +23,16 @@ assert(apiConfig.pathname === '/config' && !apiConfig.username && !apiConfig.pas
   'Use a Tsuzunowa /config URL');
 assert(['http:', 'https:'].includes(new URL(web).protocol), 'Use a Tsuzunowa Web origin');
 assert([workspaceId, parentId, userId].every((id) => /^[a-z0-9]+$/.test(id)), 'Expected Tsuzunowa IDs');
+if (ledgerParentId !== undefined) {
+  assert(typeof ledgerParentId === 'string' && /^[a-z0-9]+pg$/.test(ledgerParentId) &&
+    ledgerParentId !== parentId, 'Set the ledger to a separate existing Tsuzunowa page');
+}
 assert(path.isAbsolute(zip) && path.isAbsolute(output), 'Use absolute ZIP and output paths');
 assert((await fs.stat(zip)).size <= 256 * 1024 * 1024, 'ZIP exceeds the importer limit');
 const archive = await fs.readFile(zip);
 const sha256 = createHash('sha256').update(archive).digest('hex');
-const selection = { sha256, web, apiConfig: apiConfig.href, workspaceId, parentId, userId };
+const selection = { sha256, web, apiConfig: apiConfig.href, workspaceId, parentId, userId,
+  ...(ledgerParentId ? { ledgerParentId } : {}) };
 const target = web + '/' + workspaceId + '/' + parentId;
 await fs.mkdir(output, { recursive: true });
 const planFile = path.join(output, 'plan.json');
@@ -54,7 +60,7 @@ try {
   await page.getByRole('button', { name: 'Create', exact: true }).click();
   const cfg = await page.request.get(apiConfig.href, { maxRedirects: 0 });
   assert(cfg.ok(), 'Failed to read selected server config');
-  const { name } = await cfg.json();
+  const { name, version, sha } = await cfg.json();
   await page.getByText(name, { exact: true }).click();
   await page.getByPlaceholder('hi@example.com').fill(email);
   await page.getByPlaceholder('********').fill(password);
@@ -67,12 +73,13 @@ try {
     'Connected account does not match the requested workspace user');
 
   if (action === 'verify') {
-    const result = await verifyImport(page, priorImport);
+    const result = await verifyImport(page, priorImport, [version, sha].filter(Boolean).join(' / ') || 'Unknown');
     await writeJson(path.join(output, 'verification.json'), result);
     console.log(JSON.stringify(result.summary));
     if (!result.summary.countsMatch || result.summary.danglingInternalLinks ||
         result.summary.pageLinks.verified !== result.summary.pageLinks.expected ||
         result.summary.pageLinks.outsideZip ||
+        result.summary.ledger?.unmapped ||
         result.summary.visual?.imagesMatch === false) process.exitCode = 2;
   } else {
     const prepared = await preparePageLinks(page, archive);
@@ -125,31 +132,45 @@ try {
   await browser.close();
 }
 
-async function verifyImport(page, receipt) {
+async function verifyImport(page, receipt, appBuild) {
   const rootUrl = web + '/' + workspaceId + '/' + receipt.rootId;
   await page.goto(rootUrl);
   const { counts, countsMatch, danglingInternalLinks, internalLinks, details, imagePages } =
     await inspectTree(page, receipt.rootId);
   const pageLinks = verifyPageLinks(priorPlan.linkPlan, receipt.rootId, details, internalLinks);
+  const summary = { root: rootUrl, serverReadback: true, counts, countsMatch, internalLinks: internalLinks.length,
+    danglingInternalLinks, pageLinks: pageLinks.summary };
+  const report = { summary, expectedCounts: priorPlan.counts, details, references: internalLinks,
+    missingPageLinks: pageLinks.missing, linksOutsideZip: priorPlan.linkPlan.unresolved };
+  if (ledgerParentId) {
+    const skillHash = createHash('sha256');
+    for (const file of ['run.mjs', 'page-links.mjs', 'ledger.mjs']) {
+      skillHash.update(await fs.readFile(new URL(file, import.meta.url)));
+    }
+    const result = await recordMigration({
+      web, workspaceId, parentId: ledgerParentId, rootId: receipt.rootId,
+      plan: priorPlan.linkPlan, result: { ...report, linkVerification: pageLinks }, appBuild,
+      skillBuild: skillHash.digest('hex'),
+      read: (id) => readExport(page, id, 0),
+      create: (id, attributes) => createNode(page, id, attributes),
+      find: (id) => findLocalNode(page, id),
+    });
+    summary.ledger = result.summary;
+    report.ledgerEntries = result.entries;
+  }
   let comparison;
   if (visual) {
     const samples = details.filter((node) => node.kind === 'page' && node.name === visual.targetName);
     assert.equal(samples.length, 1, 'Visual target page name must match one imported page');
+    await writeJson(path.join(output, 'verification.json'), report);
     comparison = await comparePages(browser, page, {
       archive, sourcePath: visual.sourcePath, output,
       targetUrl: web + '/' + workspaceId + '/' + samples[0].id,
       expectDestImage: imagePages.includes(samples[0].id),
     });
   }
-  return {
-    summary: { root: rootUrl, serverReadback: true, counts, countsMatch, internalLinks: internalLinks.length,
-      danglingInternalLinks, pageLinks: pageLinks.summary, visual: comparison ?? null },
-    expectedCounts: priorPlan.counts,
-    details,
-    references: internalLinks,
-    missingPageLinks: pageLinks.missing,
-    linksOutsideZip: priorPlan.linkPlan.unresolved,
-  };
+  summary.visual = comparison ?? null;
+  return report;
 }
 
 async function waitForServer(page, rootId) {
@@ -191,7 +212,8 @@ async function inspectTree(page, rootId) {
         }
         counts.attachments += snapshot.files.length;
         if (snapshot.files.some((file) => file.subtype === 'image')) imagePages.push(id);
-        details.push({ id, parent, name: snapshot.name, kind: snapshot.kind });
+        const bodySha256 = createHash('sha256').update(JSON.stringify(snapshot.content)).digest('hex');
+        details.push({ id, parent, name: snapshot.name, kind: snapshot.kind, bodySha256 });
         for (const block of Object.values(snapshot.content?.blocks ?? {})) {
           // Tsuzunowa uses the linked node ID as the stored block ID for these widgets.
           if (['page', 'database'].includes(block.type)) {
@@ -219,6 +241,20 @@ async function inspectTree(page, rootId) {
   const danglingInternalLinks = internalLinks.filter((link) => !seen.has(link.to)).length;
   return { counts, countsMatch, internalLinks,
     danglingInternalLinks, details, imagePages };
+}
+
+async function findLocalNode(page, nodeId) {
+  const matches = await page.evaluate(({ userId, nodeId }) => window.colanode.executeQuery({
+    type: 'node.list', userId, filters: [{ field: ['id'], operator: 'in', value: [nodeId] }], sorts: [], limit: 1,
+  }), { userId, nodeId });
+  return matches[0] ?? null;
+}
+
+async function createNode(page, nodeId, attributes) {
+  const result = await page.evaluate((args) => window.colanode.executeMutation({
+    type: 'node.create', ...args,
+  }), { userId, nodeId, attributes });
+  if (!result.success) throw new Error('Could not save the migration ledger: ' + result.error?.message);
 }
 
 async function readExport(page, pageId, offset) {
