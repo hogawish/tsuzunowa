@@ -1,7 +1,7 @@
 # Unified trial
 
-This development preview brings four features together on `feature/unified-trial`.
-The trial is available as source to build locally. The published
+This development preview brings four features together in a source build.
+The published
 `v0.2.0-alpha.3` images do not contain these changes.
 
 ## What to test
@@ -13,11 +13,12 @@ The trial is available as source to build locally. The published
 | [Content review and publication](CONTENT_REVIEW.md) | Submit the saved version of a text page or a record with basic fields. Approve and publish it to a different Space in the same workspace. Check that the published copy is read-only and later draft edits stay in the draft. Attachments and embedded content are outside this trial. |
 | [Bridge settings](BRIDGE_SETTINGS.md) | Open **Settings → App settings → Integrations** to see the setup checklist. The local trial starts with Bridge unconfigured. If you run a separate Bridge for this trial, its configured address enables the administration and API links. |
 
-**The Groups interface is expected to change substantially.** The workspace
-Groups screen, and the way group membership and access appear in Space and page
-sharing views, are still being evaluated. Navigation, layout, and controls may
-look different in later builds. Feedback on where you expected to find a setting
-or how you understood a permission is welcome.
+**Expect frequent changes to the Groups interface.** The workspace Groups
+screen and the group controls in Space and page sharing are still being
+evaluated. Permission rules may also change, including how grants combine,
+inherit, and take effect when membership changes. This guide describes the
+current preview. Feedback on where you expected to find a setting or how you
+understood a permission is welcome.
 
 ## Run it locally
 

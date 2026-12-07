@@ -2,6 +2,8 @@
 
 This feature is currently an unreleased development candidate. It is not part of the published alpha images yet.
 
+Expect frequent changes to the Groups interface, including how membership and access are shown in Space and page sharing. The permission model is also evolving. Rules for combining grants, inheritance, and revocation may change in later versions. This guide describes the current behavior; review the release notes and recheck effective access when upgrading.
+
 ## Manage groups
 
 Open Workspace Settings → Groups as a workspace owner or administrator. Create a group, optionally give it a description, and add existing workspace members. Groups are scoped to one workspace. Adding a member does not invite a new account or change their workspace role.
@@ -28,4 +30,4 @@ For review, the first implementation uses a workspace-wide reconciliation pass f
 
 Tests include separate synthetic users/workspaces, additive permissions, removal of one versus all sources, page inheritance, guessed/cross-workspace IDs, normal CRDT mutations, DB/export routes, pending upload authorization, an already-open socket, UI management, and draining a revoked client synchronizer. Review this feature through a dedicated PR and trial before merging or releasing.
 
-The upstream workspace role-update bug discussed in Issue #3 is a separate change. This branch does not silently combine that fix or the static-export/local-plugin experiments.
+The upstream workspace role-update bug linked from Issue #3 is tracked separately from group management.
