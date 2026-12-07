@@ -2,10 +2,16 @@
 
 Use `/notion-to-tsuzunowa` in Claude Code to import a Notion HTML ZIP, check what arrived, and optionally record the differences in Tsuzunowa. The same commands work in a terminal. The skill uses the running Tsuzunowa Web app's **Import from Notion** dialog and its existing permissions.
 
+## Install the skill
+
+Open Claude Code in a Tsuzunowa checkout that contains this skill. If you downloaded the standalone skill ZIP, extract it at the root of your Claude Code project so the file lands at `.claude/skills/notion-to-tsuzunowa/SKILL.md`.
+
+The skill is a preview. The import and verification commands were tested with the published [Tsuzunowa `v0.2.0-alpha.3`](https://github.com/hogawish/tsuzunowa/releases/tag/v0.2.0-alpha.3) Web and API containers. Use the [self-hosted setup](https://github.com/hogawish/tsuzunowa#try-the-alpha) to start them if you need a destination.
+
 ## Before you start
 
 1. In Notion, open the page's **••• → Export** menu. Choose **HTML** and turn on **Include subpages** for the whole tree. Keep the ZIP intact.
-2. In Tsuzunowa, choose a destination page you can edit. Start with a disposable page for your first run. If you want a migration ledger, choose a separate page to hold it.
+2. In Tsuzunowa, choose a saved destination page you can edit. Start with a disposable page for your first run. If you want a migration ledger, create and save a separate page to hold it.
 3. Use Node.js 22 or later. In `.claude/skills/notion-to-tsuzunowa`, run `npm ci`. The default browser is Microsoft Edge on Windows. On other platforms, install Chromium with `npx playwright install chromium`. Set `NOTION_MIGRATION_BROWSER` to a Playwright channel to choose a different browser.
 4. Set `NOTION_MIGRATION_EMAIL` and `NOTION_MIGRATION_PASSWORD` in the shell that will run the commands. Use the Tsuzunowa sign-in for the destination. Keep these values in your local credential source and out of Claude prompts and files.
 
