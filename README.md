@@ -131,8 +131,9 @@ walks through setup, saved link checks, and the optional migration ledger.
 
 ## Development
 
-Use Node.js 22.13 or later in the supported Node 22 line, the committed lockfile,
-and Docker for the supporting services and server tests.
+Use Node.js 26 LTS. The [.node-version](.node-version) file pins the version
+used by CI, including its bundled npm. Install dependencies from the committed
+lockfile and use Docker for the supporting services and server tests.
 
 ```sh
 git clone https://github.com/hogawish/tsuzunowa.git tsuzunowa

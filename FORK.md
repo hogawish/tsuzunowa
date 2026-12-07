@@ -149,9 +149,8 @@ validated for this public candidate.
 
 ## Reproduce checks
 
-Use Node.js 22.13 or later in the supported Node 22 line and this fork's committed
-lockfile. The regression tests use `node:sqlite`, available without its experimental
-flag starting with Node.js 22.13.
+Use the Node.js 26 LTS version pinned in [.node-version](.node-version) and this
+fork's committed lockfile. The regression tests use `node:sqlite`.
 
 ```sh
 npm ci
