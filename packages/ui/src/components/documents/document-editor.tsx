@@ -214,13 +214,15 @@ export const DocumentEditor = ({
     useState<Editor | null>(null);
 
   const hasPendingChanges = useRef(false);
-  const revisionRef = useRef(state?.revision ?? 0);
+  const editingAllowed = useRef(canEdit);
+  editingAllowed.current = canEdit;
   const ydocRef = useRef<YDoc>(buildYDoc(state, updates));
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
 
   const debouncedSave = useMemo(
     () =>
       debounce(async (content: JSONContent) => {
+        if (!editingAllowed.current) return;
         const beforeContent = ydocRef.current.getObject<RichTextContent>();
         const beforeBlocks = beforeContent?.blocks;
         const indexMap = new Map<string, string>();
@@ -358,7 +360,7 @@ export const DocumentEditor = ({
           spellCheck: 'false',
         },
         handleKeyDown: (_, event) => {
-          if (!editorRef.current) {
+          if (!editorRef.current || !editorRef.current.isEditable) {
             return false;
           }
 
@@ -410,7 +412,7 @@ export const DocumentEditor = ({
       shouldRerenderOnTransaction: false,
       autofocus: autoFocus,
       onUpdate: async ({ editor, transaction }) => {
-        if (transaction.docChanged) {
+        if (transaction.docChanged && editingAllowed.current) {
           hasPendingChanges.current = true;
           debouncedSave(editor.getJSON());
         }
@@ -420,11 +422,19 @@ export const DocumentEditor = ({
   );
 
   useEffect(() => {
-    if (!editor) {
-      return;
+    editor?.setEditable(canEdit, false);
+    if (!canEdit) {
+      debouncedSave.cancel();
+      if (hasPendingChanges.current) {
+        toast.error('Editing access changed. Unsaved changes were not saved.');
+        hasPendingChanges.current = false;
+      }
     }
+    return () => debouncedSave.cancel();
+  }, [editor, canEdit, debouncedSave]);
 
-    if (!state) {
+  useEffect(() => {
+    if (!editor) {
       return;
     }
 
@@ -432,13 +442,9 @@ export const DocumentEditor = ({
       return;
     }
 
-    if (revisionRef.current === state?.revision) {
-      return;
-    }
-
     const beforeContent = ydocRef.current.getObject<RichTextContent>();
 
-    ydocRef.current.applyUpdate(state.state);
+    if (state) ydocRef.current.applyUpdate(state.state);
     for (const update of updates) {
       ydocRef.current.applyUpdate(update.data);
     }
@@ -450,10 +456,9 @@ export const DocumentEditor = ({
     }
 
     const editorContent = buildEditorContent(node.id, afterContent);
-    revisionRef.current = state.revision;
 
     const relativeSelection = getRelativeSelection(editor);
-    editor.chain().setContent(editorContent).run();
+    editor.commands.setContent(editorContent, { emitUpdate: false });
 
     if (relativeSelection != null) {
       restoreRelativeSelection(editor, relativeSelection);

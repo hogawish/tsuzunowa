@@ -4,9 +4,11 @@ import {
   Info,
   LogOut,
   Palette,
+  Plug,
   Settings,
   Upload,
   Users,
+  UsersRound,
 } from 'lucide-react';
 
 import { UploadStatus } from '@colanode/client/types';
@@ -63,6 +65,17 @@ export const SidebarSettings = () => {
             />
           )}
         </Link>
+        {(workspace.role === 'owner' || workspace.role === 'admin') && (
+          <Link from="/workspace/$userId" to="groups">
+            {({ isActive }) => (
+              <SidebarSettingsItem
+                title="Groups"
+                icon={UsersRound}
+                isActive={isActive}
+              />
+            )}
+          </Link>
+        )}
         <Link from="/workspace/$userId" to="uploads">
           {({ isActive }) => (
             <SidebarSettingsItem
@@ -104,6 +117,15 @@ export const SidebarSettings = () => {
       </div>
       <div className="flex w-full min-w-0 flex-col gap-1">
         <SidebarHeader title="App settings" />
+        <Link from="/workspace/$userId" to="integrations">
+          {({ isActive }) => (
+            <SidebarSettingsItem
+              title="Integrations"
+              icon={Plug}
+              isActive={isActive}
+            />
+          )}
+        </Link>
         <Link from="/workspace/$userId" to="appearance">
           {({ isActive }) => (
             <SidebarSettingsItem
@@ -115,11 +137,7 @@ export const SidebarSettings = () => {
         </Link>
         <Link from="/workspace/$userId" to="info">
           {({ isActive }) => (
-            <SidebarSettingsItem
-              title="Info"
-              icon={Info}
-              isActive={isActive}
-            />
+            <SidebarSettingsItem title="Info" icon={Info} isActive={isActive} />
           )}
         </Link>
       </div>

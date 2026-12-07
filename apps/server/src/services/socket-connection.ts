@@ -5,8 +5,10 @@ import {
   SynchronizerInput,
   SynchronizerInputMessage,
   UserStatus,
+  WorkspaceStatus,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { canSyncRoot } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import { BaseSynchronizer } from '@colanode/server/synchronizers/base';
 import { CollaborationSynchronizer } from '@colanode/server/synchronizers/collaborations';
@@ -103,7 +105,7 @@ export class SocketConnection {
     } else if (event.type === 'collaboration.created') {
       this.handleCollaborationCreatedEvent(event);
     } else if (event.type === 'collaboration.updated') {
-      this.handleCollaborationUpdatedEvent(event);
+      await this.handleCollaborationUpdatedEvent(event);
     } else if (event.type === 'user.created') {
       this.handleUserCreatedEvent(event);
     } else if (event.type === 'user.updated') {
@@ -113,7 +115,7 @@ export class SocketConnection {
     for (const user of this.users.values()) {
       for (const synchronizer of user.synchronizers.values()) {
         const output = await synchronizer.fetchDataFromEvent(event);
-        if (output) {
+        if (output && (await this.canSendSynchronizer(user, synchronizer))) {
           user.synchronizers.delete(synchronizer.id);
           this.sendMessage(output);
         }
@@ -127,6 +129,16 @@ export class SocketConnection {
       return;
     }
 
+    if (
+      'rootId' in message.input &&
+      typeof message.input.rootId === 'string' &&
+      !(await canSyncRoot(
+        user.user.workspaceId,
+        user.user.userId,
+        message.input.rootId
+      ))
+    )
+      return;
     const synchronizer = this.buildSynchronizer(message, user);
     if (synchronizer === null) {
       return;
@@ -138,7 +150,35 @@ export class SocketConnection {
       return;
     }
 
-    this.sendMessage(output);
+    if (await this.canSendSynchronizer(user, synchronizer))
+      this.sendMessage(output);
+  }
+
+  private async canSendSynchronizer(
+    user: SocketUser,
+    synchronizer: BaseSynchronizer<SynchronizerInput>
+  ) {
+    const input = synchronizer.input;
+    if ('rootId' in input && typeof input.rootId === 'string') {
+      const allowed = await canSyncRoot(
+        user.user.workspaceId,
+        user.user.userId,
+        input.rootId
+      );
+      if (!allowed) user.synchronizers.delete(synchronizer.id);
+      return allowed;
+    }
+    const member = await database
+      .selectFrom('users')
+      .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
+      .select('users.id')
+      .where('users.id', '=', user.user.userId)
+      .where('users.workspace_id', '=', user.user.workspaceId)
+      .where('users.status', '=', UserStatus.Active)
+      .where('users.role', '!=', 'none')
+      .where('workspaces.status', '=', WorkspaceStatus.Active)
+      .executeTakeFirst();
+    return !!member;
   }
 
   private buildSynchronizer(
@@ -351,6 +391,13 @@ export class SocketConnection {
 
     if (!collaboration || collaboration.deleted_at) {
       user.rootIds.delete(event.nodeId);
+      for (const synchronizer of user.synchronizers.values()) {
+        if (
+          'rootId' in synchronizer.input &&
+          synchronizer.input.rootId === event.nodeId
+        )
+          user.synchronizers.delete(synchronizer.id);
+      }
     } else {
       user.rootIds.add(event.nodeId);
     }

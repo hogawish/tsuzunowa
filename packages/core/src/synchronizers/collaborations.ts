@@ -9,6 +9,7 @@ export type SyncCollaborationData = {
   nodeId: string;
   workspaceId: string;
   role: NodeRole;
+  groupRole?: 'viewer' | 'editor' | null;
   createdAt: string;
   createdBy: string;
   updatedAt: string | null;

@@ -13,6 +13,7 @@ export type WorkspaceContext = {
     id: string;
     accountId: string;
     role: WorkspaceRole;
+    groupRoles?: Record<string, import('@colanode/core').NodeRole>;
   };
 };
 

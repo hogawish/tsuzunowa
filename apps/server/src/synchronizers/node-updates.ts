@@ -47,10 +47,16 @@ export class NodeUpdatesSynchronizer extends BaseSynchronizer<SyncNodeUpdatesInp
     try {
       const nodesUpdates = await database
         .selectFrom('node_updates')
-        .selectAll()
-        .where('root_id', '=', this.input.rootId)
-        .where('revision', '>', this.cursor)
-        .orderBy('revision', 'asc')
+        .leftJoin('documents', (join) =>
+          join
+            .onRef('documents.id', '=', 'node_updates.node_id')
+            .onRef('documents.workspace_id', '=', 'node_updates.workspace_id')
+        )
+        .selectAll('node_updates')
+        .select('documents.id as document_id')
+        .where('node_updates.root_id', '=', this.input.rootId)
+        .where('node_updates.revision', '>', this.cursor)
+        .orderBy('node_updates.revision', 'asc')
         .limit(100)
         .execute();
 
@@ -65,7 +71,7 @@ export class NodeUpdatesSynchronizer extends BaseSynchronizer<SyncNodeUpdatesInp
   }
 
   private buildMessage(
-    unsyncedNodeUpdates: SelectNodeUpdate[]
+    unsyncedNodeUpdates: (SelectNodeUpdate & { document_id: string | null })[]
   ): SynchronizerOutputMessage<SyncNodeUpdatesInput> {
     const items: SyncNodeUpdateData[] = unsyncedNodeUpdates.map(
       (nodeUpdate) => {
@@ -75,6 +81,7 @@ export class NodeUpdatesSynchronizer extends BaseSynchronizer<SyncNodeUpdatesInp
           rootId: nodeUpdate.root_id,
           workspaceId: nodeUpdate.workspace_id,
           revision: nodeUpdate.revision.toString(),
+          hasDocument: nodeUpdate.document_id !== null,
           data: encodeState(nodeUpdate.data),
           createdAt: nodeUpdate.created_at.toISOString(),
           createdBy: nodeUpdate.created_by,

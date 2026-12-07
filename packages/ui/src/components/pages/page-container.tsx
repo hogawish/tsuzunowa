@@ -54,7 +54,7 @@ const PageTitle = ({
 };
 
 export const PageContainer = ({ page, role }: PageContainerProps) => {
-  const canEdit = hasNodeRole(role, 'editor');
+  const canEdit = !page.publicationId && hasNodeRole(role, 'editor');
   return (
     <PageExport title={page.name} nodeId={page.id}>
       <PageTitle key={page.id} page={page} canEdit={canEdit} />

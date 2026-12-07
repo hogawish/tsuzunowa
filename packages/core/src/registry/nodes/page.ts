@@ -7,6 +7,7 @@ import { NodeModel } from '@colanode/core/registry/nodes/core';
 
 export const pageAttributesSchema = z.object({
   type: z.literal('page'),
+  publicationId: z.string().min(1).optional(),
   name: z.string(),
   avatar: z.string().nullable().optional(),
   parentId: z.string(),
@@ -19,11 +20,21 @@ export const pageModel: NodeModel = {
   attributesSchema: pageAttributesSchema,
   documentSchema: richTextContentSchema,
   canCreate: (context) => {
+    if (
+      context.tree.some((n) => 'publicationId' in n && !!n.publicationId) ||
+      ('publicationId' in context.attributes &&
+        !!context.attributes.publicationId)
+    )
+      return false;
     if (context.tree.length === 0) {
       return false;
     }
 
-    const role = extractNodeRole(context.tree, context.user.id);
+    const role = extractNodeRole(
+      context.tree,
+      context.user.id,
+      context.user.groupRoles
+    );
     if (!role) {
       return false;
     }
@@ -31,11 +42,17 @@ export const pageModel: NodeModel = {
     return hasNodeRole(role, 'editor');
   },
   canUpdateAttributes: (context) => {
+    if (context.tree.some((n) => 'publicationId' in n && !!n.publicationId))
+      return false;
     if (context.tree.length === 0) {
       return false;
     }
 
-    const role = extractNodeRole(context.tree, context.user.id);
+    const role = extractNodeRole(
+      context.tree,
+      context.user.id,
+      context.user.groupRoles
+    );
     if (!role) {
       return false;
     }
@@ -43,11 +60,17 @@ export const pageModel: NodeModel = {
     return hasNodeRole(role, 'editor');
   },
   canUpdateDocument: (context) => {
+    if (context.tree.some((n) => 'publicationId' in n && !!n.publicationId))
+      return false;
     if (context.tree.length === 0) {
       return false;
     }
 
-    const role = extractNodeRole(context.tree, context.user.id);
+    const role = extractNodeRole(
+      context.tree,
+      context.user.id,
+      context.user.groupRoles
+    );
     if (!role) {
       return false;
     }
@@ -55,11 +78,17 @@ export const pageModel: NodeModel = {
     return hasNodeRole(role, 'editor');
   },
   canDelete: (context) => {
+    if (context.tree.some((n) => 'publicationId' in n && !!n.publicationId))
+      return false;
     if (context.tree.length === 0) {
       return false;
     }
 
-    const role = extractNodeRole(context.tree, context.user.id);
+    const role = extractNodeRole(
+      context.tree,
+      context.user.id,
+      context.user.groupRoles
+    );
     if (!role) {
       return false;
     }

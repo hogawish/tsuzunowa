@@ -45,6 +45,8 @@ export * from './nodes/node-update';
 export * from './nodes/page-share';
 export * from './nodes/record-field-set';
 
+export * from './groups';
+
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface MutationMap {}
 
@@ -159,3 +161,6 @@ export enum MutationErrorCode {
   NodeReactionCreateForbidden = 'node_reaction_create_forbidden',
   DownloadFailed = 'download_failed',
 }
+
+export * from './nodes/canvas-update';
+export * from './nodes/content-review';

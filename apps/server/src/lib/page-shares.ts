@@ -1,5 +1,6 @@
 import type { DocumentContent, Node, RichTextContent } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { getGroupPageGrants } from '@colanode/server/lib/groups';
 
 export const getPageAncestors = (nodes: readonly Node[]): string[] => {
   const ancestors: string[] = [];
@@ -19,12 +20,21 @@ export const getSharedPageGrants = async (
 ) => {
   const pageIds = getPageAncestors(nodes);
   if (!pageIds.length) return [];
-  return database
+  const individual = await database
     .selectFrom('page_shares')
     .select(['page_id', 'role'])
     .where('viewer_id', '=', viewerId)
     .where('page_id', 'in', pageIds)
     .execute();
+  const workspaceId = await database
+    .selectFrom('users')
+    .select('workspace_id')
+    .where('id', '=', viewerId)
+    .executeTakeFirst();
+  const groups = workspaceId
+    ? await getGroupPageGrants(workspaceId.workspace_id, viewerId, pageIds)
+    : [];
+  return [...individual, ...groups];
 };
 
 export const resolveSharedPageRole = (

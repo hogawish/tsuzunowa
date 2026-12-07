@@ -34,6 +34,18 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
   const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
+    if (!window.eventBus) return;
+    const subscription = window.eventBus.subscribe((event) => {
+      if (
+        event.type === 'workspace.updated' &&
+        event.workspace.userId === userId
+      )
+        setRefresh((value) => value + 1);
+    });
+    return () => window.eventBus.unsubscribe(subscription);
+  }, [userId]);
+
+  useEffect(() => {
     let current = true;
     setPage(null);
     setBusy(true);
@@ -118,6 +130,18 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
                   : 'Shared page · View only'}
               </p>
               <h1 className="text-3xl font-semibold">{page.name}</h1>
+              {!!page.groupSources?.length && (
+                <p className="mt-2 text-xs text-muted-foreground">
+                  Group access:{' '}
+                  {page.groupSources
+                    .map(
+                      (source) =>
+                        `${source.name} (${source.role === 'editor' ? 'Can edit' : 'Can view'})`
+                    )
+                    .join(', ')}
+                  . Other individual or inherited permissions may also apply.
+                </p>
+              )}
             </div>
             <div className="flex items-center gap-2">
               <PageExportSettings />

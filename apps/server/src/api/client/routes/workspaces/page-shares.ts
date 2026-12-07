@@ -17,6 +17,7 @@ import {
 import { database } from '@colanode/server/data/database';
 import type { SelectNode } from '@colanode/server/data/schema';
 import { updateDocument } from '@colanode/server/lib/documents';
+import { getUserGroupGrants } from '@colanode/server/lib/groups';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { transferToNotion } from '@colanode/server/lib/notion-transfer';
 import { readPageExport } from '@colanode/server/lib/page-export';
@@ -51,7 +52,8 @@ const getPageTree = async (workspaceId: string, pageId: string) => {
 const getPageLocation = (
   tree: Node[],
   userId: string,
-  shares: readonly { page_id: string }[] = []
+  shares: readonly { page_id: string }[] = [],
+  groupRoles?: Record<string, import('@colanode/core').NodeRole>
 ) => {
   const space = tree.find((node) => node.type === 'space');
   const sharedIds = new Set(shares.map(({ page_id }) => page_id));
@@ -60,7 +62,8 @@ const getPageLocation = (
     if (sharedIds.has(node.id)) sharedAncestor = true;
     if (
       (node.type !== 'page' && node.type !== 'folder') ||
-      (!sharedAncestor && !extractNodeRole(tree.slice(0, index + 1), userId))
+      (!sharedAncestor &&
+        !extractNodeRole(tree.slice(0, index + 1), userId, groupRoles))
     ) {
       return [];
     }
@@ -68,7 +71,8 @@ const getPageLocation = (
     return name ? [name] : [];
   });
   return {
-    spaceName: space && extractNodeRole(space, userId) ? space.name : null,
+    spaceName:
+      space && extractNodeRole(space, userId, groupRoles) ? space.name : null,
     ancestorNames,
   };
 };
@@ -114,7 +118,10 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       const { id: workspaceId, user } = request.workspace;
       const row = await fetchNode(request.params.spaceId);
       const space = row?.workspace_id === workspaceId ? mapNode(row) : null;
-      if (space?.type !== 'space' || !extractNodeRole(space, user.id)) {
+      if (
+        space?.type !== 'space' ||
+        !extractNodeRole(space, user.id, user.groupRoles)
+      ) {
         return reply.code(404).send({
           code: ApiErrorCode.NotFound,
           message: 'Space is unavailable.',
@@ -126,7 +133,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         const page = tree.at(-1);
         if (
           page?.type === 'page' &&
-          (extractNodeRole(tree, user.id) ||
+          (extractNodeRole(tree, user.id, user.groupRoles) ||
             (await getSharedPageRole(tree, user.id)))
         ) {
           pages.push({ id: page.id, name: page.name });
@@ -148,6 +155,21 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       .where('nodes.type', '=', 'page')
       .execute();
 
+    const groupGrants = await getUserGroupGrants(workspaceId, user.id);
+    for (const grant of groupGrants) {
+      if (
+        grant.type !== 'page' ||
+        grants.some((row) => row.id === grant.target_id)
+      )
+        continue;
+      const row = await database
+        .selectFrom('nodes')
+        .select(['id', 'attributes'])
+        .where('id', '=', grant.target_id)
+        .where('workspace_id', '=', workspaceId)
+        .executeTakeFirst();
+      if (row) grants.push(row);
+    }
     const sharedIds = new Set(grants.map(({ id }) => id));
     const pages = [];
     for (const { id, attributes } of grants) {
@@ -197,7 +219,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         const page = tree.at(-1);
         if (
           page?.type !== 'page' ||
-          extractNodeRole(tree, user.id) !== 'admin'
+          extractNodeRole(tree, user.id, user.groupRoles) !== 'admin'
         ) {
           continue;
         }
@@ -205,7 +227,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           id: page.id,
           name: page.name,
           role: grant.role,
-          location: getPageLocation(tree, user.id),
+          location: getPageLocation(tree, user.id, [], user.groupRoles),
         });
       }
       pages.sort(
@@ -221,7 +243,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     const { id: workspaceId, user } = request.workspace;
     const tree = await getPageTree(workspaceId, pageId);
     const page = tree.at(-1);
-    const role = extractNodeRole(tree, user.id);
+    const role = extractNodeRole(tree, user.id, user.groupRoles);
     const shares = await getSharedPageGrants(tree, user.id);
     const shareRole = resolveSharedPageRole(shares);
     if (page?.type !== 'page' || (!role && !shareRole)) {
@@ -324,7 +346,19 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         : [];
     return {
       name: page.name,
-      location: getPageLocation(tree, user.id, shares),
+      location: getPageLocation(tree, user.id, shares, user.groupRoles),
+      groupSources: (await getUserGroupGrants(workspaceId, user.id))
+        .filter(
+          (grant) =>
+            (grant.type === 'space' && tree[0]?.id === grant.target_id) ||
+            (grant.type === 'page' &&
+              getPageAncestors(tree).includes(grant.target_id))
+        )
+        .map((grant) => ({
+          groupId: grant.group_id,
+          name: grant.name,
+          role: grant.role,
+        })),
       content: body,
       revision: document?.revision ?? null,
       canEdit:
@@ -487,7 +521,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       const { pageId, databaseId } = request.params;
       const { id: workspaceId, user } = request.workspace;
       const tree = await getPageTree(workspaceId, pageId);
-      const role = extractNodeRole(tree, user.id);
+      const role = extractNodeRole(tree, user.id, user.groupRoles);
       const shareRole = await getSharedPageRole(tree, user.id);
       const unavailable = () =>
         reply.code(404).send({
@@ -525,7 +559,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         });
       const destination = await getPageTree(workspaceId, pageId);
       if (
-        !extractNodeRole(destination, user.id) &&
+        !extractNodeRole(destination, user.id, user.groupRoles) &&
         !(await getSharedPageRole(destination, user.id))
       ) {
         return unavailable();
@@ -561,7 +595,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         return unavailable();
       const nodes = source.map(mapNode);
       const canReadSource =
-        extractNodeRole(nodes, user.id) ||
+        extractNodeRole(nodes, user.id, user.groupRoles) ||
         (nodes.at(-2)?.type === 'page' &&
           (await getSharedPageRole(nodes.slice(0, -1), user.id)));
       if (!canReadSource) return unavailable();
@@ -583,7 +617,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       const { id: workspaceId, user } = request.workspace;
       const role = extractNodeRole(
         await getPageTree(workspaceId, pageId),
-        user.id
+        user.id,
+        user.groupRoles
       );
       if (!role || !hasNodeRole(role, 'admin')) {
         return reply.code(404).send({
@@ -628,7 +663,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       const { id: workspaceId, user } = request.workspace;
       const role = extractNodeRole(
         await getPageTree(workspaceId, pageId),
-        user.id
+        user.id,
+        user.groupRoles
       );
       if (!role || !hasNodeRole(role, 'admin')) {
         return reply.code(404).send({
@@ -703,7 +739,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       const { pageId } = request.params;
       const role = extractNodeRole(
         await getPageTree(workspaceId, pageId),
-        user.id
+        user.id,
+        user.groupRoles
       );
       if (role !== 'admin')
         return reply.code(404).send({
@@ -738,7 +775,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       const { pageId } = request.params;
       const role = extractNodeRole(
         await getPageTree(workspaceId, pageId),
-        user.id
+        user.id,
+        user.groupRoles
       );
       if (role !== 'admin')
         return reply.code(404).send({
@@ -769,7 +807,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       const { id: workspaceId, user } = request.workspace;
       const { pageId } = request.params;
       const tree = await getPageTree(workspaceId, pageId);
-      const role = extractNodeRole(tree, user.id);
+      const role = extractNodeRole(tree, user.id, user.groupRoles);
       const shareRole = await getSharedPageRole(tree, user.id);
       if (shareRole !== 'editor' && !(role && hasNodeRole(role, 'editor'))) {
         return reply.code(403).send({

@@ -20,6 +20,9 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
         sha: build.sha,
         ip: request.client.ip,
         pathPrefix: config.pathPrefix,
+        integrations: config.integrations?.bridge
+          ? { bridge: { baseUrl: config.integrations.bridge.baseUrl } }
+          : undefined,
         account: {
           google: config.account.google.enabled
             ? {

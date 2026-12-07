@@ -22,8 +22,11 @@ import { DocumentUpdateMutationHandler } from './documents/document-update';
 import { FileCreateMutationHandler } from './files/file-create';
 import { FileDownloadMutationHandler } from './files/file-download';
 import { TempFileCreateMutationHandler } from './files/temp-file-create';
+import { GroupManageMutationHandler } from './groups';
 import { MessageCreateMutationHandler } from './messages/message-create';
+import { CanvasUpdateMutationHandler } from './nodes/canvas-update';
 import { BoardCardReorderMutationHandler } from './nodes/board-card-reorder';
+import { ContentReviewMutationHandler } from './nodes/content-review';
 import { NodeCollaboratorCreateMutationHandler } from './nodes/node-collaborator-create';
 import { NodeCollaboratorDeleteMutationHandler } from './nodes/node-collaborator-delete';
 import { NodeCollaboratorUpdateMutationHandler } from './nodes/node-collaborator-update';
@@ -57,6 +60,7 @@ export const buildMutationHandlerMap = (
   app: AppService
 ): MutationHandlerMap => {
   return {
+    'group.manage': new GroupManageMutationHandler(app),
     'email.login': new EmailLoginMutationHandler(app),
     'email.register': new EmailRegisterMutationHandler(app),
     'email.verify': new EmailVerifyMutationHandler(app),
@@ -64,8 +68,10 @@ export const buildMutationHandlerMap = (
     'node.delete': new NodeDeleteMutationHandler(app),
     'node.create': new NodeCreateMutationHandler(app),
     'node.update': new NodeUpdateMutationHandler(app),
+    'content.review': new ContentReviewMutationHandler(app),
     'page.share': new PageShareMutationHandler(app),
     'page.invitation.accept': new PageInvitationAcceptHandler(app),
+    'canvas.update': new CanvasUpdateMutationHandler(app),
     'board.card.reorder': new BoardCardReorderMutationHandler(app),
     'table.order.update': new TableOrderUpdateMutationHandler(app),
     'record.field.set': new RecordFieldSetMutationHandler(app),

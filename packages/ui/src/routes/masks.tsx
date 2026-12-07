@@ -63,6 +63,18 @@ export const workspaceUsersRouteMask = createRouteMask({
   },
 });
 
+export const workspaceGroupsRouteMask = createRouteMask({
+  routeTree: routeTree,
+  from: '/workspace/$userId/groups',
+  to: '/$workspaceId/groups',
+  params: (ctx) => {
+    const workspace = collections.workspaces.get(ctx.userId);
+    return {
+      workspaceId: workspace?.workspaceId ?? 'unknown',
+    };
+  },
+});
+
 export const workspaceUploadsRouteMask = createRouteMask({
   routeTree: routeTree,
   from: '/workspace/$userId/uploads',
@@ -148,13 +160,25 @@ export const modalNodeRouteMask = createRouteMask({
   },
 });
 
+export const integrationsRouteMask = createRouteMask({
+  routeTree,
+  from: '/workspace/$userId/integrations',
+  to: '/$workspaceId/integrations',
+  params: (ctx) => ({
+    workspaceId:
+      collections.workspaces.get(ctx.userId)?.workspaceId ?? 'unknown',
+  }),
+});
+
 export const routeMasks = [
+  integrationsRouteMask,
   workspaceRouteMask,
   workspaceHomeRouteMask,
   nodeRouteMask,
   modalNodeRouteMask,
   workspaceSettingsRouteMask,
   workspaceUsersRouteMask,
+  workspaceGroupsRouteMask,
   workspaceUploadsRouteMask,
   workspaceDownloadsRouteMask,
   accountSettingsRouteMask,

@@ -61,6 +61,7 @@ export type NodeCounter = {
 };
 
 export type LocalNodeBase = {
+  hasDocument?: boolean;
   localRevision: string;
   serverRevision: string;
 };

@@ -8,6 +8,7 @@ import {
   type PageExportSnapshot,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import {
   canViewSharedPage,
@@ -29,7 +30,15 @@ export const canReadExportTree = async (
     (tree.at(-2)?.type !== 'database' || node.databaseId !== tree.at(-2)?.id)
   )
     return false;
-  const role = extractNodeRole(tree, userId);
+  const user = await database
+    .selectFrom('users')
+    .select('workspace_id')
+    .where('id', '=', userId)
+    .executeTakeFirst();
+  const groupRoles = user
+    ? await getUserSpaceGroupRoles(user.workspace_id, userId)
+    : {};
+  const role = extractNodeRole(tree, userId, groupRoles);
   if (role && hasNodeRole(role, 'viewer')) return true;
   if (node.type === 'page') return canViewSharedPage(tree, userId);
   if (node.type === 'database' && tree.at(-2)?.type === 'page')

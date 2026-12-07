@@ -197,6 +197,15 @@ export class SyncService {
     );
   }
 
+  public async revokeRoot(rootId: string): Promise<void> {
+    const synchronizers = this.rootSynchronizers.get(rootId);
+    if (!synchronizers) return;
+    this.rootSynchronizers.delete(rootId);
+    await Promise.all(
+      Object.values(synchronizers).map((synchronizer) => synchronizer.delete())
+    );
+  }
+
   private removeRootSynchronizers(rootId: string): void {
     const rootSynchronizers = this.rootSynchronizers.get(rootId);
     if (!rootSynchronizers) {

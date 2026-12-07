@@ -8,6 +8,7 @@ interface WorkspaceContext {
   accountId: string;
   userId: string;
   role: WorkspaceRole;
+  groupRoles?: Record<string, import('@colanode/core').NodeRole>;
   collections: Pick<WorkspaceCollections, keyof WorkspaceCollections>;
 }
 

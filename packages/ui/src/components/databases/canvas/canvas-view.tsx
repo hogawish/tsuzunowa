@@ -1,0 +1,80 @@
+import type { LocalDatabaseViewNode } from '@colanode/client/types';
+import { CanvasSurface } from '@colanode/ui/components/databases/canvas/canvas-surface';
+import { DatabaseRecordLink } from '@colanode/ui/components/databases/database-record-link';
+import { ViewFilterButton } from '@colanode/ui/components/databases/search/view-filter-button';
+import { ViewSearchBar } from '@colanode/ui/components/databases/search/view-search-bar';
+import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
+import { Button } from '@colanode/ui/components/ui/button';
+import { useDatabase } from '@colanode/ui/contexts/database';
+import { useDatabaseView } from '@colanode/ui/contexts/database-view';
+import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
+
+export const CanvasView = ({
+  viewNode,
+}: {
+  viewNode: LocalDatabaseViewNode;
+}) => {
+  const workspace = useWorkspace();
+  const database = useDatabase();
+  const view = useDatabaseView();
+  const result = useRecordsQuery(view.filters, view.sorts);
+  return (
+    <>
+      <div className="flex flex-row justify-between border-b">
+        <ViewTabs />
+        <ViewFilterButton />
+      </div>
+      <ViewSearchBar />
+      {result.isError ? (
+        <p role="alert">Could not load records.</p>
+      ) : !result.isReady ? (
+        <p role="status">Loading records…</p>
+      ) : (
+        <CanvasSurface
+          key={viewNode.id}
+          records={result.data.map((record) => ({
+            id: record.id,
+            name: record.name,
+            details: database.fields
+              .slice(0, 2)
+              .map((field) => {
+                const value = record.fields[field.id]?.value;
+                return `${field.name}: ${Array.isArray(value) ? value.join(', ') : (value ?? '—')}`;
+              })
+              .join(' · '),
+          }))}
+          canvas={viewNode.canvas}
+          canEdit={database.canEdit && !database.isLocked && !database.shared}
+          onChange={async (operation) => {
+            const response = await window.colanode.executeMutation({
+              type: 'canvas.update',
+              userId: workspace.userId,
+              databaseId: database.id,
+              viewId: view.id,
+              operation,
+            });
+            if (!response.success) throw new Error(response.error.message);
+          }}
+          renderLink={(record) => (
+            <DatabaseRecordLink
+              recordId={record.id}
+              className="underline-offset-4 hover:underline"
+            >
+              {record.name || 'Unnamed'}
+            </DatabaseRecordLink>
+          )}
+        />
+      )}
+      {result.hasNextPage && (
+        <Button
+          variant="outline"
+          onClick={() => void result.fetchNextPage()}
+          disabled={result.isFetchingNextPage}
+        >
+          Load more records
+        </Button>
+      )}
+    </>
+  );
+};

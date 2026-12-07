@@ -1,0 +1,261 @@
+import { randomBytes } from 'node:crypto';
+
+import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
+import { z } from 'zod/v4';
+
+import {
+  extractNodeRole,
+  groupActionSchema,
+  hasWorkspaceRole,
+  UserStatus,
+} from '@colanode/core';
+import { database } from '@colanode/server/data/database';
+import {
+  getUserGroupGrants,
+  publishGroupChanges,
+  reconcileGroupCollaborations,
+} from '@colanode/server/lib/groups';
+import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
+
+export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
+  instance.addHook('onRequest', async (_, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+  });
+  const canManageTarget = async (
+    workspaceId: string,
+    userId: string,
+    targetId: string
+  ) => {
+    const rows = await fetchNodeTree(targetId);
+    const target = rows.at(-1);
+    return (
+      target?.workspace_id === workspaceId &&
+      rows.every((row) => row.workspace_id === workspaceId) &&
+      (target.type === 'space' || target.type === 'page') &&
+      extractNodeRole(rows.map(mapNode), userId) === 'admin'
+    );
+  };
+  instance.get('/', async (request, reply) => {
+    const { id: workspaceId, user } = request.workspace;
+    if (!hasWorkspaceRole(user.role, 'admin'))
+      return reply
+        .code(403)
+        .send({ message: 'Only workspace administrators can manage groups.' });
+    const [groups, memberships, users] = await Promise.all([
+      database
+        .selectFrom('workspace_groups')
+        .select(['id', 'name', 'description'])
+        .where('workspace_id', '=', workspaceId)
+        .orderBy('name')
+        .orderBy('id')
+        .execute(),
+      database
+        .selectFrom('workspace_group_members')
+        .select(['group_id', 'user_id'])
+        .where('workspace_id', '=', workspaceId)
+        .execute(),
+      database
+        .selectFrom('users')
+        .select(['id', 'name'])
+        .where('workspace_id', '=', workspaceId)
+        .where('status', '=', UserStatus.Active)
+        .where('role', '!=', 'none')
+        .execute(),
+    ]);
+    return {
+      groups: groups.map((group) => ({
+        ...group,
+        members: memberships
+          .filter((row) => row.group_id === group.id)
+          .flatMap((row) => {
+            const member = users.find((u) => u.id === row.user_id);
+            return member ? [{ userId: member.id, name: member.name }] : [];
+          }),
+      })),
+    };
+  });
+  instance.get('/mine', async (request) => {
+    const { id, user } = request.workspace;
+    return { grants: await getUserGroupGrants(id, user.id) };
+  });
+  instance.get(
+    '/targets/:targetId',
+    {
+      schema: {
+        params: z.object({ workspaceId: z.string(), targetId: z.string() }),
+      },
+    },
+    async (request, reply) => {
+      const { id: workspaceId, user } = request.workspace;
+      if (
+        !(await canManageTarget(workspaceId, user.id, request.params.targetId))
+      )
+        return reply
+          .code(404)
+          .send({ message: 'Access management is unavailable.' });
+      const [groups, grants] = await Promise.all([
+        database
+          .selectFrom('workspace_groups')
+          .select(['id', 'name'])
+          .where('workspace_id', '=', workspaceId)
+          .orderBy('name')
+          .orderBy('id')
+          .execute(),
+        database
+          .selectFrom('workspace_group_grants as grant')
+          .innerJoin('workspace_groups as group', 'group.id', 'grant.group_id')
+          .select(['grant.group_id as groupId', 'group.name', 'grant.role'])
+          .where('grant.workspace_id', '=', workspaceId)
+          .where('group.workspace_id', '=', workspaceId)
+          .where('grant.target_id', '=', request.params.targetId)
+          .execute(),
+      ]);
+      return { groups, grants };
+    }
+  );
+  instance.post(
+    '/manage',
+    { schema: { body: groupActionSchema } },
+    async (request, reply) => {
+      const { id: workspaceId, user } = request.workspace;
+      const action = request.body;
+      const grantAction =
+        action.action === 'grant.set' || action.action === 'grant.remove';
+      if (!grantAction && !hasWorkspaceRole(user.role, 'admin'))
+        return reply.code(403).send({
+          message: 'Only workspace administrators can manage groups.',
+        });
+      if (
+        grantAction &&
+        !(await canManageTarget(workspaceId, user.id, action.targetId))
+      )
+        return reply
+          .code(404)
+          .send({ message: 'Access management is unavailable.' });
+      const outcome = await database.transaction().execute(async (trx) => {
+        await trx
+          .selectFrom('workspaces')
+          .select('id')
+          .where('id', '=', workspaceId)
+          .forUpdate()
+          .executeTakeFirstOrThrow();
+        let groupId: string;
+        if (action.action === 'create') {
+          groupId = randomBytes(15).toString('hex');
+          await trx
+            .insertInto('workspace_groups')
+            .values({
+              id: groupId,
+              workspace_id: workspaceId,
+              name: action.name,
+              description: action.description,
+              created_by: user.id,
+              updated_by: user.id,
+            })
+            .execute();
+        } else {
+          groupId = action.groupId;
+          const group = await trx
+            .selectFrom('workspace_groups')
+            .select('id')
+            .where('id', '=', groupId)
+            .where('workspace_id', '=', workspaceId)
+            .executeTakeFirst();
+          if (!group) return null;
+          switch (action.action) {
+            case 'update':
+              await trx
+                .updateTable('workspace_groups')
+                .set({
+                  name: action.name,
+                  description: action.description,
+                  updated_by: user.id,
+                  updated_at: new Date(),
+                })
+                .where('id', '=', groupId)
+                .where('workspace_id', '=', workspaceId)
+                .execute();
+              break;
+            case 'delete':
+              await trx
+                .deleteFrom('workspace_groups')
+                .where('id', '=', groupId)
+                .where('workspace_id', '=', workspaceId)
+                .execute();
+              break;
+            case 'member.add': {
+              const member = await trx
+                .selectFrom('users')
+                .select('id')
+                .where('id', '=', action.targetUserId)
+                .where('workspace_id', '=', workspaceId)
+                .where('status', '=', UserStatus.Active)
+                .where('role', '!=', 'none')
+                .executeTakeFirst();
+              if (!member) return null;
+              await trx
+                .insertInto('workspace_group_members')
+                .values({
+                  workspace_id: workspaceId,
+                  group_id: groupId,
+                  user_id: member.id,
+                  created_by: user.id,
+                })
+                .onConflict((oc) =>
+                  oc.columns(['group_id', 'user_id']).doNothing()
+                )
+                .execute();
+              break;
+            }
+            case 'member.remove':
+              await trx
+                .deleteFrom('workspace_group_members')
+                .where('workspace_id', '=', workspaceId)
+                .where('group_id', '=', groupId)
+                .where('user_id', '=', action.targetUserId)
+                .execute();
+              break;
+            case 'grant.set':
+              await trx
+                .insertInto('workspace_group_grants')
+                .values({
+                  workspace_id: workspaceId,
+                  group_id: groupId,
+                  target_id: action.targetId,
+                  role: action.role,
+                  created_by: user.id,
+                })
+                .onConflict((oc) =>
+                  oc
+                    .columns(['group_id', 'target_id'])
+                    .doUpdateSet({ role: action.role })
+                )
+                .execute();
+              break;
+            case 'grant.remove':
+              await trx
+                .deleteFrom('workspace_group_grants')
+                .where('workspace_id', '=', workspaceId)
+                .where('group_id', '=', groupId)
+                .where('target_id', '=', action.targetId)
+                .execute();
+              break;
+          }
+        }
+        const changed = await reconcileGroupCollaborations(
+          trx,
+          workspaceId,
+          user.id
+        );
+        return { groupId, changed };
+      });
+      if (!outcome)
+        return reply
+          .code(404)
+          .send({ message: 'Group or member is unavailable.' });
+      publishGroupChanges(workspaceId, outcome.changed);
+      return { groupId: outcome.groupId };
+    }
+  );
+  done();
+};

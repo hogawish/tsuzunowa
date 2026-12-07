@@ -9,6 +9,7 @@ import {
   DatabaseSchema,
   SelectCollaboration,
 } from '@colanode/server/data/schema';
+import { strongestRole } from '@colanode/server/lib/groups';
 
 type CollaboratorChangeResult = {
   addedCollaborators: Record<string, NodeRole>;
@@ -63,6 +64,13 @@ export const applyCollaboratorUpdates = async (
   for (const [collaboratorId, role] of Object.entries(
     updateResult.addedCollaborators
   )) {
+    const group = await transaction
+      .selectFrom('collaborations')
+      .select('group_role')
+      .where('node_id', '=', nodeId)
+      .where('collaborator_id', '=', collaboratorId)
+      .executeTakeFirst();
+    const effectiveRole = strongestRole(role, group?.group_role)!;
     const createdCollaboration = await transaction
       .insertInto('collaborations')
       .returningAll()
@@ -70,13 +78,13 @@ export const applyCollaboratorUpdates = async (
         collaborator_id: collaboratorId,
         node_id: nodeId,
         workspace_id: workspaceId,
-        role,
+        role: effectiveRole,
         created_at: new Date(),
         created_by: userId,
       })
       .onConflict((oc) =>
         oc.columns(['collaborator_id', 'node_id']).doUpdateSet({
-          role,
+          role: effectiveRole,
           updated_at: new Date(),
           updated_by: userId,
           deleted_at: null,
@@ -95,11 +103,18 @@ export const applyCollaboratorUpdates = async (
   for (const [collaboratorId, role] of Object.entries(
     updateResult.updatedCollaborators
   )) {
+    const group = await transaction
+      .selectFrom('collaborations')
+      .select('group_role')
+      .where('node_id', '=', nodeId)
+      .where('collaborator_id', '=', collaboratorId)
+      .executeTakeFirst();
+    const effectiveRole = strongestRole(role, group?.group_role)!;
     const updatedCollaboration = await transaction
       .updateTable('collaborations')
       .returningAll()
       .set({
-        role,
+        role: effectiveRole,
         updated_at: new Date(),
         updated_by: userId,
         deleted_at: null,
@@ -119,6 +134,34 @@ export const applyCollaboratorUpdates = async (
   const removedCollaboratorIds = Object.keys(updateResult.removedCollaborators);
 
   if (removedCollaboratorIds.length > 0) {
+    const retained = await transaction
+      .selectFrom('collaborations')
+      .selectAll()
+      .where('node_id', '=', nodeId)
+      .where('collaborator_id', 'in', removedCollaboratorIds)
+      .where('group_role', 'is not', null)
+      .execute();
+    for (const row of retained) {
+      const updated = await transaction
+        .updateTable('collaborations')
+        .set({
+          role: row.group_role!,
+          deleted_at: null,
+          deleted_by: null,
+          updated_at: new Date(),
+          updated_by: userId,
+        })
+        .where('node_id', '=', nodeId)
+        .where('collaborator_id', '=', row.collaborator_id)
+        .returningAll()
+        .executeTakeFirstOrThrow();
+      updatedCollaborations.push(updated);
+    }
+    const trulyRemovedIds = removedCollaboratorIds.filter(
+      (id) => !retained.some((row) => row.collaborator_id === id)
+    );
+    if (!trulyRemovedIds.length)
+      return { createdCollaborations, updatedCollaborations };
     const removedCollaborations = await transaction
       .updateTable('collaborations')
       .returningAll()
@@ -126,11 +169,11 @@ export const applyCollaboratorUpdates = async (
         deleted_at: new Date(),
         deleted_by: userId,
       })
-      .where('collaborator_id', 'in', removedCollaboratorIds)
+      .where('collaborator_id', 'in', trulyRemovedIds)
       .where('node_id', '=', nodeId)
       .execute();
 
-    if (removedCollaborations.length !== removedCollaboratorIds.length) {
+    if (removedCollaborations.length !== trulyRemovedIds.length) {
       throw new Error('Failed to remove collaborations');
     }
 

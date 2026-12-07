@@ -22,6 +22,7 @@ export const SpaceContainer = ({ space, role }: SpaceContainerProps) => {
   const canDelete = hasNodeRole(role, 'admin');
 
   const handleSubmit = (values: SpaceFormValues) => {
+    if (!canEdit) return;
     const nodes = workspace.collections.nodes;
     if (!nodes.has(space.id)) {
       return;
@@ -46,6 +47,11 @@ export const SpaceContainer = ({ space, role }: SpaceContainerProps) => {
           <h2 className="text-2xl font-semibold tracking-tight">General</h2>
           <Separator className="mt-3" />
         </div>
+        {!canEdit && (
+          <p className="text-sm text-muted-foreground">
+            Only Space administrators can change these settings.
+          </p>
+        )}
         <SpaceForm
           values={{
             name: space.name,

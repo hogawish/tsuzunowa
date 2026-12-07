@@ -50,7 +50,8 @@ export const TableBulkActions = ({
     (record) =>
       record.createdBy === workspace.userId ||
       hasNodeRole(
-        extractNodeRole(record, workspace.userId) ?? database.role,
+        extractNodeRole(record, workspace.userId, workspace.groupRoles) ??
+          database.role,
         'editor'
       )
   );
@@ -58,7 +59,8 @@ export const TableBulkActions = ({
     (record) =>
       record.createdBy === workspace.userId ||
       hasNodeRole(
-        extractNodeRole(record, workspace.userId) ?? database.role,
+        extractNodeRole(record, workspace.userId, workspace.groupRoles) ??
+          database.role,
         'admin'
       )
   );

@@ -9,6 +9,7 @@ import type {
   PageShareViewer,
 } from '@colanode/client/mutations';
 import { collections } from '@colanode/ui/collections';
+import { GroupAccess } from '@colanode/ui/components/collaborators/group-access';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Dialog,
@@ -262,6 +263,7 @@ export const PageShareDialog = ({ pageId, onClose }: PageShareDialogProps) => {
             ))}
           </ul>
         )}
+        <GroupAccess targetId={pageId} />
       </DialogContent>
     </Dialog>
   );

@@ -1,5 +1,30 @@
 import { z } from 'zod/v4';
 
+// These URLs are public connection information, never credential containers.
+export const bridgeBaseUrlSchema = z
+  .string()
+  .trim()
+  .url()
+  .refine((value) => {
+    if (!URL.canParse(value)) return false;
+    const url = new URL(value);
+    return (
+      ['http:', 'https:'].includes(url.protocol) &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash
+    );
+  }, 'Use an HTTP(S) Bridge base URL without credentials, query parameters or a fragment.');
+
+export const serverIntegrationsConfigSchema = z.object({
+  bridge: z.object({ baseUrl: bridgeBaseUrlSchema }).optional(),
+});
+
+export type ServerIntegrationsConfig = z.infer<
+  typeof serverIntegrationsConfigSchema
+>;
+
 export const serverGoogleConfigSchema = z.discriminatedUnion('enabled', [
   z.object({
     enabled: z.literal(true),
@@ -22,6 +47,7 @@ export const serverConfigSchema = z.object({
   ip: z.string().nullable().optional(),
   pathPrefix: z.string().nullable().optional(),
   account: serverAccountConfigSchema.nullable().optional(),
+  integrations: serverIntegrationsConfigSchema.optional(),
 });
 
 export type ServerConfig = z.infer<typeof serverConfigSchema>;

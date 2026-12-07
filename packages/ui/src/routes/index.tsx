@@ -25,10 +25,18 @@ import {
   workspaceDownloadsRoute,
 } from '@colanode/ui/routes/workspace/downloads';
 import {
+  workspaceGroupsRoute,
+  workspaceGroupsMaskRoute,
+} from '@colanode/ui/routes/workspace/groups';
+import {
   workspaceHomeMaskRoute,
   workspaceHomeRoute,
 } from '@colanode/ui/routes/workspace/home';
 import { infoMaskRoute, infoRoute } from '@colanode/ui/routes/workspace/info';
+import {
+  integrationsMaskRoute,
+  integrationsRoute,
+} from '@colanode/ui/routes/workspace/integrations';
 import {
   logoutMaskRoute,
   logoutRoute,
@@ -74,10 +82,12 @@ export const routeTree = rootRoute.addChildren([
     workspaceDownloadsRoute,
     workspaceUploadsRoute,
     workspaceUsersRoute,
+    workspaceGroupsRoute,
     workspaceSettingsRoute,
     accountSettingsRoute,
     logoutRoute,
     infoRoute,
+    integrationsRoute,
     appAppearanceRoute,
   ]),
   workspaceMaskRoute.addChildren([
@@ -88,11 +98,13 @@ export const routeTree = rootRoute.addChildren([
     sharedDatabaseMaskRoute,
     workspaceSettingsMaskRoute,
     workspaceUsersMaskRoute,
+    workspaceGroupsMaskRoute,
     workspaceUploadsMaskRoute,
     workspaceDownloadsMaskRoute,
     accountSettingsMaskRoute,
     logoutMaskRoute,
     infoMaskRoute,
+    integrationsMaskRoute,
     appAppearanceMaskRoute,
   ]),
 ]);

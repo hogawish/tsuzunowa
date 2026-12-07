@@ -33,6 +33,14 @@ export const Document = ({ node, canEdit, autoFocus }: DocumentProps) => {
   const state = documentStateQuery.data ?? null;
   const updates = documentUpdatesQuery.data ?? [];
 
+  if (node.hasDocument && !state && updates.length === 0) {
+    return (
+      <p role="status" className="text-sm text-muted-foreground">
+        Syncing saved content…
+      </p>
+    );
+  }
+
   return (
     <DocumentEditor
       key={node.id}

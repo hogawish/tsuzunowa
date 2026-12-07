@@ -11,6 +11,7 @@ export type SyncNodeUpdateData = {
   rootId: string;
   workspaceId: string;
   revision: string;
+  hasDocument?: boolean;
   data: string;
   createdAt: string;
   createdBy: string;

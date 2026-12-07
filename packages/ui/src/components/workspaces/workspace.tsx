@@ -6,12 +6,14 @@ import { WorkspaceLayout } from '@colanode/ui/components/workspaces/workspace-la
 import { WorkspaceLocationTracker } from '@colanode/ui/components/workspaces/workspace-location-tracker';
 import { WorkspaceNotFound } from '@colanode/ui/components/workspaces/workspace-not-found';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
+import { useGroupRoles } from '@colanode/ui/hooks/use-group-roles';
 
 interface WorkspaceProps {
   userId: string;
 }
 
 export const Workspace = ({ userId }: WorkspaceProps) => {
+  const groupRoles = useGroupRoles(userId);
   const workspaceQuery = useLiveQuery(
     (q) =>
       q
@@ -62,6 +64,7 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
           workspaceId: workspaceId,
           userId,
           role,
+          groupRoles,
           collections: collections.workspace(userId),
         }}
       >

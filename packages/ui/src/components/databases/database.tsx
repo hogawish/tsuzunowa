@@ -20,7 +20,8 @@ export const Database = ({
 }: DatabaseProps) => {
   const workspace = useWorkspace();
 
-  const canEdit = !shared && hasNodeRole(role, 'editor');
+  const canEdit =
+    !shared && !database.publicationId && hasNodeRole(role, 'editor');
   const isLocked = database.locked ?? false;
   const canCreateRecord = canEdit;
 

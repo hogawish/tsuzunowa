@@ -38,6 +38,7 @@ interface PageSettingsProps {
 }
 
 export const PageSettings = ({ page, role }: PageSettingsProps) => {
+  const [menuOpen, setMenuOpen] = useState(false);
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
   const [showDeleteDialog, setShowDeleteModal] = useState(false);
 
@@ -53,124 +54,144 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
 
   return (
     <Fragment>
-      <DropdownMenu>
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen} modal={false}>
         <DropdownMenuTrigger asChild>
-          <button type="button" aria-label="Page settings">
+          <button
+            type="button"
+            aria-label="Page settings"
+            className="inline-flex size-8 items-center justify-center rounded-md hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
             <Settings className="size-4 cursor-pointer text-muted-foreground hover:text-foreground" />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent side="bottom" className="mr-2 w-80">
-          <DropdownMenuLabel>{page.name}</DropdownMenuLabel>
-          <PageExportMenuItem />
-          {canEdit && (
-            <DropdownMenuItem onSelect={() => setShowImport(true)}>
-              <Upload className="size-4" /> Import from Notion
-            </DropdownMenuItem>
-          )}
-          {canShare && (
-            <DropdownMenuItem onSelect={() => setShowShareDialog(true)}>
-              <Share2 className="size-4" /> Share page
-            </DropdownMenuItem>
-          )}
-          {app.type === 'web' && (
+        {!showShareDialog && (
+          <DropdownMenuContent
+            side="bottom"
+            className="mr-2 w-80"
+            onCloseAutoFocus={(event) => {
+              if (showShareDialog) event.preventDefault();
+            }}
+          >
+            <DropdownMenuLabel>{page.name}</DropdownMenuLabel>
+            <PageExportMenuItem />
+            {canEdit && (
+              <DropdownMenuItem onSelect={() => setShowImport(true)}>
+                <Upload className="size-4" /> Import from Notion
+              </DropdownMenuItem>
+            )}
+            {canShare && (
+              <DropdownMenuItem
+                onSelect={() => {
+                  setMenuOpen(false);
+                  setShowShareDialog(true);
+                }}
+              >
+                <Share2 className="size-4" /> Share page
+              </DropdownMenuItem>
+            )}
+            {app.type === 'web' && (
+              <DropdownMenuItem
+                onSelect={async () => {
+                  try {
+                    const link = new URL(
+                      `/${workspaceId}/shared/${page.id}`,
+                      window.location.origin
+                    );
+                    await navigator.clipboard.writeText(link.href);
+                    toast.success('Page link copied');
+                  } catch {
+                    toast.error('Could not copy the page link.');
+                  }
+                }}
+              >
+                <Link2 className="size-4" /> Copy page link
+              </DropdownMenuItem>
+            )}
+            <DropdownMenuSeparator />
+            {canEdit && (
+              <DropdownMenuItem onSelect={() => setShowUnusedImages(true)}>
+                <Images className="size-4" /> Unused images
+              </DropdownMenuItem>
+            )}
             <DropdownMenuItem
-              onSelect={async () => {
-                try {
-                  const link = new URL(
-                    `/${workspaceId}/shared/${page.id}`,
-                    window.location.origin
-                  );
-                  await navigator.clipboard.writeText(link.href);
-                  toast.success('Page link copied');
-                } catch {
-                  toast.error('Could not copy the page link.');
+              className="flex items-center gap-2 cursor-pointer"
+              onClick={() => {
+                if (!canEdit) {
+                  return;
                 }
+
+                setShowUpdateDialog(true);
+              }}
+              disabled={!canEdit}
+            >
+              <LetterText className="size-4" />
+              Rename
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              className="flex items-center gap-2 cursor-pointer"
+              disabled={!canEdit}
+              onClick={() => {
+                if (!canEdit) {
+                  return;
+                }
+
+                setShowUpdateDialog(true);
               }}
             >
-              <Link2 className="size-4" /> Copy page link
+              <Image className="size-4" />
+              Update icon
             </DropdownMenuItem>
-          )}
-          <DropdownMenuSeparator />
-          {canEdit && (
-            <DropdownMenuItem onSelect={() => setShowUnusedImages(true)}>
-              <Images className="size-4" /> Unused images
+            <DropdownMenuItem
+              className="flex items-center gap-2 cursor-pointer"
+              disabled
+            >
+              <Copy className="size-4" />
+              Duplicate
             </DropdownMenuItem>
-          )}
-          <DropdownMenuItem
-            className="flex items-center gap-2 cursor-pointer"
-            onClick={() => {
-              if (!canEdit) {
-                return;
-              }
+            <DropdownMenuItem
+              className="flex items-center gap-2 cursor-pointer"
+              onClick={() => {
+                if (!canDelete) {
+                  return;
+                }
 
-              setShowUpdateDialog(true);
-            }}
-            disabled={!canEdit}
-          >
-            <LetterText className="size-4" />
-            Rename
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            className="flex items-center gap-2 cursor-pointer"
-            disabled={!canEdit}
-            onClick={() => {
-              if (!canEdit) {
-                return;
-              }
-
-              setShowUpdateDialog(true);
-            }}
-          >
-            <Image className="size-4" />
-            Update icon
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            className="flex items-center gap-2 cursor-pointer"
-            disabled
-          >
-            <Copy className="size-4" />
-            Duplicate
-          </DropdownMenuItem>
-          <DropdownMenuItem
-            className="flex items-center gap-2 cursor-pointer"
-            onClick={() => {
-              if (!canDelete) {
-                return;
-              }
-
-              setShowDeleteModal(true);
-            }}
-            disabled={!canDelete}
-          >
-            <Trash2 className="size-4" />
-            Delete
-          </DropdownMenuItem>
-          <DropdownMenuSeparator />
-          <DropdownMenuLabel>Created by</DropdownMenuLabel>
-          <DropdownMenuItem>
-            <NodeCollaboratorAudit
-              collaboratorId={page.createdBy}
-              date={page.createdAt}
-            />
-          </DropdownMenuItem>
-          {page.updatedBy && page.updatedAt && (
-            <Fragment>
-              <DropdownMenuSeparator />
-              <DropdownMenuLabel>Last updated by</DropdownMenuLabel>
-              <DropdownMenuItem>
-                <NodeCollaboratorAudit
-                  collaboratorId={page.updatedBy}
-                  date={page.updatedAt}
-                />
-              </DropdownMenuItem>
-            </Fragment>
-          )}
-        </DropdownMenuContent>
+                setShowDeleteModal(true);
+              }}
+              disabled={!canDelete}
+            >
+              <Trash2 className="size-4" />
+              Delete
+            </DropdownMenuItem>
+            <DropdownMenuSeparator />
+            <DropdownMenuLabel>Created by</DropdownMenuLabel>
+            <DropdownMenuItem>
+              <NodeCollaboratorAudit
+                collaboratorId={page.createdBy}
+                date={page.createdAt}
+              />
+            </DropdownMenuItem>
+            {page.updatedBy && page.updatedAt && (
+              <Fragment>
+                <DropdownMenuSeparator />
+                <DropdownMenuLabel>Last updated by</DropdownMenuLabel>
+                <DropdownMenuItem>
+                  <NodeCollaboratorAudit
+                    collaboratorId={page.updatedBy}
+                    date={page.updatedAt}
+                  />
+                </DropdownMenuItem>
+              </Fragment>
+            )}
+          </DropdownMenuContent>
+        )}
       </DropdownMenu>
       {showShareDialog && (
         <PageShareDialog
           pageId={page.id}
-          onClose={() => setShowShareDialog(false)}
+          onClose={() => {
+            setMenuOpen(false);
+            setShowShareDialog(false);
+          }}
         />
       )}
       {showUnusedImages && (

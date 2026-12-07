@@ -29,6 +29,7 @@ export * from './synchronizers';
 export * from './lib/nodes';
 export * from './lib/texts';
 export * from './lib/permissions';
+export * from './types/groups';
 export * from './types/api';
 export * from './lib/debugger';
 export * from './types/crdt';
@@ -39,3 +40,6 @@ export * from './types/build';
 export * from './lib/servers';
 export * from './types/auth';
 export * from './types/page-export';
+
+export * from './registry/nodes/database-canvas';
+export * from './registry/content-review';

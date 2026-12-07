@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 
 import { LocalSpaceNode } from '@colanode/client/types';
+import { extractNodeRole } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { SidebarHeader } from '@colanode/ui/components/layouts/sidebars/sidebar-header';
 import { SidebarSharedPages } from '@colanode/ui/components/layouts/sidebars/sidebar-shared-pages';
@@ -210,7 +211,9 @@ const WorkspaceSpaces = () => {
 
   const spaces = spaceListQuery.data
     .map((node) => node as LocalSpaceNode)
-    .filter((space) => space.collaborators[workspace.userId]);
+    .filter((space) =>
+      extractNodeRole(space, workspace.userId, workspace.groupRoles)
+    );
   const memberIds = new Set(
     spaces.flatMap((space) => Object.keys(space.collaborators))
   );

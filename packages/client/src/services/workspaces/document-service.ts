@@ -61,6 +61,7 @@ export class DocumentService {
       user: {
         id: this.workspace.userId,
         role: this.workspace.role,
+        groupRoles: this.workspace.collaborations.getGroupRoles(),
         accountId: this.workspace.accountId,
         workspaceId: this.workspace.workspaceId,
       },
@@ -879,7 +880,7 @@ export class DocumentService {
         });
       }
     } else {
-      const { createdDocument, createdNodeReferences } =
+      const { createdDocument, createdState, createdNodeReferences } =
         await this.workspace.database.transaction().execute(async (trx) => {
           const createdDocument = await trx
             .insertInto('documents')
@@ -930,7 +931,7 @@ export class DocumentService {
             mentionChanges
           );
 
-          return { createdDocument, createdNodeReferences };
+          return { createdDocument, createdState, createdNodeReferences };
         });
 
       if (!createdDocument) {
@@ -945,6 +946,16 @@ export class DocumentService {
           accountId: this.workspace.accountId,
         },
         document: mapDocument(createdDocument),
+      });
+
+      eventBus.publish({
+        type: 'document.state.updated',
+        workspace: {
+          workspaceId: this.workspace.workspaceId,
+          userId: this.workspace.userId,
+          accountId: this.workspace.accountId,
+        },
+        documentState: mapDocumentState(createdState),
       });
 
       for (const createdNodeReference of createdNodeReferences) {

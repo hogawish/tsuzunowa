@@ -27,7 +27,11 @@ export const messageModel: NodeModel = {
       return false;
     }
 
-    const role = extractNodeRole(context.tree, context.user.id);
+    const role = extractNodeRole(
+      context.tree,
+      context.user.id,
+      context.user.groupRoles
+    );
     if (!role) {
       return false;
     }
@@ -39,7 +43,11 @@ export const messageModel: NodeModel = {
       return false;
     }
 
-    const role = extractNodeRole(context.tree, context.user.id);
+    const role = extractNodeRole(
+      context.tree,
+      context.user.id,
+      context.user.groupRoles
+    );
     if (!role) {
       return false;
     }
@@ -54,7 +62,11 @@ export const messageModel: NodeModel = {
       return false;
     }
 
-    const role = extractNodeRole(context.tree, context.user.id);
+    const role = extractNodeRole(
+      context.tree,
+      context.user.id,
+      context.user.groupRoles
+    );
     if (!role) {
       return false;
     }
@@ -68,7 +80,11 @@ export const messageModel: NodeModel = {
       return false;
     }
 
-    const role = extractNodeRole(context.tree, context.user.id);
+    const role = extractNodeRole(
+      context.tree,
+      context.user.id,
+      context.user.groupRoles
+    );
     if (!role) {
       return false;
     }

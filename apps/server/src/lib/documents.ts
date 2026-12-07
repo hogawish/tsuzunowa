@@ -165,6 +165,7 @@ const tryUpdateDocumentFromMutation = async (
     user: {
       id: workspace.user.id,
       role: workspace.user.role,
+      groupRoles: workspace.user.groupRoles,
       workspaceId: workspace.id,
       accountId: workspace.user.accountId,
     },
@@ -312,6 +313,9 @@ const tryUpdateDocument = async (
   if (!node) {
     return { type: 'error', error: 'Node not found' };
   }
+
+  if ('publicationId' in node.attributes && node.attributes.publicationId)
+    return { type: 'error', error: 'Published versions are read-only.' };
 
   const model = getNodeModel(node.type);
   if (!model.documentSchema) {

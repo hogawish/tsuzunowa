@@ -19,10 +19,22 @@ export const createNodesCollection = (userId: string) => {
       rowUpdateMode: 'full',
       sync({ begin, write, commit, markReady }) {
         const known = new Map<string, LocalNode>();
+        const removed = new Set<string>();
         const remember = (node: LocalNode) => {
           const value = withRecordActivity(node, known.get(node.id));
           known.set(node.id, value);
           return value;
+        };
+        const upsert = (node: LocalNode) => {
+          if (removed.has(node.id)) return;
+          const current = known.get(node.id);
+          if (
+            current &&
+            BigInt(node.localRevision) < BigInt(current.localRevision)
+          )
+            return;
+          const exists = known.has(node.id);
+          write({ type: exists ? 'update' : 'insert', value: remember(node) });
         };
         window.colanode
           .executeQuery({
@@ -40,7 +52,7 @@ export const createNodesCollection = (userId: string) => {
           .then((nodes) => {
             begin();
             for (const node of nodes) {
-              write({ type: 'insert', value: remember(node) });
+              upsert(node);
             }
             commit();
             markReady();
@@ -51,8 +63,9 @@ export const createNodesCollection = (userId: string) => {
             event.type === 'node.created' &&
             event.workspace.userId === userId
           ) {
+            removed.delete(event.node.id);
             begin();
-            write({ type: 'insert', value: remember(event.node) });
+            upsert(event.node);
             commit();
           } else if (
             event.type === 'node.updated' &&
@@ -78,6 +91,7 @@ export const createNodesCollection = (userId: string) => {
             event.workspace.userId === userId
           ) {
             known.delete(event.node.id);
+            removed.add(event.node.id);
             begin();
             write({ type: 'delete', value: event.node });
             commit();
@@ -87,6 +101,7 @@ export const createNodesCollection = (userId: string) => {
         return {
           cleanup: () => {
             known.clear();
+            removed.clear();
             window.eventBus.unsubscribe(subscriptionId);
           },
           loadSubset: async (options) => {
@@ -102,7 +117,7 @@ export const createNodesCollection = (userId: string) => {
 
             begin();
             for (const node of nodes) {
-              write({ type: 'insert', value: remember(node) });
+              upsert(node);
             }
             commit();
           },

@@ -62,7 +62,11 @@ export const fileDownloadRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      const role = extractNodeRole(nodes, request.workspace.user.id);
+      const role = extractNodeRole(
+        nodes,
+        request.workspace.user.id,
+        request.workspace.user.groupRoles
+      );
       const allowedBySpace = role !== null && hasNodeRole(role, 'viewer');
       let allowedByPage = false;
       const parent = nodes.at(-2);

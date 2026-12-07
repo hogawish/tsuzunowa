@@ -1,0 +1,259 @@
+import { type Kysely, type Transaction } from 'kysely';
+
+import {
+  extractNodeRole,
+  type GroupRole,
+  type GroupRoles,
+  type Node,
+  type NodeRole,
+  type NodeAttributes,
+  UserStatus,
+  WorkspaceStatus,
+} from '@colanode/core';
+import { database } from '@colanode/server/data/database';
+import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { eventBus } from '@colanode/server/lib/event-bus';
+
+export const strongestRole = (
+  a: NodeRole | null | undefined,
+  b: NodeRole | null | undefined
+): NodeRole | null => {
+  const rank = { viewer: 1, collaborator: 2, editor: 3, admin: 4 };
+  return !a ? (b ?? null) : !b ? a : rank[a] >= rank[b] ? a : b;
+};
+
+// Authoritative grants, never the possibly delayed collaboration projection.
+export const getUserGroupGrants = async (
+  workspaceId: string,
+  userId: string,
+  db: Kysely<DatabaseSchema> = database
+) =>
+  db
+    .selectFrom('workspace_group_grants as grant')
+    .innerJoin('workspace_group_members as member', (join) =>
+      join
+        .onRef('member.group_id', '=', 'grant.group_id')
+        .onRef('member.workspace_id', '=', 'grant.workspace_id')
+    )
+    .innerJoin('workspace_groups as group', (join) =>
+      join
+        .onRef('group.id', '=', 'grant.group_id')
+        .onRef('group.workspace_id', '=', 'grant.workspace_id')
+    )
+    .innerJoin('users as user', (join) =>
+      join
+        .onRef('user.id', '=', 'member.user_id')
+        .onRef('user.workspace_id', '=', 'member.workspace_id')
+    )
+    .innerJoin('workspaces as workspace', 'workspace.id', 'grant.workspace_id')
+    .innerJoin('nodes as target', (join) =>
+      join
+        .onRef('target.id', '=', 'grant.target_id')
+        .onRef('target.workspace_id', '=', 'grant.workspace_id')
+    )
+    .select([
+      'grant.target_id',
+      'grant.role',
+      'grant.group_id',
+      'group.name',
+      'target.type',
+    ])
+    .where('grant.workspace_id', '=', workspaceId)
+    .where('member.user_id', '=', userId)
+    .where('user.status', '=', UserStatus.Active)
+    .where('user.role', '!=', 'none')
+    .where('workspace.status', '=', WorkspaceStatus.Active)
+    .execute();
+
+export const getUserSpaceGroupRoles = async (
+  workspaceId: string,
+  userId: string
+): Promise<GroupRoles> => {
+  const grants = await getUserGroupGrants(workspaceId, userId);
+  const roles: GroupRoles = {};
+  for (const grant of grants)
+    if (grant.type === 'space') {
+      roles[grant.target_id] = strongestRole(
+        roles[grant.target_id],
+        grant.role
+      ) as GroupRole;
+    }
+  return roles;
+};
+
+export const getGroupPageGrants = async (
+  workspaceId: string,
+  userId: string,
+  pageIds: string[]
+) => {
+  if (!pageIds.length) return [];
+  return (await getUserGroupGrants(workspaceId, userId))
+    .filter(
+      (grant) => grant.type === 'page' && pageIds.includes(grant.target_id)
+    )
+    .map((grant) => ({ page_id: grant.target_id, role: grant.role }));
+};
+
+export const canSyncRoot = async (
+  workspaceId: string,
+  userId: string,
+  rootId: string
+) => {
+  const member = await database
+    .selectFrom('users')
+    .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
+    .select('users.id')
+    .where('users.id', '=', userId)
+    .where('users.workspace_id', '=', workspaceId)
+    .where('users.status', '=', UserStatus.Active)
+    .where('users.role', '!=', 'none')
+    .where('workspaces.status', '=', WorkspaceStatus.Active)
+    .executeTakeFirst();
+  if (!member) return false;
+  const root = await database
+    .selectFrom('nodes')
+    .selectAll()
+    .where('id', '=', rootId)
+    .where('workspace_id', '=', workspaceId)
+    .executeTakeFirst();
+  if (!root) return false;
+  if (root.type === 'space') {
+    return (
+      extractNodeRole(
+        { ...root.attributes, id: root.id } as Node,
+        userId,
+        await getUserSpaceGroupRoles(workspaceId, userId)
+      ) !== null
+    );
+  }
+  const collaboration = await database
+    .selectFrom('collaborations')
+    .select('node_id')
+    .where('workspace_id', '=', workspaceId)
+    .where('collaborator_id', '=', userId)
+    .where('node_id', '=', rootId)
+    .where('deleted_at', 'is', null)
+    .executeTakeFirst();
+  return !!collaboration;
+};
+
+// Reconcile affected Space roots while the workspace group-management lock is held.
+// Direct grants remain authoritative in node attributes; they are never overwritten.
+export const reconcileGroupCollaborations = async (
+  trx: Transaction<DatabaseSchema>,
+  workspaceId: string,
+  actorId: string
+) => {
+  const [spaces, users, members, grants, existing] = await Promise.all([
+    trx
+      .selectFrom('nodes')
+      .select(['id', 'attributes'])
+      .where('workspace_id', '=', workspaceId)
+      .where('type', '=', 'space')
+      .execute(),
+    trx
+      .selectFrom('users')
+      .select(['id', 'role', 'status'])
+      .where('workspace_id', '=', workspaceId)
+      .execute(),
+    trx
+      .selectFrom('workspace_group_members')
+      .select(['group_id', 'user_id'])
+      .where('workspace_id', '=', workspaceId)
+      .execute(),
+    trx
+      .selectFrom('workspace_group_grants')
+      .select(['group_id', 'target_id', 'role'])
+      .where('workspace_id', '=', workspaceId)
+      .execute(),
+    trx
+      .selectFrom('collaborations')
+      .selectAll()
+      .where('workspace_id', '=', workspaceId)
+      .where('group_role', 'is not', null)
+      .execute(),
+  ]);
+  const changed: { nodeId: string; userId: string }[] = [];
+  for (const space of spaces) {
+    const attributes = space.attributes as NodeAttributes;
+    if (attributes.type !== 'space') continue;
+    for (const user of users) {
+      const current = existing.find(
+        (row) => row.node_id === space.id && row.collaborator_id === user.id
+      );
+      const active = user.status === UserStatus.Active && user.role !== 'none';
+      const groups = new Set(
+        members
+          .filter((row) => row.user_id === user.id)
+          .map((row) => row.group_id)
+      );
+      let groupRole: GroupRole | null = null;
+      if (active)
+        for (const grant of grants)
+          if (grant.target_id === space.id && groups.has(grant.group_id)) {
+            groupRole = strongestRole(groupRole, grant.role) as GroupRole;
+          }
+      if (!groupRole && !current) continue;
+      const role = strongestRole(
+        active ? attributes.collaborators[user.id] : null,
+        groupRole
+      );
+      if (!role) {
+        await trx
+          .updateTable('collaborations')
+          .set({
+            group_role: null,
+            deleted_at: new Date(),
+            deleted_by: actorId,
+            updated_at: new Date(),
+            updated_by: actorId,
+          })
+          .where('workspace_id', '=', workspaceId)
+          .where('node_id', '=', space.id)
+          .where('collaborator_id', '=', user.id)
+          .execute();
+      } else {
+        await trx
+          .insertInto('collaborations')
+          .values({
+            node_id: space.id,
+            collaborator_id: user.id,
+            workspace_id: workspaceId,
+            role,
+            group_role: groupRole,
+            created_at: new Date(),
+            created_by: actorId,
+          })
+          .onConflict((oc) =>
+            oc.columns(['node_id', 'collaborator_id']).doUpdateSet({
+              role,
+              group_role: groupRole,
+              deleted_at: null,
+              deleted_by: null,
+              updated_at: new Date(),
+              updated_by: actorId,
+            })
+          )
+          .execute();
+      }
+      changed.push({ nodeId: space.id, userId: user.id });
+    }
+  }
+  return changed;
+};
+
+export const publishGroupChanges = (
+  workspaceId: string,
+  changed: { nodeId: string; userId: string }[]
+) => {
+  for (const row of changed)
+    eventBus.publish({
+      type: 'collaboration.updated',
+      nodeId: row.nodeId,
+      collaboratorId: row.userId,
+      workspaceId,
+    });
+  // Existing clients already refresh their workspace on this invalidation.
+  // No group directory or membership data is broadcast to ordinary users.
+  eventBus.publish({ type: 'workspace.updated', workspaceId });
+};

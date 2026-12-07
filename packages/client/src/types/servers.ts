@@ -1,3 +1,5 @@
+import { ServerIntegrationsConfig } from '@colanode/core';
+
 export type ServerAccountAttributes = {
   google: {
     enabled: boolean;
@@ -10,6 +12,7 @@ export type ServerAttributes = {
   insecure?: boolean;
   account?: ServerAccountAttributes;
   sha?: string | null;
+  integrations?: ServerIntegrationsConfig;
 };
 
 export type ServerState = {

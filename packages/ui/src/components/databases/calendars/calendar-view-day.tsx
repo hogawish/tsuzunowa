@@ -53,7 +53,9 @@ export const CalendarViewDay = ({
         </p>
       </div>
       {records.map((record) => {
-        const role = extractNodeRole(record, workspace.userId) ?? database.role;
+        const role =
+          extractNodeRole(record, workspace.userId, workspace.groupRoles) ??
+          database.role;
 
         return (
           <RecordProvider key={record.id} record={record} role={role}>
