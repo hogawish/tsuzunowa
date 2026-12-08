@@ -2,14 +2,14 @@
 import assert from 'node:assert/strict';
 import { isAbsolute } from 'node:path';
 import { createNotionReader, createPluginReader, notionId } from './source.mjs';
-import { createBridge, migrationStatus, planMigration, pluginCapture, readJson, targetOf,
+import { checkDestination, createBridge, migrationStatus, planMigration, pluginCapture, readJson, targetOf,
   transfer, withLock } from './transfer.mjs';
 
 async function main() {
   const [action, configPath, ...flags] = process.argv.slice(2);
-  assert(['status', 'plan-api', 'plan-plugin', 'apply', 'verify'].includes(action) && configPath &&
+  assert(['status', 'check-target', 'plan-api', 'plan-plugin', 'apply', 'verify'].includes(action) && configPath &&
     (!flags.length || (action === 'apply' && flags.length === 1 && flags[0] === '--allow-differences')),
-  'Usage: node run.mjs status|plan-api|plan-plugin|apply|verify config.json [--allow-differences]');
+  'Usage: node run.mjs status|check-target|plan-api|plan-plugin|apply|verify config.json [--allow-differences]');
   const config = await readJson(configPath);
   const root = notionId(config.source);
   assert(root && typeof config.output === 'string' && isAbsolute(config.output),
@@ -26,6 +26,11 @@ async function main() {
   }
   if (action === 'status') {
     console.log(JSON.stringify(await migrationStatus({ ...common, plugin })));
+    return;
+  }
+  if (action === 'check-target') {
+    const bridge = createBridge(target, process.env.TSUZUNOWA_MIGRATION_BRIDGE_KEY);
+    console.log(JSON.stringify(await checkDestination(target, bridge)));
     return;
   }
   const result = await withLock(config.output, async () => {

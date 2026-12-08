@@ -83,6 +83,13 @@ export function targetOf(config) {
     webUrl: origin(config.target.webUrl, 'Tsuzunowa Web URL'), bridgeAccountId, workspaceId, userId, parentId };
 }
 
+class BridgeRequestError extends Error {
+  constructor(method, route, status) {
+    super('Bridge ' + method + ' ' + route + ' failed (' + status + ')');
+    this.status = status;
+  }
+}
+
 export function createBridge(target, token, request = fetch) {
   assert(token, 'Set TSUZUNOWA_MIGRATION_BRIDGE_KEY to the key for the destination account');
   return async (route, method = 'GET', data) => {
@@ -91,21 +98,29 @@ export function createBridge(target, token, request = fetch) {
       headers: { Authorization: 'Bearer ' + token, ...(data && { 'Content-Type': 'application/json' }) },
       ...(data && { body: JSON.stringify(data) }),
     });
-    if (!response.ok) throw new Error('Bridge ' + method + ' ' + route + ' failed (' + response.status + ')');
+    if (!response.ok) throw new BridgeRequestError(method, route, response.status);
     return response.json().catch(() => { throw new Error('Bridge returned an invalid response'); });
   };
 }
 
-async function checkDestination(target, bridge) {
+export async function checkDestination(target, bridge) {
   const health = await bridge('/health');
   assert(health.ok && health.account_id === target.bridgeAccountId, 'Bridge account does not match the plan');
   const workspaces = await bridge('/workspaces');
-  assert(workspaces.some((row) => row.workspaceId === target.workspaceId && row.userId === target.userId),
+  const membership = workspaces.find((row) => row.workspaceId === target.workspaceId && row.userId === target.userId);
+  assert(membership?.accountId,
     'Destination workspace user does not match the plan');
+  // The membership list covers every workspace. /users is scoped to the
+  // workspace selected by this Bridge session, and user IDs belong to one workspace.
+  const activeUsers = await bridge('/users');
+  assert(activeUsers.some((user) => user.id === target.userId),
+    'Bridge selected a different workspace. Select the planned workspace in Bridge Admin.');
   const parent = await bridge('/nodes/' + target.parentId);
   assert(parent.id === target.parentId && ['space', 'page'].includes(parent.type) &&
     (!parent.workspaceId || parent.workspaceId === target.workspaceId),
   'Choose a Space or page in the bound Bridge workspace');
+  return { destination: pageUrl(target, parent.id), workspaceId: target.workspaceId,
+    userId: target.userId, parentId: parent.id, parentType: parent.type };
 }
 
 const cachePath = (output, id) => join(output, 'pages', id + '.json');
@@ -250,7 +265,8 @@ export async function migrationStatus({ output, root, target, plugin }) {
   const rows = plan.inventory.map(({ id }) => receipt?.pages[id]);
   const created = rows.filter((row) => row?.id).length;
   const saved = rows.filter((row) => row?.saved).length;
-  const pendingCreates = rows.filter((row) => row && !row.id).length;
+  const pendingCreates = rows.filter((row) => row && !row.id && !row.rejectedStatus).length;
+  const rejectedCreates = rows.filter((row) => row?.rejectedStatus).length;
   const verified = verification?.checked ?? 0;
   const total = rows.length;
   const phase = !receipt ? 'ready-to-apply' :
@@ -261,7 +277,7 @@ export async function migrationStatus({ output, root, target, plugin }) {
     saved < total ? rows.findIndex((row) => !row?.saved) : verified;
   const pending = plan.inventory[nextIndex]?.id;
   return { phase, ...planSummary(plan), discovered: total, fetched: total, totalKnown: true,
-    created, saved, verified, pendingCreates, next,
+    created, saved, verified, pendingCreates, rejectedCreates, next,
     nextSource: pending ? { id: pending, url: notionUrl(pending) } : null,
     verifiedAt: verification?.completedAt ?? null };
 }
@@ -333,23 +349,37 @@ export async function transfer({ output, root, target, bridge, apply, allowDiffe
       const { id, parent } = entry;
       const parentId = parent ? links[parent].id : target.parentId;
       const marker = 'Notion import ' + hash(plan.runId + id).slice(0, 24);
-      if (links[id]?.id) continue;
-      if (!links[id]) {
-        links[id] = { parentId, marker };
-        await saveJson(path, receipt);
-        const created = await bridge('/nodes/' + parentId + '/pages', 'POST', { name: marker });
-        assert(nodeId.test(created.id ?? '') && created.parentId === parentId && created.name === marker,
-          'Bridge did not confirm the new page. Resume to reconcile the pending creation.');
-        links[id].id = created.id;
-      } else {
-        assert(links[id].marker === marker && links[id].parentId === parentId,
+      const prior = links[id];
+      if (prior?.id) continue;
+      if (prior) {
+        assert(prior.marker === marker && prior.parentId === parentId,
           'The pending page does not match this import');
         const children = await bridge('/nodes/' + parentId + '/children?type=page');
         const matches = children.filter((child) => child.name === marker && child.parentId === parentId);
-        assert(matches.length === 1 && nodeId.test(matches[0].id ?? ''),
+        if (matches.length === 1 && nodeId.test(matches[0].id ?? '')) {
+          links[id] = { parentId, marker, id: matches[0].id };
+          await saveJson(path, receipt);
+          continue;
+        }
+        assert(matches.length === 0 && [401, 403].includes(prior.rejectedStatus),
           'A pending page could not be reconciled: ' + marker + '. Inspect the destination before starting a new import.');
-        links[id].id = matches[0].id;
       }
+      const row = { parentId, marker };
+      links[id] = row;
+      await saveJson(path, receipt);
+      let created;
+      try {
+        created = await bridge('/nodes/' + parentId + '/pages', 'POST', { name: marker });
+      } catch (error) {
+        if (error instanceof BridgeRequestError && [401, 403].includes(error.status)) {
+          row.rejectedStatus = error.status;
+          await saveJson(path, receipt);
+        }
+        throw error;
+      }
+      assert(nodeId.test(created.id ?? '') && created.parentId === parentId && created.name === marker,
+        'Bridge did not confirm the new page. Resume to reconcile the pending creation.');
+      row.id = created.id;
       await saveJson(path, receipt);
     }
   }

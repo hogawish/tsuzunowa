@@ -16,7 +16,7 @@ const target = targetOf({ target: {
   bridgeUrl: 'http://127.0.0.1:8786', webUrl: 'https://migration.example.invalid',
   bridgeAccountId: 'acc_fixture', workspaceId: 'workspace01', userId: 'migrationuser01', parentId: 'destination01',
 } });
-const json = (data) => Response.json(data);
+const json = (data, init) => Response.json(data, init);
 const text = (plain_text, href) => ({ type: 'text', plain_text, href });
 const block = (type, attrs, id = '4'.repeat(32)) => ({ type, id, [type]: attrs });
 
@@ -26,7 +26,7 @@ async function fixtureDirectory(t) {
   return output;
 }
 
-function bridgeFixture({ interrupt = false } = {}) {
+function bridgeFixture({ interrupt = false, activeWorkspace = true, rejectCreate = false } = {}) {
   let creates = 0;
   let patches = 0;
   const pages = new Map();
@@ -36,8 +36,13 @@ function bridgeFixture({ interrupt = false } = {}) {
     assert.equal(options.headers.Authorization, 'Bearer fixture-key');
     const [, , type, id, action] = url.pathname.split('/');
     if (type === 'health') return json({ ok: true, account_id: target.bridgeAccountId });
-    if (type === 'workspaces') return json([{ workspaceId: target.workspaceId, userId: target.userId }]);
+    if (type === 'workspaces') return json([
+      { workspaceId: target.workspaceId, userId: target.userId, accountId: 'account01' },
+      { workspaceId: 'workspace02', userId: 'migrationuser02', accountId: 'account01' },
+    ]);
+    if (type === 'users') return json([{ id: activeWorkspace ? target.userId : 'migrationuser02' }]);
     if (type === 'nodes' && action === 'pages' && options.method === 'POST') {
+      if (rejectCreate) return json({}, { status: 403 });
       const body = JSON.parse(options.body);
       const page = { id: 'newpage' + String(++creates).padStart(3, '0'), name: body.name, type: 'page', parentId: id };
       pages.set(page.id, { page, document: null });
@@ -46,7 +51,7 @@ function bridgeFixture({ interrupt = false } = {}) {
     }
     if (type === 'nodes' && action === 'children')
       return json([...pages.values()].map(({ page }) => page).filter((page) => page.parentId === id));
-    if (type === 'nodes' && id === target.parentId) return json({ id, type: 'page', workspaceId: target.workspaceId });
+    if (type === 'nodes' && id === target.parentId) return json({ id, type: 'page' });
     if (type === 'pages' && pages.has(id)) {
       const item = pages.get(id);
       if (options.method === 'PATCH') {
@@ -59,8 +64,31 @@ function bridgeFixture({ interrupt = false } = {}) {
     }
     assert.fail('Unexpected Bridge call ' + url.pathname);
   });
-  return { bridge, pages, counters: () => ({ creates, patches }) };
+  return { bridge, pages, counters: () => ({ creates, patches }), allowWrites: () => { rejectCreate = false; } };
 }
+
+test('a different active workspace blocks writes and a definite rejection can be resumed', async (t) => {
+  const output = await fixtureDirectory(t);
+  const base = { output, root, target };
+  await planMigration({ ...base, mode: 'api', readPage: async () => ({
+    title: 'Root', url: notion(root), children: [], body: [{ runs: [{ text: 'Saved' }] }], differences: [],
+  }) });
+  const wrong = bridgeFixture({ activeWorkspace: false });
+  await assert.rejects(transfer({ ...base, bridge: wrong.bridge, apply: true }), /different workspace/);
+  assert.deepEqual(wrong.counters(), { creates: 0, patches: 0 });
+
+  const denied = bridgeFixture({ rejectCreate: true });
+  const args = { ...base, bridge: denied.bridge, apply: true };
+  await assert.rejects(transfer(args), /failed \(403\)/);
+  const paused = await migrationStatus(base);
+  assert.equal(paused.rejectedCreates, 1);
+  assert.equal(paused.pendingCreates, 0);
+  assert.equal(paused.created, 0);
+  denied.allowWrites();
+  const first = await transfer(args);
+  assert.equal((await transfer(args)).root, first.root);
+  assert.deepEqual(denied.counters(), { creates: 1, patches: 1 });
+});
 
 test('Notion API pagination, throttle and child scope feed a resumable transfer', async (t) => {
   const output = await fixtureDirectory(t);
