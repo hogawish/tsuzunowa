@@ -6,7 +6,7 @@
 | `/notion-to-tsuzunowa-plugin` | Uses your existing Notion connection in Claude Code. Fetched page bodies enter Claude's context. Suitable for smaller selections. |
 | [HTML ZIP skill](https://github.com/hogawish/tsuzunowa/releases/tag/notion-to-tsuzunowa-v0.1.0) | Uses a local HTML ZIP to move supported pages, database rows and attachments without a live Notion connection. |
 
-The two connected variants write through Tsuzunowa Bridge. Choose an editable destination where the intended readers already have the right access. The imported copy uses the destination's Tsuzunowa permissions, so check who can read the destination before writing.
+The two connected variants write through Tsuzunowa Bridge. The imported copy uses the destination's Tsuzunowa permissions. Open the destination's sharing settings in Tsuzunowa and review who can read it before applying a migration.
 
 ## Set up Tsuzunowa
 
@@ -84,11 +84,13 @@ node --env-file=/absolute/path/to/migration.env .claude/notion-connected-migrati
 node .claude/notion-connected-migration/run.mjs status /absolute/path/to/run.json
 ```
 
-Review the destination and its readers, counts, links that leave the selected tree, and content differences before applying. `check-target` checks the account, active Workspace and parent using Bridge. `apply` repeats the same check before writing. When you accept the differences, add `--allow-differences` to `apply`. Check the returned root link and read-back count.
+Review the destination and its readers, counts and content differences before applying. `check-target` checks the account, active Workspace and parent using Bridge. Review the readers separately in the destination's sharing settings. `apply` repeats the Bridge checks before writing. When you accept the differences, add `--allow-differences` to `apply`. Check the returned root link and read-back count.
 
 ## Check progress and resume
 
 `status` works without credentials. It reports known and fetched source pages, created destinations, saved pages confirmed by a server revision, and pages checked by the most recent explicit `verify` run. During collection, there can be more descendants to discover. `totalKnown` becomes true when the selected source tree has been collected. Verification compares saved text, supported formatting and link destinations against the plan. Review the page in Tsuzunowa for visual differences.
+
+`insideLinks` counts links to Notion pages in the migration. `outsideLinks` counts links to other Notion pages. Supported links to other websites keep their original URLs and sit outside these counts.
 
 If a Notion API token expires, update it locally and rerun `plan-api` with the same configuration and output directory. It reuses completed page snapshots. If a plugin session ends, use the same `snapshotDirectory` and ask the next session to resume from `status`. Run `apply` again to continue an interrupted write. A new `verify` rechecks the tree from the start.
 
