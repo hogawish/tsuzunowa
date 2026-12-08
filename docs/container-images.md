@@ -9,7 +9,40 @@ The initial images target **linux/amd64**. Alpha releases use their complete
 prerelease tag; they do not move a `latest` or stable-version alias. Use the
 same release for both services. Source builds remain available.
 
+## Keep your Compose project name when updating
+
+The Node.js 26 preview Compose file defaults to `tsuzunowa` for new stacks.
+The previous default was `colanode-fork-preview`. Your Compose project name
+selects the existing database, cache, and uploads volumes.
+
+1. Before replacing the Compose file, run `docker compose ls --all` and identify
+   the project for your installation. Back up the database and uploads together
+   and keep your current Compose file, env files, and image versions.
+2. Pin that exact project name as `-p` or `COMPOSE_PROJECT_NAME` in every
+   Compose command and in your automation. In the example below,
+   `colanode-fork-preview` is the name from the old default. If you installed
+   under a different name, substitute your name and keep your usual overrides.
+3. With the target release's Compose file, check the rendered project and
+   volumes with `config` before you start anything. Apply that release's
+   [release notes](https://github.com/hogawish/tsuzunowa/releases) and verify an existing
+   page and attachment after startup.
+
+```sh
+docker compose -p colanode-fork-preview -f hosting/docker/release.yaml config
+docker compose -p colanode-fork-preview -f hosting/docker/release.yaml pull
+docker compose -p colanode-fork-preview -f hosting/docker/release.yaml up -d --wait
+```
+
+If you also want to rename an existing installation, stop writes and back up
+the database and uploads as a pair. Restore that pair into volumes for the
+new project and verify the existing pages and attachments before switching
+over. Keep the original project and volumes available for rollback. A project
+name change by itself creates a separate stack.
+
 ## Start without building
+
+These commands start a fresh project. For an existing installation, follow
+[the update instructions above](#keep-your-compose-project-name-when-updating).
 
 Download [`release.yaml`](../hosting/docker/release.yaml) from the same release,
 or check out the release tag:
@@ -17,8 +50,8 @@ or check out the release tag:
 ```sh
 git clone --branch v0.2.0-alpha.3 https://github.com/hogawish/tsuzunowa.git tsuzunowa
 cd tsuzunowa
-docker compose -p colanode-fork-preview -f hosting/docker/release.yaml pull
-docker compose -p colanode-fork-preview -f hosting/docker/release.yaml up -d --wait
+docker compose -p tsuzunowa -f hosting/docker/release.yaml pull
+docker compose -p tsuzunowa -f hosting/docker/release.yaml up -d --wait
 ```
 
 Open http://localhost:4000 and enter http://localhost:3000/config in **Add a
