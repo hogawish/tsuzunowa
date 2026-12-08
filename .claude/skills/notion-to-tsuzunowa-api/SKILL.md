@@ -8,5 +8,6 @@ disable-model-invocation: true
 2. Run `plan-api`. Use the compact summary. Keep the cached page content and credentials out of the conversation.
 3. Review the page count, destination, and migration differences. Run `apply` after the user has authorized that destination and any reported losses.
 4. Run `verify` separately. Report the new root, saved page count, and any differences. Resume using the same local output directory.
+5. If interrupted, run `status` with the same configuration. When a token expires, refresh it in the local environment and rerun the pending phase.
 
 Apache 2.0. See the [repository license](../../../LICENSE).

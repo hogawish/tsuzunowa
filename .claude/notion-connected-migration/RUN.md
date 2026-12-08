@@ -62,7 +62,9 @@ The skill writes a local snapshot with one entry per fetched page. `children` co
 }
 ```
 
-Set `snapshot` in the run configuration to the absolute path to that file. Use `plan-plugin` in place of `plan-api`. The Notion API token is only used by `plan-api`.
+For resumable capture, set `snapshotDirectory` in the run configuration to a private absolute directory. Save each page as its own JSON file named with the lowercase, unhyphenated Notion page ID, such as `0123456789abcdef0123456789abcdef.json`. Each file has one page object from the example rather than the outer `pages` array. Save each completed fetch immediately. Run `status` for the next missing or incomplete page. It returns `nextSource.id` and `nextSource.url` without reading Notion or putting already saved page bodies into the conversation.
+
+For an existing combined snapshot, set `snapshot` to that file's absolute path. Use one snapshot setting per run. When capture is complete, run `plan-plugin` in place of `plan-api`.
 
 ## Preview, apply, and verify
 
@@ -72,9 +74,16 @@ Run the commands from the checkout. Omit `--env-file` when the shell already has
 node --env-file=/absolute/path/to/migration.env .claude/notion-connected-migration/run.mjs plan-api /absolute/path/to/run.json
 node --env-file=/absolute/path/to/migration.env .claude/notion-connected-migration/run.mjs apply /absolute/path/to/run.json
 node --env-file=/absolute/path/to/migration.env .claude/notion-connected-migration/run.mjs verify /absolute/path/to/run.json
+node .claude/notion-connected-migration/run.mjs status /absolute/path/to/run.json
 ```
 
 Review the destination, counts, links that leave the selected tree, and content differences before applying. When you accept the differences, add `--allow-differences` to `apply`. Check the returned root link and read-back count. Keep the same directory to resume. After an interrupted creation, the script searches for its temporary page name before continuing. If the page cannot be identified, inspect the destination before starting another import. A leftover lock file contains the process ID. Remove it only after making sure that migration process has ended.
+
+## Check progress and resume
+
+`status` works without credentials. It reports known and fetched source pages, created destinations, saved pages confirmed by a server revision, and pages checked by the most recent explicit `verify` run. During collection, there can be more descendants to discover. `totalKnown` becomes true when the selected source tree has been collected. Verification compares saved text, supported formatting and link destinations against the plan. Review the page in Tsuzunowa for visual differences.
+
+If a Notion API token expires, update it locally and rerun `plan-api` with the same configuration and output directory. It reuses completed page snapshots. If a plugin session ends, use the same `snapshotDirectory` and ask the next session to resume from `status`. Run `apply` again to continue an interrupted write. A new `verify` rechecks the tree from the start.
 
 This preview copies page trees, basic text and headings, and rewrites links to pages included in the same migration, even when the target comes later in the tree. Within the copied tree, heading anchors open at page level. Outside links retain a Notion URL. The script reads one page at a time and can resume from the recorded page snapshots and destination IDs. Databases, uploaded attachments, special layouts, and Notion permissions are outside the preview's conversion scope. For database rows and original attachments, use the [HTML ZIP skill](../skills/notion-to-tsuzunowa/RUN.md).
 

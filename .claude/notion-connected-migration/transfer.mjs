@@ -110,11 +110,70 @@ async function checkDestination(target, bridge) {
 
 const cachePath = (output, id) => join(output, 'pages', id + '.json');
 const pageUrl = (target, id) => [target.webUrl, target.workspaceId, id].join('/');
+const notionUrl = (id) => 'https://www.notion.so/' + id;
 const destinationLink = (entry, links, target) => {
   const id = entry.page ?? notionId(entry.href);
   if (!id) return entry.href;
-  return links[id]?.id ? pageUrl(target, links[id].id) : entry.href ?? 'https://www.notion.so/' + id;
+  return links[id]?.id ? pageUrl(target, links[id].id) : entry.href ?? notionUrl(id);
 };
+
+async function* walkPages(root, readPage) {
+  const queue = [{ id: root, parent: null, url: notionUrl(root) }];
+  const seen = new Set([root]);
+  for (const entry of queue) {
+    const page = await readPage(entry.id);
+    const ready = page && !page.incomplete;
+    if (ready) {
+      assert(Array.isArray(page.children), 'A source page is missing its child page list');
+      for (const reference of page.children) {
+        const id = notionId(reference);
+        assert(id && !seen.has(id), 'Invalid, duplicate or circular child page in the source hierarchy');
+        seen.add(id);
+        queue.push({ id, parent: entry.id, url: reference.startsWith('https:') ? reference : notionUrl(id) });
+      }
+    }
+    yield { ...entry, page: ready ? page : null };
+  }
+}
+
+export async function pluginCapture(root, { snapshot, snapshotDirectory }) {
+  let readPage;
+  let legacyHash;
+  if (snapshotDirectory) {
+    readPage = (id) => existingJson(join(snapshotDirectory, id + '.json'));
+  } else {
+    const data = await readFile(snapshot, 'utf8').catch((error) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+    const captured = new Map();
+    if (data !== null) {
+      legacyHash = hash(data);
+      const input = parseJson(data);
+      assert(Array.isArray(input.pages), 'Expected a Notion plugin snapshot with a pages array');
+      for (const page of input.pages) {
+        const id = notionId(page.url);
+        assert(id && !captured.has(id), 'Invalid or duplicate page in the Notion plugin snapshot');
+        captured.set(id, page);
+      }
+    }
+    readPage = async (id) => captured.get(id) ?? null;
+  }
+  const pages = [];
+  let discovered = 0;
+  let nextSource;
+  for await (const { id, url, page } of walkPages(root, readPage)) {
+    discovered++;
+    if (!page) {
+      nextSource ??= { id, url };
+      continue;
+    }
+    assert(notionId(page.url) === id, 'The plugin capture returned a different page ID');
+    pages.push(page);
+  }
+  return { snapshot: { pages }, hash: legacyHash ?? hash(serialize(pages)),
+    progress: { discovered, fetched: pages.length, totalKnown: !nextSource, nextSource: nextSource ?? null } };
+}
 
 export async function planMigration({ output, root, target, mode, readPage, pluginHash }) {
   const path = join(output, 'plan.json');
@@ -127,18 +186,12 @@ export async function planMigration({ output, root, target, mode, readPage, plug
   const complete = await existingJson(path);
   if (complete) return planSummary(complete);
   await mkdir(join(output, 'pages'), { recursive: true, mode: 0o700 });
-  const inventory = [{ id: root, parent: null }];
-  const seen = new Set([root]);
+  const inventory = [];
   const differences = {};
   const referenced = new Map();
-  for (const entry of inventory) {
-    const path = cachePath(output, entry.id);
-    const page = await existingJson(path) ?? await readPage(entry.id);
-    for (const child of page.children) {
-      assert(notionId(child) === child && !seen.has(child), 'Duplicate child or cycle in the source hierarchy');
-      seen.add(child);
-      inventory.push({ id: child, parent: entry.id });
-    }
+  for await (const { id, parent, page } of walkPages(root,
+    async (id) => await existingJson(cachePath(output, id)) ?? await readPage(id))) {
+    assert(page && !page.incomplete, 'An incomplete source page cannot be planned');
     for (const block of page.body) {
       for (const run of block.runs) {
         const reference = run.page ?? notionId(run.href);
@@ -147,9 +200,10 @@ export async function planMigration({ output, root, target, mode, readPage, plug
       }
     }
     for (const reason of new Set(page.differences)) differences[reason] = (differences[reason] ?? 0) + 1;
-    await saveJson(path, page);
-    entry.sha256 = hash(serialize(page));
+    await saveJson(cachePath(output, id), page);
+    inventory.push({ id, parent, sha256: hash(serialize(page)) });
   }
+  const seen = new Set(inventory.map(({ id }) => id));
   let insideLinks = 0;
   let outsideLinks = 0;
   for (const [id, count] of referenced) {
@@ -163,6 +217,54 @@ export async function planMigration({ output, root, target, mode, readPage, plug
 
 const planSummary = (plan) => ({ pages: plan.inventory.length, insideLinks: plan.insideLinks, outsideLinks: plan.outsideLinks,
   differences: plan.differences, destination: pageUrl(plan.config.target, plan.config.target.parentId) });
+
+export async function migrationStatus({ output, root, target, plugin }) {
+  const [start, plan, receipt, verification] = await Promise.all(
+    ['source.json', 'plan.json', 'receipt.json', 'verification.json'].map((file) => existingJson(join(output, file))),
+  );
+  const config = plan?.config ?? start?.config;
+  if (config) {
+    assert.equal(config.root, root, 'Use the source URL that was planned');
+    assert.deepEqual(config.target, target, 'Use the destination that was planned');
+  }
+  if (!plan) {
+    let source;
+    if (plugin && (!config || config.mode === 'plugin')) {
+      source = (await pluginCapture(root, plugin)).progress;
+    } else {
+      source = { discovered: 0, fetched: 0, totalKnown: false, nextSource: null };
+      for await (const { id, url, page } of walkPages(root, (id) => existingJson(cachePath(output, id)))) {
+        source.discovered++;
+        if (page) source.fetched++;
+        else source.nextSource ??= { id, url };
+      }
+      source.totalKnown = !source.nextSource;
+    }
+    const next = plugin && (!config || config.mode === 'plugin') ?
+      (source.totalKnown ? 'plan-plugin' : 'capture-page') : 'plan-api';
+    return { phase: source.totalKnown ? 'ready-to-plan' : 'collecting-source', ...source,
+      created: 0, saved: 0, verified: 0, next };
+  }
+  if (receipt) assert.equal(receipt.runId, plan.runId, 'The receipt belongs to a different plan');
+  if (verification) assert.equal(verification.runId, plan.runId, 'The verification belongs to a different plan');
+  const rows = plan.inventory.map(({ id }) => receipt?.pages[id]);
+  const created = rows.filter((row) => row?.id).length;
+  const saved = rows.filter((row) => row?.saved).length;
+  const pendingCreates = rows.filter((row) => row && !row.id).length;
+  const verified = verification?.checked ?? 0;
+  const total = rows.length;
+  const phase = !receipt ? 'ready-to-apply' :
+    saved < total ? (created < total ? 'creating-pages' : 'saving-content') :
+    verification?.completedAt ? 'verified' : verification ? 'verifying' : 'ready-to-verify';
+  const next = saved < total ? 'apply' : verification?.completedAt ? null : 'verify';
+  const nextIndex = created < total ? rows.findIndex((row) => !row?.id) :
+    saved < total ? rows.findIndex((row) => !row?.saved) : verified;
+  const pending = plan.inventory[nextIndex]?.id;
+  return { phase, ...planSummary(plan), discovered: total, fetched: total, totalKnown: true,
+    created, saved, verified, pendingCreates, next,
+    nextSource: pending ? { id: pending, url: notionUrl(pending) } : null,
+    verifiedAt: verification?.completedAt ?? null };
+}
 
 function toContent(page, targetId, links, target) {
   const body = page.body.length ? page.body : [{ runs: [] }];
@@ -217,6 +319,12 @@ export async function transfer({ output, root, target, bridge, apply, allowDiffe
   assert.equal(receipt.runId, plan.runId, 'The receipt belongs to a different plan');
   const links = receipt.pages;
   await checkDestination(target, bridge);
+  const verificationPath = join(output, 'verification.json');
+  const verification = apply ? null : { runId: plan.runId, checked: 0 };
+  if (verification) {
+    assert(plan.inventory.every(({ id }) => links[id]?.saved), 'Run apply before verifying the saved tree');
+    await saveJson(verificationPath, verification);
+  }
 
   if (apply) {
     // Validate snapshots before writing and create every destination ID before linking content.
@@ -266,6 +374,10 @@ export async function transfer({ output, root, target, bridge, apply, allowDiffe
     if (!apply || row.saved) {
       assert(actual.page.name === page.title && Number(actual.document?.serverRevision) > 0 &&
         fingerprint(actual.document.content) === expected, 'Saved content differs from the plan: ' + row.id);
+      if (verification) {
+        verification.checked++;
+        await saveJson(verificationPath, verification);
+      }
       continue;
     }
     await waitForRecordedPage(bridge, row.id, page.title, expected, delay);
@@ -274,6 +386,10 @@ export async function transfer({ output, root, target, bridge, apply, allowDiffe
     row.destinationUrl = pageUrl(target, row.id);
     row.differences = page.differences;
     await saveJson(path, receipt);
+  }
+  if (verification) {
+    verification.completedAt = new Date().toISOString();
+    await saveJson(verificationPath, verification);
   }
   return { ...planSummary(plan), root: pageUrl(target, links[root].id), verified: plan.inventory.length };
 }

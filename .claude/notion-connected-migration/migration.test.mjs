@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createNotionReader, createPluginReader } from './source.mjs';
-import { createBridge, planMigration, readJson, targetOf, transfer, withLock } from './transfer.mjs';
+import { createBridge, migrationStatus, planMigration, pluginCapture, readJson, targetOf,
+  transfer, withLock } from './transfer.mjs';
 
 const root = '1'.repeat(32);
 const child = '2'.repeat(32);
@@ -66,12 +67,12 @@ test('Notion API pagination, throttle and child scope feed a resumable transfer'
   let blocked = true;
   const sleeps = [];
   const requested = [];
-  const readPage = createNotionReader('notion-fixture', {
+  const reader = (token) => createNotionReader(token, {
     delay: async (milliseconds) => sleeps.push(milliseconds),
     request: async (input, options) => {
       const url = new URL(input);
       assert.equal(url.origin, 'https://api.notion.com');
-      assert.equal(options.headers.Authorization, 'Bearer notion-fixture');
+      assert.equal(options.headers.Authorization, 'Bearer ' + token);
       assert.equal(options.headers['Notion-Version'], '2026-03-11');
       assert.equal(options.redirect, 'error');
       const [, , route, id] = url.pathname.split('/');
@@ -81,6 +82,8 @@ test('Notion API pagination, throttle and child scope feed a resumable transfer'
         blocked = false;
         return new Response(null, { status: 429, headers: { 'Retry-After': '2' } });
       }
+      if (id === child && token === 'notion-fixture')
+        return new Response(null, { status: 401 });
       if (route === 'pages')
         return json({ object: 'page', id, url: notion(id),
           properties: { Name: { type: 'title', title: [text(id === root ? 'Root' : 'Child')] } } });
@@ -95,7 +98,17 @@ test('Notion API pagination, throttle and child scope feed a resumable transfer'
       return json({ results: [block('paragraph', { rich_text: [text('Back', notion(root))] })], has_more: false });
     },
   });
-  const summary = await withLock(output, () => planMigration({ output, root, target, mode: 'api', readPage }));
+  const base = { output, root, target };
+  await assert.rejects(withLock(output, () =>
+    planMigration({ ...base, mode: 'api', readPage: reader('notion-fixture') })), /Notion read failed \(401\)/);
+  const paused = await migrationStatus(base);
+  assert.equal(paused.phase, 'collecting-source');
+  assert.equal(paused.fetched, 1);
+  assert.equal(paused.discovered, 2);
+  assert.equal(paused.nextSource.id, child);
+  const calledBeforeResume = requested.length;
+  const summary = await withLock(output, () => planMigration({ ...base, mode: 'api', readPage: reader('renewed-fixture') }));
+  assert.deepEqual(requested.slice(calledBeforeResume), [child, child]);
   assert.equal(summary.pages, 2);
   assert.equal(summary.outsideLinks, 1);
   assert.deepEqual(summary.differences, { 'block:child_database': 1 });
@@ -108,9 +121,11 @@ test('Notion API pagination, throttle and child scope feed a resumable transfer'
   await assert.rejects(transfer(args), /Review the plan/);
   assert.deepEqual(mock.counters(), { creates: 0, patches: 0 });
   await assert.rejects(transfer({ ...args, allowDifferences: true }), /Response lost after create/);
+  assert.equal((await migrationStatus(base)).pendingCreates, 1);
   await transfer({ ...args, allowDifferences: true });
   const report = await transfer({ ...args, apply: false });
   assert.equal(report.verified, 2);
+  assert.equal((await migrationStatus(base)).phase, 'verified');
   assert.deepEqual(mock.counters(), { creates: 2, patches: 2 });
   const receipt = await readJson(join(output, 'receipt.json'));
   const fields = [...mock.pages.values()].flatMap(({ document }) =>
@@ -124,6 +139,10 @@ test('Notion API pagination, throttle and child scope feed a resumable transfer'
   const saved = mock.pages.get(receipt.pages[child].id).document.content;
   Object.values(saved.blocks)[0].content[0].text = 'Edited since migration';
   await assert.rejects(transfer({ ...args, apply: false }), /Saved content differs/);
+  const lastCheck = await migrationStatus(base);
+  assert.equal(lastCheck.verified, 1);
+  assert.equal(lastCheck.verifiedAt, null);
+  assert.equal(lastCheck.nextSource.id, child);
   assert.deepEqual(mock.counters(), { creates: 2, patches: 2 });
 });
 
@@ -136,8 +155,18 @@ test('plugin snapshots use the same link and save checks and reject incomplete c
     markdown: '[Back](' + notion(root) + ')\n\n<mention url="' + notion(root) + '" />' };
   await assert.rejects(createPluginReader({ pages: [first] })(root), /missing a listed child/);
   await assert.rejects(createPluginReader({ pages: [{ ...first, incomplete: true }, second] })(root), /incomplete/);
+  const snapshotDirectory = join(output, 'capture');
+  await mkdir(snapshotDirectory);
+  await writeFile(join(snapshotDirectory, root + '.json'), JSON.stringify(first));
+  const state = await migrationStatus({ output, root, target, plugin: { snapshotDirectory } });
+  assert.equal(state.fetched, 1);
+  assert.deepEqual(state.nextSource, { id: child, url: notion(child) });
+  assert.equal(state.next, 'capture-page');
+  await writeFile(join(snapshotDirectory, child + '.json'), JSON.stringify(second));
+  const captured = await pluginCapture(root, { snapshotDirectory });
+  assert.equal(captured.progress.totalKnown, true);
   const plan = await planMigration({ output, root, target, mode: 'plugin',
-    pluginHash: 'synthetic', readPage: createPluginReader({ pages: [first, second] }) });
+    pluginHash: captured.hash, readPage: createPluginReader(captured.snapshot) });
   assert.deepEqual(plan.differences, {});
   assert.equal(plan.insideLinks, 4);
   const mock = bridgeFixture();
