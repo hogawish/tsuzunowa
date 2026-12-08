@@ -59,6 +59,10 @@ before setting up a shared project.
 
 ## Try the alpha
 
+**Node.js 26 preview.** We plan to move the Web build and API runtime to
+Node.js 26 LTS. Follow the [Node.js 26 preview guide](docs/node26-preview.md)
+to try the source-built Docker images locally with fresh test data.
+
 **Development preview from source:** follow the
 [unified trial guide](docs/unified-trial.md) to build and test groups, database
 canvas, content review, and Bridge settings. Expect frequent changes to the
@@ -70,13 +74,15 @@ Earlier source-preview tags remain available. Native desktop/mobile installers
 are not included. The official Colanode apps and cloud service
 do not include these fork-specific features.
 
+> **Updating an existing install?** [Keep your existing Compose project name](docs/container-images.md#keep-your-compose-project-name-when-updating). The commands below are for fresh installations.
+
 With Git, Docker, and Docker Compose installed:
 
 ```sh
 git clone --branch v0.2.0-alpha.3 https://github.com/hogawish/tsuzunowa.git tsuzunowa
 cd tsuzunowa
-docker compose -p colanode-fork-preview -f hosting/docker/release.yaml pull
-docker compose -p colanode-fork-preview -f hosting/docker/release.yaml up -d --wait
+docker compose -p tsuzunowa -f hosting/docker/release.yaml pull
+docker compose -p tsuzunowa -f hosting/docker/release.yaml up -d --wait
 ```
 
 1. Open the [local Web app](http://localhost:4000).
@@ -84,15 +90,15 @@ docker compose -p colanode-fork-preview -f hosting/docker/release.yaml up -d --w
 3. Create a local account and a Workspace.
 
 The preview binds to loopback ports 3000 and 4000 and stores the database and
-uploaded files in named Docker volumes. The Compose project name remains
-`colanode-fork-preview` so existing preview users keep the same volumes.
+uploaded files in named Docker volumes. The examples use the Compose project
+name `tsuzunowa` for a fresh installation.
 This configuration is for local evaluation; review the configuration before
 exposing a server to other people.
 
 To stop the preview and keep its data:
 
 ```sh
-docker compose -p colanode-fork-preview -f hosting/docker/release.yaml down
+docker compose -p tsuzunowa -f hosting/docker/release.yaml down
 ```
 
 For upgrades and recovery, follow the
