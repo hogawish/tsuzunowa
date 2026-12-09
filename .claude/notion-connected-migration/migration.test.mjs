@@ -183,6 +183,36 @@ test('references to synced blocks do not extend the API migration', async (t) =>
   assert.equal(plan.databases, undefined);
 });
 
+test('a linked database stays a Notion link, even if Notion lists its block as a child database', async (t) => {
+  const output = await fixtureDirectory(t);
+  const linkedDatabase = 'b'.repeat(32);
+  const outsideSource = 'c'.repeat(32);
+  const fixture = nestedDatabaseFixture();
+  const request = async (input, options) => {
+    const { pathname } = new URL(input);
+    if (pathname === '/v1/blocks/' + rootId + '/children') {
+      const original = await fixture.request(input, options).then((r) => r.json());
+      original.results.push(block('child_database', { title: 'Linked view' }, linkedDatabase));
+      return json(original);
+    }
+    if (pathname === '/v1/databases/' + linkedDatabase)
+      return json({ object: 'database', id: linkedDatabase, url: notion(linkedDatabase),
+        parent: { type: 'page_id', page_id: rootId }, data_sources: [{ id: outsideSource }] });
+    if (pathname === '/v1/data_sources/' + outsideSource)
+      return json({ object: 'data_source', id: outsideSource, parent: { type: 'database_id', database_id: outside } });
+    assert(!pathname.includes(outsideSource) && !pathname.includes(linkedDatabase),
+      'The planner must not follow the contents or views of the linked database');
+    return fixture.request(input, options);
+  };
+  const plan = await planMigration({ output, root: rootId, target, mode: 'api',
+    readPage: createNotionReader('fixture', { request }) });
+  assert.deepEqual([plan.databases, plan.records, plan.outsideLinks], [1, 4, 1]);
+  assert.equal(plan.differences['linked-database'], 1);
+  const page = await readJson(join(output, 'pages', rootId + '.json'));
+  assert.deepEqual(page.details, [{ code: 'linked-database', setting: 'Linked view' }]);
+  assert(page.body.some(({ runs }) => runs.some(({ href }) => href === notion(linkedDatabase))));
+});
+
 test('actual Notion MCP state uses property names and retains board rules', async (t) => {
   const output = await fixtureDirectory(t);
   const sourceUrl = 'collection://' + 'b'.repeat(32);

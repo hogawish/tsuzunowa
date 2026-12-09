@@ -81,7 +81,8 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
   }
 
   const databaseConverters = new Map();
-  async function readDatabase(id, pageId, sourceBlockId) {
+  const databaseMetadata = new Map();
+  async function inspectDatabase(id, pageId, sourceBlockId) {
     const database = await get('/databases/' + id);
     const parent = database.parent;
     const inScope = !pageId ||
@@ -89,14 +90,24 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
       (sourceBlockId && parent?.type === 'block_id' && notionId(parent.block_id) === sourceBlockId);
     assert(database.object === 'database' && notionId(database.id) === id && !database.in_trash &&
       !database.archived && inScope, 'Notion returned a database outside its planned parent page or block');
-    const details = [];
     const sources = database.data_sources ?? [];
-    if (sources.length > 1) details.push({ code: 'database-data-source', setting: 'only the first data source is imported' });
     const dataSourceId = notionId(sources[0]?.id);
     assert(dataSourceId, 'Notion returned a database without an accessible data source');
     const source = await get('/data_sources/' + dataSourceId);
-    assert(source.object === 'data_source' && notionId(source.id) === dataSourceId &&
-      notionId(source.parent?.database_id) === id, 'Notion returned a data source outside the database');
+    const ownerId = notionId(source.parent?.database_id);
+    assert(source.object === 'data_source' && notionId(source.id) === dataSourceId && ownerId,
+      'Notion returned a data source without a valid database owner');
+    return { database, source, dataSourceId, linked: ownerId !== id };
+  }
+
+  async function readDatabase(id, pageId, sourceBlockId) {
+    const { database, source, dataSourceId, linked } = databaseMetadata.get(id) ??
+      await inspectDatabase(id, pageId, sourceBlockId);
+    databaseMetadata.delete(id);
+    assert(!linked, 'Select the original database instead of a linked database view');
+    const details = [];
+    if (database.data_sources.length > 1)
+      details.push({ code: 'database-data-source', setting: 'only the first data source is imported' });
     const views = [];
     const version = '2026-12-01';
     try {
@@ -154,7 +165,7 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
     const entities = [];
     const differences = new Set();
     let record;
-    let details;
+    const details = [];
     if (kind === 'record') {
       assert(notionId(page.parent?.data_source_id) === parentPage?.database?.dataSourceId,
         'Notion returned a record outside its planned data source');
@@ -162,7 +173,7 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
         convertDatabase(parent, { properties: parentPage.database.properties, views: [] }).record);
       const converted = databaseConverters.get(parent)(page.properties);
       record = converted.fields;
-      details = converted.details;
+      details.push(...converted.details);
       for (const { code } of details) differences.add(code);
     }
     async function collect(blockId, depth = 0) {
@@ -172,8 +183,19 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
         if (block.type === 'child_database' && kind !== 'record') {
           const database = notionId(block.id);
           assert(database, 'Notion returned an invalid child database ID');
+          const sourceBlockId = depth > 0 ? blockId : undefined;
+          const metadata = await inspectDatabase(database, id, sourceBlockId);
+          if (metadata.linked) {
+            const title = data.title || 'Linked database view';
+            differences.add('linked-database');
+            details.push({ code: 'linked-database', setting: title });
+            body.push({ runs: [{ text: title,
+              href: safeLink(metadata.database.url) ?? 'https://www.notion.so/' + database }] });
+            continue;
+          }
+          databaseMetadata.set(database, metadata);
           entities.push({ id: database, kind: 'database',
-            ...(depth > 0 && { sourceBlockId: blockId }) });
+            ...(sourceBlockId && { sourceBlockId }) });
           body.push({ runs: [{ text: data.title || 'Database', page: database }] });
           continue;
         }
@@ -223,7 +245,7 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
     await collect(id);
     return { title, url: safeLink(page.url) ?? 'https://www.notion.so/' + id,
       children: pages, body, differences: [...differences], apiTreeVersion: API_TREE_VERSION,
-      ...(entities.length && { entities }), ...(record && { record, details }) };
+      ...(entities.length && { entities }), ...(record && { record }), ...(details.length && { details }) };
   };
 }
 
