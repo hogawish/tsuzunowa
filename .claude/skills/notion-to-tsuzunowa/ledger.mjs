@@ -96,7 +96,7 @@ export async function recordMigration({
   }
 
   const verification = result.linkVerification;
-  const pages = plan.pages.filter((entry) => entry.html);
+  const pages = plan.pages.filter((entry) => entry.html || entry.differences.includes('database-view'));
   const savedPages = new Map(result.details.map((node) => [node.id, node]));
   const allCountsMatch = result.summary.countsMatch;
   let recorded = 0;
@@ -109,8 +109,9 @@ export async function recordMigration({
       unmapped++;
       continue;
     }
-    if (destination.kind !== 'page') continue;
+    if (!['page', 'database'].includes(destination.kind)) continue;
     const differenceCodes = new Set(source.differences);
+    if (destination.kind === 'database') differenceCodes.add('database-view');
     if (plan.unresolved.some((link) => link.from === source.file)) differenceCodes.add('outside-zip');
     if (verification.missing.some((link) => link.from === source.file)) differenceCodes.add('missing-link');
     if (!allCountsMatch) differenceCodes.add('incomplete-readback');

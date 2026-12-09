@@ -15,7 +15,10 @@ async function main() {
   assert(root && typeof config.output === 'string' && isAbsolute(config.output),
     'Set a Notion page URL or ID and an absolute local output directory');
   const target = targetOf(config);
-  const common = { output: config.output, root, target };
+  const rootKind = config.sourceType ?? 'page';
+  assert(['page', 'database'].includes(rootKind) && (action !== 'plan-plugin' || rootKind === 'page'),
+    'Set sourceType to page or database. Plugin capture starts from a page.');
+  const common = { output: config.output, root, rootKind, target };
   let plugin;
   if (config.snapshot !== undefined || config.snapshotDirectory !== undefined) {
     const { snapshot, snapshotDirectory } = config;

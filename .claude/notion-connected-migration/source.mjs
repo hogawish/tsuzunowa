@@ -2,6 +2,8 @@
 import assert from 'node:assert/strict';
 import { setTimeout as wait } from 'node:timers/promises';
 import { marked } from 'marked';
+import { convertDatabase } from './database.mjs';
+import { normalizeMcpDatabase } from './mcp-database.mjs';
 
 const uuid = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 const notionUrlId = /(?:^|[-/])([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i;
@@ -30,17 +32,27 @@ export function safeLink(value) {
   return url.href;
 }
 
+class NotionReadError extends Error {
+  constructor(status) {
+    super('Notion read failed (' + status + '). Check the integration and page access.');
+    this.status = status;
+  }
+}
+
 export function createNotionReader(token, { request = fetch, delay = wait } = {}) {
   assert(token, 'Set NOTION_MIGRATION_TOKEN to a read-only Notion integration token');
   const headers = { Authorization: 'Bearer ' + token, 'Notion-Version': '2026-03-11' };
-  async function get(path) {
+  async function get(path, { query, version } = {}) {
     for (let attempt = 0; attempt < 5; attempt++) {
       const response = await request('https://api.notion.com/v1' + path, {
-        headers, redirect: 'error', signal: AbortSignal.timeout(30000),
+        headers: { ...headers, ...(version && { 'Notion-Version': version }),
+          ...(query && { 'Content-Type': 'application/json' }) },
+        redirect: 'error', signal: AbortSignal.timeout(30000),
+        ...(query && { method: 'POST', body: JSON.stringify(query) }),
       });
       if (response.ok) return response.json().catch(() => { throw new Error('Notion returned an invalid response'); });
       if (response.status !== 429 || attempt === 4)
-        throw new Error('Notion read failed (' + response.status + '). Check the integration and page access.');
+        throw new NotionReadError(response.status);
       const seconds = Number(response.headers.get('retry-after') ?? 1);
       assert(Number.isFinite(seconds) && seconds >= 0 && seconds <= 600,
         'Notion requested a long pause. Resume this plan later.');
@@ -49,24 +61,85 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
     }
   }
 
-  async function* children(id) {
+  async function* paginate(path, { query = false, params = {}, version } = {}) {
     let cursor;
     const visited = new Set();
     do {
-      const params = new URLSearchParams({ page_size: '100' });
-      if (cursor) params.set('start_cursor', cursor);
-      const result = await get('/blocks/' + id + '/children?' + params);
+      const input = { ...params, page_size: 100, ...(cursor && { start_cursor: cursor }) };
+      const result = query ? await get(path, { query: input, version }) :
+        await get(path + '?' + new URLSearchParams(input), { version });
+      assert(!result.request_status?.incomplete_reason, 'Notion returned only part of the requested collection');
       assert(Array.isArray(result.results) && typeof result.has_more === 'boolean',
-        'Notion returned an invalid block page');
+        'Notion returned an invalid paginated response');
       yield* result.results;
       if (!result.has_more) break;
       cursor = result.next_cursor;
-      assert(cursor && !visited.has(cursor), 'Notion block pagination did not advance');
+      assert(cursor && !visited.has(cursor), 'Notion pagination did not advance');
       visited.add(cursor);
     } while (cursor);
   }
 
-  return async (id) => {
+  const databaseConverters = new Map();
+  async function readDatabase(id, parentId) {
+    const database = await get('/databases/' + id);
+    assert(database.object === 'database' && notionId(database.id) === id && !database.in_trash &&
+      !database.archived && (!parentId || notionId(database.parent?.page_id) === parentId),
+    'Notion returned a database outside its planned parent page');
+    const details = [];
+    const sources = database.data_sources ?? [];
+    if (sources.length > 1) details.push({ code: 'database-data-source', setting: 'only the first data source is imported' });
+    const dataSourceId = notionId(sources[0]?.id);
+    assert(dataSourceId, 'Notion returned a database without an accessible data source');
+    const source = await get('/data_sources/' + dataSourceId);
+    assert(source.object === 'data_source' && notionId(source.id) === dataSourceId &&
+      notionId(source.parent?.database_id) === id, 'Notion returned a data source outside the database');
+    const views = [];
+    const version = '2026-12-01';
+    try {
+      for await (const ref of paginate('/views', { params: { database_id: id }, version })) {
+        const viewId = notionId(ref.id);
+        assert(viewId, 'Notion returned an invalid view ID');
+        let view;
+        try {
+          view = await get('/views/' + viewId, { version });
+        } catch (error) {
+          if (![403, 404].includes(error.status)) throw error;
+          details.push({ code: 'view-unavailable', setting: viewId });
+          continue;
+        }
+        assert(view.object === 'view' && notionId(view.id) === viewId && notionId(view.parent?.database_id) === id,
+          'Notion returned a view outside the database');
+        if (view.data_source_id && notionId(view.data_source_id) !== dataSourceId) {
+          details.push({ code: 'view-data-source', setting: 'view uses another data source', view: view.name });
+          continue;
+        }
+        views.push(view);
+      }
+    } catch (error) {
+      if (![403, 404].includes(error.status)) throw error;
+      details.push({ code: 'view-unavailable', setting: 'view list unavailable' });
+    }
+    if (!views.length && !details.some(({ code }) => code === 'view-unavailable'))
+      details.push({ code: 'view-unavailable', setting: 'no view configuration returned' });
+    const entities = [];
+    for await (const row of paginate('/data_sources/' + dataSourceId + '/query', { query: true })) {
+      const recordId = notionId(row.id);
+      assert(recordId && row.object === 'page' && notionId(row.parent?.data_source_id) === dataSourceId,
+        'Notion returned a record outside the selected data source');
+      if (!row.in_trash && !row.archived) entities.push({ id: recordId, kind: 'record' });
+    }
+    const properties = source.properties;
+    const { settings, views: mappedViews, details: unmapped, record } = convertDatabase(id, { properties, views });
+    databaseConverters.set(id, record);
+    const allDetails = [...details, ...unmapped];
+    return { title: database.title?.map((part) => part.plain_text ?? '').join('').trim() || 'Untitled database',
+      url: safeLink(database.url) ?? 'https://www.notion.so/' + id, children: [], body: [], entities,
+      database: { dataSourceId, properties, settings, views: mappedViews },
+      details: allDetails, differences: [...new Set(allDetails.map(({ code }) => code))] };
+  }
+
+  return async (id, { kind = 'page', parent } = {}, parentPage) => {
+    if (kind === 'database') return readDatabase(id, parent);
     const page = await get('/pages/' + id);
     assert(notionId(page.id) === id && page.object === 'page' && !page.in_trash && !page.archived,
       'Notion returned a different or archived page');
@@ -74,11 +147,31 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
     const title = titleProperty?.title?.map((item) => item.plain_text).join('').trim() || 'Untitled';
     const body = [];
     const pages = [];
+    const entities = [];
     const differences = new Set();
+    let record;
+    let details;
+    if (kind === 'record') {
+      assert(notionId(page.parent?.data_source_id) === parentPage?.database?.dataSourceId,
+        'Notion returned a record outside its planned data source');
+      if (!databaseConverters.has(parent)) databaseConverters.set(parent,
+        convertDatabase(parent, { properties: parentPage.database.properties, views: [] }).record);
+      const converted = databaseConverters.get(parent)(page.properties);
+      record = converted.fields;
+      details = converted.details;
+      for (const { code } of details) differences.add(code);
+    }
     async function collect(blockId, depth = 0) {
       if (depth > 30) throw new Error('Notion block nesting exceeded the supported depth');
-      for await (const block of children(blockId)) {
+      for await (const block of paginate('/blocks/' + blockId + '/children')) {
         const data = block[block.type] ?? {};
+        if (block.type === 'child_database' && kind !== 'record') {
+          const database = notionId(block.id);
+          assert(database, 'Notion returned an invalid child database ID');
+          entities.push({ id: database, kind: 'database' });
+          body.push({ runs: [{ text: data.title || 'Database', page: database }] });
+          continue;
+        }
         if (block.type === 'child_page') {
           const child = notionId(block.id);
           assert(child, 'Notion returned an invalid child page ID');
@@ -86,8 +179,8 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
           body.push({ runs: [{ text: data.title || 'Child page', page: child }] });
           continue;
         }
-        if (block.type === 'link_to_page' && data.type === 'page_id') {
-          const target = notionId(data.page_id);
+        if (block.type === 'link_to_page' && ['page_id', 'database_id'].includes(data.type)) {
+          const target = notionId(data[data.type]);
           assert(target, 'Notion returned an invalid page reference');
           body.push({ runs: [{ text: 'Linked page', page: target }] });
           continue;
@@ -105,7 +198,7 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
             const href = safeLink(item.href ?? item.text?.link?.url);
             if ((item.href || item.text?.link?.url) && !href) differences.add('unusable-link');
             const mention = item.mention;
-            const page = mention?.type === 'page' ? notionId(mention.page?.id) : null;
+            const page = ['page', 'database'].includes(mention?.type) ? notionId(mention[mention.type]?.id) : null;
             const marks = ['bold', 'italic', 'underline', 'strikethrough', 'code']
               .filter((mark) => annotations[mark]).map((mark) => mark === 'strikethrough' ? 'strike' : mark);
             return { text: item.plain_text ?? item.text?.content ?? '', href, page: page ?? undefined, marks };
@@ -116,20 +209,22 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
             body.push({ runs, level });
           }
         }
-        // A database is a separate data source, not an ordinary subpage.
-        if (block.has_children && block.type !== 'child_database' && block.type !== 'synced_block')
+        if (block.has_children && !['child_database', 'synced_block'].includes(block.type))
           await collect(notionId(block.id) ?? assert.fail('Notion returned an invalid block ID'), depth + 1);
       }
     }
     await collect(id);
     return { title, url: safeLink(page.url) ?? 'https://www.notion.so/' + id,
-      children: pages, body, differences: [...differences] };
+      children: pages, body, differences: [...differences],
+      ...(entities.length && { entities }), ...(record && { record, details }) };
   };
 }
 
 export function createPluginReader(snapshot) {
   assert(snapshot && Array.isArray(snapshot.pages), 'Expected a Notion plugin snapshot with a pages array');
   const pages = new Map();
+  const databases = new Map();
+  const records = new Map();
   for (const page of snapshot.pages) {
     const id = notionId(page.url);
     assert(id && !pages.has(id) && typeof page.title === 'string' && typeof page.markdown === 'string' &&
@@ -137,14 +232,43 @@ export function createPluginReader(snapshot) {
       page.differences.every((value) => typeof value === 'string' && /^[a-z][a-z0-9_-]*$/.test(value)),
     'Invalid or duplicate page in the Notion plugin snapshot');
     pages.set(id, page);
+    for (const captured of page.databases ?? []) {
+      const database = normalizeMcpDatabase(captured);
+      const databaseId = notionId(database.url);
+      assert(databaseId && !databases.has(databaseId) && Array.isArray(database.records) &&
+        database.incomplete !== true, 'Invalid, duplicate or incomplete plugin database capture');
+      const converted = convertDatabase(databaseId, database);
+      if (!database.views.length)
+        converted.details.push({ code: 'view-unavailable', setting: 'plugin did not return full view settings' });
+      databases.set(databaseId, { input: database, converted, parent: id });
+      for (const row of database.records) {
+        const recordId = notionId(row.url);
+        assert(recordId && !records.has(recordId) && typeof row.title === 'string' &&
+          typeof row.markdown === 'string' && row.incomplete !== true,
+        'Invalid, duplicate or incomplete plugin record capture');
+        records.set(recordId, { input: row, parent: databaseId });
+      }
+    }
   }
-  return async (id) => {
-    const page = pages.get(id);
+  return async (id, { kind = 'page', parent } = {}) => {
+    if (kind === 'database') {
+      const database = databases.get(id);
+      assert(database?.parent === parent, 'The plugin database was not captured from this parent');
+      const { input, converted } = database;
+      return { title: input.title?.trim() || 'Untitled database', url: safeLink(input.url),
+        children: [], body: [], entities: input.records.map(({ url }) => ({ id: notionId(url), kind: 'record' })),
+        database: { settings: converted.settings, views: converted.views }, details: converted.details,
+        differences: [...new Set(converted.details.map(({ code }) => code))] };
+    }
+    const row = kind === 'record' ? records.get(id) : null;
+    if (kind === 'record') assert(row?.parent === parent, 'The plugin record was not captured from this database');
+    const page = row?.input ?? pages.get(id);
     assert(page, 'The Notion plugin snapshot is missing a listed child page');
     if (page.incomplete === true) throw new Error('Refetch the incomplete Notion plugin page before applying');
-    const differences = new Set(page.differences);
+    const differences = new Set(page.differences ?? []);
+    const details = [];
     const body = [];
-    const children = page.children.map((url) => {
+    const children = (page.children ?? []).map((url) => {
       const child = notionId(url);
       assert(child && pages.has(child), 'The Notion plugin snapshot is missing a listed child page');
       return child;
@@ -171,7 +295,7 @@ export function createPluginReader(snapshot) {
             if (/^<mention\b[^<>]*>$/i.test(token.raw)) {
               const url = tagUrl(token.raw);
               const target = notionId(url);
-              if (!target || /\btype="(?:database|data_source)"/i.test(token.raw)) {
+              if (!target || /\btype="data_source"/i.test(token.raw)) {
                 differences.add('markdown:mention');
                 return [];
               }
@@ -202,6 +326,14 @@ export function createPluginReader(snapshot) {
           if (runs.some((run) => run.text)) body.push({ runs, level: token.depth ? Math.min(3, token.depth) : undefined });
         } else if (token.type === 'html' && /^<page\b[^<>]*>[\s\S]*<\/page>\s*$/i.test(token.raw)) {
           assert(children.includes(notionId(tagUrl(token.raw))), 'The Notion plugin snapshot omitted a native child page');
+        } else if (token.type === 'html' && /^<database\b/i.test(token.raw.trim())) {
+          const url = tagUrl(token.raw);
+          const database = databases.get(notionId(url));
+          if (database?.parent !== id) {
+            differences.add('database-unavailable');
+            details.push({ code: 'database-unavailable', setting: 'plugin did not return complete database metadata' });
+            if (safeLink(url)) body.push({ runs: [{ text: 'Database', href: safeLink(url) }] });
+          }
         } else if (token.type === 'html' && /^<p\s*\/>\s*$/i.test(token.raw)) {
           continue;
         } else if (token.type === 'html' && /^<mention\b[^<>]*\/\s*>\s*$/i.test(token.raw)) {
@@ -222,7 +354,18 @@ export function createPluginReader(snapshot) {
     blocks(marked.lexer(page.markdown));
     for (const child of children)
       body.push({ runs: [{ text: pages.get(child).title, page: child }] });
+    const entities = (page.databases ?? []).map((database) => {
+      const id = notionId(database.url);
+      body.push({ runs: [{ text: database.title || 'Database', page: id }] });
+      return { id, kind: 'database' };
+    });
+    const converted = row && databases.get(parent).converted.record(page.properties);
+    for (const detail of converted?.details ?? []) {
+      differences.add(detail.code);
+      details.push(detail);
+    }
     return { title: page.title.trim() || 'Untitled', url: safeLink(page.url),
-      children, body, differences: [...differences] };
+      children, body, differences: [...differences], ...(details.length && { details }),
+      ...(entities.length && { entities }), ...(row && { record: converted.fields }) };
   };
 }
