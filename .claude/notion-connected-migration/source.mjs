@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { setTimeout as wait } from 'node:timers/promises';
 import { marked } from 'marked';
 import { convertDatabase } from './database.mjs';
+import { normalizeMcpDatabase } from './mcp-database.mjs';
 
 const uuid = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 const notionUrlId = /(?:^|[-/])([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i;
@@ -231,7 +232,8 @@ export function createPluginReader(snapshot) {
       page.differences.every((value) => typeof value === 'string' && /^[a-z][a-z0-9_-]*$/.test(value)),
     'Invalid or duplicate page in the Notion plugin snapshot');
     pages.set(id, page);
-    for (const database of page.databases ?? []) {
+    for (const captured of page.databases ?? []) {
+      const database = normalizeMcpDatabase(captured);
       const databaseId = notionId(database.url);
       assert(databaseId && !databases.has(databaseId) && Array.isArray(database.records) &&
         database.incomplete !== true, 'Invalid, duplicate or incomplete plugin database capture');

@@ -22,6 +22,10 @@ const fieldValue = (type, value) => ({ type, value });
 const normalDate = (value) => typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value) &&
   !Number.isNaN(Date.parse(value));
 const orderedObject = (items) => Object.fromEntries(items.map((item) => [item.id, item]));
+const decodedId = (id) => {
+  try { return decodeURIComponent(id); }
+  catch { return id; }
+};
 
 function recordValue(property, field, note) {
   const value = property?.[property.type];
@@ -129,6 +133,10 @@ function filterCondition(filter, fields) {
 function viewFilters(filter, fields, makeId, note) {
   if (!filter) return {};
   function rules(item) {
+    if (!item) {
+      note('view-filter', 'missing condition');
+      return [null];
+    }
     if (Array.isArray(item.and)) return item.and.flatMap(rules);
     if (Array.isArray(item.or)) {
       const options = item.or.map((child) => filterCondition(child, fields));
@@ -205,7 +213,10 @@ function mapView(view, fields, makeId, note) {
   const presentation = [];
   for (const [index, column] of columns.entries()) {
     const field = fields.get(column.property_id);
-    if (!field) { note('view-columns', column.property_id ?? 'unknown'); continue; }
+    if (!field) {
+      if (column.visible !== false) note('view-columns', column.property_name ?? column.property_id ?? 'unknown');
+      continue;
+    }
     const width = Number.isFinite(column.width) && column.width >= 40 && column.width <= 2000 ? column.width : undefined;
     if (column.width != null && width === undefined) note('view-columns', 'column width');
     for (const key of ['wrap', 'status_show_as', 'card_property_width_mode', 'date_format', 'time_format']) {
@@ -266,7 +277,13 @@ export function convertDatabase(id, database) {
     }
     definitions.push(base);
   }
-  for (const field of [...fields.values()]) if (!fields.has(field.source.name)) fields.set(field.source.name, field);
+  for (const field of [...fields.values()]) {
+    const alias = decodedId(field.source.id);
+    if (!fields.has(alias)) fields.set(alias, field);
+  }
+  for (const field of [...new Set(fields.values())]) {
+    if (!fields.has(field.source.name)) fields.set(field.source.name, field);
+  }
   const order = orderedKeys(database.views);
   const views = database.views.flatMap((view, index) => {
     assert(typeof view?.id === 'string' && typeof view.name === 'string', 'Invalid database view metadata');

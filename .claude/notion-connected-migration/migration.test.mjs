@@ -102,6 +102,46 @@ test('API and plugin carry typed records and view settings, and record each unsu
   assert.deepEqual([onlyDatabase.pages, onlyDatabase.databases, onlyDatabase.records], [0, 1, 4]);
 });
 
+test('actual Notion MCP state uses property names and retains board rules', async (t) => {
+  const output = await fixtureDirectory(t);
+  const sourceUrl = 'collection://' + 'b'.repeat(32);
+  const snapshot = { pages: [{
+    url: notion(root), title: 'Parent', children: [], differences: [], markdown: '',
+    databases: [{ url: notion(databaseId), title: 'Tasks', mcp: {
+      dataSource: { url: sourceUrl, schema: {
+        Task: { type: 'title' }, Archived: { type: 'checkbox' },
+        Priority: { type: 'number' }, Status: { type: 'select', options: [{ name: 'Done', color: 'green' }] },
+      } },
+      views: [{ url: 'view://' + 'e'.repeat(32), state: {
+        name: 'Status board', type: 'board', dataSourceUrl: sourceUrl, displayProperties: ['Task', 'Status'],
+        groupBy: { property: 'Status', propertyType: 'select', sort: { type: 'manual' } },
+        subGroupBy: { property: 'Priority', propertyType: 'number' },
+        advancedFilter: { type: 'group', operator: 'and', filters: [
+          { type: 'property', property: 'Archived', propertyType: 'checkbox',
+            operator: 'checkbox_is_not', value: { type: 'exact', value: true } },
+          { type: 'property', property: 'Status', propertyType: 'select',
+            operator: 'enum_is', value: { type: 'exact', value: 'Done' } },
+        ] },
+        sorts: [{ property: 'Priority', direction: 'descending' }],
+      } }],
+      rows: { has_more: false, results: [{ url: notion(outside), Task: 'Example',
+        Status: 'Done', Priority: 10, Archived: '__NO__' }] },
+      recordMarkdown: { [notion(outside)]: 'Example body' },
+    } }],
+  }] };
+  const input = createPluginReader(snapshot);
+  const plan = await planMigration({ output, root, target, mode: 'plugin', readPage: input });
+  assert.deepEqual([plan.databases, plan.records, plan.views], [1, 1, 1]);
+  const page = await readJson(join(output, 'pages', databaseId + '.json'));
+  const settings = page.database.views[0].settings;
+  assert.equal(settings.layout, 'board');
+  assert.equal(page.database.settings.fields[settings.groupBy].name, 'Status');
+  assert.deepEqual(Object.values(settings.filters).map(({ operator }) => operator).sort(), ['is_false', 'is_in']);
+  assert.deepEqual(page.details, [{ code: 'view-group', setting: 'secondary group', view: 'Status board' }]);
+  snapshot.pages[0].databases[0].mcp.rows.has_more = true;
+  assert.throws(() => createPluginReader(snapshot), /complete row list/);
+});
+
 test('a different active workspace blocks writes and a definite rejection can be resumed', async (t) => {
   const output = await fixtureDirectory(t);
   const base = { output, root, target };

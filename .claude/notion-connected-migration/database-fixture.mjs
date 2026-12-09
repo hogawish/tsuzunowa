@@ -18,7 +18,7 @@ const active = { id: 'active', name: 'In progress', color: 'blue' };
 const done = { id: 'done', name: 'Done', color: 'green' };
 const columns = {
   Task: { id: 'title', name: 'Task', type: 'title', title: {} },
-  Status: { id: 'stat', name: 'Status', type: 'status', status: { options: [active, done] } },
+  Status: { id: '%40C~O', name: 'Status', type: 'status', status: { options: [active, done] } },
   Priority: { id: 'prio', name: 'Priority', type: 'number', number: {} },
   Archived: { id: 'arch', name: 'Archived', type: 'checkbox', checkbox: {} },
   Formula: { id: 'form', name: 'Formula', type: 'formula', formula: {} },
@@ -30,7 +30,7 @@ function row(index) {
     parent: { type: 'data_source_id', data_source_id: sourceId },
     properties: {
       Task: { id: 'title', type: 'title', title: [text(['Bravo', 'Alpha', 'Done item', 'Hidden'][index])] },
-      Status: { id: 'stat', type: 'status', status: index === 2 ? done : active },
+      Status: { id: '%40C~O', type: 'status', status: index === 2 ? done : active },
       Priority: { id: 'prio', type: 'number', number: [4, 4, 2, 99][index] },
       Archived: { id: 'arch', type: 'checkbox', checkbox: index === 3 },
     },
@@ -52,14 +52,14 @@ function view(id) {
         ] },
         configuration: { type: 'table', properties: [
           { property_id: 'title', visible: true, width: 260 },
-          { property_id: 'prio', visible: true }, { property_id: 'stat', visible: true },
+          { property_id: 'prio', visible: true }, { property_id: '@C~O', visible: true },
           { property_id: 'arch', visible: false },
         ] } };
     case boardId:
       return { ...common, name: 'By status', type: 'board', sorts,
         filter: { property: 'Status', status: { equals: 'In progress' } },
         configuration: { type: 'board',
-          group_by: { type: 'status', property_id: 'stat', group_by: 'option', sort: { type: 'manual' } },
+          group_by: { type: 'status', property_id: '@C~O', group_by: 'option', sort: { type: 'manual' } },
           sub_group_by: { type: 'number', property_id: 'prio' } } };
     default: return { ...common, name: 'Covers', type: 'gallery' };
   }

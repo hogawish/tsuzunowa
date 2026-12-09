@@ -76,7 +76,13 @@ For an existing combined snapshot, set `snapshot` to that file's absolute path. 
 
 ### Optional structured database capture
 
-When your Notion MCP tools provide the schema, full list of records, and full view configuration, put an owned child database in the page's `databases` array. Use `url`, `title`, `properties`, `views`, and `records`. Use Notion data-source property objects for `properties`, Notion [View objects](https://developers.notion.com/reference/view) for `views`, and `{ "url": "...", "title": "...", "properties": {}, "markdown": "..." }` for each complete record. Store typed property objects with the same property and option IDs in the schema, records, and view settings.
+For an owned child database, fetch the database, its `collection://` data source, and each saved `view://` URL. Query unfiltered rows with `mode: "rows"`. Fetch each row as a page for its full body. Keep the results as returned. Put the database `url`, `title`, and `mcp` object in the parent page's `databases` array:
+
+- `mcp.dataSource` is the JSON inside `<data-source-state>`, including the schema and collection URL.
+- `mcp.views` is an array of `{ "url": "view://…", "state": { … } }` objects. Use the full JSON from each fetched `<view>`.
+- `mcp.rows` is the complete rows result with `results` and `has_more: false`. `mcp.recordMarkdown` maps each exact row URL to the fetched page's Markdown content.
+
+The runner also accepts the structured capture format with `properties` in the data-source API shape, `views` as Notion [View objects](https://developers.notion.com/reference/view), and `records` as `{ "url": "…", "title": "…", "properties": {}, "markdown": "…" }` objects. Use matching property and option IDs across those objects.
 
 An empty `views` array creates a default table and records that view settings were unavailable. If your tools return only a partial record list, omit that database from `databases` and add `database-unavailable` to the page's differences. The API route works directly with Notion's structured endpoints and is the preferred path for databases.
 
