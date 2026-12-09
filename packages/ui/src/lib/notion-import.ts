@@ -25,6 +25,7 @@ export type NotionImportItem = {
   body: JSONContent[];
   columns?: string[];
   values?: string[];
+  rowIndex?: number;
 };
 export type NotionImportPlan = {
   items: NotionImportItem[];
@@ -281,6 +282,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
         record.name = values[0] || record.name;
         record.parent = database.path;
         record.values = values;
+        record.rowIndex = index;
       } else
         items.push({
           path: `${path}#row-${index}`,
@@ -288,6 +290,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
           kind: 'record',
           parent: database.path,
           values,
+          rowIndex: index,
           body: [],
         });
     }
@@ -344,6 +347,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
           record.name = values[0] || record.name;
           record.parent = database.path;
           record.values = values;
+          record.rowIndex = index;
         } else
           items.push({
             path: `${database.path}#row-${index}`,
@@ -351,6 +355,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
             parent: database.path,
             name: values[0] || 'Untitled',
             values,
+            rowIndex: index,
             body: [],
           });
       }
@@ -774,6 +779,16 @@ export const importNotionPlan = async (
     ])
   );
   const columns = new Map<string, string[]>();
+  const rowOrder = new Map<string, string[]>();
+  const orderedRows = plan.items
+    .filter((item) => item.kind === 'record' && item.rowIndex !== undefined)
+    .sort((left, right) => left.rowIndex! - right.rowIndex!);
+  for (const item of orderedRows) {
+    if (!item.parent) continue;
+    const order = rowOrder.get(item.parent) ?? [];
+    order.push(ids.get(item.path)!);
+    rowOrder.set(item.parent, order);
+  }
   const pending = [...plan.items];
   const created = new Set<string>();
   while (pending.length) {
@@ -816,6 +831,10 @@ export const importNotionPlan = async (
         name: 'Default',
         layout: 'table',
         index: 'a0',
+        ...(rowOrder.has(item.path) && {
+          manualSort: true,
+          manualRowOrder: rowOrder.get(item.path),
+        }),
       });
     } else if (item.kind === 'record') {
       const fields = columns.get(item.parent!) ?? [];

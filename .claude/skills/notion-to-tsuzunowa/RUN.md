@@ -68,6 +68,8 @@ Open **再移行候補** and use **差分理由** to filter on an improvement, s
 
 Internal page links with a matching page in the ZIP are retargeted to the imported page, including links from subpages and back-links. The report lists links that lack a destination in the ZIP. A heading link opens the destination page at page level.
 
-The import supports page hierarchies, databases, rows, and referenced attachments. CSV fields initially import as text. Callouts, columns, embeds, database views, formulas, relations, original permissions, comments, and edit history can differ or require manual work. The ledger's **自動検査OK** status reports that the automated checks passed for that page. For layout, inspect the optional screenshot.
+The import supports page hierarchies, databases, rows, and referenced attachments. CSV fields initially import as text. A Tsuzunowa build with view-order import keeps the row and column order of the exported CSV or HTML table in the default view. The original saved filters, sort rules, and board grouping need structured metadata from the [Notion API route](../../notion-connected-migration/RUN.md). The ledger flags imported databases as **DBビューの再設定が必要**.
+
+Callouts, columns, embeds, formulas, relations, original permissions, comments, and edit history can differ or require manual work. The ledger's **自動検査OK** status reports that the automated checks passed for that page. For layout, inspect the optional screenshot.
 
 The skill and first-party scripts are licensed under [Apache 2.0](LICENSE). The importer retains its existing Tsuzunowa notices. Dependencies and the content you migrate retain their own terms.

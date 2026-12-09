@@ -148,7 +148,8 @@ export async function preparePageLinks(page, archive) {
       file, title, parent: byStem.get(dir) ?? null, html: !!document,
       sourceUrl: givenUrl ?? (id ? 'https://www.notion.so/' + id : null),
       sourceUrlBasis: givenUrl ? 'HTML' : id ? 'ファイル名のページID' : '取得不可',
-      differences: document?.differences ?? [],
+      differences: [...new Set([...(document?.differences ?? []),
+        ...(!document && /\.csv$/i.test(file) && byStem.get(stem(file)) === file ? ['database-view'] : [])])],
     };
   });
   const prepared = prewritten ? Buffer.from(zipSync(Object.fromEntries(files), { level: 3 })) : archive;

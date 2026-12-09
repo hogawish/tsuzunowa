@@ -756,7 +756,7 @@ const buildFieldArrayIsEmptyFilterQuery = (fieldId: string): string => {
 };
 
 const buildAttributeArrayIsEmptyFilterQuery = (attribute: string): string => {
-  return `json_extract(n.attributes, '$.${attribute}') IS NULL OR json_array_length(json_extract(n.attributes, '$.${attribute}')) = 0`;
+  return `(json_extract(n.attributes, '$.${attribute}') IS NULL OR json_array_length(json_extract(n.attributes, '$.${attribute}')) = 0)`;
 };
 
 const buildFieldArrayIsNotEmptyFilterQuery = (fieldId: string): string => {

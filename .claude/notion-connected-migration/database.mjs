@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: Apache-2.0
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { generateNKeysBetween } from 'fractional-indexing';
+
+export function stableId(suffix, ...parts) {
+  const digest = createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+  return '0' + digest.slice(0, 25) + suffix;
+}
+
+const fieldTypes = new Map(Object.entries({
+  title: 'name', rich_text: 'text', number: 'number', checkbox: 'boolean',
+  select: 'select', status: 'select', multi_select: 'multi_select',
+  date: 'date', url: 'url', email: 'email', phone_number: 'phone',
+}));
+const colours = new Map(Object.entries({ default: 'gray', pink: 'pink', purple: 'purple',
+  gray: 'gray', brown: 'orange', orange: 'orange', yellow: 'yellow', green: 'green',
+  blue: 'blue', red: 'red' }));
+const textOf = (items) => items?.map((item) => item.plain_text ?? item.text?.content ?? '').join('') ?? '';
+const orderedKeys = (items) => generateNKeysBetween(null, null, items.length);
+const fieldValue = (type, value) => ({ type, value });
+const normalDate = (value) => typeof value === 'string' && /^\d{4}-\d\d-\d\d$/.test(value) &&
+  !Number.isNaN(Date.parse(value));
+const orderedObject = (items) => Object.fromEntries(items.map((item) => [item.id, item]));
+
+function recordValue(property, field, note) {
+  const value = property?.[property.type];
+  if (value == null) return;
+  switch (field.type) {
+    case 'text': {
+      if (!Array.isArray(value)) break;
+      if (value.some((part) => part.href || (part.type && part.type !== 'text') ||
+          Object.entries(part.annotations ?? {}).some(([key, setting]) =>
+            key === 'color' ? setting !== 'default' : setting === true))) note('record-field-format');
+      const text = textOf(value);
+      if (text) return fieldValue('text', text);
+      return;
+    }
+    case 'number':
+      if (typeof value === 'number' && Number.isFinite(value)) return fieldValue('number', value);
+      break;
+    case 'boolean':
+      if (typeof value === 'boolean') return fieldValue('boolean', value);
+      break;
+    case 'select': {
+      const option = field.optionIds.get(value.id);
+      if (option) return fieldValue('string', option);
+      break;
+    }
+    case 'multi_select': {
+      if (!Array.isArray(value)) break;
+      const selected = value.map((option) => field.optionIds.get(option.id));
+      if (selected.some((id) => !id)) break;
+      if (selected.length) return fieldValue('string_array', selected);
+      return;
+    }
+    case 'date': {
+      const day = typeof value.start === 'string' ? value.start.slice(0, 10) : null;
+      if (normalDate(day)) {
+        if (value.start !== day || value.end || value.time_zone) note('record-date-time-or-range');
+        return fieldValue('string', day);
+      }
+      break;
+    }
+    case 'url': {
+      if (!URL.canParse(value)) break;
+      const url = new URL(value);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password ||
+          [...url.searchParams.keys()].some((key) => /^(x-amz-|x-goog-|signature$|awsaccesskeyid$)/i.test(key))) break;
+      return fieldValue('string', url.href);
+    }
+    default:
+      if (typeof value === 'string' && value) return fieldValue('string', value);
+      if (value === '') return;
+  }
+  note('record-field-value');
+}
+
+const textual = {
+  equals: 'is_equal_to', does_not_equal: 'is_not_equal_to', contains: 'contains',
+  does_not_contain: 'does_not_contain', starts_with: 'starts_with', ends_with: 'ends_with',
+};
+const numeric = {
+  equals: 'is_equal_to', does_not_equal: 'is_not_equal_to', greater_than: 'is_greater_than',
+  less_than: 'is_less_than', greater_than_or_equal_to: 'is_greater_than_or_equal_to',
+  less_than_or_equal_to: 'is_less_than_or_equal_to',
+};
+const dates = { equals: 'is_equal_to', before: 'is_before', after: 'is_after',
+  on_or_before: 'is_on_or_before', on_or_after: 'is_on_or_after' };
+const dictionaryValue = (map, key) => Object.hasOwn(map, key) ? map[key] : undefined;
+
+function filterCondition(filter, fields) {
+  const field = fields.get(filter?.property);
+  if (!field) return null;
+  // Notion encodes rich text conditions as rich_text, including title columns.
+  const conditions = filter[field.source.type] ?? (field.type === 'name' ? filter.rich_text : null);
+  if (!conditions || Object.keys(conditions).length !== 1) return null;
+  const [[op, value]] = Object.entries(conditions);
+  let operator;
+  let mapped = value;
+  if (['is_empty', 'is_not_empty'].includes(op) && value === true && field.type !== 'boolean') {
+    operator = op;
+    mapped = undefined;
+  } else if (['name', 'text', 'url', 'email', 'phone'].includes(field.type)) {
+    // The destination uses SQL LIKE for string patterns. Preserve literal matching
+    // only when no LIKE metacharacter or quote needs an escaping rule.
+    if (typeof value === 'string' && value && !/['%_\\\x00-\x1f]/.test(value))
+      operator = dictionaryValue(textual, op);
+  } else if (field.type === 'number' && Number.isFinite(value)) {
+    operator = dictionaryValue(numeric, op);
+  } else if (field.type === 'date' && normalDate(value)) {
+    operator = dictionaryValue(dates, op);
+  } else if (field.type === 'boolean' && typeof value === 'boolean' &&
+             ['equals', 'does_not_equal'].includes(op)) {
+    operator = (value === (op === 'equals')) ? 'is_true' : 'is_false';
+    mapped = undefined;
+  } else if (['select', 'multi_select'].includes(field.type)) {
+    const option = field.source[field.source.type]?.options?.find((item) => item.name === value);
+    const id = field.optionIds.get(option?.id);
+    const ops = field.type === 'select' ? ['equals', 'does_not_equal'] : ['contains', 'does_not_contain'];
+    if (id && ops.includes(op)) {
+      operator = op === ops[0] ? 'is_in' : 'is_not_in';
+      mapped = [id];
+    }
+  }
+  return operator ? { type: 'field', fieldId: field.id, operator, ...(mapped !== undefined && { value: mapped }) } : null;
+}
+
+function viewFilters(filter, fields, makeId, note) {
+  if (!filter) return {};
+  function rules(item) {
+    if (Array.isArray(item.and)) return item.and.flatMap(rules);
+    if (Array.isArray(item.or)) {
+      const options = item.or.map((child) => filterCondition(child, fields));
+      const first = options[0];
+      if (first?.operator !== 'is_in' ||
+          !options.every((option) => option?.operator === 'is_in' && option.fieldId === first.fieldId)) {
+        note('view-filter', 'OR expression across unsupported conditions');
+        return [null];
+      }
+      return [{ ...first, value: [...new Set(options.flatMap(({ value }) => value))] }];
+    }
+    const condition = filterCondition(item, fields);
+    if (!condition) {
+      const property = fields.get(item.property);
+      note('view-filter', property?.source.name ?? item.property ?? 'unsupported condition');
+    }
+    return [condition];
+  }
+  // A partial filter could change which records appear.
+  const flat = rules(filter);
+  if (!flat.length) note('view-filter', 'empty filter group');
+  if (!flat.length || !flat.every(Boolean)) return null;
+  const used = new Set();
+  return orderedObject(flat.map((rule, index) => {
+    const id = used.has(rule.fieldId) ? makeId('vf', index) : rule.fieldId;
+    used.add(rule.fieldId);
+    return { ...rule, id };
+  }));
+}
+
+function mapView(view, fields, makeId, note) {
+  if (!['table', 'board'].includes(view.type)) {
+    note('view-type', view.type);
+    return null;
+  }
+  const configuration = view.configuration ?? {};
+  const attributes = { layout: view.type };
+  const filters = viewFilters(view.filter, fields, makeId, note);
+  if (filters) attributes.filters = filters;
+  if (Array.isArray(view.sorts) && view.sorts.length) {
+    const sorts = [];
+    const used = new Set();
+    for (const [index, sort] of view.sorts.entries()) {
+      const field = fields.get(sort.property);
+      // Notion and Tsuzunowa use different semantics for option and array ordering.
+      if (!field || !['name', 'text', 'number', 'date', 'boolean', 'url', 'email', 'phone'].includes(field.type) ||
+          !['ascending', 'descending'].includes(sort.direction) || used.has(field.id)) {
+        note('view-sort', sort.property ?? sort.timestamp ?? 'unknown');
+        continue;
+      }
+      used.add(field.id);
+      const prefix = String(index).padStart(4, '0');
+      sorts.push({ id: prefix + makeId('vs', index).slice(4), fieldId: field.id,
+        direction: sort.direction === 'ascending' ? 'asc' : 'desc' });
+    }
+    attributes.sorts = orderedObject(sorts);
+  }
+  const group = configuration.group_by;
+  if (group || view.type === 'board') {
+    const field = fields.get(group?.property_id);
+    if (view.type === 'board' && ['select', 'multi_select'].includes(field?.type)) {
+      attributes.groupBy = field.id;
+      if (group.type === 'status' && group.group_by === 'group') note('view-group', 'status buckets mapped to individual statuses');
+      if ((group.sort && group.sort.type !== 'manual') || group.groups?.length ||
+          group.hide_empty_groups || group.hidden_groups?.length) note('view-group', 'group order or visibility');
+    } else {
+      note('view-group', group?.property_id ?? 'missing');
+      if (view.type === 'board') return null;
+    }
+  }
+  if (configuration.sub_group_by) note('view-group', 'secondary group');
+  const columns = Array.isArray(configuration.properties) ? configuration.properties : [];
+  const columnKeys = orderedKeys(columns);
+  const presentation = [];
+  for (const [index, column] of columns.entries()) {
+    const field = fields.get(column.property_id);
+    if (!field) { note('view-columns', column.property_id ?? 'unknown'); continue; }
+    const width = Number.isFinite(column.width) && column.width >= 40 && column.width <= 2000 ? column.width : undefined;
+    if (column.width != null && width === undefined) note('view-columns', 'column width');
+    for (const key of ['wrap', 'status_show_as', 'card_property_width_mode', 'date_format', 'time_format']) {
+      if (column[key] != null && column[key] !== false)
+        note('view-columns', field.source.name + ': ' + key);
+    }
+    if (field.type === 'name') {
+      if (index !== 0 || column.visible === false) note('view-columns', 'title placement or visibility');
+      if (width) attributes.nameWidth = width;
+    } else {
+      presentation.push({ id: field.id, index: columnKeys[index],
+        ...(typeof column.visible === 'boolean' && { display: column.visible }),
+        ...(width && { width }) });
+    }
+  }
+  if (presentation.length) attributes.fields = orderedObject(presentation);
+  if (view.quick_filters && Object.keys(view.quick_filters).length) note('view-presentation', 'quick filters');
+  for (const key of ['cover', 'subtasks', 'frozen_column_index', 'wrap_cells', 'show_vertical_lines',
+    'cover_size', 'cover_aspect', 'card_layout']) {
+    if (configuration[key] != null && configuration[key] !== false && configuration[key] !== -1)
+      note('view-presentation', key);
+  }
+  return attributes;
+}
+
+// The API reader and MCP capture supply the same property and view metadata.
+export function convertDatabase(id, database) {
+  assert(database && Array.isArray(database.views) && database.properties &&
+    typeof database.properties === 'object' && !Array.isArray(database.properties),
+  'A database snapshot must contain a property map and view list');
+  const details = [];
+  const note = (code, setting, view) => details.push({ code, setting, ...(view && { view }) });
+  const fields = new Map();
+  const definitions = [];
+  const properties = Object.values(database.properties);
+  const propertyOrder = orderedKeys(properties);
+  let nameField = 'Name';
+  for (const [index, source] of properties.entries()) {
+    assert(typeof source?.id === 'string' && typeof source.name === 'string', 'Invalid database property metadata');
+    const type = fieldTypes.get(source.type);
+    if (!type) { note('database-field-type', source.name + ' (' + source.type + ')'); continue; }
+    const fieldId = type === 'name' ? 'name' : stableId('fd', id, source.id);
+    const field = { id: fieldId, type, source, optionIds: new Map() };
+    fields.set(source.id, field);
+    if (type === 'name') { nameField = source.name; continue; }
+    const base = { id: fieldId, type, name: source.name, index: propertyOrder[index] };
+    if (type === 'number' && source.number?.format && source.number.format !== 'number')
+      note('database-field-format', source.name + ' (number format)');
+    if (['select', 'multi_select'].includes(type)) {
+      const options = source[source.type]?.options ?? [];
+      const optionOrder = orderedKeys(options);
+      base.options = orderedObject(options.map((option, order) => {
+        const optionId = stableId('so', fieldId, option.id);
+        field.optionIds.set(option.id, optionId);
+        if (option.color === 'brown') note('database-field-format', source.name + ' (brown option color)');
+        return { id: optionId, name: option.name, index: optionOrder[order], color: colours.get(option.color) ?? 'gray' };
+      }));
+    }
+    definitions.push(base);
+  }
+  for (const field of [...fields.values()]) if (!fields.has(field.source.name)) fields.set(field.source.name, field);
+  const order = orderedKeys(database.views);
+  const views = database.views.flatMap((view, index) => {
+    assert(typeof view?.id === 'string' && typeof view.name === 'string', 'Invalid database view metadata');
+    const viewNote = (code, setting) => note(code, setting, view.name);
+    const attributes = mapView(view, fields, (...key) => stableId(key[0], id, view.id, ...key.slice(1)), viewNote);
+    return attributes ? [{ sourceId: view.id, name: view.name, settings: { ...attributes, index: order[index] } }] : [];
+  });
+  if (!views.length) views.push({ sourceId: '__default', name: 'Default', settings: { layout: 'table', index: 'a0' } });
+  return {
+    settings: { fields: orderedObject(definitions), nameField: { name: nameField } },
+    views, details,
+    record(properties) {
+      const details = [];
+      const values = [];
+      for (const property of Object.values(properties ?? {})) {
+        const field = fields.get(property.id);
+        if (!field || field.type === 'name') continue;
+        const value = recordValue(property, field, (code) => details.push({ code, setting: field.source.name }));
+        if (value) values.push([field.id, value]);
+      }
+      return { fields: Object.fromEntries(values), details };
+    },
+  };
+}

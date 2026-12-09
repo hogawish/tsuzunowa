@@ -278,3 +278,31 @@ it('retains an inspectable partial root on failure and does not automatically de
     mutation.mock.calls.every(([input]) => input.type === 'node.create')
   ).toBe(true);
 });
+
+it('keeps the exported ZIP table row order even when record HTML files occur in a different order', async () => {
+  const plan = previewNotionZip(
+    archive({
+      'Tasks/Alpha.html': '<p>Alpha body</p>',
+      'Tasks/Bravo.html': '<p>Bravo body</p>',
+      'Tasks.csv': 'Name,Status,Priority\nBravo,In progress,3\nAlpha,Done,1\n',
+    })
+  );
+  const executeMutation = vi.fn(async (_: Record<string, unknown>) => ({
+    success: true,
+    output: {},
+  }));
+  Object.defineProperty(window, 'colanode', {
+    configurable: true,
+    value: { executeMutation },
+  });
+  await importNotionPlan(plan, { parentId: 'existing', workspaceId: 'ws', userId: 'user' });
+  const creates = executeMutation.mock.calls.flatMap(([input]) =>
+    input.type === 'node.create' ?
+      [{ id: input.nodeId, attributes: input.attributes as Record<string, unknown> }] : []
+  );
+  const view = creates.find(({ attributes }) => attributes.type === 'database_view')!.attributes;
+  const recordId = (name: string) => creates.find(({ attributes }) =>
+    attributes.type === 'record' && attributes.name === name)!.id;
+  expect(view.manualSort).toBe(true);
+  expect(view.manualRowOrder).toEqual([recordId('Bravo'), recordId('Alpha')]);
+});
