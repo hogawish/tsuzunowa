@@ -21,6 +21,35 @@ const json = (data, init) => Response.json(data, init);
 const text = (plain_text, href) => ({ type: 'text', plain_text, href });
 const block = (type, attrs, id = '4'.repeat(32)) => ({ type, id, [type]: attrs });
 
+function nestedDatabaseFixture({ synced = false, foreign = false, duplicate = false } = {}) {
+  const container = 'd'.repeat(32);
+  const toggle = 'e'.repeat(32);
+  const foreignBlock = 'f'.repeat(32);
+  const routes = [];
+  const children = (blocks) => json({ results: blocks, has_more: false });
+  const database = { ...block('child_database', { title: 'Tasks' }, databaseId),
+    parent: { type: 'block_id', block_id: container } };
+  const outer = synced || duplicate ?
+    block('synced_block', { synced_from: duplicate ? { type: 'block_id', block_id: foreignBlock } : null }, container) :
+    block('toggle', {}, toggle);
+  async function request(input, options) {
+    const { pathname } = new URL(input);
+    routes.push(pathname);
+    if (pathname === '/v1/blocks/' + rootId + '/children')
+      return children([{ ...outer, has_children: true }]);
+    if (pathname === '/v1/blocks/' + toggle + '/children')
+      return children([{ ...block('callout', {}, container), has_children: true }]);
+    if (pathname === '/v1/blocks/' + container + '/children')
+      return children([database]);
+    if (pathname === '/v1/databases/' + databaseId) {
+      const result = await notionFixtureRequest(input, options);
+      return json({ ...await result.json(), parent: { type: 'block_id', block_id: foreign ? foreignBlock : container } });
+    }
+    return notionFixtureRequest(input, options);
+  }
+  return { request, routes, container, foreignBlock };
+}
+
 async function fixtureDirectory(t) {
   const output = await mkdtemp(join(tmpdir(), 'tsuzunowa-migration-'));
   t.after(() => rm(output, { recursive: true, force: true }));
@@ -100,6 +129,58 @@ test('API and plugin carry typed records and view settings, and record each unsu
   const onlyDatabase = await planMigration({ output, root: databaseId, rootKind: 'database',
     target, mode: 'api', readPage: api });
   assert.deepEqual([onlyDatabase.pages, onlyDatabase.databases, onlyDatabase.records], [0, 1, 4]);
+});
+
+test('owned databases inside a nested callout or original synced block can be planned', async (t) => {
+  for (const synced of [false, true]) {
+    const output = await fixtureDirectory(t);
+    const fixture = nestedDatabaseFixture({ synced });
+    const plan = await planMigration({ output, root: rootId, target, mode: 'api',
+      readPage: createNotionReader('fixture', fixture) });
+    assert.deepEqual([plan.pages, plan.databases, plan.records, plan.views, plan.insideLinks], [1, 1, 4, 2, 5]);
+    const saved = await readJson(join(output, 'plan.json'));
+    assert.equal(saved.inventory.find(({ id }) => id === databaseId).parent, rootId);
+    assert.equal(plan.differences[synced ? 'block:synced_block' : 'block:callout'], 1);
+  }
+});
+
+test('resume refreshes a cached page from a pre-fix interrupted database plan', async (t) => {
+  const output = await fixtureDirectory(t);
+  const fixture = nestedDatabaseFixture();
+  const current = createNotionReader('fixture', fixture);
+  const previous = async (id, entry) => {
+    if (entry.kind === 'database') throw new Error('Old planner stopped at the database');
+    const page = await current(id, entry);
+    delete page.apiTreeVersion;
+    for (const entity of page.entities ?? []) delete entity.sourceBlockId;
+    return page;
+  };
+  const args = { output, root: rootId, target, mode: 'api' };
+  await assert.rejects(planMigration({ ...args, readPage: previous }), /Old planner stopped/);
+  const { runId } = await readJson(join(output, 'source.json'));
+  const plan = await planMigration({ ...args, readPage: current });
+  assert.deepEqual([plan.databases, plan.records, plan.views], [1, 4, 2]);
+  assert.equal((await readJson(join(output, 'plan.json'))).runId, runId);
+  assert.equal(fixture.routes.filter((path) => path === '/v1/pages/' + rootId).length, 2);
+});
+
+test('nested migration stops before querying a database with a mismatched parent', async (t) => {
+  const output = await fixtureDirectory(t);
+  const fixture = nestedDatabaseFixture({ foreign: true });
+  await assert.rejects(planMigration({ output, root: rootId, target, mode: 'api',
+    readPage: createNotionReader('fixture', fixture) }), /outside its planned parent/);
+  assert(!fixture.routes.some((path) => path.startsWith('/v1/data_sources/')));
+  await assert.rejects(readFile(join(output, 'plan.json')), { code: 'ENOENT' });
+});
+
+test('references to synced blocks do not extend the API migration', async (t) => {
+  const output = await fixtureDirectory(t);
+  const fixture = nestedDatabaseFixture({ duplicate: true });
+  const plan = await planMigration({ output, root: rootId, target, mode: 'api',
+    readPage: createNotionReader('fixture', fixture) });
+  assert.deepEqual(plan.differences, { 'block:synced_block': 1 });
+  assert(!fixture.routes.some((path) => path.includes(fixture.container) || path.includes(fixture.foreignBlock)));
+  assert.equal(plan.databases, undefined);
 });
 
 test('actual Notion MCP state uses property names and retains board rules', async (t) => {

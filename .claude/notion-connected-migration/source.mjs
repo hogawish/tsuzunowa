@@ -7,6 +7,7 @@ import { normalizeMcpDatabase } from './mcp-database.mjs';
 
 const uuid = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 const notionUrlId = /(?:^|[-/])([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i;
+export const API_TREE_VERSION = 1;
 
 export function notionId(value) {
   if (typeof value !== 'string') return null;
@@ -80,11 +81,14 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
   }
 
   const databaseConverters = new Map();
-  async function readDatabase(id, parentId) {
+  async function readDatabase(id, pageId, sourceBlockId) {
     const database = await get('/databases/' + id);
+    const parent = database.parent;
+    const inScope = !pageId ||
+      (parent?.type === 'page_id' && notionId(parent.page_id) === pageId) ||
+      (sourceBlockId && parent?.type === 'block_id' && notionId(parent.block_id) === sourceBlockId);
     assert(database.object === 'database' && notionId(database.id) === id && !database.in_trash &&
-      !database.archived && (!parentId || notionId(database.parent?.page_id) === parentId),
-    'Notion returned a database outside its planned parent page');
+      !database.archived && inScope, 'Notion returned a database outside its planned parent page or block');
     const details = [];
     const sources = database.data_sources ?? [];
     if (sources.length > 1) details.push({ code: 'database-data-source', setting: 'only the first data source is imported' });
@@ -138,8 +142,8 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
       details: allDetails, differences: [...new Set(allDetails.map(({ code }) => code))] };
   }
 
-  return async (id, { kind = 'page', parent } = {}, parentPage) => {
-    if (kind === 'database') return readDatabase(id, parent);
+  return async (id, { kind = 'page', parent, sourceBlockId } = {}, parentPage) => {
+    if (kind === 'database') return readDatabase(id, parent, sourceBlockId);
     const page = await get('/pages/' + id);
     assert(notionId(page.id) === id && page.object === 'page' && !page.in_trash && !page.archived,
       'Notion returned a different or archived page');
@@ -168,7 +172,8 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
         if (block.type === 'child_database' && kind !== 'record') {
           const database = notionId(block.id);
           assert(database, 'Notion returned an invalid child database ID');
-          entities.push({ id: database, kind: 'database' });
+          entities.push({ id: database, kind: 'database',
+            ...(depth > 0 && { sourceBlockId: blockId }) });
           body.push({ runs: [{ text: data.title || 'Database', page: database }] });
           continue;
         }
@@ -209,13 +214,15 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
             body.push({ runs, level });
           }
         }
-        if (block.has_children && !['child_database', 'synced_block'].includes(block.type))
+        // Follow content owned by an original synced block, never its mirrors.
+        if (block.has_children && block.type !== 'child_database' &&
+            (block.type !== 'synced_block' || data.synced_from === null))
           await collect(notionId(block.id) ?? assert.fail('Notion returned an invalid block ID'), depth + 1);
       }
     }
     await collect(id);
     return { title, url: safeLink(page.url) ?? 'https://www.notion.so/' + id,
-      children: pages, body, differences: [...differences],
+      children: pages, body, differences: [...differences], apiTreeVersion: API_TREE_VERSION,
       ...(entities.length && { entities }), ...(record && { record, details }) };
   };
 }
