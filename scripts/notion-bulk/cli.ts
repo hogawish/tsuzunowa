@@ -111,7 +111,12 @@ async function main() {
   }
 
   await withCheckpoint(output, async (db) => {
-    const summary = meta<PlanSummary>(db, 'summary');
+    const originalSummary = meta<PlanSummary>(db, 'summary');
+    const summary = originalSummary && {
+      ...originalSummary,
+      largeDocuments: originalSummary.largeDocuments ?? [],
+      blockedDocuments: originalSummary.blockedDocuments ?? 0,
+    };
     const saved = meta<typeof options>(db, 'binding');
     if (summary || action !== 'plan') {
       assert(summary && saved, 'Run plan first.');
@@ -153,8 +158,14 @@ async function main() {
       return write({
         rootId: summary!.rootId,
         ...progress(db),
+        blockedDocuments: summary!.blockedDocuments,
         verification: meta(db, 'verification') ?? null,
       });
+
+    assert(
+      !summary!.blockedDocuments,
+      'Some documents cannot be written within the API limit. Review the largeDocuments report from plan before applying.'
+    );
 
     if (action === 'verify') {
       const verified = await withClient(target, false, (client) =>

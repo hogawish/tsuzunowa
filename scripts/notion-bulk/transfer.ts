@@ -13,10 +13,12 @@ import {
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 
-import { MiB, sha256, type ArchiveFile } from './archive';
+import { sha256, type ArchiveFile } from './archive';
+import { MUTATION_LIMIT } from './document-updates';
 import {
   attributes,
-  bodyMutation,
+  bodyMutations,
+  type BodyMutation,
   type PlannedFile,
   type PlannedNode,
 } from './checkpoint';
@@ -356,7 +358,6 @@ export async function applyPlan(
     'SELECT id,path,parent_id,attrs FROM nodes WHERE created=0 ORDER BY rowid LIMIT ?'
   );
   const created = db.prepare('UPDATE nodes SET created=1 WHERE id=?');
-  const markSaved = db.prepare('UPDATE nodes SET saved=1 WHERE id=?');
   while (!shouldStop()) {
     const rows = nextNodes.all(
       Math.min(batchSize, maxOperations - operations)
@@ -368,10 +369,10 @@ export async function applyPlan(
       const mutation = creation(row);
       const size = Buffer.byteLength(JSON.stringify(mutation));
       assert(
-        size <= 8 * MiB,
+        size <= MUTATION_LIMIT,
         'A node exceeds the server mutation size: ' + row.path
       );
-      if (bytes + size > 8 * MiB) break;
+      if (bytes + size > MUTATION_LIMIT) break;
       mutations.push(mutation);
       bytes += size;
     }
@@ -412,32 +413,47 @@ export async function applyPlan(
     operations++;
   }
 
-  const nextBody = db.prepare(
-    'SELECT id, path, body FROM nodes WHERE body IS NOT NULL AND saved=0 ORDER BY rowid LIMIT 1'
+  const nextBodyUpdate = db.prepare(
+    'SELECT u.rowid row_id, u.position, u.payload, n.path FROM body_updates u JOIN nodes n ON n.id=u.node_id WHERE u.saved=0 ORDER BY u.rowid LIMIT 1'
   );
+  const markSaved = db.prepare('UPDATE body_updates SET saved=1 WHERE rowid=?');
   while (!shouldStop()) {
-    const row = nextBody.get() as PlannedNode | undefined;
+    const row = nextBodyUpdate.get() as
+      | { row_id: number; position: number; payload: string; path: string }
+      | undefined;
     if (!row) break;
-    const mutation = bodyMutation(row)!;
+    const mutation = JSON.parse(row.payload) as BodyMutation;
     const [result] = await client.mutate([mutation]);
     if (result?.status !== 200 && result?.status !== 201)
       throw new Error(
-        'Could not write body for ' +
+        'Could not save update ' +
+          (row.position + 1) +
+          ' for ' +
           row.path +
           ' (status ' +
           result?.status +
-          ').'
+          '). Resume with the same checkpoint.'
       );
-    markSaved.run(row.id);
+    markSaved.run(row.row_id);
     operations++;
   }
   return operations;
 }
 
 export function progress(db: DatabaseSync) {
-  const { nodes, created, documents, saved } = db
+  const { nodes, created } = db
     .prepare(
-      'SELECT count(*) nodes, coalesce(sum(created),0) created, count(body) documents, coalesce(sum(saved),0) saved FROM nodes'
+      'SELECT count(*) nodes, coalesce(sum(created),0) created FROM nodes'
+    )
+    .get()!;
+  const { documents, saved } = db
+    .prepare(
+      'SELECT count(*) documents, coalesce(sum(complete),0) saved FROM (SELECT min(saved) complete FROM body_updates GROUP BY node_id)'
+    )
+    .get()!;
+  const { bodyUpdates, bodyUpdatesSaved } = db
+    .prepare(
+      'SELECT count(*) bodyUpdates, coalesce(sum(saved),0) bodyUpdatesSaved FROM body_updates'
     )
     .get()!;
   const { attachments, uploaded } = db
@@ -448,6 +464,8 @@ export function progress(db: DatabaseSync) {
     created,
     documents,
     saved,
+    bodyUpdates,
+    bodyUpdatesSaved,
     attachments,
     uploaded,
     complete:
@@ -494,11 +512,15 @@ export async function verifyPlan(
         attrs.name,
         'Node title mismatch: ' + row.path
       );
-    const mutation = bodyMutation(row);
-    if (mutation)
+    let expected: YDoc | undefined;
+    for (const update of bodyMutations(db, row.id)) {
+      expected ??= new YDoc();
+      expected.applyUpdate(update.data.data);
+    }
+    if (expected)
       assert.deepEqual(
         snapshot.content,
-        new YDoc(mutation.data.data).getObject(),
+        expected.getObject(),
         'Body mismatch: ' + row.path
       );
     if (attrs.type === 'database') {

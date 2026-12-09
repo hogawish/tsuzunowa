@@ -10,7 +10,7 @@ import Zip from 'adm-zip';
 import { withArchive } from './archive';
 import {
   attributes,
-  bodyMutation,
+  bodyMutations,
   withCheckpoint,
   type PlannedNode,
 } from './checkpoint';
@@ -73,8 +73,12 @@ test('ZIP parts share one page-ID map and preserve the exported table shape', as
         const a = fetch('Top/A.html');
         const b = fetch('Top/B.html');
         assert.equal(a.parent_id, fetch('Top.html').id);
-        const aBody = new YDoc(bodyMutation(a)!.data.data).getObject();
-        const bBody = new YDoc(bodyMutation(b)!.data.data).getObject();
+        const aBody = new YDoc(
+          [...bodyMutations(db, a.id)].map(({ data }) => data.data)
+        ).getObject();
+        const bBody = new YDoc(
+          [...bodyMutations(db, b.id)].map(({ data }) => data.data)
+        ).getObject();
         assert(JSON.stringify(aBody).includes('/workspaceid/' + b.id));
         assert(JSON.stringify(bBody).includes('/workspaceid/' + a.id));
         const view = attributes(fetch('Top/Tasks.html#table-view'));

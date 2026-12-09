@@ -9,10 +9,10 @@ export type PlannedNode = {
   path: string;
   parent_id: string;
   attrs: string;
-  body: string | null;
   created: number;
-  saved: number;
 };
+
+export type BodyMutation = Extract<Mutation, { type: 'document.update' }>;
 
 export type PlannedFile = {
   id: string;
@@ -49,12 +49,28 @@ export async function withCheckpoint<T>(
         attrs TEXT NOT NULL, body TEXT, created INTEGER NOT NULL DEFAULT 0, saved INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS child_nodes ON nodes(parent_id);
+      CREATE TABLE IF NOT EXISTS body_updates (
+        node_id TEXT NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL,
+        saved INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (node_id, position)
+      );
+      CREATE INDEX IF NOT EXISTS pending_body_updates ON body_updates(saved) WHERE saved=0;
       CREATE TABLE IF NOT EXISTS files (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
         location TEXT, hash TEXT
       );
       CREATE INDEX IF NOT EXISTS node_files ON files(owner);
     `);
+    // Upgrade successful or interrupted plans from the first preview.
+    const { user_version } = db.prepare('PRAGMA user_version').get()!;
+    if (user_version === 0) {
+      db.exec(`
+        BEGIN;
+        INSERT INTO body_updates (node_id, position, payload, saved)
+          SELECT id, 0, body, saved FROM nodes WHERE body IS NOT NULL ORDER BY rowid;
+        PRAGMA user_version = 2;
+        COMMIT;
+      `);
+    }
     return await run(db);
   } finally {
     db?.close();
@@ -79,8 +95,12 @@ export function attributes(row: PlannedNode) {
   return JSON.parse(row.attrs) as NodeAttributes;
 }
 
-export function bodyMutation(row: PlannedNode) {
-  return row.body
-    ? (JSON.parse(row.body) as Extract<Mutation, { type: 'document.update' }>)
-    : null;
+export function* bodyMutations(db: DatabaseSync, nodeId: string) {
+  for (const row of db
+    .prepare(
+      'SELECT payload FROM body_updates WHERE node_id=? ORDER BY position'
+    )
+    .iterate(nodeId)) {
+    yield JSON.parse(String(row.payload)) as BodyMutation;
+  }
 }

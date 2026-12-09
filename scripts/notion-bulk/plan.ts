@@ -6,10 +6,8 @@ import {
   IdType,
   type NodeAttributes,
   type DatabaseViewAttributes,
-  richTextContentSchema,
   FileStatus,
 } from '@colanode/core';
-import { encodeState, YDoc } from '@colanode/crdt';
 import { JSDOM } from 'jsdom';
 
 import { mapContentsToBlocks } from '../../packages/client/src/lib/editor';
@@ -25,6 +23,7 @@ import {
 } from '../../packages/ui/src/lib/notion-import-html';
 import { documentText, type ArchiveFile } from './archive';
 import { putMeta } from './checkpoint';
+import { MUTATION_LIMIT, planDocument } from './document-updates';
 
 type Collection = {
   index: number;
@@ -59,6 +58,14 @@ export type PlanSummary = {
   attachments: number;
   attachmentBytes: number;
   rewrittenLinks: number;
+  largeDocuments: {
+    path: string;
+    kind: 'page' | 'record';
+    singleRequestBytes: number;
+    updates: number;
+    status: 'split' | 'blocked';
+  }[];
+  blockedDocuments: number;
   warnings: string[];
 };
 
@@ -204,6 +211,8 @@ async function planWithDocument(
     attachments: 0,
     attachmentBytes: 0,
     rewrittenLinks: 0,
+    largeDocuments: [],
+    blockedDocuments: 0,
     warnings: [],
   };
   const items = new Map<string, Item>();
@@ -376,27 +385,19 @@ async function planWithDocument(
   const visited = new Set<string>();
   const visiting = new Set<string>();
   const insert = db.prepare(
-    'INSERT INTO nodes(id, path, parent_id, attrs, body) VALUES (?, ?, ?, ?, ?)'
+    'INSERT INTO nodes(id, path, parent_id, attrs) VALUES (?, ?, ?, ?)'
   );
   const insertFile = db.prepare(
     'INSERT INTO files(id, owner, path, size) VALUES (?, ?, ?, ?)'
   );
 
-  const add = (
-    id: string,
-    path: string,
-    attrs: NodeAttributes,
-    body?: unknown
-  ) => {
+  const insertBody = db.prepare(
+    'INSERT INTO body_updates(node_id, position, payload) VALUES (?, ?, ?)'
+  );
+  const add = (id: string, path: string, attrs: NodeAttributes) => {
     if (!('parentId' in attrs) || !attrs.parentId)
       throw new Error('Invalid planned parent.');
-    insert.run(
-      id,
-      path,
-      attrs.parentId,
-      JSON.stringify(attrs),
-      body ? JSON.stringify(body) : null
-    );
+    insert.run(id, path, attrs.parentId, JSON.stringify(attrs));
   };
 
   async function visit(item: Item) {
@@ -554,33 +555,20 @@ async function planWithDocument(
       }
       resolveBlocks(content);
       const body = mapContentsToBlocks(item.id, content, new Map());
-      const doc = new YDoc();
-      const update = doc.update(richTextContentSchema, {
-        type: 'rich_text',
-        blocks: body,
-      });
-      const createdAt = new Date().toISOString();
-      const mutation = update
-        ? {
-            type: 'document.update',
-            id: generateId(IdType.Mutation),
-            createdAt,
-            data: {
-              documentId: item.id,
-              updateId: generateId(IdType.Update),
-              createdAt,
-              data: encodeState(update),
-            },
-          }
-        : null;
-      if (
-        mutation &&
-        Buffer.byteLength(JSON.stringify(mutation)) > 8 * 1024 ** 2
-      )
-        throw new Error(
-          'A single page exceeds the mutation limit: ' + item.path
-        );
-      add(item.id, item.path, attrs, mutation);
+      const plan = planDocument(item.id, body);
+      if (plan.bytes > MUTATION_LIMIT) {
+        totals.largeDocuments.push({
+          path: item.path,
+          kind: item.kind,
+          singleRequestBytes: plan.bytes,
+          updates: plan.updates.length,
+          status: plan.blocked ? 'blocked' : 'split',
+        });
+        if (plan.blocked) totals.blockedDocuments++;
+      }
+      add(item.id, item.path, attrs);
+      for (const [position, mutation] of plan.updates.entries())
+        insertBody.run(item.id, position, JSON.stringify(mutation));
       for (const file of plannedFiles) {
         add(file.id, item.path + '#file-' + file.id, file.attrs);
         insertFile.run(file.id, item.id, file.path, file.size);
@@ -598,6 +586,10 @@ async function planWithDocument(
   try {
     add(rootId, '#root', { type: 'page', name: rootName, parentId });
     for (const item of items.values()) await visit(item);
+    if (totals.blockedDocuments)
+      warnings.add(
+        'Some document metadata cannot fit in a bounded API update. The plan is complete, and apply is blocked until those documents can be migrated without loss.'
+      );
     totals.warnings = [...warnings];
     putMeta(db, 'summary', totals);
     db.exec('COMMIT');
