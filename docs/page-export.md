@@ -146,6 +146,10 @@ References: [Create a database](https://developers.notion.com/reference/create-a
 
 ## Import from Notion
 
+For exports beyond the browser import limits, use the
+[bulk ZIP migration CLI](notion-bulk-zip.md) to plan, resume, and verify the
+whole archive from a terminal.
+
 From Notion, export **HTML** or **Markdown & CSV**, including subpages. In
 Colanode use **page settings gear → Import from Notion**, or a Space's sidebar
 menu → **Import from Notion**. Select the ZIP, inspect the page/DB/row/image/file counts

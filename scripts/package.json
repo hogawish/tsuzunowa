@@ -8,19 +8,23 @@
     "generate:branding": "tsx src/branding/generate.ts",
     "generate:emojis": "tsx src/emojis/index.ts",
     "generate:icons": "tsx src/icons/index.ts",
-    "seed": "tsx src/seed/index.ts"
+    "seed": "tsx src/seed/index.ts",
+    "notion:bulk": "tsx notion-bulk/cli.ts"
   },
   "devDependencies": {
+    "@colanode/core": "*",
+    "@colanode/crdt": "*",
     "@faker-js/faker": "^10.4.0",
     "@types/adm-zip": "^0.5.8",
     "@types/better-sqlite3": "^7.6.13",
+    "@types/jsdom": "^28.0.0",
     "@types/svg-sprite": "^0.0.39",
-    "@colanode/core": "*",
-    "@colanode/crdt": "*",
     "adm-zip": "^0.5.17",
     "better-sqlite3": "^12.8.0",
+    "jsdom": "28.1.0",
     "ky": "^1.14.3",
     "svg-sprite": "^2.0.4",
-    "svgo": "^4.0.1"
+    "svgo": "^4.0.1",
+    "yauzl": "3.4.0"
   }
 }

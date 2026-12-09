@@ -1,6 +1,5 @@
 import type { JSONContent } from '@tiptap/core';
 import { strFromU8, unzipSync } from 'fflate';
-import { Marked } from 'marked';
 
 import { mapContentsToBlocks } from '@colanode/client/lib';
 import {
@@ -12,10 +11,18 @@ import {
   type FileSubtype,
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
+import { attachmentMime } from '@colanode/ui/lib/notion-attachments';
 import {
-  attachmentMime,
-  attachmentSubtype,
-} from '@colanode/ui/lib/notion-attachments';
+  archivePath,
+  cleanName,
+  dir,
+  localPath,
+  stem,
+  parseNotionCsv,
+  parseNotionDocument,
+  readNotionBlocks,
+  scanNotionAttachments,
+} from './notion-import-html';
 
 export type NotionImportItem = {
   path: string;
@@ -39,89 +46,7 @@ export type NotionImportPlan = {
   warnings: string[];
 };
 const LIMIT = 256 * 1024 * 1024;
-// Editor Markdown extensions must not change the migration file parser.
-const notionMarkdown = new Marked();
-const cleanName = (path: string) =>
-  path
-    .split('/')
-    .at(-1)!
-    .replace(/\.(html?|md|csv)$/i, '')
-    .replace(/ [a-f\d]{32}$/i, '') || 'Untitled';
-const stem = (path: string) => path.replace(/\.(html?|md|csv)$/i, '');
-const dir = (path: string) => path.slice(0, path.lastIndexOf('/') + 1);
-
-// Archive paths never become filesystem paths. Reject aliases before unzip so
-// traversal, duplicate names and oversized entries cannot bypass the preview.
-const archivePath = (path: string) => {
-  if (
-    /^[/\\]|^[a-z]:|\\/i.test(path) ||
-    Array.from(path).some((c) => c.charCodeAt(0) < 32)
-  )
-    throw new Error('Unsafe ZIP path.');
-  const parts = path.normalize('NFC').split('/');
-  if (parts.some((part) => part === '..' || part === '.'))
-    throw new Error('Unsafe ZIP path.');
-  return parts.join('/');
-};
-const localPath = (base: string, href: string): string | null => {
-  if (/^[a-z][a-z\d+.-]*:|^\/\//i.test(href) || href.startsWith('#'))
-    return null;
-  try {
-    const value = decodeURIComponent(href.split(/[?#]/)[0]!).replaceAll(
-      '\\',
-      '/'
-    );
-    if (
-      value.startsWith('/') ||
-      Array.from(value).some((c) => c.charCodeAt(0) < 32)
-    )
-      return null;
-    const parts = dir(base).split('/').filter(Boolean);
-    for (const part of value.split('/')) {
-      if (part === '..') {
-        if (!parts.length) return null;
-        parts.pop();
-      } else if (part && part !== '.') parts.push(part);
-    }
-    return parts.join('/').normalize('NFC');
-  } catch {
-    return null;
-  }
-};
-const safeLink = (value: string) =>
-  /^(https?:|mailto:|tel:)/i.test(value) ? value : null;
-
-export const parseNotionCsv = (text: string): string[][] => {
-  const rows: string[][] = [];
-  let row: string[] = [],
-    cell = '',
-    quoted = false;
-  text = text.replace(/^\uFEFF/, '');
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i]!;
-    if (c === '"') {
-      if (quoted && text[i + 1] === '"') {
-        cell += '"';
-        i++;
-      } else if (quoted || cell === '') quoted = !quoted;
-      else cell += c;
-    } else if (!quoted && (c === ',' || c === '\r' || c === '\n')) {
-      row.push(cell);
-      cell = '';
-      if (c !== ',') {
-        if (row.some(Boolean)) rows.push(row);
-        row = [];
-        if (c === '\r' && text[i + 1] === '\n') i++;
-      }
-    } else cell += c;
-  }
-  if (quoted) throw new Error('A CSV has an unterminated quoted field.');
-  if (cell || row.length) {
-    row.push(cell);
-    rows.push(row);
-  }
-  return rows;
-};
+export { parseNotionCsv } from './notion-import-html';
 
 export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   if (bytes.length > LIMIT) throw new Error('ZIP must be smaller than 256 MB.');
@@ -184,24 +109,12 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   // attachment placement; only references from document bodies are imported.
   for (const [path, value] of Object.entries(normalized)) {
     if (!/\.(html?|md)$/i.test(path)) continue;
-    const template = document.createElement('template');
-    template.innerHTML = /\.md$/i.test(path)
-      ? notionMarkdown.parse(strFromU8(value), { async: false })
-      : strFromU8(value);
-    for (const node of Array.from(
-      template.content.querySelectorAll(
-        'img,video,audio,source,object,embed,a[download],figure.file a[href]'
-      )
+    for (const target of scanNotionAttachments(
+      document,
+      path,
+      strFromU8(value)
     )) {
-      const target = localPath(
-        path,
-        node.getAttribute('src') ??
-          node.getAttribute('data') ??
-          node.getAttribute('href') ??
-          ''
-      );
-      if (target && Object.hasOwn(normalized, target))
-        explicitAttachments.add(target);
+      if (Object.hasOwn(normalized, target)) explicitAttachments.add(target);
     }
   }
   for (const [path, value] of Object.entries(normalized)) {
@@ -211,38 +124,11 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       continue;
     }
     if (!/\.(html?|md)$/i.test(path)) continue;
-    // Inert template: never insert untrusted HTML into a live document, and
-    // never fetch remote images/resources while inspecting an import.
-    const template = document.createElement('template');
-    const text = strFromU8(value);
-    template.innerHTML = /\.md$/i.test(path)
-      ? notionMarkdown.parse(text, { async: false })
-      : text;
-    template.content
-      .querySelectorAll('script,style,iframe,link,meta,nav')
-      .forEach((node) => node.remove());
-    const title =
-      template.content
-        .querySelector('h1.page-title,header h1,title')
-        ?.textContent?.trim() || cleanName(path);
-    const body =
-      template.content.querySelector('.page-body,main,article') ??
-      template.content;
-    if (
-      /\.md$/i.test(path) &&
-      body.querySelector('h1')?.textContent?.trim() === cleanName(path)
-    )
-      body.querySelector('h1')?.remove();
-    body
-      .querySelectorAll('header,.page-title,head,title')
-      .forEach((node) => node.remove());
-    if (
-      body.firstElementChild?.tagName === 'H1' &&
-      body.firstElementChild.textContent?.trim() === title
-    )
-      body.firstElementChild.remove();
-    const fragment = document.createDocumentFragment();
-    fragment.append(...Array.from(body.childNodes));
+    const { title, fragment } = parseNotionDocument(
+      document,
+      path,
+      strFromU8(value)
+    );
     bodies.set(path, fragment);
     items.push({ path, name: title, kind: 'page', body: [] });
   }
@@ -369,319 +255,12 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     );
     if (paired) byPath.set(path, paired);
   }
-  const references = new Set<string>();
-  const placements = new Map<string, Set<string>>();
-  const attachments = new Map<
-    string,
-    { path: string; name: string; mimeType: string; subtype: FileSubtype }
-  >();
-  const fileBlock = (path: string, node: Element): JSONContent[] => {
-    const figure = node.closest('figure');
-    const name =
-      figure?.getAttribute('data-attachment-name') ||
-      node.getAttribute('download') ||
-      node.getAttribute('title') ||
-      path.split('/').at(-1)!;
-    const declared = figure?.getAttribute('data-attachment-mime') || '';
-    const mimeType = /^[a-z\d.+-]+\/[a-z\d.+-]+$/i.test(declared)
-      ? declared
-      : attachmentMime(path);
-    const subtype = attachmentSubtype(mimeType);
-    attachments.set(path, { path, name, mimeType, subtype });
-    if (subtype === 'image') references.add(path);
-    return [{ type: 'file', attrs: { importAttachmentPath: path } }];
-  };
-  const inline = (
-    nodes: NodeListOf<ChildNode> | ChildNode[],
-    base: string,
-    marks: NonNullable<JSONContent['marks']> = []
-  ): JSONContent[] =>
-    Array.from(nodes).flatMap((node): JSONContent[] => {
-      if (node.nodeType === 3)
-        return node.textContent
-          ? [
-              {
-                type: 'text',
-                text: node.textContent,
-                ...(marks.length ? { marks } : {}),
-              },
-            ]
-          : [];
-      if (!(node instanceof Element)) return [];
-      const tags: Record<string, string> = {
-        STRONG: 'bold',
-        B: 'bold',
-        EM: 'italic',
-        I: 'italic',
-        U: 'underline',
-        S: 'strike',
-        DEL: 'strike',
-        CODE: 'code',
-      };
-      let next = marks;
-      if (tags[node.tagName]) next = [...marks, { type: tags[node.tagName]! }];
-      if (node.tagName === 'A') {
-        const href = node.getAttribute('href') ?? '';
-        const target = localPath(base, href);
-        const item = target ? byPath.get(target) : null;
-        if (item)
-          next = [
-            ...marks,
-            { type: 'link', attrs: { href: `import:${item.path}` } },
-          ];
-        else if (safeLink(href))
-          next = [...marks, { type: 'link', attrs: { href } }];
-        else if (href && !href.startsWith('#'))
-          warnings.add(
-            'Some local links are missing from the ZIP and were kept as text.'
-          );
-      }
-      if (node.tagName === 'BR') return [{ type: 'hardBreak' }];
-      return inline(node.childNodes, base, next);
-    });
-  const blocks = (
-    nodes: NodeListOf<ChildNode> | ChildNode[],
-    base: string,
-    depth = 0
-  ): JSONContent[] => {
-    if (depth > 30) throw new Error('Document nesting exceeds 30 levels.');
-    const grouped: ChildNode[] = [];
-    let run: ChildNode[] = [];
-    const flush = () => {
-      if (
-        run.some(
-          (node) =>
-            node.textContent?.trim() ||
-            (node instanceof Element && node.tagName === 'BR')
-        )
-      ) {
-        const p = document.createElement('p');
-        p.append(...run.map((node) => node.cloneNode(true)));
-        grouped.push(p);
-      }
-      run = [];
-    };
-    for (const node of Array.from(nodes)) {
-      const isReference =
-        node instanceof Element &&
-        (!!node.querySelector('img,video,audio,object,embed') ||
-          Array.from(
-            node.matches('a[href]') ? [node] : node.querySelectorAll('a[href]')
-          ).some((link) => {
-            const target =
-              localPath(base, link.getAttribute('href') ?? '') ?? '';
-            return (
-              (node.tagName === 'A' && byPath.has(target)) ||
-              (!byPath.has(target) && Object.hasOwn(normalized, target))
-            );
-          }));
-      if (
-        node.nodeType === 3 ||
-        (node instanceof Element &&
-          node.matches('strong,b,em,i,u,s,del,code,span,a,br') &&
-          !isReference)
-      )
-        run.push(node);
-      else {
-        flush();
-        grouped.push(node);
-      }
-    }
-    flush();
-    return grouped.flatMap((node): JSONContent[] => {
-      if (node.nodeType === 3)
-        return node.textContent?.trim()
-          ? [
-              {
-                type: 'paragraph',
-                content: [{ type: 'text', text: node.textContent }],
-              },
-            ]
-          : [];
-      if (!(node instanceof Element)) return [];
-      if (node.matches('script,style,iframe,link,meta')) return [];
-      if (
-        node.matches('figure') &&
-        node.querySelector('img,video,audio,object,embed')
-      ) {
-        const sources = new Set(
-          Array.from(
-            node.querySelectorAll('img,video,audio,source,object,embed')
-          )
-            .map((media) =>
-              localPath(
-                base,
-                media.getAttribute('src') ?? media.getAttribute('data') ?? ''
-              )
-            )
-            .filter(Boolean)
-        );
-        const children = Array.from(node.childNodes).flatMap((child) => {
-          if (!(child instanceof Element) || child.tagName !== 'FIGCAPTION')
-            return [child];
-          const caption = child.cloneNode(true) as Element;
-          caption.querySelectorAll('a[href]').forEach((a) => {
-            if (sources.has(localPath(base, a.getAttribute('href') ?? '')))
-              a.remove();
-          });
-          return caption.textContent?.trim() ? [caption as ChildNode] : [];
-        });
-        return blocks(children, base, depth + 1);
-      }
-      const inlineDatabase = node.getAttribute('data-notion-import-database');
-      if (inlineDatabase && byPath.get(inlineDatabase)?.kind === 'database')
-        return [
-          {
-            type: 'database',
-            attrs: { importTarget: inlineDatabase, inline: true },
-          },
-        ];
-      if (node.matches('img,video,audio,object,embed')) {
-        const source =
-          node.getAttribute('src') ??
-          node.getAttribute('data') ??
-          node.querySelector('source')?.getAttribute('src') ??
-          '';
-        const path = localPath(base, source);
-        if (path && Object.hasOwn(normalized, path))
-          return fileBlock(path, node);
-        warnings.add(
-          'An external or missing media file was kept as a text link; it was not downloaded.'
-        );
-        const href = safeLink(source);
-        return [
-          {
-            type: 'paragraph',
-            content: [
-              {
-                type: 'text',
-                text: node.getAttribute('alt') || href || '[Media unavailable]',
-                ...(href ? { marks: [{ type: 'link', attrs: { href } }] } : {}),
-              },
-            ],
-          },
-        ];
-      }
-      if (node.tagName === 'A') {
-        const target = localPath(base, node.getAttribute('href') ?? '');
-        const item = target ? byPath.get(target) : null;
-        if (target && !item && Object.hasOwn(normalized, target))
-          return fileBlock(target, node);
-        if (
-          item &&
-          item.parent === base &&
-          !placements.get(base)?.has(item.path)
-        ) {
-          if (!placements.has(base)) placements.set(base, new Set());
-          placements.get(base)!.add(item.path);
-          return [
-            {
-              type: item.kind === 'database' ? 'database' : 'page',
-              attrs: {
-                importTarget: item.path,
-                inline: node.getAttribute('data-inline') === 'true',
-              },
-            },
-          ];
-        }
-        if (item) return [{ type: 'paragraph', content: inline([node], base) }];
-      }
-      if (node.tagName === 'DETAILS') {
-        const summary = Array.from(node.children).find(
-          (child) => child.tagName === 'SUMMARY'
-        );
-        return [
-          {
-            type: 'toggle',
-            content: [
-              {
-                type: 'paragraph',
-                content: summary ? inline(summary.childNodes, base) : [],
-              },
-              ...blocks(
-                Array.from(node.childNodes).filter(
-                  (child) => child !== summary
-                ),
-                base,
-                depth + 1
-              ),
-            ],
-          },
-        ];
-      }
-      if (node.matches('h1,h2,h3,p,pre,hr')) {
-        // Image-only paragraphs must remain image blocks.
-        if (
-          node.querySelector('img,video,audio,object,embed') ||
-          (node.tagName === 'P' &&
-            Array.from(node.querySelectorAll('a[href]')).some((a) => {
-              const target =
-                localPath(base, a.getAttribute('href') ?? '') ?? '';
-              return !byPath.has(target) && Object.hasOwn(normalized, target);
-            }))
-        )
-          return blocks(node.childNodes, base, depth + 1);
-        const only = node.children.length === 1 ? node.children[0] : null;
-        if (
-          node.tagName === 'P' &&
-          only?.tagName === 'A' &&
-          node.textContent?.trim() === only.textContent?.trim()
-        ) {
-          const target = localPath(base, only.getAttribute('href') ?? '');
-          if (target && byPath.has(target))
-            return blocks([only as ChildNode], base, depth + 1);
-        }
-        const type =
-          (
-            {
-              H1: 'heading1',
-              H2: 'heading2',
-              H3: 'heading3',
-              PRE: 'codeBlock',
-              HR: 'horizontalRule',
-            } as Record<string, string>
-          )[node.tagName] ?? 'paragraph';
-        const color = Array.from(node.classList)
-          .find((name) => /^block-color-\w+_background$/.test(name))
-          ?.replace('block-color-', '')
-          .replace('_background', '');
-        return [
-          {
-            type,
-            content:
-              type === 'horizontalRule' ? [] : inline(node.childNodes, base),
-            ...(color ? { attrs: { blockBackground: color } } : {}),
-          },
-        ];
-      }
-      const container = (
-        {
-          UL: 'bulletList',
-          OL: 'orderedList',
-          LI: 'listItem',
-          BLOCKQUOTE: 'blockquote',
-          TABLE: 'table',
-          TR: 'tableRow',
-          TH: 'tableHeader',
-          TD: 'tableCell',
-        } as Record<string, string>
-      )[node.tagName];
-      if (container) {
-        let content = blocks(node.childNodes, base, depth + 1);
-        if (
-          ['listItem', 'tableCell', 'tableHeader'].includes(container) &&
-          !content.length
-        )
-          content = [{ type: 'paragraph' }];
-        return [{ type: container, content }];
-      }
-      if (node.tagName === 'INPUT') {
-        warnings.add('Checkbox inputs are imported as text/list content.');
-        return [];
-      }
-      return blocks(node.childNodes, base, depth + 1);
-    });
-  };
+  const { blocks, references, attachments } = readNotionBlocks({
+    document,
+    byPath,
+    hasFile: (path) => Object.hasOwn(normalized, path),
+    warnings,
+  });
   for (const item of items) {
     if (!item.parent) {
       const parents = items

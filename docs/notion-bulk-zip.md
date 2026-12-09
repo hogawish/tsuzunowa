@@ -1,0 +1,106 @@
+# Import a large Notion ZIP
+
+The bulk migration CLI reads a Notion export on a machine that can reach the
+destination Tsuzunowa API. Export **HTML**, include subpages and files, and keep
+the original ZIP. The CLI reads ZIP64 and Notion's ZIP-only envelopes, indexes
+the whole tree, and transfers nodes and files in bounded batches. It needs no
+Notion connection and does not send the source to an AI service.
+
+The CLI is a preview for self-hosted Tsuzunowa. Start with a private test
+destination and an account that can edit its saved parent page. Confirm who
+can read that destination before applying. The CLI uses normal Tsuzunowa
+permissions; it does not recreate Notion permissions.
+
+## Setup
+
+Use Node.js 24 LTS and install the workspace dependencies with `npm ci`. Save this configuration outside the
+checkout. Set `output` to a private directory on local disk; it holds the
+SQLite checkpoint and temporary copies of any nested ZIP parts. Keep enough
+disk space for those parts and the checkpoint, and enough space in the target's
+uploads storage for the referenced files.
+
+```json
+{
+  "zip": "/absolute/private/location/Notion-Export.zip",
+  "output": "/absolute/private/location/tsuzunowa-migration-run",
+  "title": "Notion import",
+  "target": {
+    "apiUrl": "https://tsuzunowa-api.example.com",
+    "workspaceId": "workspaceid",
+    "userId": "workspaceuserid",
+    "parentId": "savedpageid"
+  },
+  "batchSize": 25
+}
+```
+
+Use the origin of the Tsuzunowa API (HTTPS, or HTTP for localhost). The
+destination requires a page ID; the root of the migration is created underneath
+that page. Confirm the workspace user ID against the actual signed-in account.
+
+Set `TSUZUNOWA_MIGRATION_EMAIL` and `TSUZUNOWA_MIGRATION_PASSWORD` in a
+private local env file. A pre-existing Tsuzunowa API session can instead be
+supplied as `TSUZUNOWA_MIGRATION_TOKEN`. The CLI does not save these values in
+its checkpoint. Keep the env file out of the checkout and agent context.
+
+## Plan, apply, and verify
+
+```sh
+npm run notion:bulk -w scripts -- plan /absolute/private/location/run.json
+node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts apply /absolute/private/location/run.json
+npm run notion:bulk -w scripts -- status /absolute/private/location/run.json
+node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts verify /absolute/private/location/run.json
+```
+
+- **Plan** writes only local state. It identifies pages, databases, rows and
+  referenced attachments, counts rewritten links, and reports conversion
+  warnings. Review the total attachment size, the destination's storage and
+  per-file limit, and the reported differences before applying.
+- **Apply** creates a new root, then creates nodes with IDs allocated during
+  planning, uploads the referenced attachments with TUS, and writes the
+  page and record bodies. The same ID map is reused for every batch, so links
+  across batches open the imported target. The recorded IDs and writes allow
+  a subsequent run to resume.
+- **Status** reports completed nodes, documents, and uploads between runs.
+  **Verify** signs in again and checks the server's saved hierarchy, document
+  blocks and links, database fields and records, attachment references, and
+  original attachment SHA-256 hashes. Its page count includes the import root.
+
+To pause, press Ctrl+C once and wait for the current operation to finish, or
+run `apply --max-operations=N` with the option after the run configuration to
+limit a maintenance window. To resume, run `apply` with the same ZIP,
+configuration, and run directory. The CLI verifies the ZIP hash and the
+destination binding and reuses the checkpoint. If a forced stop left a
+`migration.lock`, verify the previous process has exited before removing
+that lock file. After a forced stop, a `zip-parts-*` directory inside the run
+directory may hold incomplete scratch copies. You can remove those copies
+before retrying. Keep the SQLite checkpoint.
+
+The CLI pauses when the API returns a rate-limit response. Full verification
+reads every imported document and original attachment, so plan time for a
+large migration and its readback.
+
+## Data and view fidelity
+
+The importer keeps page nesting, basic formatting, referenced local media,
+native databases and rows, and relative or identifiable Notion links that
+point to pages included in the export. Missing local references are reported;
+Notion links outside the export keep their original URL when present.
+
+Each exported database gets a native **table** view. It keeps the exported
+column order and row order, and uses pixel column widths when the source HTML
+contains them. CSV properties become text. Gallery, board and calendar
+configurations, filters, and hidden properties require source view metadata;
+they are outside the ZIP migration. To improve fidelity in a connected
+migration, Notion's [List views endpoint](https://developers.notion.com/reference/list-views)
+can supply view metadata for accessible databases.
+
+Default archive limits are 100,000 entries and 100 GiB of expanded data
+(including wrapper parts). The maximum nesting of ZIP-only envelopes is
+three, and individual HTML/CSV entries are limited to 16 MiB. A single
+document must also fit in a normal Tsuzunowa API mutation. Use
+`maxEntries`, `maxExpandedBytes`, or `maxFileBytes` in the run JSON to
+match your environment. The archive-level limits do not override workspace or
+proxy upload limits.
+
+Licensed under [Apache 2.0](../LICENSE).
