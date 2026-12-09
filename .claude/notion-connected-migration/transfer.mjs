@@ -5,7 +5,7 @@ import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promis
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { generateNKeysBetween } from 'fractional-indexing';
-import { notionId } from './source.mjs';
+import { API_TREE_VERSION, notionId } from './source.mjs';
 import { stableId } from './database.mjs';
 
 export const hash = (text) => createHash('sha256').update(text).digest('hex');
@@ -152,12 +152,14 @@ async function* walkPages(root, readPage, rootKind = 'page') {
     if (ready) {
       assert(Array.isArray(page.children), 'A source page is missing its child page list');
       const children = [...page.children.map((id) => ({ id, kind: 'page' })), ...(page.entities ?? [])];
-      for (const { id: reference, kind } of children) {
+      for (const { id: reference, kind, sourceBlockId } of children) {
         const id = notionId(reference);
         assert(id && !seen.has(id) && ['page', 'database', 'record'].includes(kind),
           'Invalid, duplicate or circular item in the source hierarchy');
         seen.add(id);
-        queue.push({ id, parent: entry.id, kind, url: reference.startsWith('https:') ? reference : notionUrl(id) });
+        queue.push({ id, parent: entry.id, kind,
+          ...(sourceBlockId && { sourceBlockId }),
+          url: reference.startsWith('https:') ? reference : notionUrl(id) });
       }
     }
     yield { ...entry, page: ready ? page : null };
@@ -219,9 +221,16 @@ export async function planMigration({ output, root, rootKind, target, mode, read
   const databases = new Map();
   const differences = {};
   const referenced = new Map();
-  for await (const { id, parent, kind, page } of walkPages(root,
-    async (id, entry) => await existingJson(cachePath(output, id)) ??
-      await readPage(id, entry, databases.get(entry.parent)), rootKind)) {
+  async function readSource(id, entry) {
+    const cached = await existingJson(cachePath(output, id));
+    // An interrupted older API plan may have cached the containing page
+    // without its database block locations or the original synced children.
+    const needsRefresh = mode === 'api' && cached && cached.apiTreeVersion !== API_TREE_VERSION &&
+      (cached.entities?.some(({ kind }) => kind === 'database') ||
+        cached.differences.includes('block:synced_block'));
+    return cached && !needsRefresh ? cached : readPage(id, entry, databases.get(entry.parent));
+  }
+  for await (const { id, parent, kind, page } of walkPages(root, readSource, rootKind)) {
     assert(page && !page.incomplete, 'An incomplete source page cannot be planned');
     for (const block of page.body) {
       for (const run of block.runs) {
