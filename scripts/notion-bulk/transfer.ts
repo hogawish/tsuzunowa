@@ -8,6 +8,7 @@ import {
   generateId,
   getNodeModel,
   IdType,
+  serverConfigSchema,
   type Mutation,
   type PageExportSnapshot,
 } from '@colanode/core';
@@ -30,9 +31,55 @@ export type Target = {
   parentId: string;
 };
 
+async function discoverPathPrefix(origin: string) {
+  for (const path of ['/config', '/api/config']) {
+    const response = await fetch(new URL(path, origin), {
+      headers: { accept: 'application/json' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    });
+    const isJson = response.headers
+      .get('content-type')
+      ?.toLowerCase()
+      .startsWith('application/json');
+    if (
+      response.status === 404 ||
+      response.status === 405 ||
+      (response.ok && !isJson)
+    ) {
+      await response.body?.cancel();
+      continue;
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error('Tsuzunowa HTTP ' + response.status + ' at ' + path);
+    }
+    const config = serverConfigSchema.safeParse(await response.json());
+    assert(config.success, 'Invalid Tsuzunowa server config at ' + path);
+    const prefix = config.data.pathPrefix;
+    if (!prefix) return '';
+    assert(
+      prefix
+        .split('/')
+        .every(
+          (segment) =>
+            /^[A-Za-z0-9._~-]+$/.test(segment) &&
+            segment !== '.' &&
+            segment !== '..'
+        ),
+      'Invalid Tsuzunowa API pathPrefix'
+    );
+    return '/' + prefix;
+  }
+  throw new Error(
+    'Tsuzunowa server config was not found at /config or /api/config'
+  );
+}
+
 class Client {
   private token = process.env.TSUZUNOWA_MIGRATION_TOKEN;
   private authenticated = false;
+  private pathPrefix = '';
   readonly base: string;
 
   constructor(private target: Target) {
@@ -44,7 +91,8 @@ class Client {
     options: RequestInit = {},
     timeout = 120_000
   ) {
-    const url = new URL(path, this.target.apiUrl);
+    assert(path.startsWith('/client/v1/'), 'Unexpected API route');
+    const url = new URL(this.pathPrefix + path, this.target.apiUrl);
     assert.equal(url.origin, this.target.apiUrl, 'Unexpected API origin');
     const headers = new Headers(options.headers);
     if (this.token) headers.set('authorization', 'Bearer ' + this.token);
@@ -92,12 +140,15 @@ class Client {
     );
     if (!response.ok) {
       await response.body?.cancel();
-      throw new Error('Tsuzunowa HTTP ' + response.status + ' at ' + path);
+      throw new Error(
+        'Tsuzunowa HTTP ' + response.status + ' at ' + this.pathPrefix + path
+      );
     }
     return response.json() as Promise<T>;
   }
 
   async connect(requireEdit: boolean) {
+    this.pathPrefix = await discoverPathPrefix(this.target.apiUrl);
     if (!this.token) {
       const email = process.env.TSUZUNOWA_MIGRATION_EMAIL;
       const password = process.env.TSUZUNOWA_MIGRATION_PASSWORD;
@@ -213,12 +264,20 @@ class Client {
         throw new Error('TUS creation returned HTTP ' + response.status);
       const url = new URL(header, this.target.apiUrl);
       // Reverse proxies may advertise a different host. Use only the expected route on the pinned API origin.
+      const prefixedTus = this.pathPrefix + tus;
+      const path =
+        url.pathname === prefixedTus ||
+        url.pathname.startsWith(prefixedTus + '/')
+          ? url.pathname.slice(this.pathPrefix.length)
+          : url.pathname;
       assert(
-        (url.pathname === tus || url.pathname.startsWith(tus + '/')) &&
-          !url.search,
+        (path === tus || path.startsWith(tus + '/')) &&
+          !url.search &&
+          !url.hash,
         'Unexpected TUS upload path'
       );
-      location = url.pathname;
+      // Checkpoints store the route relative to the API prefix.
+      location = path;
       onLocation(location);
     } else {
       throw new Error('TUS offset request returned HTTP ' + head.status);

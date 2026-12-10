@@ -34,9 +34,17 @@ uploads storage for the referenced files.
 }
 ```
 
-Use the origin of the Tsuzunowa API (HTTPS, or HTTP for localhost). The
-destination requires a page ID; the root of the migration is created underneath
-that page. Confirm the workspace user ID against the actual signed-in account.
+Use the origin of the Tsuzunowa API (HTTPS, or HTTP for localhost). For a
+server that shares the Web address and serves the API under `/api`, use the
+shared origin, such as `https://tsuzunowa.example.com`. The CLI reads
+`pathPrefix` from the public server config before signing in. It checks
+`/config` and falls back to `/api/config` when the root route serves a Web
+page or is missing. An existing plan can use its original run configuration
+and checkpoint after updating the CLI.
+
+The destination requires a page ID. The root of the migration is created
+underneath that page. Confirm the workspace user ID against the actual
+signed-in account.
 
 Set `TSUZUNOWA_MIGRATION_EMAIL` and `TSUZUNOWA_MIGRATION_PASSWORD` in a
 private local env file. A pre-existing Tsuzunowa API session can instead be
