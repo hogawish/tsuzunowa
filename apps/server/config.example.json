@@ -34,6 +34,12 @@
     "db": 0,
     "eventsChannel": "events"
   },
+  "rateLimits": {
+    "authIp": { "limit": 100, "window": 600 },
+    "authEmail": { "limit": 10, "window": 600 },
+    "deviceApi": { "limit": 100, "window": 60 },
+    "deviceSocket": { "limit": 20, "window": 60 }
+  },
   "storage": {
     "tus": {
       "locker": {
