@@ -36,7 +36,11 @@ export class LocalFileGetQueryHandler
     ) {
       return {
         hasChanges: true,
-        result: event.localFile,
+        result: (await this.getWorkspace(input.userId).canReadCachedNode(
+          input.fileId
+        ))
+          ? event.localFile
+          : null,
       };
     }
 
@@ -47,7 +51,11 @@ export class LocalFileGetQueryHandler
     ) {
       return {
         hasChanges: true,
-        result: event.localFile,
+        result: (await this.getWorkspace(input.userId).canReadCachedNode(
+          input.fileId
+        ))
+          ? event.localFile
+          : null,
       };
     }
 
@@ -106,6 +114,11 @@ export class LocalFileGetQueryHandler
     input: LocalFileGetQueryInput
   ): Promise<LocalFile | null> {
     const workspace = this.getWorkspace(input.userId);
+    if (
+      workspace.chatEnabled === false &&
+      !(await workspace.canReadCachedNode(input.fileId))
+    )
+      return null;
     return workspace.files.getLocalFile(
       input.fileId,
       input.autoDownload ?? false

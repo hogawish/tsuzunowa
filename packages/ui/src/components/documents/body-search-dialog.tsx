@@ -32,7 +32,16 @@ export const BodySearchDialog = () => {
           <Search className="size-4" />
         </Button>
       </DialogTrigger>
-      {open && <BodySearchContents close={() => setOpen(false)} />}
+      {open && (
+        <BodySearchContents
+          key={
+            server.attributes?.chatEnabled === false
+              ? 'chat-disabled'
+              : 'chat-enabled'
+          }
+          close={() => setOpen(false)}
+        />
+      )}
     </Dialog>
   );
 };

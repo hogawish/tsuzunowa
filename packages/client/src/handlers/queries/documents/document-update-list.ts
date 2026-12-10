@@ -13,6 +13,11 @@ export class DocumentUpdatesListQueryHandler
     input: DocumentUpdatesListQueryInput
   ): Promise<DocumentUpdate[]> {
     const workspace = this.getWorkspace(input.userId);
+    if (
+      workspace.chatEnabled === false &&
+      !(await workspace.canReadCachedNode(input.documentId))
+    )
+      return [];
     const documentUpdates = await workspace.database
       .selectFrom('document_updates')
       .selectAll()
@@ -46,7 +51,11 @@ export class DocumentUpdatesListQueryHandler
       event.workspace.userId === input.userId &&
       event.documentUpdate.documentId === input.documentId
     ) {
-      const newOutput = [...output, event.documentUpdate];
+      const newOutput = (await this.getWorkspace(
+        input.userId
+      ).canReadCachedNode(input.documentId))
+        ? [...output, event.documentUpdate]
+        : [];
       return {
         hasChanges: true,
         result: newOutput,

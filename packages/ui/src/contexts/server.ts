@@ -10,3 +10,6 @@ interface ServerContext extends Server {
 export const ServerContext = createContext<ServerContext>({} as ServerContext);
 
 export const useServer = () => useContext(ServerContext);
+
+export const useChatEnabled = () =>
+  useServer().attributes?.chatEnabled !== false;

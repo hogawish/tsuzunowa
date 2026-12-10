@@ -2,8 +2,9 @@ import { eq, useLiveQuery } from '@tanstack/react-db';
 import { ReactNode } from 'react';
 
 import { LocalNode } from '@colanode/client/types';
-import { extractNodeRole } from '@colanode/core';
+import { extractNodeRole, getIdType, IdType } from '@colanode/core';
 import { NodeContext, NodeContextValue } from '@colanode/ui/contexts/node';
+import { useChatEnabled } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 const buildContextValue = (
@@ -40,6 +41,7 @@ export const NodeProvider = ({
   fallback,
 }: NodeProviderProps) => {
   const workspace = useWorkspace();
+  const chatEnabled = useChatEnabled();
 
   const nodeQuery = useLiveQuery(
     (q) =>
@@ -50,11 +52,26 @@ export const NodeProvider = ({
     [workspace.userId, nodeId]
   );
 
+  const node = nodeQuery.data;
+  const type = getIdType(nodeId);
+  if (
+    !chatEnabled &&
+    (type === IdType.Channel ||
+      type === IdType.Chat ||
+      node?.type === 'channel' ||
+      node?.type === 'chat')
+  ) {
+    return (
+      <p role="status" className="p-6 text-sm text-muted-foreground">
+        Chat is turned off on this server.
+      </p>
+    );
+  }
+
   if (nodeQuery.isLoading) {
     return null;
   }
 
-  const node = nodeQuery.data;
   if (!node) {
     return (
       fallback ?? (

@@ -6,6 +6,7 @@ import {
   workspaceDatabaseMigrations,
 } from '@colanode/client/databases/workspace';
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { cachedNodeOutsideChat } from '@colanode/client/lib/chat-policy';
 import { mapMetadata } from '@colanode/client/lib/mappers';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
@@ -105,6 +106,21 @@ export class WorkspaceService {
 
   public get status(): WorkspaceStatus {
     return this.workspace.status;
+  }
+
+  public get chatEnabled(): boolean {
+    return (
+      this.account.socket.chatEnabled &&
+      this.account.server.server.attributes.chatEnabled !== false
+    );
+  }
+
+  public async canReadCachedNode(nodeId: string): Promise<boolean> {
+    if (this.chatEnabled) return true;
+    const scope = await this.database
+      .selectNoFrom(cachedNodeOutsideChat(nodeId).as('visible'))
+      .executeTakeFirstOrThrow();
+    return !!scope.visible;
   }
 
   public updateWorkspace(workspace: Workspace): void {
