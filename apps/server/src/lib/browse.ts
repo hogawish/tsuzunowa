@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import { sql, type RawBuilder, type Transaction } from 'kysely';
 
 import {
@@ -273,15 +275,35 @@ export const readBrowseNode = (workspace: WorkspaceContext, nodeId: string) =>
 export const saveBrowseDocument = async (
   workspace: WorkspaceContext,
   documentId: string,
+  operationId: string,
   expectedRevision: string | null,
   content: RichTextContent
 ) => {
-  const allowed = await withBrowseRead(
-    workspace,
-    async (trx, access) =>
-      (await resolveBrowseNode(trx, access, documentId))?.canEdit === true
-  );
-  if (!allowed) return { status: 'unavailable' } as const;
+  const requestHash = createHash('sha256')
+    .update(JSON.stringify([documentId, expectedRevision, content]))
+    .digest('hex');
+  const findReceipt = (trx: Transaction<DatabaseSchema>) =>
+    trx
+      .selectFrom('browse_save_receipts')
+      .select(['request_hash', 'revision'])
+      .where('workspace_id', '=', workspace.id)
+      .where('user_id', '=', workspace.user.id)
+      .where('operation_id', '=', operationId)
+      .executeTakeFirst();
+  const readReceipt = () =>
+    withBrowseRead(workspace, async (trx, access) => {
+      const current = await resolveBrowseNode(trx, access, documentId);
+      if (!current?.canEdit) return { status: 'unavailable' } as const;
+      const receipt = await findReceipt(trx);
+      if (!receipt) return { status: 'missing' } as const;
+      return receipt.request_hash === requestHash
+        ? ({ status: 'saved', revision: receipt.revision } as const)
+        : ({ status: 'conflict' } as const);
+    });
+
+  const previous = await readReceipt();
+  if (!previous) return { status: 'unavailable' } as const;
+  if (previous.status !== 'missing') return previous;
 
   const revision = await updateDocument({
     documentId,
@@ -293,12 +315,34 @@ export const saveBrowseDocument = async (
       const access = await getBrowseAccess(workspace, trx);
       if (!access) return false;
       const current = await resolveBrowseNode(trx, access, documentId);
-      return current?.canEdit === true && current.node.root_id === updateRootId;
+      return (
+        current?.canEdit === true &&
+        current.node.root_id === updateRootId &&
+        !(await findReceipt(trx))
+      );
+    },
+    recordSave: async (trx, savedRevision) => {
+      await trx
+        .insertInto('browse_save_receipts')
+        .values({
+          workspace_id: workspace.id,
+          user_id: workspace.user.id,
+          document_id: documentId,
+          operation_id: operationId,
+          request_hash: requestHash,
+          revision: savedRevision,
+        })
+        .execute();
     },
   });
-  return revision === null
+  if (revision !== null) return { status: 'saved', revision } as const;
+
+  // Another attempt may have committed while this one was checking the revision.
+  const confirmed = await readReceipt();
+  if (!confirmed) return { status: 'unavailable' } as const;
+  return confirmed.status === 'missing'
     ? ({ status: 'conflict' } as const)
-    : ({ status: 'saved', revision } as const);
+    : confirmed;
 };
 
 export const browseChildrenQuery = (

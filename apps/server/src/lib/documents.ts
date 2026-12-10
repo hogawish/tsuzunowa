@@ -424,6 +424,7 @@ const tryUpdateDocument = async (
         throw new Error('Failed to update document');
       }
 
+      await input.recordSave?.(trx, updatedDocument.revision);
       return {
         updatedDocument,
         createdDocumentUpdate,

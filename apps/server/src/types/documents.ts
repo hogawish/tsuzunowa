@@ -23,5 +23,9 @@ export type UpdateDocumentInput = {
     trx: Transaction<DatabaseSchema>,
     updateRootId: string
   ) => Promise<boolean>;
+  recordSave?: (
+    trx: Transaction<DatabaseSchema>,
+    revision: string
+  ) => Promise<void>;
   updater: (content: DocumentContent) => DocumentContent | null;
 };

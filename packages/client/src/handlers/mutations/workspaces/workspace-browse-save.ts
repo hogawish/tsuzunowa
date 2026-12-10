@@ -29,7 +29,11 @@ export class WorkspaceBrowseSaveHandler implements MutationHandler<WorkspaceBrow
         .patch(`v1/workspaces/${workspace.workspaceId}/browse/${id}/body`, {
           retry: 0,
           timeout: 10000,
-          json: { revision: input.revision, content: input.content },
+          json: {
+            operationId: input.operationId,
+            revision: input.revision,
+            content: input.content,
+          },
         })
         .json();
       return savedDocumentSchema.parse(result);

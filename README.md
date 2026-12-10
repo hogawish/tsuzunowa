@@ -80,9 +80,14 @@ and saved name, text, number, checkbox, select, and multi-select filters.
 Saved Table views require a connection. Open a page or record and choose
 **Edit document** to edit its supported rich-text blocks through your Space
 permissions. Each save checks access and the saved revision on the server.
+If the connection drops during a save, use **Retry save** in the same tab.
+The server records the saved revision with the operation, and repeating the
+same request returns that revision once access has been checked. When the
+server cleanup job is enabled, it removes save receipts older than seven days.
 If another author saves first, your unsaved text stays in the open editor so
-you can copy it before reopening the latest version. Editing requires a
-connection. Use the standard Web build for other view layouts, live
+you can copy it before reopening the latest version. Keep the tab open to
+retain unsaved text. Editing requires a connection. Use the standard Web
+build for other view layouts, live
 collaborative editing, and operations outside this preview.
 
 **Tsuzunowa is in alpha.** `v0.2.0-alpha.3` provides matched, versioned

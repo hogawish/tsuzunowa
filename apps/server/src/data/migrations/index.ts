@@ -37,6 +37,7 @@ import { createPageInvitationsTable } from './00034-create-page-invitations-tabl
 import { createWorkspaceGroups } from './00035-create-workspace-groups';
 import { createContentReviews } from './00036-create-content-reviews';
 import { createBodySearchFunctions } from './00037-create-body-search-functions';
+import { createBrowseSaveReceipts } from './00038-create-browse-save-receipts';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -80,4 +81,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00035_create_workspace_groups': createWorkspaceGroups,
   '00036_create_content_reviews': createContentReviews,
   '00037_create_body_search_functions': createBodySearchFunctions,
+  '00038_create_browse_save_receipts': createBrowseSaveReceipts,
 };

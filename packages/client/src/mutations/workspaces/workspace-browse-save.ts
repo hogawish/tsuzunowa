@@ -4,6 +4,7 @@ export type WorkspaceBrowseSaveInput = {
   type: 'workspace.browse.save';
   userId: string;
   documentId: string;
+  operationId: string;
   revision: string | null;
   content: RichTextContent;
 };

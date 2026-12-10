@@ -105,6 +105,7 @@ export const browseRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
       schema: {
         params: nodeParams,
         body: z.object({
+          operationId: z.uuid(),
           revision: z
             .string()
             .regex(/^\d{1,19}$/)
@@ -114,10 +115,11 @@ export const browseRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
       },
     },
     async (request, reply) => {
-      const { revision, content } = request.body;
+      const { operationId, revision, content } = request.body;
       const result = await saveBrowseDocument(
         request.workspace,
         request.params.nodeId,
+        operationId,
         revision,
         content
       );

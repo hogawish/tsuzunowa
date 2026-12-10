@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
 import { sql } from 'kysely';
@@ -143,25 +144,67 @@ it('saves only the opened editable document and rejects stale or revoked saves',
       url: `/client/v1/workspaces/${f.workspace.id}/bodies/${id}/snapshot?view=content`,
       headers: f.headers,
     });
-  const save = (id: string, revision: string | null, value: string) =>
+  const save = (
+    id: string,
+    revision: string | null,
+    value: string,
+    operationId = randomUUID()
+  ) =>
     app.inject({
       method: 'PATCH',
       url: f.prefix + '/' + id + '/body',
       headers: f.headers,
-      payload: { revision, content: text(id, value) },
+      payload: { operationId, revision, content: text(id, value) },
     });
   expect((await f.get('/' + page)).json()).toMatchObject({ canEdit: true });
   expect((await f.get('/' + record)).json()).toMatchObject({ canEdit: true });
   const before = (await readBody(page)).json();
-  const recordSave = await save(record, null, 'Record body');
-  expect(recordSave.statusCode).toBe(200);
+  const recordOperation = randomUUID();
+  const [recordSave, replay] = await Promise.all([
+    save(record, null, 'Record body', recordOperation),
+    save(record, null, 'Record body', recordOperation),
+  ]);
+  expect([recordSave.statusCode, replay.statusCode]).toEqual([200, 200]);
+  expect(replay.json()).toEqual(recordSave.json());
   expect((await readBody(record)).json().content).toEqual(
     text(record, 'Record body')
   );
+  const recordUpdateIds = await database
+    .selectFrom('document_updates')
+    .select('id')
+    .where('document_id', '=', record)
+    .execute();
+  expect(recordUpdateIds).toHaveLength(1);
+  expect(
+    (
+      await save(
+        record,
+        recordSave.json().revision,
+        'Changed request',
+        recordOperation
+      )
+    ).statusCode
+  ).toBe(409);
+  expect(
+    (await save(page, before.revision, 'Other document', recordOperation))
+      .statusCode
+  ).toBe(409);
+  expect(
+    (await save(record, recordSave.json().revision, 'Newer record version'))
+      .statusCode
+  ).toBe(200);
+  expect(
+    (await save(record, null, 'Record body', recordOperation)).json()
+  ).toEqual(recordSave.json());
+  expect((await readBody(record)).json().content).toEqual(
+    text(record, 'Newer record version')
+  );
 
+  const operationIds = [randomUUID(), randomUUID()];
+  const versions = ['First writer', 'Second writer'];
   const edits = await Promise.all([
-    save(page, before.revision, 'First writer'),
-    save(page, before.revision, 'Second writer'),
+    save(page, before.revision, versions[0]!, operationIds[0]),
+    save(page, before.revision, versions[1]!, operationIds[1]),
   ]);
   expect(edits.map((result) => result.statusCode).sort()).toEqual([200, 409]);
   const winner = edits.findIndex((result) => result.statusCode === 200);
@@ -199,6 +242,14 @@ it('saves only the opened editable document and rejects stale or revoked saves',
     .execute();
   expect((await f.get('/' + page)).json().canEdit).toBeUndefined();
   expect((await save(page, current.revision, 'Denied')).statusCode).toBe(404);
+  const deniedReplay = await save(
+    page,
+    before.revision,
+    versions[winner]!,
+    operationIds[winner]
+  );
+  expect(deniedReplay.statusCode).toBe(404);
+  expect(deniedReplay.json().revision).toBeUndefined();
   expect((await readBody(page)).json()).toEqual(current);
 });
 
