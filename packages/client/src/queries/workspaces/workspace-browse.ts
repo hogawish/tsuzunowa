@@ -15,6 +15,7 @@ export const browseNodeSchema = z.object({
   kind: z.enum(['space', 'folder', 'page', 'database', 'record']),
   name: z.string().nullable(),
   canEdit: z.boolean().optional(),
+  createChild: z.enum(['page', 'record']).optional(),
 });
 
 export const browseListSchema = z.object({

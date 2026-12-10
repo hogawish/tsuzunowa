@@ -131,57 +131,59 @@ export const createNode = async (input: CreateNodeInput): Promise<boolean> => {
   }));
 
   try {
-    const { createdCollaborations } = await database
-      .transaction()
-      .execute(async (trx) => {
-        const createdNodeUpdate = await trx
-          .insertInto('node_updates')
+    const result = await database.transaction().execute(async (trx) => {
+      if (input.authorize && !(await input.authorize(trx))) return null;
+
+      const createdNodeUpdate = await trx
+        .insertInto('node_updates')
+        .returningAll()
+        .values({
+          id: updateId,
+          node_id: input.nodeId,
+          root_id: input.rootId,
+          workspace_id: input.workspaceId,
+          data: state,
+          created_at: date,
+          created_by: input.userId,
+        })
+        .executeTakeFirst();
+
+      if (!createdNodeUpdate) {
+        throw new Error('Failed to create node update');
+      }
+
+      const createdNode = await trx
+        .insertInto('nodes')
+        .returningAll()
+        .values({
+          id: input.nodeId,
+          root_id: input.rootId,
+          workspace_id: input.workspaceId,
+          attributes: attributesJson,
+          created_at: date,
+          created_by: input.userId,
+          revision: createdNodeUpdate.revision,
+        })
+        .executeTakeFirst();
+
+      if (!createdNode) {
+        throw new Error('Failed to create node');
+      }
+
+      let createdCollaborations: SelectCollaboration[] = [];
+
+      if (collaborationsToCreate.length > 0) {
+        createdCollaborations = await trx
+          .insertInto('collaborations')
           .returningAll()
-          .values({
-            id: updateId,
-            node_id: input.nodeId,
-            root_id: input.rootId,
-            workspace_id: input.workspaceId,
-            data: state,
-            created_at: date,
-            created_by: input.userId,
-          })
-          .executeTakeFirst();
+          .values(collaborationsToCreate)
+          .execute();
+      }
 
-        if (!createdNodeUpdate) {
-          throw new Error('Failed to create node update');
-        }
-
-        const createdNode = await trx
-          .insertInto('nodes')
-          .returningAll()
-          .values({
-            id: input.nodeId,
-            root_id: input.rootId,
-            workspace_id: input.workspaceId,
-            attributes: attributesJson,
-            created_at: date,
-            created_by: input.userId,
-            revision: createdNodeUpdate.revision,
-          })
-          .executeTakeFirst();
-
-        if (!createdNode) {
-          throw new Error('Failed to create node');
-        }
-
-        let createdCollaborations: SelectCollaboration[] = [];
-
-        if (collaborationsToCreate.length > 0) {
-          createdCollaborations = await trx
-            .insertInto('collaborations')
-            .returningAll()
-            .values(collaborationsToCreate)
-            .execute();
-        }
-
-        return { createdNode, createdCollaborations };
-      });
+      return { createdNode, createdCollaborations };
+    });
+    if (!result) return false;
+    const { createdCollaborations } = result;
 
     eventBus.publish({
       type: 'node.created',
