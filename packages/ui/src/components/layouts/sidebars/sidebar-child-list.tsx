@@ -1,3 +1,4 @@
+import { ChevronsLeft, ChevronsRight } from 'lucide-react';
 import { type ReactNode, useMemo, useState } from 'react';
 
 import type { LocalNode } from '@colanode/client/types';
@@ -42,6 +43,15 @@ export const SidebarChildList = ({
           <button
             type="button"
             className={buttonClass}
+            aria-label="First items"
+            disabled={page === 0}
+            onClick={() => setPage(0)}
+          >
+            <ChevronsLeft className="size-4" aria-hidden />
+          </button>
+          <button
+            type="button"
+            className={buttonClass}
             disabled={page === 0}
             onClick={() => setPage(page - 1)}
           >
@@ -57,6 +67,15 @@ export const SidebarChildList = ({
             onClick={() => setPage(page + 1)}
           >
             Next items
+          </button>
+          <button
+            type="button"
+            className={buttonClass}
+            aria-label="Last items"
+            disabled={page === lastPage}
+            onClick={() => setPage(lastPage)}
+          >
+            <ChevronsRight className="size-4" aria-hidden />
           </button>
         </li>
       )}
