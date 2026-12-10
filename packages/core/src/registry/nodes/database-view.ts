@@ -176,3 +176,6 @@ export const databaseViewModel: NodeModel = {
     return [];
   },
 };
+
+export const boardColumnOrderKey = (fieldId: string, column: string | null) =>
+  JSON.stringify([fieldId, column]);

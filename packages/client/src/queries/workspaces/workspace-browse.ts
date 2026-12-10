@@ -1,4 +1,6 @@
 import {
+  type BrowseBoardColumns,
+  type BrowseBoardPage,
   type BrowseTablePage,
   type BrowseViewList,
   richTextContentSchema,
@@ -46,7 +48,20 @@ export type WorkspaceBrowseQueryInput = {
   | { operation: 'body'; nodeId: string; title: string }
   | { operation: 'drafts'; nodeId: string }
   | { operation: 'views'; databaseId: string; cursor?: string }
-  | { operation: 'table'; databaseId: string; viewId: string; cursor?: string }
+  | {
+      operation: 'table' | 'board';
+      databaseId: string;
+      viewId: string;
+      cursor?: string;
+    }
+  | {
+      operation: 'board-column';
+      databaseId: string;
+      viewId: string;
+      version: string;
+      column: string | null;
+      cursor?: string;
+    }
 );
 
 type BrowseResult =
@@ -56,6 +71,8 @@ type BrowseResult =
   | { kind: 'drafts'; drafts: BrowseDraftSummary[] }
   | { kind: 'views'; views: BrowseViewList }
   | { kind: 'table'; table: BrowseTablePage }
+  | { kind: 'board'; board: BrowseBoardColumns }
+  | { kind: 'board-column'; page: BrowseBoardPage }
   | { kind: 'view-changed' }
   | { kind: 'unsupported-view' }
   | { kind: 'table-too-large' }

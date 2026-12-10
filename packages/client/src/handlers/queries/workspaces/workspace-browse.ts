@@ -10,7 +10,12 @@ import {
   WorkspaceBrowseQueryInput,
   WorkspaceReadModeQueryInput,
 } from '@colanode/client/queries';
-import { browseTablePageSchema, browseViewListSchema } from '@colanode/core';
+import {
+  browseBoardColumnsSchema,
+  browseBoardPageSchema,
+  browseTablePageSchema,
+  browseViewListSchema,
+} from '@colanode/core';
 import { canOpenBrowseDraft } from '@colanode/client/services/workspaces/browse-drafts';
 
 export class WorkspaceReadModeQueryHandler
@@ -84,21 +89,41 @@ export class WorkspaceBrowseQueryHandler
           .json<unknown>();
         return { kind: 'list', list: browseListSchema.parse(response) };
       }
-      if (input.operation === 'views' || input.operation === 'table') {
+      if ('databaseId' in input) {
         const viewsPath = `${base}/browse/${encodeURIComponent(input.databaseId)}/views`;
-        const path =
-          input.operation === 'views'
-            ? viewsPath
-            : `${viewsPath}/${encodeURIComponent(input.viewId)}/rows`;
-        const response = await client
-          .get(path, {
-            ...options,
-            searchParams: input.cursor ? { cursor: input.cursor } : undefined,
-          })
+        const searchParams = new URLSearchParams();
+        if (input.cursor) searchParams.set('cursor', input.cursor);
+        if (input.operation === 'views') {
+          const views = await client
+            .get(viewsPath, { ...options, searchParams })
+            .json<unknown>();
+          return { kind: 'views', views: browseViewListSchema.parse(views) };
+        }
+        const viewPath = `${viewsPath}/${encodeURIComponent(input.viewId)}`;
+        if (input.operation === 'board-column') {
+          searchParams.set('version', input.version);
+          searchParams.set('column', input.column ?? '');
+          const page = await client
+            .get(viewPath + '/board/rows', { ...options, searchParams })
+            .json<unknown>();
+          return {
+            kind: 'board-column',
+            page: browseBoardPageSchema.parse(page),
+          };
+        }
+        if (input.operation === 'board') {
+          const board = await client
+            .get(viewPath + '/board', { ...options, searchParams })
+            .json<unknown>();
+          return {
+            kind: 'board',
+            board: browseBoardColumnsSchema.parse(board),
+          };
+        }
+        const table = await client
+          .get(viewPath + '/rows', { ...options, searchParams })
           .json<unknown>();
-        return input.operation === 'views'
-          ? { kind: 'views', views: browseViewListSchema.parse(response) }
-          : { kind: 'table', table: browseTablePageSchema.parse(response) };
+        return { kind: 'table', table: browseTablePageSchema.parse(table) };
       }
       const nodeId = encodeURIComponent(input.nodeId);
       if (input.operation === 'node') {
@@ -125,7 +150,7 @@ export class WorkspaceBrowseQueryHandler
             await cache.forget(input.nodeId).catch(() => {});
           return { kind: 'denied' };
         }
-        if (input.operation === 'table') {
+        if ('databaseId' in input && input.operation !== 'views') {
           if (status === 409) return { kind: 'view-changed' };
           if (status === 422) return { kind: 'unsupported-view' };
           if (status === 413) return { kind: 'table-too-large' };

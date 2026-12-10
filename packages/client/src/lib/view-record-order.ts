@@ -1,5 +1,4 @@
-export const boardColumnOrderKey = (fieldId: string, column: string | null) =>
-  JSON.stringify([fieldId, column]);
+export { boardColumnOrderKey } from '@colanode/core';
 
 export const orderRecordIds = (
   ids: readonly string[],

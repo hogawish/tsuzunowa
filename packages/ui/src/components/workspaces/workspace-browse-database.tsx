@@ -1,6 +1,10 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 
-import type { FieldAttributes, FieldValue } from '@colanode/core';
+import type {
+  BrowseBoardColumns,
+  FieldAttributes,
+  FieldValue,
+} from '@colanode/core';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Link } from '@colanode/ui/components/ui/link';
 import {
@@ -18,6 +22,7 @@ import {
 } from '@colanode/ui/hooks/use-workspace-browse-read';
 
 type PageCursor = string | undefined;
+type SupportedView = { id: string; name: string; layout: 'table' | 'board' };
 
 const ViewPager = ({
   previous,
@@ -60,7 +65,7 @@ export const WorkspaceBrowseDatabase = ({
 }) => {
   const { userId } = useWorkspace();
   const online = useOnline();
-  const [selected, setSelected] = useState<{ id: string; name: string }>();
+  const [selected, setSelected] = useState<SupportedView>();
   const [showRecords, setShowRecords] = useState(false);
   const [cursors, setCursors] = useState<PageCursor[]>([undefined]);
   const openViews = () => {
@@ -83,12 +88,20 @@ export const WorkspaceBrowseDatabase = ({
           Database views
         </Button>
         <h2 className="text-lg font-medium">{selected.name}</h2>
-        <BrowseTable
-          key={selected.id}
-          databaseId={databaseId}
-          viewId={selected.id}
-          name={selected.name}
-        />
+        {selected.layout === 'board' ? (
+          <BrowseBoard
+            key={selected.id}
+            databaseId={databaseId}
+            viewId={selected.id}
+          />
+        ) : (
+          <BrowseTable
+            key={selected.id}
+            databaseId={databaseId}
+            viewId={selected.id}
+            name={selected.name}
+          />
+        )}
       </section>
     );
   return (
@@ -137,7 +150,7 @@ const ViewList = ({
   cursor: PageCursor;
   previous?: () => void;
   next: (cursor: string) => void;
-  select: (view: { id: string; name: string }) => void;
+  select: (view: SupportedView) => void;
 }) => {
   const query = useBrowseRead({
     type: 'workspace.browse',
@@ -155,22 +168,25 @@ const ViewList = ({
     <>
       {items.length === 0 && <p>No saved views.</p>}
       <ul className="divide-y">
-        {items.map((view) => (
-          <li
-            key={view.id}
-            className="flex items-center justify-between gap-3 py-1"
-          >
-            {view.layout === 'table' ? (
-              <Button variant="ghost" size="sm" onClick={() => select(view)}>
-                {view.name}
+        {items.map(({ id, name, layout }) => (
+          <li key={id} className="flex items-center justify-between gap-3 py-1">
+            {layout === 'table' || layout === 'board' ? (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => select({ id, name, layout })}
+              >
+                {name}
               </Button>
             ) : (
-              <span className="px-3 text-sm">{view.name}</span>
+              <span className="px-3 text-sm">{name}</span>
             )}
             <span className="text-xs text-muted-foreground">
-              {view.layout === 'table'
+              {layout === 'table'
                 ? 'Table'
-                : `${view.layout} · Open in the standard app`}
+                : layout === 'board'
+                  ? 'Board'
+                  : `${layout} · Open in the standard app`}
             </span>
           </li>
         ))}
@@ -285,6 +301,224 @@ const BrowseTable = ({
         </TableBody>
       </Table>
       {rows.length === 0 && <p>No matching records.</p>}
+      <ViewPager
+        previous={
+          cursors.length > 1
+            ? () => setCursors(cursors.slice(0, -1))
+            : undefined
+        }
+        next={
+          nextCursor ? () => setCursors([...cursors, nextCursor]) : undefined
+        }
+      />
+    </>
+  );
+};
+
+const BrowseBoard = ({
+  databaseId,
+  viewId,
+}: {
+  databaseId: string;
+  viewId: string;
+}) => {
+  const { userId } = useWorkspace();
+  const online = useOnline();
+  const [cursors, setCursors] = useState<PageCursor[]>([undefined]);
+  const cursor = cursors.at(-1);
+  const query = useBrowseRead({
+    type: 'workspace.browse',
+    operation: 'board',
+    userId,
+    databaseId,
+    viewId,
+    cursor,
+  });
+  const reload = () =>
+    cursor ? setCursors([undefined]) : void query.refetch();
+
+  if (!online) return <p role="status">Database views are available online.</p>;
+  if (query.isFetching) return <p role="status">Loading columns…</p>;
+  if (query.data?.kind === 'denied')
+    return <p role="status">This view is unavailable.</p>;
+  if (
+    query.data?.kind === 'unsupported-view' ||
+    query.data?.kind === 'table-too-large'
+  )
+    return (
+      <p role="status">
+        Open this board in the standard app to use its saved settings.
+      </p>
+    );
+  if (query.data?.kind === 'view-changed')
+    return (
+      <div className="flex items-center gap-2">
+        <p role="status">The board changed.</p>
+        <Button variant="outline" size="sm" onClick={reload}>
+          Reload board
+        </Button>
+      </div>
+    );
+  if (query.data?.kind !== 'board') return <RetryViews retry={query.refetch} />;
+
+  const { columns, version, nextCursor } = query.data.board;
+  return (
+    <>
+      <div
+        className="flex items-start gap-3 overflow-x-auto pb-3"
+        aria-label="Board columns"
+        tabIndex={0}
+      >
+        {columns.map((column) => (
+          <BrowseBoardColumn
+            key={JSON.stringify([version, column.id])}
+            databaseId={databaseId}
+            viewId={viewId}
+            version={version}
+            column={column}
+            reload={reload}
+          />
+        ))}
+      </div>
+      <ViewPager
+        previous={
+          cursors.length > 1
+            ? () => setCursors(cursors.slice(0, -1))
+            : undefined
+        }
+        next={
+          nextCursor ? () => setCursors([...cursors, nextCursor]) : undefined
+        }
+      />
+    </>
+  );
+};
+
+type BoardColumnProps = {
+  databaseId: string;
+  viewId: string;
+  version: string;
+  column: BrowseBoardColumns['columns'][number];
+  reload: () => void;
+};
+
+const BrowseBoardColumn = (props: BoardColumnProps) => {
+  const ref = useRef<HTMLElement>(null);
+  const [visible, setVisible] = useState(false);
+  const [cursors, setCursors] = useState<PageCursor[]>([undefined]);
+  useEffect(() => {
+    if (!ref.current || typeof IntersectionObserver === 'undefined') return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry)
+        setVisible(entry.isIntersecting && entry.intersectionRatio > 0);
+    });
+    observer.observe(ref.current);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <section
+      ref={ref}
+      className="w-64 shrink-0 space-y-2 rounded-md bg-muted/40 p-3"
+      aria-label={props.column.name}
+    >
+      <h3 className="break-words text-sm font-medium">{props.column.name}</h3>
+      {visible ? (
+        <BrowseBoardCards
+          {...props}
+          cursors={cursors}
+          setCursors={setCursors}
+        />
+      ) : (
+        <Button variant="ghost" size="sm" onClick={() => setVisible(true)}>
+          Load cards
+        </Button>
+      )}
+    </section>
+  );
+};
+
+const BrowseBoardCards = ({
+  databaseId,
+  viewId,
+  version,
+  column,
+  reload,
+  cursors,
+  setCursors,
+}: BoardColumnProps & {
+  cursors: PageCursor[];
+  setCursors: (cursors: PageCursor[]) => void;
+}) => {
+  const { userId } = useWorkspace();
+  const query = useBrowseRead({
+    type: 'workspace.browse',
+    operation: 'board-column',
+    userId,
+    databaseId,
+    viewId,
+    version,
+    column: column.id,
+    cursor: cursors.at(-1),
+  });
+  if (query.isFetching) return <p role="status">Loading cards…</p>;
+  if (query.data?.kind === 'denied')
+    return <p role="status">This view is unavailable.</p>;
+  if (
+    query.data?.kind === 'unsupported-view' ||
+    query.data?.kind === 'table-too-large'
+  )
+    return (
+      <p role="status">
+        Open this column in the standard app to use its saved settings.
+      </p>
+    );
+  if (query.data?.kind === 'view-changed')
+    return (
+      <Button variant="outline" size="sm" onClick={reload}>
+        Reload changed board
+      </Button>
+    );
+  if (query.data?.kind !== 'board-column')
+    return <RetryViews retry={query.refetch} />;
+  const { rows, columns, nextCursor } = query.data.page;
+
+  return (
+    <>
+      <ul className="space-y-2">
+        {rows.map((row) => (
+          <li
+            key={row.id}
+            className="space-y-1 rounded-md border bg-background p-3"
+          >
+            <Link
+              to="/workspace/$userId/$nodeId"
+              params={{ userId, nodeId: row.id }}
+              className="block break-words text-sm font-medium underline-offset-2 hover:underline"
+            >
+              {row.name}
+            </Link>
+            <dl className="space-y-1 text-xs text-muted-foreground">
+              {columns.map(({ field }) =>
+                row.fields[field.id] ? (
+                  <div
+                    key={field.id}
+                    className="flex flex-wrap gap-x-2 break-all"
+                  >
+                    <dt>{field.name}</dt>
+                    <dd className="text-foreground">
+                      {formatCell(field, row.fields[field.id])}
+                    </dd>
+                  </div>
+                ) : null
+              )}
+            </dl>
+          </li>
+        ))}
+      </ul>
+      {rows.length === 0 && (
+        <p className="text-sm text-muted-foreground">No matching cards.</p>
+      )}
       <ViewPager
         previous={
           cursors.length > 1

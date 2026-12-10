@@ -6,6 +6,7 @@ import { afterAll, expect, it } from 'vitest';
 import type { WebSocket } from 'ws';
 
 import {
+  boardColumnOrderKey,
   generateId,
   IdType,
   type DatabaseViewAttributes,
@@ -764,6 +765,151 @@ const savedTableFixture = async () => {
     suffix: `/${dbId}/views/${viewId}/rows`,
   };
 };
+
+it('reads only the requested saved board column and binds its cursor to the group and view', async () => {
+  const f = await savedTableFixture();
+  const foreign = await fixture();
+  const viewId = generateId(IdType.DatabaseView);
+  const rowIds = Array.from({ length: 25 }, () => generateId(IdType.Record));
+  const archivedId = rowIds[24]!;
+  const options = Object.fromEntries(
+    [
+      'active',
+      'review',
+      ...Array.from({ length: 12 }, (_, i) => 'other' + i),
+    ].map((id, i) => [
+      id,
+      { id, name: id, color: 'gray', index: 'a' + String(i).padStart(2, '0') },
+    ])
+  );
+  await database
+    .updateTable('nodes')
+    .set({
+      attributes: sql`jsonb_set(attributes, '{fields,status}', ${JSON.stringify(
+        {
+          id: 'status',
+          name: 'Status',
+          index: 'a4',
+          type: 'multi_select',
+          options,
+        }
+      )}::jsonb)`,
+    })
+    .where('id', '=', f.dbId)
+    .execute();
+  const view: DatabaseViewAttributes = {
+    ...f.view,
+    layout: 'board',
+    groupBy: 'status',
+    filters: {
+      live: {
+        id: 'live',
+        type: 'field',
+        fieldId: 'priority',
+        operator: 'is_less_than',
+        value: 24,
+      },
+    },
+    sorts: {
+      priority: { id: 'priority', fieldId: 'priority', direction: 'desc' },
+    },
+    boardCardOrder: { [boardColumnOrderKey('status', 'active')]: [rowIds[1]!] },
+  };
+  await f.putNode(viewId, f.spaceId, view);
+  await database
+    .insertInto('nodes')
+    .values(
+      rowIds.map((id, i) => ({
+        id,
+        workspace_id: f.workspace.id,
+        root_id: f.spaceId,
+        revision: '1',
+        created_at: new Date(),
+        created_by: f.member.id,
+        attributes: JSON.stringify({
+          type: 'record',
+          parentId: f.dbId,
+          databaseId: f.dbId,
+          name: 'Card ' + i,
+          fields: {
+            priority: { type: 'number', value: i },
+            status: {
+              type: 'string_array',
+              value: i === 0 ? [] : i === 2 ? ['active', 'review'] : ['active'],
+            },
+            hidden: { type: 'string_array', value: ['hidden-canary'] },
+          },
+        }),
+      }))
+    )
+    .execute();
+
+  const route = `/${f.dbId}/views/${viewId}/board`;
+  expect((await f.get(route)).statusCode).toBe(404);
+  await f.grant(f.pageId);
+  expect((await foreign.get(route)).statusCode).toBe(404);
+  const board = await f.get(route);
+  expect(board.statusCode, board.body.slice(0, 400)).toBe(200);
+  const { version, columns, nextCursor } = board.json();
+  expect(columns).toHaveLength(12);
+  expect(columns.slice(0, 2)).toEqual([
+    { id: 'active', name: 'active' },
+    { id: 'review', name: 'review' },
+  ]);
+  const nextColumns = await f.get(route + '?cursor=' + nextCursor);
+  expect(nextColumns.json().columns.at(-1)).toEqual({
+    id: null,
+    name: 'No Status',
+  });
+
+  const rows = (column: string, cursor?: string) =>
+    f.get(
+      route +
+        '/rows?' +
+        new URLSearchParams({
+          version,
+          column,
+          ...(cursor ? { cursor } : {}),
+        })
+    );
+  const active = await rows('active');
+  expect(active.statusCode, active.body.slice(0, 400)).toBe(200);
+  expect(active.headers['cache-control']).toBe('private, no-store');
+  expect(active.body).not.toContain('hidden-canary');
+  expect(active.body).not.toContain(archivedId);
+  const first = active.json();
+  expect(first.rows).toHaveLength(20);
+  expect(first.rows[0].id).toBe(rowIds[1]);
+  expect(first.rows[1].id).toBe(rowIds[23]);
+  const second = await rows('active', first.nextCursor);
+  expect(second.statusCode).toBe(200);
+  expect(second.json().rows.map((row: { id: string }) => row.id)).toEqual([
+    rowIds[4],
+    rowIds[3],
+    rowIds[2],
+  ]);
+  expect(second.json().nextCursor).toBeNull();
+  expect(
+    (await rows('review')).json().rows.map((row: { id: string }) => row.id)
+  ).toEqual([rowIds[2]]);
+  expect(
+    (await rows('')).json().rows.map((row: { id: string }) => row.id)
+  ).toEqual([rowIds[0]]);
+  expect((await rows('review', first.nextCursor)).statusCode).toBe(409);
+
+  await database
+    .updateTable('nodes')
+    .set({ revision: '2' })
+    .where('id', '=', viewId)
+    .execute();
+  expect((await rows('active')).statusCode).toBe(409);
+  expect((await f.get(route + '?cursor=' + nextCursor)).statusCode).toBe(409);
+  await database
+    .deleteFrom('page_shares')
+    .where('page_id', '=', f.pageId)
+    .execute();
+  expect((await rows('active')).statusCode).toBe(404);
+});
 
 it('pages only owned rows and displayed cells of a saved table under live ACLs', async () => {
   const f = await savedTableFixture();

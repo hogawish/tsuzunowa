@@ -4,6 +4,12 @@ import { z } from 'zod/v4';
 import {
   ApiErrorCode,
   apiErrorOutputSchema,
+  browseBoardColumnCursorSchema,
+  browseBoardColumnIdSchema,
+  browseBoardColumnsSchema,
+  browseBoardPageSchema,
+  browseBoardRowCursorSchema,
+  browseBoardVersionSchema,
   browseTableCursorSchema,
   browseTablePageSchema,
   browseViewListSchema,
@@ -11,10 +17,11 @@ import {
 } from '@colanode/core';
 import {
   browseKinds,
+  readBrowseBoardColumns,
   readBrowseChildren,
   readBrowseNode,
   readBrowseRoots,
-  readBrowseTablePage,
+  readBrowseRowsPage,
   readBrowseViews,
   saveBrowseDocument,
 } from '@colanode/server/lib/browse';
@@ -34,6 +41,45 @@ const tableParams = workspaceParams.extend({ databaseId: id, viewId: id });
 const unavailable = {
   code: ApiErrorCode.NotFound,
   message: 'Node is unavailable.',
+};
+
+const viewErrors = {
+  404: apiErrorOutputSchema,
+  409: apiErrorOutputSchema,
+  413: apiErrorOutputSchema,
+  422: apiErrorOutputSchema,
+};
+
+const viewFailure = (
+  failure: 'view-changed' | 'too-large' | 'unsupported' | null
+) => {
+  if (!failure) return { status: 404, body: unavailable } as const;
+  const code = ApiErrorCode.ValidationError;
+  if (failure === 'view-changed')
+    return {
+      status: 409,
+      body: {
+        code,
+        message:
+          'The saved view or a previous record changed. Open the first page again.',
+      },
+    } as const;
+  if (failure === 'too-large')
+    return {
+      status: 413,
+      body: {
+        code,
+        message: 'The saved view or record exceeds the on-demand size limit.',
+      },
+    } as const;
+  return {
+    status: 422,
+    body: {
+      code,
+      message:
+        'This saved view uses settings unavailable in on-demand reading.',
+    },
+  } as const;
 };
 
 export const browseRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
@@ -184,44 +230,75 @@ export const browseRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
         querystring: z.strictObject({
           cursor: browseTableCursorSchema.optional(),
         }),
-        response: {
-          200: browseTablePageSchema,
-          409: apiErrorOutputSchema,
-          404: apiErrorOutputSchema,
-          413: apiErrorOutputSchema,
-          422: apiErrorOutputSchema,
-        },
+        response: { 200: browseTablePageSchema, ...viewErrors },
       },
     },
     async (request, reply) => {
-      const result = await readBrowseTablePage(
+      const result = await readBrowseRowsPage(
+        request.workspace,
+        request.params.databaseId,
+        request.params.viewId,
+        { layout: 'table' },
+        request.query.cursor
+      );
+      if (result && typeof result === 'object') return result;
+      const error = viewFailure(result);
+      return reply.code(error.status).send(error.body);
+    }
+  );
+
+  instance.get(
+    '/:databaseId/views/:viewId/board',
+    {
+      schema: {
+        params: tableParams,
+        querystring: z.strictObject({
+          cursor: browseBoardColumnCursorSchema.optional(),
+        }),
+        response: { 200: browseBoardColumnsSchema, ...viewErrors },
+      },
+    },
+    async (request, reply) => {
+      const result = await readBrowseBoardColumns(
         request.workspace,
         request.params.databaseId,
         request.params.viewId,
         request.query.cursor
       );
-      if (!result) return reply.code(404).send(unavailable);
-      if (result === 'view-changed') {
-        return reply.code(409).send({
-          code: ApiErrorCode.ValidationError,
-          message:
-            'The saved view or the previous row changed. Open the first page again.',
-        });
-      }
-      if (result === 'unsupported') {
-        return reply.code(422).send({
-          code: ApiErrorCode.ValidationError,
-          message:
-            'This saved view uses settings unavailable in on-demand reading.',
-        });
-      }
-      if (result === 'too-large') {
-        return reply.code(413).send({
-          code: ApiErrorCode.ValidationError,
-          message: 'This table page exceeds the size limit.',
-        });
-      }
-      return result;
+      if (result && typeof result === 'object') return result;
+      const error = viewFailure(result);
+      return reply.code(error.status).send(error.body);
+    }
+  );
+
+  instance.get(
+    '/:databaseId/views/:viewId/board/rows',
+    {
+      schema: {
+        params: tableParams,
+        querystring: z.strictObject({
+          version: browseBoardVersionSchema,
+          column: browseBoardColumnIdSchema,
+          cursor: browseBoardRowCursorSchema.optional(),
+        }),
+        response: { 200: browseBoardPageSchema, ...viewErrors },
+      },
+    },
+    async (request, reply) => {
+      const result = await readBrowseRowsPage(
+        request.workspace,
+        request.params.databaseId,
+        request.params.viewId,
+        {
+          layout: 'board',
+          version: request.query.version,
+          column: request.query.column || null,
+        },
+        request.query.cursor
+      );
+      if (result && typeof result === 'object') return result;
+      const error = viewFailure(result);
+      return reply.code(error.status).send(error.body);
     }
   );
 

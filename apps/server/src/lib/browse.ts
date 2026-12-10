@@ -3,7 +3,10 @@ import { createHash } from 'node:crypto';
 import { sql, type RawBuilder, type Transaction } from 'kysely';
 
 import {
+  boardColumnOrderKey,
+  browseBoardColumnIdSchema,
   compareString,
+  type BrowseBoardColumns,
   type BrowseTablePage,
   type BrowseViewList,
   type DatabaseViewLayout,
@@ -488,7 +491,60 @@ const afterTableKey = (
     sql<boolean>`n.id > ${id}`
   );
 
-export const readBrowseTablePage = (
+export type BrowseViewReadFailure =
+  | 'unsupported'
+  | 'too-large'
+  | 'view-changed'
+  | null;
+
+const readSavedView = async (
+  trx: Transaction<DatabaseSchema>,
+  access: BrowseAccess,
+  databaseId: string,
+  viewId: string
+) => {
+  const resolved = await resolveBrowseNode(trx, access, databaseId);
+  if (resolved?.node.type !== 'database') return null;
+
+  const metadata = trx
+    .selectFrom('nodes')
+    .select([
+      'revision',
+      sql<unknown>`case when octet_length(attributes::text) <= ${tableMetadataBytes}
+      then attributes end`.as('attributes'),
+    ])
+    .where('workspace_id', '=', access.workspaceId);
+  const viewRow = await metadata
+    .where('id', '=', viewId)
+    .where('parent_id', '=', databaseId)
+    .where('type', '=', 'database_view')
+    .executeTakeFirst();
+  if (!viewRow) return null;
+  const databaseRow = await metadata
+    .where('id', '=', databaseId)
+    .executeTakeFirstOrThrow();
+  if (databaseRow.attributes === null || viewRow.attributes === null)
+    return 'too-large' as const;
+
+  const db = databaseAttributesSchema.safeParse(databaseRow.attributes);
+  const view = databaseViewAttributesSchema.safeParse(viewRow.attributes);
+  if (!db.success || !view.success) return 'unsupported' as const;
+  return { resolved, db, view, databaseRow, viewRow };
+};
+
+const boardGroupField = (
+  fields: Record<string, FieldAttributes>,
+  groupBy?: string | null
+) => {
+  const field = groupBy ? fields[groupBy] : undefined;
+  return field?.type === 'select' || field?.type === 'multi_select'
+    ? field
+    : null;
+};
+
+const boardColumnsPerPage = 12;
+
+export const readBrowseBoardColumns = (
   workspace: WorkspaceContext,
   databaseId: string,
   viewId: string,
@@ -499,29 +555,95 @@ export const readBrowseTablePage = (
     async (
       trx,
       access
-    ): Promise<
-      BrowseTablePage | 'unsupported' | 'too-large' | 'view-changed' | null
-    > => {
-      const resolved = await resolveBrowseNode(trx, access, databaseId);
-      if (resolved?.node.type !== 'database') return null;
+    ): Promise<BrowseBoardColumns | BrowseViewReadFailure> => {
+      const saved = await readSavedView(trx, access, databaseId, viewId);
+      if (saved === null || typeof saved === 'string') return saved;
+      const { db, view, databaseRow, viewRow } = saved;
+      if (view.data.layout !== 'board') return 'unsupported';
+      const field = boardGroupField(db.data.fields, view.data.groupBy);
+      if (!field) return 'unsupported';
+      const version = `${databaseRow.revision}.${viewRow.revision}`;
+      if (cursor && !cursor.startsWith(version + '.')) return 'view-changed';
+      const offset = cursor ? Number(cursor.split('.')[2]) : 0;
+      const options = Object.values(field.options ?? {});
+      if (
+        options.some(
+          ({ id }) => !id || !browseBoardColumnIdSchema.safeParse(id).success
+        ) ||
+        new Set(options.map(({ id }) => id)).size !== options.length
+      )
+        return 'unsupported';
+      const columns = options
+        .sort(
+          (a, b) => compareString(a.index, b.index) || compareString(a.id, b.id)
+        )
+        .map(({ id, name }): BrowseBoardColumns['columns'][number] => ({
+          id,
+          name,
+        }));
+      columns.push({ id: null, name: `No ${field.name}` });
+      const end = offset + boardColumnsPerPage;
+      if (offset >= columns.length) return 'view-changed';
+      return {
+        version,
+        columns: columns.slice(offset, end),
+        nextCursor: end < columns.length ? `${version}.${end}` : null,
+      };
+    }
+  );
 
-      const metadata = trx
-        .selectFrom('nodes')
-        .select([
-          'revision',
-          sql<unknown>`case when octet_length(attributes::text) <= ${tableMetadataBytes}
-          then attributes end`.as('attributes'),
-        ])
-        .where('workspace_id', '=', access.workspaceId);
-      const viewRow = await metadata
-        .where('id', '=', viewId)
-        .where('parent_id', '=', databaseId)
-        .where('type', '=', 'database_view')
-        .executeTakeFirst();
-      if (!viewRow) return null;
-      const databaseRow = await metadata
-        .where('id', '=', databaseId)
-        .executeTakeFirstOrThrow();
+type RowsView =
+  | { layout: 'table' }
+  | {
+      layout: 'board';
+      version: string;
+      column: string | null;
+    };
+
+export const readBrowseRowsPage = (
+  workspace: WorkspaceContext,
+  databaseId: string,
+  viewId: string,
+  selection: RowsView,
+  cursor?: string
+) =>
+  withBrowseRead(
+    workspace,
+    async (trx, access): Promise<BrowseTablePage | BrowseViewReadFailure> => {
+      const saved = await readSavedView(trx, access, databaseId, viewId);
+      if (saved === null || typeof saved === 'string') return saved;
+      const { resolved, db, view, databaseRow, viewRow } = saved;
+      if (view.data.layout !== selection.layout) return 'unsupported';
+      const rowLimit = selection.layout === 'board' ? 20 : pageSize;
+      const filters = Object.values(view.data.filters ?? {});
+      let columnHash: string | undefined;
+      let manualOrder: readonly string[] | undefined;
+      if (selection.layout === 'board') {
+        if (selection.version !== `${databaseRow.revision}.${viewRow.revision}`)
+          return 'view-changed';
+        const field = boardGroupField(db.data.fields, view.data.groupBy);
+        if (!field) return 'unsupported';
+        const { column } = selection;
+        if (
+          column !== null &&
+          !Object.values(field.options ?? {}).some(({ id }) => id === column)
+        )
+          return 'view-changed';
+        const orderKey = boardColumnOrderKey(field.id, column);
+        manualOrder = view.data.boardCardOrder?.[orderKey];
+        columnHash = createHash('sha256').update(orderKey).digest('hex');
+        filters.push({
+          id: 'board-column',
+          type: 'field',
+          fieldId: field.id,
+          operator: column === null ? 'is_empty' : 'is_in',
+          value: column === null ? undefined : [column],
+        });
+      } else {
+        manualOrder = view.data.manualSort
+          ? view.data.manualRowOrder
+          : undefined;
+      }
       const [
         cursorDatabase,
         cursorView,
@@ -529,26 +651,18 @@ export const readBrowseTablePage = (
         viewRevision,
         after,
         afterRevision,
+        cursorColumn,
       ] = cursor?.split('.') ?? [];
       if (
         cursor &&
         (cursorDatabase !== databaseId ||
           cursorView !== viewId ||
           databaseRevision !== databaseRow.revision ||
-          viewRevision !== viewRow.revision)
+          viewRevision !== viewRow.revision ||
+          cursorColumn !== columnHash)
       )
         return 'view-changed';
-      if (databaseRow.attributes === null || viewRow.attributes === null)
-        return 'too-large' as const;
-
-      const db = databaseAttributesSchema.safeParse(databaseRow.attributes);
-      const view = databaseViewAttributesSchema.safeParse(viewRow.attributes);
-      if (!db.success || !view.success) return 'unsupported' as const;
-      if (view.data.layout !== 'table') return 'unsupported';
-      const filter = buildBrowseTableFilterPredicate(
-        Object.values(view.data.filters ?? {}),
-        db.data.fields
-      );
+      const filter = buildBrowseTableFilterPredicate(filters, db.data.fields);
       if (filter.kind === 'unsupported') return 'unsupported';
       const sorts = Object.values(view.data.sorts ?? {});
       const sort = sorts[0];
@@ -586,9 +700,6 @@ export const readBrowseTablePage = (
       const records = filter.predicate
         ? recordQuery.where(filter.predicate)
         : recordQuery;
-      const manualOrder = view.data.manualSort
-        ? view.data.manualRowOrder
-        : undefined;
       const rank = manualOrder?.length
         ? sql<number>`coalesce(array_position(${manualOrder}::varchar[], n.id), ${manualOrder.length + 1})`
         : null;
@@ -615,8 +726,11 @@ export const readBrowseTablePage = (
           afterTableKey(orders, anchor.order_keys, anchor.id)
         );
       }
-      const keys = await keysQuery.orderBy('n.id').execute();
-      const visible = keys.slice(0, pageSize);
+      const keys = await keysQuery
+        .orderBy('n.id')
+        .limit(rowLimit + 1)
+        .execute();
+      const visible = keys.slice(0, rowLimit);
       const rowIds = visible.map(({ id }) => id);
       const fieldIds = columns.map(({ field }) => field.id);
       const page =
@@ -654,7 +768,7 @@ export const readBrowseTablePage = (
         columns: columns.map(({ field, width }) => ({ field, width })),
         rows: rowIds.map((id) => rows.get(id)!),
         nextCursor:
-          last && keys.length > pageSize
+          last && keys.length > rowLimit
             ? [
                 databaseId,
                 viewId,
@@ -662,6 +776,7 @@ export const readBrowseTablePage = (
                 viewRow.revision,
                 last.id,
                 last.revision,
+                ...(columnHash ? [columnHash] : []),
               ].join('.')
             : null,
       };
