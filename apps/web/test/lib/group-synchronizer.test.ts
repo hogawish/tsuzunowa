@@ -5,6 +5,94 @@ import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer'
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import type { SynchronizerInputMessage } from '@colanode/core';
 
+it('resumes the full stream from its last cursor after a chat-disabled interval', async () => {
+  const key = 'space.node.updates';
+  const persisted = new Map([[key, '5']]);
+  let selectedKey = '';
+  const read = {
+    select: () => read,
+    where: (_column: string, _op: string, value: string) => {
+      selectedKey = value;
+      return read;
+    },
+    executeTakeFirst: async () => {
+      const value = persisted.get(selectedKey);
+      return value === undefined ? undefined : { value };
+    },
+  };
+  let queued: { key: string; value: string };
+  const write = {
+    values: (value: typeof queued) => {
+      queued = value;
+      return write;
+    },
+    onConflict: () => write,
+    execute: async () => {
+      persisted.set(queued.key, queued.value);
+    },
+  };
+  const send = vi.fn((_message: SynchronizerInputMessage) => true);
+  const socket = { isConnected: () => true, chatEnabled: true, send };
+  const workspace = {
+    userId: 'member',
+    account: { id: 'account', socket },
+    database: { selectFrom: () => read, insertInto: () => write },
+  };
+  const processor = vi.fn(async (_data: unknown) => {});
+  const synchronizer = new Synchronizer(
+    workspace as unknown as WorkspaceService,
+    { type: 'node.updates', rootId: 'space' },
+    key,
+    processor
+  );
+  const control = synchronizer as unknown as {
+    initConsumer: () => void;
+    handleMessage: (message: unknown) => void;
+    processing: Promise<void> | null;
+  };
+  const last = () => send.mock.lastCall![0];
+  const receive = async (source: SynchronizerInputMessage, cursor: string) => {
+    control.handleMessage({
+      type: 'synchronizer.output',
+      userId: 'member',
+      id: source.id,
+      items: [{ cursor, data: { revision: cursor } }],
+    });
+    await control.processing;
+  };
+  try {
+    await synchronizer.init();
+    const full = last();
+    expect(full).toMatchObject({ cursor: '5', chatEnabled: true });
+    socket.chatEnabled = false;
+    control.initConsumer();
+    await vi.waitFor(() =>
+      expect(last()).toMatchObject({ cursor: '5', chatEnabled: false })
+    );
+    const restricted = last();
+    expect(restricted.id).not.toBe(full.id);
+    await receive(full, '6');
+    expect(processor).not.toHaveBeenCalled();
+    await receive(restricted, '9');
+    expect(persisted.get(`${key}.chat-disabled`)).toBe('9');
+    expect(persisted.get(key)).toBe('5');
+
+    socket.chatEnabled = true;
+    control.initConsumer();
+    await vi.waitFor(() =>
+      expect(last()).toMatchObject({ cursor: '5', chatEnabled: true })
+    );
+    processor.mockClear();
+    await receive(restricted, '12');
+    expect(processor).not.toHaveBeenCalled();
+    await receive(last(), '7');
+    expect(processor).toHaveBeenCalledExactlyOnceWith({ revision: '7' });
+    expect(persisted.get(key)).toBe('7');
+  } finally {
+    synchronizer.destroy();
+  }
+});
+
 it('drains an in-flight processor when revoked and never resumes a destroyed root synchronizer', async () => {
   let release!: () => void;
   const held = new Promise<void>((resolve) => {

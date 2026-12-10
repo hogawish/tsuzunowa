@@ -1,5 +1,8 @@
+import { EventEmitter } from 'node:events';
+
 import { sql } from 'kysely';
 import { afterAll, expect, it } from 'vitest';
+import type { WebSocket } from 'ws';
 
 import {
   generateId,
@@ -7,6 +10,7 @@ import {
   IdType,
   MutationStatus,
   type NodeAttributes,
+  type SynchronizerInputMessage,
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
@@ -16,6 +20,7 @@ import { chatConfigSchema } from '@colanode/server/lib/config/chat';
 import { createDocument } from '@colanode/server/lib/documents';
 import { canSyncRoot } from '@colanode/server/lib/groups';
 import { createNode } from '@colanode/server/lib/nodes';
+import { SocketConnection } from '@colanode/server/services/socket-connection';
 import { NodeUpdatesSynchronizer } from '@colanode/server/synchronizers/node-updates';
 
 import { buildTestApp } from '../helpers/app';
@@ -129,6 +134,49 @@ it('keeps regular Space sync and writes working behind a full batch of hidden ch
     expect(await ids()).not.toContain(page);
 
     config.chat.enabled = false;
+    const sent: string[] = [];
+    const ws = Object.assign(new EventEmitter(), {
+      send: (message: string) => sent.push(message),
+    });
+    const connection = new SocketConnection(
+      {
+        id: 'chat-policy-sync-fixture',
+        accountId: account.id,
+        deviceId: device.id,
+        client: {
+          ip: '127.0.0.1',
+          platform: 'test',
+          type: 'web',
+          version: 'test',
+        },
+      },
+      ws as unknown as WebSocket,
+      () => {}
+    );
+    const handle = connection as unknown as {
+      handleSynchronizerInput: (
+        message: SynchronizerInputMessage
+      ) => Promise<void>;
+    };
+    const request: SynchronizerInputMessage = {
+      type: 'synchronizer.input',
+      id: 'sync-fixture',
+      userId: owner.id,
+      input: { type: 'node.updates', rootId: space },
+      cursor: '0',
+    };
+    const serverConfig = await app.inject({ method: 'GET', url: '/config' });
+    expect(serverConfig.json().chatEnabled).toBe(false);
+    await handle.handleSynchronizerInput(request);
+    await handle.handleSynchronizerInput({ ...request, chatEnabled: true });
+    expect(sent).toEqual([]);
+    await handle.handleSynchronizerInput({ ...request, chatEnabled: false });
+    expect(sent).toHaveLength(1);
+    expect(
+      JSON.parse(sent[0]!).items.map(
+        ({ data }: { data: { nodeId: string } }) => data.nodeId
+      )
+    ).toEqual([space, page]);
     expect(await canSyncRoot(workspaceId, owner.id, chat)).toBe(false);
     expect(await canSyncRoot(workspaceId, owner.id, space)).toBe(true);
     expect(await ids()).toEqual(expect.arrayContaining([space, page]));

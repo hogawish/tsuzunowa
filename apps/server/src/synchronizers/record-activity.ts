@@ -1,3 +1,5 @@
+import { sql } from 'kysely';
+
 import {
   getIdType,
   IdType,
@@ -5,6 +7,7 @@ import {
   SynchronizerOutputMessage,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
 import { createLogger } from '@colanode/server/lib/logger';
 import { BaseSynchronizer } from '@colanode/server/synchronizers/base';
 import { Event } from '@colanode/server/types/events';
@@ -34,6 +37,7 @@ export class RecordActivitySynchronizer extends BaseSynchronizer<SyncRecordActiv
         .where('node.workspace_id', '=', this.user.workspaceId)
         .where('document.workspace_id', '=', this.user.workspaceId)
         .where('node.type', '=', 'record')
+        .where(chatPolicyAllowsNode(sql.ref('node.id'), this.user.workspaceId))
         .orderBy('update.revision', 'asc')
         .limit(100)
         .execute();

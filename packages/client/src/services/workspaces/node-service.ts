@@ -768,6 +768,9 @@ export class NodeService {
             return;
           }
         } else {
+          if (BigInt(existingNode.server_revision) >= BigInt(update.revision)) {
+            return;
+          }
           const result = await this.tryUpdateServerNode(existingNode, update);
           if (result) {
             return;
@@ -777,6 +780,7 @@ export class NodeService {
         debug(`Failed to update node ${update.id}: ${error}`);
       }
     }
+    throw new Error('Node synchronization did not persist the update');
   }
 
   private async tryCreateServerNode(

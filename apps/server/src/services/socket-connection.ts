@@ -1,6 +1,7 @@
 import { WebSocket } from 'ws';
 
 import {
+  isChatScopedSync,
   Message,
   SynchronizerInput,
   SynchronizerInputMessage,
@@ -8,6 +9,7 @@ import {
   WorkspaceStatus,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { config } from '@colanode/server/lib/config';
 import { canSyncDocument, canSyncRoot } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
@@ -244,6 +246,12 @@ export class SocketConnection {
   }
 
   private async handleSynchronizerInput(message: SynchronizerInputMessage) {
+    if (
+      isChatScopedSync(message.input) &&
+      (message.chatEnabled ?? true) !== config.chat.enabled
+    ) {
+      return;
+    }
     const user = await this.getOrCreateUser(message.userId);
     if (this.closed || user === null) {
       return;

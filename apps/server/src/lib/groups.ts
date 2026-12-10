@@ -207,6 +207,7 @@ const findDocumentSyncReaders = (
     )
     .where('document.id', '=', documentId)
     .where('document.workspace_id', '=', workspaceId)
+    .where(chatPolicyAllowsNode(sql.ref('document.id'), workspaceId))
     .where('root.id', '=', rootId)
     .where('user.id', 'in', userIds)
     .where('user.status', '=', UserStatus.Active)
