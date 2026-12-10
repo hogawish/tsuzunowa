@@ -1,0 +1,250 @@
+import {
+  BasicIndex,
+  createCollection,
+  localOnlyCollectionOptions,
+} from '@tanstack/react-db';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
+import { expect, it, vi } from 'vitest';
+
+import type {
+  LocalNode,
+  LocalSpaceNode,
+  Metadata,
+} from '@colanode/client/types';
+import { SpaceSidebarItem } from '@colanode/ui/components/spaces/space-sidebar-item';
+
+const fixture = vi.hoisted(() => ({
+  nodes: null as unknown,
+  metadata: null as unknown,
+}));
+
+vi.mock('@colanode/ui/collections', () => ({
+  collections: {
+    get metadata() {
+      return fixture.metadata;
+    },
+  },
+}));
+vi.mock('@colanode/ui/contexts/workspace', () => ({
+  useWorkspace: () => ({
+    userId: 'member',
+    workspaceId: 'workspace',
+    collections: { nodes: fixture.nodes },
+  }),
+}));
+vi.mock('@colanode/ui/contexts/app', () => ({
+  useApp: () => ({ type: 'desktop' }),
+}));
+vi.mock('@colanode/ui/components/ui/link', () => ({
+  Link: ({
+    params,
+    children,
+  }: {
+    params: { nodeId: string };
+    children: ReactNode | ((props: { isActive: boolean }) => ReactNode);
+  }) => (
+    <a href={`/${params.nodeId}`}>
+      {typeof children === 'function'
+        ? children({ isActive: false })
+        : children}
+    </a>
+  ),
+}));
+vi.mock('@colanode/ui/components/avatars/avatar', () => ({
+  Avatar: () => null,
+}));
+vi.mock('@colanode/ui/components/nodes/node-delete-dialog', () => ({
+  NodeDeleteDialog: () => null,
+}));
+vi.mock('@colanode/ui/components/pages/page-update-dialog', () => ({
+  PageUpdateDialog: () => null,
+}));
+vi.mock('@colanode/ui/components/spaces/space-sidebar-dropdown', () => ({
+  SpaceSidebarDropdown: () => null,
+}));
+
+const branchFixture = (width: number, customOrder = false) => {
+  const common = {
+    rootId: 'space',
+    createdAt: '2026-12-11T00:00:00.000Z',
+    createdBy: 'member',
+  };
+  const idAt = (index: number) => `row-${String(index).padStart(4, '0')}`;
+  const space = {
+    ...common,
+    id: 'space',
+    type: 'space',
+    name: 'Fixture Space',
+    visibility: 'private',
+    collaborators: { member: 'admin' },
+    children: customOrder
+      ? { [idAt(width - 1)]: { id: idAt(width - 1), index: 'Zz' } }
+      : {},
+  } as LocalSpaceNode;
+  const parent = {
+    ...common,
+    id: 'wide-page',
+    type: 'page',
+    name: 'Wide page',
+    parentId: space.id,
+  } as LocalNode;
+  const rows = Array.from({ length: width }, (_, index): LocalNode => {
+    const row = {
+      ...common,
+      id: idAt(index),
+      name: idAt(index),
+      parentId: parent.id,
+    };
+    // Match the reported mix in the large fixture and interleave both types.
+    const isDatabase =
+      Math.floor(((index + 1) * 485) / 8028) > Math.floor((index * 485) / 8028);
+    return (
+      isDatabase
+        ? { ...row, type: 'database', fields: {} }
+        : { ...row, type: 'page' }
+    ) as LocalNode;
+  });
+  const nodes = createCollection(
+    localOnlyCollectionOptions<LocalNode>({
+      getKey: (node) => node.id,
+      defaultIndexType: BasicIndex,
+      autoIndex: 'eager',
+      initialData: [space, parent, ...rows],
+    })
+  );
+  fixture.nodes = nodes;
+  fixture.metadata = createCollection(
+    localOnlyCollectionOptions<Metadata>({
+      getKey: (item) => `${item.namespace}:${item.key}`,
+      initialData: customOrder
+        ? [
+            {
+              namespace: 'sidebar-hidden:member:space',
+              key: idAt(1),
+              value: 'true',
+              createdAt: common.createdAt,
+              updatedAt: null,
+            },
+          ]
+        : [],
+    })
+  );
+  return { idAt, nodes, space };
+};
+
+const mountedChildren = () =>
+  screen
+    .getAllByRole('link')
+    .filter((link) => link.getAttribute('href')?.startsWith('/row-'));
+
+it(
+  'bounds the mounted rows and live subscriptions when expanding 8,028 siblings',
+  { timeout: 20_000 },
+  async () => {
+    const { idAt, nodes, space } = branchFixture(8028);
+    render(<SpaceSidebarItem space={space} />);
+    const expand = await screen.findByRole('button', {
+      name: 'Expand Wide page',
+    });
+    expect(mountedChildren()).toHaveLength(0);
+    expect(nodes.subscriberCount).toBe(2);
+
+    fireEvent.click(expand);
+    expect(
+      await screen.findByRole('link', { name: idAt(0) })
+    ).toBeInTheDocument();
+    expect(mountedChildren()).toHaveLength(40);
+    expect(screen.getByText('1–40 of 8028')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('link', { name: idAt(40) })
+    ).not.toBeInTheDocument();
+    expect(nodes.subscriberCount).toBe(42);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next items' }));
+    expect(await screen.findByText('41–80 of 8028')).toBeInTheDocument();
+    expect(mountedChildren()).toHaveLength(40);
+    expect(
+      screen.queryByRole('link', { name: idAt(0) })
+    ).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: idAt(40) })).toBeInTheDocument();
+    await waitFor(() => expect(nodes.subscriberCount).toBe(42));
+
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse Wide page' }));
+    await waitFor(() => {
+      expect(mountedChildren()).toHaveLength(0);
+      expect(nodes.subscriberCount).toBe(2);
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Expand Wide page' }));
+    expect(await screen.findByText('1–40 of 8028')).toBeInTheDocument();
+  }
+);
+
+it('keeps saved ordering and visibility, and reorders against off-page siblings', async () => {
+  const { idAt, space } = branchFixture(82, true);
+  const executeMutation = vi.fn(async () => ({ success: true, output: {} }));
+  vi.stubGlobal('colanode', { executeMutation });
+  render(<SpaceSidebarItem space={space} />);
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Expand Wide page' })
+  );
+  expect(await screen.findByText('1–40 of 81')).toBeInTheDocument();
+  expect(mountedChildren()[0]).toHaveTextContent(idAt(81));
+  expect(screen.queryByRole('link', { name: idAt(1) })).not.toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Next items' }));
+  expect(await screen.findByText('41–80 of 81')).toBeInTheDocument();
+  expect(mountedChildren()[0]).toHaveTextContent(idAt(40));
+  fireEvent.contextMenu(mountedChildren()[0]!);
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Move up' }));
+  expect(executeMutation).toHaveBeenCalledWith({
+    type: 'space.child.reorder',
+    userId: 'member',
+    spaceId: 'space',
+    parentId: 'wide-page',
+    childId: idAt(40),
+    after: idAt(38),
+  });
+
+  fireEvent.click(screen.getByRole('button', { name: 'Next items' }));
+  expect(await screen.findByText('81–81 of 81')).toBeInTheDocument();
+  expect(mountedChildren()).toHaveLength(1);
+  expect(screen.getByRole('button', { name: 'Next items' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Previous items' }));
+  expect(await screen.findByText('41–80 of 81')).toBeInTheDocument();
+});
+
+it('bounds direct Space children and excludes non-sidebar nodes from the window', async () => {
+  const { idAt, nodes, space } = branchFixture(0);
+  const base = {
+    rootId: space.id,
+    parentId: space.id,
+    createdBy: space.createdBy,
+    createdAt: space.createdAt,
+  };
+  const folders = Array.from({ length: 42 }, (_, index) => ({
+    ...base,
+    id: idAt(index),
+    name: idAt(index),
+    type: 'folder' as const,
+  }));
+  nodes.insert([
+    ...folders,
+    {
+      ...base,
+      id: 'a-record',
+      type: 'record',
+      name: 'Non-sidebar node',
+      fields: {},
+    },
+  ] as LocalNode[]);
+
+  render(<SpaceSidebarItem space={space} />);
+  expect(await screen.findByText('1–40 of 43')).toBeInTheDocument();
+  expect(mountedChildren()).toHaveLength(40);
+  expect(screen.queryByText('Non-sidebar node')).not.toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Next items' }));
+  expect(await screen.findByText('41–43 of 43')).toBeInTheDocument();
+  expect(mountedChildren()).toHaveLength(2);
+  expect(screen.getByRole('link', { name: 'Wide page' })).toBeInTheDocument();
+});

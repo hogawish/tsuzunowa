@@ -1,14 +1,11 @@
-import { eq, inArray, useLiveQuery } from '@tanstack/react-db';
+import { eq, useLiveQuery } from '@tanstack/react-db';
 import { ChevronRight } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
-import {
-  LocalNode,
-  LocalPageNode,
-  LocalSpaceNode,
-} from '@colanode/client/types';
+import { LocalNode, LocalPageNode } from '@colanode/client/types';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
-import { SidebarItem } from '@colanode/ui/components/layouts/sidebars/sidebar-item';
+import { SidebarChildList } from '@colanode/ui/components/layouts/sidebars/sidebar-child-list';
+import { useSidebarSpace } from '@colanode/ui/components/layouts/sidebars/use-sidebar-space';
 import {
   Collapsible,
   CollapsibleContent,
@@ -24,42 +21,42 @@ interface PageSidebarItemProps {
   page: LocalPageNode;
 }
 
+const isPageChild = (node: LocalNode) =>
+  node.type === 'page' || node.type === 'database' || node.type === 'folder';
+
 export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
   const workspace = useWorkspace();
   const visibility = useSidebarVisibility();
   const [open, setOpen] = useState(false);
+  const space = useSidebarSpace(page.rootId);
 
   const childrenQuery = useLiveQuery(
     (q) =>
       q
         .from({ nodes: workspace.collections.nodes })
         .where(({ nodes }) => eq(nodes.parentId, page.id))
-        .where(({ nodes }) =>
-          inArray(nodes.type, ['page', 'database', 'folder'])
-        )
         .orderBy(({ nodes }) => nodes.id, 'asc'),
     [workspace.userId, page.id]
   );
 
-  const spaceQuery = useLiveQuery(
-    (q) =>
-      q
-        .from({ nodes: workspace.collections.nodes })
-        .where(({ nodes }) => eq(nodes.id, page.rootId))
-        .findOne(),
-    [workspace.userId, page.rootId]
+  const hasChildren = childrenQuery.data.some(
+    (child) => isPageChild(child) && (visibility?.isVisible(child.id) ?? true)
   );
-  const orderedChildren =
-    spaceQuery.data?.type === 'space'
-      ? sortSpaceChildren(
-          spaceQuery.data as LocalSpaceNode,
-          (childrenQuery.data ?? []) as LocalNode[]
-        )
-      : ((childrenQuery.data ?? []) as LocalNode[]);
-  const children = orderedChildren.filter(
-    (child) => visibility?.isVisible(child.id) ?? true
-  );
-  const hasChildren = children.length > 0;
+  const { children, siblings } = useMemo(() => {
+    if (!open) return { children: [], siblings: [] };
+
+    const all = childrenQuery.data;
+    const pageChildren = all.filter(isPageChild);
+    const orderedVisible = (nodes: LocalNode[]) =>
+      (space ? sortSpaceChildren(space, nodes) : nodes).filter(
+        (node) => visibility?.isVisible(node.id) ?? true
+      );
+    const children = orderedVisible(pageChildren);
+    // Reordering has always included all siblings, even types omitted here.
+    const siblings =
+      pageChildren.length === all.length ? children : orderedVisible(all);
+    return { children, siblings };
+  }, [open, childrenQuery.data, space, visibility]);
 
   return (
     <Collapsible
@@ -79,6 +76,7 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
             {hasChildren ? (
               <CollapsibleTrigger asChild>
                 <button
+                  aria-label={`${open ? 'Collapse' : 'Expand'} ${page.name ?? 'Unnamed'}`}
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -111,13 +109,7 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
       </Link>
       {hasChildren && (
         <CollapsibleContent>
-          <ul className="ml-3 flex min-w-0 flex-col gap-0.5 py-0.5">
-            {children.map((child) => (
-              <li key={child.id}>
-                <SidebarItem node={child} />
-              </li>
-            ))}
-          </ul>
+          {open && <SidebarChildList nodes={children} siblings={siblings} />}
         </CollapsibleContent>
       )}
     </Collapsible>
