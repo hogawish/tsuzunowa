@@ -228,29 +228,12 @@ class Client {
     file: ArchiveFile,
     onLocation: (location: string) => void
   ) {
-    const completed = await this.download(row.id);
-    if (completed) {
-      const expected = await sha256(await file.stream());
-      assert.equal(
-        await hashResponse(completed),
-        expected,
-        'Completed attachment differs from the ZIP: ' + row.path
-      );
-      return expected;
-    }
     const tus = this.base + '/files/' + row.id + '/tus';
     const version = { 'tus-resumable': '1.0.0' };
     let location = row.location ?? tus;
     let offset = 0;
 
-    const head = await this.request(location, {
-      method: 'HEAD',
-      headers: version,
-    });
-    if (head.ok) {
-      offset = readOffset(head, row.size);
-      if (!row.location) onLocation(location);
-    } else if (head.status === 404 || head.status === 410) {
+    const create = async () => {
       const response = await this.request(tus, {
         method: 'POST',
         headers: {
@@ -278,9 +261,36 @@ class Client {
       );
       // Checkpoints store the route relative to the API prefix.
       location = path;
+      offset = 0;
       onLocation(location);
+    };
+
+    // A checkpoint without a location means no upload was ever created for this
+    // attachment, so there is nothing on the server to read back or resume.
+    if (!row.location) {
+      await create();
     } else {
-      throw new Error('TUS offset request returned HTTP ' + head.status);
+      const completed = await this.download(row.id);
+      if (completed) {
+        const expected = await sha256(await file.stream());
+        assert.equal(
+          await hashResponse(completed),
+          expected,
+          'Completed attachment differs from the ZIP: ' + row.path
+        );
+        return expected;
+      }
+      const head = await this.request(location, {
+        method: 'HEAD',
+        headers: version,
+      });
+      if (head.ok) {
+        offset = readOffset(head, row.size);
+      } else if (head.status === 404 || head.status === 410) {
+        await create();
+      } else {
+        throw new Error('TUS offset request returned HTTP ' + head.status);
+      }
     }
 
     const hash = createHash('sha256');
