@@ -15,9 +15,10 @@ import {
   Message,
 } from '@colanode/core';
 
-export type SynchronizerStatus = 'idle' | 'waiting' | 'processing';
+export type SynchronizerStatus = 'idle' | 'waiting' | 'processing' | 'blocked';
 
 const debug = createDebugger('desktop:synchronizer');
+const MAX_CONSECUTIVE_FAILURES = 5;
 
 export class Synchronizer<TInput extends SynchronizerInput> {
   private readonly id: string;
@@ -37,6 +38,9 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   private initialized: boolean = false;
   private destroyed = false;
   private processing: Promise<void> | null = null;
+  private consecutiveFailures = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private blockedNotification = false;
 
   constructor(
     workspace: WorkspaceService,
@@ -67,11 +71,15 @@ export class Synchronizer<TInput extends SynchronizerInput> {
         event.type === 'account.connection.opened' &&
         event.accountId === this.workspace.account.id
       ) {
+        this.clearRetryTimer();
+        this.consecutiveFailures = 0;
+        if (this.status === 'blocked') this.status = 'idle';
         this.eventLoop.trigger();
       } else if (
         event.type === 'account.connection.closed' &&
         event.accountId === this.workspace.account.id
       ) {
+        this.clearRetryTimer();
         this.eventLoop.stop();
       }
     });
@@ -99,6 +107,8 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       this.initialized &&
       !this.destroyed &&
       this.status !== 'processing' &&
+      this.status !== 'blocked' &&
+      this.retryTimer === undefined &&
       message.type === 'synchronizer.output' &&
       message.id === this.id
     ) {
@@ -108,6 +118,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
 
   private async sync(message: SynchronizerOutputMessage<TInput>) {
     this.status = 'processing';
+    const previousCursor = this.cursor;
     let lastCursor: string | null = null;
     let failed = false;
 
@@ -120,9 +131,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       }
     } catch (error) {
       debug(`Error consuming items: ${error}`);
-      console.warn(
-        `Failed to apply ${this.input.type} synchronization. Retrying.`
-      );
+      console.warn(`Failed to apply ${this.input.type} synchronization.`);
       failed = true;
     }
     try {
@@ -133,20 +142,66 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     } catch (error) {
       debug(`Error saving cursor: ${error}`);
       console.warn(
-        `Failed to save ${this.input.type} synchronization progress. Retrying.`
+        `Failed to save ${this.input.type} synchronization progress.`
       );
       failed = true;
     } finally {
       this.status = 'idle';
     }
     if (this.destroyed) return;
-    if (failed || lastCursor === null) this.eventLoop.trigger();
-    else this.initConsumer();
+    if (this.cursor !== previousCursor) {
+      this.consecutiveFailures = 0;
+      this.clearBlockedNotification();
+    }
+    if (failed) {
+      this.scheduleRetry();
+    } else if (lastCursor === null) {
+      this.eventLoop.trigger();
+    } else {
+      this.initConsumer();
+    }
+  }
+
+  private scheduleRetry(): void {
+    this.consecutiveFailures++;
+    if (this.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+      this.status = 'blocked';
+      if (!this.blockedNotification) {
+        this.blockedNotification = true;
+        eventBus.publish({
+          type: 'sync.blocked',
+          streamId: this.id,
+          workspaceName: this.workspace.workspace.name,
+        });
+      }
+      return;
+    }
+
+    const delay = 1000 * 2 ** (this.consecutiveFailures - 1);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      this.initConsumer();
+    }, delay);
+  }
+
+  private clearRetryTimer(): void {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+  }
+
+  private clearBlockedNotification(): void {
+    if (!this.blockedNotification) return;
+    this.blockedNotification = false;
+    eventBus.publish({ type: 'sync.blocked.cleared', streamId: this.id });
   }
 
   private initConsumer() {
     if (this.destroyed) return;
-    if (this.status === 'processing') {
+    if (
+      this.status === 'processing' ||
+      this.status === 'blocked' ||
+      this.retryTimer !== undefined
+    ) {
       return;
     }
 
@@ -199,6 +254,8 @@ export class Synchronizer<TInput extends SynchronizerInput> {
 
   public destroy() {
     this.destroyed = true;
+    this.clearRetryTimer();
+    this.clearBlockedNotification();
     this.eventLoop.stop();
     eventBus.unsubscribe(this.eventSubscriptionId);
   }

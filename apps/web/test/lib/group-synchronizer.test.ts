@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 
+import { eventBus } from '@colanode/client/lib/event-bus';
 import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import type { SynchronizerInputMessage } from '@colanode/core';
@@ -90,7 +91,7 @@ it('drains an in-flight processor when revoked and never resumes a destroyed roo
   expect(process).toHaveBeenCalledTimes(1);
 });
 
-it('retries when saving progress fails and ignores windows older than the saved cursor', async () => {
+it('retries from a durable cursor and pauses on a repeatedly failing item', async () => {
   vi.useFakeTimers();
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
   let persisted = '0';
@@ -114,10 +115,14 @@ it('retries when saving progress fails and ignores windows older than the saved 
     execute,
   };
   const send = vi.fn((_message: SynchronizerInputMessage) => true);
-  const processor = vi.fn(async () => {});
+  let processingFails = true;
+  const processor = vi.fn(async (item: { cursor: string }) => {
+    if (processingFails && item.cursor === '5') throw new Error('Invalid item');
+  });
   const workspace = {
     userId: 'member',
     workspaceId: 'workspace',
+    workspace: { name: 'Synthetic workspace' },
     account: { id: 'account', socket: { isConnected: () => true, send } },
     database: { selectFrom: () => readChain, insertInto: () => writeChain },
   };
@@ -125,12 +130,21 @@ it('retries when saving progress fails and ignores windows older than the saved 
     workspace as unknown as WorkspaceService,
     { type: 'node.updates', rootId: 'space' },
     'space.node.updates',
-    processor
+    (data) => processor(data as unknown as { cursor: string })
   );
   const control = synchronizer as unknown as {
     handleMessage: (message: unknown) => void;
     processing: Promise<void> | null;
   };
+  const onSyncState = vi.fn();
+  const subscription = eventBus.subscribe((event) => {
+    if (
+      event.type === 'sync.blocked' ||
+      event.type === 'sync.blocked.cleared'
+    ) {
+      onSyncState(event);
+    }
+  });
   try {
     await synchronizer.init();
     const receive = async (cursors: string[]) => {
@@ -160,8 +174,43 @@ it('retries when saving progress fails and ignores windows older than the saved 
     await receive(['2', '3']);
     expect(processor).toHaveBeenCalledExactlyOnceWith({ cursor: '3' });
     expect(persisted).toBe('3');
+
+    await receive(['4', '5', '6']);
+    expect(persisted).toBe('4');
+    for (const delay of [1000, 2000, 4000, 8000]) {
+      const sends = send.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(send).toHaveBeenCalledTimes(sends);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(send.mock.lastCall?.[0].cursor).toBe('4');
+      await receive(['5', '6']);
+    }
+    expect(onSyncState).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: 'sync.blocked' })
+    );
+    expect(persisted).toBe('4');
+    expect(processor.mock.calls.some(([item]) => item.cursor === '6')).toBe(
+      false
+    );
+    const sends = send.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(send).toHaveBeenCalledTimes(sends);
+
+    processingFails = false;
+    eventBus.publish({
+      type: 'account.connection.opened',
+      accountId: 'account',
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(send.mock.lastCall?.[0].cursor).toBe('4');
+    await receive(['5', '6']);
+    expect(persisted).toBe('6');
+    expect(onSyncState).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'sync.blocked.cleared' })
+    );
   } finally {
     synchronizer.destroy();
+    eventBus.unsubscribe(subscription);
     warn.mockRestore();
     vi.useRealTimers();
   }
