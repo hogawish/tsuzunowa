@@ -293,6 +293,13 @@ describe('server-managed Workspace creation grants', () => {
         headers: buildAuthHeader(token),
         payload: { email: recipient.email.toUpperCase() },
       });
+    const readGrantPage = (token: string) =>
+      app.inject({ url: route + '/', headers: buildAuthHeader(token) });
+    const readHistory = (token: string) =>
+      app.inject({
+        url: route + '/' + recipient.id + '/audit',
+        headers: buildAuthHeader(token),
+      });
     const getCapabilities = (token: string) =>
       app.inject({
         method: 'GET',
@@ -309,6 +316,9 @@ describe('server-managed Workspace creation grants', () => {
     );
     expect((await lookup(ownerDevice.token)).statusCode).toBe(403);
     expect((await lookup(inactiveDevice.token)).statusCode).toBe(403);
+    expect((await readGrantPage(ownerDevice.token)).statusCode).toBe(403);
+    expect((await readHistory(ownerDevice.token)).statusCode).toBe(403);
+    expect((await readGrantPage(inactiveDevice.token)).statusCode).toBe(403);
     expect(
       (await setGrant(operatorDevice.token, inactive.id, true)).statusCode
     ).toBe(409);
@@ -345,6 +355,15 @@ describe('server-managed Workspace creation grants', () => {
     ]);
     for (const grant of grants) expect(grant.statusCode).toBe(200);
     expect(grants[0].json()).toEqual(grants[1].json());
+    const current = await readGrantPage(operatorDevice.token);
+    expect(current.statusCode).toBe(200);
+    expect(current.headers['cache-control']).toBe('private, no-store');
+    expect(current.json().items).toContainEqual({
+      ...grants[0].json(),
+      name: recipient.name,
+      email: recipient.email,
+      active: true,
+    });
     expect((await getCapabilities(session.token)).json()).toEqual({
       createWorkspace: true,
     });
@@ -375,6 +394,22 @@ describe('server-managed Workspace creation grants', () => {
     });
     expect((await postWorkspace(session.token)).statusCode).toBe(403);
     expect((await login(recipient.email)).workspaces).toHaveLength(1);
+    expect(
+      (await readGrantPage(operatorDevice.token)).json().items
+    ).not.toContainEqual(expect.objectContaining({ accountId: recipient.id }));
+    const audit = await readHistory(operatorDevice.token);
+    expect(audit.statusCode).toBe(200);
+    expect(audit.headers['cache-control']).toBe('private, no-store');
+    expect(audit.json()).toEqual({
+      items: [false, true].map((allowed) => ({
+        allowed,
+        sequence: expect.stringMatching(/^\d+$/),
+        changedBy: operator.id,
+        actorName: operator.name,
+        changedAt: expect.any(String),
+      })),
+      nextCursor: null,
+    });
 
     const events = await database
       .selectFrom('workspace_creation_audit')
@@ -389,6 +424,8 @@ describe('server-managed Workspace creation grants', () => {
 
     config.administration = { operatorAccountIds: [] };
     expect((await lookup(operatorDevice.token)).statusCode).toBe(403);
+    expect((await readGrantPage(operatorDevice.token)).statusCode).toBe(403);
+    expect((await readHistory(operatorDevice.token)).statusCode).toBe(403);
     expect(
       (await setGrant(operatorDevice.token, recipient.id, true)).statusCode
     ).toBe(403);
@@ -399,6 +436,71 @@ describe('server-managed Workspace creation grants', () => {
       (await setGrant(operatorDevice.token, recipient.id, true)).statusCode
     ).toBe(403);
     expect((await postWorkspace(session.token)).statusCode).toBe(403);
+  });
+
+  it('pages current grants and audit entries without returning revoked grants', async () => {
+    const operator = await createAccount();
+    const accounts = await Promise.all(
+      Array.from({ length: 29 }, () => createAccount())
+    );
+    const revoked = accounts.at(-1)!;
+    const selected = accounts[0]!;
+    const { token } = await createDevice({ accountId: operator.id });
+    config.workspace = workspaceConfigSchema.parse({ creation: 'managed' });
+    config.administration = { operatorAccountIds: [operator.id] };
+
+    const entry = (accountId: string, allowed: boolean) => ({
+      target_account_id: accountId,
+      allowed,
+      changed_by: operator.id,
+    });
+    const changes = await database
+      .insertInto('workspace_creation_audit')
+      .values([
+        ...accounts.map(({ id }) => entry(id, true)),
+        ...Array.from({ length: 27 }, (_, i) =>
+          entry(selected.id, i % 2 === 1)
+        ),
+        entry(revoked.id, false),
+      ])
+      .returning(['sequence', 'target_account_id'])
+      .execute();
+    const headers = buildAuthHeader(token);
+    const route = '/client/v1/accounts/workspace-creation-grants';
+    const get = (url: string, cursor?: string) =>
+      app.inject({ url: url + (cursor ? '?cursor=' + cursor : ''), headers });
+
+    const first = (await get(route + '/')).json();
+    const second = (await get(route + '/', first.nextCursor)).json();
+    expect(first.items).toHaveLength(25);
+    expect(first.nextCursor).toBe(first.items.at(-1).accountId);
+    expect(second.nextCursor).toBeNull();
+    const actualIds = [...first.items, ...second.items].map(
+      ({ accountId }) => accountId
+    );
+    expect(actualIds).toEqual([...new Set(actualIds)].sort());
+    expect(actualIds).toEqual(
+      expect.arrayContaining(accounts.slice(1, -1).map(({ id }) => id))
+    );
+    expect(actualIds).not.toContain(revoked.id);
+    expect(actualIds).not.toContain(selected.id);
+
+    const auditUrl = route + '/' + selected.id + '/audit';
+    const head = (await get(auditUrl)).json();
+    const tail = (await get(auditUrl, head.nextCursor)).json();
+    expect(head.items).toHaveLength(25);
+    expect(head.nextCursor).toBe(head.items.at(-1).sequence);
+    expect(tail.nextCursor).toBeNull();
+    expect(
+      [...head.items, ...tail.items].map(({ sequence }) => sequence)
+    ).toEqual(
+      changes
+        .filter((change) => change.target_account_id === selected.id)
+        .map(({ sequence }) => sequence)
+        .reverse()
+    );
+    expect((await get(auditUrl, '9223372036854775808')).statusCode).toBe(400);
+    expect((await get(route + '/', 'abc')).statusCode).toBe(400);
   });
 });
 

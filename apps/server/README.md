@@ -65,6 +65,10 @@ that serves the same database.
 An active operator can open **Workspace creation access** in their account's
 **General** settings or on the invitation waiting screen. Enter an existing
 account's email, select **Find account**, then grant or revoke access.
+**Current Workspace creation grants** lists the accounts with a grant.
+Choose **Revoke access** and confirm the account, or open **View history**
+to see that account's changes with the operator and time. Use **Find account**
+to open the history of an account whose grant has already been revoked.
 Operators start with the same creation restriction as other accounts and can
 manage permissions even when they have no Workspace.
 
