@@ -14,6 +14,7 @@ import { mapAccount, mapWorkspace } from '@colanode/client/lib/mappers';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { AppMeta } from '@colanode/client/services/app-meta';
 import { AssetService } from '@colanode/client/services/asset-service';
+import { DocumentSyncScheduler } from '@colanode/client/services/document-sync-scheduler';
 import { FileSystem } from '@colanode/client/services/file-system';
 import { JobService } from '@colanode/client/services/job-service';
 import { KyselyService } from '@colanode/client/services/kysely-service';
@@ -52,6 +53,7 @@ export class AppService {
   public readonly metadata: MetadataService;
   public readonly kysely: KyselyService;
   public readonly mediator: Mediator;
+  public readonly documentSyncScheduler?: DocumentSyncScheduler;
   public readonly assets: AssetService;
   public readonly jobs: JobService;
   public readonly client: KyInstance;
@@ -66,6 +68,9 @@ export class AppService {
     this.fs = fs;
     this.path = path;
     this.kysely = kysely;
+    if (meta.type === 'web') {
+      this.documentSyncScheduler = new DocumentSyncScheduler();
+    }
 
     this.database = kysely.build<AppDatabaseSchema>({
       path: path.appDatabase,
