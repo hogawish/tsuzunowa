@@ -70,10 +70,12 @@ export class BrowseCache {
         .select(['id', 'body', 'pinned'])
         .where('id', '=', body.id)
         .executeTakeFirst();
+      let sameScope = true;
       if (current) {
         const stored = browseBodySchema.parse(JSON.parse(current.body));
+        sameScope = stored.mode === body.mode;
         if (
-          stored.mode === body.mode &&
+          sameScope &&
           stored.revision !== null &&
           body.revision !== null &&
           BigInt(stored.revision) > BigInt(body.revision)
@@ -84,6 +86,13 @@ export class BrowseCache {
         current?.pinned &&
         (await this.pinnedBytes(trx, body.id)) + bytes > MAX_BYTES
       ) {
+        if (!sameScope) {
+          await trx
+            .deleteFrom('browse_cache')
+            .where('id', '=', body.id)
+            .execute();
+          return false;
+        }
         return true;
       }
       const fields = {
