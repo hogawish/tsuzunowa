@@ -21,21 +21,6 @@ export class NodeTombstoneSynchronizer extends BaseSynchronizer<SyncNodeTombston
     return this.buildMessage(nodeTombstones);
   }
 
-  public async fetchDataFromEvent(
-    event: Event
-  ): Promise<SynchronizerOutputMessage<SyncNodeTombstonesInput> | null> {
-    if (!this.shouldFetch(event)) {
-      return null;
-    }
-
-    const nodeTombstones = await this.fetchNodeTombstones();
-    if (nodeTombstones.length === 0) {
-      return null;
-    }
-
-    return this.buildMessage(nodeTombstones);
-  }
-
   private async fetchNodeTombstones() {
     if (this.status === 'fetching') {
       return [];
@@ -88,7 +73,7 @@ export class NodeTombstoneSynchronizer extends BaseSynchronizer<SyncNodeTombston
     };
   }
 
-  private shouldFetch(event: Event) {
+  public acceptsEvent(event: Event): boolean {
     if (event.type === 'node.deleted' && event.rootId === this.input.rootId) {
       return true;
     }

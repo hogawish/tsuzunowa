@@ -21,21 +21,6 @@ export class NodeInteractionSynchronizer extends BaseSynchronizer<SyncNodeIntera
     return this.buildMessage(nodeInteractions);
   }
 
-  public async fetchDataFromEvent(
-    event: Event
-  ): Promise<SynchronizerOutputMessage<SyncNodeInteractionsInput> | null> {
-    if (!this.shouldFetch(event)) {
-      return null;
-    }
-
-    const nodeInteractions = await this.fetchNodeInteractions();
-    if (nodeInteractions.length === 0) {
-      return null;
-    }
-
-    return this.buildMessage(nodeInteractions);
-  }
-
   private async fetchNodeInteractions() {
     if (this.status === 'fetching') {
       return [];
@@ -91,7 +76,7 @@ export class NodeInteractionSynchronizer extends BaseSynchronizer<SyncNodeIntera
     };
   }
 
-  private shouldFetch(event: Event) {
+  public acceptsEvent(event: Event): boolean {
     if (
       event.type === 'node.interaction.updated' &&
       event.rootId === this.input.rootId

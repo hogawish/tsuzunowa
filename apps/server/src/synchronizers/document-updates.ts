@@ -22,21 +22,6 @@ export class DocumentUpdateSynchronizer extends BaseSynchronizer<SyncDocumentUpd
     return this.buildMessage(documentUpdates);
   }
 
-  public async fetchDataFromEvent(
-    event: Event
-  ): Promise<SynchronizerOutputMessage<SyncDocumentUpdatesInput> | null> {
-    if (!this.shouldFetch(event)) {
-      return null;
-    }
-
-    const documentUpdates = await this.fetchDocumentUpdates();
-    if (documentUpdates.length === 0) {
-      return null;
-    }
-
-    return this.buildMessage(documentUpdates);
-  }
-
   private async fetchDocumentUpdates() {
     if (this.status === 'fetching') {
       return [];
@@ -92,7 +77,7 @@ export class DocumentUpdateSynchronizer extends BaseSynchronizer<SyncDocumentUpd
     };
   }
 
-  private shouldFetch(event: Event) {
+  public acceptsEvent(event: Event): boolean {
     if (
       event.type === 'document.update.created' &&
       event.rootId === this.input.rootId

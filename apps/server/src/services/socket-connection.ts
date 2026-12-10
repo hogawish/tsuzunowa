@@ -39,7 +39,8 @@ type SocketUser = {
 
 type PendingSynchronization = {
   synchronizer: BaseSynchronizer<SynchronizerInput>;
-  waitingForEvent: boolean;
+  fetching: boolean;
+  wakeRequested: boolean;
 };
 
 const logger = createLogger('server:service:socket-connection');
@@ -138,16 +139,16 @@ export class SocketConnection {
 
     for (const user of this.users.values()) {
       for (const pending of [...user.synchronizers.values()]) {
-        if (!pending.waitingForEvent) continue;
         const { synchronizer } = pending;
-        if (user.synchronizers.get(synchronizer.id) !== pending) continue;
-        const output = await synchronizer.fetchDataFromEvent(event);
-        if (output && user.synchronizers.get(synchronizer.id) === pending) {
-          const allowed = await this.canSendSynchronizer(user, synchronizer);
-          if (user.synchronizers.get(synchronizer.id) !== pending) continue;
-          user.synchronizers.delete(synchronizer.id);
-          if (allowed) this.sendMessage(output);
+        if (
+          user.synchronizers.get(synchronizer.id) !== pending ||
+          !synchronizer.acceptsEvent(event)
+        ) {
+          continue;
         }
+        // If the lookup already took its snapshot, check again when it returns.
+        pending.wakeRequested = true;
+        if (!pending.fetching) await this.deliverSynchronizer(user, pending);
       }
     }
   }
@@ -163,35 +164,60 @@ export class SocketConnection {
       return;
     }
 
-    // Install the request before authorization or fetch yields. Older requests
-    // and event callbacks must never reply for the same stream afterward.
-    const pending = { synchronizer, waitingForEvent: false };
-    user.synchronizers.set(synchronizer.id, pending);
-    try {
-      if (
-        !(await this.canSendSynchronizer(user, synchronizer)) ||
-        user.synchronizers.get(synchronizer.id) !== pending
-      ) {
-        return;
-      }
-      const output = await synchronizer.fetchData();
-      if (user.synchronizers.get(synchronizer.id) !== pending) return;
-      if (output === null) {
-        pending.waitingForEvent = true;
-        return;
-      }
+    const previous = user.synchronizers.get(synchronizer.id);
+    if (
+      previous &&
+      previous.synchronizer.cursor === synchronizer.cursor &&
+      JSON.stringify(previous.synchronizer.input) ===
+        JSON.stringify(synchronizer.input)
+    ) {
+      // Refresh a waiting request without restarting an in-flight lookup.
+      if (!previous.fetching) await this.deliverSynchronizer(user, previous);
+      return;
+    }
 
-      const allowed = await this.canSendSynchronizer(user, synchronizer);
-      if (allowed && user.synchronizers.get(synchronizer.id) === pending) {
-        this.sendMessage(output);
-      }
+    // Install before the first async check. New cursors supersede old requests.
+    const pending = { synchronizer, fetching: false, wakeRequested: false };
+    user.synchronizers.set(synchronizer.id, pending);
+    await this.deliverSynchronizer(user, pending);
+  }
+
+  private async deliverSynchronizer(
+    user: SocketUser,
+    pending: PendingSynchronization
+  ) {
+    const { synchronizer } = pending;
+    const requests = user.synchronizers;
+    pending.fetching = true;
+    try {
+      do {
+        pending.wakeRequested = false;
+        const allowed = await this.canSendSynchronizer(user, synchronizer);
+        if (requests.get(synchronizer.id) !== pending) return;
+        if (!allowed) {
+          requests.delete(synchronizer.id);
+          return;
+        }
+
+        const output = await synchronizer.fetchData();
+        if (requests.get(synchronizer.id) !== pending) return;
+        if (output) {
+          const stillAllowed = await this.canSendSynchronizer(
+            user,
+            synchronizer
+          );
+          if (requests.get(synchronizer.id) !== pending) return;
+          requests.delete(synchronizer.id);
+          if (stillAllowed) this.sendMessage(output);
+          return;
+        }
+      } while (pending.wakeRequested);
+    } catch (error) {
+      if (requests.get(synchronizer.id) === pending)
+        requests.delete(synchronizer.id);
+      logger.warn(error, 'Could not deliver synchronization updates');
     } finally {
-      if (
-        !pending.waitingForEvent &&
-        user.synchronizers.get(synchronizer.id) === pending
-      ) {
-        user.synchronizers.delete(synchronizer.id);
-      }
+      pending.fetching = false;
     }
   }
 

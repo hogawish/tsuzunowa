@@ -21,21 +21,6 @@ export class NodeReactionSynchronizer extends BaseSynchronizer<SyncNodeReactions
     return this.buildMessage(nodeReactions);
   }
 
-  public async fetchDataFromEvent(
-    event: Event
-  ): Promise<SynchronizerOutputMessage<SyncNodeReactionsInput> | null> {
-    if (!this.shouldFetch(event)) {
-      return null;
-    }
-
-    const nodeReactions = await this.fetchNodeReactions();
-    if (nodeReactions.length === 0) {
-      return null;
-    }
-
-    return this.buildMessage(nodeReactions);
-  }
-
   private async fetchNodeReactions() {
     if (this.status === 'fetching') {
       return [];
@@ -90,7 +75,7 @@ export class NodeReactionSynchronizer extends BaseSynchronizer<SyncNodeReactions
     };
   }
 
-  private shouldFetch(event: Event) {
+  public acceptsEvent(event: Event): boolean {
     if (
       event.type === 'node.reaction.created' &&
       event.rootId === this.input.rootId

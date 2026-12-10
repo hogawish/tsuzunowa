@@ -53,16 +53,13 @@ class SocketService {
       return false;
     }
 
-    const existingConnection = this.connections.get(context.deviceId);
-    if (existingConnection) {
-      existingConnection.close();
-      this.connections.delete(context.deviceId);
-    }
-
-    const connection = new SocketConnection(context, socket, () =>
-      this.connections.delete(context.deviceId)
-    );
+    const previous = this.connections.get(context.deviceId);
+    const connection = new SocketConnection(context, socket, () => {
+      if (this.connections.get(context.deviceId) === connection)
+        this.connections.delete(context.deviceId);
+    });
     this.connections.set(context.deviceId, connection);
+    previous?.close();
 
     return true;
   }
