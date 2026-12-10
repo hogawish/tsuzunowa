@@ -13,6 +13,7 @@ import { useQuery } from '@colanode/ui/hooks/use-query';
 
 const useBrowseRead = (input: WorkspaceBrowseQueryInput) => {
   const online = useOnline();
+  const { workspaceId, accountId } = useWorkspace();
   const query = useQuery(
     { ...input, offline: !online },
     { gcTime: 0, retry: false, refetchOnWindowFocus: true }
@@ -27,11 +28,23 @@ const useBrowseRead = (input: WorkspaceBrowseQueryInput) => {
         event.workspace.userId === input.userId
       )
         reconnect();
+      if (
+        event.type === 'account.connection.message.received' &&
+        event.accountId === accountId &&
+        event.message.type === 'workspace.updated' &&
+        event.message.workspaceId === workspaceId
+      )
+        reconnect();
+      if (
+        event.type === 'account.connection.opened' &&
+        event.accountId === accountId
+      )
+        reconnect();
     });
     return () => {
       window.eventBus.unsubscribe(subscription);
     };
-  }, [input.userId, refetch]);
+  }, [input.userId, accountId, workspaceId, refetch]);
   return query;
 };
 
@@ -279,6 +292,11 @@ const BrowseDocument = ({
   });
   useEffect(() => setPinOverride(undefined), [query.data]);
   if (query.isFetching) return <p role="status">Loading document…</p>;
+  if (!online && query.data?.kind !== 'body') {
+    return (
+      <p role="status">This document has not been saved for offline use.</p>
+    );
+  }
   if (query.data?.kind !== 'body')
     return (
       <BrowseUnavailable

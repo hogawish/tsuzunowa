@@ -26,7 +26,7 @@ export const bodySearchIndexReady = async (
   db: Kysely<DatabaseSchema> = database
 ): Promise<boolean> => {
   const result = await sql<{ ready: boolean }>`
-    select exists (
+    select current_schema() = 'public' and exists (
       select 1 from pg_catalog.pg_index
       where indexrelid = to_regclass('public.documents_body_search_idx')
         and indrelid = to_regclass('public.documents')
@@ -111,7 +111,7 @@ export const indexedBodySearchQuery = ({
     from public.documents d
     cross join lateral public.tsuzunowa_body_search_lines(d.id, d.content) lines
     cross join lateral (
-      select strpos(lower(lines.line collate pg_catalog.pg_c_utf8), ${query}) as position
+      select strpos(public.tsuzunowa_body_search_fold(lines.line), ${query}) as position
     ) match
     where d.id = a.id and d.workspace_id = ${workspaceId} and position > 0
     order by block_id collate "C"
@@ -154,7 +154,7 @@ export const searchBodies = (
         .selectFrom('devices')
         .select([
           'token_hash',
-          sql<string>`lower(${input.q}::text collate pg_catalog.pg_c_utf8)`.as(
+          sql<string>`public.tsuzunowa_body_search_fold(${input.q}::text)`.as(
             'query'
           ),
         ])

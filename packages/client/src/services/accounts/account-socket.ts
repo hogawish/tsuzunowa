@@ -13,6 +13,7 @@ export class AccountSocket {
   private socket: WebSocket | null;
   private backoffCalculator: BackoffCalculator;
   private closingCount: number;
+  private readonly watchedUsers = new Set<string>();
 
   constructor(account: AccountService) {
     this.account = account;
@@ -63,6 +64,7 @@ export class AccountSocket {
       debug(`Socket connection for account ${this.account.id} opened`);
 
       this.backoffCalculator.reset();
+      this.watchedUsers.clear();
       eventBus.publish({
         type: 'account.connection.opened',
         accountId: this.account.id,
@@ -90,6 +92,13 @@ export class AccountSocket {
 
   public isConnected(): boolean {
     return this.socket !== null && this.socket.readyState === WebSocket.OPEN;
+  }
+
+  public watchWorkspace(userId: string): void {
+    if (this.watchedUsers.has(userId)) return;
+    if (this.send({ type: 'workspace.watch', userId })) {
+      this.watchedUsers.add(userId);
+    }
   }
 
   public send(message: Message): boolean {

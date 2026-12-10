@@ -2,6 +2,23 @@ import { sql, type Migration } from 'kysely';
 
 export const createBodySearchFunctions: Migration = {
   up: async (db) => {
+    const environment = await sql<{ supported: boolean; unicode: boolean }>`
+      select current_schema() = 'public' and current_setting('server_encoding') = 'UTF8'
+        as supported, to_regcollation('pg_catalog.pg_c_utf8') is not null as unicode
+    `.execute(db);
+    if (!environment.rows[0]?.supported) return;
+
+    const collation = environment.rows[0].unicode
+      ? sql`pg_catalog.pg_c_utf8`
+      : sql`pg_catalog."C"`;
+    await sql`
+      create function public.tsuzunowa_body_search_fold(value text)
+      returns text
+      language sql immutable strict parallel safe
+      set search_path = pg_catalog
+      as $body$ select lower(value collate ${collation}) $body$
+    `.execute(db);
+
     // Keep this projection aligned with sharedPageBody and visibleBlocks.
     // A matched block must be reachable from the document through the body.
     await sql`
@@ -70,7 +87,7 @@ export const createBodySearchFunctions: Migration = {
           coalesce(array_agg(distinct gram collate "C"), '{}'::text[]))
         from public.tsuzunowa_body_search_lines(document_id, body) line
         cross join lateral public.tsuzunowa_body_search_grams(
-          lower(line.line collate pg_c_utf8), true, true) gram
+          public.tsuzunowa_body_search_fold(line.line), true, true) gram
       $body$
     `.execute(db);
 
@@ -96,6 +113,10 @@ export const createBodySearchFunctions: Migration = {
     `.execute(db);
   },
   down: async (db) => {
+    const environment = await sql<{ supported: boolean }>`
+      select current_schema() = 'public' and current_setting('server_encoding') = 'UTF8' as supported
+    `.execute(db);
+    if (!environment.rows[0]?.supported) return;
     await sql`drop index if exists public.documents_body_search_idx`.execute(
       db
     );
@@ -106,6 +127,9 @@ export const createBodySearchFunctions: Migration = {
       db
     );
     await sql`drop function public.tsuzunowa_body_search_lines(text, jsonb)`.execute(
+      db
+    );
+    await sql`drop function if exists public.tsuzunowa_body_search_fold(text)`.execute(
       db
     );
   },

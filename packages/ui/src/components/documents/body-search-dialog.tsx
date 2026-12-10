@@ -38,7 +38,7 @@ export const BodySearchDialog = () => {
 };
 
 const BodySearchContents = ({ close }: { close: () => void }) => {
-  const { userId } = useWorkspace();
+  const { userId, workspaceId, accountId } = useWorkspace();
   const request = useRef(0);
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(false);
@@ -61,11 +61,19 @@ const BodySearchContents = ({ close }: { close: () => void }) => {
       if (
         (event.type === 'collaboration.deleted' ||
           event.type === 'workspace.deleted' ||
+          event.type === 'workspace.updated' ||
           event.type === 'node.deleted') &&
         event.workspace.userId === userId
       ) {
         reset();
       }
+      if (
+        event.type === 'account.connection.message.received' &&
+        event.accountId === accountId &&
+        event.message.type === 'workspace.updated' &&
+        event.message.workspaceId === workspaceId
+      )
+        reset();
     });
     return () => {
       request.current++;
@@ -73,7 +81,7 @@ const BodySearchContents = ({ close }: { close: () => void }) => {
       window.removeEventListener('online', onConnectivityChange);
       window.removeEventListener('offline', onConnectivityChange);
     };
-  }, [userId]);
+  }, [userId, accountId, workspaceId]);
 
   const search = async (cursor?: string) => {
     const id = ++request.current;

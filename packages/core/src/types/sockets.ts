@@ -39,6 +39,11 @@ export type WorkspaceUpdatedMessage = {
   workspaceId: string;
 };
 
+export type WorkspaceWatchMessage = {
+  type: 'workspace.watch';
+  userId: string;
+};
+
 export type WorkspaceDeletedMessage = {
   type: 'workspace.deleted';
   accountId: string;
@@ -60,6 +65,7 @@ export type UserUpdatedMessage = {
 export type Message =
   | AccountUpdatedMessage
   | WorkspaceUpdatedMessage
+  | WorkspaceWatchMessage
   | WorkspaceDeletedMessage
   | UserCreatedMessage
   | UserUpdatedMessage

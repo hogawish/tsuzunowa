@@ -58,6 +58,7 @@ export class WorkspaceBrowseQueryHandler
         const cached = await cache.getBody(input.nodeId);
         return cached ? { kind: 'body', ...cached } : { kind: 'unavailable' };
       }
+      workspace.account.socket.watchWorkspace(input.userId);
       if (input.operation === 'list') {
         const path = input.parentId
           ? `/browse/${encodeURIComponent(input.parentId)}/children`

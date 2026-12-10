@@ -1,9 +1,18 @@
+import { EventEmitter } from 'node:events';
+
 import { sql } from 'kysely';
 import { afterAll, expect, it } from 'vitest';
+import type { WebSocket } from 'ws';
 
-import { generateId, IdType, type NodeAttributes } from '@colanode/core';
+import {
+  generateId,
+  IdType,
+  type Message,
+  type NodeAttributes,
+} from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { browseChildrenQuery } from '@colanode/server/lib/browse';
+import { SocketConnection } from '@colanode/server/services/socket-connection';
 
 import { buildTestApp } from '../helpers/app';
 import {
@@ -25,7 +34,7 @@ const fixture = async () => {
     workspaceId: workspace.id,
     role: 'collaborator',
   });
-  const { token } = await createDevice({ accountId: account.id });
+  const { token, device } = await createDevice({ accountId: account.id });
   const headers = buildAuthHeader(token);
   const prefix = `/client/v1/workspaces/${workspace.id}/browse`;
   const get = (suffix = '') =>
@@ -54,8 +63,76 @@ const fixture = async () => {
       .insertInto('page_shares')
       .values({ page_id: pageId, viewer_id: member.id })
       .execute();
-  return { workspace, member, prefix, headers, get, putNode, grant };
+  return {
+    workspace,
+    member,
+    prefix,
+    headers,
+    get,
+    putNode,
+    grant,
+    account,
+    device,
+  };
 };
+
+it('notifies an on-demand reader of changes without subscribing to content', async () => {
+  const own = await fixture();
+  const foreign = await fixture();
+  const sent: Message[] = [];
+  const emitter = Object.assign(new EventEmitter(), {
+    send: (value: string) => sent.push(JSON.parse(value)),
+  });
+  const connection = new SocketConnection(
+    {
+      id: 'browse-watch-test',
+      accountId: own.account.id,
+      deviceId: own.device.id,
+      client: {
+        ip: '127.0.0.1',
+        platform: 'test',
+        type: 'web',
+        version: 'test',
+      },
+    },
+    emitter as unknown as WebSocket,
+    () => {}
+  );
+  const dispatch = connection as unknown as {
+    handleMessage: (message: Message) => Promise<void>;
+  };
+  await dispatch.handleMessage({
+    type: 'workspace.watch',
+    userId: own.member.id,
+  });
+  await dispatch.handleMessage({
+    type: 'workspace.watch',
+    userId: foreign.member.id,
+  });
+  await connection.handleEvent({
+    type: 'workspace.updated',
+    workspaceId: foreign.workspace.id,
+  });
+  expect(sent).toEqual([]);
+  await connection.handleEvent({
+    type: 'workspace.updated',
+    workspaceId: own.workspace.id,
+  });
+  expect(sent).toEqual([
+    { type: 'workspace.updated', workspaceId: own.workspace.id },
+  ]);
+  sent.length = 0;
+  await database
+    .updateTable('users')
+    .set({ role: 'none' })
+    .where('id', '=', own.member.id)
+    .execute();
+  await connection.handleEvent({
+    type: 'workspace.updated',
+    workspaceId: own.workspace.id,
+  });
+  expect(sent).toEqual([]);
+});
 
 it('enforces live Space, direct Page and group grants with no ancestor or cross-reference titles', async () => {
   const f = await fixture();
