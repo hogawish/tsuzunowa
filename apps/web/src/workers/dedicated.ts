@@ -33,6 +33,7 @@ import { WebPathService } from '@colanode/web/services/path-service';
 const windowId = generateId(IdType.Window);
 const pendingPromises = new Map<string, PendingPromise>();
 const subscriptions = new Map<string, QueryInput>();
+const retiredLeaders = new Set<string>();
 
 const fs = new WebFileSystem();
 const path = new WebPathService();
@@ -91,6 +92,7 @@ navigator.locks.request('colanode', async () => {
   }
 
   appInitOutput = 'success';
+  leaderId = windowId;
 
   broadcastMessage({
     type: 'init_result',
@@ -144,7 +146,10 @@ const broadcastMessage = (message: BroadcastMessage) => {
 const restoreSubscriptions = () => {
   const pendingKeys = new Set<string>();
   for (const promise of pendingPromises.values()) {
-    if (promise.type === 'query_and_subscribe') {
+    if (
+      promise.type === 'query_and_subscribe' &&
+      subscriptions.get(promise.key) === promise.input
+    ) {
       pendingKeys.add(promise.key);
     }
   }
@@ -156,6 +161,8 @@ const restoreSubscriptions = () => {
       (result) => {
         if (subscriptions.get(key) === input) {
           eventBus.publish({ type: 'query.result.updated', id: key, result });
+        } else if (!subscriptions.has(key)) {
+          void api.unsubscribeQuery(key);
         }
       },
       () => {
@@ -170,6 +177,7 @@ const replayPendingReads = () => {
     if (promise.type === 'query') {
       broadcastMessage({
         type: 'query',
+        leaderId,
         queryId: promise.queryId,
         input: promise.input,
       });
@@ -179,6 +187,7 @@ const replayPendingReads = () => {
     ) {
       broadcastMessage({
         type: 'query_and_subscribe',
+        leaderId,
         queryId: promise.queryId,
         key: promise.key,
         windowId,
@@ -189,6 +198,16 @@ const replayPendingReads = () => {
 };
 
 const handleMessage = async (message: BroadcastMessage) => {
+  if (
+    (message.type === 'query_result' ||
+      message.type === 'query_and_subscribe_result') &&
+    message.leaderId &&
+    leaderId &&
+    message.leaderId !== leaderId
+  ) {
+    return;
+  }
+
   if (message.type === 'init') {
     if (!appInitOutput) {
       return;
@@ -217,7 +236,11 @@ const handleMessage = async (message: BroadcastMessage) => {
       result,
     });
   } else if (message.type === 'query') {
-    if (!app || appInitOutput !== 'success') {
+    if (
+      !app ||
+      appInitOutput !== 'success' ||
+      (message.leaderId && message.leaderId !== windowId)
+    ) {
       return;
     }
 
@@ -225,11 +248,16 @@ const handleMessage = async (message: BroadcastMessage) => {
 
     broadcastMessage({
       type: 'query_result',
+      leaderId: windowId,
       queryId: message.queryId,
       result,
     });
   } else if (message.type === 'query_and_subscribe') {
-    if (!app || appInitOutput !== 'success') {
+    if (
+      !app ||
+      appInitOutput !== 'success' ||
+      (message.leaderId && message.leaderId !== windowId)
+    ) {
       return;
     }
 
@@ -241,6 +269,7 @@ const handleMessage = async (message: BroadcastMessage) => {
 
     broadcastMessage({
       type: 'query_and_subscribe_result',
+      leaderId: windowId,
       queryId: message.queryId,
       key: message.key,
       windowId: message.windowId,
@@ -259,8 +288,10 @@ const handleMessage = async (message: BroadcastMessage) => {
       !appInitOutput &&
       message.result === 'success' &&
       message.leaderId &&
-      message.leaderId !== leaderId
+      message.leaderId !== leaderId &&
+      !retiredLeaders.has(message.leaderId)
     ) {
+      if (leaderId) retiredLeaders.add(leaderId);
       leaderId = message.leaderId;
       replayPendingReads();
       restoreSubscriptions();
@@ -335,6 +366,7 @@ const subscribeToQuery: ColanodeWorkerApi['executeQueryAndSubscribe'] = async (
   );
   broadcastMessage({
     type: 'query_and_subscribe',
+    leaderId,
     queryId,
     key,
     windowId,
@@ -414,6 +446,7 @@ const api: ColanodeWorkerApi = {
       const queryId = generateId(IdType.Query);
       const message: BroadcastQueryMessage = {
         type: 'query',
+        leaderId,
         queryId,
         input,
       };

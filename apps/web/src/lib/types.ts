@@ -56,18 +56,21 @@ export type BroadcastMutationResultMessage = {
 
 export type BroadcastQueryMessage = {
   type: 'query';
+  leaderId?: string;
   queryId: string;
   input: QueryInput;
 };
 
 export type BroadcastQueryResultMessage = {
   type: 'query_result';
+  leaderId?: string;
   queryId: string;
   result: QueryMap[QueryInput['type']]['output'];
 };
 
 export type BroadcastQueryAndSubscribeMessage = {
   type: 'query_and_subscribe';
+  leaderId?: string;
   queryId: string;
   key: string;
   windowId: string;
@@ -76,6 +79,7 @@ export type BroadcastQueryAndSubscribeMessage = {
 
 export type BroadcastQueryAndSubscribeResultMessage = {
   type: 'query_and_subscribe_result';
+  leaderId?: string;
   key: string;
   windowId: string;
   queryId: string;
