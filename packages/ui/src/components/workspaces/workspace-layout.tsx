@@ -11,7 +11,7 @@ export const WorkspaceLayout = ({
 }: {
   readModeHold?: WorkspaceReadModeHold | null;
 }) => {
-  const { readOnDemand } = useWorkspace();
+  const { readOnDemand = false } = useWorkspace();
   const modeNotice =
     readModeHold === 'pending-sync'
       ? 'This workspace has local changes or uploads waiting to sync. After they finish, close all tabs and open the app again to use on-demand reading.'

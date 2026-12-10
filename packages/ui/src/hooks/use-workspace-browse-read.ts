@@ -4,7 +4,9 @@ import type { WorkspaceBrowseQueryInput } from '@colanode/client/queries';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useQuery } from '@colanode/ui/hooks/use-query';
 
-export const useBrowseRead = (input: WorkspaceBrowseQueryInput) => {
+export const useBrowseRead = (
+  input: WorkspaceBrowseQueryInput
+): ReturnType<typeof useQuery<WorkspaceBrowseQueryInput>> => {
   const online = useOnline();
   const { workspaceId, accountId } = useWorkspace();
   const query = useQuery(

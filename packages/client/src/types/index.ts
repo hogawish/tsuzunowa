@@ -1,5 +1,6 @@
 export * from './accounts';
 export * from './apps';
+export type { BrowseDraftState, BrowseDraftSummary } from './browse-drafts';
 export * from './databases';
 export * from './documents';
 export * from './editor';

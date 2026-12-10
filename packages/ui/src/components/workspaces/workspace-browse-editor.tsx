@@ -8,7 +8,7 @@ import {
   type WorkspaceBrowseSaveInput,
 } from '@colanode/client/mutations';
 import type { BrowseBody } from '@colanode/client/queries';
-import type { BrowseDraftState } from '@colanode/client/types/browse-drafts';
+import type { BrowseDraftState } from '@colanode/client/types';
 import type { RichTextContent } from '@colanode/core';
 import { SharedPageDocument } from '@colanode/ui/components/pages/shared-page-document';
 import { SharedPageEditor } from '@colanode/ui/components/pages/shared-page-editor';
