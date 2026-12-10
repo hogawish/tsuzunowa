@@ -808,3 +808,173 @@ describe('managed Space creation', () => {
     }
   );
 });
+
+it('lets workspace administrators tighten Space creation while preserving the server ceiling and existing pages', async () => {
+  const adminAccount = await createAccount();
+  const memberAccount = await createAccount();
+  const workspace = await createWorkspace({ createdBy: adminAccount.id });
+  const otherWorkspace = await createWorkspace({ createdBy: memberAccount.id });
+  const [admin, member, otherMember, adminDevice, memberDevice] =
+    await Promise.all([
+      createUser({
+        workspaceId: workspace.id,
+        account: adminAccount,
+        role: 'admin',
+      }),
+      createUser({
+        workspaceId: workspace.id,
+        account: memberAccount,
+        role: 'collaborator',
+      }),
+      createUser({
+        workspaceId: otherWorkspace.id,
+        account: memberAccount,
+        role: 'collaborator',
+      }),
+      createDevice({ accountId: adminAccount.id }),
+      createDevice({ accountId: memberAccount.id }),
+    ]);
+
+  const parentId = await createSpaceNode({
+    workspaceId: workspace.id,
+    userId: member.id,
+  });
+  const base = `/client/v1/workspaces/${workspace.id}`;
+  const policy = base + '/space-creation-policy';
+  const adminHeaders = buildAuthHeader(adminDevice.token);
+  const memberHeaders = buildAuthHeader(memberDevice.token);
+  const read = (url: string, headers = memberHeaders) =>
+    app.inject({ method: 'GET', url, headers });
+  const update = (adminsOnly: boolean, headers = adminHeaders) =>
+    app.inject({
+      method: 'PUT',
+      url: policy,
+      headers,
+      payload: { adminsOnly },
+    });
+  const submitNode = async (
+    name: string,
+    type: 'page' | 'space',
+    headers = memberHeaders
+  ) => {
+    const ydoc = new YDoc();
+    const nodeId = generateId(type === 'space' ? IdType.Space : IdType.Page);
+    const updateId = generateId(IdType.Update);
+    ydoc.update(
+      getNodeModel(type).attributesSchema,
+      type === 'space'
+        ? {
+            type,
+            name,
+            visibility: 'private',
+            collaborators: { [member.id]: 'admin' },
+          }
+        : { type, name, parentId }
+    );
+    const createdAt = new Date().toISOString();
+    const response = await app.inject({
+      method: 'POST',
+      url: base + '/mutations',
+      headers,
+      payload: {
+        mutations: [
+          {
+            id: generateId(IdType.Mutation),
+            type: 'node.create',
+            createdAt,
+            data: { nodeId, updateId, createdAt, data: ydoc.getEncodedState() },
+          },
+        ],
+      },
+    });
+    expect(response.statusCode).toBe(200);
+    return { nodeId, updateId, status: response.json().results[0].status };
+  };
+
+  expect((await read(policy, adminHeaders)).json()).toEqual({
+    adminsOnly: false,
+    serverPolicy: 'members',
+  });
+  expect((await read(policy)).statusCode).toBe(403);
+  expect((await update(true, memberHeaders)).statusCode).toBe(403);
+  expect((await read(base + '/creation-capabilities')).json().createSpace).toBe(
+    true
+  );
+  expect((await update(true)).json()).toEqual({
+    adminsOnly: true,
+    serverPolicy: 'members',
+  });
+  expect((await read(policy, adminHeaders)).json().adminsOnly).toBe(true);
+  expect((await read(base + '/creation-capabilities')).json().createSpace).toBe(
+    false
+  );
+  expect(
+    (await read(base + '/creation-capabilities', adminHeaders)).json()
+      .createSpace
+  ).toBe(true);
+  expect(
+    (
+      await read(
+        `/client/v1/workspaces/${otherWorkspace.id}/creation-capabilities`
+      )
+    ).json().createSpace
+  ).toBe(true);
+
+  const denied = await submitNode('Restricted Space', 'space');
+  expect(denied.status).toBe(MutationStatus.FORBIDDEN);
+  expect(
+    await database
+      .selectFrom('nodes')
+      .select('id')
+      .where('id', '=', denied.nodeId)
+      .execute()
+  ).toEqual([]);
+  expect(
+    await database
+      .selectFrom('node_updates')
+      .select('id')
+      .where('id', '=', denied.updateId)
+      .execute()
+  ).toEqual([]);
+  expect((await submitNode('Page in permitted Space', 'page')).status).toBe(
+    MutationStatus.CREATED
+  );
+
+  config.workspace = workspaceConfigSchema.parse({
+    spaceCreation: 'allowlist',
+    allowedSpaceCreatorUserIds: [member.id, otherMember.id],
+  });
+  expect((await read(base + '/creation-capabilities')).json().createSpace).toBe(
+    false
+  );
+  expect(
+    (
+      await submitNode(
+        'Administrator outside the allowlist',
+        'space',
+        adminHeaders
+      )
+    ).status
+  ).toBe(MutationStatus.FORBIDDEN);
+  expect((await update(false)).json()).toEqual({
+    adminsOnly: false,
+    serverPolicy: 'allowlist',
+  });
+  expect((await read(base + '/creation-capabilities')).json().createSpace).toBe(
+    true
+  );
+  expect((await submitNode('Restored workspace policy', 'space')).status).toBe(
+    MutationStatus.CREATED
+  );
+  expect(
+    (await read(base + '/creation-capabilities', adminHeaders)).json()
+      .createSpace
+  ).toBe(false);
+
+  await database
+    .updateTable('users')
+    .set({ role: 'collaborator' })
+    .where('id', '=', admin.id)
+    .execute();
+  expect((await update(true)).statusCode).toBe(403);
+});

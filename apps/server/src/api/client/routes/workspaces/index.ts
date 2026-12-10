@@ -12,6 +12,7 @@ import { groupRoutes } from './groups';
 import { mutationsRoutes } from './mutations';
 import { pageInvitationAcceptRoute } from './page-invitation-accept';
 import { pageSharesRoutes } from './page-shares';
+import { spaceCreationPolicyRoutes } from './space-creation-policy';
 import { userRoutes } from './users';
 import { workspaceCreateRoute } from './workspace-create';
 import { workspaceDeleteRoute } from './workspace-delete';
@@ -28,9 +29,11 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
     (subInstance) => {
       subInstance.register(workspaceAuthenticator);
 
-      subInstance.get('/creation-capabilities', (request) => ({
-        createSpace: canCreateSpace(request.workspace),
-      }));
+      subInstance.get('/creation-capabilities', async (request, reply) => {
+        reply.header('Cache-Control', 'private, no-store');
+        return { createSpace: await canCreateSpace(request.workspace) };
+      });
+      subInstance.register(spaceCreationPolicyRoutes);
       subInstance.register(workspaceDeleteRoute);
       subInstance.register(workspaceGetRoute);
       subInstance.register(workspaceUpdateRoute);

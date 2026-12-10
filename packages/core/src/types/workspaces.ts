@@ -62,6 +62,19 @@ export const workspaceUpdateInputSchema = z.object({
 
 export type WorkspaceUpdateInput = z.infer<typeof workspaceUpdateInputSchema>;
 
+export const spaceCreationPolicyInputSchema = z.strictObject({
+  adminsOnly: z.boolean(),
+});
+
+export const spaceCreationPolicyOutputSchema =
+  spaceCreationPolicyInputSchema.extend({
+    serverPolicy: z.enum(['members', 'admins', 'allowlist']),
+  });
+
+export type SpaceCreationPolicyOutput = z.infer<
+  typeof spaceCreationPolicyOutputSchema
+>;
+
 export const userCreateInputSchema = z.object({
   email: z.email(),
   role: workspaceRoleSchema,

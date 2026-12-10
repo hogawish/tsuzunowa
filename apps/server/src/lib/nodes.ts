@@ -359,9 +359,6 @@ export const createNodeFromMutation = async (
 
   const ydoc = new YDoc(mutation.data);
   const attributes = ydoc.getObject<NodeAttributes>();
-  if (attributes.type === 'space' && !canCreateSpace(workspace)) {
-    return MutationStatus.FORBIDDEN;
-  }
   const model = getNodeModel(attributes.type);
 
   let parentId: string | null = null;
@@ -400,57 +397,64 @@ export const createNodeFromMutation = async (
   }));
 
   try {
-    const { createdCollaborations } = await database
-      .transaction()
-      .execute(async (trx) => {
-        const createdNodeUpdate = await trx
-          .insertInto('node_updates')
+    const result = await database.transaction().execute(async (trx) => {
+      if (
+        attributes.type === 'space' &&
+        !(await canCreateSpace(workspace, trx))
+      ) {
+        return null;
+      }
+      const createdNodeUpdate = await trx
+        .insertInto('node_updates')
+        .returningAll()
+        .values({
+          id: mutation.updateId,
+          node_id: mutation.nodeId,
+          root_id: rootId,
+          workspace_id: workspace.id,
+          data: ydoc.getState(),
+          created_at: new Date(mutation.createdAt),
+          created_by: workspace.user.id,
+        })
+        .executeTakeFirst();
+
+      if (!createdNodeUpdate) {
+        throw new Error('Failed to create node update');
+      }
+
+      const createdNode = await trx
+        .insertInto('nodes')
+        .returningAll()
+        .values({
+          id: mutation.nodeId,
+          root_id: rootId,
+          attributes: JSON.stringify(attributes),
+          workspace_id: workspace.id,
+          created_at: new Date(mutation.createdAt),
+          created_by: workspace.user.id,
+          revision: createdNodeUpdate.revision,
+        })
+        .executeTakeFirst();
+
+      if (!createdNode) {
+        throw new Error('Failed to create node');
+      }
+
+      let createdCollaborations: SelectCollaboration[] = [];
+
+      if (collaborationsToCreate.length > 0) {
+        createdCollaborations = await trx
+          .insertInto('collaborations')
           .returningAll()
-          .values({
-            id: mutation.updateId,
-            node_id: mutation.nodeId,
-            root_id: rootId,
-            workspace_id: workspace.id,
-            data: ydoc.getState(),
-            created_at: new Date(mutation.createdAt),
-            created_by: workspace.user.id,
-          })
-          .executeTakeFirst();
+          .values(collaborationsToCreate)
+          .execute();
+      }
 
-        if (!createdNodeUpdate) {
-          throw new Error('Failed to create node update');
-        }
+      return { createdCollaborations };
+    });
 
-        const createdNode = await trx
-          .insertInto('nodes')
-          .returningAll()
-          .values({
-            id: mutation.nodeId,
-            root_id: rootId,
-            attributes: JSON.stringify(attributes),
-            workspace_id: workspace.id,
-            created_at: new Date(mutation.createdAt),
-            created_by: workspace.user.id,
-            revision: createdNodeUpdate.revision,
-          })
-          .executeTakeFirst();
-
-        if (!createdNode) {
-          throw new Error('Failed to create node');
-        }
-
-        let createdCollaborations: SelectCollaboration[] = [];
-
-        if (collaborationsToCreate.length > 0) {
-          createdCollaborations = await trx
-            .insertInto('collaborations')
-            .returningAll()
-            .values(collaborationsToCreate)
-            .execute();
-        }
-
-        return { createdNode, createdCollaborations };
-      });
+    if (!result) return MutationStatus.FORBIDDEN;
+    const { createdCollaborations } = result;
 
     eventBus.publish({
       type: 'node.created',

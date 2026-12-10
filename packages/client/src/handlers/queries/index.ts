@@ -11,6 +11,7 @@ import { AppService } from '@colanode/client/services/app-service';
 import { AccountListQueryHandler } from './accounts/accounts-list';
 import { CreationCapabilityQueryHandler } from './accounts/creation-capabilities';
 import { WorkspaceCreationGrantsQueryHandler } from './accounts/workspace-creation-grants';
+import { SpaceCreationPolicyQueryHandler } from './workspaces/space-creation-policy';
 import { MetadataListQueryHandler } from './apps/metadata-list';
 import { TabsListQueryHandler } from './apps/tabs-list';
 import { AvatarGetQueryHandler } from './avatars/avatar-get';
@@ -65,6 +66,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'account.list': new AccountListQueryHandler(app),
     'creation.capability': new CreationCapabilityQueryHandler(app),
     'workspace.creation-grants': new WorkspaceCreationGrantsQueryHandler(app),
+    'workspace.space-creation-policy': new SpaceCreationPolicyQueryHandler(app),
     'node.reaction.list': new NodeReactionsListQueryHandler(app),
     'node.list': new NodeListQueryHandler(app),
     'shared.pages.list': new SharedPagesListQueryHandler(app),

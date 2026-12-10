@@ -199,6 +199,31 @@ const WorkspaceSpaces = () => {
     { enabled: canCreateSpaceByRole, retry: false }
   );
   const canCreateSpace = canCreateSpaceByRole && spaceCreation.data === true;
+  const reloadCreation = spaceCreation.refetch;
+  useEffect(() => {
+    if (!canCreateSpaceByRole) return;
+    const subscription = window.eventBus.subscribe((event) => {
+      if (
+        (event.type === 'workspace.updated' &&
+          event.workspace.userId === workspace.userId) ||
+        (event.type === 'account.connection.message.received' &&
+          event.accountId === workspace.accountId &&
+          event.message.type === 'workspace.updated' &&
+          event.message.workspaceId === workspace.workspaceId)
+      ) {
+        void reloadCreation();
+      }
+    });
+    return () => {
+      window.eventBus.unsubscribe(subscription);
+    };
+  }, [
+    canCreateSpaceByRole,
+    reloadCreation,
+    workspace.accountId,
+    workspace.userId,
+    workspace.workspaceId,
+  ]);
 
   const spaceListQuery = useLiveQuery(
     (q) =>
@@ -282,7 +307,7 @@ const WorkspaceSpaces = () => {
         actions={
           <>
             <BodySearchDialog />
-            {canCreateSpace && <SpaceCreateButton />}
+            <SpaceCreateButton allowed={canCreateSpace} />
           </>
         }
       />

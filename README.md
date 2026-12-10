@@ -126,6 +126,16 @@ the database and uploaded files. Deploy matching Web and API versions.
 Some application, package, and configuration names still use `colanode` while
 the Tsuzunowa naming transition is in progress.
 
+### Restrict Space creation within a workspace
+
+In **Workspace settings → General → Space creation**, workspace administrators
+can limit new Spaces to administrators who are also allowed by the server.
+**Use server policy** restores the server's default for that workspace. The
+server still enforces its configured role or allowlist, and creating or editing
+pages inside an existing Space follows that Space's permissions. Upgrade all
+API replicas before enabling the restriction and keep them on versions that
+enforce it.
+
 ## Import and export
 
 Open **settings gear → Export page** to export a page, record, database view,

@@ -64,6 +64,7 @@ export type UpdateDevice = Updateable<DeviceTable>;
 
 interface WorkspaceTable {
   id: ColumnType<string, string, never>;
+  space_creation_admins_only: ColumnType<boolean, boolean | undefined, boolean>;
   kind: ColumnType<
     WorkspaceKind | null,
     WorkspaceKind | null | undefined,

@@ -10,6 +10,7 @@ import { WorkspaceDelete } from '@colanode/ui/components/workspaces/workspace-de
 import { WorkspaceForm } from '@colanode/ui/components/workspaces/workspace-form';
 import { WorkspaceNotFound } from '@colanode/ui/components/workspaces/workspace-not-found';
 import { WorkspaceSettingsBreadcrumb } from '@colanode/ui/components/workspaces/workspace-settings-breadcrumb';
+import { WorkspaceSpaceCreationPolicy } from '@colanode/ui/components/workspaces/workspace-space-creation-policy';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
 
@@ -82,6 +83,9 @@ export const WorkspaceSettingsContainer = () => {
           >
             Manage groups →
           </Link>
+        )}
+        {(workspace.role === 'owner' || workspace.role === 'admin') && (
+          <WorkspaceSpaceCreationPolicy key={workspace.userId} />
         )}
         <WorkspaceCloud />
 
