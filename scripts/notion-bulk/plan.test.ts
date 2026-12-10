@@ -169,9 +169,13 @@ test('keeps folder and exact Notion ID associations without guessing on duplicat
   await planZipRows(
     {
       'Alpha.csv':
-        'Name,Body page\nInstall,\nManual,https://www.notion.so/Manual-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nRepeat,\nRepeat,',
+        'Name,Body page\nInstall,missing.html\nManual,https://app.notion.com/p/test/Manual-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\nRepeat,\nRepeat,\n' +
+        'Café,'.normalize('NFD'),
       'Beta.csv': 'Name\nManual body',
       'Alpha/Install.html': page('<p>Folder body</p>'),
+      ['Alpha/Café.html'.normalize('NFD')]: page(
+        '<p>Normalized folder body</p>'
+      ),
       'Install.html': page('<p>Unrelated flat page</p>'),
       [manual]: page('<p>Explicit body</p>'),
       'Alpha/Repeat.html': page(
@@ -192,6 +196,7 @@ test('keeps folder and exact Notion ID associations without guessing on duplicat
         assert.equal(record.parent_id, fetch('Alpha.csv')!.id);
       }
       assert(body(fetch('Alpha/Install.html')!).includes('Folder body'));
+      assert.equal(attributes(fetch('Alpha/Café.html')!).type, 'record');
       assert(body(fetch(manual)!).includes('Explicit body'));
       assert.equal(attributes(fetch('Install.html')!).type, 'page');
       assert.equal(attributes(fetch('Alpha/Repeat.html')!).type, 'page');
@@ -199,7 +204,7 @@ test('keeps folder and exact Notion ID associations without guessing on duplicat
       assert.equal(attributes(fetch('Conflicts.html#row-0')!).type, 'record');
       assert.equal(attributes(fetch('Conflicts/Setup.html')!).type, 'page');
       assert.equal(attributes(fetch('Flat setup.html')!).type, 'page');
-      assert.equal(summary.records, 6);
+      assert.equal(summary.records, 7);
       assert(
         summary.warnings.some((warning) => warning.includes('4 CSV rows'))
       );

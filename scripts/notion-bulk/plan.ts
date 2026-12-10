@@ -143,7 +143,8 @@ function linkedNotionId(href: string) {
     const url = new URL(href);
     if (
       !['https:', 'http:'].includes(url.protocol) ||
-      !/^(?:.+\.)?notion\.(?:so|site)$/i.test(url.hostname)
+      (url.hostname !== 'app.notion.com' &&
+        !/^(?:.+\.)?notion\.(?:so|site)$/i.test(url.hostname))
     )
       return;
     return notionId(decodeURIComponent(url.pathname).replace(/\/$/, ''));
@@ -335,27 +336,23 @@ async function planWithDocument(
     }
     for (const row of data) {
       const name = row.values[0]?.normalize('NFC') ?? '';
-      const href = row.values[bodyColumn];
-      let matched: Item | null | undefined;
-      if (href) {
-        matched = resolveBodyReference(path, href);
-      } else {
-        const folder = (rowBodies.get(stem(path) + '/\0' + name) ?? []).filter(
-          (item) => item.kind === 'page'
-        );
-        const folderBody = folder.length === 1 ? folder[0] : undefined;
-        const companionHref =
-          name && titleCounts.get(name) === 1
-            ? companionLinks.get(name)
-            : undefined;
-        matched = companionHref
-          ? resolveBodyReference(database.path, companionHref)
-          : folderBody;
-        if (matched?.kind === 'page' && folderBody && matched !== folderBody) {
-          claims.set(folderBody, null);
-          claims.set(matched, null);
-          continue;
-        }
+      const folder = (rowBodies.get(stem(path) + '/\0' + name) ?? []).filter(
+        (item) => item.kind === 'page'
+      );
+      const folderBody = folder.length === 1 ? folder[0] : undefined;
+      const explicit = row.values[bodyColumn];
+      const companionHref =
+        name && titleCounts.get(name) === 1
+          ? companionLinks.get(name)
+          : undefined;
+      const reference = explicit
+        ? resolveBodyReference(path, explicit)
+        : companionHref && resolveBodyReference(database.path, companionHref);
+      const matched = reference || folderBody;
+      if (matched?.kind === 'page' && folderBody && matched !== folderBody) {
+        claims.set(folderBody, null);
+        claims.set(matched, null);
+        continue;
       }
       if (matched?.kind === 'page')
         claims.set(matched, claims.has(matched) ? null : row);
