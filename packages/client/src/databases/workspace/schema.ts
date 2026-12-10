@@ -297,6 +297,13 @@ export type CreateDownload = Insertable<DownloadTable>;
 export type UpdateDownload = Updateable<DownloadTable>;
 
 export interface WorkspaceDatabaseSchema {
+  browse_drafts: {
+    id: string;
+    document_id: string;
+    state: string;
+    bytes: number;
+    updated_at: number;
+  };
   browse_cache: {
     id: string;
     title: string;

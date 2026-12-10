@@ -31,6 +31,7 @@ export * from './spaces/space-child-reorder';
 export * from './workspaces/workspace-create';
 export * from './workspaces/workspace-browse-pin';
 export * from './workspaces/workspace-browse-save';
+export * from './workspaces/workspace-browse-draft';
 export * from './workspaces/workspace-delete';
 export * from './workspaces/workspace-update';
 export * from './users/user-role-update';

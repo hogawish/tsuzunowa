@@ -5,6 +5,8 @@ import {
 } from '@colanode/core';
 import { z } from 'zod/v4';
 
+import type { BrowseDraftSummary } from '@colanode/client/types/browse-drafts';
+
 export const browseNodeSchema = z.object({
   id: z.string(),
   kind: z.enum(['space', 'folder', 'page', 'database', 'record']),
@@ -42,6 +44,7 @@ export type WorkspaceBrowseQueryInput = {
   | { operation: 'list'; parentId?: string; cursor?: string }
   | { operation: 'node'; nodeId: string }
   | { operation: 'body'; nodeId: string; title: string }
+  | { operation: 'drafts'; nodeId: string }
   | { operation: 'views'; databaseId: string; cursor?: string }
   | { operation: 'table'; databaseId: string; viewId: string; cursor?: string }
 );
@@ -50,6 +53,7 @@ type BrowseResult =
   | { kind: 'list'; list: BrowseList }
   | { kind: 'node'; node: BrowseNode }
   | { kind: 'body'; body: BrowseBody; pinned: boolean }
+  | { kind: 'drafts'; drafts: BrowseDraftSummary[] }
   | { kind: 'views'; views: BrowseViewList }
   | { kind: 'table'; table: BrowseTablePage }
   | { kind: 'view-changed' }

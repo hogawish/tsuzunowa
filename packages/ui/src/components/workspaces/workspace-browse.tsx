@@ -240,7 +240,7 @@ export const WorkspaceBrowseNode = ({ nodeId }: { nodeId: string }) => {
           paused={!canEdit}
           pauseMessage={
             !online
-              ? 'Reconnect to continue editing. Keep this tab open to retain your unsaved changes.'
+              ? 'Reconnect to continue editing.'
               : query.isFetching
                 ? 'Checking editing access…'
                 : 'Editing access is unavailable. Your unsaved changes are still open.'

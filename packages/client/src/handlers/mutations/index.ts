@@ -49,6 +49,7 @@ import { UserRoleUpdateMutationHandler } from './users/user-role-update';
 import { UserStorageUpdateMutationHandler } from './users/user-storage-update';
 import { UsersCreateMutationHandler } from './users/users-create';
 import { BrowsePinMutationHandler } from './workspaces/workspace-browse-pin';
+import { WorkspaceBrowseDraftHandler } from './workspaces/workspace-browse-draft';
 import { WorkspaceBrowseSaveHandler } from './workspaces/workspace-browse-save';
 import { WorkspaceCreateMutationHandler } from './workspaces/workspace-create';
 import { WorkspaceDeleteMutationHandler } from './workspaces/workspace-delete';
@@ -94,6 +95,7 @@ export const buildMutationHandlerMap = (
     'workspace.create': new WorkspaceCreateMutationHandler(app),
     'workspace.browse.pin': new BrowsePinMutationHandler(app),
     'workspace.browse.save': new WorkspaceBrowseSaveHandler(app),
+    'workspace.browse.draft': new WorkspaceBrowseDraftHandler(app),
     'workspace.update': new WorkspaceUpdateMutationHandler(app),
     'avatar.upload': new AvatarUploadMutationHandler(app),
     'account.logout': new AccountLogoutMutationHandler(app),

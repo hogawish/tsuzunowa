@@ -11,6 +11,7 @@ import {
   WorkspaceReadModeQueryInput,
 } from '@colanode/client/queries';
 import { browseTablePageSchema, browseViewListSchema } from '@colanode/core';
+import { canOpenBrowseDraft } from '@colanode/client/services/workspaces/browse-drafts';
 
 export class WorkspaceReadModeQueryHandler
   extends WorkspaceQueryHandlerBase
@@ -63,6 +64,14 @@ export class WorkspaceBrowseQueryHandler
         return { kind: 'unavailable' };
       }
       workspace.account.socket.watchWorkspace(input.userId);
+      if (input.operation === 'drafts') {
+        if (!(await canOpenBrowseDraft(workspace, input.nodeId)))
+          return { kind: 'denied' };
+        return {
+          kind: 'drafts',
+          drafts: await workspace.browseDrafts.list(input.nodeId),
+        };
+      }
       if (input.operation === 'list') {
         const path = input.parentId
           ? `/browse/${encodeURIComponent(input.parentId)}/children`

@@ -9,6 +9,7 @@ import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMetadata } from '@colanode/client/lib/mappers';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
+import { BrowseDrafts } from '@colanode/client/services/workspaces/browse-drafts';
 import { CollaborationService } from '@colanode/client/services/workspaces/collaboration-service';
 import { DocumentService } from '@colanode/client/services/workspaces/document-service';
 import { FileService } from '@colanode/client/services/workspaces/file-service';
@@ -42,6 +43,7 @@ export class WorkspaceService {
   public readonly nodeCounters: NodeCountersService;
   public readonly readOnDemand: boolean;
   public readonly browseCache: BrowseCache;
+  public readonly browseDrafts: BrowseDrafts;
 
   private readonly workspaceFilesCleanJobScheduleId: string;
 
@@ -59,6 +61,7 @@ export class WorkspaceService {
       readonly: false,
     });
     this.browseCache = new BrowseCache(this.database);
+    this.browseDrafts = new BrowseDrafts(this.database);
 
     this.nodes = new NodeService(this);
     this.nodeInteractions = new NodeInteractionService(this);
@@ -112,6 +115,7 @@ export class WorkspaceService {
     // Workspace content arrives only through the page and list requests.
     if (this.readOnDemand) {
       await this.browseCache.init();
+      await this.browseDrafts.init();
       return;
     }
     await this.collaborations.init();
