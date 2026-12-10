@@ -14,6 +14,7 @@ export type ServerAttributes = {
   sha?: string | null;
   integrations?: ServerIntegrationsConfig;
   bodySearch?: boolean;
+  workspaceBrowse?: boolean;
 };
 
 export type ServerState = {

@@ -53,11 +53,17 @@ export const bodyRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
 
   instance.get(
     '/:documentId/snapshot',
-    { schema: { params: workspaceParams.extend({ documentId: id }) } },
+    {
+      schema: {
+        params: workspaceParams.extend({ documentId: id }),
+        querystring: z.object({ view: z.literal('content').optional() }),
+      },
+    },
     async (request, reply) => {
       const snapshot = await readBodySnapshot(
         request.workspace,
-        request.params.documentId
+        request.params.documentId,
+        request.query.view === 'content'
       );
       if (snapshot === null) {
         return reply.code(404).send({

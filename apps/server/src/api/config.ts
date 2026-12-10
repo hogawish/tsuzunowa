@@ -21,6 +21,7 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
         ip: request.client.ip,
         pathPrefix: config.pathPrefix,
         bodySearch: true,
+        workspaceBrowse: true,
         integrations: config.integrations?.bridge
           ? { bridge: { baseUrl: config.integrations.bridge.baseUrl } }
           : undefined,

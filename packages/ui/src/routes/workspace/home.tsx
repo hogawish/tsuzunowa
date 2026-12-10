@@ -1,6 +1,8 @@
 import { createRoute, redirect } from '@tanstack/react-router';
 
 import { WorkspaceHomeContainer } from '@colanode/ui/components/workspaces/workspace-home-container';
+import { WorkspaceBrowseHome } from '@colanode/ui/components/workspaces/workspace-browse';
+import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { getWorkspaceUserId } from '@colanode/ui/routes/utils';
 import {
   workspaceMaskRoute,
@@ -10,7 +12,10 @@ import {
 export const workspaceHomeRoute = createRoute({
   getParentRoute: () => workspaceRoute,
   path: '/home',
-  component: WorkspaceHomeContainer,
+  component: () => {
+    const { readOnDemand } = useWorkspace();
+    return readOnDemand ? <WorkspaceBrowseHome /> : <WorkspaceHomeContainer />;
+  },
 });
 
 export const workspaceHomeMaskRoute = createRoute({

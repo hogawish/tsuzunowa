@@ -192,7 +192,11 @@ const visibleBlocks = (id: string, content: RichTextContent) => {
   return blocks;
 };
 
-export const readBodySnapshot = (workspace: WorkspaceContext, id: string) =>
+export const readBodySnapshot = (
+  workspace: WorkspaceContext,
+  id: string,
+  contentOnly = false
+) =>
   withBodyRead(
     async (trx): Promise<BodySnapshot | 'too-large' | 'unavailable' | null> => {
       const readable = await readableBodies(trx, workspace);
@@ -222,7 +226,7 @@ export const readBodySnapshot = (workspace: WorkspaceContext, id: string) =>
       if (!document) return snapshot;
       if (document.tooLarge) return 'too-large';
 
-      if (snapshot.mode === 'shared') {
+      if (contentOnly || snapshot.mode === 'shared') {
         const row = await trx
           .selectFrom('documents')
           .select('content')
@@ -232,12 +236,18 @@ export const readBodySnapshot = (workspace: WorkspaceContext, id: string) =>
         const content = richTextContentSchema.safeParse(row.content);
         if (!content.success) return 'unavailable';
         snapshot.revision = document.revision;
-        snapshot.content = {
-          type: 'rich_text',
-          blocks: Object.fromEntries(
-            visibleBlocks(id, content.data).map((block) => [block.id, block])
-          ),
-        };
+        snapshot.content =
+          snapshot.mode === 'crdt'
+            ? content.data
+            : {
+                type: 'rich_text',
+                blocks: Object.fromEntries(
+                  visibleBlocks(id, content.data).map((block) => [
+                    block.id,
+                    block,
+                  ])
+                ),
+              };
         return snapshot;
       }
 

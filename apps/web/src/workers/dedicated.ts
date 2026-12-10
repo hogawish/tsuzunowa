@@ -48,6 +48,10 @@ navigator.locks.request('colanode', async () => {
   const appMeta: AppMeta = {
     type: 'web',
     platform: navigator.userAgent,
+    workspaceReadMode:
+      import.meta.env.VITE_WORKSPACE_READ_MODE === 'on-demand'
+        ? 'on-demand'
+        : undefined,
   };
 
   const bootstrap = await WebBootstrapService.create(path, fs);

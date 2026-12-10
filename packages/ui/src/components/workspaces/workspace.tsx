@@ -7,6 +7,7 @@ import { WorkspaceLocationTracker } from '@colanode/ui/components/workspaces/wor
 import { WorkspaceNotFound } from '@colanode/ui/components/workspaces/workspace-not-found';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
 import { useGroupRoles } from '@colanode/ui/hooks/use-group-roles';
+import { useQuery } from '@colanode/ui/hooks/use-query';
 
 interface WorkspaceProps {
   userId: string;
@@ -14,6 +15,7 @@ interface WorkspaceProps {
 
 export const Workspace = ({ userId }: WorkspaceProps) => {
   const groupRoles = useGroupRoles(userId);
+  const readMode = useQuery({ type: 'workspace.read-mode', userId });
   const workspaceQuery = useLiveQuery(
     (q) =>
       q
@@ -55,6 +57,8 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
   if (!userId || !role) {
     return <WorkspaceNotFound />;
   }
+  if (readMode.isPending) return <p role="status">Opening workspace…</p>;
+  const readOnDemand = readMode.data === 'on-demand';
 
   return (
     <ServerProvider domain={server}>
@@ -64,11 +68,12 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
           workspaceId: workspaceId,
           userId,
           role,
+          readOnDemand,
           groupRoles,
           collections: collections.workspace(userId),
         }}
       >
-        <WorkspaceLocationTracker />
+        {!readOnDemand && <WorkspaceLocationTracker />}
         <WorkspaceLayout />
       </WorkspaceContext.Provider>
     </ServerProvider>
