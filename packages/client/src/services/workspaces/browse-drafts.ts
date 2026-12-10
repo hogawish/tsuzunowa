@@ -55,6 +55,19 @@ export class BrowseDrafts {
       .execute();
   }
 
+  async hasPending() {
+    const tables = await sql<{ name: string }>`
+      select name from sqlite_master where type = 'table' and name = 'browse_drafts'
+    `.execute(this.db);
+    if (tables.rows.length === 0) return false;
+    const draft = await this.db
+      .selectFrom('browse_drafts')
+      .select('id')
+      .limit(1)
+      .executeTakeFirst();
+    return !!draft;
+  }
+
   list(documentId: string) {
     return this.db
       .selectFrom('browse_drafts')

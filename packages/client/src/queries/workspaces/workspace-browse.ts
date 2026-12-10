@@ -4,6 +4,7 @@ import {
   type BrowseTablePage,
   type BrowseViewList,
   richTextContentSchema,
+  type WorkspaceReadMode,
 } from '@colanode/core';
 import { z } from 'zod/v4';
 
@@ -36,7 +37,10 @@ export type BrowseBody = z.infer<typeof browseBodySchema>;
 export type WorkspaceReadModeQueryInput = {
   type: 'workspace.read-mode';
   userId: string;
+  detail?: boolean;
 };
+
+export type WorkspaceReadModeHold = 'pending-sync' | 'local-drafts';
 
 export type WorkspaceBrowseQueryInput = {
   type: 'workspace.browse';
@@ -83,7 +87,9 @@ declare module '@colanode/client/queries' {
   interface QueryMap {
     'workspace.read-mode': {
       input: WorkspaceReadModeQueryInput;
-      output: 'on-demand' | 'full';
+      output:
+        | WorkspaceReadMode
+        | { mode: WorkspaceReadMode; hold?: WorkspaceReadModeHold };
     };
     'workspace.browse': {
       input: WorkspaceBrowseQueryInput;

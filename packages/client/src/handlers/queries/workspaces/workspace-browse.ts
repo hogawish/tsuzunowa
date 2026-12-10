@@ -22,10 +22,13 @@ export class WorkspaceReadModeQueryHandler
   extends WorkspaceQueryHandlerBase
   implements QueryHandler<WorkspaceReadModeQueryInput>
 {
-  public async handleQuery(input: WorkspaceReadModeQueryInput) {
-    return this.app.getWorkspace(input.userId)?.readOnDemand
-      ? ('on-demand' as const)
-      : ('full' as const);
+  public async handleQuery(
+    input: WorkspaceReadModeQueryInput
+  ): Promise<QueryMap['workspace.read-mode']['output']> {
+    const workspace = this.app.getWorkspace(input.userId);
+    const mode = workspace?.readOnDemand ? 'on-demand' : 'full';
+    // Old and new tabs can share a leader during an update.
+    return input.detail ? { mode, hold: workspace?.readModeBlockedBy } : mode;
   }
 
   public async checkForChanges() {

@@ -15,7 +15,11 @@ interface WorkspaceProps {
 
 export const Workspace = ({ userId }: WorkspaceProps) => {
   const groupRoles = useGroupRoles(userId);
-  const readMode = useQuery({ type: 'workspace.read-mode', userId });
+  const readMode = useQuery({
+    type: 'workspace.read-mode',
+    userId,
+    detail: true,
+  });
   const workspaceQuery = useLiveQuery(
     (q) =>
       q
@@ -58,7 +62,11 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
     return <WorkspaceNotFound />;
   }
   if (readMode.isPending) return <p role="status">Opening workspace…</p>;
-  const readOnDemand = readMode.data === 'on-demand';
+  const mode =
+    typeof readMode.data === 'string' ? readMode.data : readMode.data?.mode;
+  const hold =
+    typeof readMode.data === 'object' ? readMode.data.hold : undefined;
+  const readOnDemand = mode === 'on-demand';
 
   return (
     <ServerProvider domain={server}>
@@ -74,7 +82,7 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
         }}
       >
         {!readOnDemand && <WorkspaceLocationTracker />}
-        <WorkspaceLayout />
+        <WorkspaceLayout readModeHold={hold} />
       </WorkspaceContext.Provider>
     </ServerProvider>
   );

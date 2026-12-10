@@ -68,10 +68,19 @@ locally with fresh test data.
 canvas, content review, and Bridge settings. Expect frequent changes to the
 Groups interface and possible changes to permission rules as the preview evolves.
 
-**On-demand reading preview:** build the Web image with
-`--build-arg VITE_WORKSPACE_READ_MODE=on-demand` and use the API from the
-same checkout. For a local Web build, set `VITE_WORKSPACE_READ_MODE=on-demand`
-when running the build. The preview reads the selected Space, page, database
+**On-demand reading preview:** set `"workspace": { "readMode": "on-demand" }`
+in the API configuration. Restart the API and reopen the Web client after
+closing its tabs. The same Web build can connect to servers set to
+`"full"` or `"on-demand"`. Servers with no setting keep full sync unless the
+Web build opts into the existing `VITE_WORKSPACE_READ_MODE=on-demand` preview.
+
+The Web client chooses a read mode when its worker starts. It keeps full sync
+while there are unsent edits or unfinished uploads, and keeps on-demand
+reading while there are saved local drafts. Finish the pending work, then
+close all tabs and reopen the app to switch. When the API is unreachable at
+startup, the Web client uses the last cached server setting.
+
+In on-demand mode, the client reads the selected Space, page, database
 record list, and document body from the configured server. Opened documents
 are kept in a bounded offline cache. Use **Keep offline** to pin an item.
 Open a saved Table view to read up to 40 rows and its displayed fields per
