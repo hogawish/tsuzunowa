@@ -59,9 +59,9 @@ before setting up a shared project.
 
 ## Try the alpha
 
-**Node.js 26 preview.** We plan to move the Web build and API runtime to
-Node.js 26 LTS. Follow the [Node.js 26 preview guide](docs/node26-preview.md)
-to try the source-built Docker images locally with fresh test data.
+**Node.js 26 source build.** Follow the [Node.js 26 preview guide](docs/node26-preview.md)
+to build the Web and API Docker images with Node.js 26 LTS and try them
+locally with fresh test data.
 
 **Development preview from source:** follow the
 [unified trial guide](docs/unified-trial.md) to build and test groups, database
