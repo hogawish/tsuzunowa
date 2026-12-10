@@ -11,6 +11,7 @@ import { emailConfigSchema } from './email';
 import { jobsConfigSchema } from './jobs';
 import { loggingConfigSchema } from './logging';
 import { postgresConfigSchema } from './postgres';
+import { rateLimitsConfigSchema } from './rate-limits';
 import { redisConfigSchema } from './redis';
 import { storageConfigSchema } from './storage';
 import {
@@ -42,6 +43,7 @@ const configSchema = z.object({
   integrations: serverIntegrationsConfigSchema.optional(),
   postgres: postgresConfigSchema,
   redis: redisConfigSchema,
+  rateLimits: rateLimitsConfigSchema,
   storage: storageConfigSchema,
   email: emailConfigSchema,
   ai: aiConfigSchema,
