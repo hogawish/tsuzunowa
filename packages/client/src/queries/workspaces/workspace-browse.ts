@@ -1,4 +1,8 @@
-import { richTextContentSchema } from '@colanode/core';
+import {
+  type BrowseTablePage,
+  type BrowseViewList,
+  richTextContentSchema,
+} from '@colanode/core';
 import { z } from 'zod/v4';
 
 export const browseNodeSchema = z.object({
@@ -37,12 +41,19 @@ export type WorkspaceBrowseQueryInput = {
   | { operation: 'list'; parentId?: string; cursor?: string }
   | { operation: 'node'; nodeId: string }
   | { operation: 'body'; nodeId: string; title: string }
+  | { operation: 'views'; databaseId: string; cursor?: string }
+  | { operation: 'table'; databaseId: string; viewId: string; cursor?: string }
 );
 
 type BrowseResult =
   | { kind: 'list'; list: BrowseList }
   | { kind: 'node'; node: BrowseNode }
   | { kind: 'body'; body: BrowseBody; pinned: boolean }
+  | { kind: 'views'; views: BrowseViewList }
+  | { kind: 'table'; table: BrowseTablePage }
+  | { kind: 'view-changed' }
+  | { kind: 'unsupported-view' }
+  | { kind: 'table-too-large' }
   | { kind: 'denied' }
   | { kind: 'unavailable' };
 

@@ -40,6 +40,7 @@ export * from './types/build';
 export * from './lib/servers';
 export * from './types/auth';
 export * from './types/page-export';
+export * from './types/browse-views';
 
 export * from './registry/nodes/database-canvas';
 export * from './registry/content-review';

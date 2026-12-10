@@ -7,6 +7,7 @@ import type { WebSocket } from 'ws';
 import {
   generateId,
   IdType,
+  type DatabaseViewAttributes,
   type Message,
   type NodeAttributes,
 } from '@colanode/core';
@@ -523,4 +524,330 @@ it('can seek by cursor on the primary key and filters on the live parent', async
   expect(plan).toMatch(
     /Filter:.*parent_id.*workspace_id|Filter:.*workspace_id.*parent_id/
   );
+});
+
+const savedTableFixture = async () => {
+  const f = await fixture();
+  const spaceId = generateId(IdType.Space);
+  const pageId = generateId(IdType.Page);
+  const dbId = generateId(IdType.Database);
+  const viewId = generateId(IdType.DatabaseView);
+  await f.putNode(spaceId, spaceId, {
+    type: 'space',
+    name: 'Private source',
+    visibility: 'private',
+    collaborators: {},
+  });
+  await f.putNode(pageId, spaceId, {
+    type: 'page',
+    name: 'Shared table parent',
+    parentId: spaceId,
+  });
+  await f.putNode(dbId, spaceId, {
+    type: 'database',
+    name: 'Demo database',
+    parentId: pageId,
+    nameField: { name: 'Task' },
+    fields: {
+      priority: {
+        id: 'priority',
+        name: 'Priority',
+        type: 'number',
+        index: 'a0',
+      },
+      note: { id: 'note', name: 'Note', type: 'text', index: 'a1' },
+      hidden: {
+        id: 'hidden',
+        name: 'Hidden reference',
+        type: 'relation',
+        index: 'a2',
+        databaseId: 'foreign-source',
+      },
+    },
+  });
+  const view = {
+    type: 'database_view',
+    layout: 'table',
+    name: 'Saved table',
+    index: 'a0',
+    parentId: dbId,
+    nameWidth: 320,
+    fields: {
+      priority: { id: 'priority', index: 'a2', width: 120 },
+      hidden: { id: 'hidden', display: false },
+    },
+  } as const;
+  await f.putNode(viewId, spaceId, view);
+  return {
+    ...f,
+    spaceId,
+    pageId,
+    dbId,
+    viewId,
+    view,
+    suffix: `/${dbId}/views/${viewId}/rows`,
+  };
+};
+
+it('pages only owned rows and displayed cells of a saved table under live ACLs', async () => {
+  const f = await savedTableFixture();
+  const foreign = await fixture();
+  const wrongDb = await f.putNode(generateId(IdType.Database), f.spaceId, {
+    type: 'database',
+    name: 'Other table',
+    parentId: f.pageId,
+    fields: {},
+  });
+  const wrongView = await f.putNode(
+    generateId(IdType.DatabaseView),
+    f.spaceId,
+    {
+      ...f.view,
+      parentId: wrongDb,
+      name: 'Other view',
+    }
+  );
+  const rowPrefix = f.dbId.slice(0, 22);
+  const ids = Array.from(
+    { length: 81 },
+    (_, index) => `${rowPrefix}-r${String(index).padStart(3, '0')}`
+  );
+  const timestamp = new Date();
+  await database
+    .insertInto('nodes')
+    .values(
+      ids.map((id, index) => ({
+        id,
+        workspace_id: f.workspace.id,
+        root_id: f.spaceId,
+        revision: '1',
+        created_at: timestamp,
+        created_by: f.member.id,
+        attributes: JSON.stringify({
+          type: 'record',
+          parentId: f.dbId,
+          databaseId: f.dbId,
+          name: `Record ${index}`,
+          fields: {
+            priority: { type: 'number', value: index },
+            note: {
+              type: 'text',
+              value: index === 80 ? 'x'.repeat(17_000) : 'Visible note',
+            },
+            hidden: {
+              type: 'string_array',
+              value: ['hidden-reference-token', 'x'.repeat(17_000)],
+            },
+          },
+        }),
+      }))
+    )
+    .execute();
+  for (const [tag, parentId, databaseId] of [
+    [`${rowPrefix}-a1`, f.dbId, wrongDb],
+    [`${rowPrefix}-a2`, wrongDb, f.dbId],
+  ] as const) {
+    await f.putNode(tag, f.spaceId, {
+      type: 'record',
+      parentId,
+      databaseId,
+      name: 'Mismatched record',
+      fields: {},
+    });
+  }
+
+  expect(
+    (await app.inject({ method: 'GET', url: f.prefix + f.suffix })).statusCode
+  ).toBe(401);
+  expect((await foreign.get(f.suffix)).statusCode).toBe(404);
+  const denied = await f.get(f.suffix);
+  expect(denied.statusCode).toBe(404);
+  const viewList = `/${f.dbId}/views`;
+  expect((await f.get(viewList)).statusCode).toBe(404);
+  await f.grant(f.pageId);
+  expect((await f.get(viewList)).json()).toEqual({
+    items: [{ id: f.viewId, name: 'Saved table', layout: 'table' }],
+    nextCursor: null,
+  });
+  const result = await f.get(f.suffix);
+  expect(result.statusCode, result.body.slice(0, 300)).toBe(200);
+  expect(result.headers['cache-control']).toBe('private, no-store');
+  const { nameField, nameWidth, columns, rows, nextCursor } = result.json();
+  expect({ nameField, nameWidth }).toEqual({
+    nameField: 'Task',
+    nameWidth: 320,
+  });
+  expect(
+    columns.map(
+      ({ field, width }: { field: { id: string }; width: number | null }) => [
+        field.id,
+        width,
+      ]
+    )
+  ).toEqual([
+    ['note', null],
+    ['priority', 120],
+  ]);
+  expect(rows.map(({ id }: { id: string }) => id)).toEqual(ids.slice(0, 40));
+  expect(rows[0]).toEqual({
+    id: ids[0],
+    name: 'Record 0',
+    fields: {
+      priority: { type: 'number', value: 0 },
+      note: { type: 'text', value: 'Visible note' },
+    },
+  });
+  const second = await f.get(`${f.suffix}?cursor=${nextCursor}`);
+  expect(second.statusCode, second.body.slice(0, 250)).toBe(200);
+  expect(second.json().rows.map(({ id }: { id: string }) => id)).toEqual(
+    ids.slice(40, 80)
+  );
+  expect(
+    (await f.get(`${f.suffix}?cursor=${second.json().nextCursor}`)).statusCode
+  ).toBe(413);
+  const filtered = await f.putNode(generateId(IdType.DatabaseView), f.spaceId, {
+    ...f.view,
+    name: 'Saved priority order',
+    manualSort: true,
+    manualRowOrder: [ids[2]!, ids[20]!],
+    filters: {
+      priority: {
+        id: 'priority',
+        type: 'field',
+        fieldId: 'priority',
+        operator: 'is_greater_than',
+        value: 1,
+      },
+      bounded: {
+        id: 'bounded',
+        type: 'field',
+        fieldId: 'priority',
+        operator: 'is_less_than',
+        value: 80,
+      },
+    },
+    sorts: {
+      priority: { id: 'priority', fieldId: 'priority', direction: 'desc' },
+    },
+  });
+  const filteredPath = `/${f.dbId}/views/${filtered}/rows`;
+  const sorted = await f.get(filteredPath);
+  expect(sorted.statusCode, sorted.body.slice(0, 250)).toBe(200);
+  const expected = [
+    ids[2]!,
+    ids[20]!,
+    ...ids
+      .slice(3, 80)
+      .reverse()
+      .filter((id) => id !== ids[20]),
+  ];
+  expect(sorted.json().rows.map(({ id }: { id: string }) => id)).toEqual(
+    expected.slice(0, 40)
+  );
+  const sortedNext = await f.get(
+    `${filteredPath}?cursor=${sorted.json().nextCursor}`
+  );
+  expect(sortedNext.statusCode, sortedNext.body.slice(0, 250)).toBe(200);
+  expect(sortedNext.json().rows.map(({ id }: { id: string }) => id)).toEqual(
+    expected.slice(40)
+  );
+  expect(sortedNext.json().nextCursor).toBeNull();
+  expect(result.body).not.toMatch(
+    /Hidden reference|foreign-source|hidden-reference-token|Mismatched record/
+  );
+  expect((await f.get(`/${f.dbId}/views/${wrongView}/rows`)).body).toBe(
+    denied.body
+  );
+  expect((await f.get(`${f.suffix}?cursor=table-row-099`)).statusCode).toBe(
+    400
+  );
+  await database
+    .deleteFrom('page_shares')
+    .where('page_id', '=', f.pageId)
+    .execute();
+  expect((await f.get(f.suffix)).body).toBe(denied.body);
+  expect((await f.get(`${f.suffix}?cursor=${nextCursor}`)).statusCode).toBe(
+    404
+  );
+
+  const groupId = generateId(IdType.Space);
+  const membership = {
+    group_id: groupId,
+    workspace_id: f.workspace.id,
+    created_by: f.member.id,
+  };
+  await database
+    .insertInto('workspace_groups')
+    .values({
+      id: groupId,
+      workspace_id: f.workspace.id,
+      name: 'Table reader',
+      created_by: f.member.id,
+      updated_by: f.member.id,
+    })
+    .execute();
+  await database
+    .insertInto('workspace_group_members')
+    .values({ ...membership, user_id: f.member.id })
+    .execute();
+  await database
+    .insertInto('workspace_group_grants')
+    .values({ ...membership, target_id: f.pageId, role: 'viewer' })
+    .execute();
+  expect((await f.get(f.suffix)).json()).toEqual(result.json());
+  await database
+    .updateTable('nodes')
+    .set({ revision: '2' })
+    .where('id', '=', f.viewId)
+    .execute();
+  expect((await f.get(`${f.suffix}?cursor=${nextCursor}`)).statusCode).toBe(
+    409
+  );
+  await database
+    .deleteFrom('workspace_group_members')
+    .where('group_id', '=', groupId)
+    .execute();
+  expect((await f.get(f.suffix)).body).toBe(denied.body);
+});
+
+it('rejects unsupported saved settings and oversized projected cells without falling back to a different view', async () => {
+  const f = await savedTableFixture();
+  await f.grant(f.pageId);
+  expect((await f.get(f.suffix)).json()).toMatchObject({
+    rows: [],
+    nextCursor: null,
+  });
+  for (const change of [
+    { layout: 'board' },
+    {
+      filters: {
+        demo: {
+          id: 'demo',
+          type: 'field',
+          fieldId: 'priority',
+          operator: 'date_before',
+          value: 2,
+        },
+      },
+    },
+    { sorts: { demo: { id: 'demo', fieldId: 'note', direction: 'asc' } } },
+    { fields: {} },
+  ] satisfies Partial<DatabaseViewAttributes>[]) {
+    const viewId = await f.putNode(generateId(IdType.DatabaseView), f.spaceId, {
+      ...f.view,
+      ...change,
+    });
+    const response = await f.get(`/${f.dbId}/views/${viewId}/rows`);
+    expect(response.statusCode, response.body).toBe(422);
+    expect(response.json()).not.toHaveProperty('rows');
+  }
+
+  await f.putNode(generateId(IdType.Record), f.spaceId, {
+    type: 'record',
+    parentId: f.dbId,
+    databaseId: f.dbId,
+    name: 'Large cell',
+    fields: { note: { type: 'text', value: 'x'.repeat(17_000) } },
+  });
+  expect((await f.get(f.suffix)).statusCode).toBe(413);
 });

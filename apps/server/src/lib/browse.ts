@@ -1,7 +1,16 @@
-import { sql, type Transaction } from 'kysely';
+import { sql, type RawBuilder, type Transaction } from 'kysely';
 
 import {
+  compareString,
+  type BrowseTablePage,
+  type BrowseViewList,
+  type DatabaseViewLayout,
+  type DatabaseViewSortAttributes,
+  databaseAttributesSchema,
+  databaseViewAttributesSchema,
   hasNodeRole,
+  type FieldAttributes,
+  type FieldValue,
   type NodeRole,
   type NodeType,
   UserStatus,
@@ -9,6 +18,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { buildBrowseTableFilterPredicate } from '@colanode/server/lib/browse-table-filters';
 import { getUserGroupGrants } from '@colanode/server/lib/groups';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
@@ -274,3 +284,276 @@ export const readBrowseChildren = (
     ).execute();
     return paginate(rows);
   });
+
+export const readBrowseViews = (
+  workspace: WorkspaceContext,
+  databaseId: string,
+  cursor?: string
+) =>
+  withBrowseRead(
+    workspace,
+    async (trx, access): Promise<BrowseViewList | null> => {
+      const resolved = await resolveBrowseNode(trx, access, databaseId);
+      if (resolved?.node.type !== 'database') return null;
+
+      const layout = sql<DatabaseViewLayout>`n.attributes->>'layout'`;
+      const rows = await trx
+        .selectFrom('nodes as n')
+        .select(['n.id', itemName.as('name'), layout.as('layout')])
+        .where('n.workspace_id', '=', access.workspaceId)
+        .where('n.parent_id', '=', databaseId)
+        .where('n.type', '=', 'database_view')
+        .where(layout, 'in', ['table', 'board', 'calendar', 'canvas'])
+        .where('n.id', '>', cursor ?? '')
+        .orderBy('n.id')
+        .limit(pageSize + 1)
+        .execute();
+      return {
+        items: rows.slice(0, pageSize),
+        nextCursor: rows.length > pageSize ? rows[pageSize - 1]!.id : null,
+      };
+    }
+  );
+
+const tableMetadataBytes = 64 * 1024;
+const tableRowBytes = 16 * 1024;
+const tableFieldTypes = new Set<FieldAttributes['type']>([
+  'boolean',
+  'date',
+  'email',
+  'multi_select',
+  'number',
+  'phone',
+  'select',
+  'text',
+  'url',
+]);
+
+type TableRow = {
+  id: string;
+  name: string;
+  fields: Record<string, FieldValue>;
+};
+
+type TableOrder = {
+  term: RawBuilder<unknown>;
+  direction: 'asc' | 'desc';
+};
+
+const tablePropertyOrder = (
+  sort: DatabaseViewSortAttributes,
+  field?: FieldAttributes
+): TableOrder | null => {
+  const value = sql`n.attributes->'fields'->${sort.fieldId}::text->'value'`;
+  switch (field?.type) {
+    case 'number':
+      return {
+        term: sql`case when jsonb_typeof(${value}) = 'number' then (${value} #>> '{}')::double precision end`,
+        direction: sort.direction,
+      };
+    case 'boolean':
+      return {
+        term: sql`case when jsonb_typeof(${value}) = 'boolean' then (${value} #>> '{}')::boolean end`,
+        direction: sort.direction,
+      };
+    default:
+      return null;
+  }
+};
+
+const afterTableKey = (
+  orders: TableOrder[],
+  values: (number | boolean | null)[],
+  id: string
+) =>
+  orders.reduceRight<RawBuilder<boolean>>(
+    (remaining, { term, direction }, index) => {
+      const value = values[index];
+      if (value === null) {
+        return sql<boolean>`(${term} is not null or (${term} is null and ${remaining}))`;
+      }
+      const compare = direction === 'asc' ? sql`>` : sql`<`;
+      return sql<boolean>`(${term} ${compare} ${value} or (${term} = ${value} and ${remaining}))`;
+    },
+    sql<boolean>`n.id > ${id}`
+  );
+
+export const readBrowseTablePage = (
+  workspace: WorkspaceContext,
+  databaseId: string,
+  viewId: string,
+  cursor?: string
+) =>
+  withBrowseRead(
+    workspace,
+    async (
+      trx,
+      access
+    ): Promise<
+      BrowseTablePage | 'unsupported' | 'too-large' | 'view-changed' | null
+    > => {
+      const resolved = await resolveBrowseNode(trx, access, databaseId);
+      if (resolved?.node.type !== 'database') return null;
+
+      const metadata = trx
+        .selectFrom('nodes')
+        .select([
+          'revision',
+          sql<unknown>`case when octet_length(attributes::text) <= ${tableMetadataBytes}
+          then attributes end`.as('attributes'),
+        ])
+        .where('workspace_id', '=', access.workspaceId);
+      const viewRow = await metadata
+        .where('id', '=', viewId)
+        .where('parent_id', '=', databaseId)
+        .where('type', '=', 'database_view')
+        .executeTakeFirst();
+      if (!viewRow) return null;
+      const databaseRow = await metadata
+        .where('id', '=', databaseId)
+        .executeTakeFirstOrThrow();
+      const [
+        cursorDatabase,
+        cursorView,
+        databaseRevision,
+        viewRevision,
+        after,
+        afterRevision,
+      ] = cursor?.split('.') ?? [];
+      if (
+        cursor &&
+        (cursorDatabase !== databaseId ||
+          cursorView !== viewId ||
+          databaseRevision !== databaseRow.revision ||
+          viewRevision !== viewRow.revision)
+      )
+        return 'view-changed';
+      if (databaseRow.attributes === null || viewRow.attributes === null)
+        return 'too-large' as const;
+
+      const db = databaseAttributesSchema.safeParse(databaseRow.attributes);
+      const view = databaseViewAttributesSchema.safeParse(viewRow.attributes);
+      if (!db.success || !view.success) return 'unsupported' as const;
+      if (view.data.layout !== 'table') return 'unsupported';
+      const filter = buildBrowseTableFilterPredicate(
+        Object.values(view.data.filters ?? {}),
+        db.data.fields
+      );
+      if (filter.kind === 'unsupported') return 'unsupported';
+      const sorts = Object.values(view.data.sorts ?? {});
+      const sort = sorts[0];
+      const propertyOrder =
+        sort && tablePropertyOrder(sort, db.data.fields[sort.fieldId]);
+      // The projected JSON cannot preserve the priority of several sort keys
+      // from the saved CRDT map. A single key keeps the same precedence.
+      if (sorts.length > 1 || (sort && !propertyOrder)) return 'unsupported';
+
+      const columns = Object.values(db.data.fields)
+        .filter((field) => view.data.fields?.[field.id]?.display !== false)
+        .map((field) => ({
+          field,
+          index: view.data.fields?.[field.id]?.index ?? field.index,
+          width: view.data.fields?.[field.id]?.width ?? null,
+        }))
+        .sort((a, b) => compareString(a.index, b.index));
+      if (
+        columns.some(({ field }) => !tableFieldTypes.has(field.type)) ||
+        new Set(columns.map(({ index }) => index)).size !== columns.length
+      )
+        return 'unsupported' as const;
+
+      // The same scoped record query supplies the cursor anchor and each result.
+      const recordQuery = browseChildrenQuery(
+        trx,
+        access.workspaceId,
+        databaseId,
+        'database',
+        resolved.scope
+      )
+        .clearSelect()
+        .clearOrderBy()
+        .select(['n.id', 'n.revision']);
+      const records = filter.predicate
+        ? recordQuery.where(filter.predicate)
+        : recordQuery;
+      const manualOrder = view.data.manualSort
+        ? view.data.manualRowOrder
+        : undefined;
+      const rank = manualOrder?.length
+        ? sql<number>`coalesce(array_position(${manualOrder}::varchar[], n.id), ${manualOrder.length + 1})`
+        : null;
+      const orders: TableOrder[] = [];
+      if (rank) orders.push({ term: rank, direction: 'asc' });
+      if (propertyOrder) orders.push(propertyOrder);
+      let keysQuery = records;
+      for (const { term, direction } of orders) {
+        keysQuery = keysQuery.orderBy(term, (order) =>
+          order[direction]().nullsFirst()
+        );
+      }
+      if (after) {
+        const anchor = await records
+          .where('n.id', '=', after)
+          .select(
+            sql<(number | boolean | null)[]>`json_build_array(${sql.join(
+              orders.map(({ term }) => term)
+            )})`.as('order_keys')
+          )
+          .executeTakeFirst();
+        if (!anchor || anchor.revision !== afterRevision) return 'view-changed';
+        keysQuery = keysQuery.where(
+          afterTableKey(orders, anchor.order_keys, anchor.id)
+        );
+      }
+      const keys = await keysQuery.orderBy('n.id').execute();
+      const visible = keys.slice(0, pageSize);
+      const rowIds = visible.map(({ id }) => id);
+      const fieldIds = columns.map(({ field }) => field.id);
+      const page =
+        rowIds.length === 0
+          ? []
+          : await trx
+              .selectFrom('nodes as n')
+              .select(
+                sql<TableRow | null>`(
+        select case when octet_length(projected.value::text) <= ${tableRowBytes}
+          then projected.value end
+        from (select jsonb_build_object(
+          'id', n.id,
+          'name', ${itemName},
+          'fields', coalesce((
+            select jsonb_object_agg(f.id, n.attributes->'fields'->f.id)
+            from unnest(${fieldIds}::text[]) f(id)
+            where jsonb_typeof(n.attributes->'fields'->f.id) = 'object'
+          ), '{}'::jsonb)
+        ) as value) projected
+      )`.as('row')
+              )
+              .where('n.workspace_id', '=', access.workspaceId)
+              .where('n.id', 'in', rowIds)
+              .execute();
+      if (page.some(({ row }) => row === null)) return 'too-large' as const;
+
+      const rows = new Map(
+        page.flatMap(({ row }) => (row ? [[row.id, row]] : []))
+      );
+      const last = visible.at(-1);
+      return {
+        nameField: db.data.nameField?.name ?? 'Name',
+        nameWidth: view.data.nameWidth ?? null,
+        columns: columns.map(({ field, width }) => ({ field, width })),
+        rows: rowIds.map((id) => rows.get(id)!),
+        nextCursor:
+          last && keys.length > pageSize
+            ? [
+                databaseId,
+                viewId,
+                databaseRow.revision,
+                viewRow.revision,
+                last.id,
+                last.revision,
+              ].join('.')
+            : null,
+      };
+    }
+  );

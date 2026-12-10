@@ -2,66 +2,17 @@ import { eq, useLiveQuery } from '@tanstack/react-db';
 import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 
-import { WorkspaceBrowseQueryInput } from '@colanode/client/queries';
 import { collections } from '@colanode/ui/collections';
 import { BodySearchDialog } from '@colanode/ui/components/documents/body-search-dialog';
 import { SharedPageDocument } from '@colanode/ui/components/pages/shared-page-document';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Link } from '@colanode/ui/components/ui/link';
+import { WorkspaceBrowseDatabase } from '@colanode/ui/components/workspaces/workspace-browse-database';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { useQuery } from '@colanode/ui/hooks/use-query';
-
-const useBrowseRead = (input: WorkspaceBrowseQueryInput) => {
-  const online = useOnline();
-  const { workspaceId, accountId } = useWorkspace();
-  const query = useQuery(
-    { ...input, offline: !online },
-    { gcTime: 0, retry: false, refetchOnWindowFocus: true }
-  );
-  const refetch = query.refetch;
-  useEffect(() => {
-    const reconnect = () => void refetch();
-    const subscription = window.eventBus.subscribe((event) => {
-      if (
-        (event.type === 'workspace.updated' ||
-          event.type === 'workspace.deleted') &&
-        event.workspace.userId === input.userId
-      )
-        reconnect();
-      if (
-        event.type === 'account.connection.message.received' &&
-        event.accountId === accountId &&
-        event.message.type === 'workspace.updated' &&
-        event.message.workspaceId === workspaceId
-      )
-        reconnect();
-      if (
-        event.type === 'account.connection.opened' &&
-        event.accountId === accountId
-      )
-        reconnect();
-    });
-    return () => {
-      window.eventBus.unsubscribe(subscription);
-    };
-  }, [input.userId, accountId, workspaceId, refetch]);
-  return query;
-};
-
-const useOnline = () => {
-  const [online, setOnline] = useState(navigator.onLine);
-  useEffect(() => {
-    const update = () => setOnline(navigator.onLine);
-    window.addEventListener('online', update);
-    window.addEventListener('offline', update);
-    update();
-    return () => {
-      window.removeEventListener('online', update);
-      window.removeEventListener('offline', update);
-    };
-  }, []);
-  return online;
-};
+import {
+  useBrowseRead,
+  useOnline,
+} from '@colanode/ui/hooks/use-workspace-browse-read';
 
 export const WorkspaceBrowseHeader = () => {
   const { accountId, userId } = useWorkspace();
@@ -250,14 +201,15 @@ export const WorkspaceBrowseNode = ({ nodeId }: { nodeId: string }) => {
               title={query.data.node.name ?? 'Untitled'}
             />
           )}
-          {query.data.node.kind !== 'record' && (
-            <BrowseList
-              parentId={nodeId}
-              label={
-                query.data.node.kind === 'database' ? 'Records' : 'Contents'
-              }
+          {query.data.node.kind === 'database' ? (
+            <WorkspaceBrowseDatabase
+              key={nodeId}
+              databaseId={nodeId}
+              records={<BrowseList parentId={nodeId} label="Records" />}
             />
-          )}
+          ) : query.data.node.kind !== 'record' ? (
+            <BrowseList parentId={nodeId} label="Contents" />
+          ) : null}
         </>
       ) : !online ? (
         <p role="status">This item is unavailable offline.</p>

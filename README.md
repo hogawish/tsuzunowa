@@ -74,7 +74,11 @@ same checkout. For a local Web build, set `VITE_WORKSPACE_READ_MODE=on-demand`
 when running the build. The preview reads the selected Space, page, database
 record list, and document body from the configured server. Opened documents
 are kept in a bounded offline cache. Use **Keep offline** to pin an item.
-Use the standard Web build for editing and saved database views.
+Open a saved Table view to read up to 40 rows and its displayed fields per
+page. The preview supports manual order, a single numeric or checkbox sort,
+and saved name, text, number, checkbox, select, and multi-select filters.
+Use the standard Web build for editing, other view layouts, and settings
+outside this preview. Saved Table views currently require a connection.
 
 **Tsuzunowa is in alpha.** `v0.2.0-alpha.3` provides matched, versioned
 `linux/amd64` container images for the self-hosted Web client and API.

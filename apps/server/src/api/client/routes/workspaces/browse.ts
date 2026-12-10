@@ -1,12 +1,20 @@
 import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
-import { ApiErrorCode, apiErrorOutputSchema } from '@colanode/core';
+import {
+  ApiErrorCode,
+  apiErrorOutputSchema,
+  browseTableCursorSchema,
+  browseTablePageSchema,
+  browseViewListSchema,
+} from '@colanode/core';
 import {
   browseKinds,
   readBrowseChildren,
   readBrowseNode,
   readBrowseRoots,
+  readBrowseTablePage,
+  readBrowseViews,
 } from '@colanode/server/lib/browse';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,30}$/);
@@ -19,6 +27,7 @@ const item = z.object({
   name: z.string(),
 });
 const page = z.object({ items: z.array(item), nextCursor: id.nullable() });
+const tableParams = workspaceParams.extend({ databaseId: id, viewId: id });
 const unavailable = {
   code: ApiErrorCode.NotFound,
   message: 'Node is unavailable.',
@@ -103,6 +112,75 @@ export const browseRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
       );
       if (!children) return reply.code(404).send(unavailable);
       return children;
+    }
+  );
+
+  instance.get(
+    '/:databaseId/views',
+    {
+      schema: {
+        params: workspaceParams.extend({ databaseId: id }),
+        querystring,
+        response: { 200: browseViewListSchema, 404: apiErrorOutputSchema },
+      },
+    },
+    async (request, reply) => {
+      const views = await readBrowseViews(
+        request.workspace,
+        request.params.databaseId,
+        request.query.cursor
+      );
+      if (!views) return reply.code(404).send(unavailable);
+      return views;
+    }
+  );
+
+  instance.get(
+    '/:databaseId/views/:viewId/rows',
+    {
+      schema: {
+        params: tableParams,
+        querystring: z.strictObject({
+          cursor: browseTableCursorSchema.optional(),
+        }),
+        response: {
+          200: browseTablePageSchema,
+          409: apiErrorOutputSchema,
+          404: apiErrorOutputSchema,
+          413: apiErrorOutputSchema,
+          422: apiErrorOutputSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const result = await readBrowseTablePage(
+        request.workspace,
+        request.params.databaseId,
+        request.params.viewId,
+        request.query.cursor
+      );
+      if (!result) return reply.code(404).send(unavailable);
+      if (result === 'view-changed') {
+        return reply.code(409).send({
+          code: ApiErrorCode.ValidationError,
+          message:
+            'The saved view or the previous row changed. Open the first page again.',
+        });
+      }
+      if (result === 'unsupported') {
+        return reply.code(422).send({
+          code: ApiErrorCode.ValidationError,
+          message:
+            'This saved view uses settings unavailable in on-demand reading.',
+        });
+      }
+      if (result === 'too-large') {
+        return reply.code(413).send({
+          code: ApiErrorCode.ValidationError,
+          message: 'This table page exceeds the size limit.',
+        });
+      }
+      return result;
     }
   );
 

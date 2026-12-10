@@ -10,6 +10,7 @@ import {
   WorkspaceBrowseQueryInput,
   WorkspaceReadModeQueryInput,
 } from '@colanode/client/queries';
+import { browseTablePageSchema, browseViewListSchema } from '@colanode/core';
 
 export class WorkspaceReadModeQueryHandler
   extends WorkspaceQueryHandlerBase
@@ -55,8 +56,11 @@ export class WorkspaceBrowseQueryHandler
           const node = await cache.getNode(input.nodeId);
           return node ? { kind: 'node', node } : { kind: 'unavailable' };
         }
-        const cached = await cache.getBody(input.nodeId);
-        return cached ? { kind: 'body', ...cached } : { kind: 'unavailable' };
+        if (input.operation === 'body') {
+          const cached = await cache.getBody(input.nodeId);
+          if (cached) return { kind: 'body', ...cached };
+        }
+        return { kind: 'unavailable' };
       }
       workspace.account.socket.watchWorkspace(input.userId);
       if (input.operation === 'list') {
@@ -70,6 +74,22 @@ export class WorkspaceBrowseQueryHandler
           })
           .json<unknown>();
         return { kind: 'list', list: browseListSchema.parse(response) };
+      }
+      if (input.operation === 'views' || input.operation === 'table') {
+        const viewsPath = `${base}/browse/${encodeURIComponent(input.databaseId)}/views`;
+        const path =
+          input.operation === 'views'
+            ? viewsPath
+            : `${viewsPath}/${encodeURIComponent(input.viewId)}/rows`;
+        const response = await client
+          .get(path, {
+            ...options,
+            searchParams: input.cursor ? { cursor: input.cursor } : undefined,
+          })
+          .json<unknown>();
+        return input.operation === 'views'
+          ? { kind: 'views', views: browseViewListSchema.parse(response) }
+          : { kind: 'table', table: browseTablePageSchema.parse(response) };
       }
       const nodeId = encodeURIComponent(input.nodeId);
       if (input.operation === 'node') {
@@ -89,13 +109,18 @@ export class WorkspaceBrowseQueryHandler
       const pinned = await cache.remember(body, input.title).catch(() => false);
       return { kind: 'body', body, pinned };
     } catch (error) {
-      if (
-        error instanceof HTTPError &&
-        [401, 403, 404].includes(error.response.status)
-      ) {
-        if (input.operation !== 'list')
-          await cache.forget(input.nodeId).catch(() => {});
-        return { kind: 'denied' };
+      if (error instanceof HTTPError) {
+        const status = error.response.status;
+        if ([401, 403, 404].includes(status)) {
+          if (input.operation === 'node' || input.operation === 'body')
+            await cache.forget(input.nodeId).catch(() => {});
+          return { kind: 'denied' };
+        }
+        if (input.operation === 'table') {
+          if (status === 409) return { kind: 'view-changed' };
+          if (status === 422) return { kind: 'unsupported-view' };
+          if (status === 413) return { kind: 'table-too-large' };
+        }
       }
       return { kind: 'unavailable' };
     }
