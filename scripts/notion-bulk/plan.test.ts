@@ -120,3 +120,61 @@ test('the archive cap also covers wrapper entries', async () => {
     await rm(temporary, { recursive: true, force: true });
   }
 });
+
+test('attachments above the configured limit are listed and kept as text', async () => {
+  const temporary = await mkdtemp(
+    join(tmpdir(), 'tsuzunowa-notion-bulk-oversized-')
+  );
+  try {
+    const zip = new Zip();
+    zip.addFile(
+      'Top.html',
+      Buffer.from(
+        page(
+          '<p><img src="Top/small.png"></p>' +
+            '<p><a href="Top/clip.mov" download="clip.mov">clip.mov</a></p>' +
+            '<p><a href="Top/clip.mov" download="clip.mov">again</a></p>'
+        )
+      )
+    );
+    zip.addFile('Top/small.png', Buffer.from([1, 2, 3]));
+    zip.addFile('Top/clip.mov', Buffer.alloc(4096, 7));
+    const path = join(temporary, 'export.zip');
+    zip.writeZip(path);
+
+    await withCheckpoint(temporary, (db) =>
+      withArchive(path, temporary, limits, async (archive) => {
+        const summary = await buildPlan(
+          db,
+          archive,
+          'workspaceid',
+          'parentid',
+          'Migration',
+          1024
+        );
+        assert.equal(summary.attachments, 1);
+        assert.equal(summary.attachmentBytes, 3);
+        assert.deepEqual(summary.oversizedFiles, [
+          { path: 'Top/clip.mov', name: 'clip.mov', size: 4096 },
+        ]);
+        assert(
+          summary.warnings.some((warning) =>
+            warning.includes('exceed the configured one-file limit')
+          )
+        );
+        const top = db
+          .prepare('SELECT * FROM nodes WHERE path=?')
+          .get('Top.html') as PlannedNode;
+        const body = JSON.stringify(
+          new YDoc(
+            [...bodyMutations(db, top.id)].map(({ data }) => data.data)
+          ).getObject()
+        );
+        assert(body.includes('clip.mov'));
+        assert(!body.includes('Top/clip.mov'));
+      })
+    );
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});

@@ -70,6 +70,12 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
   data, such as a link value that is itself too large. Planning still finishes
   and reports totals when such a body is present. Apply requires a plan with
   zero blocked bodies.
+  When `maxFileBytes` is set, attachments above that size are listed in
+  `oversizedFiles` with their archive paths, names and sizes. Planning
+  finishes, those attachments are left out of the upload totals, and each
+  reference becomes the attachment's name as text in the imported body. Set
+  `maxFileBytes` to your destination's per-file limit to see the list before
+  applying.
 - **Apply** creates a new root, then creates nodes with IDs allocated during
   planning, uploads the referenced attachments with TUS, and writes the
   page and record bodies. A large body is saved as a series of bounded
@@ -116,7 +122,8 @@ Default archive limits are 100,000 entries and 100 GiB of expanded data
 three, and individual HTML/CSV entries are limited to 16 MiB. Body write
 requests are capped at 8 MiB, and large documents use multiple requests. Use
 `maxEntries`, `maxExpandedBytes`, or `maxFileBytes` in the run JSON to
-match your environment. The archive-level limits do not override workspace or
+match your environment. `maxFileBytes` skips and reports larger attachments
+instead of stopping the plan. The archive-level limits do not override workspace or
 proxy upload limits.
 
 Licensed under [Apache 2.0](../LICENSE).

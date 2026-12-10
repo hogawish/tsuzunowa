@@ -115,6 +115,7 @@ async function main() {
     const summary = originalSummary && {
       ...originalSummary,
       largeDocuments: originalSummary.largeDocuments ?? [],
+      oversizedFiles: originalSummary.oversizedFiles ?? [],
       blockedDocuments: originalSummary.blockedDocuments ?? 0,
     };
     const saved = meta<typeof options>(db, 'binding');

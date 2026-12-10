@@ -65,6 +65,11 @@ export type PlanSummary = {
     updates: number;
     status: 'split' | 'blocked';
   }[];
+  oversizedFiles: {
+    path: string;
+    name: string;
+    size: number;
+  }[];
   blockedDocuments: number;
   warnings: string[];
 };
@@ -212,11 +217,13 @@ async function planWithDocument(
     attachmentBytes: 0,
     rewrittenLinks: 0,
     largeDocuments: [],
+    oversizedFiles: [],
     blockedDocuments: 0,
     warnings: [],
   };
   const items = new Map<string, Item>();
   const explicitAttachments = new Set<string>();
+  const oversizedPaths = new Set<string>();
 
   for (const [path, entry] of archive) {
     if (!/\.(?:html?|md)$/i.test(path)) continue;
@@ -508,11 +515,23 @@ async function planWithDocument(
             const info = reader.attachments.get(attachment)!;
             if (!file.size)
               throw new Error('Empty referenced attachment: ' + attachment);
-            if (maxFileBytes && file.size > maxFileBytes)
-              throw new Error(
-                'Referenced attachment exceeds the configured one-file limit: ' +
-                  attachment
+            if (maxFileBytes && file.size > maxFileBytes) {
+              if (!oversizedPaths.has(attachment)) {
+                oversizedPaths.add(attachment);
+                totals.oversizedFiles.push({
+                  path: attachment,
+                  name: info.name,
+                  size: file.size,
+                });
+              }
+              warnings.add(
+                'Some attachments exceed the configured one-file limit. They were kept as text and were not uploaded.'
               );
+              block.type = 'paragraph';
+              block.content = [{ type: 'text', text: info.name }];
+              block.attrs = { id: generateId(IdType.Block) };
+              continue;
+            }
             const id = generateId(IdType.File);
             const extension =
               info.name.match(/\.[A-Za-z0-9]{1,16}$/)?.[0] ?? '';
