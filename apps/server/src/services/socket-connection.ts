@@ -34,7 +34,12 @@ import { ConnectedUser } from '@colanode/server/types/users';
 type SocketUser = {
   user: ConnectedUser;
   rootIds: Set<string>;
-  synchronizers: Map<string, BaseSynchronizer<SynchronizerInput>>;
+  synchronizers: Map<string, PendingSynchronization>;
+};
+
+type PendingSynchronization = {
+  synchronizer: BaseSynchronizer<SynchronizerInput>;
+  waitingForEvent: boolean;
 };
 
 const logger = createLogger('server:service:socket-connection');
@@ -113,11 +118,16 @@ export class SocketConnection {
     }
 
     for (const user of this.users.values()) {
-      for (const synchronizer of user.synchronizers.values()) {
+      for (const pending of [...user.synchronizers.values()]) {
+        if (!pending.waitingForEvent) continue;
+        const { synchronizer } = pending;
+        if (user.synchronizers.get(synchronizer.id) !== pending) continue;
         const output = await synchronizer.fetchDataFromEvent(event);
-        if (output && (await this.canSendSynchronizer(user, synchronizer))) {
+        if (output && user.synchronizers.get(synchronizer.id) === pending) {
+          const allowed = await this.canSendSynchronizer(user, synchronizer);
+          if (user.synchronizers.get(synchronizer.id) !== pending) continue;
           user.synchronizers.delete(synchronizer.id);
-          this.sendMessage(output);
+          if (allowed) this.sendMessage(output);
         }
       }
     }
@@ -129,29 +139,41 @@ export class SocketConnection {
       return;
     }
 
-    if (
-      'rootId' in message.input &&
-      typeof message.input.rootId === 'string' &&
-      !(await canSyncRoot(
-        user.user.workspaceId,
-        user.user.userId,
-        message.input.rootId
-      ))
-    )
-      return;
     const synchronizer = this.buildSynchronizer(message, user);
     if (synchronizer === null) {
       return;
     }
 
-    const output = await synchronizer.fetchData();
-    if (output === null) {
-      user.synchronizers.set(synchronizer.id, synchronizer);
-      return;
-    }
+    // Install the request before authorization or fetch yields. Older requests
+    // and event callbacks must never reply for the same stream afterward.
+    const pending = { synchronizer, waitingForEvent: false };
+    user.synchronizers.set(synchronizer.id, pending);
+    try {
+      if (
+        !(await this.canSendSynchronizer(user, synchronizer)) ||
+        user.synchronizers.get(synchronizer.id) !== pending
+      ) {
+        return;
+      }
+      const output = await synchronizer.fetchData();
+      if (user.synchronizers.get(synchronizer.id) !== pending) return;
+      if (output === null) {
+        pending.waitingForEvent = true;
+        return;
+      }
 
-    if (await this.canSendSynchronizer(user, synchronizer))
-      this.sendMessage(output);
+      const allowed = await this.canSendSynchronizer(user, synchronizer);
+      if (allowed && user.synchronizers.get(synchronizer.id) === pending) {
+        this.sendMessage(output);
+      }
+    } finally {
+      if (
+        !pending.waitingForEvent &&
+        user.synchronizers.get(synchronizer.id) === pending
+      ) {
+        user.synchronizers.delete(synchronizer.id);
+      }
+    }
   }
 
   private async canSendSynchronizer(
@@ -160,13 +182,7 @@ export class SocketConnection {
   ) {
     const input = synchronizer.input;
     if ('rootId' in input && typeof input.rootId === 'string') {
-      const allowed = await canSyncRoot(
-        user.user.workspaceId,
-        user.user.userId,
-        input.rootId
-      );
-      if (!allowed) user.synchronizers.delete(synchronizer.id);
-      return allowed;
+      return canSyncRoot(user.user.workspaceId, user.user.userId, input.rootId);
     }
     const member = await database
       .selectFrom('users')
@@ -391,7 +407,7 @@ export class SocketConnection {
 
     if (!collaboration || collaboration.deleted_at) {
       user.rootIds.delete(event.nodeId);
-      for (const synchronizer of user.synchronizers.values()) {
+      for (const { synchronizer } of user.synchronizers.values()) {
         if (
           'rootId' in synchronizer.input &&
           synchronizer.input.rootId === event.nodeId

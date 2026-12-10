@@ -328,6 +328,8 @@ export type TabDeletedEvent = {
 };
 
 export type Event =
+  | { type: 'sync.blocked'; streamId: string; workspaceName: string }
+  | { type: 'sync.blocked.cleared'; streamId: string }
   | UserCreatedEvent
   | UserUpdatedEvent
   | UserDeletedEvent
