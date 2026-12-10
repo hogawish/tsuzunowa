@@ -106,6 +106,23 @@ Workspaces through direct invitations, page invitation links, or
 reactivation of removed memberships. Current members keep access. The default is `true`. Apply the same
 configuration on every API instance serving the database.
 
+A personal Workspace can limit attachments using `workspace.personal.maxFileSize`
+and `workspace.personal.maxStorageBytes`. Both are optional byte counts written
+as decimal strings. The lower of the Workspace-wide file limit and the personal
+file limit applies to each new file. The storage limit applies per personal
+Workspace and counts saved attachments and the full declared size of unfinished
+uploads. Page text, records, and account avatars are outside this attachment
+budget.
+
+Personal uploads use a fixed TUS length and reserve space before writing the
+file. An existing reservation can resume with TUS HEAD and PATCH. A lower
+limit applies to new reservations. Existing downloads and deletions continue
+to work. Cancelling an unfinished upload or deleting an attachment makes that
+space available after storage cleanup succeeds. The cleanup job can reclaim
+abandoned reservations using the existing seven-day rule. Personal uploads
+and file cleanup can use up to four additional PostgreSQL connections per
+API process for per-file locks.
+
 Configure Space creation independently with `workspace.spaceCreation`.
 
 | Value               | Who can create a Space                                                                                            |

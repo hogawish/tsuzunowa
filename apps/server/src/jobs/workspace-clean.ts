@@ -1,7 +1,7 @@
 import { database } from '@colanode/server/data/database';
 import { JobHandler } from '@colanode/server/jobs';
 import { createLogger } from '@colanode/server/lib/logger';
-import { storage } from '@colanode/server/lib/storage';
+import { cleanUpload } from '@colanode/server/lib/storage/upload-cleanup';
 
 const BATCH_SIZE = 500;
 const logger = createLogger('server:job:clean-workspace-data');
@@ -132,7 +132,7 @@ const deleteWorkspaceUploads = async (workspaceId: string) => {
   while (hasMore) {
     const uploads = await database
       .selectFrom('uploads')
-      .select(['file_id', 'path'])
+      .select(['file_id', 'upload_id'])
       .where('workspace_id', '=', workspaceId)
       .limit(BATCH_SIZE)
       .execute();
@@ -142,14 +142,6 @@ const deleteWorkspaceUploads = async (workspaceId: string) => {
       break;
     }
 
-    for (const upload of uploads) {
-      await storage.delete(upload.path);
-    }
-
-    const fileIds = uploads.map((upload) => upload.file_id);
-    await database
-      .deleteFrom('uploads')
-      .where('file_id', 'in', fileIds)
-      .execute();
+    for (const upload of uploads) await cleanUpload(upload);
   }
 };

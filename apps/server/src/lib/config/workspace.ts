@@ -2,6 +2,13 @@ import { z } from 'zod/v4';
 
 import { accountIdSchema } from './administration';
 
+const storageBytes = z
+  .string()
+  .regex(/^(0|[1-9][0-9]{0,18})$/)
+  .pipe(
+    z.string().refine((size) => BigInt(size) <= 9_223_372_036_854_775_807n)
+  );
+
 export const workspaceConfigSchema = z
   .object({
     maxFileSize: z.string().optional(),
@@ -11,6 +18,8 @@ export const workspaceConfigSchema = z
       .object({
         maxPerAccount: z.int().nonnegative(),
         invitations: z.boolean().default(true),
+        maxFileSize: storageBytes.optional(),
+        maxStorageBytes: storageBytes.optional(),
       })
       .optional(),
     spaceCreation: z

@@ -1,5 +1,5 @@
 import ms from 'ms';
-import { Upload } from 'tus-js-client';
+import { DetailedError, Upload } from 'tus-js-client';
 
 import {
   SelectLocalFile,
@@ -18,6 +18,8 @@ import { AppService } from '@colanode/client/services/app-service';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import { LocalFileNode, UploadStatus } from '@colanode/client/types';
 import {
+  ApiErrorCode,
+  apiErrorOutputSchema,
   ApiHeader,
   build,
   calculatePercentage,
@@ -37,6 +39,27 @@ declare module '@colanode/client/jobs' {
     };
   }
 }
+
+const personalQuotaError = (error: unknown) => {
+  if (
+    !(error instanceof DetailedError) ||
+    error.originalResponse?.getStatus() !== 413
+  )
+    return undefined;
+  try {
+    const parsed = apiErrorOutputSchema.safeParse(
+      JSON.parse(error.originalResponse.getBody())
+    );
+    if (
+      parsed.success &&
+      (parsed.data.code === ApiErrorCode.WorkspaceMaxFileSizeExceeded ||
+        parsed.data.code === ApiErrorCode.WorkspaceStorageLimitExceeded)
+    )
+      return parsed.data;
+  } catch {
+    return undefined;
+  }
+};
 
 const UPLOAD_RETRIES_LIMIT = 10;
 
@@ -199,7 +222,18 @@ export class FileUploadJobHandler implements JobHandler<FileUploadInput> {
       return {
         type: 'success',
       };
-    } catch {
+    } catch (error) {
+      const quotaError = personalQuotaError(error);
+      if (quotaError) {
+        await this.updateUpload(workspace, upload.file_id, {
+          status: UploadStatus.Failed,
+          completed_at: new Date().toISOString(),
+          error_code: quotaError.code,
+          error_message: quotaError.message,
+        });
+        return { type: 'cancel' };
+      }
+
       const newRetries = upload.retries + 1;
 
       if (newRetries >= UPLOAD_RETRIES_LIMIT) {

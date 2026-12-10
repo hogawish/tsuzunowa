@@ -24,16 +24,47 @@ pg.types.setTypeParser(pg.types.builtins.INT4, (val) => {
   return parseInt(val);
 });
 
-const dialect = new PostgresDialect({
-  pool: new pg.Pool({
-    connectionString: config.postgres.url,
-    ssl:
-      config.postgres.ssl &&
-      Object.values(config.postgres.ssl).some((value) => value)
-        ? config.postgres.ssl
-        : undefined,
-  }),
+const postgresOptions = {
+  connectionString: config.postgres.url,
+  ssl:
+    config.postgres.ssl &&
+    Object.values(config.postgres.ssl).some((value) => value)
+      ? config.postgres.ssl
+      : undefined,
+};
+
+const dialect = new PostgresDialect({ pool: new pg.Pool(postgresOptions) });
+
+// File operations can wait for storage or a client stream. Keep their locks
+// off the ordinary query pool so finalizing uploads cannot exhaust it.
+const uploadLockPool = new pg.Pool({
+  ...postgresOptions,
+  allowExitOnIdle: true,
+  max: 4,
+  connectionTimeoutMillis: 3000,
 });
+
+export const withUploadFileLock = async <T>(
+  fileId: string,
+  work: () => Promise<T>
+) => {
+  const client = await uploadLockPool.connect();
+  try {
+    await client.query('begin');
+    const result = await client.query<{ locked: boolean }>(
+      'select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as locked',
+      ['tsuzunowa:upload:' + fileId]
+    );
+    return result.rows[0]?.locked ? { result: await work() } : null;
+  } finally {
+    try {
+      await client.query('rollback');
+      client.release();
+    } catch {
+      client.release(true);
+    }
+  }
+};
 
 export const database = new Kysely<DatabaseSchema>({
   dialect,
