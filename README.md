@@ -99,12 +99,13 @@ If the connection drops during a save, use **Retry save** in the same tab.
 The server records the saved revision with the operation, and repeating the
 same request returns that revision once access has been checked. When the
 server cleanup job is enabled, it removes save receipts older than seven days.
-If another author saves first, your unsaved text stays in the open editor so
-you can copy it before reopening the latest version. Unsent changes can also
-be kept on this device as a local draft. Use **Keep draft and close**, then
-open **Edit document** in the same browser profile to find it again. Restoring
-checks current editing access and waits for you to save. Editing and restoring
-require a connection. Clearing local app data removes its drafts. Use the
+If a save conflicts, copy the changes you want to keep and select
+**Keep draft and close**. The page reloads the latest saved version. Select
+**Edit document**, then **Start new edit** to apply your changes to that
+version. You can still restore the conflicting draft for copying in the same
+browser profile. Drafts that can still be saved show **Save recovered draft**.
+Editing and restoring require a connection and current editing access.
+Clearing local app data removes its drafts. Use the
 standard Web build for other view layouts, live collaborative editing, and
 operations outside this preview.
 
