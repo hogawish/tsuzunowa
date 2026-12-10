@@ -21,21 +21,6 @@ export class UserSynchronizer extends BaseSynchronizer<SyncUsersInput> {
     return this.buildMessage(users);
   }
 
-  public async fetchDataFromEvent(
-    event: Event
-  ): Promise<SynchronizerOutputMessage<SyncUsersInput> | null> {
-    if (!this.shouldFetch(event)) {
-      return null;
-    }
-
-    const users = await this.fetchUsers();
-    if (users.length === 0) {
-      return null;
-    }
-
-    return this.buildMessage(users);
-  }
-
   private async fetchUsers() {
     if (this.status === 'fetching') {
       return [];
@@ -92,7 +77,7 @@ export class UserSynchronizer extends BaseSynchronizer<SyncUsersInput> {
     };
   }
 
-  private shouldFetch(event: Event) {
+  public acceptsEvent(event: Event): boolean {
     if (
       event.type === 'user.created' &&
       event.workspaceId === this.user.workspaceId

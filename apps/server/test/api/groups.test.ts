@@ -839,27 +839,24 @@ describe('workspace groups', () => {
     const fetch = vi
       .spyOn(DocumentUpdateSynchronizer.prototype, 'fetchData')
       .mockResolvedValueOnce(null)
-      .mockResolvedValueOnce(output('101'));
-    const fetchOnEvent = vi
-      .spyOn(DocumentUpdateSynchronizer.prototype, 'fetchDataFromEvent')
       .mockImplementationOnce(async () => {
         await held;
         return output('1');
-      });
+      })
+      .mockResolvedValueOnce(output('101'));
     try {
       await request('0');
       const pendingEvent = socket.handleEvent(event);
-      expect(fetchOnEvent).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
       await request('100');
       resume();
       await pendingEvent;
       expect(sent).toEqual(['101']);
       await socket.handleEvent(event);
-      expect(fetchOnEvent).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledTimes(3);
     } finally {
       resume();
       fetch.mockRestore();
-      fetchOnEvent.mockRestore();
     }
   });
 });

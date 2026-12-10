@@ -21,21 +21,6 @@ export class CollaborationSynchronizer extends BaseSynchronizer<SyncCollaboratio
     return this.buildMessage(collaborations);
   }
 
-  public async fetchDataFromEvent(
-    event: Event
-  ): Promise<SynchronizerOutputMessage<SyncCollaborationsInput> | null> {
-    if (!this.shouldFetch(event)) {
-      return null;
-    }
-
-    const collaborations = await this.fetchCollaborations();
-    if (collaborations.length === 0) {
-      return null;
-    }
-
-    return this.buildMessage(collaborations);
-  }
-
   private async fetchCollaborations() {
     if (this.status === 'fetching') {
       return [];
@@ -93,7 +78,7 @@ export class CollaborationSynchronizer extends BaseSynchronizer<SyncCollaboratio
     };
   }
 
-  private shouldFetch(event: Event) {
+  public acceptsEvent(event: Event): boolean {
     if (
       event.type === 'collaboration.created' &&
       event.workspaceId === this.user.workspaceId &&

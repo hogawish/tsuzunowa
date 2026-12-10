@@ -22,21 +22,6 @@ export class NodeUpdatesSynchronizer extends BaseSynchronizer<SyncNodeUpdatesInp
     return this.buildMessage(nodeUpdates);
   }
 
-  public async fetchDataFromEvent(
-    event: Event
-  ): Promise<SynchronizerOutputMessage<SyncNodeUpdatesInput> | null> {
-    if (!this.shouldFetch(event)) {
-      return null;
-    }
-
-    const nodeUpdates = await this.fetchNodeUpdates();
-    if (nodeUpdates.length === 0) {
-      return null;
-    }
-
-    return this.buildMessage(nodeUpdates);
-  }
-
   private async fetchNodeUpdates() {
     if (this.status === 'fetching') {
       return [];
@@ -101,7 +86,7 @@ export class NodeUpdatesSynchronizer extends BaseSynchronizer<SyncNodeUpdatesInp
     };
   }
 
-  private shouldFetch(event: Event) {
+  public acceptsEvent(event: Event): boolean {
     if (event.type === 'node.created' && event.rootId === this.input.rootId) {
       return true;
     }
