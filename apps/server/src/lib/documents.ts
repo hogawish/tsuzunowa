@@ -351,20 +351,38 @@ const tryUpdateDocument = async (
   }
 
   const update = ydoc.update(model.documentSchema, updatedContent);
-  if (!update) {
-    return { type: 'error', error: 'Failed to create document update' };
-  }
-
   const content = ydoc.getObject<DocumentContent>();
 
   if (!model.documentSchema.safeParse(content).success) {
     return { type: 'error', error: 'Updated content is invalid' };
   }
 
-  const date = new Date();
-  const updateId = generateId(IdType.Update);
-
   try {
+    if (!update) {
+      const { expectedRevision, authorize, recordSave } = input;
+      if (typeof expectedRevision !== 'string' || !recordSave)
+        return { type: 'error', error: 'Failed to create document update' };
+
+      return await database.transaction().execute(async (trx) => {
+        if (authorize && !(await authorize(trx, node.root_id)))
+          return { type: 'error', error: 'Document access changed' } as const;
+
+        const current = await trx
+          .selectFrom('documents')
+          .select('revision')
+          .where('id', '=', input.documentId)
+          .forUpdate()
+          .executeTakeFirst();
+        if (current?.revision !== expectedRevision)
+          return { type: 'error', error: 'Document revision changed' } as const;
+
+        await recordSave(trx, current.revision);
+        return { type: 'success', output: current.revision } as const;
+      });
+    }
+
+    const date = new Date();
+    const updateId = generateId(IdType.Update);
     const result = await database.transaction().execute(async (trx) => {
       if (input.authorize && !(await input.authorize(trx, node.root_id)))
         return null;

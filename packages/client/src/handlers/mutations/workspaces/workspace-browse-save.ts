@@ -49,7 +49,11 @@ export class WorkspaceBrowseSaveHandler implements MutationHandler<WorkspaceBrow
         );
       }
       const apiError = await parseApiError(error);
-      throw new MutationError(MutationErrorCode.ApiError, apiError.message);
+      const code =
+        error instanceof HTTPError && error.response.status === 409
+          ? MutationErrorCode.DocumentSaveConflict
+          : MutationErrorCode.ApiError;
+      throw new MutationError(code, apiError.message);
     }
   }
 }

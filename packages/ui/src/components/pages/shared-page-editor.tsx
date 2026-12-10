@@ -79,6 +79,7 @@ interface SharedPageEditorProps {
   onUnsupported: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   suspended?: boolean;
+  saveBlocked?: boolean;
   restoredDraft?: JSONContent;
   onDraftChange?: (editorState: JSONContent) => void;
 }
@@ -91,6 +92,7 @@ export const SharedPageEditor = ({
   onUnsupported,
   onDirtyChange,
   suspended = false,
+  saveBlocked = false,
   restoredDraft,
   onDraftChange,
 }: SharedPageEditorProps) => {
@@ -223,7 +225,10 @@ export const SharedPageEditor = ({
   useEffect(() => {
     if (ready) onDirtyChange?.(dirty);
   }, [dirty, onDirtyChange, ready]);
-  useEffect(() => editor?.setEditable(!suspended), [editor, suspended]);
+  useEffect(
+    () => editor?.setEditable(!suspended && !saveBlocked),
+    [editor, saveBlocked, suspended]
+  );
   useBlocker({
     enableBeforeUnload: dirty,
     shouldBlockFn: ({ current, next }) =>
@@ -235,6 +240,7 @@ export const SharedPageEditor = ({
   useEffect(() => {
     if (
       suspended ||
+      saveBlocked ||
       unsupported ||
       !ready ||
       !pending ||
@@ -296,6 +302,7 @@ export const SharedPageEditor = ({
     pending,
     ready,
     saved,
+    saveBlocked,
     saving,
     suspended,
     unsupported,
@@ -318,7 +325,7 @@ export const SharedPageEditor = ({
 
   return (
     <>
-      {editor && (
+      {editor && !saveBlocked && (
         <>
           <ToolbarMenu editor={editor} />
           <ActionMenu editor={editor} documentId={pageId} />
@@ -334,7 +341,7 @@ export const SharedPageEditor = ({
         />
       )}
       <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
-        {waitingForDraftSave ? (
+        {saveBlocked ? null : waitingForDraftSave ? (
           <Button
             size="sm"
             variant="outline"

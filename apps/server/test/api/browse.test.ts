@@ -180,6 +180,22 @@ it('saves only the opened editable document and rejects stale or revoked saves',
     .where('document_id', '=', record)
     .execute();
   expect(recordUpdateIds).toHaveLength(1);
+  const unchangedOperation = randomUUID();
+  const unchanged = await save(
+    record,
+    recordSave.json().revision,
+    'Record body',
+    unchangedOperation
+  );
+  expect(unchanged.statusCode).toBe(200);
+  expect(unchanged.json()).toEqual(recordSave.json());
+  expect(
+    await database
+      .selectFrom('document_updates')
+      .select('id')
+      .where('document_id', '=', record)
+      .execute()
+  ).toEqual(recordUpdateIds);
   expect(
     (
       await save(
@@ -201,6 +217,14 @@ it('saves only the opened editable document and rejects stale or revoked saves',
   expect(
     (await save(record, null, 'Record body', recordOperation)).json()
   ).toEqual(recordSave.json());
+  const unchangedReplay = await save(
+    record,
+    recordSave.json().revision,
+    'Record body',
+    unchangedOperation
+  );
+  expect(unchangedReplay.statusCode).toBe(200);
+  expect(unchangedReplay.json()).toEqual(unchanged.json());
   expect((await readBody(record)).json().content).toEqual(
     text(record, 'Newer record version')
   );

@@ -154,6 +154,8 @@ const WorkspaceBrowseDraftSession = ({
 }: BrowseEditorProps & { session: DraftSession }) => {
   const restored = session.restored;
   const revision = useRef(restored ? restored.revision : body.revision);
+  const conflicted = useRef(restored?.conflicted);
+  const [saveBlocked, setSaveBlocked] = useState(!!restored?.conflicted);
   const base =
     restored && restored.revision !== body.revision
       ? restored.base
@@ -190,6 +192,7 @@ const WorkspaceBrowseDraftSession = ({
               editor,
               base,
               revision: revision.current,
+              conflicted: conflicted.current,
               pendingSave: pendingSave.current,
             },
           }
@@ -227,6 +230,12 @@ const WorkspaceBrowseDraftSession = ({
       content: input.content,
     } satisfies WorkspaceBrowseSaveInput);
     if (!result.success) {
+      if (result.error.code === MutationErrorCode.DocumentSaveConflict) {
+        pendingSave.current = null;
+        conflicted.current = true;
+        setSaveBlocked(true);
+        await storeChange(latestEditor.current);
+      }
       if (result.error.code === MutationErrorCode.NodeNotFound)
         onAccessChanged();
       throw new Error(result.error.message);
@@ -236,6 +245,8 @@ const WorkspaceBrowseDraftSession = ({
   };
 
   const save = async (content: RichTextContent, editorState: JSONContent) => {
+    if (conflicted.current)
+      throw new Error('Open the latest version to start a new edit.');
     const editorHash = sha256(JSON.stringify(editorState));
     const acknowledge = () =>
       storeChange(
@@ -302,6 +313,13 @@ const WorkspaceBrowseDraftSession = ({
         </Button>
       )}
       {paused && <p role="status">{pauseMessage}</p>}
+      {saveBlocked && !paused && (
+        <p role="alert">
+          This version could not be saved. Copy the changes you want to keep,
+          then use Keep draft and close to reopen the latest version. Start a
+          new edit to apply your changes.
+        </p>
+      )}
       {dirty && (
         <p role="status" className="text-sm text-muted-foreground">
           {draftStatus === 'saved'
@@ -330,6 +348,7 @@ const WorkspaceBrowseDraftSession = ({
               onUnsupported={() => setUnsupported(true)}
               onDirtyChange={setDirty}
               suspended={paused}
+              saveBlocked={saveBlocked}
               restoredDraft={restored?.editor}
               onDraftChange={(editor) => {
                 void storeChange(editor);

@@ -13,6 +13,7 @@ export const browseDraftStateSchema = z.object({
   editor: editorState,
   base: richTextContentSchema.nullable(),
   revision,
+  conflicted: z.literal(true).optional(),
   pendingSave: z
     .object({
       operationId: z.uuid(),
