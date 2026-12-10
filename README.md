@@ -59,9 +59,9 @@ before setting up a shared project.
 
 ## Try the alpha
 
-**Node.js 26 preview.** We plan to move the Web build and API runtime to
-Node.js 26 LTS. Follow the [Node.js 26 preview guide](docs/node26-preview.md)
-to try the source-built Docker images locally with fresh test data.
+**Node.js 26 source build.** Follow the [Node.js 26 preview guide](docs/node26-preview.md)
+to build the Web and API Docker images with Node.js 26 LTS and try them
+locally with fresh test data.
 
 **Development preview from source:** follow the
 [unified trial guide](docs/unified-trial.md) to build and test groups, database
@@ -141,8 +141,12 @@ They copy page trees and links from Notion through Tsuzunowa Bridge.
 
 ## Development
 
-Use Node.js 22.13 or later in the supported Node 22 line, the committed lockfile,
-and Docker for the supporting services and server tests.
+Use Node.js 26 LTS. The [.node-version](.node-version) file pins the version
+used by CI, including its bundled npm. Install dependencies from the committed
+lockfile and use Docker for the supporting services and server tests.
+
+The official Node.js binary for Linux requires libatomic. On Ubuntu, install
+the `libatomic1` package if it is missing.
 
 ```sh
 git clone https://github.com/hogawish/tsuzunowa.git tsuzunowa
