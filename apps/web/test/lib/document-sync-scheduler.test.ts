@@ -79,6 +79,7 @@ it('serves a cached query in another workspace during a 100-update batch and adv
 
   const applied: string[] = [];
   const savedCursors: string[] = [];
+  const storedCursors = new Map<string, string>();
   const syncServerDocumentUpdate = async (data: SyncDocumentUpdateData) => {
     await Promise.resolve();
     applied.push(data.revision);
@@ -92,13 +93,21 @@ it('serves a cached query in another workspace during a 100-update batch and adv
     database: {
       selectFrom: () => ({
         select: () => ({
-          where: () => ({ executeTakeFirst: async () => undefined }),
+          where: (_column: string, _op: string, key: string) => ({
+            executeTakeFirst: async () => {
+              const value = storedCursors.get(key);
+              return value === undefined ? undefined : { value };
+            },
+          }),
         }),
       }),
       insertInto: () => ({
-        values: ({ value }: { value: string }) => ({
+        values: ({ key, value }: { key: string; value: string }) => ({
           onConflict: () => ({
-            execute: async () => savedCursors.push(value),
+            execute: async () => {
+              storedCursors.set(key, value);
+              savedCursors.push(value);
+            },
           }),
         }),
       }),

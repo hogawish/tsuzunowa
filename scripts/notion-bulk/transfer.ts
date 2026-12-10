@@ -1,0 +1,682 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import type { DatabaseSync } from 'node:sqlite';
+import { setTimeout as wait } from 'node:timers/promises';
+
+import {
+  FILE_UPLOAD_PART_SIZE,
+  generateId,
+  getNodeModel,
+  IdType,
+  serverConfigSchema,
+  type Mutation,
+  type PageExportSnapshot,
+} from '@colanode/core';
+import { YDoc } from '@colanode/crdt';
+
+import { sha256, type ArchiveFile } from './archive';
+import { MUTATION_LIMIT } from './document-updates';
+import {
+  attributes,
+  bodyMutations,
+  type BodyMutation,
+  type PlannedFile,
+  type PlannedNode,
+} from './checkpoint';
+
+export type Target = {
+  apiUrl: string;
+  workspaceId: string;
+  userId: string;
+  parentId: string;
+};
+
+async function discoverPathPrefix(origin: string) {
+  for (const path of ['/config', '/api/config']) {
+    const response = await fetch(new URL(path, origin), {
+      headers: { accept: 'application/json' },
+      redirect: 'error',
+      signal: AbortSignal.timeout(10_000),
+    });
+    const isJson = response.headers
+      .get('content-type')
+      ?.toLowerCase()
+      .startsWith('application/json');
+    if (
+      response.status === 404 ||
+      response.status === 405 ||
+      (response.ok && !isJson)
+    ) {
+      await response.body?.cancel();
+      continue;
+    }
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error('Tsuzunowa HTTP ' + response.status + ' at ' + path);
+    }
+    const config = serverConfigSchema.safeParse(await response.json());
+    assert(config.success, 'Invalid Tsuzunowa server config at ' + path);
+    const prefix = config.data.pathPrefix;
+    if (!prefix) return '';
+    assert(
+      prefix
+        .split('/')
+        .every(
+          (segment) =>
+            /^[A-Za-z0-9._~-]+$/.test(segment) &&
+            segment !== '.' &&
+            segment !== '..'
+        ),
+      'Invalid Tsuzunowa API pathPrefix'
+    );
+    return '/' + prefix;
+  }
+  throw new Error(
+    'Tsuzunowa server config was not found at /config or /api/config'
+  );
+}
+
+class Client {
+  private token = process.env.TSUZUNOWA_MIGRATION_TOKEN;
+  private authenticated = false;
+  private pathPrefix = '';
+  readonly base: string;
+
+  constructor(private target: Target) {
+    this.base = '/client/v1/workspaces/' + target.workspaceId;
+  }
+
+  private async request(
+    path: string,
+    options: RequestInit = {},
+    timeout = 120_000
+  ) {
+    assert(path.startsWith('/client/v1/'), 'Unexpected API route');
+    const url = new URL(this.pathPrefix + path, this.target.apiUrl);
+    assert.equal(url.origin, this.target.apiUrl, 'Unexpected API origin');
+    const headers = new Headers(options.headers);
+    if (this.token) headers.set('authorization', 'Bearer ' + this.token);
+    for (let attempt = 0; ; attempt++) {
+      const response = await fetch(url, {
+        ...options,
+        headers,
+        redirect: 'error',
+        signal: AbortSignal.timeout(timeout),
+      });
+      if (response.status !== 429 || attempt >= 3) return response;
+
+      // The API rejects explicit 429s before dispatch. Ambiguous writes
+      // are resumed from the checkpoint by the caller, never replayed here.
+      const retryAfter = response.headers.get('retry-after');
+      const seconds = retryAfter === null ? NaN : Number(retryAfter);
+      const delay = Number.isFinite(seconds)
+        ? seconds * 1000
+        : retryAfter === null
+          ? NaN
+          : Date.parse(retryAfter) - Date.now();
+      if (Number.isFinite(delay) && delay > 120_000) return response;
+      await response.body?.cancel();
+      const waitMs =
+        Number.isFinite(delay) && delay >= 0 ? Math.max(1000, delay) : 60_000;
+      console.error(
+        'Tsuzunowa rate limit. Retrying in ' +
+          Math.ceil(waitMs / 1000) +
+          ' seconds.'
+      );
+      await wait(waitMs);
+    }
+  }
+
+  private async json<T>(path: string, payload?: unknown): Promise<T> {
+    const response = await this.request(
+      path,
+      payload === undefined
+        ? {}
+        : {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(payload),
+          }
+    );
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error(
+        'Tsuzunowa HTTP ' + response.status + ' at ' + this.pathPrefix + path
+      );
+    }
+    return response.json() as Promise<T>;
+  }
+
+  async connect(requireEdit: boolean) {
+    this.pathPrefix = await discoverPathPrefix(this.target.apiUrl);
+    if (!this.token) {
+      const email = process.env.TSUZUNOWA_MIGRATION_EMAIL;
+      const password = process.env.TSUZUNOWA_MIGRATION_PASSWORD;
+      assert(
+        email && password,
+        'Set the migration token or email and password in the local environment.'
+      );
+      const login = await this.json<{ type: string; token?: string }>(
+        '/client/v1/auth/email/login',
+        { email, password }
+      );
+      assert(
+        login.type === 'success' && login.token,
+        'Tsuzunowa did not accept the login.'
+      );
+      this.token = login.token;
+      this.authenticated = true;
+    }
+    const workspace = await this.json<{ id: string; user: { id: string } }>(
+      this.base + '/'
+    );
+    assert.equal(workspace.id, this.target.workspaceId, 'Workspace mismatch');
+    assert.equal(
+      workspace.user.id,
+      this.target.userId,
+      'Workspace user mismatch'
+    );
+    const parent = await this.json<{ canEdit: boolean }>(
+      this.base + '/page-shares/' + this.target.parentId
+    );
+    if (requireEdit)
+      assert(parent.canEdit, 'The destination page is not editable.');
+  }
+
+  async disconnect() {
+    if (!this.authenticated) return;
+    const response = await this.request('/client/v1/auth/logout', {
+      method: 'DELETE',
+    });
+    await response.body?.cancel();
+    if (!response.ok)
+      console.error('Tsuzunowa logout returned HTTP ' + response.status);
+  }
+
+  async mutate(mutations: Mutation[]) {
+    const result = await this.json<{
+      results: { id: string; status: number }[];
+    }>(this.base + '/mutations/', { mutations });
+    assert.deepEqual(
+      result.results.map((item) => item.id),
+      mutations.map((item) => item.id),
+      'Unexpected mutation response'
+    );
+    return result.results;
+  }
+
+  snapshot(id: string, offset = 0) {
+    return this.json<PageExportSnapshot>(
+      this.base + '/page-shares/' + id + '/export?offset=' + offset
+    );
+  }
+
+  async download(id: string) {
+    const response = await this.request(
+      this.base + '/files/' + id,
+      {},
+      30 * 60_000
+    );
+    if (response.ok && response.body) return response.body;
+    await response.body?.cancel();
+    if (response.status === 400 || response.status === 404) return null;
+    throw new Error('Attachment read returned HTTP ' + response.status);
+  }
+
+  async upload(
+    row: PlannedFile,
+    file: ArchiveFile,
+    onLocation: (location: string) => void,
+    deferVerification: boolean
+  ) {
+    const tus = this.base + '/files/' + row.id + '/tus';
+    const version = { 'tus-resumable': '1.0.0' };
+    let location = row.location ?? tus;
+    let offset = 0;
+
+    const create = async () => {
+      const response = await this.request(tus, {
+        method: 'POST',
+        headers: {
+          ...version,
+          'upload-length': String(row.size),
+        },
+      });
+      const header = response.headers.get('location');
+      await response.body?.cancel();
+      if (!response.ok || !header)
+        throw new Error('TUS creation returned HTTP ' + response.status);
+      const url = new URL(header, this.target.apiUrl);
+      // Reverse proxies may advertise a different host. Use only the expected route on the pinned API origin.
+      const prefixedTus = this.pathPrefix + tus;
+      const path =
+        url.pathname === prefixedTus ||
+        url.pathname.startsWith(prefixedTus + '/')
+          ? url.pathname.slice(this.pathPrefix.length)
+          : url.pathname;
+      assert(
+        (path === tus || path.startsWith(tus + '/')) &&
+          !url.search &&
+          !url.hash,
+        'Unexpected TUS upload path'
+      );
+      // Checkpoints store the route relative to the API prefix.
+      location = path;
+      offset = 0;
+      onLocation(location);
+    };
+
+    // A persisted intent can exist without a Location if the POST response was lost.
+    if (!row.upload_started && !row.location) {
+      await create();
+    } else {
+      const completed = await this.download(row.id);
+      if (completed) {
+        const expected = await sha256(await file.stream());
+        assert.equal(
+          await hashResponse(completed),
+          expected,
+          'Completed attachment differs from the ZIP: ' + row.path
+        );
+        return { hash: expected, verified: true };
+      }
+      const head = await this.request(location, {
+        method: 'HEAD',
+        headers: version,
+      });
+      if (head.ok) {
+        offset = readOffset(head, row.size);
+      } else if (head.status === 404 || head.status === 410) {
+        await create();
+      } else {
+        throw new Error('TUS offset request returned HTTP ' + head.status);
+      }
+    }
+
+    const hash = createHash('sha256');
+    let bytes = 0;
+    const chunk = Buffer.allocUnsafe(FILE_UPLOAD_PART_SIZE);
+    let filled = 0;
+    let completedWithPatch = false;
+    async function* chunks() {
+      for await (const value of await file.stream()) {
+        const source = Buffer.from(value);
+        hash.update(source);
+        const skip = Math.min(source.length, Math.max(0, offset - bytes));
+        bytes += source.length;
+        for (let start = skip; start < source.length; ) {
+          const copied = source.copy(
+            chunk,
+            filled,
+            start,
+            start + chunk.length - filled
+          );
+          start += copied;
+          filled += copied;
+          if (filled === chunk.length) {
+            yield chunk;
+            filled = 0;
+          }
+        }
+      }
+      if (filled) yield chunk.subarray(0, filled);
+    }
+    for await (const data of chunks()) {
+      const response = await this.request(location, {
+        method: 'PATCH',
+        headers: {
+          ...version,
+          'upload-offset': String(offset),
+          'content-type': 'application/offset+octet-stream',
+        },
+        body: data,
+      });
+      const next = offset + data.length;
+      const offsetHeader = response.headers.get('upload-offset');
+      await response.body?.cancel();
+      if (!response.ok)
+        throw new Error(
+          'TUS write returned HTTP ' + response.status + ' at offset ' + offset
+        );
+      assert(
+        (offsetHeader !== null && Number(offsetHeader) === next) ||
+          (offsetHeader === null && next === row.size),
+        'Unexpected TUS response offset'
+      );
+      offset = next;
+      completedWithPatch = next === row.size;
+    }
+    assert(
+      bytes === row.size && offset === row.size,
+      'Attachment size mismatch: ' + row.path
+    );
+    const expected = hash.digest('hex');
+    if (deferVerification && completedWithPatch)
+      return { hash: expected, verified: false };
+    const readback = await this.download(row.id);
+    assert(readback, 'The attachment is not available for readback.');
+    assert.equal(
+      await hashResponse(readback),
+      expected,
+      'Attachment SHA-256 mismatch: ' + row.path
+    );
+    return { hash: expected, verified: true };
+  }
+}
+
+function readOffset(response: Response, size: number) {
+  const raw = response.headers.get('upload-offset');
+  assert(
+    raw !== null && /^\d+$/.test(raw) && Number(raw) <= size,
+    'Invalid TUS offset'
+  );
+  return Number(raw);
+}
+
+async function hashResponse(body: ReadableStream<Uint8Array>) {
+  const hash = createHash('sha256');
+  const reader = body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) return hash.digest('hex');
+    hash.update(value);
+  }
+}
+
+function creation(row: PlannedNode): Mutation {
+  const attrs = attributes(row);
+  const doc = new YDoc();
+  doc.update(getNodeModel(attrs.type).attributesSchema, attrs);
+  const createdAt = new Date().toISOString();
+  return {
+    type: 'node.create',
+    id: row.id,
+    createdAt,
+    data: {
+      nodeId: row.id,
+      updateId: generateId(IdType.Update),
+      createdAt,
+      data: doc.getEncodedState(),
+    },
+  };
+}
+
+export async function withClient<T>(
+  target: Target,
+  requireEdit: boolean,
+  callback: (client: Client) => Promise<T>
+) {
+  const client = new Client(target);
+  try {
+    await client.connect(requireEdit);
+    return await callback(client);
+  } finally {
+    await client
+      .disconnect()
+      .catch(() => console.error('Tsuzunowa logout could not be checked.'));
+  }
+}
+
+export async function applyPlan(
+  db: DatabaseSync,
+  client: Client,
+  archive: ReadonlyMap<string, ArchiveFile>,
+  batchSize: number,
+  stop: () => boolean,
+  maxOperations = Infinity,
+  deferUploadVerification = false
+) {
+  let operations = 0;
+  const shouldStop = () => stop() || operations >= maxOperations;
+  const nextNodes = db.prepare(
+    'SELECT id,path,parent_id,attrs FROM nodes WHERE created=0 ORDER BY rowid LIMIT ?'
+  );
+  const created = db.prepare('UPDATE nodes SET created=1 WHERE id=?');
+  while (!shouldStop()) {
+    const rows = nextNodes.all(
+      Math.min(batchSize, maxOperations - operations)
+    ) as PlannedNode[];
+    if (!rows.length) break;
+    const mutations: Mutation[] = [];
+    let bytes = 0;
+    for (const row of rows) {
+      const mutation = creation(row);
+      const size = Buffer.byteLength(JSON.stringify(mutation));
+      assert(
+        size <= MUTATION_LIMIT,
+        'A node exceeds the server mutation size: ' + row.path
+      );
+      if (bytes + size > MUTATION_LIMIT) break;
+      mutations.push(mutation);
+      bytes += size;
+    }
+    const results = await client.mutate(mutations);
+    for (const [index, result] of results.entries()) {
+      if (result.status === 200 || result.status === 201) {
+        created.run(result.id);
+        operations++;
+      } else {
+        throw new Error(
+          'Could not create ' +
+            rows[index]!.path +
+            ' (status ' +
+            result.status +
+            '). Resume with the same checkpoint.'
+        );
+      }
+    }
+  }
+
+  const nextFile = db.prepare(
+    'SELECT * FROM files WHERE hash IS NULL ORDER BY rowid LIMIT 1'
+  );
+  const startUpload = db.prepare(
+    'UPDATE files SET upload_started=1 WHERE id=?'
+  );
+  const saveHash = db.prepare('UPDATE files SET hash=?, verified=? WHERE id=?');
+  const saveLocation = db.prepare('UPDATE files SET location=? WHERE id=?');
+  while (!shouldStop()) {
+    const file = nextFile.get() as PlannedFile | undefined;
+    if (!file) break;
+    const source = archive.get(file.path);
+    assert(
+      source && source.size === file.size,
+      'Attachment changed in ZIP: ' + file.path
+    );
+    startUpload.run(file.id);
+    const { hash, verified } = await client.upload(
+      file,
+      source,
+      (location) => saveLocation.run(location, file.id),
+      deferUploadVerification
+    );
+    saveHash.run(hash, Number(verified), file.id);
+    operations++;
+  }
+
+  // Updates are batched in rowid order. The server applies a batch in order,
+  // so the positions of one document stay in sequence.
+  const nextBodyUpdates = db.prepare(
+    'SELECT u.rowid row_id, u.position, u.payload, n.path FROM body_updates u JOIN nodes n ON n.id=u.node_id WHERE u.saved=0 ORDER BY u.rowid LIMIT ?'
+  );
+  const markSaved = db.prepare('UPDATE body_updates SET saved=1 WHERE rowid=?');
+  while (!shouldStop()) {
+    const rows = nextBodyUpdates.all(
+      Math.min(batchSize, maxOperations - operations)
+    ) as { row_id: number; position: number; payload: string; path: string }[];
+    if (!rows.length) break;
+    const mutations: BodyMutation[] = [];
+    let bytes = 0;
+    for (const row of rows) {
+      const size = Buffer.byteLength(row.payload);
+      assert(
+        size <= MUTATION_LIMIT,
+        'An update exceeds the server mutation size: ' + row.path
+      );
+      if (bytes + size > MUTATION_LIMIT) break;
+      mutations.push(JSON.parse(row.payload) as BodyMutation);
+      bytes += size;
+    }
+    const results = await client.mutate(mutations);
+    for (const [index, result] of results.entries()) {
+      const row = rows[index]!;
+      if (result.status !== 200 && result.status !== 201)
+        throw new Error(
+          'Could not save update ' +
+            (row.position + 1) +
+            ' for ' +
+            row.path +
+            ' (status ' +
+            result.status +
+            '). Resume with the same checkpoint.'
+        );
+      markSaved.run(row.row_id);
+      operations++;
+    }
+  }
+  return operations;
+}
+
+export function progress(db: DatabaseSync) {
+  const { nodes, created } = db
+    .prepare(
+      'SELECT count(*) nodes, coalesce(sum(created),0) created FROM nodes'
+    )
+    .get()!;
+  const { documents, saved } = db
+    .prepare(
+      'SELECT count(*) documents, coalesce(sum(complete),0) saved FROM (SELECT min(saved) complete FROM body_updates GROUP BY node_id)'
+    )
+    .get()!;
+  const { bodyUpdates, bodyUpdatesSaved } = db
+    .prepare(
+      'SELECT count(*) bodyUpdates, coalesce(sum(saved),0) bodyUpdatesSaved FROM body_updates'
+    )
+    .get()!;
+  const { attachments, uploaded, attachmentsVerified } = db
+    .prepare(
+      'SELECT count(*) attachments, count(hash) uploaded, coalesce(sum(verified),0) attachmentsVerified FROM files'
+    )
+    .get()!;
+  return {
+    nodes,
+    created,
+    documents,
+    saved,
+    bodyUpdates,
+    bodyUpdatesSaved,
+    attachments,
+    uploaded,
+    attachmentsVerified,
+    attachmentsPendingVerification:
+      Number(uploaded) - Number(attachmentsVerified),
+    complete:
+      nodes === created && documents === saved && attachments === uploaded,
+  };
+}
+
+export async function verifyPlan(
+  db: DatabaseSync,
+  client: Client,
+  target: Target,
+  rootId: string
+) {
+  assert(progress(db).complete, 'Finish apply before verification.');
+  const counts = { pages: 0, databases: 0, records: 0, attachments: 0 };
+  const children = db.prepare(
+    "SELECT id FROM nodes WHERE parent_id=? AND json_extract(attrs,'$.type') IN ('page','database','record')"
+  );
+  const ownFiles = db.prepare('SELECT id FROM files WHERE owner=?');
+
+  const parent = await client.snapshot(target.parentId);
+  let parentPage = parent;
+  while (
+    !parentPage.children.some(({ id }) => id === rootId) &&
+    parentPage.nextOffset !== null
+  )
+    parentPage = await client.snapshot(target.parentId, parentPage.nextOffset);
+  assert(
+    parentPage.children.some(({ id }) => id === rootId),
+    'Imported root is missing from the destination parent.'
+  );
+
+  for (const row of db
+    .prepare(
+      "SELECT * FROM nodes WHERE json_extract(attrs,'$.type') IN ('page','database','record') ORDER BY rowid"
+    )
+    .iterate() as Iterable<PlannedNode>) {
+    const attrs = attributes(row);
+    const snapshot = await client.snapshot(row.id);
+    assert.equal(snapshot.kind, attrs.type, 'Node kind mismatch: ' + row.path);
+    if ('name' in attrs)
+      assert.equal(
+        snapshot.name,
+        attrs.name,
+        'Node title mismatch: ' + row.path
+      );
+    let expected: YDoc | undefined;
+    for (const update of bodyMutations(db, row.id)) {
+      expected ??= new YDoc();
+      expected.applyUpdate(update.data.data);
+    }
+    if (expected)
+      assert.deepEqual(
+        snapshot.content,
+        expected.getObject(),
+        'Body mismatch: ' + row.path
+      );
+    if (attrs.type === 'database') {
+      assert.deepEqual(
+        snapshot.fields,
+        attrs.fields,
+        'Database field mismatch: ' + row.path
+      );
+      assert.equal(snapshot.nameField, attrs.nameField?.name);
+      counts.databases++;
+    } else if (attrs.type === 'record') {
+      assert.deepEqual(
+        snapshot.values,
+        attrs.fields,
+        'Record values differ: ' + row.path
+      );
+      counts.records++;
+    } else counts.pages++;
+
+    const actual = new Set(snapshot.children.map(({ id }) => id));
+    let offset = snapshot.nextOffset;
+    while (offset !== null) {
+      const page = await client.snapshot(row.id, offset);
+      for (const { id } of page.children) actual.add(id);
+      offset = page.nextOffset;
+    }
+    assert.deepEqual(
+      actual,
+      new Set(children.all(row.id).map(({ id }) => id)),
+      'Hierarchy mismatch: ' + row.path
+    );
+    const actualFiles = snapshot.files.map(({ id }) => id).sort();
+    assert.deepEqual(
+      actualFiles,
+      ownFiles
+        .all(row.id)
+        .map(({ id }) => String(id))
+        .sort(),
+      'Attachment references differ: ' + row.path
+    );
+  }
+
+  for (const row of db
+    .prepare('SELECT * FROM files ORDER BY rowid')
+    .iterate() as Iterable<PlannedFile>) {
+    const file = await client.download(row.id);
+    assert(file, 'Missing attachment: ' + row.path);
+    assert.equal(
+      await hashResponse(file),
+      row.hash,
+      'Attachment SHA-256 mismatch: ' + row.path
+    );
+    counts.attachments++;
+  }
+  db.exec('UPDATE files SET verified=1');
+  return counts;
+}
