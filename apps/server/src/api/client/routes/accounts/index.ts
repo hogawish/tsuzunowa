@@ -1,18 +1,34 @@
 import { FastifyPluginCallback } from 'fastify';
 
 import { accountAuthenticator } from '@colanode/server/api/client/plugins/account-auth';
-import { canCreateWorkspace } from '@colanode/server/lib/creation-policy';
+import {
+  canCreateWorkspace,
+  canManageWorkspaceCreation,
+} from '@colanode/server/lib/creation-policy';
 
 import { accountSyncRoute } from './account-sync';
 import { accountUpdateRoute } from './account-update';
+import { workspaceCreationGrantRoutes } from './workspace-creation-grants';
 
 export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
   instance.register((subInstance) => {
     subInstance.register(accountAuthenticator);
 
-    subInstance.get('/creation-capabilities', (request) => ({
-      createWorkspace: canCreateWorkspace(request.account.id),
-    }));
+    subInstance.get('/creation-capabilities', async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const accountId = request.account.id;
+      const [createWorkspace, manageWorkspaceCreation] = await Promise.all([
+        canCreateWorkspace(accountId),
+        canManageWorkspaceCreation(accountId),
+      ]);
+      return {
+        createWorkspace,
+        ...(manageWorkspaceCreation && { manageWorkspaceCreation }),
+      };
+    });
+    subInstance.register(workspaceCreationGrantRoutes, {
+      prefix: '/workspace-creation-grants',
+    });
     subInstance.register(accountSyncRoute);
     subInstance.register(accountUpdateRoute);
   });

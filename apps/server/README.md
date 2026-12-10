@@ -53,6 +53,28 @@ normally provisioned on sign-in. Accounts outside the list can sign in, use
 their existing memberships, and accept invitations. A successful sign-in
 can return an empty Workspace list while the account has no memberships.
 
+### Manage Workspace creation from the app
+
+For a server whose operators grant access as part of onboarding, set
+`workspace.creation` to `"managed"` and add the operators' existing account
+IDs to `administration.operatorAccountIds` in the server configuration.
+Find an account's ID in the authenticated `POST /client/v1/accounts/sync`
+response under `account.id`. Apply the configuration to every API instance
+that serves the same database.
+
+An active operator can open **Workspace creation access** in their account's
+**General** settings or on the invitation waiting screen. Enter an existing
+account's email, select **Find account**, then grant or revoke access.
+Operators start with the same creation restriction as other accounts and can
+manage permissions even when they have no Workspace.
+
+Grants take effect on the server as soon as they are saved. Users can reopen
+the Workspace creation screen to refresh its availability. Revoking access
+blocks new Workspaces, including automatic creation on sign-in. Existing
+memberships keep their current access. The server records the target, operator,
+result and time for each change in `workspace_creation_audit`. The `all` and
+`allowlist` modes continue to use their configured policies.
+
 Configure Space creation independently with `workspace.spaceCreation`.
 
 | Value               | Who can create a Space                                                                                            |

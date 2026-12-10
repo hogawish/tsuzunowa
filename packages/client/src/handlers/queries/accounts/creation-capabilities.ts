@@ -5,7 +5,10 @@ import { WorkspaceQueryHandlerBase } from '@colanode/client/handlers/queries/wor
 import type { QueryHandler } from '@colanode/client/lib/types';
 import type { CreationCapabilityQueryInput } from '@colanode/client/queries';
 
-const workspaceOutput = z.object({ createWorkspace: z.boolean() });
+const workspaceOutput = z.object({
+  createWorkspace: z.boolean(),
+  manageWorkspaceCreation: z.boolean().optional(),
+});
 const spaceOutput = z.object({ createSpace: z.boolean() });
 
 export class CreationCapabilityQueryHandler
@@ -15,6 +18,7 @@ export class CreationCapabilityQueryHandler
   public async handleQuery({
     accountId,
     userId,
+    management,
   }: CreationCapabilityQueryInput) {
     const account = this.app.getAccount(accountId);
     if (!account) return false;
@@ -24,7 +28,10 @@ export class CreationCapabilityQueryHandler
         const result = await account.client
           .get('v1/accounts/creation-capabilities', options)
           .json();
-        return workspaceOutput.parse(result).createWorkspace;
+        const capability = workspaceOutput.parse(result);
+        return management
+          ? capability.manageWorkspaceCreation === true
+          : capability.createWorkspace;
       }
       const workspace = this.getWorkspace(userId);
       if (workspace.account.id !== accountId) return false;
@@ -38,7 +45,7 @@ export class CreationCapabilityQueryHandler
     } catch (error) {
       // Older servers do not implement this read. They use the legacy gates.
       if (error instanceof HTTPError && error.response.status === 404)
-        return true;
+        return !management;
       throw error;
     }
   }

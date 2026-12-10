@@ -3,6 +3,7 @@ import { useRouter } from '@tanstack/react-router';
 import { toast } from 'sonner';
 
 import { collections } from '@colanode/ui/collections';
+import { WorkspaceCreationManagement } from '@colanode/ui/components/accounts/workspace-creation-management';
 import { Button } from '@colanode/ui/components/ui/button';
 import { WorkspaceForm } from '@colanode/ui/components/workspaces/workspace-form';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
@@ -99,6 +100,10 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
             </Button>
           </>
         )}
+        <WorkspaceCreationManagement
+          accountId={accountId}
+          onOwnGrantChanged={() => void capability.refetch()}
+        />
       </main>
     );
   }
@@ -136,6 +141,10 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
             isSaving={isPending}
             onCancel={handleCancel}
             saveText="Create"
+          />
+          <WorkspaceCreationManagement
+            accountId={accountId}
+            onOwnGrantChanged={() => void capability.refetch()}
           />
         </div>
       </div>

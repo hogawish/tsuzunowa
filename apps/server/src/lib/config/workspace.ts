@@ -1,16 +1,12 @@
 import { z } from 'zod/v4';
 
+import { accountIdSchema } from './administration';
+
 export const workspaceConfigSchema = z
   .object({
     maxFileSize: z.string().optional(),
-    creation: z.enum(['all', 'allowlist']).default('all'),
-    allowedCreatorAccountIds: z
-      .array(
-        z.string().regex(/^[0-7][0-9a-hjkmnp-tv-z]{25}ac$/, {
-          error: 'Expected a Tsuzunowa account ID.',
-        })
-      )
-      .default([]),
+    creation: z.enum(['all', 'allowlist', 'managed']).default('all'),
+    allowedCreatorAccountIds: z.array(accountIdSchema).default([]),
     spaceCreation: z
       .enum(['members', 'admins', 'allowlist'])
       .default('members'),

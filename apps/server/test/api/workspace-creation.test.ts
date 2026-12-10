@@ -9,6 +9,7 @@ import {
 } from 'vitest';
 
 import {
+  AccountStatus,
   ApiErrorCode,
   IdType,
   generateId,
@@ -37,6 +38,7 @@ import {
 
 const app = buildTestApp();
 const originalWorkspaceConfig = config.workspace;
+const originalAdministrationConfig = config.administration;
 const password = 'Synthetic-password-123';
 const defaultSpaceCreation = {
   spaceCreation: 'members',
@@ -49,6 +51,7 @@ beforeAll(async () => {
 
 afterEach(() => {
   config.workspace = originalWorkspaceConfig;
+  config.administration = originalAdministrationConfig;
   vi.restoreAllMocks();
 });
 
@@ -243,6 +246,158 @@ describe('managed Workspace creation', () => {
     expect((await login(recipient.email)).workspaces).toMatchObject([
       { id: workspace.id, user: { accountId: recipient.id, role: 'guest' } },
     ]);
+    expect((await postWorkspace(session.token)).statusCode).toBe(403);
+  });
+});
+
+describe('server-managed Workspace creation grants', () => {
+  it('applies operator grants and revocations to both creation paths and audits state changes once', async () => {
+    const [operator, owner, recipient, loginRecipient, inactive] =
+      await Promise.all([
+        createAccount(),
+        createAccount(),
+        createAccount({ password }),
+        createAccount({ password }),
+        createAccount(),
+      ]);
+    await database
+      .updateTable('accounts')
+      .set({ status: AccountStatus.Unverified })
+      .where('id', '=', inactive.id)
+      .execute();
+    config.workspace = workspaceConfigSchema.parse({
+      creation: 'managed',
+      allowedCreatorAccountIds: [owner.id],
+    });
+    config.administration = { operatorAccountIds: [operator.id, inactive.id] };
+
+    const [operatorDevice, ownerDevice, inactiveDevice] = await Promise.all([
+      createDevice({ accountId: operator.id }),
+      createDevice({ accountId: owner.id }),
+      createDevice({ accountId: inactive.id }),
+    ]);
+    const owned = await createWorkspace({ createdBy: owner.id });
+    await createUser({ workspaceId: owned.id, role: 'owner', account: owner });
+    const route = '/client/v1/accounts/workspace-creation-grants';
+    const setGrant = (token: string, accountId: string, allowed: boolean) =>
+      app.inject({
+        method: 'PUT',
+        url: route + '/' + accountId,
+        headers: buildAuthHeader(token),
+        payload: { allowed },
+      });
+    const lookup = (token: string) =>
+      app.inject({
+        method: 'POST',
+        url: route + '/lookup',
+        headers: buildAuthHeader(token),
+        payload: { email: recipient.email.toUpperCase() },
+      });
+    const getCapabilities = (token: string) =>
+      app.inject({
+        method: 'GET',
+        url: '/client/v1/accounts/creation-capabilities',
+        headers: buildAuthHeader(token),
+      });
+
+    expect((await getCapabilities(operatorDevice.token)).json()).toEqual({
+      createWorkspace: false,
+      manageWorkspaceCreation: true,
+    });
+    expect((await setGrant(ownerDevice.token, owner.id, true)).statusCode).toBe(
+      403
+    );
+    expect((await lookup(ownerDevice.token)).statusCode).toBe(403);
+    expect((await lookup(inactiveDevice.token)).statusCode).toBe(403);
+    expect(
+      (await setGrant(operatorDevice.token, inactive.id, true)).statusCode
+    ).toBe(409);
+    expect(
+      (await setGrant(operatorDevice.token, generateId(IdType.Account), true))
+        .statusCode
+    ).toBe(404);
+    const initial = await lookup(operatorDevice.token);
+    expect(initial.json()).toMatchObject({
+      accountId: recipient.id,
+      active: true,
+      allowed: false,
+      changedBy: null,
+    });
+    expect(Object.keys(initial.json()).sort()).toEqual(
+      [
+        'accountId',
+        'name',
+        'email',
+        'active',
+        'allowed',
+        'changedBy',
+        'changedAt',
+      ].sort()
+    );
+
+    const session = await login(recipient.email);
+    expect(session.workspaces).toEqual([]);
+    expect((await postWorkspace(session.token)).statusCode).toBe(403);
+
+    const grants = await Promise.all([
+      setGrant(operatorDevice.token, recipient.id, true),
+      setGrant(operatorDevice.token, recipient.id, true),
+    ]);
+    for (const grant of grants) expect(grant.statusCode).toBe(200);
+    expect(grants[0].json()).toEqual(grants[1].json());
+    expect((await getCapabilities(session.token)).json()).toEqual({
+      createWorkspace: true,
+    });
+    expect((await postWorkspace(session.token)).statusCode).toBe(200);
+
+    expect(
+      (await setGrant(operatorDevice.token, loginRecipient.id, true)).statusCode
+    ).toBe(200);
+    const [firstLogin, secondLogin] = await Promise.all([
+      login(loginRecipient.email),
+      login(loginRecipient.email),
+    ]);
+    expect(firstLogin.workspaces).toMatchObject([
+      { user: { accountId: loginRecipient.id, role: 'owner' } },
+    ]);
+    expect(secondLogin.workspaces).toEqual(firstLogin.workspaces);
+    const autoCreated = await database
+      .selectFrom('workspaces')
+      .where('created_by', '=', loginRecipient.id)
+      .select('id')
+      .execute();
+    expect(autoCreated).toEqual([{ id: firstLogin.workspaces[0]?.id }]);
+    expect(
+      (await setGrant(operatorDevice.token, recipient.id, false)).statusCode
+    ).toBe(200);
+    expect((await getCapabilities(session.token)).json()).toEqual({
+      createWorkspace: false,
+    });
+    expect((await postWorkspace(session.token)).statusCode).toBe(403);
+    expect((await login(recipient.email)).workspaces).toHaveLength(1);
+
+    const events = await database
+      .selectFrom('workspace_creation_audit')
+      .select(['allowed', 'changed_by'])
+      .where('target_account_id', '=', recipient.id)
+      .orderBy('sequence', 'asc')
+      .execute();
+    expect(events).toEqual([
+      { allowed: true, changed_by: operator.id },
+      { allowed: false, changed_by: operator.id },
+    ]);
+
+    config.administration = { operatorAccountIds: [] };
+    expect((await lookup(operatorDevice.token)).statusCode).toBe(403);
+    expect(
+      (await setGrant(operatorDevice.token, recipient.id, true)).statusCode
+    ).toBe(403);
+
+    config.administration = { operatorAccountIds: [operator.id] };
+    config.workspace = workspaceConfigSchema.parse({ creation: 'allowlist' });
+    expect(
+      (await setGrant(operatorDevice.token, recipient.id, true)).statusCode
+    ).toBe(403);
     expect((await postWorkspace(session.token)).statusCode).toBe(403);
   });
 });

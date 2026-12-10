@@ -5,6 +5,7 @@ import { z } from 'zod/v4';
 import { serverIntegrationsConfigSchema } from '@colanode/core';
 
 import { accountConfigSchema } from './account';
+import { administrationConfigSchema } from './administration';
 import { aiConfigSchema } from './ai';
 import { corsSchema } from './cors';
 import { emailConfigSchema } from './email';
@@ -41,6 +42,7 @@ const configSchema = z.object({
   scopedDocumentSync: z.boolean().default(true),
   cors: corsSchema,
   account: accountConfigSchema,
+  administration: administrationConfigSchema,
   integrations: serverIntegrationsConfigSchema.optional(),
   postgres: postgresConfigSchema,
   redis: redisConfigSchema,

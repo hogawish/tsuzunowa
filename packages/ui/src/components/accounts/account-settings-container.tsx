@@ -1,10 +1,13 @@
 import { AccountDelete } from '@colanode/ui/components/accounts/account-delete';
 import { AccountSettingsBreadcrumb } from '@colanode/ui/components/accounts/account-settings-breadcrumb';
 import { AccountUpdate } from '@colanode/ui/components/accounts/account-update';
+import { WorkspaceCreationManagement } from '@colanode/ui/components/accounts/workspace-creation-management';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { Separator } from '@colanode/ui/components/ui/separator';
+import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 export const AccountSettingsContainer = () => {
+  const { accountId } = useWorkspace();
   return (
     <Container type="full" breadcrumb={<AccountSettingsBreadcrumb />}>
       <div className="max-w-4xl space-y-8">
@@ -15,6 +18,8 @@ export const AccountSettingsContainer = () => {
           </div>
           <AccountUpdate />
         </div>
+
+        <WorkspaceCreationManagement accountId={accountId} />
 
         <div className="space-y-6">
           <div>
