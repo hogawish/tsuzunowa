@@ -1,0 +1,101 @@
+import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
+import { z } from 'zod/v4';
+
+import { ApiErrorCode } from '@colanode/core';
+import {
+  readBodySnapshot,
+  searchBodies,
+} from '@colanode/server/lib/body-reads';
+
+const id = z.string().regex(/^[A-Za-z0-9_-]{1,30}$/);
+const workspaceParams = z.object({ workspaceId: id });
+
+export const bodyRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
+  instance.addHook('onRequest', (_request, reply, next) => {
+    reply.header('Cache-Control', 'private, no-store');
+    next();
+  });
+
+  instance.setErrorHandler((error, _request, reply) => {
+    const code =
+      error && typeof error === 'object' && 'code' in error
+        ? error.code
+        : undefined;
+    if (code === '57014') {
+      return reply.code(503).send({
+        code: ApiErrorCode.Unknown,
+        message: 'The body request timed out. Please try again.',
+      });
+    }
+    if (code === 'FST_ERR_CTP_BODY_TOO_LARGE') {
+      return reply.code(413).send({
+        code: ApiErrorCode.ValidationError,
+        message: 'The search request exceeds the size limit.',
+      });
+    }
+    if (code === 'FST_ERR_CTP_INVALID_MEDIA_TYPE') {
+      return reply.code(415).send({
+        code: ApiErrorCode.ValidationError,
+        message: 'Send the search request as JSON.',
+      });
+    }
+    if (
+      code === 'FST_ERR_CTP_INVALID_JSON_BODY' ||
+      code === 'FST_ERR_CTP_EMPTY_JSON_BODY'
+    ) {
+      return reply.code(400).send({
+        code: ApiErrorCode.ValidationError,
+        message: 'The search request must contain valid JSON.',
+      });
+    }
+    throw error;
+  });
+
+  instance.get(
+    '/:documentId/snapshot',
+    { schema: { params: workspaceParams.extend({ documentId: id }) } },
+    async (request, reply) => {
+      const snapshot = await readBodySnapshot(
+        request.workspace,
+        request.params.documentId
+      );
+      if (snapshot === null) {
+        return reply.code(404).send({
+          code: ApiErrorCode.NotFound,
+          message: 'Document is unavailable.',
+        });
+      }
+      if (snapshot === 'too-large') {
+        return reply.code(413).send({
+          code: ApiErrorCode.ValidationError,
+          message: 'Document exceeds the snapshot size limit.',
+        });
+      }
+      if (snapshot === 'unavailable') {
+        return reply.code(409).send({
+          code: ApiErrorCode.Unknown,
+          message: 'Document state is unavailable.',
+        });
+      }
+      return snapshot;
+    }
+  );
+
+  instance.post(
+    '/search',
+    {
+      bodyLimit: 2048,
+      schema: {
+        params: workspaceParams,
+        body: z.object({
+          q: z.string().trim().min(2).max(120),
+          cursor: id.optional(),
+          limit: z.number().int().min(1).max(25).default(20),
+        }),
+      },
+    },
+    async (request) => searchBodies(request.workspace, request.body)
+  );
+
+  done();
+};
