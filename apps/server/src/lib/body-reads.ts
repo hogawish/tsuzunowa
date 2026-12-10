@@ -36,19 +36,7 @@ export type BodySnapshot = {
   state: string | null;
 };
 
-export type BodySearchResult = {
-  id: string;
-  kind: BodyKind;
-  name: string | null;
-  snippet: string;
-};
-
-export type BodySearchPage = {
-  results: BodySearchResult[];
-  nextCursor: string | null;
-};
-
-const withBodyRead = <Result>(
+export const withBodyRead = <Result>(
   read: (trx: Transaction<DatabaseSchema>) => Promise<Result>
 ) =>
   database
@@ -60,7 +48,7 @@ const withBodyRead = <Result>(
       return read(trx);
     });
 
-const readableBodies = async (
+export const getBodyReadScope = async (
   trx: Transaction<DatabaseSchema>,
   workspace: WorkspaceContext
 ) => {
@@ -110,6 +98,18 @@ const readableBodies = async (
     const role = extractNodeRole(mapNode(root), user.id, groupRoles);
     return role && hasNodeRole(role, 'viewer') ? [root.id] : [];
   });
+
+  return { rootIds, groupPageIds };
+};
+
+const readableBodies = async (
+  trx: Transaction<DatabaseSchema>,
+  workspace: WorkspaceContext
+) => {
+  const scope = await getBodyReadScope(trx, workspace);
+  if (!scope) return null;
+  const { id: workspaceId, user } = workspace;
+  const { rootIds, groupPageIds } = scope;
 
   // Use the live parent edge to walk page shares. Enter an owned database from
   // a page and its own records from there. Folders and references grant no access.
@@ -290,71 +290,3 @@ export const readBodySnapshot = (
       }
     }
   );
-
-const matchBody = (id: string, content: RichTextContent, query: string) => {
-  for (const block of visibleBlocks(id, content)) {
-    const text = (block.content ?? [])
-      .map((leaf) => (leaf.type === 'text' ? (leaf.text ?? '') : ''))
-      .join('');
-    const folded = text.toLowerCase();
-    const index = folded.indexOf(query);
-    if (index === -1) continue;
-    // Unicode case folding can change string length, so fall back to a preview
-    // of the matching block when folded indexes cannot map to the original.
-    const start = folded.length === text.length ? Math.max(0, index - 40) : 0;
-    return text.slice(start, start + 180).toWellFormed();
-  }
-  return null;
-};
-
-export const searchBodies = (
-  workspace: WorkspaceContext,
-  input: { q: string; cursor?: string; limit: number }
-) =>
-  withBodyRead(async (trx): Promise<BodySearchPage> => {
-    const results: BodySearchResult[] = [];
-    const readable = await readableBodies(trx, workspace);
-    if (!readable) return { results, nextCursor: null };
-
-    // Paginate the authorized corpus with a bounded amount of body data per
-    // request. A page can contain no matches and still have a continuation.
-    const rows = await readable
-      .innerJoin('documents as d', (join) =>
-        join
-          .onRef('d.id', '=', 'n.id')
-          .onRef('d.workspace_id', '=', 'n.workspace_id')
-      )
-      .select('d.content')
-      .where(
-        sql<boolean>`octet_length(d.content::text) <= ${maxSearchBodyBytes}`
-      )
-      .$if(input.cursor !== undefined, (qb) =>
-        qb.where('n.id', '>', input.cursor!)
-      )
-      .orderBy('n.id')
-      .limit(searchWindow + 1)
-      .execute();
-
-    let scanned = 0;
-    const query = input.q.toLowerCase();
-    for (const row of rows.slice(0, searchWindow)) {
-      scanned++;
-      if (row.type !== 'page' && row.type !== 'record') continue;
-      const content = richTextContentSchema.safeParse(row.content);
-      if (!content.success) continue;
-      const snippet = matchBody(row.id, content.data, query);
-      if (snippet === null) continue;
-      results.push({
-        id: row.id,
-        kind: row.type,
-        name: extractNodeName(row.attributes),
-        snippet,
-      });
-      if (results.length === input.limit) break;
-    }
-
-    return {
-      results,
-      nextCursor: rows.length > scanned ? rows[scanned - 1]!.id : null,
-    };
-  });

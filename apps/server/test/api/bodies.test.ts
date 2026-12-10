@@ -302,7 +302,17 @@ it('applies live share boundaries before returning bodies, snippets or cursors',
     expect(first.headers['cache-control']).toBe('private, no-store');
     const a = first.json();
     expect(a.results).toHaveLength(1);
-    expect(a.nextCursor).toBe(a.results[0].id);
+    expect(a.nextCursor).toMatch(/^[\w-]+\.[\w-]{43}$/);
+    expect(
+      (await search({ q: 'other query', cursor: a.nextCursor }, guestHeaders))
+        .statusCode
+    ).toBe(400);
+    const tampered = a.nextCursor.replace(/.$/, (last: string) =>
+      last === 'A' ? 'B' : 'A'
+    );
+    expect(
+      (await search({ q: 'orbit', cursor: tampered }, guestHeaders)).statusCode
+    ).toBe(400);
     const b = (
       await search({ q: 'orbit', limit: 1, cursor: a.nextCursor }, guestHeaders)
     ).json();
@@ -357,10 +367,17 @@ it('scopes lookups to the requested workspace and rejects unauthorized or invali
   expect(own.results.map((hit: { id: string }) => hit.id)).not.toContain(
     otherPage
   );
+  const first = (await search({ q: 'orbit', limit: 1 }, ownerHeaders)).json();
+  expect(first.nextCursor).toBeTruthy();
   expect(
-    (await search({ q: 'orbit', cursor: privatePage }, ownerHeaders, other.id))
-      .statusCode
-  ).toBe(200);
+    (
+      await search(
+        { q: 'orbit', cursor: first.nextCursor },
+        ownerHeaders,
+        other.id
+      )
+    ).statusCode
+  ).toBe(400);
   expect((await search({ q: 'orbit' }, ownerHeaders, other.id)).json()).toEqual(
     {
       results: [
@@ -488,7 +505,7 @@ it('honors live group page and Space grants, and follows a reparented body', asy
   });
 });
 
-it('continues after a bounded window with no matching bodies', async () => {
+it('finds a selective match beyond the former 64-document scan window', async () => {
   const { ownerHeaders, context } = fixture;
   const ids = Array.from(
     { length: 65 },
@@ -528,16 +545,9 @@ it('continues after a bounded window with no matching bodies', async () => {
       }))
     )
     .execute();
-  const first = await search({ q: 'terminal-match' }, ownerHeaders);
-  expect(first.statusCode).toBe(200);
-  expect(first.json().results).toEqual([]);
-  expect(ids).toContain(first.json().nextCursor);
-  const second = await search(
-    { q: 'terminal-match', cursor: first.json().nextCursor },
-    ownerHeaders
-  );
-  expect(second.statusCode).toBe(200);
-  expect(second.json()).toEqual({
+  const response = await search({ q: 'terminal-match' }, ownerHeaders);
+  expect(response.statusCode).toBe(200);
+  expect(response.json()).toEqual({
     results: [
       {
         id: ids.at(-1),
@@ -548,4 +558,43 @@ it('continues after a bounded window with no matching bodies', async () => {
     ],
     nextCursor: null,
   });
+});
+
+it('matches two and three literal Unicode characters across formatting leaves', async () => {
+  const { ownerHeaders, context } = fixture;
+  const id = await createPageNode({
+    ...context,
+    parentId: context.rootId,
+    name: 'Unicode body',
+  });
+  const content = body(id, 'ignored');
+  content.blocks.paragraph!.content = [
+    { type: 'text', text: '序文東京', marks: [{ type: 'bold' }] },
+    { type: 'text', text: '駅の Café %_ 🛰️ abc / bcd / cde' },
+  ];
+  await createDocument({ ...context, nodeId: id, content });
+  for (const q of ['東京', '東京駅', 'CAFÉ', 'fé', '%_', '🛰️']) {
+    const result = await search({ q }, ownerHeaders);
+    expect(result.statusCode, result.body).toBe(200);
+    expect(result.json()).toEqual({
+      results: [
+        {
+          id,
+          kind: 'page',
+          name: 'Unicode body',
+          snippet: '序文東京駅の Café %_ 🛰️ abc / bcd / cde',
+        },
+      ],
+      nextCursor: null,
+    });
+  }
+  for (const q of ['東', '🛰', '東\0京']) {
+    const result = await search({ q }, ownerHeaders);
+    expect(result.statusCode).toBe(400);
+  }
+  for (const q of ['駅東', 'abcde']) {
+    const result = await search({ q }, ownerHeaders);
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toEqual({ results: [], nextCursor: null });
+  }
 });

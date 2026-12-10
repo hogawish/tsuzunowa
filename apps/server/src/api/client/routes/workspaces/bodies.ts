@@ -2,10 +2,8 @@ import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
 import { ApiErrorCode } from '@colanode/core';
-import {
-  readBodySnapshot,
-  searchBodies,
-} from '@colanode/server/lib/body-reads';
+import { readBodySnapshot } from '@colanode/server/lib/body-reads';
+import { searchBodies } from '@colanode/server/lib/body-search';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,30}$/);
 const workspaceParams = z.object({ workspaceId: id });
@@ -94,13 +92,45 @@ export const bodyRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
       schema: {
         params: workspaceParams,
         body: z.object({
-          q: z.string().trim().min(2).max(120),
-          cursor: id.optional(),
+          q: z
+            .string()
+            .trim()
+            .max(120)
+            .refine(
+              (value) =>
+                [...value].length >= 2 &&
+                value.isWellFormed() &&
+                !value.includes('\0')
+            ),
+          cursor: z
+            .string()
+            .regex(/^[A-Za-z0-9_-]{1,30}\.[A-Za-z0-9_-]{43}$/)
+            .optional(),
           limit: z.number().int().min(1).max(25).default(20),
         }),
       },
     },
-    async (request) => searchBodies(request.workspace, request.body)
+    async (request, reply) => {
+      const page = await searchBodies(
+        request.workspace,
+        request.account.deviceId,
+        request.body
+      );
+      if (page === 'invalid-cursor') {
+        return reply.code(400).send({
+          code: ApiErrorCode.ValidationError,
+          message:
+            'The cursor is invalid for this search. Start a fresh search.',
+        });
+      }
+      if (page === 'unavailable') {
+        return reply.code(503).send({
+          code: ApiErrorCode.Unknown,
+          message: 'The body search index is unavailable.',
+        });
+      }
+      return page;
+    }
   );
 
   done();
