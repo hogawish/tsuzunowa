@@ -77,6 +77,8 @@ interface SharedPageEditorProps {
   content: RichTextContent;
   onSave: (content: RichTextContent) => Promise<void>;
   onUnsupported: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  suspended?: boolean;
 }
 
 const referenceTypes = new Set(['page', 'database', 'file']);
@@ -85,6 +87,8 @@ export const SharedPageEditor = ({
   content,
   onSave,
   onUnsupported,
+  onDirtyChange,
+  suspended = false,
 }: SharedPageEditorProps) => {
   const [externalReference, setExternalReference] =
     useState<ExternalReferenceRequest | null>(null);
@@ -197,6 +201,8 @@ export const SharedPageEditor = ({
   });
 
   const dirty = pending !== null && (saving || !isEqual(pending, saved));
+  useEffect(() => onDirtyChange?.(dirty), [dirty, onDirtyChange]);
+  useEffect(() => editor?.setEditable(!suspended), [editor, suspended]);
   useBlocker({
     enableBeforeUnload: dirty,
     shouldBlockFn: ({ current, next }) =>
@@ -206,7 +212,7 @@ export const SharedPageEditor = ({
   });
 
   useEffect(() => {
-    if (unsupported || !saved || !pending || saving) return;
+    if (suspended || unsupported || !saved || !pending || saving) return;
     if (isEqual(pending, saved)) {
       setError('');
       return;
@@ -256,11 +262,13 @@ export const SharedPageEditor = ({
       }
     }, 500);
     return () => window.clearTimeout(timer);
-  }, [pageId, pending, saved, saving, unsupported]);
+  }, [pageId, pending, saved, saving, suspended, unsupported]);
 
   useEffect(() => {
     if (unsupported) onUnsupported();
   }, [unsupported, onUnsupported]);
+
+  if (suspended) return null;
 
   if (unsupported) {
     return (

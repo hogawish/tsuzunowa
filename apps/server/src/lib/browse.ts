@@ -9,6 +9,7 @@ import {
   databaseAttributesSchema,
   databaseViewAttributesSchema,
   hasNodeRole,
+  type RichTextContent,
   type FieldAttributes,
   type FieldValue,
   type NodeRole,
@@ -19,7 +20,9 @@ import {
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { buildBrowseTableFilterPredicate } from '@colanode/server/lib/browse-table-filters';
+import { updateDocument } from '@colanode/server/lib/documents';
 import { getUserGroupGrants } from '@colanode/server/lib/groups';
+import { mergeSharedPageBody } from '@colanode/server/lib/page-shares';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 export const browseKinds = [
@@ -38,6 +41,8 @@ type BrowseNode = {
   root_id: string;
   role: NodeRole | null;
   database_id: string | null;
+  created_by: string;
+  published: boolean;
 };
 
 const pageSize = 40;
@@ -54,7 +59,45 @@ type BrowseAccess = {
   workspaceId: string;
   userId: string;
   spaceGrants: Set<string>;
+  spaceEditors: Set<string>;
   pageGrants: Set<string>;
+};
+
+const getBrowseAccess = async (
+  workspace: WorkspaceContext,
+  trx: Transaction<DatabaseSchema>
+): Promise<BrowseAccess | null> => {
+  const { id: workspaceId, user } = workspace;
+  const member = await trx
+    .selectFrom('users')
+    .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
+    .select('users.id')
+    .where('users.id', '=', user.id)
+    .where('users.account_id', '=', user.accountId)
+    .where('users.workspace_id', '=', workspaceId)
+    .where('users.role', '!=', 'none')
+    .where('users.status', '=', UserStatus.Active)
+    .where('workspaces.status', '=', WorkspaceStatus.Active)
+    .executeTakeFirst();
+  if (!member) return null;
+
+  const spaceGrants = new Set<string>();
+  const spaceEditors = new Set<string>();
+  const pageGrants = new Set<string>();
+  for (const grant of await getUserGroupGrants(workspaceId, user.id, trx)) {
+    if (grant.type === 'space') {
+      spaceGrants.add(grant.target_id);
+      if (grant.role === 'editor') spaceEditors.add(grant.target_id);
+    }
+    if (grant.type === 'page') pageGrants.add(grant.target_id);
+  }
+  return {
+    workspaceId,
+    userId: user.id,
+    spaceGrants,
+    spaceEditors,
+    pageGrants,
+  };
 };
 
 const withBrowseRead = <T>(
@@ -67,32 +110,8 @@ const withBrowseRead = <T>(
     .setAccessMode('read only')
     .execute(async (trx) => {
       await sql`set local statement_timeout = '2s'`.execute(trx);
-      const { id: workspaceId, user } = workspace;
-      const member = await trx
-        .selectFrom('users')
-        .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
-        .select('users.id')
-        .where('users.id', '=', user.id)
-        .where('users.account_id', '=', user.accountId)
-        .where('users.workspace_id', '=', workspaceId)
-        .where('users.role', '!=', 'none')
-        .where('users.status', '=', UserStatus.Active)
-        .where('workspaces.status', '=', WorkspaceStatus.Active)
-        .executeTakeFirst();
-      if (!member) return null;
-
-      const spaceGrants = new Set<string>();
-      const pageGrants = new Set<string>();
-      for (const grant of await getUserGroupGrants(workspaceId, user.id, trx)) {
-        if (grant.type === 'space') spaceGrants.add(grant.target_id);
-        if (grant.type === 'page') pageGrants.add(grant.target_id);
-      }
-      return read(trx, {
-        workspaceId,
-        userId: user.id,
-        spaceGrants,
-        pageGrants,
-      });
+      const access = await getBrowseAccess(workspace, trx);
+      return access ? read(trx, access) : null;
     });
 
 const paginate = (rows: BrowseItem[]) => ({
@@ -153,12 +172,14 @@ const resolveBrowseNode = async (
     with recursive ancestry as (
       select id, type, parent_id, root_id,
         attributes->'collaborators'->>${access.userId}::text as role,
-        attributes->>'databaseId' as database_id
+        attributes->>'databaseId' as database_id, created_by,
+        coalesce(attributes->>'publicationId' <> '', false) as published
       from nodes where id = ${nodeId} and workspace_id = ${access.workspaceId}
       union
       select parent.id, parent.type, parent.parent_id, parent.root_id,
         parent.attributes->'collaborators'->>${access.userId}::text,
-        parent.attributes->>'databaseId'
+        parent.attributes->>'databaseId', parent.created_by,
+        coalesce(parent.attributes->>'publicationId' <> '', false)
       from nodes parent join ancestry child on parent.id = child.parent_id
       where parent.workspace_id = ${access.workspaceId}
     )
@@ -193,7 +214,19 @@ const resolveBrowseNode = async (
     ((space.role && hasNodeRole(space.role, 'viewer')) ||
       access.spaceGrants.has(space.id))
   ) {
-    return { node, scope: 'space' as const };
+    const canEdit =
+      (node.type === 'page' || node.type === 'record') &&
+      rows.every(
+        (row) =>
+          !row.published &&
+          row.type !== 'channel' &&
+          row.type !== 'chat' &&
+          row.type !== 'message'
+      ) &&
+      ((space.role !== null && hasNodeRole(space.role, 'editor')) ||
+        access.spaceEditors.has(space.id) ||
+        (node.type === 'record' && node.created_by === access.userId));
+    return { node, scope: 'space' as const, canEdit };
   }
 
   // Match shared-page reads. Only a Page's own Page/Database children and an
@@ -219,21 +252,54 @@ const resolveBrowseNode = async (
       .where('role', 'in', ['viewer', 'editor'])
       .where('page_id', 'in', [...sharedAncestors])
       .executeTakeFirst());
-  return hasShare ? { node, scope: 'page' as const } : null;
+  return hasShare ? { node, scope: 'page' as const, canEdit: false } : null;
 };
 
 export const readBrowseNode = (workspace: WorkspaceContext, nodeId: string) =>
   withBrowseRead(workspace, async (trx, access) => {
     const resolved = await resolveBrowseNode(trx, access, nodeId);
     if (!resolved) return null;
-    return trx
+    const item = await trx
       .selectFrom('nodes as n')
       .select(['n.id', 'n.type as kind', itemName.as('name')])
       .where('n.id', '=', nodeId)
       .where('n.workspace_id', '=', access.workspaceId)
       .$narrowType<{ kind: BrowseKind }>()
       .executeTakeFirstOrThrow();
+    return { ...item, ...(resolved.canEdit && { canEdit: true }) };
   });
+
+export const saveBrowseDocument = async (
+  workspace: WorkspaceContext,
+  documentId: string,
+  expectedRevision: string | null,
+  content: RichTextContent
+) => {
+  const allowed = await withBrowseRead(
+    workspace,
+    async (trx, access) =>
+      (await resolveBrowseNode(trx, access, documentId))?.canEdit === true
+  );
+  if (!allowed) return { status: 'unavailable' } as const;
+
+  const revision = await updateDocument({
+    documentId,
+    workspaceId: workspace.id,
+    userId: workspace.user.id,
+    expectedRevision,
+    updater: (current) => mergeSharedPageBody(documentId, current, content),
+    authorize: async (trx) => {
+      const access = await getBrowseAccess(workspace, trx);
+      return (
+        access !== null &&
+        (await resolveBrowseNode(trx, access, documentId))?.canEdit === true
+      );
+    },
+  });
+  return revision === null
+    ? ({ status: 'conflict' } as const)
+    : ({ status: 'saved', revision } as const);
+};
 
 export const browseChildrenQuery = (
   trx: Transaction<DatabaseSchema>,

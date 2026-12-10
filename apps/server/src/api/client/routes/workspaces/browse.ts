@@ -7,6 +7,7 @@ import {
   browseTableCursorSchema,
   browseTablePageSchema,
   browseViewListSchema,
+  richTextContentSchema,
 } from '@colanode/core';
 import {
   browseKinds,
@@ -15,6 +16,7 @@ import {
   readBrowseRoots,
   readBrowseTablePage,
   readBrowseViews,
+  saveBrowseDocument,
 } from '@colanode/server/lib/browse';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,30}$/);
@@ -25,6 +27,7 @@ const item = z.object({
   id: z.string(),
   kind: z.enum(browseKinds),
   name: z.string(),
+  canEdit: z.boolean().optional(),
 });
 const page = z.object({ items: z.array(item), nextCursor: id.nullable() });
 const tableParams = workspaceParams.extend({ databaseId: id, viewId: id });
@@ -92,6 +95,42 @@ export const browseRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
       );
       if (!node) return reply.code(404).send(unavailable);
       return node;
+    }
+  );
+
+  instance.patch(
+    '/:nodeId/body',
+    {
+      bodyLimit: 8 * 1024 * 1024,
+      schema: {
+        params: nodeParams,
+        body: z.object({
+          revision: z
+            .string()
+            .regex(/^\d{1,19}$/)
+            .nullable(),
+          content: richTextContentSchema,
+        }),
+      },
+    },
+    async (request, reply) => {
+      const { revision, content } = request.body;
+      const result = await saveBrowseDocument(
+        request.workspace,
+        request.params.nodeId,
+        revision,
+        content
+      );
+      if (result.status === 'unavailable')
+        return reply.code(404).send(unavailable);
+      if (result.status === 'conflict') {
+        return reply.code(409).send({
+          code: ApiErrorCode.BadRequest,
+          message:
+            'Could not save this version. Copy your changes and reopen the document.',
+        });
+      }
+      return { revision: result.revision };
     }
   );
 

@@ -310,7 +310,7 @@ const tryUpdateDocument = async (
   input: UpdateDocumentInput
 ): Promise<ConcurrentUpdateResult<string>> => {
   const node = await fetchNode(input.documentId);
-  if (!node) {
+  if (!node || node.workspace_id !== input.workspaceId) {
     return { type: 'error', error: 'Node not found' };
   }
 
@@ -365,71 +365,72 @@ const tryUpdateDocument = async (
   const updateId = generateId(IdType.Update);
 
   try {
-    const { updatedDocument, createdDocumentUpdate } = await database
-      .transaction()
-      .execute(async (trx) => {
-        const createdDocumentUpdate = await trx
-          .insertInto('document_updates')
-          .returningAll()
-          .values({
-            id: updateId,
-            document_id: input.documentId,
-            root_id: node.root_id,
-            workspace_id: input.workspaceId,
-            data: update,
-            created_at: date,
-            created_by: input.userId,
-            merged_updates: null,
-          })
-          .executeTakeFirst();
+    const result = await database.transaction().execute(async (trx) => {
+      if (input.authorize && !(await input.authorize(trx))) return null;
+      const createdDocumentUpdate = await trx
+        .insertInto('document_updates')
+        .returningAll()
+        .values({
+          id: updateId,
+          document_id: input.documentId,
+          root_id: node.root_id,
+          workspace_id: input.workspaceId,
+          data: update,
+          created_at: date,
+          created_by: input.userId,
+          merged_updates: null,
+        })
+        .executeTakeFirst();
 
-        if (!createdDocumentUpdate) {
-          throw new Error('Failed to create document update');
-        }
+      if (!createdDocumentUpdate) {
+        throw new Error('Failed to create document update');
+      }
 
-        const fields = {
-          content: JSON.stringify(content),
-          updated_at: date,
-          updated_by: input.userId,
-          revision: createdDocumentUpdate.revision,
-        };
-        const updatedDocument =
-          typeof input.expectedRevision === 'string'
-            ? await trx
-                .updateTable('documents')
-                .set(fields)
-                .where('id', '=', input.documentId)
-                .where('revision', '=', input.expectedRevision)
-                .returningAll()
-                .executeTakeFirst()
-            : await trx
-                .insertInto('documents')
-                .returningAll()
-                .values({
-                  id: input.documentId,
-                  workspace_id: input.workspaceId,
-                  content: JSON.stringify(content),
-                  created_at: date,
-                  created_by: input.userId,
-                  revision: createdDocumentUpdate.revision,
-                })
-                .onConflict((cb) =>
-                  input.expectedRevision === null
-                    ? cb.column('id').doNothing()
-                    : cb.column('id').doUpdateSet(fields)
-                )
-                .executeTakeFirst();
+      const fields = {
+        content: JSON.stringify(content),
+        updated_at: date,
+        updated_by: input.userId,
+        revision: createdDocumentUpdate.revision,
+      };
+      const updatedDocument =
+        typeof input.expectedRevision === 'string'
+          ? await trx
+              .updateTable('documents')
+              .set(fields)
+              .where('id', '=', input.documentId)
+              .where('revision', '=', input.expectedRevision)
+              .returningAll()
+              .executeTakeFirst()
+          : await trx
+              .insertInto('documents')
+              .returningAll()
+              .values({
+                id: input.documentId,
+                workspace_id: input.workspaceId,
+                content: JSON.stringify(content),
+                created_at: date,
+                created_by: input.userId,
+                revision: createdDocumentUpdate.revision,
+              })
+              .onConflict((cb) =>
+                input.expectedRevision === null
+                  ? cb.column('id').doNothing()
+                  : cb.column('id').doUpdateSet(fields)
+              )
+              .executeTakeFirst();
 
-        if (!updatedDocument) {
-          throw new Error('Failed to update document');
-        }
+      if (!updatedDocument) {
+        throw new Error('Failed to update document');
+      }
 
-        return {
-          updatedDocument,
-          createdDocumentUpdate,
-        };
-      });
+      return {
+        updatedDocument,
+        createdDocumentUpdate,
+      };
+    });
 
+    if (!result) return { type: 'error', error: 'Document access changed' };
+    const { updatedDocument, createdDocumentUpdate } = result;
     if (!updatedDocument || !createdDocumentUpdate) {
       throw new Error('Failed to update document');
     }

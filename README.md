@@ -77,8 +77,13 @@ are kept in a bounded offline cache. Use **Keep offline** to pin an item.
 Open a saved Table view to read up to 40 rows and its displayed fields per
 page. The preview supports manual order, a single numeric or checkbox sort,
 and saved name, text, number, checkbox, select, and multi-select filters.
-Use the standard Web build for editing, other view layouts, and settings
-outside this preview. Saved Table views currently require a connection.
+Saved Table views require a connection. Open a page or record and choose
+**Edit document** to edit its supported rich-text blocks through your Space
+permissions. Each save checks access and the saved revision on the server.
+If another author saves first, your unsaved text stays in the open editor so
+you can copy it before reopening the latest version. Editing requires a
+connection. Use the standard Web build for other view layouts, live
+collaborative editing, and operations outside this preview.
 
 **Tsuzunowa is in alpha.** `v0.2.0-alpha.3` provides matched, versioned
 `linux/amd64` container images for the self-hosted Web client and API.

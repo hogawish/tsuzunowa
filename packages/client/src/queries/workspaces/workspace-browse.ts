@@ -9,6 +9,7 @@ export const browseNodeSchema = z.object({
   id: z.string(),
   kind: z.enum(['space', 'folder', 'page', 'database', 'record']),
   name: z.string().nullable(),
+  canEdit: z.boolean().optional(),
 });
 
 export const browseListSchema = z.object({

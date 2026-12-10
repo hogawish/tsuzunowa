@@ -10,9 +10,11 @@ import {
   type DatabaseViewAttributes,
   type Message,
   type NodeAttributes,
+  type RichTextContent,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { browseChildrenQuery } from '@colanode/server/lib/browse';
+import { createDocument } from '@colanode/server/lib/documents';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
 
 import { buildTestApp } from '../helpers/app';
@@ -76,6 +78,114 @@ const fixture = async () => {
     device,
   };
 };
+
+it('saves only the opened editable document and rejects stale or revoked saves', async () => {
+  const f = await fixture();
+  const space = generateId(IdType.Space);
+  const page = generateId(IdType.Page);
+  const databaseId = generateId(IdType.Database);
+  const record = generateId(IdType.Record);
+  const textId = generateId(IdType.Block);
+  const file = generateId(IdType.File);
+  const spaceAttributes = {
+    type: 'space' as const,
+    name: 'Editable Space',
+    visibility: 'private' as const,
+    collaborators: { [f.member.id]: 'editor' as const },
+  };
+  await f.putNode(space, space, spaceAttributes);
+  await f.putNode(page, space, {
+    type: 'page',
+    parentId: space,
+    name: 'Editable page',
+  });
+  await f.putNode(databaseId, space, {
+    type: 'database',
+    parentId: page,
+    name: 'Editable database',
+    fields: {},
+  });
+  await f.putNode(record, space, {
+    type: 'record',
+    parentId: databaseId,
+    databaseId,
+    fields: {},
+  });
+  const text = (parentId: string, value: string): RichTextContent => ({
+    type: 'rich_text',
+    blocks: {
+      [textId]: {
+        id: textId,
+        parentId,
+        index: 'a0',
+        type: 'paragraph',
+        content: [{ type: 'text', text: value }],
+      },
+    },
+  });
+  const original = text(page, 'Original title-independent body');
+  original.blocks[file] = {
+    id: file,
+    parentId: page,
+    index: 'a1',
+    type: 'file',
+  };
+  expect(
+    await createDocument({
+      nodeId: page,
+      workspaceId: f.workspace.id,
+      userId: f.member.id,
+      content: original,
+    })
+  ).toBeTruthy();
+  const readBody = (id: string) =>
+    app.inject({
+      url: `/client/v1/workspaces/${f.workspace.id}/bodies/${id}/snapshot?view=content`,
+      headers: f.headers,
+    });
+  const save = (id: string, revision: string | null, value: string) =>
+    app.inject({
+      method: 'PATCH',
+      url: f.prefix + '/' + id + '/body',
+      headers: f.headers,
+      payload: { revision, content: text(id, value) },
+    });
+  expect((await f.get('/' + page)).json()).toMatchObject({ canEdit: true });
+  expect((await f.get('/' + record)).json()).toMatchObject({ canEdit: true });
+  const before = (await readBody(page)).json();
+  const recordSave = await save(record, null, 'Record body');
+  expect(recordSave.statusCode).toBe(200);
+  expect((await readBody(record)).json().content).toEqual(
+    text(record, 'Record body')
+  );
+
+  const edits = await Promise.all([
+    save(page, before.revision, 'First writer'),
+    save(page, before.revision, 'Second writer'),
+  ]);
+  expect(edits.map((result) => result.statusCode).sort()).toEqual([200, 409]);
+  const winner = edits.findIndex((result) => result.statusCode === 200);
+  const current = (await readBody(page)).json();
+  expect(current.content.blocks[textId]).toEqual(
+    text(page, winner === 0 ? 'First writer' : 'Second writer').blocks[textId]
+  );
+  expect(current.content.blocks[file]).toEqual(original.blocks[file]);
+  expect(current.revision).toBe(edits[winner]!.json().revision);
+
+  await database
+    .updateTable('nodes')
+    .set({
+      attributes: JSON.stringify({
+        ...spaceAttributes,
+        collaborators: { [f.member.id]: 'viewer' },
+      }),
+    })
+    .where('id', '=', space)
+    .execute();
+  expect((await f.get('/' + page)).json().canEdit).toBeUndefined();
+  expect((await save(page, current.revision, 'Denied')).statusCode).toBe(404);
+  expect((await readBody(page)).json()).toEqual(current);
+});
 
 it('notifies an on-demand reader of changes without subscribing to content', async () => {
   const own = await fixture();
