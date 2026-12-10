@@ -1,10 +1,22 @@
-# Contributing to Colanode
+<!-- Modified by hogawish: adapt the contribution guide for Tsuzunowa. -->
 
-Thanks for taking the time to contribute! Colanode is an open-source, local-first collaboration platform with web, desktop, and server components. We welcome bug reports, feature requests, docs improvements, and code contributions.
+# Contributing to Tsuzunowa
+
+Thanks for contributing! Tsuzunowa is an independently maintained fork of
+[Colanode](https://github.com/colanode/colanode). See [FORK.md](FORK.md) for the
+project's origins and how it has evolved.
 
 ## Before you start
 
-Before making any significant changes, please open an issue to discuss the proposal. Talking through changes early helps keep the contribution process smooth for everyone.
+Report Tsuzunowa bugs and propose changes in
+[Tsuzunowa Issues](https://github.com/hogawish/tsuzunowa/issues). For a bug report,
+include the version or commit, steps to reproduce, and what you expected to
+happen. For significant changes you plan to submit to Tsuzunowa, please discuss
+the approach early in an issue or a draft pull request. See the
+[roadmap](https://github.com/hogawish/tsuzunowa/issues/1) for current priorities.
+
+For suspected vulnerabilities, follow the private reporting instructions in
+[SECURITY.md](SECURITY.md).
 
 ## Ways to contribute
 
@@ -13,33 +25,39 @@ Before making any significant changes, please open an issue to discuss the propo
 - Improve documentation
 - Submit code changes
 
-## Development setup (quick pointers)
+## Development setup
 
-See the main [README.md](README.md) for full local setup details:
+Use the Node.js version in [`.node-version`](.node-version) and run `npm ci`
+from the repository root. The install generates or copies emoji and icon assets
+into the apps. Commit changes to the source assets and tooling.
 
-- Root setup: `npm install`
-- Server: `apps/server` (uses Postgres + Redis; Docker Compose is provided)
-- Web: `apps/web`
-- Desktop: `apps/desktop`
-- Mobile: `apps/mobile` (experimental; not ready for production use)
-- Scripts: see [scripts/README.md](scripts/README.md) for emojis, icons, and seed data
-
-Notes:
-
-- `npm install` runs a `postinstall` step that generates/copies emoji and icon assets into the apps.
-- These generated asset outputs are intentionally ignored by git; please don’t add them to commits (focus on source changes under `scripts/` instead).
+See the [development section](README.md#development) for the monorepo layout and
+the [server guide](apps/server/README.md#quick-start-local-dev) for local
+PostgreSQL and Redis setup. The [Docker preview guide](docs/node26-preview.md)
+covers building and running the Web and API together with fresh test data.
 
 ## Tests
 
-Currently we don't have any tests. If you change behavior, please include clear manual verification steps in your PR description and run `npm run build` when relevant before opening a PR.
+Run the relevant checks from the repository root.
+
+```sh
+npm run test -w @colanode/web -- --run
+npm run test -w @colanode/server
+```
+
+The server tests use Testcontainers and need a running Docker daemon.
+For changes that need manual verification, describe the steps and results in
+your PR.
 
 ## Pull request process
 
-- Fork the repo and branch from `main`.
+- Fork `hogawish/tsuzunowa`, create a branch from `main`, and open a pull
+  request against `main`.
 - Keep PRs focused and scoped to a single change when possible.
 - Update or add docs if your change affects usage or setup.
 - For UI changes, include screenshots or a short video.
 
 ## License
 
-By contributing, you agree that your contributions are licensed under the Apache 2.0 License (see `LICENSE`).
+By contributing, you agree that your contributions are licensed under the
+[Apache License, Version 2.0](LICENSE).
