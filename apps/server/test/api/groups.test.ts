@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
 
 import {
@@ -14,6 +14,7 @@ import {
   FileStatus,
   getNodeModel,
 } from '@colanode/core';
+import type { SynchronizerInputMessage } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { createDocument } from '@colanode/server/lib/documents';
@@ -23,6 +24,7 @@ import {
 } from '@colanode/server/lib/groups';
 import { createNode, updateNode } from '@colanode/server/lib/nodes';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
+import { DocumentUpdateSynchronizer } from '@colanode/server/synchronizers/document-updates';
 import { NodeUpdatesSynchronizer } from '@colanode/server/synchronizers/node-updates';
 
 import { buildTestApp } from '../helpers/app';
@@ -762,5 +764,102 @@ describe('workspace groups', () => {
       'editor'
     );
     expect(extractNodeRole(root, 'member', { root: 'viewer' })).toBe('editor');
+  });
+
+  it('discards an older document window when a new cursor supersedes its pending delivery', async () => {
+    const f = await fixture();
+    const space = await createSpaceNode({
+      workspaceId: f.workspace.id,
+      userId: f.owner.id,
+    });
+    const emitter = new EventEmitter();
+    const sent: string[] = [];
+    Object.assign(emitter, {
+      send: (data: string) => sent.push(JSON.parse(data).items[0].cursor),
+      close: () => {},
+    });
+    const socket = new SocketConnection(
+      {
+        id: 'document-race',
+        accountId: f.ownerAccount.id,
+        deviceId: f.ownerDevice.device.id,
+        client: {
+          ip: '127.0.0.1',
+          platform: 'test',
+          version: 'test',
+          type: 'web',
+        },
+      },
+      emitter as unknown as WebSocket,
+      () => {}
+    );
+    const request = (cursor: string) =>
+      (
+        socket as unknown as {
+          handleSynchronizerInput: (
+            input: SynchronizerInputMessage
+          ) => Promise<void>;
+        }
+      ).handleSynchronizerInput({
+        type: 'synchronizer.input',
+        id: 'documents',
+        userId: f.owner.id,
+        cursor,
+        input: { type: 'document.updates', rootId: space },
+      });
+    const event = {
+      type: 'document.update.created' as const,
+      documentId: 'document',
+      rootId: space,
+      workspaceId: f.workspace.id,
+    };
+    const output = (cursor: string) => ({
+      type: 'synchronizer.output' as const,
+      id: 'documents',
+      userId: f.owner.id,
+      items: [
+        {
+          cursor,
+          data: {
+            id: 'update',
+            documentId: 'document',
+            data: '',
+            revision: cursor,
+            createdBy: f.owner.id,
+            createdAt: new Date().toISOString(),
+            mergedUpdates: null,
+          },
+        },
+      ],
+    });
+    let resume!: () => void;
+    const held = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+    const fetch = vi
+      .spyOn(DocumentUpdateSynchronizer.prototype, 'fetchData')
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(output('101'));
+    const fetchOnEvent = vi
+      .spyOn(DocumentUpdateSynchronizer.prototype, 'fetchDataFromEvent')
+      .mockImplementationOnce(async () => {
+        await held;
+        return output('1');
+      });
+    try {
+      await request('0');
+      const pendingEvent = socket.handleEvent(event);
+      expect(fetchOnEvent).toHaveBeenCalledTimes(1);
+      await request('100');
+      resume();
+      await pendingEvent;
+      expect(sent).toEqual(['101']);
+      await socket.handleEvent(event);
+      expect(fetchOnEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      resume();
+      fetch.mockRestore();
+      fetchOnEvent.mockRestore();
+    }
   });
 });
