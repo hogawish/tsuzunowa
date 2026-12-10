@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { sha256 } from 'js-sha256';
 import ms from 'ms';
 
@@ -80,9 +81,9 @@ export class Synchronizer<TInput extends SynchronizerInput> {
 
   public async init() {
     this.cursor = await this.fetchCursor();
+    this.initialized = true;
     this.initConsumer();
     this.eventLoop.start();
-    this.initialized = true;
   }
 
   private ping() {
@@ -94,40 +95,53 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   }
 
   private handleMessage(message: Message) {
-    if (message.type === 'synchronizer.output' && message.id === this.id) {
+    if (
+      this.initialized &&
+      !this.destroyed &&
+      this.status !== 'processing' &&
+      message.type === 'synchronizer.output' &&
+      message.id === this.id
+    ) {
       this.processing = this.sync(message as SynchronizerOutputMessage<TInput>);
     }
   }
 
   private async sync(message: SynchronizerOutputMessage<TInput>) {
-    if (this.destroyed || message.id !== this.id) {
-      return;
-    }
-
-    if (this.status === 'processing') {
-      return;
-    }
-
     this.status = 'processing';
     let lastCursor: string | null = null;
+    let failed = false;
 
     try {
       for (const item of message.items) {
         if (this.destroyed) break;
+        if (BigInt(item.cursor) <= BigInt(lastCursor ?? this.cursor)) continue;
         await this.processor(item.data);
         lastCursor = item.cursor;
       }
     } catch (error) {
       debug(`Error consuming items: ${error}`);
-    } finally {
-      if (!this.destroyed && lastCursor !== null) {
-        this.cursor = lastCursor;
-        await this.saveCursor(lastCursor);
-      }
-
-      this.status = 'idle';
-      this.initConsumer();
+      console.warn(
+        `Failed to apply ${this.input.type} synchronization. Retrying.`
+      );
+      failed = true;
     }
+    try {
+      if (!this.destroyed && lastCursor !== null) {
+        await this.saveCursor(lastCursor);
+        this.cursor = await this.fetchCursor();
+      }
+    } catch (error) {
+      debug(`Error saving cursor: ${error}`);
+      console.warn(
+        `Failed to save ${this.input.type} synchronization progress. Retrying.`
+      );
+      failed = true;
+    } finally {
+      this.status = 'idle';
+    }
+    if (this.destroyed) return;
+    if (failed || lastCursor === null) this.eventLoop.trigger();
+    else this.initConsumer();
   }
 
   private initConsumer() {
@@ -159,7 +173,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   private async fetchCursor() {
     const cursor = await this.workspace.database
       .selectFrom('cursors')
-      .select('value')
+      .select(sql<string>`cast(value as text)`.as('value'))
       .where('key', '=', this.cursorKey)
       .executeTakeFirst();
 
@@ -175,10 +189,10 @@ export class Synchronizer<TInput extends SynchronizerInput> {
         created_at: new Date().toISOString(),
       })
       .onConflict((eb) =>
-        eb.column('key').doUpdateSet({
-          value: cursor,
-          updated_at: new Date().toISOString(),
-        })
+        eb
+          .column('key')
+          .doUpdateSet({ value: cursor, updated_at: new Date().toISOString() })
+          .where('cursors.value', '<', cursor)
       )
       .execute();
   }
