@@ -472,29 +472,45 @@ export async function applyPlan(
     operations++;
   }
 
-  const nextBodyUpdate = db.prepare(
-    'SELECT u.rowid row_id, u.position, u.payload, n.path FROM body_updates u JOIN nodes n ON n.id=u.node_id WHERE u.saved=0 ORDER BY u.rowid LIMIT 1'
+  // Updates are batched in rowid order. The server applies a batch in order,
+  // so the positions of one document stay in sequence.
+  const nextBodyUpdates = db.prepare(
+    'SELECT u.rowid row_id, u.position, u.payload, n.path FROM body_updates u JOIN nodes n ON n.id=u.node_id WHERE u.saved=0 ORDER BY u.rowid LIMIT ?'
   );
   const markSaved = db.prepare('UPDATE body_updates SET saved=1 WHERE rowid=?');
   while (!shouldStop()) {
-    const row = nextBodyUpdate.get() as
-      | { row_id: number; position: number; payload: string; path: string }
-      | undefined;
-    if (!row) break;
-    const mutation = JSON.parse(row.payload) as BodyMutation;
-    const [result] = await client.mutate([mutation]);
-    if (result?.status !== 200 && result?.status !== 201)
-      throw new Error(
-        'Could not save update ' +
-          (row.position + 1) +
-          ' for ' +
-          row.path +
-          ' (status ' +
-          result?.status +
-          '). Resume with the same checkpoint.'
+    const rows = nextBodyUpdates.all(
+      Math.min(batchSize, maxOperations - operations)
+    ) as { row_id: number; position: number; payload: string; path: string }[];
+    if (!rows.length) break;
+    const mutations: BodyMutation[] = [];
+    let bytes = 0;
+    for (const row of rows) {
+      const size = Buffer.byteLength(row.payload);
+      assert(
+        size <= MUTATION_LIMIT,
+        'An update exceeds the server mutation size: ' + row.path
       );
-    markSaved.run(row.row_id);
-    operations++;
+      if (bytes + size > MUTATION_LIMIT) break;
+      mutations.push(JSON.parse(row.payload) as BodyMutation);
+      bytes += size;
+    }
+    const results = await client.mutate(mutations);
+    for (const [index, result] of results.entries()) {
+      const row = rows[index]!;
+      if (result.status !== 200 && result.status !== 201)
+        throw new Error(
+          'Could not save update ' +
+            (row.position + 1) +
+            ' for ' +
+            row.path +
+            ' (status ' +
+            result.status +
+            '). Resume with the same checkpoint.'
+        );
+      markSaved.run(row.row_id);
+      operations++;
+    }
   }
   return operations;
 }

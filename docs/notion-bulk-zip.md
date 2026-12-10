@@ -80,7 +80,9 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
   planning, uploads the referenced attachments with TUS, and writes the
   page and record bodies. A large body is saved as a series of bounded
   updates to its original destination ID. Each accepted update is
-  checkpointed. The same ID map is reused for every batch, so links
+  checkpointed. Node creations and body updates are sent in batches of
+  `batchSize`, bounded by the 8 MiB request cap, so a large import spends far
+  fewer requests against the server's per-device rate limit. The same ID map is reused for every batch, so links
   across batches open the imported target. The recorded IDs and writes allow
   a subsequent run to resume.
 - **Status** reports completed nodes, documents, and uploads between runs.
