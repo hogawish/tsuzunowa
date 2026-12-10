@@ -8,6 +8,7 @@ import {
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMetadata } from '@colanode/client/lib/mappers';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
+import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
 import { CollaborationService } from '@colanode/client/services/workspaces/collaboration-service';
 import { DocumentService } from '@colanode/client/services/workspaces/document-service';
 import { FileService } from '@colanode/client/services/workspaces/file-service';
@@ -39,6 +40,8 @@ export class WorkspaceService {
   public readonly synchronizer: SyncService;
   public readonly radar: RadarService;
   public readonly nodeCounters: NodeCountersService;
+  public readonly readOnDemand: boolean;
+  public readonly browseCache: BrowseCache;
 
   private readonly workspaceFilesCleanJobScheduleId: string;
 
@@ -47,11 +50,15 @@ export class WorkspaceService {
 
     this.workspace = workspace;
     this.account = account;
+    this.readOnDemand =
+      account.app.meta.workspaceReadMode === 'on-demand' &&
+      account.server.server.attributes.workspaceBrowse === true;
 
     this.database = account.app.kysely.build<WorkspaceDatabaseSchema>({
       path: account.app.path.workspaceDatabase(this.workspace.userId),
       readonly: false,
     });
+    this.browseCache = new BrowseCache(this.database);
 
     this.nodes = new NodeService(this);
     this.nodeInteractions = new NodeInteractionService(this);
@@ -101,6 +108,12 @@ export class WorkspaceService {
 
   public async init() {
     await this.migrate();
+    // Account sign-in and workspace settings still use the existing client.
+    // Workspace content arrives only through the page and list requests.
+    if (this.readOnDemand) {
+      await this.browseCache.init();
+      return;
+    }
     await this.collaborations.init();
     await this.synchronizer.init();
     await this.radar.init();

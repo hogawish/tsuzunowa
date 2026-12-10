@@ -30,6 +30,7 @@ COPY ../../apps/web apps/web
 COPY ../../tsconfig.base.json ./
 
 # Build packages
+ARG VITE_WORKSPACE_READ_MODE
 RUN npm run build -w @colanode/core && \
     npm run build -w @colanode/crdt && \
     npm run build -w @colanode/client && \

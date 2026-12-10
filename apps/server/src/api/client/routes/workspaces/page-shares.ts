@@ -16,6 +16,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { SelectNode } from '@colanode/server/data/schema';
+import { eventBus } from '@colanode/server/lib/event-bus';
 import { updateDocument } from '@colanode/server/lib/documents';
 import { getUserGroupGrants } from '@colanode/server/lib/groups';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
@@ -718,6 +719,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           .where('viewer_id', '=', viewerId)
           .execute();
       }
+      eventBus.publish({ type: 'workspace.updated', workspaceId });
       return {};
     }
   );

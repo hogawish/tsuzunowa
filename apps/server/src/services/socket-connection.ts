@@ -49,6 +49,7 @@ export class SocketConnection {
   private readonly socket: WebSocket;
 
   private readonly users: Map<string, SocketUser> = new Map();
+  private readonly watchedWorkspaces = new Map<string, string>();
   private readonly pendingUsers: Map<string, Promise<SocketUser | null>> =
     new Map();
 
@@ -97,6 +98,14 @@ export class SocketConnection {
 
     if (message.type === 'synchronizer.input') {
       this.handleSynchronizerInput(message);
+    } else if (
+      message.type === 'workspace.watch' &&
+      typeof message.userId === 'string' &&
+      /^[A-Za-z0-9_-]{1,30}$/.test(message.userId)
+    ) {
+      await this.watchWorkspace(message.userId).catch((error) => {
+        logger.warn(error, 'Could not watch workspace updates');
+      });
     }
   }
 
@@ -104,13 +113,23 @@ export class SocketConnection {
     if (event.type === 'account.updated') {
       this.handleAccountUpdatedEvent(event);
     } else if (event.type === 'workspace.updated') {
-      this.handleWorkspaceUpdatedEvent(event);
+      await this.handleWorkspaceUpdatedEvent(event);
     } else if (event.type === 'workspace.deleted') {
       this.handleWorkspaceDeletedEvent(event);
     } else if (event.type === 'collaboration.created') {
       this.handleCollaborationCreatedEvent(event);
     } else if (event.type === 'collaboration.updated') {
       await this.handleCollaborationUpdatedEvent(event);
+      if (
+        this.watchedWorkspaces.get(event.workspaceId) ===
+          event.collaboratorId &&
+        (await this.canNotifyWorkspaceWatcher(event.workspaceId))
+      ) {
+        this.sendMessage({
+          type: 'workspace.updated',
+          workspaceId: event.workspaceId,
+        });
+      }
     } else if (event.type === 'user.created') {
       this.handleUserCreatedEvent(event);
     } else if (event.type === 'user.updated') {
@@ -351,12 +370,15 @@ export class SocketConnection {
     });
   }
 
-  private handleWorkspaceUpdatedEvent(event: WorkspaceUpdatedEvent) {
+  private async handleWorkspaceUpdatedEvent(event: WorkspaceUpdatedEvent) {
     const socketUsers = Array.from(this.users.values()).filter(
       (user) => user.user.workspaceId === event.workspaceId
     );
 
-    if (socketUsers.length === 0) {
+    if (
+      socketUsers.length === 0 &&
+      !(await this.canNotifyWorkspaceWatcher(event.workspaceId))
+    ) {
       return;
     }
 
@@ -371,7 +393,8 @@ export class SocketConnection {
       (user) => user.user.workspaceId === event.workspaceId
     );
 
-    if (socketUsers.length === 0) {
+    const watched = this.watchedWorkspaces.delete(event.workspaceId);
+    if (socketUsers.length === 0 && !watched) {
       return;
     }
 
@@ -379,6 +402,36 @@ export class SocketConnection {
       type: 'workspace.deleted',
       accountId: this.context.accountId,
     });
+  }
+
+  private async findWatchableWorkspace(
+    userId: string
+  ): Promise<string | undefined> {
+    const member = await database
+      .selectFrom('users')
+      .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
+      .select('users.workspace_id')
+      .where('users.id', '=', userId)
+      .where('users.account_id', '=', this.context.accountId)
+      .where('users.status', '=', UserStatus.Active)
+      .where('users.role', '!=', 'none')
+      .where('workspaces.status', '=', WorkspaceStatus.Active)
+      .executeTakeFirst();
+    return member?.workspace_id;
+  }
+
+  private async watchWorkspace(userId: string): Promise<void> {
+    const workspaceId = await this.findWatchableWorkspace(userId);
+    if (workspaceId) this.watchedWorkspaces.set(workspaceId, userId);
+  }
+
+  private async canNotifyWorkspaceWatcher(
+    workspaceId: string
+  ): Promise<boolean> {
+    const userId = this.watchedWorkspaces.get(workspaceId);
+    return (
+      !!userId && (await this.findWatchableWorkspace(userId)) === workspaceId
+    );
   }
 
   private handleCollaborationCreatedEvent(event: CollaborationCreatedEvent) {

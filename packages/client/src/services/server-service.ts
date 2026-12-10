@@ -107,6 +107,8 @@ export class ServerService {
       const attributes: ServerAttributes = {
         ...this.attributes,
         sha: config.sha,
+        bodySearch: config.bodySearch,
+        workspaceBrowse: config.workspaceBrowse,
         integrations: serverIntegrationsConfigSchema.safeParse(
           config.integrations
         ).data,

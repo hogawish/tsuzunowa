@@ -273,6 +273,8 @@ export class AppService {
 
     const attributes: ServerAttributes = {
       sha: config.sha,
+      bodySearch: config.bodySearch,
+      workspaceBrowse: config.workspaceBrowse,
       integrations: serverIntegrationsConfigSchema.safeParse(
         config.integrations
       ).data,

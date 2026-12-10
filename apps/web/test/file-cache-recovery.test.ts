@@ -5,6 +5,7 @@ import { Kysely, SqliteDialect } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
+import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
 import { FileService } from '@colanode/client/services/workspaces/file-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import { WebPathService } from '@colanode/web/services/path-service';
@@ -17,6 +18,32 @@ afterEach(async () => {
   for (const db of databases.splice(0)) await db.destroy();
 });
 const png = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+
+const buildTestDatabase = (sqlite: InstanceType<typeof DatabaseSync>) => {
+  const database = new Kysely<WorkspaceDatabaseSchema>({
+    dialect: new SqliteDialect({
+      database: {
+        prepare(sql: string) {
+          const statement = sqlite.prepare(sql);
+          return {
+            reader: statement.columns().length > 0,
+            iterate: (parameters: readonly unknown[]) =>
+              statement.iterate(...(parameters as SQLInputValue[])),
+            all: (parameters: readonly unknown[]) =>
+              statement.all(...(parameters as SQLInputValue[])),
+            run: (parameters: readonly unknown[]) =>
+              statement.run(...(parameters as SQLInputValue[])),
+          };
+        },
+        close() {
+          sqlite.close();
+        },
+      },
+    }),
+  });
+  databases.push(database);
+  return database;
+};
 
 const setup = (extension: string, present: boolean) => {
   const sqlite = new DatabaseSync(':memory:');
@@ -49,28 +76,7 @@ const setup = (extension: string, present: boolean) => {
   sqlite
     .prepare('INSERT INTO local_files VALUES(?,?,?,?,?,?,?,?,?,?,?)')
     .run('photo', 'v1', originalPath, now, now, 2, 100, 0, now, null, null);
-  const database = new Kysely<WorkspaceDatabaseSchema>({
-    dialect: new SqliteDialect({
-      database: {
-        prepare(sql: string) {
-          const statement = sqlite.prepare(sql);
-          return {
-            reader: statement.columns().length > 0,
-            iterate: (parameters: readonly unknown[]) =>
-              statement.iterate(...(parameters as SQLInputValue[])),
-            all: (parameters: readonly unknown[]) =>
-              statement.all(...(parameters as SQLInputValue[])),
-            run: (parameters: readonly unknown[]) =>
-              statement.run(...(parameters as SQLInputValue[])),
-          };
-        },
-        close() {
-          sqlite.close();
-        },
-      },
-    }),
-  });
-  databases.push(database);
+  const database = buildTestDatabase(sqlite);
   const bytes = new Map<string, Uint8Array>(
     present ? [[originalPath, png]] : []
   );
@@ -104,6 +110,57 @@ const setup = (extension: string, present: boolean) => {
   const service = new FileService(workspace as unknown as WorkspaceService);
   return { service, database, bytes, addJob, originalPath, fs };
 };
+
+it('preserves pins and evicts the least recently opened body at the byte limit', async () => {
+  const database = buildTestDatabase(new DatabaseSync(':memory:'));
+  const cache = new BrowseCache(database);
+  await cache.init();
+  const text = 't'.repeat(5 * 1024 * 1024);
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(0);
+  try {
+    for (const [id, opened] of [
+      ['pin', 1],
+      ['old', 2],
+      ['recent', 3],
+      ['new', 4],
+    ] as const) {
+      clock.mockReturnValue(opened);
+      await cache.remember(
+        {
+          id,
+          kind: 'page',
+          mode: 'crdt',
+          revision: '1',
+          content: {
+            type: 'rich_text',
+            blocks: {
+              paragraph: {
+                id: 'paragraph',
+                type: 'paragraph',
+                parentId: id,
+                index: 'a0',
+                content: [{ type: 'text', text }],
+              },
+            },
+          },
+        },
+        id
+      );
+      if (id === 'pin') expect(await cache.setPinned(id, true)).toBe(true);
+    }
+    expect((await cache.list()).map((entry) => entry.id)).toEqual([
+      'pin',
+      'new',
+      'recent',
+    ]);
+    expect(await cache.getBody('old')).toBeUndefined();
+    expect((await cache.getBody('pin'))?.pinned).toBe(true);
+    await cache.forget('pin');
+    expect(await cache.getBody('pin')).toBeUndefined();
+  } finally {
+    clock.mockRestore();
+  }
+});
 
 describe('native image cache lifecycle', () => {
   it('keeps an initially visible legacy Bridge image visible after cleanup and reopen', async () => {

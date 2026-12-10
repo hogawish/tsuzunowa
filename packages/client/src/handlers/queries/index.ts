@@ -12,6 +12,7 @@ import { AccountListQueryHandler } from './accounts/accounts-list';
 import { MetadataListQueryHandler } from './apps/metadata-list';
 import { TabsListQueryHandler } from './apps/tabs-list';
 import { AvatarGetQueryHandler } from './avatars/avatar-get';
+import { BodySearchQueryHandler } from './documents/body-search';
 import { DocumentGetQueryHandler } from './documents/document-get';
 import { DocumentStateGetQueryHandler } from './documents/document-state-get';
 import { DocumentUpdatesListQueryHandler } from './documents/document-update-list';
@@ -41,6 +42,10 @@ import { ServerListQueryHandler } from './servers/server-list';
 import { UserListQueryHandler } from './users/user-list';
 import { UserSearchQueryHandler } from './users/user-search';
 import { WorkspaceListQueryHandler } from './workspaces/workspace-list';
+import {
+  WorkspaceBrowseQueryHandler,
+  WorkspaceReadModeQueryHandler,
+} from './workspaces/workspace-browse';
 
 export type QueryHandlerMap = {
   [K in keyof QueryMap]: QueryHandler<QueryMap[K]['input']>;
@@ -61,6 +66,8 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'record.field.value.count': new RecordFieldValueCountQueryHandler(app),
     'user.search': new UserSearchQueryHandler(app),
     'workspace.list': new WorkspaceListQueryHandler(app),
+    'workspace.browse': new WorkspaceBrowseQueryHandler(app),
+    'workspace.read-mode': new WorkspaceReadModeQueryHandler(app),
     'user.list': new UserListQueryHandler(app),
     'emoji.list': new EmojiListQueryHandler(app),
     'emoji.get': new EmojiGetQueryHandler(app),
@@ -75,6 +82,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'local.file.get': new LocalFileGetQueryHandler(app),
     'file.download.request.get': new FileDownloadRequestGetQueryHandler(app),
     'document.get': new DocumentGetQueryHandler(app),
+    'body.search': new BodySearchQueryHandler(app),
     'document.state.get': new DocumentStateGetQueryHandler(app),
     'document.updates.list': new DocumentUpdatesListQueryHandler(app),
     'upload.list': new UploadListQueryHandler(app),

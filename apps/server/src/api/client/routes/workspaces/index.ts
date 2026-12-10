@@ -2,7 +2,9 @@ import { FastifyPluginCallback } from 'fastify';
 
 import { accountAuthenticator } from '@colanode/server/api/client/plugins/account-auth';
 import { workspaceAuthenticator } from '@colanode/server/api/client/plugins/workspace-auth';
+import { browseRoutes } from '@colanode/server/api/client/routes/workspaces/browse';
 
+import { bodyRoutes } from './bodies';
 import { contentReviewsRoutes } from './content-reviews';
 import { fileRoutes } from './files';
 import { groupRoutes } from './groups';
@@ -29,6 +31,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(workspaceGetRoute);
       subInstance.register(workspaceUpdateRoute);
 
+      subInstance.register(bodyRoutes, { prefix: '/bodies' });
       subInstance.register(groupRoutes, { prefix: '/groups' });
       subInstance.register(contentReviewsRoutes, {
         prefix: '/content-reviews',
@@ -37,6 +40,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(pageSharesRoutes, { prefix: '/page-shares' });
       subInstance.register(userRoutes, { prefix: '/users' });
       subInstance.register(mutationsRoutes, { prefix: '/mutations' });
+      subInstance.register(browseRoutes, { prefix: '/browse' });
     },
     {
       prefix: '/:workspaceId',

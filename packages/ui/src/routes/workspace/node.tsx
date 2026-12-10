@@ -6,6 +6,7 @@ import { NodeContainer } from '@colanode/ui/components/nodes/node-container';
 import { NodeErrorContainer } from '@colanode/ui/components/nodes/node-error-container';
 import { NodeTab } from '@colanode/ui/components/nodes/node-tab';
 import { SharedPageView } from '@colanode/ui/components/pages/shared-page';
+import { WorkspaceBrowseNode } from '@colanode/ui/components/workspaces/workspace-browse';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { readBlockHash } from '@colanode/ui/lib/block-links';
 import { getWorkspaceUserId } from '@colanode/ui/routes/utils';
@@ -44,10 +45,13 @@ export const nodeRoute = createRoute({
   path: '/$nodeId',
   component: () => {
     const { nodeId } = nodeRoute.useParams();
+    const { readOnDemand } = useWorkspace();
     const hash = useRouterState({
       select: (state) =>
         state.location.maskedLocation?.hash || state.location.hash,
     });
+    if (readOnDemand)
+      return <WorkspaceBrowseNode key={nodeId} nodeId={nodeId} />;
     return isIdOfType(nodeId, IdType.Page) ? (
       <PageRoute pageId={nodeId} blockId={readBlockHash(hash)} />
     ) : (

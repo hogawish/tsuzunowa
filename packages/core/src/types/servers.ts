@@ -48,6 +48,8 @@ export const serverConfigSchema = z.object({
   pathPrefix: z.string().nullable().optional(),
   account: serverAccountConfigSchema.nullable().optional(),
   integrations: serverIntegrationsConfigSchema.optional(),
+  bodySearch: z.boolean().optional(),
+  workspaceBrowse: z.boolean().optional(),
 });
 
 export type ServerConfig = z.infer<typeof serverConfigSchema>;

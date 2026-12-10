@@ -68,6 +68,14 @@ locally with fresh test data.
 canvas, content review, and Bridge settings. Expect frequent changes to the
 Groups interface and possible changes to permission rules as the preview evolves.
 
+**On-demand reading preview:** build the Web image with
+`--build-arg VITE_WORKSPACE_READ_MODE=on-demand` and use the API from the
+same checkout. For a local Web build, set `VITE_WORKSPACE_READ_MODE=on-demand`
+when running the build. The preview reads the selected Space, page, database
+record list, and document body from the configured server. Opened documents
+are kept in a bounded offline cache. Use **Keep offline** to pin an item.
+Use the standard Web build for editing and saved database views.
+
 **Tsuzunowa is in alpha.** `v0.2.0-alpha.3` provides matched, versioned
 `linux/amd64` container images for the self-hosted Web client and API.
 Earlier source-preview tags remain available. Native desktop/mobile installers

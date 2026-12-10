@@ -91,6 +91,7 @@ export class SyncService {
   }
 
   private handleEvent(event: Event): void {
+    if (this.workspace.readOnDemand) return;
     if (
       event.type === 'collaboration.created' &&
       event.workspace.userId === this.workspace.userId

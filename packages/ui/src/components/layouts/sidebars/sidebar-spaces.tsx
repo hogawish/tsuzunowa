@@ -7,6 +7,7 @@ import { toast } from 'sonner';
 import { LocalSpaceNode } from '@colanode/client/types';
 import { extractNodeRole } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
+import { BodySearchDialog } from '@colanode/ui/components/documents/body-search-dialog';
 import { SidebarHeader } from '@colanode/ui/components/layouts/sidebars/sidebar-header';
 import { SidebarSharedPages } from '@colanode/ui/components/layouts/sidebars/sidebar-shared-pages';
 import { SpaceAdvancedFilter } from '@colanode/ui/components/spaces/space-advanced-filter';
@@ -268,7 +269,12 @@ const WorkspaceSpaces = () => {
     <div className="flex flex-col group/sidebar h-full px-2">
       <SidebarHeader
         title="Spaces"
-        actions={canCreateSpace && <SpaceCreateButton />}
+        actions={
+          <>
+            <BodySearchDialog />
+            {canCreateSpace && <SpaceCreateButton />}
+          </>
+        }
       />
       {(viewName || savedViews.length > 0) && (
         <label className="mb-2 block px-1">
