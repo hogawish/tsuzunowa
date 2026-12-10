@@ -42,6 +42,17 @@ The server reads configuration from a JSON file, or falls back to schema default
 - Values can reference `env://VAR_NAME` or `file://path/to/secret` for secrets.
 - `postgres.url` is required and defaults to `env://POSTGRES_URL`.
 
+Workspace creation defaults to `workspace.creation: "all"`. Set it to
+`"allowlist"` and set `workspace.allowedCreatorAccountIds` to an array of
+account IDs from this server. In allowlist mode, an empty array disables
+Workspace creation for everyone. Use the exact `account.id` values, which end
+in `ac`.
+
+The policy applies to the Workspace create API and to personal Workspaces
+normally provisioned on sign-in. Accounts outside the list can sign in, use
+their existing memberships, and accept invitations. A successful sign-in
+can return an empty Workspace list while the account has no memberships.
+
 ## Code map
 
 - `apps/server/src/api`: HTTP + WebSocket routes and plugins.

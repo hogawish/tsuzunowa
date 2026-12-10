@@ -22,6 +22,7 @@ export const workspaceCreateRoute: FastifyPluginCallbackZod = (
       response: {
         200: workspaceOutputSchema,
         400: apiErrorOutputSchema,
+        403: apiErrorOutputSchema,
       },
     },
     handler: async (request, reply) => {
@@ -48,6 +49,12 @@ export const workspaceCreateRoute: FastifyPluginCallbackZod = (
       }
 
       const output = await createWorkspace(account, input);
+      if (!output) {
+        return reply.code(403).send({
+          code: ApiErrorCode.WorkspaceNoAccess,
+          message: 'This account is not allowed to create workspaces.',
+        });
+      }
       return output;
     },
   });

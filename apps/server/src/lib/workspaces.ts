@@ -20,7 +20,15 @@ import { createNode } from '@colanode/server/lib/nodes';
 export const createWorkspace = async (
   account: SelectAccount,
   input: WorkspaceCreateInput
-): Promise<WorkspaceOutput> => {
+): Promise<WorkspaceOutput | null> => {
+  const { creation, allowedCreatorAccountIds } = config.workspace;
+  if (
+    creation === 'allowlist' &&
+    !allowedCreatorAccountIds.includes(account.id)
+  ) {
+    return null;
+  }
+
   const date = new Date();
   const workspaceId = generateId(IdType.Workspace);
   const userId = generateId(IdType.User);
@@ -164,7 +172,7 @@ export const createWorkspace = async (
 
 export const createDefaultWorkspace = async (
   account: SelectAccount
-): Promise<WorkspaceOutput> => {
+): Promise<WorkspaceOutput | null> => {
   const input: WorkspaceCreateInput = {
     name: `${account.name}'s Workspace`,
     description: 'This is your personal workspace.',
