@@ -9,7 +9,8 @@
     "generate:emojis": "tsx src/emojis/index.ts",
     "generate:icons": "tsx src/icons/index.ts",
     "seed": "tsx src/seed/index.ts",
-    "notion:bulk": "tsx notion-bulk/cli.ts"
+    "notion:bulk": "tsx notion-bulk/cli.ts",
+    "test:notion-bulk": "tsx --test \"notion-bulk/*.test.ts\""
   },
   "devDependencies": {
     "@colanode/core": "*",

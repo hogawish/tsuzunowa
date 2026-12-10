@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { Readable } from 'node:stream';
 import { tmpdir } from 'node:os';
@@ -269,4 +270,159 @@ test('a fresh attachment is not probed before it is created', async (t) => {
     assert.equal(saved.location, tus + '/upload');
     assert.equal(saved.hash.length, 64);
   });
+});
+
+test('attachment upload resumes from its persisted intent and server offset', async (t) => {
+  const env = process.env;
+  process.env = { ...env, TSUZUNOWA_MIGRATION_TOKEN: 'fixture-session' };
+  t.after(() => {
+    process.env = env;
+  });
+
+  const fileId = 'attachmentid';
+  const path = 'Doc/image.png';
+  const content = Buffer.from('attachment bytes');
+  const hash = createHash('sha256').update(content).digest('hex');
+  const workspace = '/client/v1/workspaces/' + target.workspaceId;
+  const download = workspace + '/files/' + fileId;
+  const tus = download + '/tus';
+  const archive = new Map([
+    [
+      path,
+      { size: content.length, stream: async () => Readable.from([content]) },
+    ],
+  ]);
+
+  for (const scenario of [
+    'creation',
+    'partial PATCH',
+    'final PATCH',
+  ] as const) {
+    await t.test('lost response after ' + scenario, async (caseTest) => {
+      const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-bulk-resume-'));
+      caseTest.after(() => rm(temporary, { recursive: true, force: true }));
+
+      let uploaded = Buffer.alloc(0);
+      let postCount = 0;
+      let interrupted = false;
+      const seen: string[] = [];
+      caseTest.mock.method(
+        globalThis,
+        'fetch',
+        async (input: URL, options: RequestInit) => {
+          const method = options.method ?? 'GET';
+          assert.equal(input.origin, target.apiUrl);
+          if (input.pathname === '/config')
+            return Response.json({ ...config, pathPrefix: null });
+          if (input.pathname === workspace + '/')
+            return Response.json({
+              id: target.workspaceId,
+              user: { id: target.userId },
+            });
+          if (input.pathname === workspace + '/page-shares/' + target.parentId)
+            return Response.json({ canEdit: true });
+
+          seen.push(method + ' ' + input.pathname);
+          if (input.pathname === tus && method === 'POST') {
+            assert.equal(++postCount, 1, 'do not recreate the server upload');
+            if (scenario === 'creation') {
+              interrupted = true;
+              throw new Error('response lost');
+            }
+            return new Response(null, {
+              status: 201,
+              headers: { location: tus },
+            });
+          }
+          if (input.pathname === download && method === 'GET')
+            return uploaded.length === content.length
+              ? new Response(uploaded)
+              : new Response(null, { status: 404 });
+          if (input.pathname === tus && method === 'HEAD') {
+            assert.equal(postCount, 1);
+            return new Response(null, {
+              headers: { 'upload-offset': String(uploaded.length) },
+            });
+          }
+          assert.equal(input.pathname, tus);
+          assert.equal(method, 'PATCH');
+          assert.equal(
+            new Headers(options.headers).get('upload-offset'),
+            String(uploaded.length)
+          );
+          assert(options.body instanceof Uint8Array);
+          const bytes = Buffer.from(options.body);
+          assert.deepEqual(bytes, content.subarray(uploaded.length));
+          if (!interrupted) {
+            uploaded =
+              scenario === 'partial PATCH' ? bytes.subarray(0, 5) : bytes;
+            interrupted = true;
+            throw new Error('response lost');
+          }
+          uploaded = Buffer.concat([uploaded, bytes]);
+          return new Response(null, {
+            status: 204,
+            headers: { 'upload-offset': String(uploaded.length) },
+          });
+        }
+      );
+
+      const apply = () =>
+        withCheckpoint(temporary, (db) =>
+          withClient(target, true, (client) =>
+            applyPlan(db, client, archive, 25, () => false)
+          )
+        );
+      const readFile = () =>
+        withCheckpoint(temporary, async (db) =>
+          db
+            .prepare(
+              'SELECT upload_started, location, hash, verified FROM files WHERE id=?'
+            )
+            .get(fileId)
+        );
+      await withCheckpoint(temporary, async (db) => {
+        db.prepare(
+          'INSERT INTO files (id,owner,path,size) VALUES (?,?,?,?)'
+        ).run(fileId, 'ownerid', path, content.length);
+      });
+      await assert.rejects(apply, /response lost/);
+      assert.deepEqual(
+        { ...(await readFile()) },
+        {
+          upload_started: 1,
+          location: scenario === 'creation' ? null : tus,
+          hash: null,
+          verified: 0,
+        }
+      );
+
+      seen.length = 0;
+      assert.equal(await apply(), 1);
+      assert.deepEqual(
+        seen,
+        scenario === 'final PATCH'
+          ? ['GET ' + download]
+          : [
+              'GET ' + download,
+              'HEAD ' + tus,
+              'PATCH ' + tus,
+              'GET ' + download,
+            ]
+      );
+      assert.deepEqual(uploaded, content);
+      assert.deepEqual(
+        { ...(await readFile()) },
+        {
+          upload_started: 1,
+          location: scenario === 'creation' ? null : tus,
+          hash,
+          verified: 1,
+        }
+      );
+      seen.length = 0;
+      assert.equal(await apply(), 0);
+      assert.deepEqual(seen, []);
+    });
+  }
 });
