@@ -15,7 +15,10 @@ import {
 import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
-import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
+import {
+  chatPolicyAllowsNode,
+  nodeOutsideConversations,
+} from '@colanode/server/lib/chat-policy';
 import { config } from '@colanode/server/lib/config';
 import { getUserGroupGrants, strongestRole } from '@colanode/server/lib/groups';
 import { mapNode } from '@colanode/server/lib/nodes';
@@ -36,6 +39,7 @@ export type BodySnapshot = {
   revision: string | null;
   content: RichTextContent | null;
   state: string | null;
+  offlineAllowed: boolean;
 };
 
 export const withBodyRead = <Result>(
@@ -203,7 +207,13 @@ export const readBodySnapshot = (
   withBodyRead(
     async (trx): Promise<BodySnapshot | 'too-large' | 'unavailable' | null> => {
       const readable = await readableBodies(trx, workspace);
-      const node = await readable?.where('n.id', '=', id).executeTakeFirst();
+      const offlineAllowed = config.chat.enabled
+        ? nodeOutsideConversations(sql.ref('n.id'), workspace.id)
+        : sql<boolean>`true`;
+      const node = await readable
+        ?.select(offlineAllowed.as('offlineAllowed'))
+        .where('n.id', '=', id)
+        .executeTakeFirst();
       if (!node || (node.type !== 'page' && node.type !== 'record'))
         return null;
 
@@ -214,6 +224,7 @@ export const readBodySnapshot = (
         revision: null,
         content: null,
         state: null,
+        offlineAllowed: node.offlineAllowed,
       };
       const document = await trx
         .selectFrom('documents')

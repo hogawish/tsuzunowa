@@ -5,13 +5,10 @@ import { config } from '@colanode/server/lib/config';
 
 const maxAncestryNodes = 128;
 
-// Supplement the caller's ACL check for an existing, persisted node.
-export const chatPolicyAllowsNode = (
+export const nodeOutsideConversations = (
   nodeId: Expression<string> | string,
   workspaceId: Expression<string> | string
 ): RawBuilder<boolean> => {
-  if (config.chat.enabled) return sql<boolean>`true`;
-
   // A blocked or missing parent prevents the walk from reaching the Space.
   // The depth bound also handles cycles without trusting root_id or node_paths.
   return sql<boolean>`exists (
@@ -32,6 +29,15 @@ export const chatPolicyAllowsNode = (
     select 1 from chat_policy_path where parent_id is null and kind = 'space'
   )`;
 };
+
+// Supplement the caller's ACL check for an existing, persisted node.
+export const chatPolicyAllowsNode = (
+  nodeId: Expression<string> | string,
+  workspaceId: Expression<string> | string
+): RawBuilder<boolean> =>
+  config.chat.enabled
+    ? sql<boolean>`true`
+    : nodeOutsideConversations(nodeId, workspaceId);
 
 export const canReadChatNode = async (
   workspaceId: string,

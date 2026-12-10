@@ -448,6 +448,7 @@ it('filters conversations before browse and search pagination while preserving P
     const fullContentOnly = await snapshot(page, ownerHeaders, '?view=content');
     expect(fullPage.statusCode).toBe(200);
     expect(fullPage.json()).toMatchObject({ id: page, mode: 'crdt' });
+    expect(fullContentOnly.json().offlineAllowed).toBe(true);
     expect(String(fullPage.json().revision)).toMatch(/^\d+$/);
     expect(new YDoc(fullPage.json().state).getObject()).toEqual(
       fullPage.json().content
@@ -466,8 +467,13 @@ it('filters conversations before browse and search pagination while preserving P
       [page, otherPage, inChat, inChannel, record].sort()
     );
     for (const id of [inChat, inChannel, record]) {
-      expect((await snapshot(id, ownerHeaders)).json().mode).toBe('crdt');
-      expect((await snapshot(id)).statusCode).toBe(200);
+      expect((await snapshot(id, ownerHeaders)).json()).toMatchObject({
+        mode: 'crdt',
+        offlineAllowed: false,
+      });
+      const shared = await snapshot(id, readerHeaders, '?view=content');
+      expect(shared.statusCode).toBe(200);
+      expect(shared.json().offlineAllowed).toBe(false);
       expect((await get(`/browse/${id}`)).statusCode).toBe(200);
     }
 

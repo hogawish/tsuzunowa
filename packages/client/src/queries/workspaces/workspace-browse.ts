@@ -18,6 +18,7 @@ export const browseBodySchema = z.object({
   mode: z.enum(['crdt', 'shared']),
   revision: z.string().regex(/^\d+$/).nullable(),
   content: richTextContentSchema.nullable(),
+  offlineAllowed: z.boolean().optional(),
 });
 
 export type BrowseNode = z.infer<typeof browseNodeSchema>;
@@ -33,6 +34,8 @@ export type WorkspaceBrowseQueryInput = {
   type: 'workspace.browse';
   userId: string;
   offline?: boolean;
+  // Cache key for the displayed policy. Authorization always uses the server.
+  serverChatEnabled?: boolean;
 } & (
   | { operation: 'list'; parentId?: string; cursor?: string }
   | { operation: 'node'; nodeId: string }

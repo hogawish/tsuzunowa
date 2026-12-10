@@ -115,6 +115,13 @@ export class WorkspaceService {
     );
   }
 
+  public get requiresVerifiedOfflineBody(): boolean {
+    return (
+      this.account.server.server.attributes.chatEnabled !== undefined ||
+      this.account.socket.chatEnabled === false
+    );
+  }
+
   public async canReadCachedNode(nodeId: string): Promise<boolean> {
     if (this.chatEnabled) return true;
     const scope = await this.database
