@@ -5,7 +5,7 @@ import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promis
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { generateNKeysBetween } from 'fractional-indexing';
-import { API_TREE_VERSION, notionId } from './source.mjs';
+import { API_TREE_VERSION, UNAVAILABLE_DATABASE, notionId } from './source.mjs';
 import { stableId } from './database.mjs';
 
 export const hash = (text) => createHash('sha256').update(text).digest('hex');
@@ -219,6 +219,7 @@ export async function planMigration({ output, root, rootKind, target, mode, read
   await mkdir(join(output, 'pages'), { recursive: true, mode: 0o700 });
   const inventory = [];
   const databases = new Map();
+  const unavailableDatabases = new Map();
   const differences = {};
   const referenced = new Map();
   async function readSource(id, entry) {
@@ -240,6 +241,7 @@ export async function planMigration({ output, root, rootKind, target, mode, read
       }
     }
     for (const reason of new Set(page.differences)) differences[reason] = (differences[reason] ?? 0) + 1;
+    for (const database of page.unavailableDatabases ?? []) unavailableDatabases.set(database.id, database);
     await saveJson(cachePath(output, id), page);
     if (page.database) databases.set(id, { database: page.database });
     inventory.push({ id, parent, ...(kind !== 'page' && { kind }),
@@ -252,17 +254,19 @@ export async function planMigration({ output, root, rootKind, target, mode, read
     if (seen.has(id)) insideLinks += count;
     else outsideLinks += count;
   }
-  const plan = { runId, config, inventory, differences, insideLinks, outsideLinks };
+  const plan = { runId, config, inventory, differences, insideLinks, outsideLinks,
+    ...(unavailableDatabases.size && { unavailableDatabases: [...unavailableDatabases.values()] }) };
   await saveJson(path, plan);
   return planSummary(plan);
 }
 
 const planSummary = (plan) => ({ pages: plan.inventory.filter(({ kind }) => !kind).length,
-  ...(plan.inventory.some(({ kind }) => kind === 'database') && {
+  ...((plan.unavailableDatabases?.length || plan.inventory.some(({ kind }) => kind === 'database')) && {
     databases: plan.inventory.filter(({ kind }) => kind === 'database').length,
     records: plan.inventory.filter(({ kind }) => kind === 'record').length,
     views: plan.inventory.reduce((count, entry) => count + (entry.views ?? 0), 0),
   }),
+  ...(plan.unavailableDatabases?.length && { unavailableDatabases: plan.unavailableDatabases.length }),
   insideLinks: plan.insideLinks, outsideLinks: plan.outsideLinks,
   differences: plan.differences, destination: pageUrl(plan.config.target, plan.config.target.parentId) });
 
@@ -567,6 +571,9 @@ export async function transfer({ output, root, rootKind, target, bridge, apply, 
     destinationUrl: links[id].destinationUrl, fidelity: links[id].differences.length ? 'differences' : 'checked',
     reasons: links[id].differences, details: links[id].details ?? [],
   }));
+  for (const { id, title, sourceUrl, reason } of plan.unavailableDatabases ?? [])
+    ledger.push({ kind: 'database', sourceId: id, title, sourceUrl, destinationUrl: null,
+      fidelity: 'differences', reasons: [UNAVAILABLE_DATABASE], details: [{ code: UNAVAILABLE_DATABASE, setting: reason }] });
   let ledgerUrl;
   if (target.ledgerParentId) {
     assert(!Object.values(links).some(({ id }) => id === target.ledgerParentId), 'Place the ledger outside the imported tree');

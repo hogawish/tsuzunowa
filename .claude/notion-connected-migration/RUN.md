@@ -39,6 +39,8 @@ The two connected variants write through Tsuzunowa Bridge. The imported copy use
 
 For a database URL, set `"sourceType": "database"` in the run configuration. From a page, the runner follows owned child databases, including databases nested in toggles, callouts and original synced blocks. It places these databases under the corresponding Tsuzunowa page and records unsupported block formatting. It uses a read-only query for the complete first data source and fetches each record body. A linked database with a different data-source owner becomes a Notion link and is recorded as `linked-database`. Ordinary links and synced-block references leave their source targets out of scope. If a database has additional data sources, the ledger records each skipped view and why.
 
+If Notion returns an empty `data_sources` list for a child database, planning continues. The parent retains a link to the original database. The summary reports the number under `unavailableDatabases`, and the list of the same name in `output/plan.json` shows the database, its containing page or block, and the reason. These databases have no destination in the migration ledger. If the selected root is itself a database with no data source, planning stops so you can check the original database and its migration connection.
+
 [Notion connection setup](https://developers.notion.com/guides/notion-api/quick-start) · [Notion request limits](https://developers.notion.com/reference/request-limits) · [Notion view settings](https://developers.notion.com/guides/data-apis/working-with-views)
 
 If you use a local environment file, set `NOTION_MIGRATION_TOKEN` and `TSUZUNOWA_MIGRATION_BRIDGE_KEY` as separate `NAME=value` lines. Use the actual token and key only in that local file. The API plan uses the Notion token. Apply and verify use the Bridge key.
@@ -114,6 +116,8 @@ Review the destination and its readers, counts and content differences before ap
 `insideLinks` counts links to Notion pages in the migration. `outsideLinks` counts links to other Notion pages. Supported links to other websites keep their original URLs and sit outside these counts.
 
 If a Notion API token expires, update it locally and rerun `plan-api` with the same configuration and output directory. It reuses completed page snapshots. If a plugin session ends, use the same `snapshotDirectory` and ask the next session to resume from `status`. Run `apply` again to continue an interrupted write. A new `verify` rechecks the tree from the start.
+
+If you changed Notion access after a plan completed, use a new output directory to preview the source again. A completed plan keeps the original snapshot.
 
 For a rejected create (`401` or `403`), resolve the credential or access problem, then rerun `apply` with the same output directory. After a lost response, the script looks for the temporary page name in the destination. If the result is ambiguous, inspect the destination before retrying or starting a new import. A leftover lock file contains the process ID. Remove it only after the migration process has ended.
 

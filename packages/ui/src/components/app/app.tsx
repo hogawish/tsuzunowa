@@ -1,6 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { DndProvider } from 'react-dnd';
+import { toast } from 'sonner';
 
 import { AppType } from '@colanode/client/types';
 import { AppProvider } from '@colanode/ui/components/app/app-provider';
@@ -15,6 +16,21 @@ interface AppProps {
 
 export const App = ({ type }: AppProps) => {
   const queryClientRef = useRef<QueryClient>(buildQueryClient());
+
+  useEffect(() => {
+    const subscription = window.eventBus.subscribe((event) => {
+      if (event.type === 'sync.blocked') {
+        toast.error(`Synchronization paused in ${event.workspaceName}`, {
+          id: event.streamId,
+          description: 'Reconnect or reopen the app to retry.',
+          duration: Infinity,
+        });
+      } else if (event.type === 'sync.blocked.cleared') {
+        toast.dismiss(event.streamId);
+      }
+    });
+    return () => window.eventBus.unsubscribe(subscription);
+  }, []);
 
   return (
     <QueryClientProvider client={queryClientRef.current}>

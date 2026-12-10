@@ -8,6 +8,7 @@ import { normalizeMcpDatabase } from './mcp-database.mjs';
 const uuid = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 const notionUrlId = /(?:^|[-/])([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i;
 export const API_TREE_VERSION = 1;
+export const UNAVAILABLE_DATABASE = 'database-source-unavailable';
 
 export function notionId(value) {
   if (typeof value !== 'string') return null;
@@ -90,9 +91,11 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
       (sourceBlockId && parent?.type === 'block_id' && notionId(parent.block_id) === sourceBlockId);
     assert(database.object === 'database' && notionId(database.id) === id && !database.in_trash &&
       !database.archived && inScope, 'Notion returned a database outside its planned parent page or block');
-    const sources = database.data_sources ?? [];
+    const sources = database.data_sources;
+    assert(Array.isArray(sources), 'Notion returned an invalid data source list');
+    if (!sources.length) return { database, unavailable: true };
     const dataSourceId = notionId(sources[0]?.id);
-    assert(dataSourceId, 'Notion returned a database without an accessible data source');
+    assert(dataSourceId, 'Notion returned an invalid data source ID');
     const source = await get('/data_sources/' + dataSourceId);
     const ownerId = notionId(source.parent?.database_id);
     assert(source.object === 'data_source' && notionId(source.id) === dataSourceId && ownerId,
@@ -101,9 +104,11 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
   }
 
   async function readDatabase(id, pageId, sourceBlockId) {
-    const { database, source, dataSourceId, linked } = databaseMetadata.get(id) ??
+    const { database, source, dataSourceId, linked, unavailable } = databaseMetadata.get(id) ??
       await inspectDatabase(id, pageId, sourceBlockId);
     databaseMetadata.delete(id);
+    assert(!unavailable,
+      'The selected database has no accessible data source. Check the original database and its Notion connection.');
     assert(!linked, 'Select the original database instead of a linked database view');
     const details = [];
     if (database.data_sources.length > 1)
@@ -166,6 +171,7 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
     const differences = new Set();
     let record;
     const details = [];
+    const unavailableDatabases = [];
     if (kind === 'record') {
       assert(notionId(page.parent?.data_source_id) === parentPage?.database?.dataSourceId,
         'Notion returned a record outside its planned data source');
@@ -185,6 +191,16 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
           assert(database, 'Notion returned an invalid child database ID');
           const sourceBlockId = depth > 0 ? blockId : undefined;
           const metadata = await inspectDatabase(database, id, sourceBlockId);
+          if (metadata.unavailable) {
+            const title = data.title || 'Untitled database';
+            const url = safeLink(metadata.database.url);
+            const sourceUrl = notionId(url) === database ? url : 'https://www.notion.so/' + database;
+            differences.add(UNAVAILABLE_DATABASE);
+            unavailableDatabases.push({ id: database, parentId: id, ...(sourceBlockId && { sourceBlockId }),
+              title, sourceUrl, reason: 'empty-data-sources' });
+            body.push({ runs: [{ text: title, href: sourceUrl }] });
+            continue;
+          }
           if (metadata.linked) {
             const title = data.title || 'Linked database view';
             differences.add('linked-database');
@@ -245,6 +261,7 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
     await collect(id);
     return { title, url: safeLink(page.url) ?? 'https://www.notion.so/' + id,
       children: pages, body, differences: [...differences], apiTreeVersion: API_TREE_VERSION,
+      ...(unavailableDatabases.length && { unavailableDatabases }),
       ...(entities.length && { entities }), ...(record && { record }), ...(details.length && { details }) };
   };
 }

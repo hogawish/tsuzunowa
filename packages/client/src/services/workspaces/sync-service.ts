@@ -55,6 +55,12 @@ export class SyncService {
 
   constructor(workspaceService: WorkspaceService) {
     this.workspace = workspaceService;
+    const documentSyncScheduler =
+      this.workspace.account.app.documentSyncScheduler;
+    const syncDocumentUpdate =
+      this.workspace.documents.syncServerDocumentUpdate.bind(
+        this.workspace.documents
+      );
     this.syncHandlers = {
       users: this.workspace.users.syncServerUser.bind(this.workspace.users),
       collaborations:
@@ -74,9 +80,12 @@ export class SyncService {
       nodeTombstones: this.workspace.nodes.syncServerNodeDelete.bind(
         this.workspace.nodes
       ),
-      documentUpdates: this.workspace.documents.syncServerDocumentUpdate.bind(
-        this.workspace.documents
-      ),
+      documentUpdates: documentSyncScheduler
+        ? async (data) => {
+            await syncDocumentUpdate(data);
+            return documentSyncScheduler.afterUpdate();
+          }
+        : syncDocumentUpdate,
     };
     eventBus.subscribe(this.handleEvent.bind(this));
   }

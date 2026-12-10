@@ -213,6 +213,71 @@ test('a linked database stays a Notion link, even if Notion lists its block as a
   assert(page.body.some(({ runs }) => runs.some(({ href }) => href === notion(linkedDatabase))));
 });
 
+test('a page plan lists each database with no data sources and continues with its healthy sibling', async (t) => {
+  const output = await fixtureDirectory(t);
+  const unavailableIds = ['b'.repeat(32), 'c'.repeat(32)];
+  const fixture = nestedDatabaseFixture();
+  let includeHealthyDatabase = true;
+  async function request(input, options) {
+    const { pathname, searchParams } = new URL(input);
+    if (pathname === '/v1/blocks/' + fixture.container + '/children') {
+      const original = await fixture.request(input, options).then((response) => response.json());
+      const unavailable = unavailableIds.map((id) => block('child_database', { title: 'Untitled' }, id));
+      original.results = includeHealthyDatabase ? [...unavailable, ...original.results] : unavailable;
+      return json(original);
+    }
+    const id = unavailableIds.find((id) => pathname === '/v1/databases/' + id);
+    if (id)
+      return json({ object: 'database', id, url: notion(id), parent: { type: 'block_id', block_id: fixture.container },
+        data_sources: [] });
+    assert(!unavailableIds.some((id) => pathname.includes(id) || searchParams.get('database_id') === id),
+      'Skipped databases must not be queried for contents or views');
+    return fixture.request(input, options);
+  }
+  const readPage = createNotionReader('fixture', { request });
+  const args = { output, root: rootId, target };
+  const plan = await planMigration({ ...args, mode: 'api', readPage });
+  assert.deepEqual([plan.databases, plan.records, plan.views, plan.outsideLinks, plan.unavailableDatabases],
+    [1, 4, 2, 2, 2]);
+  assert.equal(plan.differences['database-source-unavailable'], 1);
+  const expected = unavailableIds.map((id) => ({
+    id, parentId: rootId, sourceBlockId: fixture.container, title: 'Untitled',
+    sourceUrl: notion(id), reason: 'empty-data-sources',
+  }));
+  const saved = await readJson(join(output, 'plan.json'));
+  assert.deepEqual(saved.unavailableDatabases, expected);
+  assert(!saved.inventory.some(({ id }) => unavailableIds.includes(id)));
+  const page = await readJson(join(output, 'pages', rootId + '.json'));
+  for (const { sourceUrl } of expected)
+    assert(page.body.some(({ runs }) => runs.some(({ href }) => href === sourceUrl)));
+  const status = await migrationStatus(args);
+  assert.equal(status.phase, 'ready-to-apply');
+  assert.equal(status.unavailableDatabases, 2);
+  await assert.rejects(transfer({ ...args, apply: true, bridge: () => assert.fail('Unexpected Bridge call') }),
+    /Review the plan differences/);
+  await assert.rejects(planMigration({ ...args, output: await fixtureDirectory(t), root: unavailableIds[0],
+    rootKind: 'database', mode: 'api', readPage }), /selected database has no accessible data source/i);
+
+  includeHealthyDatabase = false;
+  const mock = bridgeFixture();
+  const withoutHealthy = { ...args, output: await fixtureDirectory(t), bridge: mock.bridge };
+  const pageOnly = await planMigration({ ...withoutHealthy, mode: 'api', readPage });
+  assert.deepEqual([pageOnly.databases, pageOnly.records, pageOnly.views, pageOnly.unavailableDatabases], [0, 0, 0, 2]);
+  await transfer({ ...withoutHealthy, apply: true, allowDifferences: true });
+  assert.equal((await transfer({ ...withoutHealthy, apply: false })).verified, 1);
+  assert.deepEqual(mock.counters(), { creates: 1, patches: 1 });
+  const [{ document }] = mock.pages.values();
+  const hrefs = Object.values(document.content.blocks).flatMap(({ content }) =>
+    content.flatMap(({ marks }) => (marks ?? []).filter(({ type }) => type === 'link').map(({ attrs }) => attrs.href)));
+  assert.deepEqual(hrefs, unavailableIds.map(notion));
+  const ledger = await readJson(join(withoutHealthy.output, 'migration-ledger.json'));
+  assert.deepEqual(ledger.filter(({ kind }) => kind === 'database'), expected.map(({ id, title, sourceUrl, reason }) => ({
+    kind: 'database', sourceId: id, title, sourceUrl, destinationUrl: null, fidelity: 'differences',
+    reasons: ['database-source-unavailable'],
+    details: [{ code: 'database-source-unavailable', setting: reason }],
+  })));
+});
+
 test('actual Notion MCP state uses property names and retains board rules', async (t) => {
   const output = await fixtureDirectory(t);
   const sourceUrl = 'collection://' + 'b'.repeat(32);
