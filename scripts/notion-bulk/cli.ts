@@ -58,20 +58,26 @@ function write(value: unknown) {
 
 async function main() {
   const [action, path, ...flags] = process.argv.slice(2);
-  const limit = flags[0]?.match(/^--max-operations=([1-9]\d*)$/)?.[1];
+  const limitFlag = flags.find((flag) => flag.startsWith('--max-operations='));
+  const limit = limitFlag?.match(/^--max-operations=([1-9]\d*)$/)?.[1];
+  const deferFlag = '--defer-upload-verification';
+  const deferUploadVerification = flags.includes(deferFlag);
   if (
     !path ||
     !['plan', 'apply', 'status', 'verify'].includes(action ?? '') ||
     (flags.length &&
       !(
         action === 'apply' &&
-        flags.length === 1 &&
-        limit &&
-        Number.isSafeInteger(Number(limit))
+        new Set(flags).size === flags.length &&
+        flags.every(
+          (flag) =>
+            flag === deferFlag ||
+            (flag === limitFlag && limit && Number.isSafeInteger(Number(limit)))
+        )
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify /absolute/path/to/run.json [--max-operations=N]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification]'
     );
   }
 
@@ -191,7 +197,8 @@ async function main() {
             archive,
             batchSize,
             () => interrupted,
-            limit ? Number(limit) : undefined
+            limit ? Number(limit) : undefined,
+            deferUploadVerification
           )
         )
       );

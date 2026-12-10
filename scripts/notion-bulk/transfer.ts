@@ -226,7 +226,8 @@ class Client {
   async upload(
     row: PlannedFile,
     file: ArchiveFile,
-    onLocation: (location: string) => void
+    onLocation: (location: string) => void,
+    deferVerification: boolean
   ) {
     const tus = this.base + '/files/' + row.id + '/tus';
     const version = { 'tus-resumable': '1.0.0' };
@@ -265,9 +266,8 @@ class Client {
       onLocation(location);
     };
 
-    // A checkpoint without a location means no upload was ever created for this
-    // attachment, so there is nothing on the server to read back or resume.
-    if (!row.location) {
+    // A persisted intent can exist without a Location if the POST response was lost.
+    if (!row.upload_started && !row.location) {
       await create();
     } else {
       const completed = await this.download(row.id);
@@ -278,7 +278,7 @@ class Client {
           expected,
           'Completed attachment differs from the ZIP: ' + row.path
         );
-        return expected;
+        return { hash: expected, verified: true };
       }
       const head = await this.request(location, {
         method: 'HEAD',
@@ -297,6 +297,7 @@ class Client {
     let bytes = 0;
     const chunk = Buffer.allocUnsafe(FILE_UPLOAD_PART_SIZE);
     let filled = 0;
+    let completedWithPatch = false;
     async function* chunks() {
       for await (const value of await file.stream()) {
         const source = Buffer.from(value);
@@ -343,12 +344,15 @@ class Client {
         'Unexpected TUS response offset'
       );
       offset = next;
+      completedWithPatch = next === row.size;
     }
     assert(
       bytes === row.size && offset === row.size,
       'Attachment size mismatch: ' + row.path
     );
     const expected = hash.digest('hex');
+    if (deferVerification && completedWithPatch)
+      return { hash: expected, verified: false };
     const readback = await this.download(row.id);
     assert(readback, 'The attachment is not available for readback.');
     assert.equal(
@@ -356,7 +360,7 @@ class Client {
       expected,
       'Attachment SHA-256 mismatch: ' + row.path
     );
-    return expected;
+    return { hash: expected, verified: true };
   }
 }
 
@@ -419,7 +423,8 @@ export async function applyPlan(
   archive: ReadonlyMap<string, ArchiveFile>,
   batchSize: number,
   stop: () => boolean,
-  maxOperations = Infinity
+  maxOperations = Infinity,
+  deferUploadVerification = false
 ) {
   let operations = 0;
   const shouldStop = () => stop() || operations >= maxOperations;
@@ -465,7 +470,10 @@ export async function applyPlan(
   const nextFile = db.prepare(
     'SELECT * FROM files WHERE hash IS NULL ORDER BY rowid LIMIT 1'
   );
-  const saveHash = db.prepare('UPDATE files SET hash=? WHERE id=?');
+  const startUpload = db.prepare(
+    'UPDATE files SET upload_started=1 WHERE id=?'
+  );
+  const saveHash = db.prepare('UPDATE files SET hash=?, verified=? WHERE id=?');
   const saveLocation = db.prepare('UPDATE files SET location=? WHERE id=?');
   while (!shouldStop()) {
     const file = nextFile.get() as PlannedFile | undefined;
@@ -475,10 +483,14 @@ export async function applyPlan(
       source && source.size === file.size,
       'Attachment changed in ZIP: ' + file.path
     );
-    const hash = await client.upload(file, source, (location) =>
-      saveLocation.run(location, file.id)
+    startUpload.run(file.id);
+    const { hash, verified } = await client.upload(
+      file,
+      source,
+      (location) => saveLocation.run(location, file.id),
+      deferUploadVerification
     );
-    saveHash.run(hash, file.id);
+    saveHash.run(hash, Number(verified), file.id);
     operations++;
   }
 
@@ -541,8 +553,10 @@ export function progress(db: DatabaseSync) {
       'SELECT count(*) bodyUpdates, coalesce(sum(saved),0) bodyUpdatesSaved FROM body_updates'
     )
     .get()!;
-  const { attachments, uploaded } = db
-    .prepare('SELECT count(*) attachments, count(hash) uploaded FROM files')
+  const { attachments, uploaded, attachmentsVerified } = db
+    .prepare(
+      'SELECT count(*) attachments, count(hash) uploaded, coalesce(sum(verified),0) attachmentsVerified FROM files'
+    )
     .get()!;
   return {
     nodes,
@@ -553,6 +567,9 @@ export function progress(db: DatabaseSync) {
     bodyUpdatesSaved,
     attachments,
     uploaded,
+    attachmentsVerified,
+    attachmentsPendingVerification:
+      Number(uploaded) - Number(attachmentsVerified),
     complete:
       nodes === created && documents === saved && attachments === uploaded,
   };
@@ -660,5 +677,6 @@ export async function verifyPlan(
     );
     counts.attachments++;
   }
+  db.exec('UPDATE files SET verified=1');
   return counts;
 }

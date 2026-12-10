@@ -21,6 +21,7 @@ export type PlannedFile = {
   size: number;
   location: string | null;
   hash: string | null;
+  upload_started: number;
 };
 
 export async function withCheckpoint<T>(
@@ -68,6 +69,20 @@ export async function withCheckpoint<T>(
         INSERT INTO body_updates (node_id, position, payload, saved)
           SELECT id, 0, body, saved FROM nodes WHERE body IS NOT NULL ORDER BY rowid;
         PRAGMA user_version = 2;
+        COMMIT;
+      `);
+    }
+    if (user_version === 0 || user_version === 2) {
+      // Older versions did not journal the POST. Only the first pending
+      // attachment could have been in flight.
+      db.exec(`
+        BEGIN;
+        ALTER TABLE files ADD COLUMN upload_started INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE files ADD COLUMN verified INTEGER NOT NULL DEFAULT 0;
+        UPDATE files SET verified=1 WHERE hash IS NOT NULL;
+        UPDATE files SET upload_started=1
+          WHERE rowid=(SELECT rowid FROM files WHERE hash IS NULL ORDER BY rowid LIMIT 1);
+        PRAGMA user_version = 3;
         COMMIT;
       `);
     }

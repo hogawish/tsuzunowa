@@ -105,6 +105,12 @@ test('keeps saved and pending updates when opening a first-preview checkpoint', 
       b: paragraph('b', 'Still pending', 'a0', 'pending'),
     }).updates[0]!;
     insert.run('pending', 'B.html', 'root', '{}', JSON.stringify(pending), 0);
+    original.exec(`
+      CREATE TABLE files (id TEXT PRIMARY KEY, owner TEXT, path TEXT, size INTEGER, location TEXT, hash TEXT);
+      INSERT INTO files VALUES ('done', 'root', 'done.png', 10, '/saved', 'old-sha');
+      INSERT INTO files VALUES ('inflight', 'root', 'inflight.png', 10, NULL, NULL);
+      INSERT INTO files VALUES ('fresh', 'root', 'fresh.png', 10, NULL, NULL);
+    `);
     original.close();
 
     for (let pass = 0; pass < 2; pass++) {
@@ -117,6 +123,19 @@ test('keeps saved and pending updates when opening a first-preview checkpoint', 
             .all()
             .map(({ saved }) => saved),
           [1, 0]
+        );
+        assert.deepEqual(
+          db
+            .prepare(
+              'SELECT verified, upload_started FROM files ORDER BY rowid'
+            )
+            .all()
+            .map(({ verified, upload_started }) => [verified, upload_started]),
+          [
+            [1, 0],
+            [0, 1],
+            [0, 0],
+          ]
         );
       });
     }

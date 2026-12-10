@@ -100,6 +100,27 @@ that lock file. After a forced stop, a `zip-parts-*` directory inside the run
 directory may hold incomplete scratch copies. You can remove those copies
 before retrying. Keep the SQLite checkpoint.
 
+### Defer attachment readback
+
+By default, `apply` reads each uploaded attachment back and checks its SHA-256
+immediately. To move this check to the final `verify`, use:
+
+```sh
+node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts apply /absolute/private/location/run.json --defer-upload-verification
+```
+
+The CLI still checks the uploaded byte count and records the source SHA-256.
+`uploaded` counts transferred attachments, `attachmentsVerified` counts
+attachments whose downloaded SHA-256 matched, and
+`attachmentsPendingVerification` counts transferred attachments awaiting
+that check. Run `verify` after applying to check every attachment's contents.
+
+To resume, use the same ZIP, configuration, and run directory, with the flag
+again to defer checks on the remaining uploads. The flag can be combined with
+`--max-operations=N`. If a TUS creation response was lost, the CLI checks the
+existing upload before attempting another creation. Existing checkpoints
+upgrade in place.
+
 The CLI pauses when the API returns a rate-limit response. Full verification
 reads every imported document and original attachment, so plan time for a
 large migration and its readback.
