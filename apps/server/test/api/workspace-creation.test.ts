@@ -12,9 +12,13 @@ import {
   ApiErrorCode,
   IdType,
   generateId,
+  getNodeModel,
+  MutationStatus,
+  type WorkspaceRole,
   type LoginSuccessOutput,
   type WorkspaceOutput,
 } from '@colanode/core';
+import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
 import { workspaceConfigSchema } from '@colanode/server/lib/config/workspace';
@@ -34,6 +38,10 @@ import {
 const app = buildTestApp();
 const originalWorkspaceConfig = config.workspace;
 const password = 'Synthetic-password-123';
+const defaultSpaceCreation = {
+  spaceCreation: 'members',
+  allowedSpaceCreatorUserIds: [],
+};
 
 beforeAll(async () => {
   await app.ready();
@@ -73,11 +81,13 @@ describe('workspace creation configuration', () => {
     expect(workspaceConfigSchema.parse(undefined)).toEqual({
       creation: 'all',
       allowedCreatorAccountIds: [],
+      ...defaultSpaceCreation,
     });
     expect(workspaceConfigSchema.parse({ maxFileSize: '1024' })).toEqual({
       maxFileSize: '1024',
       creation: 'all',
       allowedCreatorAccountIds: [],
+      ...defaultSpaceCreation,
     });
   });
 
@@ -86,10 +96,15 @@ describe('workspace creation configuration', () => {
     const creation = 'allowlist';
     expect(
       workspaceConfigSchema.parse({ creation, allowedCreatorAccountIds: [id] })
-    ).toEqual({ creation, allowedCreatorAccountIds: [id] });
+    ).toEqual({
+      creation,
+      allowedCreatorAccountIds: [id],
+      ...defaultSpaceCreation,
+    });
     expect(workspaceConfigSchema.parse({ creation })).toEqual({
       creation,
       allowedCreatorAccountIds: [],
+      ...defaultSpaceCreation,
     });
   });
 
@@ -101,6 +116,8 @@ describe('workspace creation configuration', () => {
       { allowedCreatorAccountIds: ['owner@example.invalid'] },
       { allowedCreatorAccountIds: [generateId(IdType.User)] },
       { allowedCreatorAccountIds: [generateId(IdType.Account) + ' '] },
+      { spaceCreation: 'admin' },
+      { allowedSpaceCreatorUserIds: [generateId(IdType.Account)] },
     ];
     for (const value of invalid)
       expect(workspaceConfigSchema.safeParse(value).success).toBe(false);
@@ -150,6 +167,13 @@ describe('managed Workspace creation', () => {
     const session = await login(denied.email);
     expect(session.account.id).toBe(denied.id);
     expect(session.workspaces).toEqual([]);
+    const capabilities = await app.inject({
+      method: 'GET',
+      url: '/client/v1/accounts/creation-capabilities',
+      headers: buildAuthHeader(session.token),
+    });
+    expect(capabilities.statusCode).toBe(200);
+    expect(capabilities.json()).toEqual({ createWorkspace: false });
     const response = await postWorkspace(session.token);
     expect(response.statusCode).toBe(403);
     expect(response.json()).toMatchObject({
@@ -221,4 +245,125 @@ describe('managed Workspace creation', () => {
     ]);
     expect((await postWorkspace(session.token)).statusCode).toBe(403);
   });
+});
+
+describe('managed Space creation', () => {
+  it.each([
+    ['members', 'collaborator', false, true],
+    ['admins', 'collaborator', false, false],
+    ['admins', 'admin', false, true],
+    ['allowlist', 'owner', false, false],
+    ['allowlist', 'collaborator', true, true],
+    ['allowlist', 'guest', true, false],
+  ] as const)(
+    '%s policy evaluates the %s role and explicit grants before writing',
+    async (spaceCreation, role, grant, expected) => {
+      const account = await createAccount();
+      const workspace = await createWorkspace({ createdBy: account.id });
+      const user = await createUser({
+        workspaceId: workspace.id,
+        account,
+        role: role as WorkspaceRole,
+      });
+      const { token } = await createDevice({ accountId: account.id });
+      config.workspace = workspaceConfigSchema.parse({
+        spaceCreation,
+        allowedSpaceCreatorUserIds: grant ? [user.id] : [],
+      });
+      const headers = buildAuthHeader(token);
+      const base = `/client/v1/workspaces/${workspace.id}`;
+      const capabilities = await app.inject({
+        method: 'GET',
+        url: base + '/creation-capabilities',
+        headers,
+      });
+      expect(capabilities.statusCode).toBe(200);
+      expect(capabilities.json()).toEqual({ createSpace: expected });
+
+      const mutationsUrl = base + '/mutations';
+      const id = generateId(IdType.Space);
+      const updateId = generateId(IdType.Update);
+      const createdAt = new Date().toISOString();
+      const document = new YDoc();
+      document.update(getNodeModel('space').attributesSchema, {
+        type: 'space',
+        name: 'Managed Space',
+        visibility: 'private',
+        collaborators: { [user.id]: 'admin' },
+      });
+      const response = await app.inject({
+        method: 'POST',
+        url: mutationsUrl,
+        headers,
+        payload: {
+          mutations: [
+            {
+              type: 'node.create',
+              id: generateId(IdType.Mutation),
+              createdAt,
+              data: {
+                nodeId: id,
+                updateId,
+                createdAt,
+                data: document.getEncodedState(),
+              },
+            },
+          ],
+        },
+      });
+      expect(response.statusCode).toBe(200);
+      expect(response.json().results[0].status).toBe(
+        expected ? MutationStatus.CREATED : MutationStatus.FORBIDDEN
+      );
+      const stored = await database
+        .selectFrom('nodes')
+        .select('id')
+        .where('id', '=', id)
+        .executeTakeFirst();
+      const update = await database
+        .selectFrom('node_updates')
+        .select('id')
+        .where('id', '=', updateId)
+        .executeTakeFirst();
+      expect(!!stored).toBe(expected);
+      expect(!!update).toBe(expected);
+
+      if (spaceCreation === 'admins' && role === 'collaborator') {
+        const parentId = await createSpaceNode({
+          workspaceId: workspace.id,
+          userId: user.id,
+        });
+        const pageId = generateId(IdType.Page);
+        const page = new YDoc();
+        page.update(getNodeModel('page').attributesSchema, {
+          type: 'page',
+          name: 'Existing Space work',
+          parentId,
+        });
+        const withinExistingSpace = await app.inject({
+          method: 'POST',
+          url: mutationsUrl,
+          headers,
+          payload: {
+            mutations: [
+              {
+                type: 'node.create',
+                id: generateId(IdType.Mutation),
+                createdAt,
+                data: {
+                  nodeId: pageId,
+                  updateId: generateId(IdType.Update),
+                  createdAt,
+                  data: page.getEncodedState(),
+                },
+              },
+            ],
+          },
+        });
+        expect(withinExistingSpace.json().results[0].status).toBe(
+          MutationStatus.CREATED
+        );
+      }
+    }
+  );
 });

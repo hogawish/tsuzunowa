@@ -23,6 +23,7 @@ import {
 import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
+import { useQuery } from '@colanode/ui/hooks/use-query';
 import {
   buildSpaceViewLink,
   matchesAdvancedSpaceFilter,
@@ -187,8 +188,17 @@ const WorkspaceSpaces = () => {
   };
 
   const visitsNamespace = spaceVisitsNamespace(workspace.userId);
-  const canCreateSpace =
+  const canCreateSpaceByRole =
     workspace.role !== 'guest' && workspace.role !== 'none';
+  const spaceCreation = useQuery(
+    {
+      type: 'creation.capability',
+      accountId: workspace.accountId,
+      userId: workspace.userId,
+    },
+    { enabled: canCreateSpaceByRole, retry: false }
+  );
+  const canCreateSpace = canCreateSpaceByRole && spaceCreation.data === true;
 
   const spaceListQuery = useLiveQuery(
     (q) =>

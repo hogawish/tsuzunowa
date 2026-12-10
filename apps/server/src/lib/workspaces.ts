@@ -13,6 +13,7 @@ import {
   generateWelcomePageBlocks,
 } from '@colanode/server/lib/blocks';
 import { config } from '@colanode/server/lib/config';
+import { canCreateWorkspace } from '@colanode/server/lib/creation-policy';
 import { createDocument } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { createNode } from '@colanode/server/lib/nodes';
@@ -21,13 +22,7 @@ export const createWorkspace = async (
   account: SelectAccount,
   input: WorkspaceCreateInput
 ): Promise<WorkspaceOutput | null> => {
-  const { creation, allowedCreatorAccountIds } = config.workspace;
-  if (
-    creation === 'allowlist' &&
-    !allowedCreatorAccountIds.includes(account.id)
-  ) {
-    return null;
-  }
+  if (!canCreateWorkspace(account.id)) return null;
 
   const date = new Date();
   const workspaceId = generateId(IdType.Workspace);

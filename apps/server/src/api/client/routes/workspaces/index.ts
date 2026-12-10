@@ -3,6 +3,7 @@ import { FastifyPluginCallback } from 'fastify';
 import { accountAuthenticator } from '@colanode/server/api/client/plugins/account-auth';
 import { workspaceAuthenticator } from '@colanode/server/api/client/plugins/workspace-auth';
 import { browseRoutes } from '@colanode/server/api/client/routes/workspaces/browse';
+import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 
 import { bodyRoutes } from './bodies';
 import { contentReviewsRoutes } from './content-reviews';
@@ -27,6 +28,9 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
     (subInstance) => {
       subInstance.register(workspaceAuthenticator);
 
+      subInstance.get('/creation-capabilities', (request) => ({
+        createSpace: canCreateSpace(request.workspace),
+      }));
       subInstance.register(workspaceDeleteRoute);
       subInstance.register(workspaceGetRoute);
       subInstance.register(workspaceUpdateRoute);

@@ -16,6 +16,7 @@ import {
   UpdateNodeMutationData,
 } from '@colanode/core';
 import { decodeState, YDoc } from '@colanode/crdt';
+import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 import { database } from '@colanode/server/data/database';
 import {
   CreateCollaboration,
@@ -358,6 +359,9 @@ export const createNodeFromMutation = async (
 
   const ydoc = new YDoc(mutation.data);
   const attributes = ydoc.getObject<NodeAttributes>();
+  if (attributes.type === 'space' && !canCreateSpace(workspace)) {
+    return MutationStatus.FORBIDDEN;
+  }
   const model = getNodeModel(attributes.type);
 
   let parentId: string | null = null;

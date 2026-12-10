@@ -53,6 +53,19 @@ normally provisioned on sign-in. Accounts outside the list can sign in, use
 their existing memberships, and accept invitations. A successful sign-in
 can return an empty Workspace list while the account has no memberships.
 
+Configure Space creation independently with `workspace.spaceCreation`.
+
+| Value               | Who can create a Space                                                                                            |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `members` (default) | Workspace collaborators, admins, and owners                                                                       |
+| `admins`            | Workspace admins and owners                                                                                       |
+| `allowlist`         | Workspace collaborators, admins, and owners whose membership ID appears in `workspace.allowedSpaceCreatorUserIds` |
+
+Use membership IDs ending in `us` for the Space allowlist. A membership ID
+belongs to one Workspace. The policy governs new Spaces. An allowed new
+Workspace still includes its initial Home Space and Welcome page. Existing
+Spaces continue to use their own viewing and editing permissions.
+
 ## Code map
 
 - `apps/server/src/api`: HTTP + WebSocket routes and plugins.
