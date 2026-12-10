@@ -366,7 +366,8 @@ const tryUpdateDocument = async (
 
   try {
     const result = await database.transaction().execute(async (trx) => {
-      if (input.authorize && !(await input.authorize(trx))) return null;
+      if (input.authorize && !(await input.authorize(trx, node.root_id)))
+        return null;
       const createdDocumentUpdate = await trx
         .insertInto('document_updates')
         .returningAll()

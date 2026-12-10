@@ -1,5 +1,6 @@
 import { useRef, useState } from 'react';
 
+import { MutationErrorCode } from '@colanode/client/mutations';
 import type { BrowseBody } from '@colanode/client/queries';
 import type { RichTextContent } from '@colanode/core';
 import { SharedPageDocument } from '@colanode/ui/components/pages/shared-page-document';
@@ -11,12 +12,14 @@ export const WorkspaceBrowseEditor = ({
   body,
   paused,
   pauseMessage,
+  onAccessChanged,
   onClose,
 }: {
   userId: string;
   body: BrowseBody;
   paused: boolean;
   pauseMessage: string;
+  onAccessChanged: () => void;
   onClose: () => void;
 }) => {
   const revision = useRef(body.revision);
@@ -31,7 +34,11 @@ export const WorkspaceBrowseEditor = ({
       revision: revision.current,
       content,
     });
-    if (!result.success) throw new Error(result.error.message);
+    if (!result.success) {
+      if (result.error.code === MutationErrorCode.NodeNotFound)
+        onAccessChanged();
+      throw new Error(result.error.message);
+    }
     revision.current = result.output.revision;
   };
 

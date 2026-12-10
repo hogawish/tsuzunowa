@@ -38,8 +38,9 @@ export class WorkspaceBrowseSaveHandler implements MutationHandler<WorkspaceBrow
         error instanceof HTTPError &&
         [401, 403, 404].includes(error.response.status)
       ) {
+        await workspace.browseCache.forget(input.documentId).catch(() => {});
         throw new MutationError(
-          MutationErrorCode.ApiError,
+          MutationErrorCode.NodeNotFound,
           'The server no longer allows editing this document.'
         );
       }

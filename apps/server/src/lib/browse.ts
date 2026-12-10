@@ -216,6 +216,7 @@ const resolveBrowseNode = async (
   ) {
     const canEdit =
       (node.type === 'page' || node.type === 'record') &&
+      node.root_id === space.id &&
       rows.every(
         (row) =>
           !row.published &&
@@ -288,12 +289,11 @@ export const saveBrowseDocument = async (
     userId: workspace.user.id,
     expectedRevision,
     updater: (current) => mergeSharedPageBody(documentId, current, content),
-    authorize: async (trx) => {
+    authorize: async (trx, updateRootId) => {
       const access = await getBrowseAccess(workspace, trx);
-      return (
-        access !== null &&
-        (await resolveBrowseNode(trx, access, documentId))?.canEdit === true
-      );
+      if (!access) return false;
+      const current = await resolveBrowseNode(trx, access, documentId);
+      return current?.canEdit === true && current.node.root_id === updateRootId;
     },
   });
   return revision === null

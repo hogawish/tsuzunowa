@@ -19,6 +19,9 @@ export type UpdateDocumentInput = {
   userId: string;
   workspaceId: string;
   expectedRevision?: string | null;
-  authorize?: (trx: Transaction<DatabaseSchema>) => Promise<boolean>;
+  authorize?: (
+    trx: Transaction<DatabaseSchema>,
+    updateRootId: string
+  ) => Promise<boolean>;
   updater: (content: DocumentContent) => DocumentContent | null;
 };

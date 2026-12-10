@@ -174,6 +174,21 @@ it('saves only the opened editable document and rejects stale or revoked saves',
 
   await database
     .updateTable('nodes')
+    .set({ root_id: generateId(IdType.Space) })
+    .where('id', '=', page)
+    .execute();
+  expect((await f.get('/' + page)).json().canEdit).toBeUndefined();
+  expect((await save(page, current.revision, 'Move pending')).statusCode).toBe(
+    404
+  );
+  await database
+    .updateTable('nodes')
+    .set({ root_id: space })
+    .where('id', '=', page)
+    .execute();
+
+  await database
+    .updateTable('nodes')
     .set({
       attributes: JSON.stringify({
         ...spaceAttributes,
