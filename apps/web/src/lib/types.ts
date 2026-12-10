@@ -38,6 +38,7 @@ export type BroadcastInitMessage = {
 
 export type BroadcastInitResultMessage = {
   type: 'init_result';
+  leaderId?: string;
   result: AppInitOutput;
 };
 

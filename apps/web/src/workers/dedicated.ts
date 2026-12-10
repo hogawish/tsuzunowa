@@ -20,7 +20,6 @@ import {
   BroadcastInitMessage,
   BroadcastMessage,
   BroadcastMutationMessage,
-  BroadcastQueryAndSubscribeMessage,
   BroadcastQueryMessage,
   BroadcastQueryUnsubscribeMessage,
   ColanodeWorkerApi,
@@ -33,11 +32,13 @@ import { WebPathService } from '@colanode/web/services/path-service';
 
 const windowId = generateId(IdType.Window);
 const pendingPromises = new Map<string, PendingPromise>();
+const subscriptions = new Map<string, QueryInput>();
 
 const fs = new WebFileSystem();
 const path = new WebPathService();
 let app: AppService | null = null;
 let appInitOutput: AppInitOutput | null = null;
+let leaderId: string | undefined;
 
 const broadcast = new BroadcastChannel('colanode');
 broadcast.onmessage = (event) => {
@@ -67,6 +68,7 @@ navigator.locks.request('colanode', async () => {
 
     broadcastMessage({
       type: 'init_result',
+      leaderId: windowId,
       result: appInitOutput,
     });
 
@@ -92,8 +94,18 @@ navigator.locks.request('colanode', async () => {
 
   broadcastMessage({
     type: 'init_result',
+    leaderId: windowId,
     result: appInitOutput,
   });
+
+  eventBus.subscribe((event) => {
+    broadcastMessage({
+      type: 'event',
+      windowId,
+      event,
+    });
+  });
+  restoreSubscriptions();
 
   const ids = Array.from(pendingPromises.keys());
   for (const id of ids) {
@@ -122,19 +134,58 @@ navigator.locks.request('colanode', async () => {
     pendingPromises.delete(id);
   }
 
-  eventBus.subscribe((event) => {
-    broadcastMessage({
-      type: 'event',
-      windowId,
-      event,
-    });
-  });
-
   await new Promise(() => {});
 });
 
 const broadcastMessage = (message: BroadcastMessage) => {
   broadcast.postMessage(message);
+};
+
+const restoreSubscriptions = () => {
+  const pendingKeys = new Set<string>();
+  for (const promise of pendingPromises.values()) {
+    if (promise.type === 'query_and_subscribe') {
+      pendingKeys.add(promise.key);
+    }
+  }
+
+  for (const [key, input] of subscriptions) {
+    if (pendingKeys.has(key)) continue;
+
+    void subscribeToQuery(key, input).then(
+      (result) => {
+        if (subscriptions.get(key) === input) {
+          eventBus.publish({ type: 'query.result.updated', id: key, result });
+        }
+      },
+      () => {
+        console.warn('Could not restore a live query after changing tabs.');
+      }
+    );
+  }
+};
+
+const replayPendingReads = () => {
+  for (const promise of pendingPromises.values()) {
+    if (promise.type === 'query') {
+      broadcastMessage({
+        type: 'query',
+        queryId: promise.queryId,
+        input: promise.input,
+      });
+    } else if (
+      promise.type === 'query_and_subscribe' &&
+      subscriptions.get(promise.key) === promise.input
+    ) {
+      broadcastMessage({
+        type: 'query_and_subscribe',
+        queryId: promise.queryId,
+        key: promise.key,
+        windowId,
+        input: promise.input,
+      });
+    }
+  }
 };
 
 const handleMessage = async (message: BroadcastMessage) => {
@@ -145,6 +196,7 @@ const handleMessage = async (message: BroadcastMessage) => {
 
     broadcastMessage({
       type: 'init_result',
+      leaderId: windowId,
       result: appInitOutput,
     });
   } else if (message.type === 'event') {
@@ -165,7 +217,7 @@ const handleMessage = async (message: BroadcastMessage) => {
       result,
     });
   } else if (message.type === 'query') {
-    if (!app) {
+    if (!app || appInitOutput !== 'success') {
       return;
     }
 
@@ -177,7 +229,7 @@ const handleMessage = async (message: BroadcastMessage) => {
       result,
     });
   } else if (message.type === 'query_and_subscribe') {
-    if (!app) {
+    if (!app || appInitOutput !== 'success') {
       return;
     }
 
@@ -203,6 +255,17 @@ const handleMessage = async (message: BroadcastMessage) => {
 
     app.mediator.unsubscribeQuery(message.key, message.windowId);
   } else if (message.type === 'init_result') {
+    if (
+      !appInitOutput &&
+      message.result === 'success' &&
+      message.leaderId &&
+      message.leaderId !== leaderId
+    ) {
+      leaderId = message.leaderId;
+      replayPendingReads();
+      restoreSubscriptions();
+    }
+
     const promise = pendingPromises.get('init');
     if (!promise || promise.type !== 'init') {
       return;
@@ -246,6 +309,38 @@ const waitForInit = async () => {
       throw new Error('App initialization timed out');
     }
   }
+};
+
+const subscribeToQuery: ColanodeWorkerApi['executeQueryAndSubscribe'] = async (
+  key,
+  input
+) => {
+  if (app && appInitOutput === 'success') {
+    return app.mediator.executeQueryAndSubscribe(key, windowId, input);
+  }
+
+  const queryId = generateId(IdType.Query);
+  const promise = new Promise<QueryMap[QueryInput['type']]['output']>(
+    (resolve, reject) => {
+      pendingPromises.set(queryId, {
+        type: 'query_and_subscribe',
+        queryId,
+        key,
+        windowId,
+        input,
+        resolve,
+        reject,
+      });
+    }
+  );
+  broadcastMessage({
+    type: 'query_and_subscribe',
+    queryId,
+    key,
+    windowId,
+    input,
+  });
+  return promise;
 };
 
 const api: ColanodeWorkerApi = {
@@ -346,41 +441,16 @@ const api: ColanodeWorkerApi = {
     return app.mediator.executeQuery(input);
   },
   async executeQueryAndSubscribe(key, input) {
-    if (!appInitOutput) {
-      const queryId = generateId(IdType.Query);
-      const message: BroadcastQueryAndSubscribeMessage = {
-        type: 'query_and_subscribe',
-        queryId,
-        key,
-        windowId,
-        input,
-      };
-
-      const promise = new Promise<QueryMap[QueryInput['type']]['output']>(
-        (resolve, reject) => {
-          pendingPromises.set(queryId, {
-            type: 'query_and_subscribe',
-            queryId,
-            key,
-            windowId,
-            input,
-            resolve,
-            reject,
-          });
-        }
-      );
-
-      broadcastMessage(message);
-      return promise;
-    }
-
-    if (!app || appInitOutput !== 'success') {
+    if (appInitOutput === 'reset') {
       return Promise.reject(new Error('App not initialized'));
     }
 
-    return app.mediator.executeQueryAndSubscribe(key, windowId, input);
+    subscriptions.set(key, input);
+    return subscribeToQuery(key, input);
   },
   async unsubscribeQuery(key) {
+    subscriptions.delete(key);
+
     if (!appInitOutput) {
       const message: BroadcastQueryUnsubscribeMessage = {
         type: 'query_unsubscribe',
