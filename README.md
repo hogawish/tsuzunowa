@@ -94,6 +94,9 @@ Saved database views require a connection. **New page** and **New record**
 create a child in the current Space, page, folder, or database when your role
 allows it. New records start with empty fields, so filters or grouping in a
 particular view may hide them. Use **All records** to find them.
+If creation could not be confirmed, reconnect and choose **Retry creation**.
+You can close and reopen the dialog with **Resume creation** while staying on
+the same parent page or database.
 For a populated self-hosted
 database, see [PostgreSQL indexes for on-demand navigation](docs/browse-navigation-indexes.md).
 Open a page or record and choose

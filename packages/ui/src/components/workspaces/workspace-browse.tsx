@@ -204,23 +204,22 @@ export const WorkspaceBrowseNode = ({ nodeId }: { nodeId: string }) => {
   const canEdit = online && !query.isFetching && node?.canEdit === true;
   return (
     <main className="mx-auto max-w-3xl space-y-5 px-6 py-8">
-      {node && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 empty:hidden">
+        {node && (
           <h1 className="min-w-0 break-words text-2xl font-semibold">
             {node.name ?? 'Untitled'}
           </h1>
-          {node.createChild && !openEdit && (
-            <WorkspaceBrowseCreateChild
-              key={`${userId}:${nodeId}:${node.createChild}`}
-              userId={userId}
-              parentId={nodeId}
-              parentName={node.name ?? 'Untitled'}
-              kind={node.createChild}
-              available={online && !query.isFetching}
-            />
-          )}
-        </div>
-      )}
+        )}
+        <WorkspaceBrowseCreateChild
+          key={`${userId}:${nodeId}`}
+          userId={userId}
+          parentId={nodeId}
+          parentName={node?.name ?? undefined}
+          kind={openEdit ? undefined : node?.createChild}
+          online={online}
+          checking={query.isFetching}
+        />
+      </div>
       {query.isFetching ? (
         <p role="status">Opening item…</p>
       ) : node ? (

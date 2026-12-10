@@ -88,6 +88,7 @@ export enum MutationErrorCode {
   Unknown = 'unknown',
   ApiError = 'api_error',
   DocumentSaveConflict = 'document_save_conflict',
+  NodeCreateConflict = 'node_create_conflict',
   AccountNotFound = 'account_not_found',
   AccountLoginFailed = 'account_login_failed',
   AccountRegisterFailed = 'account_register_failed',
