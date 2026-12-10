@@ -675,6 +675,7 @@ export class DocumentService {
         debug(`Failed to sync document update ${data.id}: ${error}`);
       }
     }
+    throw new Error('Document synchronization did not persist the update');
   }
 
   private async trySyncDocumentUpdate(
@@ -691,6 +692,16 @@ export class DocumentService {
       .selectAll()
       .where('id', '=', data.documentId)
       .executeTakeFirst();
+
+    // A document may be committed before the stream checkpoint is persisted.
+    // Replaying the window must leave that confirmed document intact.
+    if (
+      document &&
+      documentState &&
+      BigInt(documentState.revision) >= BigInt(data.revision)
+    ) {
+      return true;
+    }
 
     const documentUpdates = await this.workspace.database
       .selectFrom('document_updates')

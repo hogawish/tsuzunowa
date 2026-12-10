@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { sha256 } from 'js-sha256';
 import ms from 'ms';
 
@@ -14,9 +15,10 @@ import {
   Message,
 } from '@colanode/core';
 
-export type SynchronizerStatus = 'idle' | 'waiting' | 'processing';
+export type SynchronizerStatus = 'idle' | 'waiting' | 'processing' | 'blocked';
 
 const debug = createDebugger('desktop:synchronizer');
+const MAX_CONSECUTIVE_FAILURES = 5;
 
 export class Synchronizer<TInput extends SynchronizerInput> {
   private readonly id: string;
@@ -36,6 +38,9 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   private initialized: boolean = false;
   private destroyed = false;
   private processing: Promise<void> | null = null;
+  private consecutiveFailures = 0;
+  private retryTimer: ReturnType<typeof setTimeout> | undefined;
+  private blockedNotification = false;
 
   constructor(
     workspace: WorkspaceService,
@@ -66,11 +71,15 @@ export class Synchronizer<TInput extends SynchronizerInput> {
         event.type === 'account.connection.opened' &&
         event.accountId === this.workspace.account.id
       ) {
+        this.clearRetryTimer();
+        this.consecutiveFailures = 0;
+        if (this.status === 'blocked') this.status = 'idle';
         this.eventLoop.trigger();
       } else if (
         event.type === 'account.connection.closed' &&
         event.accountId === this.workspace.account.id
       ) {
+        this.clearRetryTimer();
         this.eventLoop.stop();
       }
     });
@@ -80,9 +89,9 @@ export class Synchronizer<TInput extends SynchronizerInput> {
 
   public async init() {
     this.cursor = await this.fetchCursor();
+    this.initialized = true;
     this.initConsumer();
     this.eventLoop.start();
-    this.initialized = true;
   }
 
   private ping() {
@@ -94,45 +103,105 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   }
 
   private handleMessage(message: Message) {
-    if (message.type === 'synchronizer.output' && message.id === this.id) {
+    if (
+      this.initialized &&
+      !this.destroyed &&
+      this.status !== 'processing' &&
+      this.status !== 'blocked' &&
+      this.retryTimer === undefined &&
+      message.type === 'synchronizer.output' &&
+      message.id === this.id
+    ) {
       this.processing = this.sync(message as SynchronizerOutputMessage<TInput>);
     }
   }
 
   private async sync(message: SynchronizerOutputMessage<TInput>) {
-    if (this.destroyed || message.id !== this.id) {
-      return;
-    }
-
-    if (this.status === 'processing') {
-      return;
-    }
-
     this.status = 'processing';
+    const previousCursor = this.cursor;
     let lastCursor: string | null = null;
+    let failed = false;
 
     try {
       for (const item of message.items) {
         if (this.destroyed) break;
+        if (BigInt(item.cursor) <= BigInt(lastCursor ?? this.cursor)) continue;
         await this.processor(item.data);
         lastCursor = item.cursor;
       }
     } catch (error) {
       debug(`Error consuming items: ${error}`);
-    } finally {
+      console.warn(`Failed to apply ${this.input.type} synchronization.`);
+      failed = true;
+    }
+    try {
       if (!this.destroyed && lastCursor !== null) {
-        this.cursor = lastCursor;
         await this.saveCursor(lastCursor);
+        this.cursor = await this.fetchCursor();
       }
-
+    } catch (error) {
+      debug(`Error saving cursor: ${error}`);
+      console.warn(
+        `Failed to save ${this.input.type} synchronization progress.`
+      );
+      failed = true;
+    } finally {
       this.status = 'idle';
+    }
+    if (this.destroyed) return;
+    if (this.cursor !== previousCursor) {
+      this.consecutiveFailures = 0;
+      this.clearBlockedNotification();
+    }
+    if (failed) {
+      this.scheduleRetry();
+    } else if (lastCursor === null) {
+      this.eventLoop.trigger();
+    } else {
       this.initConsumer();
     }
   }
 
+  private scheduleRetry(): void {
+    this.consecutiveFailures++;
+    if (this.consecutiveFailures >= MAX_CONSECUTIVE_FAILURES) {
+      this.status = 'blocked';
+      if (!this.blockedNotification) {
+        this.blockedNotification = true;
+        eventBus.publish({
+          type: 'sync.blocked',
+          streamId: this.id,
+          workspaceName: this.workspace.workspace.name,
+        });
+      }
+      return;
+    }
+
+    const delay = 1000 * 2 ** (this.consecutiveFailures - 1);
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      this.initConsumer();
+    }, delay);
+  }
+
+  private clearRetryTimer(): void {
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+  }
+
+  private clearBlockedNotification(): void {
+    if (!this.blockedNotification) return;
+    this.blockedNotification = false;
+    eventBus.publish({ type: 'sync.blocked.cleared', streamId: this.id });
+  }
+
   private initConsumer() {
     if (this.destroyed) return;
-    if (this.status === 'processing') {
+    if (
+      this.status === 'processing' ||
+      this.status === 'blocked' ||
+      this.retryTimer !== undefined
+    ) {
       return;
     }
 
@@ -159,7 +228,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   private async fetchCursor() {
     const cursor = await this.workspace.database
       .selectFrom('cursors')
-      .select('value')
+      .select(sql<string>`cast(value as text)`.as('value'))
       .where('key', '=', this.cursorKey)
       .executeTakeFirst();
 
@@ -175,16 +244,18 @@ export class Synchronizer<TInput extends SynchronizerInput> {
         created_at: new Date().toISOString(),
       })
       .onConflict((eb) =>
-        eb.column('key').doUpdateSet({
-          value: cursor,
-          updated_at: new Date().toISOString(),
-        })
+        eb
+          .column('key')
+          .doUpdateSet({ value: cursor, updated_at: new Date().toISOString() })
+          .where('cursors.value', '<', cursor)
       )
       .execute();
   }
 
   public destroy() {
     this.destroyed = true;
+    this.clearRetryTimer();
+    this.clearBlockedNotification();
     this.eventLoop.stop();
     eventBus.unsubscribe(this.eventSubscriptionId);
   }
