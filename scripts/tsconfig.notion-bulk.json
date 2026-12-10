@@ -1,0 +1,18 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "lib": ["esnext", "dom", "dom.iterable"],
+    "rootDir": "..",
+    "baseUrl": "..",
+    "paths": {
+      "@colanode/core": ["packages/core/src/index.ts"],
+      "@colanode/core/*": [
+        "packages/core/src/*",
+        "packages/core/src/*/index.ts"
+      ]
+    },
+    "incremental": false,
+    "noEmit": true
+  },
+  "include": ["notion-bulk/**/*.ts"]
+}
