@@ -6,6 +6,7 @@ import { browseRoutes } from '@colanode/server/api/client/routes/workspaces/brow
 import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 
 import { bodyRoutes } from './bodies';
+import { cachedNodeAccessRoute } from './cached-node-access';
 import { contentReviewsRoutes } from './content-reviews';
 import { fileRoutes } from './files';
 import { groupRoutes } from './groups';
@@ -39,6 +40,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(workspaceUpdateRoute);
 
       subInstance.register(bodyRoutes, { prefix: '/bodies' });
+      subInstance.register(cachedNodeAccessRoute);
       subInstance.register(groupRoutes, { prefix: '/groups' });
       subInstance.register(contentReviewsRoutes, {
         prefix: '/content-reviews',

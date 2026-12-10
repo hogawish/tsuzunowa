@@ -439,6 +439,27 @@ it('filters conversations before browse and search pagination while preserving P
     }>();
   };
   const ids = (items: { id: string }[]) => items.map(({ id }) => id).sort();
+  const cacheAccess = async (
+    nodeIds: string[],
+    headers: typeof ownerHeaders,
+    expectedAccount: string,
+    expectedUser: string
+  ) => {
+    const response = await app.inject({
+      method: 'POST',
+      url: prefix + '/cached-node-access',
+      headers,
+      payload: { nodeIds },
+    });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['cache-control']).toBe('private, no-store');
+    expect(response.json()).toMatchObject({
+      accountId: expectedAccount,
+      userId: expectedUser,
+      workspaceId,
+    });
+    return response.json<{ nodeIds: string[] }>().nodeIds.sort();
+  };
 
   const originalSetting = config.chat.enabled;
   try {
@@ -466,6 +487,26 @@ it('filters conversations before browse and search pagination while preserving P
     expect(ids((await search()).results)).toEqual(
       [page, otherPage, inChat, inChannel, record].sort()
     );
+    const candidates = [
+      page,
+      otherPage,
+      inChat,
+      inChannel,
+      record,
+      chat,
+      channel,
+    ];
+    expect(
+      await cacheAccess(
+        [...candidates, generateId(IdType.Page)],
+        ownerHeaders,
+        account.id,
+        owner.id
+      )
+    ).toEqual(candidates.toSorted());
+    expect(
+      await cacheAccess(candidates, readerHeaders, guest.id, reader.id)
+    ).toEqual([inChat, chat].sort());
     for (const id of [inChat, inChannel, record]) {
       expect((await snapshot(id, ownerHeaders)).json()).toMatchObject({
         mode: 'crdt',
@@ -478,6 +519,12 @@ it('filters conversations before browse and search pagination while preserving P
     }
 
     config.chat.enabled = false;
+    expect(
+      await cacheAccess(candidates, ownerHeaders, account.id, owner.id)
+    ).toEqual([page, otherPage].sort());
+    expect(
+      await cacheAccess(candidates, readerHeaders, guest.id, reader.id)
+    ).toEqual([]);
     expect((await snapshot(page, ownerHeaders)).body).toBe(fullPage.body);
     expect((await snapshot(page)).body).toBe(sharedPage.body);
     expect((await snapshot(page, ownerHeaders, '?view=content')).body).toBe(
@@ -549,6 +596,9 @@ it('filters conversations before browse and search pagination while preserving P
     expect((await snapshot(otherPage)).statusCode).toBe(404);
     expect((await get(`/browse/${otherPage}`)).statusCode).toBe(404);
     expect(ids((await search()).results)).toEqual([page]);
+    expect(
+      await cacheAccess([page, otherPage], ownerHeaders, account.id, owner.id)
+    ).toEqual([page]);
   } finally {
     config.chat.enabled = originalSetting;
   }
