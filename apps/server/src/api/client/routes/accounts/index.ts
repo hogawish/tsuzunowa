@@ -4,6 +4,7 @@ import { accountAuthenticator } from '@colanode/server/api/client/plugins/accoun
 import {
   canCreateWorkspace,
   canManageWorkspaceCreation,
+  readPersonalWorkspaceAllowance,
 } from '@colanode/server/lib/creation-policy';
 
 import { accountSyncRoute } from './account-sync';
@@ -17,12 +18,15 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     subInstance.get('/creation-capabilities', async (request, reply) => {
       reply.header('Cache-Control', 'private, no-store');
       const accountId = request.account.id;
-      const [createWorkspace, manageWorkspaceCreation] = await Promise.all([
-        canCreateWorkspace(accountId),
-        canManageWorkspaceCreation(accountId),
-      ]);
+      const [createWorkspace, manageWorkspaceCreation, personalWorkspace] =
+        await Promise.all([
+          canCreateWorkspace(accountId),
+          canManageWorkspaceCreation(accountId),
+          readPersonalWorkspaceAllowance(accountId),
+        ]);
       return {
         createWorkspace,
+        ...(personalWorkspace && { personalWorkspace }),
         ...(manageWorkspaceCreation && { manageWorkspaceCreation }),
       };
     });

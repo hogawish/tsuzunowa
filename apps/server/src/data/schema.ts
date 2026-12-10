@@ -13,6 +13,7 @@ import {
   NodeRole,
   NodeType,
   WorkspaceRole,
+  WorkspaceKind,
   UserStatus,
   DocumentType,
   DocumentContent,
@@ -63,6 +64,11 @@ export type UpdateDevice = Updateable<DeviceTable>;
 
 interface WorkspaceTable {
   id: ColumnType<string, string, never>;
+  kind: ColumnType<
+    WorkspaceKind | null,
+    WorkspaceKind | null | undefined,
+    never
+  >;
   name: ColumnType<string, string, string>;
   description: ColumnType<string | null, string | null, string | null>;
   avatar: ColumnType<string | null, string | null, string | null>;

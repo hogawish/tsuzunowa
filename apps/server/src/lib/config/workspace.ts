@@ -7,6 +7,12 @@ export const workspaceConfigSchema = z
     maxFileSize: z.string().optional(),
     creation: z.enum(['all', 'allowlist', 'managed']).default('all'),
     allowedCreatorAccountIds: z.array(accountIdSchema).default([]),
+    personal: z
+      .object({
+        maxPerAccount: z.int().nonnegative(),
+        invitations: z.boolean().default(true),
+      })
+      .optional(),
     spaceCreation: z
       .enum(['members', 'admins', 'allowlist'])
       .default('members'),

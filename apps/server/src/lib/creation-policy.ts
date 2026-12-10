@@ -3,6 +3,7 @@ import type { Kysely } from 'kysely';
 import {
   AccountStatus,
   hasWorkspaceRole,
+  type WorkspaceKind,
   WorkspaceStatus,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
@@ -54,6 +55,24 @@ export const canCreateWorkspace = async (
       return (await readWorkspaceCreationGrant(accountId, db)).allowed;
   }
 };
+
+export const readPersonalWorkspaceAllowance = async (
+  accountId: string,
+  db: Kysely<DatabaseSchema> = database
+) => {
+  const limit = config.workspace.personal?.maxPerAccount;
+  if (limit === undefined) return undefined;
+  const result = await db
+    .selectFrom('workspaces')
+    .select((eb) => eb.fn.countAll<string>().as('count'))
+    .where('created_by', '=', accountId)
+    .where('kind', '=', 'personal')
+    .executeTakeFirstOrThrow();
+  return { used: Number(result.count), limit };
+};
+
+export const allowsWorkspaceInvitations = (kind?: WorkspaceKind | null) =>
+  kind !== 'personal' || config.workspace.personal?.invitations !== false;
 
 export const setWorkspaceCreationGrant = (
   actorAccountId: string,

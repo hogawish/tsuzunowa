@@ -71,12 +71,12 @@ const login = async (email: string) => {
   return body;
 };
 
-const postWorkspace = (token: string) =>
+const postWorkspace = (token: string, kind?: 'personal' | 'team') =>
   app.inject({
     method: 'POST',
     url: '/client/v1/workspaces',
     headers: buildAuthHeader(token),
-    payload: { name: 'Explicit Workspace' },
+    payload: { name: 'Explicit Workspace', kind },
   });
 
 describe('workspace creation configuration', () => {
@@ -247,6 +247,190 @@ describe('managed Workspace creation', () => {
       { id: workspace.id, user: { accountId: recipient.id, role: 'guest' } },
     ]);
     expect((await postWorkspace(session.token)).statusCode).toBe(403);
+  });
+});
+
+describe('personal Workspace policy', () => {
+  it('applies one shared allowance to automatic and concurrent explicit creation', async () => {
+    config.workspace = workspaceConfigSchema.parse({
+      creation: 'managed',
+      personal: { maxPerAccount: 1, invitations: false },
+    });
+    const [explicit, firstLogin, mixed] = await Promise.all([
+      createAccount({ password }),
+      createAccount({ password }),
+      createAccount({ password }),
+    ]);
+    const { token } = await createDevice({ accountId: explicit.id });
+    const explicitResponses = await Promise.all([
+      postWorkspace(token, 'personal'),
+      postWorkspace(token, 'personal'),
+      postWorkspace(token),
+      postWorkspace(token, 'team'),
+    ]);
+    expect(
+      explicitResponses.map(({ statusCode }) => statusCode).sort()
+    ).toEqual([200, 403, 403, 403]);
+    expect(
+      explicitResponses.find(({ statusCode }) => statusCode === 200)?.json()
+    ).toMatchObject({ kind: 'personal' });
+    const additional = await postWorkspace(token, 'personal');
+    expect(additional.json()).toMatchObject({
+      code: ApiErrorCode.PersonalWorkspaceLimitReached,
+    });
+    const caps = await app.inject({
+      url: '/client/v1/accounts/creation-capabilities',
+      headers: buildAuthHeader(token),
+    });
+    expect(caps.json()).toEqual({
+      createWorkspace: false,
+      personalWorkspace: { used: 1, limit: 1 },
+    });
+
+    const automatic = await login(firstLogin.email);
+    expect(automatic.workspaces).toHaveLength(1);
+    expect(automatic.workspaces[0]).toMatchObject({ kind: 'personal' });
+    expect((await postWorkspace(automatic.token, 'personal')).statusCode).toBe(
+      403
+    );
+    expect((await login(explicit.email)).workspaces).toHaveLength(1);
+
+    const mixedDevice = await createDevice({ accountId: mixed.id });
+    const [mixedLogin, mixedCreate] = await Promise.all([
+      login(mixed.email),
+      postWorkspace(mixedDevice.token, 'personal'),
+    ]);
+    expect(mixedLogin.workspaces).toHaveLength(1);
+    expect([200, 403]).toContain(mixedCreate.statusCode);
+    if (mixedCreate.statusCode === 200)
+      expect(mixedCreate.json().id).toBe(mixedLogin.workspaces[0]?.id);
+    const owned = await database
+      .selectFrom('workspaces')
+      .select('kind')
+      .where('created_by', 'in', [explicit.id, firstLogin.id, mixed.id])
+      .execute();
+    expect(owned).toEqual(
+      Array.from({ length: 3 }, () => ({ kind: 'personal' }))
+    );
+  });
+
+  it('can disable new personal Workspaces while keeping existing memberships available', async () => {
+    config.workspace = workspaceConfigSchema.parse({
+      creation: 'managed',
+      personal: { maxPerAccount: 0 },
+    });
+    const [newAccount, legacyAccount] = await Promise.all([
+      createAccount({ password }),
+      createAccount({ password }),
+    ]);
+    const legacy = await createWorkspace({ createdBy: legacyAccount.id });
+    await createUser({
+      workspaceId: legacy.id,
+      role: 'owner',
+      account: legacyAccount,
+    });
+    const session = await login(newAccount.email);
+    expect(session.workspaces).toEqual([]);
+    expect((await postWorkspace(session.token, 'personal')).statusCode).toBe(
+      403
+    );
+    const oldLogin = await login(legacyAccount.email);
+    expect(oldLogin.workspaces).toHaveLength(1);
+    expect(oldLogin.workspaces[0]?.id).toBe(legacy.id);
+    expect(oldLogin.workspaces[0]?.kind).toBeUndefined();
+  });
+
+  it('blocks new membership through both invitation routes and still allows personal edits', async () => {
+    config.workspace = workspaceConfigSchema.parse({
+      personal: { maxPerAccount: 1 },
+    });
+    const [owner, recipient, existing] = await Promise.all([
+      createAccount({ password }),
+      createAccount(),
+      createAccount(),
+    ]);
+    const loginOwner = await login(owner.email);
+    const workspace = loginOwner.workspaces[0]!;
+    const member = await createUser({
+      workspaceId: workspace.id,
+      account: existing,
+      role: 'collaborator',
+    });
+    const rootId = await createSpaceNode({
+      workspaceId: workspace.id,
+      userId: workspace.user.id,
+    });
+    const pageId = await createPageNode({
+      workspaceId: workspace.id,
+      userId: workspace.user.id,
+      rootId,
+      parentId: rootId,
+    });
+    const header = buildAuthHeader(loginOwner.token);
+    const recipientDevice = await createDevice({ accountId: recipient.id });
+    const prefix = `/client/v1/workspaces/${workspace.id}`;
+    const invite = () =>
+      app.inject({
+        method: 'POST',
+        url: prefix + `/page-shares/${pageId}/invitations`,
+        headers: header,
+        payload: { email: recipient.email, role: 'viewer' },
+      });
+    const first = await invite();
+    expect(first.statusCode).toBe(200);
+
+    config.workspace = workspaceConfigSchema.parse({
+      personal: { maxPerAccount: 1, invitations: false },
+    });
+    expect((await invite()).statusCode).toBe(403);
+    const direct = await app.inject({
+      method: 'POST',
+      url: prefix + '/users',
+      headers: header,
+      payload: { users: [{ email: recipient.email, role: 'collaborator' }] },
+    });
+    expect(direct.statusCode).toBe(403);
+    const accepted = await app.inject({
+      method: 'POST',
+      url: '/client/v1/workspaces/page-invitations/accept',
+      headers: buildAuthHeader(recipientDevice.token),
+      payload: { token: first.json<{ token: string }>().token },
+    });
+    expect(accepted.statusCode).toBe(404);
+    const members = await database
+      .selectFrom('users')
+      .select('account_id')
+      .where('workspace_id', '=', workspace.id)
+      .execute();
+    expect(members).toHaveLength(2);
+    expect(members).toContainEqual({ account_id: owner.id });
+    expect(members).toContainEqual({ account_id: existing.id });
+
+    const role = (nextRole: WorkspaceRole) =>
+      app.inject({
+        method: 'PATCH',
+        url: prefix + `/users/${member.id}/role`,
+        headers: header,
+        payload: { role: nextRole },
+      });
+    expect((await role('guest')).statusCode).toBe(200);
+    expect((await role('none')).statusCode).toBe(200);
+    expect((await role('collaborator')).statusCode).toBe(403);
+
+    const rename = await app.inject({
+      method: 'PATCH',
+      url: prefix,
+      headers: header,
+      payload: { name: 'Personal notes', kind: 'team' },
+    });
+    expect(rename.statusCode).toBe(200);
+    expect(rename.json()).toMatchObject({
+      kind: 'personal',
+      name: 'Personal notes',
+    });
+    const team = await postWorkspace(loginOwner.token, 'team');
+    expect(team.statusCode).toBe(200);
+    expect(team.json()).toMatchObject({ kind: 'team' });
   });
 });
 

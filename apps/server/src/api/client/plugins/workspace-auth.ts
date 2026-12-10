@@ -50,6 +50,7 @@ const workspaceAuthenticatorCallback: FastifyPluginCallback = (
       .select([
         'workspaces.id as workspace_id',
         'workspaces.max_file_size as max_file_size',
+        'workspaces.kind as kind',
         'workspaces.status as status',
         'users.id as user_id',
         'users.role as user_role',
@@ -74,6 +75,7 @@ const workspaceAuthenticatorCallback: FastifyPluginCallback = (
     const context: WorkspaceContext = {
       id: workspace.workspace_id,
       maxFileSize: workspace.max_file_size,
+      kind: workspace.kind,
       status: workspace.status,
       user: {
         id: workspace.user_id,

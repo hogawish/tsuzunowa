@@ -84,6 +84,7 @@ export const buildLoginSuccessOutput = async (
 
       workspaceOutputs.push({
         id: workspace.id,
+        kind: workspace.kind ?? undefined,
         name: workspace.name,
         avatar: workspace.avatar,
         description: workspace.description,

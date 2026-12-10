@@ -21,7 +21,11 @@ export const workspaceRoleSchema = z.enum([
 
 export type WorkspaceRole = z.infer<typeof workspaceRoleSchema>;
 
+export const workspaceKindSchema = z.enum(['personal', 'team']);
+export type WorkspaceKind = z.infer<typeof workspaceKindSchema>;
+
 export const workspaceCreateInputSchema = z.object({
+  kind: workspaceKindSchema.optional(),
   name: z.string(),
   description: z.string().nullable().optional(),
   avatar: z.string().nullable().optional(),
@@ -39,6 +43,7 @@ export type WorkspaceUserOutput = z.infer<typeof workspaceUserOutputSchema>;
 
 export const workspaceOutputSchema = z.object({
   id: z.string(),
+  kind: workspaceKindSchema.optional(),
   name: z.string(),
   description: z.string().nullable().optional(),
   avatar: z.string().nullable().optional(),

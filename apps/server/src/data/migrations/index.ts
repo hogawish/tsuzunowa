@@ -39,6 +39,7 @@ import { createContentReviews } from './00036-create-content-reviews';
 import { createBodySearchFunctions } from './00037-create-body-search-functions';
 import { createBodySearchProjection } from './00038-create-body-search-projection';
 import { createWorkspaceCreationAudit } from './00039-create-workspace-creation-audit';
+import { addWorkspaceKind } from './00040-add-workspace-kind';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -84,4 +85,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00037_create_body_search_functions': createBodySearchFunctions,
   '00038_create_body_search_projection': createBodySearchProjection,
   '00039_create_workspace_creation_audit': createWorkspaceCreationAudit,
+  '00040_add_workspace_kind': addWorkspaceKind,
 };

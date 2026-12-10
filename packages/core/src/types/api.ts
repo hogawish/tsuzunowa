@@ -26,6 +26,7 @@ export enum ApiErrorCode {
   WorkspaceDeleteNotAllowed = 'workspace_delete_not_allowed',
   WorkspaceNotFound = 'workspace_not_found',
   WorkspaceNoAccess = 'workspace_no_access',
+  PersonalWorkspaceLimitReached = 'personal_workspace_limit_reached',
   WorkspaceUpdateNotAllowed = 'workspace_update_not_allowed',
   WorkspaceUpdateFailed = 'workspace_update_failed',
   FileNotFound = 'file_not_found',

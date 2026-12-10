@@ -1,7 +1,9 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
 import { useRouter } from '@tanstack/react-router';
+import { useState } from 'react';
 import { toast } from 'sonner';
 
+import type { WorkspaceKind } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { WorkspaceCreationManagement } from '@colanode/ui/components/accounts/workspace-creation-management';
 import { Button } from '@colanode/ui/components/ui/button';
@@ -16,8 +18,9 @@ interface WorkspaceCreateProps {
 export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
   const router = useRouter();
   const { mutate, isPending } = useMutation();
+  const [selectedKind, setSelectedKind] = useState<WorkspaceKind>();
   const capability = useQuery(
-    { type: 'creation.capability', accountId },
+    { type: 'creation.capability', accountId, detail: true },
     { retry: false }
   );
 
@@ -43,7 +46,18 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
           })
       : undefined;
 
-  if (capability.data !== true) {
+  const policy =
+    typeof capability.data === 'object' ? capability.data : undefined;
+  const canCreateTeam = policy?.createWorkspace ?? capability.data === true;
+  const personal = policy?.personalWorkspace;
+  const canCreatePersonal =
+    personal !== undefined && personal.used < personal.limit;
+  const kind =
+    canCreateTeam && (selectedKind !== 'personal' || !canCreatePersonal)
+      ? 'team'
+      : 'personal';
+
+  if (!canCreateTeam && !canCreatePersonal) {
     const joined = workspaces[0];
     return (
       <main className="mx-auto max-w-xl space-y-4 px-6 py-10">
@@ -62,7 +76,9 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
               Workspace creation is managed
             </h1>
             <p>
-              Contact your server administrator if you need a new workspace.
+              {personal
+                ? `Personal workspaces used: ${personal.used} of ${personal.limit}. Contact your server administrator if you need a team workspace.`
+                : 'Contact your server administrator if you need a new workspace.'}
             </p>
             <Button
               onClick={() =>
@@ -117,11 +133,38 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
               Setup your workspace
             </h1>
           </div>
+          {personal && (
+            <fieldset className="mx-auto mb-5 max-w-xl space-y-2 px-6">
+              <label className="flex items-center gap-2 text-sm">
+                Workspace type
+                <select
+                  className="rounded-md border bg-background px-3 py-2"
+                  value={kind}
+                  onChange={(event) =>
+                    setSelectedKind(
+                      event.target.value === 'personal' ? 'personal' : 'team'
+                    )
+                  }
+                >
+                  <option value="personal" disabled={!canCreatePersonal}>
+                    Personal
+                  </option>
+                  <option value="team" disabled={!canCreateTeam}>
+                    Team
+                  </option>
+                </select>
+              </label>
+              <p className="text-sm text-muted-foreground">
+                Personal workspaces used: {personal.used} of {personal.limit}
+              </p>
+            </fieldset>
+          )}
           <WorkspaceForm
             onSubmit={(values) => {
               mutate({
                 input: {
                   type: 'workspace.create',
+                  kind: personal ? kind : undefined,
                   name: values.name,
                   description: values.description,
                   accountId: accountId,
@@ -135,6 +178,7 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
                 },
                 onError(error) {
                   toast.error(error.message);
+                  void capability.refetch();
                 },
               });
             }}

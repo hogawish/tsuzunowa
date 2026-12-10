@@ -49,6 +49,13 @@ export const workspaceCreateRoute: FastifyPluginCallbackZod = (
       }
 
       const output = await createWorkspace(account, input);
+      if (output === 'personal-limit') {
+        return reply.code(403).send({
+          code: ApiErrorCode.PersonalWorkspaceLimitReached,
+          message:
+            'The personal workspace limit for this account has been reached.',
+        });
+      }
       if (!output) {
         return reply.code(403).send({
           code: ApiErrorCode.WorkspaceNoAccess,

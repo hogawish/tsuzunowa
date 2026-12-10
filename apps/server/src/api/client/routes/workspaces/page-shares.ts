@@ -22,6 +22,7 @@ import { getUserGroupGrants } from '@colanode/server/lib/groups';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { transferToNotion } from '@colanode/server/lib/notion-transfer';
 import { readPageExport } from '@colanode/server/lib/page-export';
+import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { inviteToPage } from '@colanode/server/lib/page-invitations';
 import {
   getPageAncestors,
@@ -754,7 +755,9 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         pageId,
         workspaceId,
         inviterId: user.id,
-        canInviteNewMember: hasWorkspaceRole(user.role, 'admin'),
+        canInviteNewMember:
+          hasWorkspaceRole(user.role, 'admin') &&
+          allowsWorkspaceInvitations(request.workspace.kind),
         ...request.body,
       });
       if (!result)

@@ -1,5 +1,8 @@
+import type { WorkspaceKind } from '@colanode/core';
+
 export type WorkspaceCreateMutationInput = {
   type: 'workspace.create';
+  kind?: WorkspaceKind;
   name: string;
   description: string;
   accountId: string;

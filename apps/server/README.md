@@ -79,6 +79,33 @@ memberships keep their current access. The server records the target, operator,
 result and time for each change in `workspace_creation_audit`. The `all` and
 `allowlist` modes continue to use their configured policies.
 
+### Limit personal Workspaces
+
+Add `workspace.personal` to give each active account a separate personal
+Workspace allowance. For example:
+
+```json
+{
+  "workspace": {
+    "creation": "managed",
+    "personal": { "maxPerAccount": 1, "invitations": false }
+  }
+}
+```
+
+With this setting, team Workspaces still need a creation grant. The same
+personal allowance applies to the Workspace created during first sign-in
+and to manual personal creation. Set `maxPerAccount` to `0` to disable
+personal creation. A reduced allowance applies to future creation. Inactive
+and read-only personal Workspaces count until deleted. Workspaces created
+before the kind field was added remain unclassified and keep their existing
+access.
+
+Setting `invitations` to `false` stops new members joining personal
+Workspaces through direct invitations, page invitation links, or
+reactivation of removed memberships. Current members keep access. The default is `true`. Apply the same
+configuration on every API instance serving the database.
+
 Configure Space creation independently with `workspace.spaceCreation`.
 
 | Value               | Who can create a Space                                                                                            |

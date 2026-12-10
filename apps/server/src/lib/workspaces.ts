@@ -14,7 +14,10 @@ import {
   generateWelcomePageBlocks,
 } from '@colanode/server/lib/blocks';
 import { config } from '@colanode/server/lib/config';
-import { canCreateWorkspace } from '@colanode/server/lib/creation-policy';
+import {
+  canCreateWorkspace,
+  readPersonalWorkspaceAllowance,
+} from '@colanode/server/lib/creation-policy';
 import { createDocument } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { createNode } from '@colanode/server/lib/nodes';
@@ -23,14 +26,15 @@ export const createWorkspace = async (
   account: SelectAccount,
   input: WorkspaceCreateInput,
   { onSignIn = false } = {}
-): Promise<WorkspaceOutput | null> => {
+): Promise<WorkspaceOutput | 'personal-limit' | null> => {
+  const kind = onSignIn ? 'personal' : (input.kind ?? 'team');
   const date = new Date();
   const workspaceId = generateId(IdType.Workspace);
   const userId = generateId(IdType.User);
   const spaceId = generateId(IdType.Space);
 
   const membership = await database.transaction().execute(async (tx) => {
-    if (onSignIn || config.workspace.creation === 'managed') {
+    if (kind === 'personal' || config.workspace.creation === 'managed') {
       const current = await tx
         .selectFrom('accounts')
         .select('status')
@@ -56,12 +60,21 @@ export const createWorkspace = async (
         if (workspace) return { workspace, user, created: false };
       }
     }
-    if (!(await canCreateWorkspace(account.id, tx))) return null;
+    const personal =
+      kind === 'personal'
+        ? await readPersonalWorkspaceAllowance(account.id, tx)
+        : undefined;
+    if (personal) {
+      if (personal.used >= personal.limit) return 'personal-limit' as const;
+    } else if (!(await canCreateWorkspace(account.id, tx))) {
+      return null;
+    }
 
     const workspace = await tx
       .insertInto('workspaces')
       .values({
         id: workspaceId,
+        kind,
         name: input.name,
         description: input.description,
         avatar: input.avatar,
@@ -93,10 +106,11 @@ export const createWorkspace = async (
       .executeTakeFirstOrThrow();
     return { workspace, user, created: true };
   });
-  if (!membership) return null;
+  if (membership === null || typeof membership === 'string') return membership;
   const { workspace, user, created } = membership;
   const output: WorkspaceOutput = {
     id: workspace.id,
+    kind: workspace.kind ?? undefined,
     name: workspace.name,
     description: workspace.description,
     avatar: workspace.avatar,
@@ -201,5 +215,6 @@ export const createDefaultWorkspace = async (
     avatar: '',
   };
 
-  return createWorkspace(account, input, { onSignIn: true });
+  const result = await createWorkspace(account, input, { onSignIn: true });
+  return result === 'personal-limit' ? null : result;
 };

@@ -8,6 +8,12 @@ import type { CreationCapabilityQueryInput } from '@colanode/client/queries';
 const workspaceOutput = z.object({
   createWorkspace: z.boolean(),
   manageWorkspaceCreation: z.boolean().optional(),
+  personalWorkspace: z
+    .object({
+      used: z.int().nonnegative(),
+      limit: z.int().nonnegative(),
+    })
+    .optional(),
 });
 const spaceOutput = z.object({ createSpace: z.boolean() });
 
@@ -19,6 +25,7 @@ export class CreationCapabilityQueryHandler
     accountId,
     userId,
     management,
+    detail,
   }: CreationCapabilityQueryInput) {
     const account = this.app.getAccount(accountId);
     if (!account) return false;
@@ -29,9 +36,8 @@ export class CreationCapabilityQueryHandler
           .get('v1/accounts/creation-capabilities', options)
           .json();
         const capability = workspaceOutput.parse(result);
-        return management
-          ? capability.manageWorkspaceCreation === true
-          : capability.createWorkspace;
+        if (management) return capability.manageWorkspaceCreation === true;
+        return detail ? capability : capability.createWorkspace;
       }
       const workspace = this.getWorkspace(userId);
       if (workspace.account.id !== accountId) return false;

@@ -15,6 +15,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { SelectAccount } from '@colanode/server/data/schema';
+import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { getNameFromEmail } from '@colanode/server/lib/utils';
 import { jobService } from '@colanode/server/services/job-service';
@@ -62,6 +63,13 @@ export const usersCreateRoute: FastifyPluginCallbackZod = (
         return reply.code(403).send({
           code: ApiErrorCode.UserInviteNoAccess,
           message: 'You do not have access to invite users to this workspace.',
+        });
+      }
+
+      if (!allowsWorkspaceInvitations(workspace.kind)) {
+        return reply.code(403).send({
+          code: ApiErrorCode.UserInviteNoAccess,
+          message: 'This server disables invitations to personal workspaces.',
         });
       }
 

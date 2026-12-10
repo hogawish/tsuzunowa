@@ -76,6 +76,7 @@ export const workspaceDeleteRoute: FastifyPluginCallbackZod = (
 
       return {
         id: workspace.id,
+        kind: workspace.kind ?? undefined,
         name: workspace.name,
         description: workspace.description,
         avatar: workspace.avatar,
