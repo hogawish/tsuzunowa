@@ -1,5 +1,4 @@
 // Modified: discoverable page actions and persistent sibling ordering in the sidebar.
-import { eq, useLiveQuery } from '@tanstack/react-db';
 import {
   Archive,
   ArrowDown,
@@ -12,8 +11,9 @@ import {
 import { type ReactNode, useState } from 'react';
 import { toast } from 'sonner';
 
-import type { LocalNode, LocalSpaceNode } from '@colanode/client/types';
+import type { LocalNode } from '@colanode/client/types';
 import { extractNodeRole, hasNodeRole } from '@colanode/core';
+import { useSidebarSpace } from '@colanode/ui/components/layouts/sidebars/use-sidebar-space';
 import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
 import { PageUpdateDialog } from '@colanode/ui/components/pages/page-update-dialog';
 import {
@@ -25,15 +25,16 @@ import {
 } from '@colanode/ui/components/ui/context-menu';
 import { useSidebarVisibility } from '@colanode/ui/contexts/sidebar-visibility';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { sortSpaceChildren } from '@colanode/ui/lib/spaces';
 
 const DRAG_TYPE = 'application/x-colanode-sidebar-node';
 
 export const SidebarNodeActions = ({
   node,
+  siblings,
   children,
 }: {
   node: LocalNode;
+  siblings: readonly LocalNode[];
   children: ReactNode;
 }) => {
   const workspace = useWorkspace();
@@ -43,36 +44,13 @@ export const SidebarNodeActions = ({
   const [rename, setRename] = useState(false);
   const [remove, setRemove] = useState(false);
   const [busy, setBusy] = useState(false);
-  const spaceQuery = useLiveQuery(
-    (q) =>
-      q
-        .from({ nodes: workspace.collections.nodes })
-        .where(({ nodes }) => eq(nodes.id, node.rootId))
-        .findOne(),
-    [workspace.userId, node.rootId]
-  );
-  const siblingsQuery = useLiveQuery(
-    (q) =>
-      q
-        .from({ nodes: workspace.collections.nodes })
-        .where(({ nodes }) => eq(nodes.parentId, node.parentId)),
-    [workspace.userId, node.parentId]
-  );
-  const space =
-    spaceQuery.data?.type === 'space'
-      ? (spaceQuery.data as LocalSpaceNode)
-      : null;
+  const space = useSidebarSpace(node.rootId);
   const role = space
     ? extractNodeRole(space, workspace.userId, workspace.groupRoles)
     : null;
   const canReorder = !!role && hasNodeRole(role, 'admin');
   const canEdit = !!role && hasNodeRole(role, 'editor');
   const canDelete = !!role && hasNodeRole(role, 'admin');
-  const siblings = space
-    ? sortSpaceChildren(space, siblingsQuery.data ?? []).filter(
-        (sibling) => visibility?.isVisible(sibling.id) ?? true
-      )
-    : [];
   const index = siblings.findIndex((sibling) => sibling.id === node.id);
 
   const reorder = async (childId: string, after: string | null) => {

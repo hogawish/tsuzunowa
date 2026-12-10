@@ -7,7 +7,7 @@ import {
   LocalDatabaseViewNode,
 } from '@colanode/client/types';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
-import { SidebarItem } from '@colanode/ui/components/layouts/sidebars/sidebar-item';
+import { SidebarChildList } from '@colanode/ui/components/layouts/sidebars/sidebar-child-list';
 import {
   Collapsible,
   CollapsibleContent,
@@ -95,13 +95,7 @@ export const DatabaseSidebarItem = ({ database }: DatabaseSidebarItemProps) => {
       </Link>
       {hasViews && (
         <CollapsibleContent>
-          <ul className="ml-3 flex min-w-0 flex-col gap-0.5 py-0.5">
-            {views.map((view) => (
-              <li key={view.id}>
-                <SidebarItem node={view} />
-              </li>
-            ))}
-          </ul>
+          <SidebarChildList nodes={views} />
         </CollapsibleContent>
       )}
     </Collapsible>

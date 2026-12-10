@@ -8,14 +8,31 @@ import { SidebarNodeActions } from '@colanode/ui/components/layouts/sidebars/sid
 import { PageSidebarItem } from '@colanode/ui/components/pages/page-sidebar-item';
 import { SpaceSidebarItem } from '@colanode/ui/components/spaces/space-sidebar-item';
 
+const sidebarNodeTypes = new Set<LocalNode['type']>([
+  'space',
+  'channel',
+  'chat',
+  'page',
+  'database',
+  'database_view',
+  'folder',
+]);
+
+export const isSidebarNode = (node: LocalNode) =>
+  sidebarNodeTypes.has(node.type);
+
 interface SidebarItemProps {
   node: LocalNode;
+  siblings: readonly LocalNode[];
 }
 
-export const SidebarItem = ({ node }: SidebarItemProps): React.ReactNode => {
+export const SidebarItem = ({
+  node,
+  siblings,
+}: SidebarItemProps): React.ReactNode => {
   if (['page', 'database', 'folder', 'channel'].includes(node.type)) {
     return (
-      <SidebarNodeActions node={node}>
+      <SidebarNodeActions node={node} siblings={siblings}>
         <SidebarItemContent node={node} />
       </SidebarNodeActions>
     );
@@ -23,7 +40,9 @@ export const SidebarItem = ({ node }: SidebarItemProps): React.ReactNode => {
   return <SidebarItemContent node={node} />;
 };
 
-const SidebarItemContent = ({ node }: SidebarItemProps): React.ReactNode => {
+const SidebarItemContent = ({
+  node,
+}: Pick<SidebarItemProps, 'node'>): React.ReactNode => {
   switch (node.type) {
     case 'space':
       return <SpaceSidebarItem space={node} />;

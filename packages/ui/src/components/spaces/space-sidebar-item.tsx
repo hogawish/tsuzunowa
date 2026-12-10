@@ -1,9 +1,10 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
 import { ChevronRight, EyeOff, Pin } from 'lucide-react';
+import { useMemo } from 'react';
 
 import { LocalSpaceNode } from '@colanode/client/types';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
-import { SidebarItem } from '@colanode/ui/components/layouts/sidebars/sidebar-item';
+import { SidebarChildList } from '@colanode/ui/components/layouts/sidebars/sidebar-child-list';
 import { SpacePageReferenceLinks } from '@colanode/ui/components/spaces/space-page-references';
 import { SpaceSidebarDropdown } from '@colanode/ui/components/spaces/space-sidebar-dropdown';
 import {
@@ -48,8 +49,12 @@ export const SpaceSidebarItem = ({
     [workspace.userId, space.id]
   );
 
-  const children = sortSpaceChildren(space, nodeChildrenGetQuery.data).filter(
-    (child) => visibility.isVisible(child.id)
+  const children = useMemo(
+    () =>
+      sortSpaceChildren(space, nodeChildrenGetQuery.data).filter((child) =>
+        visibility.isVisible(child.id)
+      ),
+    [space, nodeChildrenGetQuery.data, visibility]
   );
 
   return (
@@ -90,16 +95,17 @@ export const SpaceSidebarItem = ({
           />
         </div>
         <CollapsibleContent>
-          <ul className="ml-3 flex min-w-0 flex-col gap-0.5 py-0.5">
-            {children.map((child) => (
-              <li key={child.id}>
-                <SidebarItem node={child} />
-              </li>
-            ))}
-            {app.type === 'web' && (
-              <SpacePageReferenceLinks space={space} onOpen={onOpenReference} />
-            )}
-          </ul>
+          <SidebarChildList
+            nodes={children}
+            footer={
+              app.type === 'web' && (
+                <SpacePageReferenceLinks
+                  space={space}
+                  onOpen={onOpenReference}
+                />
+              )
+            }
+          />
         </CollapsibleContent>
       </Collapsible>
     </SidebarVisibilityContext.Provider>
