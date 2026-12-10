@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createNotionReader, createPluginReader } from './source.mjs';
+import { databaseId, notionFixtureRequest, pluginFixture, rootId } from './database-fixture.mjs';
 import { createBridge, migrationStatus, planMigration, pluginCapture, readJson, targetOf,
   transfer, withLock } from './transfer.mjs';
 
@@ -19,6 +20,35 @@ const target = targetOf({ target: {
 const json = (data, init) => Response.json(data, init);
 const text = (plain_text, href) => ({ type: 'text', plain_text, href });
 const block = (type, attrs, id = '4'.repeat(32)) => ({ type, id, [type]: attrs });
+
+function nestedDatabaseFixture({ synced = false, foreign = false, duplicate = false } = {}) {
+  const container = 'd'.repeat(32);
+  const toggle = 'e'.repeat(32);
+  const foreignBlock = 'f'.repeat(32);
+  const routes = [];
+  const children = (blocks) => json({ results: blocks, has_more: false });
+  const database = { ...block('child_database', { title: 'Tasks' }, databaseId),
+    parent: { type: 'block_id', block_id: container } };
+  const outer = synced || duplicate ?
+    block('synced_block', { synced_from: duplicate ? { type: 'block_id', block_id: foreignBlock } : null }, container) :
+    block('toggle', {}, toggle);
+  async function request(input, options) {
+    const { pathname } = new URL(input);
+    routes.push(pathname);
+    if (pathname === '/v1/blocks/' + rootId + '/children')
+      return children([{ ...outer, has_children: true }]);
+    if (pathname === '/v1/blocks/' + toggle + '/children')
+      return children([{ ...block('callout', {}, container), has_children: true }]);
+    if (pathname === '/v1/blocks/' + container + '/children')
+      return children([database]);
+    if (pathname === '/v1/databases/' + databaseId) {
+      const result = await notionFixtureRequest(input, options);
+      return json({ ...await result.json(), parent: { type: 'block_id', block_id: foreign ? foreignBlock : container } });
+    }
+    return notionFixtureRequest(input, options);
+  }
+  return { request, routes, container, foreignBlock };
+}
 
 async function fixtureDirectory(t) {
   const output = await mkdtemp(join(tmpdir(), 'tsuzunowa-migration-'));
@@ -41,6 +71,7 @@ function bridgeFixture({ interrupt = false, activeWorkspace = true, rejectCreate
       { workspaceId: 'workspace02', userId: 'migrationuser02', accountId: 'account01' },
     ]);
     if (type === 'users') return json([{ id: activeWorkspace ? target.userId : 'migrationuser02' }]);
+    if (type === 'migration' && id === 'capabilities') return json({}, { status: 404 });
     if (type === 'nodes' && action === 'pages' && options.method === 'POST') {
       if (rejectCreate) return json({}, { status: 403 });
       const body = JSON.parse(options.body);
@@ -66,6 +97,161 @@ function bridgeFixture({ interrupt = false, activeWorkspace = true, rejectCreate
   });
   return { bridge, pages, counters: () => ({ creates, patches }), allowWrites: () => { rejectCreate = false; } };
 }
+
+test('API and plugin carry typed records and view settings, and record each unsupported setting', async (t) => {
+  const api = createNotionReader('fixture', { request: notionFixtureRequest });
+  const plugin = createPluginReader(pluginFixture());
+  for (const [mode, readPage] of [['api', api], ['plugin', plugin]]) {
+    const output = await fixtureDirectory(t);
+    const plan = await planMigration({ output, root: rootId, target, mode, readPage });
+    assert.deepEqual([plan.pages, plan.databases, plan.records, plan.views, plan.insideLinks], [1, 1, 4, 2, 5]);
+    const database = await readJson(join(output, 'pages', databaseId + '.json'));
+    const [table, board] = database.database.views.map((view) => view.settings);
+    const fields = Object.values(database.database.settings.fields);
+    const idOf = (name) => fields.find((field) => field.name === name).id;
+    assert.equal(board.groupBy, idOf('Status'));
+    assert.equal(table.fields[idOf('Archived')].display, false);
+    assert.deepEqual(Object.values(table.sorts).map(({ fieldId, direction }) => [fieldId, direction]),
+      [[idOf('Priority'), 'desc'], ['name', 'asc']]);
+    assert.deepEqual(table.filters[idOf('Archived')].operator, 'is_false');
+    assert.equal(board.filters[idOf('Status')].value.length, 1);
+    assert.deepEqual(database.details, [
+      { code: 'database-field-type', setting: 'Formula (formula)' },
+      { code: 'view-group', setting: 'secondary group', view: 'By status' },
+      { code: 'view-type', setting: 'gallery', view: 'Covers' },
+    ]);
+    const oldBridge = bridgeFixture();
+    await assert.rejects(transfer({ output, root: rootId, target, bridge: oldBridge.bridge,
+      apply: true, allowDifferences: true }), /Bridge with database migration support/);
+    assert.deepEqual(oldBridge.counters(), { creates: 0, patches: 0 });
+  }
+  const output = await fixtureDirectory(t);
+  const onlyDatabase = await planMigration({ output, root: databaseId, rootKind: 'database',
+    target, mode: 'api', readPage: api });
+  assert.deepEqual([onlyDatabase.pages, onlyDatabase.databases, onlyDatabase.records], [0, 1, 4]);
+});
+
+test('owned databases inside a nested callout or original synced block can be planned', async (t) => {
+  for (const synced of [false, true]) {
+    const output = await fixtureDirectory(t);
+    const fixture = nestedDatabaseFixture({ synced });
+    const plan = await planMigration({ output, root: rootId, target, mode: 'api',
+      readPage: createNotionReader('fixture', fixture) });
+    assert.deepEqual([plan.pages, plan.databases, plan.records, plan.views, plan.insideLinks], [1, 1, 4, 2, 5]);
+    const saved = await readJson(join(output, 'plan.json'));
+    assert.equal(saved.inventory.find(({ id }) => id === databaseId).parent, rootId);
+    assert.equal(plan.differences[synced ? 'block:synced_block' : 'block:callout'], 1);
+  }
+});
+
+test('resume refreshes a cached page from a pre-fix interrupted database plan', async (t) => {
+  const output = await fixtureDirectory(t);
+  const fixture = nestedDatabaseFixture();
+  const current = createNotionReader('fixture', fixture);
+  const previous = async (id, entry) => {
+    if (entry.kind === 'database') throw new Error('Old planner stopped at the database');
+    const page = await current(id, entry);
+    delete page.apiTreeVersion;
+    for (const entity of page.entities ?? []) delete entity.sourceBlockId;
+    return page;
+  };
+  const args = { output, root: rootId, target, mode: 'api' };
+  await assert.rejects(planMigration({ ...args, readPage: previous }), /Old planner stopped/);
+  const { runId } = await readJson(join(output, 'source.json'));
+  const plan = await planMigration({ ...args, readPage: current });
+  assert.deepEqual([plan.databases, plan.records, plan.views], [1, 4, 2]);
+  assert.equal((await readJson(join(output, 'plan.json'))).runId, runId);
+  assert.equal(fixture.routes.filter((path) => path === '/v1/pages/' + rootId).length, 2);
+});
+
+test('nested migration stops before querying a database with a mismatched parent', async (t) => {
+  const output = await fixtureDirectory(t);
+  const fixture = nestedDatabaseFixture({ foreign: true });
+  await assert.rejects(planMigration({ output, root: rootId, target, mode: 'api',
+    readPage: createNotionReader('fixture', fixture) }), /outside its planned parent/);
+  assert(!fixture.routes.some((path) => path.startsWith('/v1/data_sources/')));
+  await assert.rejects(readFile(join(output, 'plan.json')), { code: 'ENOENT' });
+});
+
+test('references to synced blocks do not extend the API migration', async (t) => {
+  const output = await fixtureDirectory(t);
+  const fixture = nestedDatabaseFixture({ duplicate: true });
+  const plan = await planMigration({ output, root: rootId, target, mode: 'api',
+    readPage: createNotionReader('fixture', fixture) });
+  assert.deepEqual(plan.differences, { 'block:synced_block': 1 });
+  assert(!fixture.routes.some((path) => path.includes(fixture.container) || path.includes(fixture.foreignBlock)));
+  assert.equal(plan.databases, undefined);
+});
+
+test('a linked database stays a Notion link, even if Notion lists its block as a child database', async (t) => {
+  const output = await fixtureDirectory(t);
+  const linkedDatabase = 'b'.repeat(32);
+  const outsideSource = 'c'.repeat(32);
+  const fixture = nestedDatabaseFixture();
+  const request = async (input, options) => {
+    const { pathname } = new URL(input);
+    if (pathname === '/v1/blocks/' + rootId + '/children') {
+      const original = await fixture.request(input, options).then((r) => r.json());
+      original.results.push(block('child_database', { title: 'Linked view' }, linkedDatabase));
+      return json(original);
+    }
+    if (pathname === '/v1/databases/' + linkedDatabase)
+      return json({ object: 'database', id: linkedDatabase, url: notion(linkedDatabase),
+        parent: { type: 'page_id', page_id: rootId }, data_sources: [{ id: outsideSource }] });
+    if (pathname === '/v1/data_sources/' + outsideSource)
+      return json({ object: 'data_source', id: outsideSource, parent: { type: 'database_id', database_id: outside } });
+    assert(!pathname.includes(outsideSource) && !pathname.includes(linkedDatabase),
+      'The planner must not follow the contents or views of the linked database');
+    return fixture.request(input, options);
+  };
+  const plan = await planMigration({ output, root: rootId, target, mode: 'api',
+    readPage: createNotionReader('fixture', { request }) });
+  assert.deepEqual([plan.databases, plan.records, plan.outsideLinks], [1, 4, 1]);
+  assert.equal(plan.differences['linked-database'], 1);
+  const page = await readJson(join(output, 'pages', rootId + '.json'));
+  assert.deepEqual(page.details, [{ code: 'linked-database', setting: 'Linked view' }]);
+  assert(page.body.some(({ runs }) => runs.some(({ href }) => href === notion(linkedDatabase))));
+});
+
+test('actual Notion MCP state uses property names and retains board rules', async (t) => {
+  const output = await fixtureDirectory(t);
+  const sourceUrl = 'collection://' + 'b'.repeat(32);
+  const snapshot = { pages: [{
+    url: notion(root), title: 'Parent', children: [], differences: [], markdown: '',
+    databases: [{ url: notion(databaseId), title: 'Tasks', mcp: {
+      dataSource: { url: sourceUrl, schema: {
+        Task: { type: 'title' }, Archived: { type: 'checkbox' },
+        Priority: { type: 'number' }, Status: { type: 'select', options: [{ name: 'Done', color: 'green' }] },
+      } },
+      views: [{ url: 'view://' + 'e'.repeat(32), state: {
+        name: 'Status board', type: 'board', dataSourceUrl: sourceUrl, displayProperties: ['Task', 'Status'],
+        groupBy: { property: 'Status', propertyType: 'select', sort: { type: 'manual' } },
+        subGroupBy: { property: 'Priority', propertyType: 'number' },
+        advancedFilter: { type: 'group', operator: 'and', filters: [
+          { type: 'property', property: 'Archived', propertyType: 'checkbox',
+            operator: 'checkbox_is_not', value: { type: 'exact', value: true } },
+          { type: 'property', property: 'Status', propertyType: 'select',
+            operator: 'enum_is', value: { type: 'exact', value: 'Done' } },
+        ] },
+        sorts: [{ property: 'Priority', direction: 'descending' }],
+      } }],
+      rows: { has_more: false, results: [{ url: notion(outside), Task: 'Example',
+        Status: 'Done', Priority: 10, Archived: '__NO__' }] },
+      recordMarkdown: { [notion(outside)]: 'Example body' },
+    } }],
+  }] };
+  const input = createPluginReader(snapshot);
+  const plan = await planMigration({ output, root, target, mode: 'plugin', readPage: input });
+  assert.deepEqual([plan.databases, plan.records, plan.views], [1, 1, 1]);
+  const page = await readJson(join(output, 'pages', databaseId + '.json'));
+  const settings = page.database.views[0].settings;
+  assert.equal(settings.layout, 'board');
+  assert.equal(page.database.settings.fields[settings.groupBy].name, 'Status');
+  assert.deepEqual(Object.values(settings.filters).map(({ operator }) => operator).sort(), ['is_false', 'is_in']);
+  assert.deepEqual(page.details, [{ code: 'view-group', setting: 'secondary group', view: 'Status board' }]);
+  snapshot.pages[0].databases[0].mcp.rows.has_more = true;
+  assert.throws(() => createPluginReader(snapshot), /complete row list/);
+});
 
 test('a different active workspace blocks writes and a definite rejection can be resumed', async (t) => {
   const output = await fixtureDirectory(t);
@@ -121,7 +307,7 @@ test('Notion API pagination, throttle and child scope feed a resumable transfer'
       if (id === root) {
         assert.equal(url.searchParams.get('start_cursor'), 'next page');
         return json({ results: [block('child_page', { title: 'Child' }, child),
-          block('child_database', { title: 'Excluded database' })], has_more: false });
+          block('callout', { rich_text: [] })], has_more: false });
       }
       return json({ results: [block('paragraph', { rich_text: [text('Back', notion(root))] })], has_more: false });
     },
@@ -139,7 +325,7 @@ test('Notion API pagination, throttle and child scope feed a resumable transfer'
   assert.deepEqual(requested.slice(calledBeforeResume), [child, child]);
   assert.equal(summary.pages, 2);
   assert.equal(summary.outsideLinks, 1);
-  assert.deepEqual(summary.differences, { 'block:child_database': 1 });
+  assert.deepEqual(summary.differences, { 'block:callout': 1 });
   assert.deepEqual(sleeps, [2000]);
   assert(requested.length >= 6);
   assert(!((await readFile(join(output, 'pages', root + '.json'), 'utf8')).includes('notion-fixture')));

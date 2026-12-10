@@ -1,5 +1,5 @@
-# Paired, versioned images. Keep this project name when upgrading the source preview.
-name: colanode-fork-preview
+# Paired, versioned images. Existing installations must pin their original project name.
+name: tsuzunowa
 services:
   postgres:
     image: pgvector/pgvector:pg17@sha256:b513c48566e4777cd3370451400000c78eda6a08131d68f4c31d4a76f27bd8fd

@@ -5,7 +5,8 @@ import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promis
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { generateNKeysBetween } from 'fractional-indexing';
-import { notionId } from './source.mjs';
+import { API_TREE_VERSION, notionId } from './source.mjs';
+import { stableId } from './database.mjs';
 
 export const hash = (text) => createHash('sha256').update(text).digest('hex');
 const nodeId = /^[0-9a-z]{8,80}$/i;
@@ -74,12 +75,15 @@ function origin(value, description) {
 }
 
 export function targetOf(config) {
-  const { bridgeAccountId, workspaceId, userId, parentId } = config.target ?? {};
+  const { bridgeAccountId, workspaceId, userId, parentId, ledgerParentId } = config.target ?? {};
   assert(typeof bridgeAccountId === 'string' && /^acc_[A-Za-z0-9_-]+$/.test(bridgeAccountId),
     'Set the intended Bridge account ID');
   for (const id of [workspaceId, userId, parentId])
     assert(typeof id === 'string' && nodeId.test(id), 'Set the intended workspace, user and destination IDs');
+  if (ledgerParentId !== undefined) assert(typeof ledgerParentId === 'string' &&
+    nodeId.test(ledgerParentId) && ledgerParentId !== parentId, 'Choose a separate page for the migration ledger');
   return { bridgeUrl: origin(config.target.bridgeUrl, 'Bridge URL'),
+    ...(ledgerParentId && { ledgerParentId }),
     webUrl: origin(config.target.webUrl, 'Tsuzunowa Web URL'), bridgeAccountId, workspaceId, userId, parentId };
 }
 
@@ -119,8 +123,15 @@ export async function checkDestination(target, bridge) {
   assert(parent.id === target.parentId && ['space', 'page'].includes(parent.type) &&
     (!parent.workspaceId || parent.workspaceId === target.workspaceId),
   'Choose a Space or page in the bound Bridge workspace');
+  if (target.ledgerParentId) {
+    const ledger = await bridge('/nodes/' + target.ledgerParentId);
+    assert(ledger.id === target.ledgerParentId && ledger.type === 'page' &&
+      (!ledger.workspaceId || ledger.workspaceId === target.workspaceId),
+    'Choose a separate ledger page in the bound Bridge workspace');
+  }
   return { destination: pageUrl(target, parent.id), workspaceId: target.workspaceId,
-    userId: target.userId, parentId: parent.id, parentType: parent.type };
+    userId: target.userId, parentId: parent.id, parentType: parent.type,
+    ...(target.ledgerParentId && { ledgerParent: pageUrl(target, target.ledgerParentId) }) };
 }
 
 const cachePath = (output, id) => join(output, 'pages', id + '.json');
@@ -132,19 +143,23 @@ const destinationLink = (entry, links, target) => {
   return links[id]?.id ? pageUrl(target, links[id].id) : entry.href ?? notionUrl(id);
 };
 
-async function* walkPages(root, readPage) {
-  const queue = [{ id: root, parent: null, url: notionUrl(root) }];
+async function* walkPages(root, readPage, rootKind = 'page') {
+  const queue = [{ id: root, parent: null, kind: rootKind, url: notionUrl(root) }];
   const seen = new Set([root]);
   for (const entry of queue) {
-    const page = await readPage(entry.id);
+    const page = await readPage(entry.id, entry);
     const ready = page && !page.incomplete;
     if (ready) {
       assert(Array.isArray(page.children), 'A source page is missing its child page list');
-      for (const reference of page.children) {
+      const children = [...page.children.map((id) => ({ id, kind: 'page' })), ...(page.entities ?? [])];
+      for (const { id: reference, kind, sourceBlockId } of children) {
         const id = notionId(reference);
-        assert(id && !seen.has(id), 'Invalid, duplicate or circular child page in the source hierarchy');
+        assert(id && !seen.has(id) && ['page', 'database', 'record'].includes(kind),
+          'Invalid, duplicate or circular item in the source hierarchy');
         seen.add(id);
-        queue.push({ id, parent: entry.id, url: reference.startsWith('https:') ? reference : notionUrl(id) });
+        queue.push({ id, parent: entry.id, kind,
+          ...(sourceBlockId && { sourceBlockId }),
+          url: reference.startsWith('https:') ? reference : notionUrl(id) });
       }
     }
     yield { ...entry, page: ready ? page : null };
@@ -190,9 +205,10 @@ export async function pluginCapture(root, { snapshot, snapshotDirectory }) {
     progress: { discovered, fetched: pages.length, totalKnown: !nextSource, nextSource: nextSource ?? null } };
 }
 
-export async function planMigration({ output, root, target, mode, readPage, pluginHash }) {
+export async function planMigration({ output, root, rootKind, target, mode, readPage, pluginHash }) {
   const path = join(output, 'plan.json');
-  const config = { root, target, mode, ...(pluginHash ? { pluginHash } : {}) };
+  const config = { root, target, mode, ...(rootKind === 'database' && { rootKind }),
+    ...(pluginHash ? { pluginHash } : {}) };
   const started = join(output, 'source.json');
   const previous = await existingJson(started);
   if (previous) assert.deepEqual(previous.config, config, 'Resume with the same source, snapshot and target');
@@ -202,10 +218,19 @@ export async function planMigration({ output, root, target, mode, readPage, plug
   if (complete) return planSummary(complete);
   await mkdir(join(output, 'pages'), { recursive: true, mode: 0o700 });
   const inventory = [];
+  const databases = new Map();
   const differences = {};
   const referenced = new Map();
-  for await (const { id, parent, page } of walkPages(root,
-    async (id) => await existingJson(cachePath(output, id)) ?? await readPage(id))) {
+  async function readSource(id, entry) {
+    const cached = await existingJson(cachePath(output, id));
+    // An interrupted older API plan may have cached the containing page
+    // without its database block locations or the original synced children.
+    const needsRefresh = mode === 'api' && cached && cached.apiTreeVersion !== API_TREE_VERSION &&
+      (cached.entities?.some(({ kind }) => kind === 'database') ||
+        cached.differences.includes('block:synced_block'));
+    return cached && !needsRefresh ? cached : readPage(id, entry, databases.get(entry.parent));
+  }
+  for await (const { id, parent, kind, page } of walkPages(root, readSource, rootKind)) {
     assert(page && !page.incomplete, 'An incomplete source page cannot be planned');
     for (const block of page.body) {
       for (const run of block.runs) {
@@ -216,7 +241,9 @@ export async function planMigration({ output, root, target, mode, readPage, plug
     }
     for (const reason of new Set(page.differences)) differences[reason] = (differences[reason] ?? 0) + 1;
     await saveJson(cachePath(output, id), page);
-    inventory.push({ id, parent, sha256: hash(serialize(page)) });
+    if (page.database) databases.set(id, { database: page.database });
+    inventory.push({ id, parent, ...(kind !== 'page' && { kind }),
+      ...(page.database && { views: page.database.views.length }), sha256: hash(serialize(page)) });
   }
   const seen = new Set(inventory.map(({ id }) => id));
   let insideLinks = 0;
@@ -230,16 +257,23 @@ export async function planMigration({ output, root, target, mode, readPage, plug
   return planSummary(plan);
 }
 
-const planSummary = (plan) => ({ pages: plan.inventory.length, insideLinks: plan.insideLinks, outsideLinks: plan.outsideLinks,
+const planSummary = (plan) => ({ pages: plan.inventory.filter(({ kind }) => !kind).length,
+  ...(plan.inventory.some(({ kind }) => kind === 'database') && {
+    databases: plan.inventory.filter(({ kind }) => kind === 'database').length,
+    records: plan.inventory.filter(({ kind }) => kind === 'record').length,
+    views: plan.inventory.reduce((count, entry) => count + (entry.views ?? 0), 0),
+  }),
+  insideLinks: plan.insideLinks, outsideLinks: plan.outsideLinks,
   differences: plan.differences, destination: pageUrl(plan.config.target, plan.config.target.parentId) });
 
-export async function migrationStatus({ output, root, target, plugin }) {
+export async function migrationStatus({ output, root, rootKind, target, plugin }) {
   const [start, plan, receipt, verification] = await Promise.all(
     ['source.json', 'plan.json', 'receipt.json', 'verification.json'].map((file) => existingJson(join(output, file))),
   );
   const config = plan?.config ?? start?.config;
   if (config) {
     assert.equal(config.root, root, 'Use the source URL that was planned');
+    assert.equal(config.rootKind ?? 'page', rootKind ?? 'page', 'Use the source type that was planned');
     assert.deepEqual(config.target, target, 'Use the destination that was planned');
   }
   if (!plan) {
@@ -248,7 +282,7 @@ export async function migrationStatus({ output, root, target, plugin }) {
       source = (await pluginCapture(root, plugin)).progress;
     } else {
       source = { discovered: 0, fetched: 0, totalKnown: false, nextSource: null };
-      for await (const { id, url, page } of walkPages(root, (id) => existingJson(cachePath(output, id)))) {
+      for await (const { id, url, page } of walkPages(root, (id) => existingJson(cachePath(output, id)), rootKind)) {
         source.discovered++;
         if (page) source.fetched++;
         else source.nextSource ??= { id, url };
@@ -269,10 +303,12 @@ export async function migrationStatus({ output, root, target, plugin }) {
   const rejectedCreates = rows.filter((row) => row?.rejectedStatus).length;
   const verified = verification?.checked ?? 0;
   const total = rows.length;
+  const ledgerPending = !!target.ledgerParentId && !receipt?.ledger;
   const phase = !receipt ? 'ready-to-apply' :
     saved < total ? (created < total ? 'creating-pages' : 'saving-content') :
+    ledgerPending ? 'saving-ledger' :
     verification?.completedAt ? 'verified' : verification ? 'verifying' : 'ready-to-verify';
-  const next = saved < total ? 'apply' : verification?.completedAt ? null : 'verify';
+  const next = saved < total || ledgerPending ? 'apply' : verification?.completedAt ? null : 'verify';
   const nextIndex = created < total ? rows.findIndex((row) => !row?.id) :
     saved < total ? rows.findIndex((row) => !row?.saved) : verified;
   const pending = plan.inventory[nextIndex]?.id;
@@ -314,19 +350,84 @@ async function readPlannedPage(output, entry) {
   return page;
 }
 
-async function waitForRecordedPage(bridge, id, title, expected, delay) {
+async function waitForRecordedPage(bridge, route, id, kind, title, expected, delay) {
   for (let attempt = 0; attempt < 30; attempt++) {
-    const actual = await bridge('/pages/' + id);
-    if (actual.page?.name === title && Number(actual.document?.serverRevision) > 0 &&
+    const actual = await bridge(route);
+    if (actual[kind]?.name === title && Number(actual.document?.serverRevision) > 0 &&
         fingerprint(actual.document.content) === expected) return;
     await delay(1000);
   }
   throw new Error('Waiting for saved server revision: ' + id + '. Run apply again to resume without re-importing.');
 }
 
-export async function transfer({ output, root, target, bridge, apply, allowDifferences, delay = wait }) {
+async function ensureDatabaseNode(bridge, target, id, kind, parentId, name, settings, apply, delay) {
+  const expected = { type: kind, parentId, name, ...settings,
+    ...(kind === 'record' && { databaseId: parentId }) };
+  const read = () => bridge('/nodes/' + id).catch((error) => {
+    if (error.status === 404) return null;
+    throw error;
+  });
+  let actual = await read();
+  if (!actual && apply) {
+    try {
+      await bridge('/migration/nodes/' + id, 'POST', {
+        workspace_id: target.workspaceId, user_id: target.userId, kind, parent_id: parentId, name, settings,
+      });
+    } catch (error) {
+      if (error.status !== 409) throw error;
+    }
+  }
+  for (let attempt = 0; attempt < (apply ? 30 : 1); attempt++) {
+    if (attempt > 0 || !actual) actual = await read();
+    if (actual) {
+      const stored = Object.fromEntries(Object.keys(expected).map((key) => [key, actual[key]]));
+      assert(fingerprint(stored) === fingerprint(expected), 'Saved ' + kind + ' differs from the plan: ' + id);
+      if (Number(actual.serverRevision) > 0) return actual;
+    }
+    if (apply) await delay(1000);
+  }
+  throw new Error('Waiting for saved ' + kind + ' server revision: ' + id + '. Resume the same run.');
+}
+
+async function workspaceLedger({ bridge, target, plan, ledger, apply, delay }) {
+  const parent = target.ledgerParentId;
+  const id = stableId('db', target.workspaceId, parent, 'connected-notion-ledger');
+  const names = ['元のNotion URL', '移行先', '差分理由', '差分の詳細'];
+  const fields = names.map((name, index) => ({
+    id: stableId('fd', id, name), name, index: 'a' + index, type: index < 2 ? 'url' : 'text',
+  }));
+  const definitions = Object.fromEntries(fields.map((field) => [field.id, field]));
+  const ensure = (suffix, key, kind, parentId, name, settings) =>
+    ensureDatabaseNode(bridge, target, suffix === 'db' ? id : stableId(suffix, id, key),
+      kind, parentId, name, settings, apply, delay);
+  await ensure('db', '', 'database', parent, 'Notion移行台帳（接続版）', {
+    nameField: { name: '移行対象' }, fields: definitions,
+  });
+  await ensure('dv', 'history', 'database_view', id, '移行履歴', { layout: 'table', index: 'a0' });
+  const reasonField = fields[2].id;
+  await ensure('dv', 'differences', 'database_view', id, '再移行候補', {
+    layout: 'table', index: 'a1',
+    filters: { [reasonField]: { id: reasonField, fieldId: reasonField, type: 'field', operator: 'is_not_empty' } },
+  });
+  for (const entry of ledger) {
+    const values = [
+      entry.sourceUrl,
+      entry.destinationUrl,
+      entry.reasons.join(', '),
+      entry.details.map(({ code, setting, view }) => [view, code, setting].filter(Boolean).join(' / ')).join('\n'),
+    ];
+    await ensure('rc', plan.runId + entry.sourceId, 'record', id, entry.title, {
+      fields: Object.fromEntries(fields.flatMap(({ id }, index) => values[index] ?
+        [[id, { type: index < 2 ? 'string' : 'text', value: values[index] }]] : [])),
+    });
+  }
+  return pageUrl(target, id);
+}
+
+export async function transfer({ output, root, rootKind, target, bridge, apply, allowDifferences, delay = wait }) {
   const plan = await readJson(join(output, 'plan.json'));
   assert.equal(plan.config.root, root, 'Use the source URL that was planned');
+  assert.equal(plan.config.rootKind ?? 'page', rootKind ?? 'page', 'Use the source type that was planned');
   assert.deepEqual(plan.config.target, target, 'Use the destination that was planned');
   if (apply && Object.keys(plan.differences).length && !allowDifferences)
     throw new Error('Review the plan differences before using apply --allow-differences');
@@ -335,6 +436,13 @@ export async function transfer({ output, root, target, bridge, apply, allowDiffe
   assert.equal(receipt.runId, plan.runId, 'The receipt belongs to a different plan');
   const links = receipt.pages;
   await checkDestination(target, bridge);
+  if (target.ledgerParentId || plan.inventory.some(({ kind }) => kind === 'database')) {
+    const capability = await bridge('/migration/capabilities').catch((error) => {
+      if (error.status === 404) throw new Error('This plan needs Tsuzunowa Bridge with database migration support');
+      throw error;
+    });
+    assert.equal(capability.database_nodes, 1, 'This plan needs Tsuzunowa Bridge with database migration support');
+  }
   const verificationPath = join(output, 'verification.json');
   const verification = apply ? null : { runId: plan.runId, checked: 0 };
   if (verification) {
@@ -346,8 +454,17 @@ export async function transfer({ output, root, target, bridge, apply, allowDiffe
     // Validate snapshots before writing and create every destination ID before linking content.
     for (const entry of plan.inventory) await readPlannedPage(output, entry);
     for (const entry of plan.inventory) {
-      const { id, parent } = entry;
+      const { id, parent, kind } = entry;
       const parentId = parent ? links[parent].id : target.parentId;
+      if (kind) {
+        const page = await readPlannedPage(output, entry);
+        const destination = stableId(kind === 'database' ? 'db' : 'rc', plan.runId, id);
+        const settings = kind === 'database' ? page.database.settings : { fields: page.record };
+        await ensureDatabaseNode(bridge, target, destination, kind, parentId, page.title, settings, true, delay);
+        links[id] ??= { id: destination, parentId };
+        await saveJson(path, receipt);
+        continue;
+      }
       const marker = 'Notion import ' + hash(plan.runId + id).slice(0, 24);
       const prior = links[id];
       if (prior?.id) continue;
@@ -388,9 +505,26 @@ export async function transfer({ output, root, target, bridge, apply, allowDiffe
     const row = links[entry.id];
     assert(row?.id && (apply || row.saved), 'Run apply before verifying the saved tree');
     const page = await readPlannedPage(output, entry);
-    const actual = await bridge('/pages/' + row.id);
-    assert(actual.page?.id === row.id && actual.page.parentId === row.parentId &&
-      (actual.page.name === page.title || actual.page.name === row.marker),
+    if (entry.kind === 'database') {
+      await ensureDatabaseNode(bridge, target, row.id, 'database', row.parentId, page.title,
+        page.database.settings, apply, delay);
+      for (const view of page.database.views) {
+        const viewId = stableId('dv', row.id, view.sourceId);
+        await ensureDatabaseNode(bridge, target, viewId, 'database_view', row.id, view.name,
+          view.settings, apply, delay);
+      }
+      if (apply && !row.saved) await markSaved(row, page);
+      await countVerification();
+      continue;
+    }
+    const kind = entry.kind ?? 'page';
+    const route = kind === 'record' ? '/records/' + row.id + '/content' : '/pages/' + row.id;
+    if (kind === 'record') await ensureDatabaseNode(bridge, target, row.id, 'record', row.parentId,
+      page.title, { fields: page.record }, apply, delay);
+    const actual = await bridge(route);
+    const node = actual[kind];
+    assert(node?.id === row.id && node.parentId === row.parentId &&
+      (node.name === page.title || node.name === row.marker),
     'The imported page was moved or renamed: ' + row.id);
     const content = toContent(page, row.id, links, target);
     const expected = fingerprint(content);
@@ -398,28 +532,55 @@ export async function transfer({ output, root, target, bridge, apply, allowDiffe
       const stored = fingerprint(actual.document?.content);
       assert(stored === expected || !Object.keys(actual.document?.content?.blocks ?? {}).length,
         'The imported page already has different content: ' + row.id);
-      if (stored !== expected || actual.page.name !== page.title)
-        await bridge('/pages/' + row.id, 'PATCH', { name: page.title, content });
+      if (stored !== expected || node.name !== page.title)
+        await bridge(route, kind === 'record' ? 'PUT' : 'PATCH', {
+          ...(kind === 'page' && { name: page.title }), content,
+        });
     }
     if (!apply || row.saved) {
-      assert(actual.page.name === page.title && Number(actual.document?.serverRevision) > 0 &&
+      assert(node.name === page.title && Number(actual.document?.serverRevision) > 0 &&
         fingerprint(actual.document.content) === expected, 'Saved content differs from the plan: ' + row.id);
-      if (verification) {
-        verification.checked++;
-        await saveJson(verificationPath, verification);
-      }
+      await countVerification();
       continue;
     }
-    await waitForRecordedPage(bridge, row.id, page.title, expected, delay);
+    await waitForRecordedPage(bridge, route, row.id, kind, page.title, expected, delay);
+    await markSaved(row, page);
+  }
+  async function countVerification() {
+    if (verification) {
+      verification.checked++;
+      await saveJson(verificationPath, verification);
+    }
+  }
+  async function markSaved(row, page) {
     row.saved = true;
+    row.title = page.title;
     row.sourceUrl = page.url;
     row.destinationUrl = pageUrl(target, row.id);
     row.differences = page.differences;
+    if (page.details?.length) row.details = page.details;
     await saveJson(path, receipt);
   }
+  const ledger = plan.inventory.map(({ id, kind }) => ({
+    kind: kind ?? 'page', sourceId: id, sourceUrl: links[id].sourceUrl,
+    title: links[id].title ?? links[id].sourceUrl,
+    destinationUrl: links[id].destinationUrl, fidelity: links[id].differences.length ? 'differences' : 'checked',
+    reasons: links[id].differences, details: links[id].details ?? [],
+  }));
+  let ledgerUrl;
+  if (target.ledgerParentId) {
+    assert(!Object.values(links).some(({ id }) => id === target.ledgerParentId), 'Place the ledger outside the imported tree');
+    ledgerUrl = await workspaceLedger({ bridge, target, plan, ledger, apply, delay });
+    if (apply) {
+      receipt.ledger = ledgerUrl;
+      await saveJson(path, receipt);
+    }
+  }
   if (verification) {
+    await saveJson(join(output, 'migration-ledger.json'), ledger);
     verification.completedAt = new Date().toISOString();
     await saveJson(verificationPath, verification);
   }
-  return { ...planSummary(plan), root: pageUrl(target, links[root].id), verified: plan.inventory.length };
+  return { ...planSummary(plan), root: pageUrl(target, links[root].id), verified: plan.inventory.length,
+    ...(ledgerUrl && { ledger: ledgerUrl }) };
 }

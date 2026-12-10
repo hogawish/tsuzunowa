@@ -87,10 +87,12 @@ export const View = ({ view }: ViewProps) => {
           workspace.collections.nodes.update(view.id, (draft) => {
             if (draft.type !== 'database_view') return;
 
-            const existingFilter = draft.filters?.[fieldId];
+            const existingFilter = Object.values(draft.filters ?? {}).find(
+              (filter) => filter.type === 'field' && filter.fieldId === fieldId
+            );
             if (existingFilter) {
               setOpenedFieldFilters((prev) =>
-                prev.filter((id) => id !== fieldId)
+                prev.filter((id) => id !== existingFilter.id)
               );
               return;
             }
@@ -123,7 +125,9 @@ export const View = ({ view }: ViewProps) => {
             return;
           }
 
-          const existingSort = view.sorts?.[fieldId];
+          const existingSort = Object.values(view.sorts ?? {}).find(
+            (sort) => sort.fieldId === fieldId
+          );
           if (
             existingSort &&
             existingSort.direction === direction &&
@@ -135,7 +139,9 @@ export const View = ({ view }: ViewProps) => {
           workspace.collections.nodes.update(view.id, (draft) => {
             if (draft.type !== 'database_view') return;
 
-            const existingSort = draft.sorts?.[fieldId];
+            const existingSort = Object.values(draft.sorts ?? {}).find(
+              (sort) => sort.fieldId === fieldId
+            );
             if (
               existingSort &&
               existingSort.direction === direction &&
@@ -152,14 +158,14 @@ export const View = ({ view }: ViewProps) => {
             }
 
             const sort: DatabaseViewSortAttributes = {
-              id: fieldId,
+              id: existingSort?.id ?? fieldId,
               fieldId,
               direction,
             };
 
             draft.sorts = {
               ...draft.sorts,
-              [fieldId]: sort,
+              [sort.id]: sort,
             };
             if (draft.layout === 'table') draft.manualSort = false;
           });

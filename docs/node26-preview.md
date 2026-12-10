@@ -1,7 +1,7 @@
 # Node.js 26 preview
 
-Tsuzunowa plans to move the Web build and API runtime to Node.js 26 LTS.
-This preview builds the Web and API images from source for local evaluation
+This guide builds Tsuzunowa's Web and API images from source with Node.js 26 LTS
+for local evaluation
 with fresh test data. The published `v0.2.0-alpha.3` images use Node.js 22.
 This guide covers Docker on `linux/amd64`. Desktop packaging is still being
 verified.
@@ -13,7 +13,7 @@ Install Git, Docker, and Docker Compose v2. Check out the tested source commit:
 ```sh
 git clone --branch feature/node-26-lts https://github.com/hogawish/tsuzunowa.git tsuzunowa-node26-preview
 cd tsuzunowa-node26-preview
-git switch --detach 94696dde3492b5ad40cc2970c7b99660137899bf
+git switch --detach b1981ffacdf73ecda71f75ff3b41b4825de0399b
 
 docker build --platform linux/amd64 -f apps/server/Dockerfile -t tsuzunowa-server:node26-preview .
 docker build --platform linux/amd64 -f apps/web/Dockerfile -t tsuzunowa-web:node26-preview .
@@ -44,7 +44,7 @@ docker compose --env-file .env.node26-preview -p tsuzunowa-node26-preview -f hos
 docker compose --env-file .env.node26-preview -p tsuzunowa-node26-preview -f hosting/docker/release.yaml exec -T server node --version
 ```
 
-The last command should print `v26.14.0`. Open [the Web app](http://localhost:4000/),
+The last command should print `v26.15.0`. Open [the Web app](http://localhost:4000/),
 add `http://localhost:3000/config` as the server, and create a test account and
 workspace. Try editing a page in two sessions and uploading and downloading a
 test attachment. Reports are welcome in [GitHub Issues](https://github.com/hogawish/tsuzunowa/issues).
