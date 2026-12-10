@@ -81,7 +81,9 @@ Open a saved Board view grouped by a select or multi-select field to load
 cards in the visible columns. Each column shows up to 20 cards at a time and
 uses the saved filters, card order, and supported sort options above. Click a
 card to open its record. Use the standard app to move cards or edit settings.
-Saved database views require a connection. Open a page or record and choose
+Saved database views require a connection. For a populated self-hosted
+database, see [PostgreSQL indexes for on-demand navigation](docs/browse-navigation-indexes.md).
+Open a page or record and choose
 **Edit document** to edit its supported rich-text blocks through your Space
 permissions. Each save checks access and the saved revision on the server.
 If the connection drops during a save, use **Retry save** in the same tab.

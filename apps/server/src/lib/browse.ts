@@ -124,47 +124,59 @@ const paginate = (rows: BrowseItem[]) => ({
   nextCursor: rows.length > pageSize ? rows[pageSize - 1]!.id : null,
 });
 
+export const browseRootsQuery = (
+  trx: Transaction<DatabaseSchema>,
+  access: Pick<
+    BrowseAccess,
+    'workspaceId' | 'userId' | 'spaceGrants' | 'pageGrants'
+  >,
+  cursor?: string
+) => {
+  const candidates = trx
+    .selectFrom('nodes as n')
+    .select(['n.id', 'n.type as kind', itemName.as('name')])
+    .where('n.workspace_id', '=', access.workspaceId)
+    .where('n.id', '>', cursor ?? '')
+    .orderBy('n.id')
+    .limit(pageSize + 1)
+    .$narrowType<{ kind: 'space' | 'page' }>();
+
+  const spaces = candidates
+    .where('n.type', '=', 'space')
+    .where('n.parent_id', 'is', null)
+    .whereRef('n.id', '=', 'n.root_id').where(sql<boolean>`(
+      (n.attributes->'collaborators'->>${access.userId}::text)
+        in ('viewer', 'collaborator', 'editor', 'admin')
+      or n.id = any(${[...access.spaceGrants]}::varchar[])
+    )`);
+  const directPages = candidates
+    .innerJoin('page_shares as share', 'share.page_id', 'n.id')
+    .where('n.type', '=', 'page')
+    .where('share.viewer_id', '=', access.userId)
+    .where('share.role', 'in', ['viewer', 'editor']);
+
+  // Each source contributes a bounded cursor window. UNION removes pages
+  // shared directly and through a group before applying the final limit.
+  const roots = trx
+    .selectFrom(spaces.as('visible_spaces'))
+    .selectAll()
+    .union(trx.selectFrom(directPages.as('direct_pages')).selectAll());
+  if (access.pageGrants.size === 0)
+    return roots.orderBy('id').limit(pageSize + 1);
+
+  const groupPages = candidates
+    .where('n.type', '=', 'page')
+    .where(sql<boolean>`n.id = any(${[...access.pageGrants]}::varchar[])`);
+  return roots
+    .union(trx.selectFrom(groupPages.as('group_pages')).selectAll())
+    .orderBy('id')
+    .limit(pageSize + 1);
+};
+
 export const readBrowseRoots = (workspace: WorkspaceContext, cursor?: string) =>
-  withBrowseRead(workspace, async (trx, access) => {
-    const rows = await trx
-      .selectFrom('nodes as n')
-      .select(['n.id', 'n.type as kind', itemName.as('name')])
-      .where('n.workspace_id', '=', access.workspaceId)
-      .where('n.id', '>', cursor ?? '')
-      .where((eb) =>
-        eb.or([
-          eb.and([
-            eb('n.type', '=', 'space'),
-            eb('n.parent_id', 'is', null),
-            eb('n.id', '=', eb.ref('n.root_id')),
-            sql<boolean>`(
-              (n.attributes->'collaborators'->>${access.userId}::text)
-                in ('viewer', 'collaborator', 'editor', 'admin')
-              or n.id = any(${[...access.spaceGrants]}::varchar[])
-            )`,
-          ]),
-          eb.and([
-            eb('n.type', '=', 'page'),
-            eb.or([
-              sql<boolean>`n.id = any(${[...access.pageGrants]}::varchar[])`,
-              eb.exists(
-                eb
-                  .selectFrom('page_shares as share')
-                  .select('share.page_id')
-                  .whereRef('share.page_id', '=', 'n.id')
-                  .where('share.viewer_id', '=', access.userId)
-                  .where('share.role', 'in', ['viewer', 'editor'])
-              ),
-            ]),
-          ]),
-        ])
-      )
-      .orderBy('n.id')
-      .limit(pageSize + 1)
-      .$narrowType<{ kind: 'space' | 'page' }>()
-      .execute();
-    return paginate(rows);
-  });
+  withBrowseRead(workspace, async (trx, access) =>
+    paginate(await browseRootsQuery(trx, access, cursor).execute())
+  );
 
 const resolveBrowseNode = async (
   trx: Transaction<DatabaseSchema>,
@@ -398,6 +410,25 @@ export const readBrowseChildren = (
     return paginate(rows);
   });
 
+export const browseViewsQuery = (
+  trx: Transaction<DatabaseSchema>,
+  workspaceId: string,
+  databaseId: string,
+  cursor?: string
+) => {
+  const layout = sql<DatabaseViewLayout>`n.attributes->>'layout'`;
+  return trx
+    .selectFrom('nodes as n')
+    .select(['n.id', itemName.as('name'), layout.as('layout')])
+    .where('n.workspace_id', '=', workspaceId)
+    .where('n.parent_id', '=', databaseId)
+    .where('n.type', '=', 'database_view')
+    .where(layout, 'in', ['table', 'board', 'calendar', 'canvas'])
+    .where('n.id', '>', cursor ?? '')
+    .orderBy('n.id')
+    .limit(pageSize + 1);
+};
+
 export const readBrowseViews = (
   workspace: WorkspaceContext,
   databaseId: string,
@@ -409,18 +440,12 @@ export const readBrowseViews = (
       const resolved = await resolveBrowseNode(trx, access, databaseId);
       if (resolved?.node.type !== 'database') return null;
 
-      const layout = sql<DatabaseViewLayout>`n.attributes->>'layout'`;
-      const rows = await trx
-        .selectFrom('nodes as n')
-        .select(['n.id', itemName.as('name'), layout.as('layout')])
-        .where('n.workspace_id', '=', access.workspaceId)
-        .where('n.parent_id', '=', databaseId)
-        .where('n.type', '=', 'database_view')
-        .where(layout, 'in', ['table', 'board', 'calendar', 'canvas'])
-        .where('n.id', '>', cursor ?? '')
-        .orderBy('n.id')
-        .limit(pageSize + 1)
-        .execute();
+      const rows = await browseViewsQuery(
+        trx,
+        access.workspaceId,
+        databaseId,
+        cursor
+      ).execute();
       return {
         items: rows.slice(0, pageSize),
         nextCursor: rows.length > pageSize ? rows[pageSize - 1]!.id : null,

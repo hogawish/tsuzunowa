@@ -15,7 +15,11 @@ import {
   type RichTextContent,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
-import { browseChildrenQuery } from '@colanode/server/lib/browse';
+import {
+  browseChildrenQuery,
+  browseRootsQuery,
+  browseViewsQuery,
+} from '@colanode/server/lib/browse';
 import { createDocument } from '@colanode/server/lib/documents';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
 
@@ -681,26 +685,62 @@ it('pages visible roots and database records in immutable ID order', async () =>
   expect((await f.get('?cursor=%25')).statusCode).toBe(400);
 });
 
-it('can seek by cursor on the primary key and filters on the live parent', async () => {
-  const lines = await database.transaction().execute(async (trx) => {
+it('can seek the requested Workspace, parent, and ID without scanning unrelated records', async () => {
+  const plans = await database.transaction().execute(async (trx) => {
     // Prove index eligibility irrespective of the fixture's small table size.
     await sql`set local enable_seqscan = off`.execute(trx);
     await sql`set local enable_bitmapscan = off`.execute(trx);
-    return browseChildrenQuery(
+    const structural = browseChildrenQuery(
+      trx,
+      'workspace',
+      'parent',
+      'folder',
+      'space',
+      'cursor'
+    );
+    const records = browseChildrenQuery(
       trx,
       'workspace',
       'parent',
       'database',
       'space',
       'cursor'
-    ).explain<{ 'QUERY PLAN': string }>('text');
+    );
+    const views = browseViewsQuery(trx, 'workspace', 'parent', 'cursor');
+    const roots = browseRootsQuery(
+      trx,
+      {
+        workspaceId: 'workspace',
+        userId: 'viewer',
+        spaceGrants: new Set(),
+        pageGrants: new Set(),
+      },
+      'cursor'
+    );
+    const explain = async (
+      query: typeof structural | typeof views | typeof roots
+    ) =>
+      (await query.explain<{ 'QUERY PLAN': string }>('text'))
+        .map((line) => line['QUERY PLAN'])
+        .join('\n');
+    return {
+      structural: await explain(structural),
+      records: await explain(records),
+      views: await explain(views),
+      roots: await explain(roots),
+    };
   });
-  const plan = lines.map((line) => line['QUERY PLAN']).join('\n');
-  expect(plan).toContain('nodes_pkey');
-  expect(plan).toMatch(/Index Cond:.*id.*>.*cursor/);
-  expect(plan).toMatch(
-    /Filter:.*parent_id.*workspace_id|Filter:.*workspace_id.*parent_id/
-  );
+  for (const plan of [plans.structural, plans.records, plans.views]) {
+    expect(plan).toMatch(/Index Cond:.*workspace_id.*parent_id.*id.*>.*cursor/);
+  }
+  for (const plan of [plans.records, plans.views]) {
+    expect(plan).toContain('nodes_browse_records_views_idx');
+    expect(plan).toMatch(/Index Cond:.*type.*id.*>.*cursor/);
+  }
+  expect(plans.structural).toContain('nodes_browse_children_idx');
+  expect(plans.roots).toContain('nodes_browse_children_idx');
+  expect(plans.roots).toMatch(/Index Cond:.*workspace_id.*parent_id IS NULL/);
+  expect(plans.roots).toContain('page_shares_viewer_idx');
 });
 
 const savedTableFixture = async () => {
