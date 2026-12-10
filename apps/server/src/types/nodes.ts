@@ -1,4 +1,7 @@
+import type { Transaction } from 'kysely';
+
 import { NodeAttributes } from '@colanode/core';
+import type { DatabaseSchema } from '@colanode/server/data/schema';
 
 export type NodeCollaborator = {
   nodeId: string;
@@ -12,6 +15,7 @@ export type CreateNodeInput = {
   attributes: NodeAttributes;
   userId: string;
   workspaceId: string;
+  authorize?: (trx: Transaction<DatabaseSchema>) => Promise<boolean>;
 };
 
 export type UpdateNodeInput = {

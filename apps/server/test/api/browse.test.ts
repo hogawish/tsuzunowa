@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 
 import { sql } from 'kysely';
-import { afterAll, expect, it } from 'vitest';
+import { afterAll, expect, it, vi } from 'vitest';
 import type { WebSocket } from 'ws';
 
 import {
@@ -21,6 +21,7 @@ import {
   browseViewsQuery,
 } from '@colanode/server/lib/browse';
 import { createDocument } from '@colanode/server/lib/documents';
+import * as nodeService from '@colanode/server/lib/nodes';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
 
 import { buildTestApp } from '../helpers/app';
@@ -84,6 +85,156 @@ const fixture = async () => {
     device,
   };
 };
+
+it('creates children directly, confirms retries and enforces current parent access', async () => {
+  const f = await fixture();
+  const foreign = await fixture();
+  const space = generateId(IdType.Space);
+  const page = generateId(IdType.Page);
+  const databaseId = generateId(IdType.Database);
+  const publication = generateId(IdType.Page);
+  const shared = generateId(IdType.Page);
+  const otherSpace = generateId(IdType.Space);
+  const outsideSpace = generateId(IdType.Space);
+
+  const spaceAttributes = (role: 'editor' | 'collaborator' | 'viewer') => ({
+    type: 'space' as const,
+    name: 'Authoring Space',
+    visibility: 'private' as const,
+    collaborators: { [f.member.id]: role },
+  });
+  await f.putNode(space, space, spaceAttributes('editor'));
+  await f.putNode(otherSpace, otherSpace, {
+    ...spaceAttributes('viewer'),
+    collaborators: {},
+  });
+  await foreign.putNode(outsideSpace, outsideSpace, {
+    ...spaceAttributes('editor'),
+    collaborators: { [foreign.member.id]: 'admin' },
+  });
+  await f.putNode(page, space, {
+    type: 'page',
+    parentId: space,
+    name: 'Parent',
+  });
+  await f.putNode(shared, otherSpace, {
+    type: 'page',
+    parentId: otherSpace,
+    name: 'Shared',
+  });
+  await f.grant(shared);
+  await f.putNode(databaseId, space, {
+    type: 'database',
+    parentId: page,
+    name: 'Tasks',
+    fields: {},
+  });
+  await f.putNode(publication, space, {
+    type: 'page',
+    parentId: space,
+    name: 'Published',
+    publicationId: generateId(IdType.Version),
+  });
+
+  const request = (kind: 'page' | 'record', name: string) => ({
+    kind,
+    name,
+    nodeId: generateId(kind === 'page' ? IdType.Page : IdType.Record),
+  });
+  const add = (parentId: string, payload: ReturnType<typeof request>) =>
+    app.inject({
+      method: 'POST',
+      url: f.prefix + '/' + parentId + '/children',
+      headers: f.headers,
+      payload,
+    });
+  const setRole = (role: 'editor' | 'collaborator' | 'viewer') =>
+    database
+      .updateTable('nodes')
+      .set({ attributes: JSON.stringify(spaceAttributes(role)) })
+      .where('id', '=', space)
+      .execute();
+
+  expect((await f.get('/' + page)).json().createChild).toBe('page');
+  expect((await f.get('/' + databaseId)).json().createChild).toBe('record');
+  expect((await f.get('/' + shared)).json().createChild).toBeUndefined();
+  expect((await f.get('/' + publication)).json().createChild).toBeUndefined();
+  const child = request('page', 'New child page');
+  const both = await Promise.all([add(page, child), add(page, child)]);
+  for (const response of both) {
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ nodeId: child.nodeId });
+  }
+  expect((await f.get('/' + page + '/children')).json().items).toContainEqual({
+    id: child.nodeId,
+    kind: 'page',
+    name: child.name,
+  });
+  expect(
+    await database
+      .selectFrom('node_updates')
+      .select('node_id')
+      .where('node_id', '=', child.nodeId)
+      .execute()
+  ).toEqual([{ node_id: child.nodeId }]);
+  expect(
+    (await add(page, { ...child, name: 'Different title' })).statusCode
+  ).toBe(409);
+  expect((await add(databaseId, child)).statusCode).toBe(404);
+  expect(
+    (await add(page, { ...child, nodeId: generateId(IdType.Record) }))
+      .statusCode
+  ).toBe(400);
+  const refused = request('page', 'Must stay absent');
+  expect((await add(shared, refused)).statusCode).toBe(404);
+  expect((await add(publication, refused)).statusCode).toBe(404);
+  expect((await add(outsideSpace, refused)).statusCode).toBe(404);
+
+  await setRole('collaborator');
+  expect((await f.get('/' + page)).json().createChild).toBeUndefined();
+  expect((await add(page, refused)).statusCode).toBe(404);
+  const record = request('record', 'New record');
+  expect((await add(databaseId, record)).statusCode).toBe(200);
+  expect((await f.get('/' + record.nodeId)).json()).toMatchObject({
+    id: record.nodeId,
+    name: record.name,
+    kind: 'record',
+    canEdit: true,
+  });
+  const storedRecord = await database
+    .selectFrom('nodes')
+    .select(['parent_id', 'root_id', 'attributes'])
+    .where('id', '=', record.nodeId)
+    .executeTakeFirstOrThrow();
+  expect(storedRecord).toMatchObject({
+    parent_id: databaseId,
+    root_id: space,
+    attributes: { databaseId, fields: {} },
+  });
+
+  const create = nodeService.createNode;
+  const spy = vi
+    .spyOn(nodeService, 'createNode')
+    .mockImplementationOnce(async (input) => {
+      await setRole('viewer');
+      return create(input);
+    });
+  const afterRevocation = request('record', 'Creation raced with revocation');
+  try {
+    expect((await add(databaseId, afterRevocation)).statusCode).toBe(404);
+    expect(spy).toHaveBeenCalledOnce();
+  } finally {
+    spy.mockRestore();
+  }
+  expect((await add(databaseId, record)).statusCode).toBe(404);
+  expect(
+    await database
+      .selectFrom('nodes')
+      .select('id')
+      .where('id', 'in', [refused.nodeId, afterRevocation.nodeId])
+      .execute()
+  ).toEqual([]);
+});
 
 it('saves only the opened editable document and rejects stale or revoked saves', async () => {
   const f = await fixture();

@@ -13,10 +13,13 @@ import {
   browseTableCursorSchema,
   browseTablePageSchema,
   browseViewListSchema,
+  IdType,
+  isIdOfType,
   richTextContentSchema,
 } from '@colanode/core';
 import {
   browseKinds,
+  createBrowseChild,
   readBrowseBoardColumns,
   readBrowseChildren,
   readBrowseNode,
@@ -35,6 +38,7 @@ const item = z.object({
   kind: z.enum(browseKinds),
   name: z.string(),
   canEdit: z.boolean().optional(),
+  createChild: z.enum(['page', 'record']).optional(),
 });
 const page = z.object({ items: z.array(item), nextCursor: id.nullable() });
 const tableParams = workspaceParams.extend({ databaseId: id, viewId: id });
@@ -199,6 +203,51 @@ export const browseRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
       );
       if (!children) return reply.code(404).send(unavailable);
       return children;
+    }
+  );
+
+  instance.post(
+    '/:nodeId/children',
+    {
+      bodyLimit: 8192,
+      schema: {
+        params: nodeParams,
+        body: z
+          .strictObject({
+            nodeId: z.string().regex(/^[0-7][0-9a-hjkmnp-tv-z]{25}(pg|rc)$/),
+            kind: z.enum(['page', 'record']),
+            name: z.string().trim().min(1).max(256),
+          })
+          .refine(({ nodeId, kind }) =>
+            isIdOfType(nodeId, kind === 'page' ? IdType.Page : IdType.Record)
+          ),
+        response: {
+          200: z.object({ nodeId: id }),
+          404: apiErrorOutputSchema,
+          409: apiErrorOutputSchema,
+          503: apiErrorOutputSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const result = await createBrowseChild(
+        request.workspace,
+        request.params.nodeId,
+        request.body
+      );
+      if (result.status === 'unavailable')
+        return reply.code(404).send(unavailable);
+      if (result.status === 'conflict')
+        return reply.code(409).send({
+          code: ApiErrorCode.BadRequest,
+          message: 'This creation request conflicts with an existing item.',
+        });
+      if (result.status === 'retry')
+        return reply.code(503).send({
+          code: ApiErrorCode.Unknown,
+          message: 'Could not confirm creation. Try again.',
+        });
+      return { nodeId: request.body.nodeId };
     }
   );
 

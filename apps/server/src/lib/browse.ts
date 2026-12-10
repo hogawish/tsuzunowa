@@ -19,6 +19,7 @@ import {
   type FieldValue,
   type NodeRole,
   type NodeType,
+  type NodeAttributes,
   UserStatus,
   WorkspaceStatus,
 } from '@colanode/core';
@@ -27,6 +28,7 @@ import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { buildBrowseTableFilterPredicate } from '@colanode/server/lib/browse-table-filters';
 import { updateDocument } from '@colanode/server/lib/documents';
 import { getUserGroupGrants } from '@colanode/server/lib/groups';
+import { createNode } from '@colanode/server/lib/nodes';
 import { mergeSharedPageBody } from '@colanode/server/lib/page-shares';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
@@ -38,6 +40,7 @@ export const browseKinds = [
   'record',
 ] as const;
 type BrowseKind = (typeof browseKinds)[number];
+type BrowseChildKind = 'page' | 'record';
 type BrowseItem = { id: string; kind: BrowseKind; name: string };
 type BrowseNode = {
   id: string;
@@ -231,8 +234,7 @@ const resolveBrowseNode = async (
     ((space.role && hasNodeRole(space.role, 'viewer')) ||
       access.spaceGrants.has(space.id))
   ) {
-    const canEdit =
-      (node.type === 'page' || node.type === 'record') &&
+    const writableBranch =
       node.root_id === space.id &&
       rows.every(
         (row) =>
@@ -240,11 +242,32 @@ const resolveBrowseNode = async (
           row.type !== 'channel' &&
           row.type !== 'chat' &&
           row.type !== 'message'
-      ) &&
-      ((space.role !== null && hasNodeRole(space.role, 'editor')) ||
-        access.spaceEditors.has(space.id) ||
-        (node.type === 'record' && node.created_by === access.userId));
-    return { node, scope: 'space' as const, canEdit };
+      );
+    const editor =
+      (space.role !== null && hasNodeRole(space.role, 'editor')) ||
+      access.spaceEditors.has(space.id);
+    const canEdit =
+      writableBranch &&
+      (node.type === 'page' || node.type === 'record') &&
+      (editor || (node.type === 'record' && node.created_by === access.userId));
+    let createChild: BrowseChildKind | undefined;
+    if (writableBranch) {
+      if (
+        node.type === 'database' &&
+        (editor ||
+          (space.role !== null && hasNodeRole(space.role, 'collaborator')))
+      ) {
+        createChild = 'record';
+      } else if (
+        editor &&
+        (node.type === 'space' ||
+          node.type === 'page' ||
+          node.type === 'folder')
+      ) {
+        createChild = 'page';
+      }
+    }
+    return { node, scope: 'space' as const, canEdit, createChild };
   }
 
   // Match shared-page reads. Only a Page's own Page/Database children and an
@@ -270,7 +293,9 @@ const resolveBrowseNode = async (
       .where('role', 'in', ['viewer', 'editor'])
       .where('page_id', 'in', [...sharedAncestors])
       .executeTakeFirst());
-  return hasShare ? { node, scope: 'page' as const, canEdit: false } : null;
+  return hasShare
+    ? { node, scope: 'page' as const, canEdit: false, createChild: undefined }
+    : null;
 };
 
 export const readBrowseNode = (workspace: WorkspaceContext, nodeId: string) =>
@@ -284,8 +309,93 @@ export const readBrowseNode = (workspace: WorkspaceContext, nodeId: string) =>
       .where('n.workspace_id', '=', access.workspaceId)
       .$narrowType<{ kind: BrowseKind }>()
       .executeTakeFirstOrThrow();
-    return { ...item, ...(resolved.canEdit && { canEdit: true }) };
+    return {
+      ...item,
+      ...(resolved.canEdit && { canEdit: true }),
+      ...(resolved.createChild && { createChild: resolved.createChild }),
+    };
   });
+
+export const createBrowseChild = async (
+  workspace: WorkspaceContext,
+  parentId: string,
+  input: { nodeId: string; kind: BrowseChildKind; name: string }
+) => {
+  const inspect = () =>
+    withBrowseRead(workspace, async (trx, access) => {
+      const parent = await resolveBrowseNode(trx, access, parentId);
+      if (parent?.createChild !== input.kind) return null;
+
+      const rootId = parent.node.root_id;
+      const previous = await trx
+        .selectFrom('nodes')
+        .select(['created_by', 'type', 'parent_id', 'root_id', 'attributes'])
+        .where('id', '=', input.nodeId)
+        .where('workspace_id', '=', workspace.id)
+        .executeTakeFirst();
+      if (!previous) return { status: 'available', rootId } as const;
+      if (
+        previous.created_by === workspace.user.id &&
+        previous.type === input.kind &&
+        previous.parent_id === parentId &&
+        previous.root_id === rootId &&
+        'name' in previous.attributes &&
+        previous.attributes.name === input.name
+      ) {
+        return { status: 'created' } as const;
+      }
+      return { status: 'conflict' } as const;
+    });
+
+  const plan = await inspect();
+  if (!plan) return { status: 'unavailable' } as const;
+  if (plan.status !== 'available') return plan;
+
+  const attributes: NodeAttributes =
+    input.kind === 'page'
+      ? { type: 'page', name: input.name, parentId }
+      : {
+          type: 'record',
+          name: input.name,
+          parentId,
+          databaseId: parentId,
+          fields: {},
+        };
+  const created = await createNode({
+    nodeId: input.nodeId,
+    rootId: plan.rootId,
+    userId: workspace.user.id,
+    workspaceId: workspace.id,
+    attributes,
+    authorize: async (trx) => {
+      // Hold the parent stable through the insert. Recheck the current grants
+      // and parent ancestry after taking the lock.
+      const locked = await trx
+        .selectFrom('nodes')
+        .select('id')
+        .where('id', '=', parentId)
+        .where('workspace_id', '=', workspace.id)
+        .forShare()
+        .executeTakeFirst();
+      if (!locked) return false;
+      const access = await getBrowseAccess(workspace, trx);
+      if (!access) return false;
+      const current = await resolveBrowseNode(trx, access, parentId);
+      return (
+        current?.createChild === input.kind &&
+        current.node.root_id === plan.rootId
+      );
+    },
+  });
+  if (created) return { status: 'created' } as const;
+
+  // A concurrent retry can win the insert. Look it up under current access.
+  const confirmed = await inspect();
+  if (!confirmed) return { status: 'unavailable' } as const;
+  return confirmed.status === 'available'
+    ? ({ status: 'retry' } as const)
+    : confirmed;
+};
 
 export const saveBrowseDocument = async (
   workspace: WorkspaceContext,

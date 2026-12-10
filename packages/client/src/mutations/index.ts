@@ -30,6 +30,7 @@ export * from './spaces/space-child-archive';
 export * from './spaces/space-child-reorder';
 export * from './workspaces/workspace-create';
 export * from './workspaces/workspace-browse-pin';
+export * from './workspaces/workspace-browse-create';
 export * from './workspaces/workspace-browse-save';
 export * from './workspaces/workspace-browse-draft';
 export * from './workspaces/workspace-delete';

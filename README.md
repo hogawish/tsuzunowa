@@ -90,7 +90,11 @@ Open a saved Board view grouped by a select or multi-select field to load
 cards in the visible columns. Each column shows up to 20 cards at a time and
 uses the saved filters, card order, and supported sort options above. Click a
 card to open its record. Use the standard app to move cards or edit settings.
-Saved database views require a connection. For a populated self-hosted
+Saved database views require a connection. **New page** and **New record**
+create a child in the current Space, page, folder, or database when your role
+allows it. New records start with empty fields, so filters or grouping in a
+particular view may hide them. Use **All records** to find them.
+For a populated self-hosted
 database, see [PostgreSQL indexes for on-demand navigation](docs/browse-navigation-indexes.md).
 Open a page or record and choose
 **Edit document** to edit its supported rich-text blocks through your Space

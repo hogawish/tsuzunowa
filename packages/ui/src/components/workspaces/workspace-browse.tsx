@@ -8,6 +8,7 @@ import { BodySearchDialog } from '@colanode/ui/components/documents/body-search-
 import { SharedPageDocument } from '@colanode/ui/components/pages/shared-page-document';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Link } from '@colanode/ui/components/ui/link';
+import { WorkspaceBrowseCreateChild } from '@colanode/ui/components/workspaces/workspace-browse-create-child';
 import { WorkspaceBrowseDatabase } from '@colanode/ui/components/workspaces/workspace-browse-database';
 import { WorkspaceBrowseEditor } from '@colanode/ui/components/workspaces/workspace-browse-editor';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -190,43 +191,63 @@ export const WorkspaceBrowseNode = ({ nodeId }: { nodeId: string }) => {
     userId,
     nodeId,
   });
-  const canEdit =
-    online &&
-    !query.isFetching &&
-    query.data?.kind === 'node' &&
-    query.data.node.canEdit === true;
+  const node =
+    !query.isError && query.data?.kind === 'node' ? query.data.node : null;
+  const [lastDatabase, setLastDatabase] = useState<{
+    userId: string;
+    nodeId: string;
+  }>();
+  const isDatabase = node?.kind === 'database';
+  useEffect(() => {
+    if (online && isDatabase) setLastDatabase({ userId, nodeId });
+  }, [online, isDatabase, userId, nodeId]);
+  const canEdit = online && !query.isFetching && node?.canEdit === true;
   return (
     <main className="mx-auto max-w-3xl space-y-5 px-6 py-8">
+      {node && (
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h1 className="min-w-0 break-words text-2xl font-semibold">
+            {node.name ?? 'Untitled'}
+          </h1>
+          {node.createChild && !openEdit && (
+            <WorkspaceBrowseCreateChild
+              key={`${userId}:${nodeId}:${node.createChild}`}
+              userId={userId}
+              parentId={nodeId}
+              parentName={node.name ?? 'Untitled'}
+              kind={node.createChild}
+              available={online && !query.isFetching}
+            />
+          )}
+        </div>
+      )}
       {query.isFetching ? (
         <p role="status">Opening item…</p>
-      ) : query.data?.kind === 'node' ? (
+      ) : node ? (
         <>
-          <h1 className="text-2xl font-semibold">
-            {query.data.node.name ?? 'Untitled'}
-          </h1>
-          {!openEdit &&
-            (query.data.node.kind === 'page' ||
-              query.data.node.kind === 'record') && (
-              <BrowseDocument
-                nodeId={nodeId}
-                title={query.data.node.name ?? 'Untitled'}
-                onEdit={
-                  canEdit ? (body) => setEdit({ userId, body }) : undefined
-                }
-              />
-            )}
-          {query.data.node.kind === 'database' ? (
+          {!openEdit && (node.kind === 'page' || node.kind === 'record') && (
+            <BrowseDocument
+              nodeId={nodeId}
+              title={node.name ?? 'Untitled'}
+              onEdit={canEdit ? (body) => setEdit({ userId, body }) : undefined}
+            />
+          )}
+          {node.kind === 'database' ? (
             <WorkspaceBrowseDatabase
               key={nodeId}
               databaseId={nodeId}
               records={<BrowseList parentId={nodeId} label="Records" />}
             />
-          ) : !openEdit && query.data.node.kind !== 'record' ? (
+          ) : !openEdit && node.kind !== 'record' ? (
             <BrowseList parentId={nodeId} label="Contents" />
           ) : null}
         </>
       ) : !online ? (
-        <p role="status">This item is unavailable offline.</p>
+        <p role="status">
+          {lastDatabase?.userId === userId && lastDatabase.nodeId === nodeId
+            ? 'Database views and records are available online.'
+            : 'This item is unavailable offline.'}
+        </p>
       ) : (
         <BrowseUnavailable
           denied={query.data?.kind === 'denied'}
