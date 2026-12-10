@@ -1,19 +1,32 @@
-# Security Policy
+<!-- Modified by hogawish: document Tsuzunowa's vulnerability reporting and response policy. -->
 
-Colanode takes security seriously. If you discover a vulnerability, please report it privately and avoid public disclosure until we’ve had a chance to investigate.
+# Tsuzunowa security policy
+
+We take Tsuzunowa's security seriously. If you believe you've found a
+vulnerability, please report it privately. Thank you for helping keep Tsuzunowa
+and its users safe.
 
 ## Reporting a vulnerability
 
-- Preferred: Use GitHub Security Advisories for this repository to submit a private report.
-- If you cannot use GitHub Security Advisories, contact the maintainers via the email listed on the Colanode GitHub organization profile.
+Open [Tsuzunowa's GitHub Security Advisories page](https://github.com/hogawish/tsuzunowa/security/advisories)
+and select **Report a vulnerability** to send a private report to the maintainers.
+Please keep vulnerability details private while we investigate and coordinate
+disclosure.
 
-Please include:
+Please include the following if available.
 
-- A clear description of the issue and its impact.
-- Steps to reproduce (including any relevant configuration).
-- A proof of concept, if available.
-- Affected components (server, web, desktop, mobile) and versions/commits.
+- A description of the issue and its impact.
+- The affected components and versions or commits.
+- Steps to reproduce and any relevant configuration, with secrets and private
+  data removed.
 
 ## What to expect
 
-We’ll acknowledge receipt and work on a fix. Coordinated disclosure helps protect users—thank you for reporting responsibly.
+We aim to acknowledge and investigate reports and address confirmed
+vulnerabilities as maintainer capacity allows. We handle reports on a
+best-effort basis, with no guarantee of a response or fix within a specific
+timeframe.
+
+This policy does not create a support obligation or extend any warranty.
+Sections 7 and 8 of the [Apache License, Version 2.0](LICENSE) describe the
+applicable warranty disclaimer and limitation of liability.

@@ -11,9 +11,12 @@ project's origins and how it has evolved.
 Report Tsuzunowa bugs and propose changes in
 [Tsuzunowa Issues](https://github.com/hogawish/tsuzunowa/issues). For a bug report,
 include the version or commit, steps to reproduce, and what you expected to
-happen. Before starting a significant change, open an issue to discuss it.
-See the [roadmap](https://github.com/hogawish/tsuzunowa/issues/1) for current
-priorities.
+happen. For larger changes, consider opening an issue or a draft pull request
+early so we can discuss the approach. See the
+[roadmap](https://github.com/hogawish/tsuzunowa/issues/1) for current priorities.
+
+For suspected vulnerabilities, follow the private reporting instructions in
+[SECURITY.md](SECURITY.md).
 
 ## Ways to contribute
 
