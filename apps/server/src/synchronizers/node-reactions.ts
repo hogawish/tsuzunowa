@@ -1,3 +1,5 @@
+import { sql } from 'kysely';
+
 import {
   SynchronizerOutputMessage,
   SyncNodeReactionsInput,
@@ -5,6 +7,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { SelectNodeReaction } from '@colanode/server/data/schema';
+import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
 import { createLogger } from '@colanode/server/lib/logger';
 import { BaseSynchronizer } from '@colanode/server/synchronizers/base';
 import { Event } from '@colanode/server/types/events';
@@ -48,7 +51,14 @@ export class NodeReactionSynchronizer extends BaseSynchronizer<SyncNodeReactions
         .selectFrom('node_reactions')
         .selectAll()
         .where('root_id', '=', this.input.rootId)
+        .where('workspace_id', '=', this.user.workspaceId)
         .where('revision', '>', this.cursor)
+        .where(
+          chatPolicyAllowsNode(
+            sql.ref('node_reactions.node_id'),
+            sql.ref('node_reactions.workspace_id')
+          )
+        )
         .orderBy('revision', 'asc')
         .limit(100)
         .execute();

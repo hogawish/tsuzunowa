@@ -16,7 +16,6 @@ import {
   UpdateNodeMutationData,
 } from '@colanode/core';
 import { decodeState, YDoc } from '@colanode/crdt';
-import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 import { database } from '@colanode/server/data/database';
 import {
   CreateCollaboration,
@@ -24,10 +23,13 @@ import {
   SelectNode,
   SelectNodeUpdate,
 } from '@colanode/server/data/schema';
+import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import {
   applyCollaboratorUpdates,
   checkCollaboratorChanges,
 } from '@colanode/server/lib/collaborations';
+import { config } from '@colanode/server/lib/config';
+import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { createLogger } from '@colanode/server/lib/logger';
 import { storage } from '@colanode/server/lib/storage';
@@ -42,6 +44,16 @@ import {
 const logger = createLogger('server:lib:nodes');
 
 const UPDATE_RETRIES_LIMIT = 10;
+
+const canWriteNodeAttributes = async (
+  workspaceId: string,
+  attributes: NodeAttributes
+): Promise<boolean> => {
+  if (config.chat.enabled) return true;
+  if (attributes.type === 'chat' || attributes.type === 'channel') return false;
+  if (!('parentId' in attributes) || !attributes.parentId) return true;
+  return canReadChatNode(workspaceId, attributes.parentId);
+};
 
 export const mapNode = (node: SelectNode): Node => {
   const attributes = node.attributes as NodeAttributes;
@@ -106,6 +118,9 @@ export const fetchNodeDescendants = async (
 };
 
 export const createNode = async (input: CreateNodeInput): Promise<boolean> => {
+  if (!(await canWriteNodeAttributes(input.workspaceId, input.attributes))) {
+    return false;
+  }
   const model = getNodeModel(input.attributes.type);
   const ydoc = new YDoc();
   const update = ydoc.update(model.attributesSchema, input.attributes);
@@ -231,6 +246,10 @@ export const tryUpdateNode = async (
     return { type: 'error', error: 'Node not found' };
   }
 
+  if (!(await canReadChatNode(input.workspaceId, node.id))) {
+    return { type: 'error', error: 'Chat is disabled' };
+  }
+
   const nodeUpdates = await fetchNodeUpdates(input.nodeId);
   const ydoc = new YDoc();
   for (const nodeUpdate of nodeUpdates) {
@@ -241,6 +260,10 @@ export const tryUpdateNode = async (
   const updatedAttributes = input.updater(cloneDeep(currentAttributes));
   if (!updatedAttributes) {
     return { type: 'error', error: 'Failed to update node' };
+  }
+
+  if (!(await canWriteNodeAttributes(input.workspaceId, updatedAttributes))) {
+    return { type: 'error', error: 'Chat is disabled' };
   }
 
   const model = getNodeModel(node.type);
@@ -359,6 +382,9 @@ export const createNodeFromMutation = async (
 
   const ydoc = new YDoc(mutation.data);
   const attributes = ydoc.getObject<NodeAttributes>();
+  if (!(await canWriteNodeAttributes(workspace.id, attributes))) {
+    return MutationStatus.FORBIDDEN;
+  }
   const model = getNodeModel(attributes.type);
 
   let parentId: string | null = null;
@@ -532,6 +558,9 @@ const tryUpdateNodeFromMutation = async (
   ydoc.applyUpdate(update);
 
   const attributes = ydoc.getObject<NodeAttributes>();
+  if (!(await canWriteNodeAttributes(workspace.id, attributes))) {
+    return { type: 'success', output: MutationStatus.FORBIDDEN };
+  }
   const attributesJson = JSON.stringify(attributes);
 
   const canUpdateNodeContext: CanUpdateAttributesContext = {

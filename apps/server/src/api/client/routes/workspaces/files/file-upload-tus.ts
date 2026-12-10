@@ -16,6 +16,7 @@ import {
 import { database, withUploadFileLock } from '@colanode/server/data/database';
 import type { CreateUpload } from '@colanode/server/data/schema';
 import { redis } from '@colanode/server/data/redis';
+import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { config } from '@colanode/server/lib/config';
 import { generateUrl } from '@colanode/server/lib/fastify';
 import { fetchNodeTree, mapNode, updateNode } from '@colanode/server/lib/nodes';
@@ -72,7 +73,11 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
         .where('id', '=', fileId)
         .executeTakeFirst();
 
-      if (!node || node.workspace_id !== workspaceId) {
+      if (
+        !node ||
+        node.workspace_id !== workspaceId ||
+        !(await canReadChatNode(workspaceId, fileId))
+      ) {
         return reply.code(404).send({
           code: ApiErrorCode.FileNotFound,
           message: 'File not found.',

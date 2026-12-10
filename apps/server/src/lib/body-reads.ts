@@ -15,6 +15,8 @@ import {
 import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
+import { config } from '@colanode/server/lib/config';
 import { getUserGroupGrants, strongestRole } from '@colanode/server/lib/groups';
 import { mapNode } from '@colanode/server/lib/nodes';
 import { sharedPageBody } from '@colanode/server/lib/page-shares';
@@ -86,7 +88,7 @@ export const getBodyReadScope = async (
     .where('workspace_id', '=', workspaceId)
     .where('parent_id', 'is', null)
     .whereRef('id', '=', 'root_id')
-    .where('type', 'in', ['space', 'chat'])
+    .where('type', 'in', config.chat.enabled ? ['space', 'chat'] : ['space'])
     .where(
       sql<boolean>`
       (attributes->'collaborators' ? ${user.id}
@@ -155,6 +157,7 @@ const readableBodies = async (
     .select(['n.id', 'n.type', 'n.attributes', fullAccess.as('fullAccess')])
     .where('n.workspace_id', '=', workspaceId)
     .where('n.type', 'in', ['page', 'record'])
+    .where(chatPolicyAllowsNode(sql.ref('n.id'), workspaceId))
     .where(
       sql<boolean>`
       (n.type = 'page' or exists (

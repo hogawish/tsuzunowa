@@ -16,6 +16,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { SelectNode } from '@colanode/server/data/schema';
+import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { updateDocument } from '@colanode/server/lib/documents';
 import { getUserGroupGrants } from '@colanode/server/lib/groups';
@@ -39,6 +40,7 @@ import { storage } from '@colanode/server/lib/storage';
 const params = z.object({ workspaceId: z.string(), pageId: z.string() });
 
 const getPageTree = async (workspaceId: string, pageId: string) => {
+  if (!(await canReadChatNode(workspaceId, pageId))) return [];
   const rows = await fetchNodeTree(pageId);
   const page = rows.at(-1);
   if (
@@ -177,7 +179,10 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     for (const { id, attributes } of grants) {
       if (attributes.type !== 'page') continue;
       const ancestors = getPageAncestors(await getPageTree(workspaceId, id));
-      if (ancestors.slice(1).some((ancestor) => sharedIds.has(ancestor))) {
+      if (
+        !ancestors.length ||
+        ancestors.slice(1).some((ancestor) => sharedIds.has(ancestor))
+      ) {
         continue;
       }
       pages.push({ id, name: attributes.name });
@@ -587,7 +592,9 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         return unavailable();
       }
 
-      const source = await fetchNodeTree(sourceId);
+      const source = (await canReadChatNode(workspaceId, sourceId))
+        ? await fetchNodeTree(sourceId)
+        : [];
       const db = source.at(-1);
       if (
         db?.id !== sourceId ||

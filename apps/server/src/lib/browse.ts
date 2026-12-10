@@ -9,6 +9,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
 import { getUserGroupGrants } from '@colanode/server/lib/groups';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
@@ -97,6 +98,7 @@ export const readBrowseRoots = (workspace: WorkspaceContext, cursor?: string) =>
       .select(['n.id', 'n.type as kind', itemName.as('name')])
       .where('n.workspace_id', '=', access.workspaceId)
       .where('n.id', '>', cursor ?? '')
+      .where(chatPolicyAllowsNode(sql.ref('n.id'), access.workspaceId))
       .where((eb) =>
         eb.or([
           eb.and([
@@ -145,6 +147,7 @@ const resolveBrowseNode = async (
         attributes->'collaborators'->>${access.userId}::text as role,
         attributes->>'databaseId' as database_id
       from nodes where id = ${nodeId} and workspace_id = ${access.workspaceId}
+        and ${chatPolicyAllowsNode(nodeId, access.workspaceId)}
       union
       select parent.id, parent.type, parent.parent_id, parent.root_id,
         parent.attributes->'collaborators'->>${access.userId}::text,
@@ -241,6 +244,7 @@ export const browseChildrenQuery = (
     .where('n.workspace_id', '=', workspaceId)
     .where('n.parent_id', '=', parentId)
     .where('n.id', '>', cursor ?? '')
+    .where(chatPolicyAllowsNode(sql.ref('n.id'), workspaceId))
     .orderBy('n.id')
     .limit(pageSize + 1)
     .$narrowType<{ kind: BrowseKind }>();

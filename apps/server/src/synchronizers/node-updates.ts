@@ -1,3 +1,5 @@
+import { sql } from 'kysely';
+
 import {
   SynchronizerOutputMessage,
   SyncNodeUpdatesInput,
@@ -6,6 +8,7 @@ import {
 import { encodeState } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { SelectNodeUpdate } from '@colanode/server/data/schema';
+import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
 import { createLogger } from '@colanode/server/lib/logger';
 import { BaseSynchronizer } from '@colanode/server/synchronizers/base';
 import { Event } from '@colanode/server/types/events';
@@ -55,7 +58,14 @@ export class NodeUpdatesSynchronizer extends BaseSynchronizer<SyncNodeUpdatesInp
         .selectAll('node_updates')
         .select('documents.id as document_id')
         .where('node_updates.root_id', '=', this.input.rootId)
+        .where('node_updates.workspace_id', '=', this.user.workspaceId)
         .where('node_updates.revision', '>', this.cursor)
+        .where(
+          chatPolicyAllowsNode(
+            sql.ref('node_updates.node_id'),
+            sql.ref('node_updates.workspace_id')
+          )
+        )
         .orderBy('node_updates.revision', 'asc')
         .limit(100)
         .execute();

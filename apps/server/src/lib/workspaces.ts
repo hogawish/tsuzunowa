@@ -163,32 +163,34 @@ export const createWorkspace = async (
       workspaceId: workspaceId,
     });
 
-    const channelId = generateId(IdType.Channel);
-    await createNode({
-      nodeId: channelId,
-      rootId: spaceId,
-      attributes: {
-        type: 'channel',
-        name: 'Discussions',
-        parentId: spaceId,
-      },
-      userId: userId,
-      workspaceId: workspaceId,
-    });
+    if (config.chat.enabled) {
+      const channelId = generateId(IdType.Channel);
+      await createNode({
+        nodeId: channelId,
+        rootId: spaceId,
+        attributes: {
+          type: 'channel',
+          name: 'Discussions',
+          parentId: spaceId,
+        },
+        userId: userId,
+        workspaceId: workspaceId,
+      });
 
-    const messageId = generateId(IdType.Message);
-    await createNode({
-      nodeId: messageId,
-      rootId: spaceId,
-      attributes: {
-        type: 'message',
-        parentId: channelId,
-        subtype: 'standard',
-        content: generateInitialMessageBlocks(messageId),
-      },
-      userId: userId,
-      workspaceId: workspaceId,
-    });
+      const messageId = generateId(IdType.Message);
+      await createNode({
+        nodeId: messageId,
+        rootId: spaceId,
+        attributes: {
+          type: 'message',
+          parentId: channelId,
+          subtype: 'standard',
+          content: generateInitialMessageBlocks(messageId),
+        },
+        userId: userId,
+        workspaceId: workspaceId,
+      });
+    }
   }
 
   eventBus.publish({

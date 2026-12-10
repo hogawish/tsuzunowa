@@ -1,3 +1,5 @@
+import { sql } from 'kysely';
+
 import {
   SynchronizerOutputMessage,
   SyncDocumentUpdatesInput,
@@ -7,6 +9,7 @@ import {
 import { encodeState, mergeUpdates } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { SelectDocumentUpdate } from '@colanode/server/data/schema';
+import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
 import { createLogger } from '@colanode/server/lib/logger';
 import { BaseSynchronizer } from '@colanode/server/synchronizers/base';
 import { Event } from '@colanode/server/types/events';
@@ -105,12 +108,17 @@ export class DocumentUpdateSynchronizer<
         .selectFrom('document_updates')
         .selectAll()
         .where('root_id', '=', this.input.rootId)
+        .where('workspace_id', '=', this.user.workspaceId)
         .where('revision', '>', this.cursor)
+        .where(
+          chatPolicyAllowsNode(
+            sql.ref('document_updates.document_id'),
+            sql.ref('document_updates.workspace_id')
+          )
+        )
         .orderBy('revision', 'asc');
       if (documentId) {
-        query = query
-          .where('document_id', '=', documentId)
-          .where('workspace_id', '=', this.user.workspaceId);
+        query = query.where('document_id', '=', documentId);
       }
       if (!documentId || this.cursor !== '0')
         return await query.limit(100).execute();
