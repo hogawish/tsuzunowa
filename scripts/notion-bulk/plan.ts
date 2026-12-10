@@ -29,7 +29,7 @@ type Collection = {
   index: number;
   standalone: boolean;
   name: string;
-  rows: { values: string[]; href?: string }[];
+  rows: { values: string[]; href?: string; titleHref?: string }[];
   widths: (number | undefined)[];
 };
 
@@ -105,13 +105,25 @@ function readCollections(fragment: DocumentFragment): Collection[] {
           const width = Number(value);
           return width >= 60 && width <= 1600 ? width : undefined;
         }),
-        rows: rows.map((row) => ({
-          values: Array.from(
-            row.querySelectorAll('th,td'),
-            (cell) => cell.textContent?.trim() ?? ''
-          ),
-          href: row.querySelector('a[href]')?.getAttribute('href') ?? undefined,
-        })),
+        rows: rows.map((row) => {
+          const titleCell = row.cells[0];
+          const titleLinks = titleCell?.querySelectorAll('a[href]');
+          const titleLink =
+            titleLinks?.length === 1 ? titleLinks[0] : undefined;
+          return {
+            values: Array.from(
+              row.querySelectorAll('th,td'),
+              (cell) => cell.textContent?.trim() ?? ''
+            ),
+            href:
+              row.querySelector('a[href]')?.getAttribute('href') ?? undefined,
+            titleHref:
+              titleLink &&
+              titleLink.textContent?.trim() === titleCell?.textContent?.trim()
+                ? (titleLink.getAttribute('href') ?? undefined)
+                : undefined,
+          };
+        }),
       },
     ];
   });
@@ -131,7 +143,8 @@ function linkedNotionId(href: string) {
     const url = new URL(href);
     if (
       !['https:', 'http:'].includes(url.protocol) ||
-      !/^(?:.+\.)?notion\.(?:so|site)$/i.test(url.hostname)
+      (url.hostname !== 'app.notion.com' &&
+        !/^(?:.+\.)?notion\.(?:so|site)$/i.test(url.hostname))
     )
       return;
     return notionId(decodeURIComponent(url.pathname).replace(/\/$/, ''));
@@ -242,17 +255,131 @@ async function planWithDocument(
   }
   for (const path of explicitAttachments) items.delete(path);
 
-  const byStem = new Map(
-    [...items.values()].map((item) => [stem(item.path), item])
-  );
+  const byStem = new Map<string, Item | null>();
   const rowBodies = new Map<string, Item[]>();
+  const bodiesByNotionId = new Map<string, Item | null>();
   for (const item of items.values()) {
+    const itemStem = stem(item.path);
+    byStem.set(itemStem, byStem.has(itemStem) ? null : item);
     const key = dir(item.path) + '\0' + cleanName(item.path);
     const rows = rowBodies.get(key) ?? [];
     rows.push(item);
     rowBodies.set(key, rows);
+    const id = notionId(itemStem);
+    if (id) bodiesByNotionId.set(id, bodiesByNotionId.has(id) ? null : item);
   }
+
   const aliases = new Map<string, Item>();
+  const csvTables: {
+    path: string;
+    database: Item;
+    rows: Collection['rows'];
+  }[] = [];
+  for (const [path, entry] of archive) {
+    if (!/\.csv$/i.test(path) || explicitAttachments.has(path)) continue;
+    const main = path.replace(/_all\.csv$/i, '.csv');
+    if (main !== path && archive.has(main) && !explicitAttachments.has(main))
+      continue;
+    const database: Item = byStem.get(stem(path)) ?? {
+      id: '',
+      path,
+      name: cleanName(path),
+      kind: 'database',
+    };
+    database.kind = 'database';
+    items.set(database.path, database);
+    aliases.set(path, database);
+    const rows = parseNotionCsv(await documentText(entry)).map((values) => ({
+      values,
+    }));
+    csvTables.push({ path, database, rows });
+  }
+
+  function resolveBodyReference(source: string, href: string) {
+    const path = localPath(source, href);
+    const local = path ? items.get(path) : undefined;
+    if (local) return local;
+    const id =
+      /^(?:[a-f\d]{32}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i.test(href)
+        ? notionId(href)
+        : linkedNotionId(href);
+    return id ? bodiesByNotionId.get(id) : undefined;
+  }
+
+  // Resolve CSV claims before changing any page into a record. A title
+  // match alone cannot identify a body in a flat export. Null marks a
+  // contested body that must stay separate.
+  type Row = Collection['rows'][number];
+  const claims = new Map<Item, Row | null>();
+  for (const { path, database, rows } of csvTables) {
+    const columns = rows[0]?.values ?? [];
+    const bodyColumn = columns.indexOf('Body page');
+    const companion = database.collections?.find(
+      (table) =>
+        !!columns[0] &&
+        table.standalone &&
+        table.rows[0]?.values[0] === columns[0]
+    );
+    const companionLinks = new Map<string, string | undefined>();
+    for (const row of companion?.rows.slice(1) ?? []) {
+      const name = row.values[0]?.normalize('NFC') ?? '';
+      companionLinks.set(
+        name,
+        companionLinks.has(name) ? undefined : row.titleHref
+      );
+    }
+    const data = rows.slice(1);
+    const titleCounts = new Map<string, number>();
+    for (const row of data) {
+      const name = row.values[0]?.normalize('NFC') ?? '';
+      titleCounts.set(name, (titleCounts.get(name) ?? 0) + 1);
+    }
+    for (const row of data) {
+      const name = row.values[0]?.normalize('NFC') ?? '';
+      const folder = (rowBodies.get(stem(path) + '/\0' + name) ?? []).filter(
+        (item) => item.kind === 'page'
+      );
+      const folderBody = folder.length === 1 ? folder[0] : undefined;
+      const explicit = row.values[bodyColumn];
+      const companionHref =
+        name && titleCounts.get(name) === 1
+          ? companionLinks.get(name)
+          : undefined;
+      const reference = explicit
+        ? resolveBodyReference(path, explicit)
+        : companionHref && resolveBodyReference(database.path, companionHref);
+      const matched = reference || folderBody;
+      if (matched?.kind === 'page' && folderBody && matched !== folderBody) {
+        claims.set(folderBody, null);
+        claims.set(matched, null);
+        continue;
+      }
+      if (matched?.kind === 'page')
+        claims.set(matched, claims.has(matched) ? null : row);
+    }
+  }
+  const htmlRowBody = (source: string, row: Row, bodyColumn: number) =>
+    items.get(
+      localPath(source, row.href || row.values[bodyColumn] || '') ?? ''
+    );
+  // A separate HTML table can also claim the body. The companion table
+  // for a CSV has already contributed its links and is skipped here.
+  if (claims.size) {
+    for (const item of items.values()) {
+      if (item.kind === 'database') continue;
+      for (const table of item.collections ?? []) {
+        const bodyColumn = table.rows[0]?.values.indexOf('Body page') ?? -1;
+        for (const row of table.rows.slice(1)) {
+          const body = htmlRowBody(item.path, row, bodyColumn);
+          if (body && body !== item && claims.has(body)) claims.set(body, null);
+        }
+      }
+    }
+  }
+  const csvBodies = new Map<Row, Item>();
+  for (const [body, row] of claims) if (row) csvBodies.set(row, body);
+
+  let unpairedCsvRows = 0;
   function attachRows(
     database: Item,
     rows: Collection['rows'],
@@ -263,21 +390,11 @@ async function planWithDocument(
     const bodyColumn = database.columns.indexOf('Body page');
     database.records = [];
     for (const [index, row] of rows.slice(1).entries()) {
-      const source = csvPath ?? database.html ?? database.path;
-      const path = localPath(
-        source,
-        row.href || (bodyColumn >= 0 ? row.values[bodyColumn] : '') || ''
-      );
-      const candidates = csvPath
-        ? (rowBodies.get(stem(csvPath) + '/\0' + row.values[0]) ?? []).filter(
-            (item) => item.kind === 'page'
-          )
-        : [];
-      const matched =
-        (path ? items.get(path) : undefined) ??
-        (candidates.length === 1 ? candidates[0] : undefined);
+      const matched = csvPath
+        ? csvBodies.get(row)
+        : htmlRowBody(database.html ?? database.path, row, bodyColumn);
       const item: Item =
-        matched?.kind === 'page'
+        matched?.kind === 'page' && (csvPath || !claims.has(matched))
           ? matched
           : {
               id: '',
@@ -285,6 +402,7 @@ async function planWithDocument(
               kind: 'record',
               name: row.values[0] || 'Untitled',
             };
+      if (csvPath && matched !== item) unpairedCsvRows++;
       if (matched && matched !== item)
         warnings.add(
           'A row body is linked more than once or is not an ordinary page. Its data row was preserved separately.'
@@ -298,24 +416,12 @@ async function planWithDocument(
     }
   }
 
-  for (const [path, entry] of archive) {
-    if (!/\.csv$/i.test(path) || explicitAttachments.has(path)) continue;
-    const main = path.replace(/_all\.csv$/i, '.csv');
-    if (main !== path && archive.has(main) && !explicitAttachments.has(main))
-      continue;
-    const database: Item = byStem.get(stem(path)) ?? {
-      id: '',
-      path,
-      name: cleanName(path),
-      kind: 'database',
-    };
-    items.set(database.path, database);
-    aliases.set(path, database);
-    const rows = parseNotionCsv(await documentText(entry)).map((values) => ({
-      values,
-    }));
+  for (const { path, database, rows } of csvTables)
     attachRows(database, rows, path);
-  }
+  if (unpairedCsvRows)
+    warnings.add(
+      `Kept ${unpairedCsvRows} CSV ${unpairedCsvRows === 1 ? 'row' : 'rows'} without paired body pages. These rows lacked a matching body or unambiguous ownership evidence.`
+    );
 
   for (const item of [...items.values()]) {
     if (item.kind === 'database') continue;

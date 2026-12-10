@@ -140,6 +140,13 @@ they are outside the ZIP migration. To improve fidelity in a connected
 migration, Notion's [List views endpoint](https://developers.notion.com/reference/list-views)
 can supply view metadata for accessible databases.
 
+Check the plan warnings for CSV rows without paired body pages. A body can be
+paired through the database's export folder, a body reference in the row, or a
+matching link in the database's companion HTML table. When an export with
+subpages placed at the archive root contains only a shared title, the importer
+preserves the record fields and the standalone page separately. The plan counts
+such rows together with missing bodies and conflicting matches before any writes.
+
 Default archive limits are 100,000 entries and 100 GiB of expanded data
 (including wrapper parts). The maximum nesting of ZIP-only envelopes is
 three, and individual HTML/CSV entries are limited to 16 MiB. Body write
