@@ -42,3 +42,11 @@ jobs:
       # `--watch false` prevents web Vitest from staying in interactive watch mode.
       - name: Run affected tests with Turbo
         run: npx turbo run test --affected -- --watch false
+
+      - name: Install Notion migration skill dependencies
+        working-directory: .claude/notion-connected-migration
+        run: npm ci
+
+      - name: Test Notion migration skills
+        working-directory: .claude/notion-connected-migration
+        run: npm test

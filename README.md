@@ -135,6 +135,10 @@ To preview migration of a Notion HTML export into Tsuzunowa with Claude Code, us
 [`/notion-to-tsuzunowa`](.claude/skills/notion-to-tsuzunowa/RUN.md). The guide
 walks through setup, saved link checks, and the optional migration ledger.
 
+For a connected migration preview, use
+[`/notion-to-tsuzunowa-api` or `/notion-to-tsuzunowa-plugin`](.claude/notion-connected-migration/RUN.md).
+They copy page trees and links from Notion through Tsuzunowa Bridge.
+
 ## Development
 
 Use Node.js 26 LTS. The [.node-version](.node-version) file pins the version
