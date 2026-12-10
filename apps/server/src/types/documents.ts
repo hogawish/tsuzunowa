@@ -1,5 +1,7 @@
+import type { Transaction } from 'kysely';
+
 import { DocumentContent } from '@colanode/core';
-import { SelectDocument } from '@colanode/server/data/schema';
+import { DatabaseSchema, SelectDocument } from '@colanode/server/data/schema';
 
 export type CreateDocumentInput = {
   nodeId: string;
@@ -17,5 +19,13 @@ export type UpdateDocumentInput = {
   userId: string;
   workspaceId: string;
   expectedRevision?: string | null;
+  authorize?: (
+    trx: Transaction<DatabaseSchema>,
+    updateRootId: string
+  ) => Promise<boolean>;
+  recordSave?: (
+    trx: Transaction<DatabaseSchema>,
+    revision: string
+  ) => Promise<void>;
   updater: (content: DocumentContent) => DocumentContent | null;
 };

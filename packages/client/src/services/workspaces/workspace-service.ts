@@ -7,8 +7,10 @@ import {
 } from '@colanode/client/databases/workspace';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMetadata } from '@colanode/client/lib/mappers';
+import type { WorkspaceReadModeHold } from '@colanode/client/queries';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
+import { BrowseDrafts } from '@colanode/client/services/workspaces/browse-drafts';
 import { CollaborationService } from '@colanode/client/services/workspaces/collaboration-service';
 import { DocumentService } from '@colanode/client/services/workspaces/document-service';
 import { FileService } from '@colanode/client/services/workspaces/file-service';
@@ -20,6 +22,7 @@ import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import { RadarService } from '@colanode/client/services/workspaces/radar-service';
 import { SyncService } from '@colanode/client/services/workspaces/sync-service';
 import { UserService } from '@colanode/client/services/workspaces/user-service';
+import { UploadStatus } from '@colanode/client/types/files';
 import { Workspace } from '@colanode/client/types/workspaces';
 import { createDebugger, WorkspaceRole, WorkspaceStatus } from '@colanode/core';
 
@@ -40,25 +43,32 @@ export class WorkspaceService {
   public readonly synchronizer: SyncService;
   public readonly radar: RadarService;
   public readonly nodeCounters: NodeCountersService;
-  public readonly readOnDemand: boolean;
   public readonly browseCache: BrowseCache;
+  public readonly browseDrafts: BrowseDrafts;
 
   private readonly workspaceFilesCleanJobScheduleId: string;
+  private onDemand = false;
+  private modeBlockedBy?: WorkspaceReadModeHold;
+
+  public get readOnDemand(): boolean {
+    return this.onDemand;
+  }
+
+  public get readModeBlockedBy() {
+    return this.modeBlockedBy;
+  }
 
   constructor(workspace: Workspace, account: AccountService) {
     debug(`Initializing workspace service ${workspace.workspaceId}`);
 
     this.workspace = workspace;
     this.account = account;
-    this.readOnDemand =
-      account.app.meta.workspaceReadMode === 'on-demand' &&
-      account.server.server.attributes.workspaceBrowse === true;
-
     this.database = account.app.kysely.build<WorkspaceDatabaseSchema>({
       path: account.app.path.workspaceDatabase(this.workspace.userId),
       readonly: false,
     });
     this.browseCache = new BrowseCache(this.database);
+    this.browseDrafts = new BrowseDrafts(this.database);
 
     this.nodes = new NodeService(this);
     this.nodeInteractions = new NodeInteractionService(this);
@@ -108,16 +118,20 @@ export class WorkspaceService {
 
   public async init() {
     await this.migrate();
+    await this.resolveReadMode();
     // Account sign-in and workspace settings still use the existing client.
     // Workspace content arrives only through the page and list requests.
     if (this.readOnDemand) {
       await this.browseCache.init();
+      await this.browseDrafts.init();
       return;
     }
     await this.collaborations.init();
     await this.synchronizer.init();
     await this.radar.init();
     await this.files.init();
+    if (this.modeBlockedBy === 'pending-sync')
+      await this.mutations.scheduleSync();
 
     await this.account.app.jobs.upsertJobSchedule(
       this.workspaceFilesCleanJobScheduleId,
@@ -133,6 +147,38 @@ export class WorkspaceService {
         },
       }
     );
+  }
+
+  private async resolveReadMode() {
+    const { meta } = this.account.app;
+    const { workspaceBrowse, workspaceReadMode } =
+      this.account.server.server.attributes;
+    if (meta.type !== 'web' || workspaceBrowse !== true) return;
+
+    if ((workspaceReadMode ?? meta.workspaceReadMode) === 'on-demand') {
+      const mutation = await this.database
+        .selectFrom('mutations')
+        .select('id')
+        .limit(1)
+        .executeTakeFirst();
+      const upload = await this.database
+        .selectFrom('uploads')
+        .select('file_id')
+        .where('status', '!=', UploadStatus.Completed)
+        .limit(1)
+        .executeTakeFirst();
+      if (mutation || upload) {
+        this.modeBlockedBy = 'pending-sync';
+        return;
+      }
+      this.onDemand = true;
+      return;
+    }
+
+    if (await this.browseDrafts.hasPending()) {
+      this.modeBlockedBy = 'local-drafts';
+      this.onDemand = true;
+    }
   }
 
   private async migrate(): Promise<void> {

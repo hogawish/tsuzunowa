@@ -2,66 +2,19 @@ import { eq, useLiveQuery } from '@tanstack/react-db';
 import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 
-import { WorkspaceBrowseQueryInput } from '@colanode/client/queries';
+import type { BrowseBody } from '@colanode/client/queries';
 import { collections } from '@colanode/ui/collections';
 import { BodySearchDialog } from '@colanode/ui/components/documents/body-search-dialog';
 import { SharedPageDocument } from '@colanode/ui/components/pages/shared-page-document';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Link } from '@colanode/ui/components/ui/link';
+import { WorkspaceBrowseDatabase } from '@colanode/ui/components/workspaces/workspace-browse-database';
+import { WorkspaceBrowseEditor } from '@colanode/ui/components/workspaces/workspace-browse-editor';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { useQuery } from '@colanode/ui/hooks/use-query';
-
-const useBrowseRead = (input: WorkspaceBrowseQueryInput) => {
-  const online = useOnline();
-  const { workspaceId, accountId } = useWorkspace();
-  const query = useQuery(
-    { ...input, offline: !online },
-    { gcTime: 0, retry: false, refetchOnWindowFocus: true }
-  );
-  const refetch = query.refetch;
-  useEffect(() => {
-    const reconnect = () => void refetch();
-    const subscription = window.eventBus.subscribe((event) => {
-      if (
-        (event.type === 'workspace.updated' ||
-          event.type === 'workspace.deleted') &&
-        event.workspace.userId === input.userId
-      )
-        reconnect();
-      if (
-        event.type === 'account.connection.message.received' &&
-        event.accountId === accountId &&
-        event.message.type === 'workspace.updated' &&
-        event.message.workspaceId === workspaceId
-      )
-        reconnect();
-      if (
-        event.type === 'account.connection.opened' &&
-        event.accountId === accountId
-      )
-        reconnect();
-    });
-    return () => {
-      window.eventBus.unsubscribe(subscription);
-    };
-  }, [input.userId, accountId, workspaceId, refetch]);
-  return query;
-};
-
-const useOnline = () => {
-  const [online, setOnline] = useState(navigator.onLine);
-  useEffect(() => {
-    const update = () => setOnline(navigator.onLine);
-    window.addEventListener('online', update);
-    window.addEventListener('offline', update);
-    update();
-    return () => {
-      window.removeEventListener('online', update);
-      window.removeEventListener('offline', update);
-    };
-  }, []);
-  return online;
-};
+import {
+  useBrowseRead,
+  useOnline,
+} from '@colanode/ui/hooks/use-workspace-browse-read';
 
 export const WorkspaceBrowseHeader = () => {
   const { accountId, userId } = useWorkspace();
@@ -228,12 +181,20 @@ const BrowseUnavailable = ({
 export const WorkspaceBrowseNode = ({ nodeId }: { nodeId: string }) => {
   const { userId } = useWorkspace();
   const online = useOnline();
+  const [edit, setEdit] = useState<{ userId: string; body: BrowseBody }>();
+  const openEdit =
+    edit?.userId === userId && edit.body.id === nodeId ? edit : null;
   const query = useBrowseRead({
     type: 'workspace.browse',
     operation: 'node',
     userId,
     nodeId,
   });
+  const canEdit =
+    online &&
+    !query.isFetching &&
+    query.data?.kind === 'node' &&
+    query.data.node.canEdit === true;
   return (
     <main className="mx-auto max-w-3xl space-y-5 px-6 py-8">
       {query.isFetching ? (
@@ -243,21 +204,26 @@ export const WorkspaceBrowseNode = ({ nodeId }: { nodeId: string }) => {
           <h1 className="text-2xl font-semibold">
             {query.data.node.name ?? 'Untitled'}
           </h1>
-          {(query.data.node.kind === 'page' ||
-            query.data.node.kind === 'record') && (
-            <BrowseDocument
-              nodeId={nodeId}
-              title={query.data.node.name ?? 'Untitled'}
+          {!openEdit &&
+            (query.data.node.kind === 'page' ||
+              query.data.node.kind === 'record') && (
+              <BrowseDocument
+                nodeId={nodeId}
+                title={query.data.node.name ?? 'Untitled'}
+                onEdit={
+                  canEdit ? (body) => setEdit({ userId, body }) : undefined
+                }
+              />
+            )}
+          {query.data.node.kind === 'database' ? (
+            <WorkspaceBrowseDatabase
+              key={nodeId}
+              databaseId={nodeId}
+              records={<BrowseList parentId={nodeId} label="Records" />}
             />
-          )}
-          {query.data.node.kind !== 'record' && (
-            <BrowseList
-              parentId={nodeId}
-              label={
-                query.data.node.kind === 'database' ? 'Records' : 'Contents'
-              }
-            />
-          )}
+          ) : !openEdit && query.data.node.kind !== 'record' ? (
+            <BrowseList parentId={nodeId} label="Contents" />
+          ) : null}
         </>
       ) : !online ? (
         <p role="status">This item is unavailable offline.</p>
@@ -267,6 +233,25 @@ export const WorkspaceBrowseNode = ({ nodeId }: { nodeId: string }) => {
           retry={query.refetch}
         />
       )}
+      {openEdit && (
+        <WorkspaceBrowseEditor
+          userId={userId}
+          body={openEdit.body}
+          paused={!canEdit}
+          pauseMessage={
+            !online
+              ? 'Reconnect to continue editing.'
+              : query.isFetching
+                ? 'Checking editing access…'
+                : 'Editing access is unavailable. Your unsaved changes are still open.'
+          }
+          onAccessChanged={() => void query.refetch()}
+          onClose={() => {
+            setEdit(undefined);
+            void query.refetch();
+          }}
+        />
+      )}
     </main>
   );
 };
@@ -274,9 +259,11 @@ export const WorkspaceBrowseNode = ({ nodeId }: { nodeId: string }) => {
 const BrowseDocument = ({
   nodeId,
   title,
+  onEdit,
 }: {
   nodeId: string;
   title: string;
+  onEdit?: (body: BrowseBody) => void;
 }) => {
   const { userId } = useWorkspace();
   const online = useOnline();
@@ -305,6 +292,7 @@ const BrowseDocument = ({
       />
     );
   const pinned = pinOverride ?? query.data.pinned;
+  const body = query.data.body;
   const changePin = async () => {
     setSavingPin(true);
     setPinError(undefined);
@@ -333,9 +321,14 @@ const BrowseDocument = ({
       >
         {pinned ? 'Unpin offline copy' : 'Keep offline'}
       </Button>
+      {online && onEdit && body.mode === 'crdt' && (
+        <Button variant="outline" size="sm" onClick={() => onEdit(body)}>
+          Edit document
+        </Button>
+      )}
       {!online && <p role="status">Showing the last saved offline copy.</p>}
       {pinError && <p role="status">{pinError}</p>}
-      <SharedPageDocument pageId={nodeId} content={query.data.body.content} />
+      <SharedPageDocument pageId={nodeId} content={body.content} />
     </>
   );
 };

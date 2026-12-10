@@ -97,6 +97,12 @@ const cleanDocuments = async () => {
       .execute();
 
     logDeletedRows(documentEmbeddings, 'document_embeddings');
+
+    const saveReceipts = await database
+      .deleteFrom('browse_save_receipts')
+      .where('created_at', '<', new Date(Date.now() - ms('7 days')))
+      .execute();
+    logDeletedRows(saveReceipts, 'browse_save_receipts');
   } catch (error) {
     logger.error(error, `Error cleaning documents`);
     throw error;

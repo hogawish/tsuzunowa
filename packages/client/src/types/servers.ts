@@ -1,4 +1,4 @@
-import { ServerIntegrationsConfig } from '@colanode/core';
+import { ServerIntegrationsConfig, WorkspaceReadMode } from '@colanode/core';
 
 export type ServerAccountAttributes = {
   google: {
@@ -15,6 +15,7 @@ export type ServerAttributes = {
   integrations?: ServerIntegrationsConfig;
   bodySearch?: boolean;
   workspaceBrowse?: boolean;
+  workspaceReadMode?: WorkspaceReadMode;
 };
 
 export type ServerState = {

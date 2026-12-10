@@ -75,8 +75,13 @@ import { ActionMenu, ToolbarMenu } from '@colanode/ui/editor/menus';
 interface SharedPageEditorProps {
   pageId: string;
   content: RichTextContent;
-  onSave: (content: RichTextContent) => Promise<void>;
+  onSave: (content: RichTextContent, editorState: JSONContent) => Promise<void>;
   onUnsupported: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
+  suspended?: boolean;
+  saveBlocked?: boolean;
+  restoredDraft?: JSONContent;
+  onDraftChange?: (editorState: JSONContent) => void;
 }
 
 const referenceTypes = new Set(['page', 'database', 'file']);
@@ -85,6 +90,11 @@ export const SharedPageEditor = ({
   content,
   onSave,
   onUnsupported,
+  onDirtyChange,
+  suspended = false,
+  saveBlocked = false,
+  restoredDraft,
+  onDraftChange,
 }: SharedPageEditorProps) => {
   const [externalReference, setExternalReference] =
     useState<ExternalReferenceRequest | null>(null);
@@ -92,6 +102,9 @@ export const SharedPageEditor = ({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [unsupported, setUnsupported] = useState(false);
+  const [ready, setReady] = useState(false);
+  const [waitingForDraftSave, setWaitingForDraftSave] =
+    useState(!!restoredDraft);
   const referencePlacement = useRef(
     Object.values(content.blocks).filter((block) =>
       referenceTypes.has(block.type)
@@ -165,11 +178,17 @@ export const SharedPageEditor = ({
       HighlightMark,
       ColorMark,
     ],
-    content: buildEditorContent(pageId, content),
+    content: restoredDraft ?? buildEditorContent(pageId, content),
     enableContentCheck: true,
     onContentError: () => setUnsupported(true),
     onCreate: ({ editor }) => {
       const initial = editor.getJSON();
+      if (restoredDraft) {
+        onDraftChange?.(initial);
+        setPending(initial);
+        setReady(true);
+        return;
+      }
       try {
         const blocks = mapContentsToBlocks(
           pageId,
@@ -183,6 +202,7 @@ export const SharedPageEditor = ({
           return;
         }
         setSaved(initial);
+        setReady(true);
       } catch {
         setUnsupported(true);
       }
@@ -192,11 +212,23 @@ export const SharedPageEditor = ({
     },
     shouldRerenderOnTransaction: false,
     onUpdate: ({ editor, transaction }) => {
-      if (transaction.docChanged) setPending(editor.getJSON());
+      if (transaction.docChanged) {
+        const state = editor.getJSON();
+        setWaitingForDraftSave(false);
+        setPending(state);
+        onDraftChange?.(state);
+      }
     },
   });
 
   const dirty = pending !== null && (saving || !isEqual(pending, saved));
+  useEffect(() => {
+    if (ready) onDirtyChange?.(dirty);
+  }, [dirty, onDirtyChange, ready]);
+  useEffect(
+    () => editor?.setEditable(!suspended && !saveBlocked),
+    [editor, saveBlocked, suspended]
+  );
   useBlocker({
     enableBeforeUnload: dirty,
     shouldBlockFn: ({ current, next }) =>
@@ -206,7 +238,16 @@ export const SharedPageEditor = ({
   });
 
   useEffect(() => {
-    if (unsupported || !saved || !pending || saving) return;
+    if (
+      suspended ||
+      saveBlocked ||
+      unsupported ||
+      !ready ||
+      !pending ||
+      saving ||
+      waitingForDraftSave
+    )
+      return;
     if (isEqual(pending, saved)) {
       setError('');
       return;
@@ -242,7 +283,7 @@ export const SharedPageEditor = ({
             ([, block]) => !referenceTypes.has(block.type)
           )
         );
-        await saveRef.current({ type: 'rich_text', blocks: editable });
+        await saveRef.current({ type: 'rich_text', blocks: editable }, pending);
         indexes.current = new Map(
           Object.values(blocks).map(({ id, index }) => [id, index])
         );
@@ -256,11 +297,23 @@ export const SharedPageEditor = ({
       }
     }, 500);
     return () => window.clearTimeout(timer);
-  }, [pageId, pending, saved, saving, unsupported]);
+  }, [
+    pageId,
+    pending,
+    ready,
+    saved,
+    saveBlocked,
+    saving,
+    suspended,
+    unsupported,
+    waitingForDraftSave,
+  ]);
 
   useEffect(() => {
     if (unsupported) onUnsupported();
   }, [unsupported, onUnsupported]);
+
+  if (suspended) return null;
 
   if (unsupported) {
     return (
@@ -272,7 +325,7 @@ export const SharedPageEditor = ({
 
   return (
     <>
-      {editor && (
+      {editor && !saveBlocked && (
         <>
           <ToolbarMenu editor={editor} />
           <ActionMenu editor={editor} documentId={pageId} />
@@ -288,7 +341,15 @@ export const SharedPageEditor = ({
         />
       )}
       <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground">
-        {error ? (
+        {saveBlocked ? null : waitingForDraftSave ? (
+          <Button
+            size="sm"
+            variant="outline"
+            onClick={() => setWaitingForDraftSave(false)}
+          >
+            Save recovered draft
+          </Button>
+        ) : error ? (
           <>
             <p role="alert" className="text-destructive">
               {error}

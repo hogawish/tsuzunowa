@@ -15,6 +15,7 @@ import {
   createDebugger,
   ServerConfig,
   serverIntegrationsConfigSchema,
+  workspaceReadModeSchema,
 } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:server');
@@ -101,14 +102,20 @@ export class ServerService {
     await this.app.jobs.triggerJobSchedule(scheduleId);
   }
 
-  public async sync(): Promise<boolean> {
-    const config = await ServerService.fetchServerConfig(this.configUrl);
+  public async sync(startup = false): Promise<boolean> {
+    const config = await ServerService.fetchServerConfig(
+      this.configUrl,
+      startup
+    );
     if (config) {
       const attributes: ServerAttributes = {
         ...this.attributes,
         sha: config.sha,
         bodySearch: config.bodySearch,
         workspaceBrowse: config.workspaceBrowse,
+        workspaceReadMode: workspaceReadModeSchema.safeParse(
+          config.workspaceReadMode
+        ).data,
         integrations: serverIntegrationsConfigSchema.safeParse(
           config.integrations
         ).data,
@@ -171,9 +178,13 @@ export class ServerService {
     return isAvailable;
   }
 
-  public static async fetchServerConfig(configUrl: URL | string) {
+  public static async fetchServerConfig(
+    configUrl: URL | string,
+    startup = false
+  ) {
     try {
-      const response = await ky.get(configUrl).json<ServerConfig>();
+      const options = startup ? { timeout: 2500, retry: 0 } : undefined;
+      const response = await ky.get(configUrl, options).json<ServerConfig>();
       return response;
     } catch (error) {
       debug(

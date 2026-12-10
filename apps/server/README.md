@@ -42,6 +42,16 @@ The server reads configuration from a JSON file, or falls back to schema default
 - Values can reference `env://VAR_NAME` or `file://path/to/secret` for secrets.
 - `postgres.url` is required and defaults to `env://POSTGRES_URL`.
 
+### Select the Web workspace read mode
+
+Set `workspace.readMode` to `"on-demand"` for server-backed browsing or
+`"full"` for the existing local synchronization client. The setting is
+advertised by `GET /config` and applies to Web clients that support it.
+An unset value preserves the Web build's default. Use the same setting on
+each API instance serving the same database. Restart the API to apply a
+configuration change. Users switch modes by closing the Web client's tabs
+and reopening it after completing any pending edits, uploads, or drafts.
+
 ## Code map
 
 - `apps/server/src/api`: HTTP + WebSocket routes and plugins.

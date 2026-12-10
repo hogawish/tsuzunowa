@@ -377,7 +377,18 @@ interface ContentReviewTable {
   published_node_id: string | null;
 }
 
+interface BrowseSaveReceiptTable {
+  workspace_id: string;
+  user_id: string;
+  operation_id: string;
+  document_id: string;
+  request_hash: string;
+  revision: string;
+  created_at: ColumnType<Date, Date | undefined, never>;
+}
+
 export interface DatabaseSchema {
+  browse_save_receipts: BrowseSaveReceiptTable;
   workspace_groups: WorkspaceGroupTable;
   workspace_group_members: WorkspaceGroupMemberTable;
   workspace_group_grants: WorkspaceGroupGrantTable;

@@ -68,13 +68,46 @@ locally with fresh test data.
 canvas, content review, and Bridge settings. Expect frequent changes to the
 Groups interface and possible changes to permission rules as the preview evolves.
 
-**On-demand reading preview:** build the Web image with
-`--build-arg VITE_WORKSPACE_READ_MODE=on-demand` and use the API from the
-same checkout. For a local Web build, set `VITE_WORKSPACE_READ_MODE=on-demand`
-when running the build. The preview reads the selected Space, page, database
+**On-demand reading preview:** set `"workspace": { "readMode": "on-demand" }`
+in the API configuration. Restart the API and reopen the Web client after
+closing its tabs. The same Web build can connect to servers set to
+`"full"` or `"on-demand"`. Servers with no setting keep full sync unless the
+Web build opts into the existing `VITE_WORKSPACE_READ_MODE=on-demand` preview.
+
+The Web client chooses a read mode when its worker starts. It keeps full sync
+while there are unsent edits or unfinished uploads, and keeps on-demand
+reading while there are saved local drafts. Finish the pending work, then
+close all tabs and reopen the app to switch. When the API is unreachable at
+startup, the Web client uses the last cached server setting.
+
+In on-demand mode, the client reads the selected Space, page, database
 record list, and document body from the configured server. Opened documents
 are kept in a bounded offline cache. Use **Keep offline** to pin an item.
-Use the standard Web build for editing and saved database views.
+Open a saved Table view to read up to 40 rows and its displayed fields per
+page. The preview supports manual order, a single numeric or checkbox sort,
+and saved name, text, number, checkbox, select, and multi-select filters.
+Open a saved Board view grouped by a select or multi-select field to load
+cards in the visible columns. Each column shows up to 20 cards at a time and
+uses the saved filters, card order, and supported sort options above. Click a
+card to open its record. Use the standard app to move cards or edit settings.
+Saved database views require a connection. For a populated self-hosted
+database, see [PostgreSQL indexes for on-demand navigation](docs/browse-navigation-indexes.md).
+Open a page or record and choose
+**Edit document** to edit its supported rich-text blocks through your Space
+permissions. Each save checks access and the saved revision on the server.
+If the connection drops during a save, use **Retry save** in the same tab.
+The server records the saved revision with the operation, and repeating the
+same request returns that revision once access has been checked. When the
+server cleanup job is enabled, it removes save receipts older than seven days.
+If a save conflicts, copy the changes you want to keep and select
+**Keep draft and close**. The page reloads the latest saved version. Select
+**Edit document**, then **Start new edit** to apply your changes to that
+version. You can still restore the conflicting draft for copying in the same
+browser profile. Drafts that can still be saved show **Save recovered draft**.
+Editing and restoring require a connection and current editing access.
+Clearing local app data removes its drafts. Use the
+standard Web build for other view layouts, live collaborative editing, and
+operations outside this preview.
 
 **Tsuzunowa is in alpha.** `v0.2.0-alpha.3` provides matched, versioned
 `linux/amd64` container images for the self-hosted Web client and API.

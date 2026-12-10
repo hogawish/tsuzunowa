@@ -30,6 +30,8 @@ export * from './spaces/space-child-archive';
 export * from './spaces/space-child-reorder';
 export * from './workspaces/workspace-create';
 export * from './workspaces/workspace-browse-pin';
+export * from './workspaces/workspace-browse-save';
+export * from './workspaces/workspace-browse-draft';
 export * from './workspaces/workspace-delete';
 export * from './workspaces/workspace-update';
 export * from './users/user-role-update';
@@ -84,6 +86,7 @@ export class MutationError extends Error {
 export enum MutationErrorCode {
   Unknown = 'unknown',
   ApiError = 'api_error',
+  DocumentSaveConflict = 'document_save_conflict',
   AccountNotFound = 'account_not_found',
   AccountLoginFailed = 'account_login_failed',
   AccountRegisterFailed = 'account_register_failed',

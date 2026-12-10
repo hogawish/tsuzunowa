@@ -32,6 +32,7 @@ import {
   generateId,
   IdType,
   serverIntegrationsConfigSchema,
+  workspaceReadModeSchema,
 } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:app');
@@ -143,6 +144,11 @@ export class AppService {
   public async init(): Promise<void> {
     await this.migrate();
     await this.initServers();
+    if (this.meta.type === 'web') {
+      // The scheduled refresh runs after Workspace services have started.
+      // Resolve the configured mode before any Workspace opens its sync feeds.
+      await Promise.all(this.getServers().map((server) => server.sync(true)));
+    }
     await this.initAccounts();
     await this.initWorkspaces();
     await this.fs.makeDirectory(this.path.temp);
@@ -275,6 +281,9 @@ export class AppService {
       sha: config.sha,
       bodySearch: config.bodySearch,
       workspaceBrowse: config.workspaceBrowse,
+      workspaceReadMode: workspaceReadModeSchema.safeParse(
+        config.workspaceReadMode
+      ).data,
       integrations: serverIntegrationsConfigSchema.safeParse(
         config.integrations
       ).data,

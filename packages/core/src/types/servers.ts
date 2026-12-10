@@ -39,6 +39,9 @@ export const serverAccountConfigSchema = z.object({
   google: serverGoogleConfigSchema,
 });
 
+export const workspaceReadModeSchema = z.enum(['full', 'on-demand']);
+export type WorkspaceReadMode = z.infer<typeof workspaceReadModeSchema>;
+
 export const serverConfigSchema = z.object({
   name: z.string(),
   avatar: z.string(),
@@ -50,6 +53,7 @@ export const serverConfigSchema = z.object({
   integrations: serverIntegrationsConfigSchema.optional(),
   bodySearch: z.boolean().optional(),
   workspaceBrowse: z.boolean().optional(),
+  workspaceReadMode: workspaceReadModeSchema.optional(),
 });
 
 export type ServerConfig = z.infer<typeof serverConfigSchema>;
