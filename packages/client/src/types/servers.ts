@@ -13,6 +13,7 @@ export type ServerAttributes = {
   account?: ServerAccountAttributes;
   sha?: string | null;
   integrations?: ServerIntegrationsConfig;
+  bodySearch?: boolean;
 };
 
 export type ServerState = {
