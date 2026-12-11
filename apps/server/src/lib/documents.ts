@@ -1,6 +1,7 @@
 import { cloneDeep } from 'lodash-es';
 
 import {
+  AccountStatus,
   CanUpdateDocumentContext,
   DocumentContent,
   generateId,
@@ -8,10 +9,13 @@ import {
   IdType,
   MutationStatus,
   UpdateDocumentMutationData,
+  UserStatus,
+  WorkspaceStatus,
 } from '@colanode/core';
 import { decodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { WorkspaceContext } from '@colanode/server/types/api';
@@ -113,34 +117,81 @@ export const createDocument = async (
   };
 };
 
+// Serialize edits for the same document in this process before reading their
+// base state. The revision check still handles direct writes and other APIs.
+const documentMutationTails = new Map<string, Promise<void>>();
+
 export const updateDocumentFromMutation = async (
   workspace: WorkspaceContext,
   mutation: UpdateDocumentMutationData
 ): Promise<MutationStatus> => {
+  const previous =
+    documentMutationTails.get(mutation.documentId) ?? Promise.resolve();
+  const result = previous.then(() =>
+    applyDocumentMutation(workspace, mutation)
+  );
+  const tail = result.then(
+    () => undefined,
+    () => undefined
+  );
+  documentMutationTails.set(mutation.documentId, tail);
+  try {
+    return await result;
+  } finally {
+    if (documentMutationTails.get(mutation.documentId) === tail)
+      documentMutationTails.delete(mutation.documentId);
+  }
+};
+
+async function applyDocumentMutation(
+  workspace: WorkspaceContext,
+  mutation: UpdateDocumentMutationData
+): Promise<MutationStatus> {
+  // The request's membership and group roles may have changed while queued.
+  const membership = await database
+    .selectFrom('users')
+    .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
+    .innerJoin('accounts', 'accounts.id', 'users.account_id')
+    .select('users.role')
+    .where('users.id', '=', workspace.user.id)
+    .where('users.workspace_id', '=', workspace.id)
+    .where('users.account_id', '=', workspace.user.accountId)
+    .where('users.status', '=', UserStatus.Active)
+    .where('users.role', '!=', 'none')
+    .where('workspaces.status', '=', WorkspaceStatus.Active)
+    .where('accounts.status', '=', AccountStatus.Active)
+    .executeTakeFirst();
+  if (!membership || membership.role === 'none')
+    return MutationStatus.FORBIDDEN;
+
+  const currentWorkspace: WorkspaceContext = {
+    ...workspace,
+    user: {
+      ...workspace.user,
+      role: membership.role,
+      groupRoles: await getUserSpaceGroupRoles(workspace.id, workspace.user.id),
+    },
+  };
+
   for (let count = 0; count < UPDATE_RETRIES_LIMIT; count++) {
     const existingDocumentUpdate = await database
       .selectFrom('document_updates')
       .where('id', '=', mutation.updateId)
-      .selectAll()
+      .where('document_id', '=', mutation.documentId)
+      .where('workspace_id', '=', workspace.id)
+      .select('id')
       .executeTakeFirst();
+    if (existingDocumentUpdate) return MutationStatus.OK;
 
-    if (existingDocumentUpdate) {
-      return MutationStatus.OK;
-    }
-
-    const result = await tryUpdateDocumentFromMutation(workspace, mutation);
-
-    if (result.type === 'success') {
-      return result.output;
-    }
-
-    if (result.type === 'error') {
-      return MutationStatus.INTERNAL_SERVER_ERROR;
-    }
+    const result = await tryUpdateDocumentFromMutation(
+      currentWorkspace,
+      mutation
+    );
+    if (result.type === 'success') return result.output;
+    if (result.type === 'error') return MutationStatus.INTERNAL_SERVER_ERROR;
   }
-
   return MutationStatus.INTERNAL_SERVER_ERROR;
-};
+}
 
 const tryUpdateDocumentFromMutation = async (
   workspace: WorkspaceContext,
@@ -152,7 +203,7 @@ const tryUpdateDocumentFromMutation = async (
   }
 
   const node = tree[tree.length - 1];
-  if (!node) {
+  if (!node || node.workspace_id !== workspace.id) {
     return { type: 'success', output: MutationStatus.NOT_FOUND };
   }
 

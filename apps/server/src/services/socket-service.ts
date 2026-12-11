@@ -7,6 +7,8 @@ import { SocketConnection } from '@colanode/server/services/socket-connection';
 import { ClientContext, AccountContext } from '@colanode/server/types/api';
 import { SocketContext } from '@colanode/server/types/sockets';
 
+const SOCKET_SETUP_TIMEOUT_MS = 5000;
+
 class SocketService {
   private readonly connections: Map<string, SocketConnection> = new Map();
 
@@ -51,9 +53,27 @@ class SocketService {
     // The peer may send its first subscription as soon as the upgrade is
     // acknowledged, while the one-time socket context is still in Redis.
     socket.pause();
+    const setup = new AbortController();
+    const cancel = () => setup.abort();
+    socket.once('close', cancel);
+    const timer = setTimeout(cancel, SOCKET_SETUP_TIMEOUT_MS).unref();
+    const cancelled = new Promise<null>((resolve) =>
+      setup.signal.addEventListener('abort', () => resolve(null), {
+        once: true,
+      })
+    );
+
     try {
-      const context = await this.fetchSocketContext(id);
-      if (!context || socket.readyState !== WebSocket.OPEN) return false;
+      const context = await Promise.race([
+        this.fetchSocketContext(id, setup.signal),
+        cancelled,
+      ]);
+      if (
+        !context ||
+        setup.signal.aborted ||
+        socket.readyState !== WebSocket.OPEN
+      )
+        return false;
 
       const existingConnection = this.connections.get(context.deviceId);
       const connection = new SocketConnection(context, socket, () => {
@@ -63,18 +83,28 @@ class SocketService {
       this.connections.set(context.deviceId, connection);
       existingConnection?.close();
       return true;
+    } catch (error) {
+      if (setup.signal.aborted) return false;
+      throw error;
     } finally {
+      clearTimeout(timer);
+      socket.off('close', cancel);
+      cancel();
       socket.resume();
     }
   }
 
-  private async fetchSocketContext(id: string): Promise<SocketContext | null> {
-    const data = await redis.get(id);
+  private async fetchSocketContext(
+    id: string,
+    signal: AbortSignal
+  ): Promise<SocketContext | null> {
+    const client = redis.withAbortSignal(signal);
+    const data = await client.get(id);
     if (!data) {
       return null;
     }
 
-    await redis.del(id);
+    await client.del(id);
     return JSON.parse(data);
   }
 }

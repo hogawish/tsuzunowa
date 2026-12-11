@@ -113,6 +113,7 @@ export class MutationService {
 
         const syncedMutationIds: string[] = [];
         const unsyncedMutationIds: string[] = [];
+        let retryDocumentUpdates = false;
 
         for (const result of response.results) {
           if (
@@ -120,6 +121,15 @@ export class MutationService {
             result.status === MutationStatus.CREATED
           ) {
             syncedMutationIds.push(result.id);
+          } else if (
+            this.workspace.syncOpenDocuments &&
+            result.status === MutationStatus.INTERNAL_SERVER_ERROR &&
+            batch.some(
+              (mutation) =>
+                mutation.id === result.id && mutation.type === 'document.update'
+            )
+          ) {
+            retryDocumentUpdates = true;
           } else {
             unsyncedMutationIds.push(result.id);
           }
@@ -132,6 +142,7 @@ export class MutationService {
         if (unsyncedMutationIds.length > 0) {
           await this.markMutationsAsFailed(unsyncedMutationIds);
         }
+        if (retryDocumentUpdates) return 'retry';
       }
     } catch (error) {
       debug(
