@@ -121,49 +121,85 @@ export const createDocument = async (
 // base state. The revision check still handles direct writes and other APIs.
 const documentMutationTails = new Map<string, Promise<void>>();
 
-const MUTATION_SNAPSHOT_MAX_BYTES = 1024 * 1024;
-const MUTATION_SNAPSHOT_TOTAL_BYTES = 16 * MUTATION_SNAPSHOT_MAX_BYTES;
-const MUTATION_SNAPSHOT_MAX_DOCUMENTS = 1024;
+const COMMITTED_DOCUMENT_MAX_WEIGHT = 1024 * 1024;
+const COMMITTED_DOCUMENT_TOTAL_WEIGHT = 16 * COMMITTED_DOCUMENT_MAX_WEIGHT;
+const COMMITTED_DOCUMENT_MAX_COUNT = 128;
 
-const mutationSnapshots = new Map<
-  string,
-  { revision: string; state: Uint8Array }
->();
-let mutationSnapshotBytes = 0;
-
-// Consume the entry before applying another edit. Only a committed edit may
-// repopulate the cache, and the database revision must still match on reuse.
-const takeMutationSnapshot = (
-  documentId: string,
-  revision?: string
-): Uint8Array | undefined => {
-  const snapshot = mutationSnapshots.get(documentId);
-  if (!snapshot) return;
-
-  mutationSnapshots.delete(documentId);
-  mutationSnapshotBytes -= snapshot.state.byteLength;
-  if (snapshot.revision === revision) return snapshot.state;
+type CommittedMutationDocument = {
+  revision: string;
+  workspaceId: string;
+  rootId: string;
+  ydoc: YDoc;
+  updateBytes: number;
+  weight: number;
 };
 
-const rememberMutationSnapshot = (
+const committedMutationDocuments = new Map<string, CommittedMutationDocument>();
+let committedDocumentWeight = 0;
+
+// Transfer ownership to the serialized writer. Validation and database failures
+// discard its modified instance instead of exposing it to a later write.
+const takeCommittedMutationDocument = (
+  documentId: string
+): CommittedMutationDocument | undefined => {
+  const cached = committedMutationDocuments.get(documentId);
+  if (!cached) return;
+
+  committedMutationDocuments.delete(documentId);
+  committedDocumentWeight -= cached.weight;
+  return cached;
+};
+
+eventBus.subscribe((event) => {
+  if (event.type === 'node.deleted') {
+    takeCommittedMutationDocument(event.nodeId);
+    if (event.nodeId !== event.rootId) return;
+  } else if (event.type !== 'workspace.deleted') {
+    return;
+  }
+  for (const [id, cached] of committedMutationDocuments) {
+    if (
+      cached.workspaceId === event.workspaceId &&
+      (event.type === 'workspace.deleted' || cached.rootId === event.rootId)
+    ) {
+      takeCommittedMutationDocument(id);
+    }
+  }
+});
+
+const rememberCommittedMutationDocument = (
   documentId: string,
+  workspaceId: string,
+  rootId: string,
   revision: string,
-  document: YDoc
+  ydoc: YDoc,
+  updateBytes: number,
+  body: string
 ): void => {
-  const state = document.getState();
-  if (state.byteLength > MUTATION_SNAPSHOT_MAX_BYTES) return;
+  // The byte count of all reconstructed and applied updates plus the current
+  // body gives an eviction weight without encoding the entire Y.Doc each time.
+  // It is a cache budget, not a measurement of the process heap.
+  const weight = updateBytes + Buffer.byteLength(body);
+  if (weight > COMMITTED_DOCUMENT_MAX_WEIGHT) return;
 
   while (
-    mutationSnapshotBytes + state.byteLength > MUTATION_SNAPSHOT_TOTAL_BYTES ||
-    mutationSnapshots.size >= MUTATION_SNAPSHOT_MAX_DOCUMENTS
+    committedDocumentWeight + weight > COMMITTED_DOCUMENT_TOTAL_WEIGHT ||
+    committedMutationDocuments.size >= COMMITTED_DOCUMENT_MAX_COUNT
   ) {
-    const oldestDocument = mutationSnapshots.keys().next().value;
-    if (oldestDocument === undefined) break;
-    takeMutationSnapshot(oldestDocument);
+    const oldest = committedMutationDocuments.keys().next().value;
+    if (oldest === undefined) break;
+    takeCommittedMutationDocument(oldest);
   }
 
-  mutationSnapshots.set(documentId, { revision, state });
-  mutationSnapshotBytes += state.byteLength;
+  committedMutationDocuments.set(documentId, {
+    revision,
+    workspaceId,
+    rootId,
+    ydoc,
+    updateBytes,
+    weight,
+  });
+  committedDocumentWeight += weight;
 };
 
 export const updateDocumentFromMutation = async (
@@ -279,12 +315,17 @@ const tryUpdateDocumentFromMutation = async (
     .select('revision')
     .executeTakeFirst();
 
-  const snapshot = takeMutationSnapshot(
-    mutation.documentId,
-    document?.revision
-  );
-  const ydoc = new YDoc(snapshot);
-  if (!snapshot) {
+  const previous = takeCommittedMutationDocument(mutation.documentId);
+  const cached =
+    previous &&
+    previous.revision === document?.revision &&
+    previous.workspaceId === workspace.id &&
+    previous.rootId === node.root_id
+      ? previous
+      : undefined;
+  const ydoc = cached?.ydoc ?? new YDoc();
+  let updateBytes = cached?.updateBytes ?? 0;
+  if (!cached) {
     const documentUpdates = await database
       .selectFrom('document_updates')
       .where('document_id', '=', mutation.documentId)
@@ -292,10 +333,13 @@ const tryUpdateDocumentFromMutation = async (
       .execute();
     for (const update of documentUpdates) {
       ydoc.applyUpdate(update.data);
+      updateBytes += update.data.byteLength;
     }
   }
 
-  ydoc.applyUpdate(mutation.data);
+  const delta = decodeState(mutation.data);
+  ydoc.applyUpdate(delta);
+  updateBytes += delta.byteLength;
   const content = ydoc.getObject<DocumentContent>();
 
   if (!model.documentSchema.safeParse(content).success) {
@@ -315,7 +359,7 @@ const tryUpdateDocumentFromMutation = async (
             document_id: mutation.documentId,
             root_id: node.root_id,
             workspace_id: workspace.id,
-            data: decodeState(mutation.data),
+            data: delta,
             created_at: new Date(mutation.createdAt),
             created_by: workspace.user.id,
             merged_updates: null,
@@ -329,7 +373,7 @@ const tryUpdateDocumentFromMutation = async (
         const updatedDocument = document
           ? await trx
               .updateTable('documents')
-              .returning('id')
+              .returning('revision')
               .set({
                 content: serializedContent,
                 updated_at: new Date(mutation.createdAt),
@@ -341,7 +385,7 @@ const tryUpdateDocumentFromMutation = async (
               .executeTakeFirst()
           : await trx
               .insertInto('documents')
-              .returning('id')
+              .returning('revision')
               .values({
                 id: mutation.documentId,
                 workspace_id: workspace.id,
@@ -380,17 +424,15 @@ const tryUpdateDocumentFromMutation = async (
       workspaceId: workspace.id,
     });
 
-    if (serializedContent.length <= MUTATION_SNAPSHOT_MAX_BYTES) {
-      try {
-        rememberMutationSnapshot(
-          mutation.documentId,
-          createdDocumentUpdate.revision,
-          ydoc
-        );
-      } catch (error) {
-        logger.warn(error, 'Could not cache the committed document state');
-      }
-    }
+    rememberCommittedMutationDocument(
+      mutation.documentId,
+      workspace.id,
+      node.root_id,
+      updatedDocument.revision,
+      ydoc,
+      updateBytes,
+      serializedContent
+    );
 
     return {
       type: 'success',

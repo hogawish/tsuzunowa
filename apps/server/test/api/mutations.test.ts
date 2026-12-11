@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod/v4';
 
 import {
   IdType,
@@ -9,7 +10,7 @@ import {
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
-import { updateDocument } from '@colanode/server/lib/documents';
+import { createDocument, updateDocument } from '@colanode/server/lib/documents';
 import { jobService } from '@colanode/server/services/job-service';
 
 import { buildTestApp } from '../helpers/app';
@@ -87,7 +88,7 @@ describe('mutation idempotency', () => {
     expect(body.results[1]?.status).toBe(MutationStatus.OK);
   });
 
-  it('preserves an edit from another server path when reusing a document state', async () => {
+  it('discards rejected edits and preserves independent writes when reusing a document state', async () => {
     const account = await createAccount({
       email: 'document-cache@example.com',
     });
@@ -129,11 +130,11 @@ describe('mutation idempotency', () => {
         },
       };
     };
-    const createMutation = (text: string, index: string) => {
+    const createMutation = (text: string, index: string, source = client) => {
       const createdAt = new Date().toISOString();
-      const delta = client.update(
+      const delta = source.update(
         richTextContentSchema,
-        append(client.getObject<RichTextContent>(), text, index)
+        append(source.getObject<RichTextContent>(), text, index)
       );
       expect(delta).not.toBeNull();
       return {
@@ -148,7 +149,10 @@ describe('mutation idempotency', () => {
         },
       };
     };
-    const submit = async (mutation: ReturnType<typeof createMutation>) => {
+    const submit = async (
+      mutation: ReturnType<typeof createMutation>,
+      expected = MutationStatus.OK
+    ) => {
       const result = await app.inject({
         method: 'POST',
         url: `/client/v1/workspaces/${workspace.id}/mutations`,
@@ -156,11 +160,51 @@ describe('mutation idempotency', () => {
         payload: { mutations: [mutation] },
       });
       expect(result.statusCode).toBe(200);
-      expect(result.json().results[0].status).toBe(MutationStatus.OK);
+      expect(result.json().results[0].status).toBe(expected);
     };
 
     await submit(createMutation('first', 'a0'));
     await submit(createMutation('second', 'a1'));
+
+    const rejected = createMutation(
+      'never committed',
+      'a2',
+      new YDoc(client.getState())
+    );
+    const invalid = new YDoc(client.getState()).update(
+      z.object({ type: z.string() }),
+      { type: 'invalid-document-type' }
+    );
+    expect(invalid).not.toBeNull();
+    await submit(
+      { ...rejected, data: { ...rejected.data, data: encodeState(invalid!) } },
+      MutationStatus.BAD_REQUEST
+    );
+    await submit(createMutation('after schema rejection', 'a2'));
+
+    const otherPage = await createPageNode({
+      workspaceId: workspace.id,
+      userId: user.id,
+      parentId: rootId,
+      rootId,
+    });
+    await createDocument({
+      nodeId: otherPage,
+      workspaceId: workspace.id,
+      userId: user.id,
+      content: { type: 'rich_text', blocks: {} },
+    });
+    const conflicting = await database
+      .selectFrom('document_updates')
+      .select('id')
+      .where('document_id', '=', otherPage)
+      .executeTakeFirstOrThrow();
+    await submit(
+      { ...rejected, data: { ...rejected.data, updateId: conflicting.id } },
+      MutationStatus.INTERNAL_SERVER_ERROR
+    );
+    await submit(createMutation('after database rollback', 'a3'));
+
     const before = await database
       .selectFrom('documents')
       .select('revision')
@@ -172,11 +216,11 @@ describe('mutation idempotency', () => {
         userId: user.id,
         workspaceId: workspace.id,
         expectedRevision: before.revision,
-        updater: (body) => append(body, 'independent API write', 'a2'),
+        updater: (body) => append(body, 'independent API write', 'a4'),
       })
     ).not.toBeNull();
 
-    const third = createMutation('offline client write', 'a3');
+    const third = createMutation('offline client write', 'a5');
     await submit(third);
     await submit({ ...third, id: generateId(IdType.Mutation) });
 
@@ -189,6 +233,8 @@ describe('mutation idempotency', () => {
       richTextContentSchema.parse(stored.content).blocks
     );
     expect(blocks.map((block) => block.content?.[0]?.text).sort()).toEqual([
+      'after database rollback',
+      'after schema rejection',
       'first',
       'independent API write',
       'offline client write',
@@ -199,7 +245,7 @@ describe('mutation idempotency', () => {
       .select('id')
       .where('document_id', '=', pageId)
       .execute();
-    expect(updates).toHaveLength(4);
+    expect(updates).toHaveLength(6);
   });
 });
 
