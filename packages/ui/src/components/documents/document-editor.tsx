@@ -26,6 +26,7 @@ import {
 import { RichTextContent, richTextContentSchema } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 import { DocumentBlockMenu } from '@colanode/ui/components/documents/document-block-menu';
+import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { sharedDocumentEditorClass } from '@colanode/ui/editor/classes';
 import {
@@ -208,6 +209,7 @@ export const DocumentEditor = ({
   autoFocus,
 }: DocumentEditorProps) => {
   const workspace = useWorkspace();
+  const isWeb = useApp().type === 'web';
   const [externalReferenceRequest, setExternalReferenceRequest] =
     useState<ExternalReferenceRequest | null>(null);
   const [linkedDatabaseEditor, setLinkedDatabaseEditor] =
@@ -221,51 +223,59 @@ export const DocumentEditor = ({
 
   const debouncedSave = useMemo(
     () =>
-      debounce(async (content: JSONContent) => {
-        if (!editingAllowed.current) return;
-        const beforeContent = ydocRef.current.getObject<RichTextContent>();
-        const beforeBlocks = beforeContent?.blocks;
-        const indexMap = new Map<string, string>();
-        if (beforeBlocks) {
-          for (const [key, value] of Object.entries(beforeBlocks)) {
-            indexMap.set(key, value.index);
+      debounce(
+        async (content: JSONContent) => {
+          if (
+            !editingAllowed.current ||
+            (isWeb && editorRef.current?.view.composing)
+          )
+            return;
+          const beforeContent = ydocRef.current.getObject<RichTextContent>();
+          const beforeBlocks = beforeContent?.blocks;
+          const indexMap = new Map<string, string>();
+          if (beforeBlocks) {
+            for (const [key, value] of Object.entries(beforeBlocks)) {
+              indexMap.set(key, value.index);
+            }
           }
-        }
 
-        const afterBlocks = mapContentsToBlocks(
-          node.id,
-          content.content ?? [],
-          indexMap
-        );
+          const afterBlocks = mapContentsToBlocks(
+            node.id,
+            content.content ?? [],
+            indexMap
+          );
 
-        const afterContent: RichTextContent = {
-          type: 'rich_text',
-          blocks: afterBlocks,
-        };
+          const afterContent: RichTextContent = {
+            type: 'rich_text',
+            blocks: afterBlocks,
+          };
 
-        const update = ydocRef.current.update(
-          richTextContentSchema,
-          afterContent
-        );
+          const update = ydocRef.current.update(
+            richTextContentSchema,
+            afterContent
+          );
 
-        hasPendingChanges.current = false;
+          hasPendingChanges.current = false;
 
-        if (!update) {
-          return;
-        }
+          if (!update) {
+            return;
+          }
 
-        const result = await window.colanode.executeMutation({
-          type: 'document.update',
-          userId: workspace.userId,
-          documentId: node.id,
-          update: encodeState(update),
-        });
+          const result = await window.colanode.executeMutation({
+            type: 'document.update',
+            userId: workspace.userId,
+            documentId: node.id,
+            update: encodeState(update),
+          });
 
-        if (!result.success) {
-          toast.error(result.error.message);
-        }
-      }, 500),
-    [node.id]
+          if (!result.success) {
+            toast.error(result.error.message);
+          }
+        },
+        500,
+        isWeb ? { maxWait: 1200 } : undefined
+      ),
+    [node.id, workspace.userId, isWeb]
   );
 
   const editor = useEditor(
@@ -355,6 +365,27 @@ export const DocumentEditor = ({
         HighlightMark,
       ],
       editorProps: {
+        handleDOMEvents: {
+          compositionend: () => {
+            if (!isWeb) return false;
+            const composingEditor = editorRef.current;
+            // ProseMirror finishes its DOM reconciliation after the event.
+            setTimeout(() => {
+              const editor = editorRef.current;
+              if (
+                editor === composingEditor &&
+                editor &&
+                !editor.isDestroyed &&
+                !editor.view.composing &&
+                editingAllowed.current &&
+                hasPendingChanges.current
+              ) {
+                debouncedSave(editor.getJSON());
+              }
+            }, 0);
+            return false;
+          },
+        },
         attributes: {
           class: sharedDocumentEditorClass,
           spellCheck: 'false',
@@ -414,7 +445,7 @@ export const DocumentEditor = ({
       onUpdate: async ({ editor, transaction }) => {
         if (transaction.docChanged && editingAllowed.current) {
           hasPendingChanges.current = true;
-          debouncedSave(editor.getJSON());
+          if (!isWeb || !editor.view.composing) debouncedSave(editor.getJSON());
         }
       },
     },
@@ -430,15 +461,25 @@ export const DocumentEditor = ({
         hasPendingChanges.current = false;
       }
     }
-    return () => debouncedSave.cancel();
-  }, [editor, canEdit, debouncedSave]);
+    if (!isWeb) return () => debouncedSave.cancel();
+  }, [editor, canEdit, debouncedSave, isWeb]);
+
+  useEffect(() => {
+    if (!isWeb) return;
+    return () => {
+      if (editingAllowed.current && !editorRef.current?.view.composing) {
+        void debouncedSave.flush();
+      }
+      debouncedSave.cancel();
+    };
+  }, [debouncedSave, isWeb]);
 
   useEffect(() => {
     if (!editor) {
       return;
     }
 
-    if (hasPendingChanges.current) {
+    if (hasPendingChanges.current || (isWeb && editor.view.composing)) {
       return;
     }
 
@@ -463,7 +504,7 @@ export const DocumentEditor = ({
     if (relativeSelection != null) {
       restoreRelativeSelection(editor, relativeSelection);
     }
-  }, [state, updates, editor]);
+  }, [state, updates, editor, isWeb]);
 
   // Keep editorRef updated so handleKeyDown can access the current editor
   editorRef.current = editor;

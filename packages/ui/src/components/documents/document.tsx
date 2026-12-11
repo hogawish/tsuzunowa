@@ -46,7 +46,7 @@ export const Document = ({ node, canEdit, autoFocus }: DocumentProps) => {
 
   return (
     <DocumentEditor
-      key={node.id}
+      key={`${workspace.userId}:${node.id}`}
       node={node}
       state={state}
       updates={updates}
