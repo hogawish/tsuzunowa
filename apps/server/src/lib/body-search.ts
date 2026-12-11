@@ -28,12 +28,20 @@ export const bodySearchIndexReady = async (
   const result = await sql<{ ready: boolean }>`
     select current_schema() = 'public' and exists (
       select 1 from pg_catalog.pg_index
-      where indexrelid = to_regclass('public.documents_body_search_idx')
-        and indrelid = to_regclass('public.documents')
+      where indexrelid = to_regclass('public.body_search_documents_grams_idx')
+        and indrelid = to_regclass('public.body_search_documents')
         and indisvalid and indisready and indislive
     ) as ready
   `.execute(db);
-  return result.rows[0]?.ready === true;
+  if (!result.rows[0]?.ready) return false;
+  const state = await sql<{ ready: boolean }>`
+    select s.backfill_through is null and not exists (
+      select 1 from public.body_search_pending p
+      where p.queued_at <= s.backfill_drain_before
+    ) as ready
+    from public.body_search_state s where singleton
+  `.execute(db);
+  return state.rows[0]?.ready === true;
 };
 
 type IndexedSearch = {
@@ -60,10 +68,9 @@ export const indexedBodySearchQuery = ({
 }: IndexedSearch) => sql<BodySearchResult>`
   with candidates as materialized (
     select d.id
-    from public.documents d
+    from public.body_search_documents d
     where d.workspace_id = ${workspaceId}
-      and octet_length(d.content::text) <= 262144
-      and (public.tsuzunowa_body_search_keys(d.workspace_id, d.id, d.content) collate "C")
+      and d.grams
         @> array_prepend('workspace:' || ${workspaceId}, array(
           select distinct gram collate "C"
           from public.tsuzunowa_body_search_grams(${query}, ${[...query].length === 2}, ${[...query].length >= 3}) gram
@@ -114,6 +121,7 @@ export const indexedBodySearchQuery = ({
       select strpos(public.tsuzunowa_body_search_fold(lines.line), ${query}) as position
     ) match
     where d.id = a.id and d.workspace_id = ${workspaceId} and position > 0
+      and octet_length(d.content::text) <= 262144
     order by block_id collate "C"
     limit 1
   ) hit
