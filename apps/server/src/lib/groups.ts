@@ -1,4 +1,4 @@
-import { type Kysely, type Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 
 import {
   extractNodeRole,
@@ -135,6 +135,81 @@ export const canSyncRoot = async (
     .where('deleted_at', 'is', null)
     .executeTakeFirst();
   return !!collaboration;
+};
+
+// Check the scoped document and its current root in a single database snapshot.
+export const canSyncDocument = async (
+  workspaceId: string,
+  userId: string,
+  rootId: string,
+  documentId: string
+): Promise<boolean> => {
+  const access = await database
+    .selectFrom('nodes as document')
+    .innerJoin('nodes as root', (join) =>
+      join
+        .onRef('root.id', '=', 'document.root_id')
+        .onRef('root.workspace_id', '=', 'document.workspace_id')
+    )
+    .innerJoin('users as user', 'user.workspace_id', 'document.workspace_id')
+    .innerJoin(
+      'workspaces as workspace',
+      'workspace.id',
+      'document.workspace_id'
+    )
+    .select((eb) =>
+      eb
+        .case()
+        .when('root.type', '=', 'space')
+        .then(
+          eb.or([
+            sql<boolean>`coalesce(
+              (${eb.ref('root.attributes')} -> 'collaborators' ->> ${userId})
+              in ('admin', 'editor', 'collaborator', 'viewer'), false)`,
+            eb.exists(
+              eb
+                .selectFrom('workspace_group_grants as grant')
+                .innerJoin('workspace_group_members as member', (join) =>
+                  join
+                    .onRef('member.group_id', '=', 'grant.group_id')
+                    .onRef('member.workspace_id', '=', 'grant.workspace_id')
+                )
+                .innerJoin('workspace_groups as group', (join) =>
+                  join
+                    .onRef('group.id', '=', 'grant.group_id')
+                    .onRef('group.workspace_id', '=', 'grant.workspace_id')
+                )
+                .select('grant.target_id')
+                .whereRef('grant.target_id', '=', 'root.id')
+                .whereRef('grant.workspace_id', '=', 'workspace.id')
+                .whereRef('member.user_id', '=', 'user.id')
+            ),
+          ])
+        )
+        .else(
+          eb.exists(
+            eb
+              .selectFrom('collaborations as collaboration')
+              .select('collaboration.node_id')
+              .whereRef('collaboration.node_id', '=', 'root.id')
+              .whereRef('collaboration.workspace_id', '=', 'workspace.id')
+              .whereRef('collaboration.collaborator_id', '=', 'user.id')
+              .where('collaboration.deleted_at', 'is', null)
+          )
+        )
+        .end()
+        .as('granted')
+    )
+    .where('document.id', '=', documentId)
+    .where('document.workspace_id', '=', workspaceId)
+    .where('root.id', '=', rootId)
+    .where('user.id', '=', userId)
+    .where('user.status', '=', UserStatus.Active)
+    .where('user.role', '!=', 'none')
+    .where('workspace.status', '=', WorkspaceStatus.Active)
+    .executeTakeFirst();
+
+  return access?.granted === true;
 };
 
 // Reconcile affected Space roots while the workspace group-management lock is held.

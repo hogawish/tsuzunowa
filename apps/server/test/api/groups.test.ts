@@ -19,6 +19,7 @@ import { encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { createDocument } from '@colanode/server/lib/documents';
 import {
+  canSyncDocument,
   canSyncRoot,
   getUserSpaceGroupRoles,
 } from '@colanode/server/lib/groups';
@@ -423,6 +424,12 @@ describe('workspace groups', () => {
       rootId: space,
       parentId: space,
     });
+    expect(await canSyncDocument(f.workspace.id, f.owner.id, space, page)).toBe(
+      true
+    );
+    expect(await canSyncDocument(f.workspace.id, f.owner.id, page, page)).toBe(
+      false
+    );
     const everyone = await f.group('Everyone');
     const animation = await f.group('Animation');
     for (const groupId of [everyone, animation])
@@ -436,6 +443,9 @@ describe('workspace groups', () => {
         ).statusCode
       ).toBe(200);
     expect((await f.read(page)).statusCode).toBe(404);
+    expect(
+      await canSyncDocument(f.workspace.id, f.member.id, space, page)
+    ).toBe(false);
     await f.manage({
       action: 'grant.set',
       groupId: everyone,
@@ -443,6 +453,9 @@ describe('workspace groups', () => {
       role: 'viewer',
     });
     expect((await f.read(page)).json().canEdit).toBe(false);
+    expect(
+      await canSyncDocument(f.workspace.id, f.member.id, space, page)
+    ).toBe(true);
     await f.manage({
       action: 'grant.set',
       groupId: animation,
@@ -468,6 +481,9 @@ describe('workspace groups', () => {
       targetUserId: f.member.id,
     });
     expect((await f.read(page)).json().canEdit).toBe(false);
+    expect(
+      await canSyncDocument(f.workspace.id, f.member.id, space, page)
+    ).toBe(true);
     projection = await database
       .selectFrom('collaborations')
       .selectAll()
@@ -478,6 +494,9 @@ describe('workspace groups', () => {
     expect(BigInt(projection.revision)).toBeGreaterThan(earlierRevision);
     await f.manage({ action: 'delete', groupId: everyone });
     expect((await f.read(page)).statusCode).toBe(404);
+    expect(
+      await canSyncDocument(f.workspace.id, f.member.id, space, page)
+    ).toBe(false);
     expect(await canSyncRoot(f.workspace.id, f.member.id, space)).toBe(false);
     projection = await database
       .selectFrom('collaborations')

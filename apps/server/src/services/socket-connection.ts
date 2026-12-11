@@ -8,7 +8,7 @@ import {
   WorkspaceStatus,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
-import { canSyncRoot } from '@colanode/server/lib/groups';
+import { canSyncDocument, canSyncRoot } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import { BaseSynchronizer } from '@colanode/server/synchronizers/base';
 import { CollaborationSynchronizer } from '@colanode/server/synchronizers/collaborations';
@@ -276,25 +276,16 @@ export class SocketConnection {
     synchronizer: BaseSynchronizer<SynchronizerInput>
   ) {
     const input = synchronizer.input;
+    if (input.type === 'document.scoped.updates') {
+      return canSyncDocument(
+        user.user.workspaceId,
+        user.user.userId,
+        input.rootId,
+        input.documentId
+      );
+    }
     if ('rootId' in input && typeof input.rootId === 'string') {
-      if (
-        !(await canSyncRoot(
-          user.user.workspaceId,
-          user.user.userId,
-          input.rootId
-        ))
-      )
-        return false;
-      if (input.type !== 'document.scoped.updates') return true;
-
-      const node = await database
-        .selectFrom('nodes')
-        .select('id')
-        .where('id', '=', input.documentId)
-        .where('root_id', '=', input.rootId)
-        .where('workspace_id', '=', user.user.workspaceId)
-        .executeTakeFirst();
-      return !!node;
+      return canSyncRoot(user.user.workspaceId, user.user.userId, input.rootId);
     }
     const member = await database
       .selectFrom('users')

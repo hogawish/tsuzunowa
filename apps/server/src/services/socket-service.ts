@@ -48,23 +48,24 @@ class SocketService {
   }
 
   public async addConnection(id: string, socket: WebSocket): Promise<boolean> {
-    const context = await this.fetchSocketContext(id);
-    if (!context) {
-      return false;
+    // The peer may send its first subscription as soon as the upgrade is
+    // acknowledged, while the one-time socket context is still in Redis.
+    socket.pause();
+    try {
+      const context = await this.fetchSocketContext(id);
+      if (!context || socket.readyState !== WebSocket.OPEN) return false;
+
+      const existingConnection = this.connections.get(context.deviceId);
+      const connection = new SocketConnection(context, socket, () => {
+        if (this.connections.get(context.deviceId) === connection)
+          this.connections.delete(context.deviceId);
+      });
+      this.connections.set(context.deviceId, connection);
+      existingConnection?.close();
+      return true;
+    } finally {
+      socket.resume();
     }
-
-    const existingConnection = this.connections.get(context.deviceId);
-    if (existingConnection) {
-      existingConnection.close();
-      this.connections.delete(context.deviceId);
-    }
-
-    const connection = new SocketConnection(context, socket, () =>
-      this.connections.delete(context.deviceId)
-    );
-    this.connections.set(context.deviceId, connection);
-
-    return true;
   }
 
   private async fetchSocketContext(id: string): Promise<SocketContext | null> {
