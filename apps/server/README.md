@@ -136,6 +136,28 @@ belongs to one Workspace. The policy governs new Spaces. An allowed new
 Workspace still includes its initial Home Space and Welcome page. Existing
 Spaces continue to use their own viewing and editing permissions.
 
+Workspace owners and administrators can further restrict creation to
+administrators under **Workspace settings → General → Space creation**.
+Turning off this Workspace restriction restores the server's current
+policy. The server always applies both policies when processing new Spaces.
+
+### Turn off chat
+
+Chat is enabled by default. Set `"chat": { "enabled": false }` on every API
+instance serving the database and restart those instances to apply the setting.
+The server stops chat activity and access to conversations, including through
+sync, search, and attachment downloads. Conversation history stays in storage.
+Set `enabled` back to `true` to restore access for users who still have permission.
+
+Update the Web app and integrations before enabling this restriction. The
+matching Web app hides cached conversations when it learns that chat is off
+and rechecks access before displaying them after chat returns. Offline
+clients learn the setting when they next connect. Older clients and Bridge
+builds can retain previously downloaded copies. For Bridge, use a build that
+rechecks `cached-node-access` for cached pages and attachments, including MCP
+reads. Limit organization access through integrations that lack this check
+before enabling the policy.
+
 ## Code map
 
 - `apps/server/src/api`: HTTP + WebSocket routes and plugins.
