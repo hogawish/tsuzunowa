@@ -153,10 +153,15 @@ Update the Web app and integrations before enabling this restriction. The
 matching Web app hides cached conversations when it learns that chat is off
 and rechecks access before displaying them after chat returns. Offline
 clients learn the setting when they next connect. Older clients and Bridge
-builds can retain previously downloaded copies. For Bridge, use a build that
-rechecks `cached-node-access` for cached pages and attachments, including MCP
-reads. Limit organization access through integrations that lack this check
-before enabling the policy.
+builds can retain previously downloaded copies. Clients that predate the
+chat policy cannot keep the relevant content streams up to date while chat is
+off. For Bridge, use a build with chat-policy-aware sync that rechecks
+`cached-node-access` for cached pages and attachments, including MCP reads.
+Limit organization access through integrations that lack this check before
+enabling the policy.
+
+To restore the default behavior, change the policy on the current API version.
+Older server versions may ignore the restrictions.
 
 ## Code map
 
