@@ -263,6 +263,8 @@ export class SocketConnection {
         }
       } while (pending.wakeRequested);
       pending.waitingForEvent = true;
+    } catch (error) {
+      logger.warn(error, 'Could not send a scoped document update');
     } finally {
       pending.fetching = false;
       if (ownsRequest() && !pending.waitingForEvent) {

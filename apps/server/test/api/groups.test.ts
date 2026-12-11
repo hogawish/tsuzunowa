@@ -495,8 +495,13 @@ describe('workspace groups', () => {
     await f.manage({ action: 'delete', groupId: everyone });
     expect((await f.read(page)).statusCode).toBe(404);
     expect(
-      await canSyncDocument(f.workspace.id, f.member.id, space, page)
-    ).toBe(false);
+      await Promise.all([
+        canSyncDocument(f.workspace.id, f.member.id, space, page),
+        canSyncDocument(f.workspace.id, f.owner.id, space, page),
+        canSyncDocument(f.workspace.id, f.owner.id, page, page),
+        canSyncDocument(f.workspace.id, f.member.id, space, page),
+      ])
+    ).toEqual([false, true, false, false]);
     expect(await canSyncRoot(f.workspace.id, f.member.id, space)).toBe(false);
     projection = await database
       .selectFrom('collaborations')

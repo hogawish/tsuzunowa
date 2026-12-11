@@ -13,6 +13,14 @@ import { Event } from '@colanode/server/types/events';
 
 const logger = createLogger('document-update-synchronizer');
 
+// Share the read and encoding for subscribers at the same cursor. Remove
+// the batch before reading so a request woken by a newer commit can't join
+// an older snapshot. SocketConnection authorizes each recipient separately.
+const pendingDocumentWindows = new Map<
+  string,
+  Promise<SyncDocumentUpdateData[]>
+>();
+
 export class DocumentUpdateSynchronizer<
   T extends SyncDocumentUpdatesInput | SyncOpenDocumentUpdatesInput,
 > extends BaseSynchronizer<T> {
@@ -23,12 +31,20 @@ export class DocumentUpdateSynchronizer<
   }
 
   public async fetchData(): Promise<SynchronizerOutputMessage<T> | null> {
-    const documentUpdates = await this.fetchDocumentUpdates();
-    if (documentUpdates.length === 0) {
-      return null;
-    }
-
-    return this.buildMessage(documentUpdates);
+    const documentId = this.documentId;
+    const items = documentId
+      ? await this.fetchDocumentWindow(documentId)
+      : await this.readItems();
+    if (items.length === 0) return null;
+    return {
+      type: 'synchronizer.output',
+      userId: this.user.userId,
+      id: this.id,
+      items: items.map((item) => ({
+        cursor: item.revision,
+        data: item,
+      })),
+    };
   }
 
   public async fetchDataFromEvent(
@@ -38,12 +54,29 @@ export class DocumentUpdateSynchronizer<
       return null;
     }
 
-    const documentUpdates = await this.fetchDocumentUpdates();
-    if (documentUpdates.length === 0) {
-      return null;
-    }
+    return this.fetchData();
+  }
 
-    return this.buildMessage(documentUpdates);
+  private fetchDocumentWindow(
+    documentId: string
+  ): Promise<SyncDocumentUpdateData[]> {
+    const key = JSON.stringify([
+      this.user.workspaceId,
+      this.input.rootId,
+      documentId,
+      this.cursor,
+    ]);
+    const pending = pendingDocumentWindows.get(key);
+    if (pending) return pending;
+
+    const window = new Promise<SyncDocumentUpdateData[]>((resolve, reject) => {
+      setImmediate(() => {
+        pendingDocumentWindows.delete(key);
+        void this.readItems().then(resolve, reject);
+      });
+    });
+    pendingDocumentWindows.set(key, window);
+    return window;
   }
 
   private async fetchDocumentUpdates() {
@@ -96,32 +129,19 @@ export class DocumentUpdateSynchronizer<
     return [];
   }
 
-  private buildMessage(
-    unsyncedDocumentUpdates: SelectDocumentUpdate[]
-  ): SynchronizerOutputMessage<T> {
-    const items: SyncDocumentUpdateData[] = unsyncedDocumentUpdates.map(
-      (documentUpdate) => ({
-        id: documentUpdate.id,
-        documentId: documentUpdate.document_id,
-        rootId: documentUpdate.root_id,
-        workspaceId: documentUpdate.workspace_id,
-        revision: documentUpdate.revision.toString(),
-        data: encodeState(documentUpdate.data),
-        createdAt: documentUpdate.created_at.toISOString(),
-        createdBy: documentUpdate.created_by,
-        mergedUpdates: documentUpdate.merged_updates,
-      })
-    );
-
-    return {
-      type: 'synchronizer.output',
-      userId: this.user.userId,
-      id: this.id,
-      items: items.map((item) => ({
-        cursor: item.revision,
-        data: item,
-      })),
-    };
+  private async readItems(): Promise<SyncDocumentUpdateData[]> {
+    const updates: SelectDocumentUpdate[] = await this.fetchDocumentUpdates();
+    return updates.map((documentUpdate) => ({
+      id: documentUpdate.id,
+      documentId: documentUpdate.document_id,
+      rootId: documentUpdate.root_id,
+      workspaceId: documentUpdate.workspace_id,
+      revision: documentUpdate.revision.toString(),
+      data: encodeState(documentUpdate.data),
+      createdAt: documentUpdate.created_at.toISOString(),
+      createdBy: documentUpdate.created_by,
+      mergedUpdates: documentUpdate.merged_updates,
+    }));
   }
 
   private shouldFetch(event: Event) {
