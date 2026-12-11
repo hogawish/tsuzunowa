@@ -14,6 +14,7 @@ import {
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
+import { refreshBodySearchBatch } from '@colanode/server/jobs/body-search-refresh';
 import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
 import { config } from '@colanode/server/lib/config';
 import { chatConfigSchema } from '@colanode/server/lib/config/chat';
@@ -397,6 +398,7 @@ it('filters conversations before browse and search pagination while preserving P
   const comment = await putMessage(page);
   const reply = await putMessage(page, comment);
   const channelMessage = await putMessage(channel);
+  await refreshBodySearchBatch();
   const commentNodes = () =>
     database
       .selectFrom('nodes')
