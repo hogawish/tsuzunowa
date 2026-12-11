@@ -34,7 +34,7 @@ it('drains an in-flight processor when revoked and never resumes a destroyed roo
   const workspace = {
     userId: 'member',
     workspaceId: 'workspace',
-    account: { id: 'account', socket: { isConnected: () => true, send } },
+    account: { id: 'account', app: {}, socket: { isConnected: () => true, send } },
     database: {
       selectFrom: () => chain,
       insertInto: vi.fn(() => chain),
@@ -123,7 +123,7 @@ it('retries from a durable cursor and pauses on a repeatedly failing item', asyn
     userId: 'member',
     workspaceId: 'workspace',
     workspace: { name: 'Synthetic workspace' },
-    account: { id: 'account', socket: { isConnected: () => true, send } },
+    account: { id: 'account', app: {}, socket: { isConnected: () => true, send } },
     database: { selectFrom: () => readChain, insertInto: () => writeChain },
   };
   const synchronizer = new Synchronizer(

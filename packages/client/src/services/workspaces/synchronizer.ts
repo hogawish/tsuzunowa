@@ -1,5 +1,5 @@
-import { sql } from 'kysely';
 import { sha256 } from 'js-sha256';
+import { sql } from 'kysely';
 import ms from 'ms';
 
 import { eventBus } from '@colanode/client/lib/event-bus';
@@ -128,6 +128,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     const previousCursor = this.cursor;
     let lastCursor: string | null = null;
     let failed = false;
+    const scheduler = this.workspace.account.app.syncScheduler;
 
     try {
       for (const item of message.items) {
@@ -135,6 +136,8 @@ export class Synchronizer<TInput extends SynchronizerInput> {
         if (BigInt(item.cursor) <= BigInt(lastCursor ?? this.cursor)) continue;
         await this.processor(item.data);
         lastCursor = item.cursor;
+        const turn = scheduler?.afterUpdate();
+        if (turn) await turn;
       }
     } catch (error) {
       debug(`Error consuming items: ${error}`);
