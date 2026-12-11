@@ -22,7 +22,9 @@ import { createDocument } from '@colanode/server/lib/documents';
 import { canSyncRoot } from '@colanode/server/lib/groups';
 import { createNode } from '@colanode/server/lib/nodes';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
+import { DocumentUpdateSynchronizer } from '@colanode/server/synchronizers/document-updates';
 import { NodeUpdatesSynchronizer } from '@colanode/server/synchronizers/node-updates';
+import { RecordActivitySynchronizer } from '@colanode/server/synchronizers/record-activity';
 
 import { buildTestApp } from '../helpers/app';
 import {
@@ -462,10 +464,34 @@ it('filters conversations before browse and search pagination while preserving P
     });
     return response.json<{ nodeIds: string[] }>().nodeIds.sort();
   };
+  const participant = {
+    accountId: account.id,
+    deviceId: ownerDevice.device.id,
+    userId: owner.id,
+    workspaceId,
+  };
+  const openBody = (documentId: string) =>
+    new DocumentUpdateSynchronizer(
+      'chat-policy-document',
+      participant,
+      { type: 'document.scoped.updates', rootId: space, documentId },
+      '0'
+    ).fetchData();
+  const activities = () =>
+    new RecordActivitySynchronizer(
+      'chat-policy-activity',
+      participant,
+      { type: 'record.activity', rootId: space },
+      '0'
+    ).fetchData();
 
   const originalSetting = config.chat.enabled;
   try {
     config.chat.enabled = true;
+    expect((await openBody(inChannel))?.items[0]?.data.documentId).toBe(
+      inChannel
+    );
+    expect((await activities())?.items[0]?.data.nodeId).toBe(record);
     const fullPage = await snapshot(page, ownerHeaders);
     const sharedPage = await snapshot(page);
     const fullContentOnly = await snapshot(page, ownerHeaders, '?view=content');
@@ -521,6 +547,9 @@ it('filters conversations before browse and search pagination while preserving P
     }
 
     config.chat.enabled = false;
+    expect(await openBody(inChannel)).toBeNull();
+    expect(await activities()).toBeNull();
+    expect((await openBody(page))?.items[0]?.data.documentId).toBe(page);
     expect(
       await cacheAccess(candidates, ownerHeaders, account.id, owner.id)
     ).toEqual([page, otherPage].sort());

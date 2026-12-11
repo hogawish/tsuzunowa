@@ -35,7 +35,7 @@ it('resumes the full stream from its last cursor after a chat-disabled interval'
   const socket = { isConnected: () => true, chatEnabled: true, send };
   const workspace = {
     userId: 'member',
-    account: { id: 'account', socket },
+    account: { id: 'account', app: {}, socket },
     database: { selectFrom: () => read, insertInto: () => write },
   };
   const processor = vi.fn(async (_data: unknown) => {});
