@@ -1,4 +1,5 @@
 // import { assistantRespondHandler } from '@colanode/server/jobs/assistant-response';
+import { bodySearchRefreshHandler } from '@colanode/server/jobs/body-search-refresh';
 import { cleanupHandler } from '@colanode/server/jobs/cleanup';
 // import { documentEmbedHandler } from '@colanode/server/jobs/document-embed';
 // import { documentEmbedScanHandler } from '@colanode/server/jobs/document-embed-scan';
@@ -24,6 +25,7 @@ type JobHandlerMap = {
 };
 
 export const jobHandlerMap: JobHandlerMap = {
+  'body.search.refresh': bodySearchRefreshHandler,
   'email.verify.send': emailVerifySendHandler,
   'email.password.reset.send': emailPasswordResetSendHandler,
   'email.workspace.invitation.send': emailWorkspaceInvitationSendHandler,

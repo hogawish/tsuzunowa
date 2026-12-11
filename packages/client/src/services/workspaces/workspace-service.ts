@@ -75,6 +75,14 @@ export class WorkspaceService {
     this.workspaceFilesCleanJobScheduleId = `workspace.files.clean.${this.account.id}.${this.workspace.workspaceId}`;
   }
 
+  public get syncOpenDocuments(): boolean {
+    return (
+      this.account.app.meta.type === 'web' &&
+      !this.readOnDemand &&
+      this.account.server.server.attributes.scopedDocumentSync === true
+    );
+  }
+
   public get workspaceId(): string {
     return this.workspace.workspaceId;
   }

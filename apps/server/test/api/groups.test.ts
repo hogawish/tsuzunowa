@@ -13,16 +13,20 @@ import {
   WorkspaceStatus,
   FileStatus,
   getNodeModel,
+  MutationStatus,
+  richTextContentSchema,
+  type SynchronizerInputMessage,
 } from '@colanode/core';
-import type { SynchronizerInputMessage } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { createDocument } from '@colanode/server/lib/documents';
 import {
+  canSyncDocument,
   canSyncRoot,
   getUserSpaceGroupRoles,
 } from '@colanode/server/lib/groups';
 import { createNode, updateNode } from '@colanode/server/lib/nodes';
+import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
 import { DocumentUpdateSynchronizer } from '@colanode/server/synchronizers/document-updates';
 import { NodeUpdatesSynchronizer } from '@colanode/server/synchronizers/node-updates';
@@ -206,12 +210,54 @@ describe('workspace groups', () => {
       return { response, nodeId };
     };
     expect((await createChild()).response.json().results[0].status).toBe(403);
+    const document = new YDoc();
+    const blockId = generateId(IdType.Block);
+    const delta = document.update(richTextContentSchema, {
+      type: 'rich_text',
+      blocks: {
+        [blockId]: {
+          id: blockId,
+          parentId: page,
+          index: 'a0',
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'Group editor body' }],
+        },
+      },
+    });
+    expect(delta).not.toBeNull();
+    const submitBody = async () => {
+      const createdAt = new Date().toISOString();
+      const response = await app.inject({
+        method: 'POST',
+        url: `${f.base}/mutations/`,
+        headers: f.memberHeaders,
+        payload: {
+          mutations: [
+            {
+              id: generateId(IdType.Mutation),
+              type: 'document.update',
+              createdAt,
+              data: {
+                documentId: page,
+                updateId: generateId(IdType.Update),
+                createdAt,
+                data: encodeState(delta!),
+              },
+            },
+          ],
+        },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json().results[0].status;
+    };
+    expect(await submitBody()).toBe(MutationStatus.FORBIDDEN);
     await f.manage({
       action: 'grant.set',
       groupId,
       targetId: space,
       role: 'editor',
     });
+    expect(await submitBody()).toBe(MutationStatus.OK);
     const created = await createChild();
     expect(created.response.statusCode, created.response.body).toBe(200);
     expect(created.response.json().results[0].status).toBe(201);
@@ -423,6 +469,12 @@ describe('workspace groups', () => {
       rootId: space,
       parentId: space,
     });
+    expect(await canSyncDocument(f.workspace.id, f.owner.id, space, page)).toBe(
+      true
+    );
+    expect(await canSyncDocument(f.workspace.id, f.owner.id, page, page)).toBe(
+      false
+    );
     const everyone = await f.group('Everyone');
     const animation = await f.group('Animation');
     for (const groupId of [everyone, animation])
@@ -436,6 +488,9 @@ describe('workspace groups', () => {
         ).statusCode
       ).toBe(200);
     expect((await f.read(page)).statusCode).toBe(404);
+    expect(
+      await canSyncDocument(f.workspace.id, f.member.id, space, page)
+    ).toBe(false);
     await f.manage({
       action: 'grant.set',
       groupId: everyone,
@@ -443,6 +498,9 @@ describe('workspace groups', () => {
       role: 'viewer',
     });
     expect((await f.read(page)).json().canEdit).toBe(false);
+    expect(
+      await canSyncDocument(f.workspace.id, f.member.id, space, page)
+    ).toBe(true);
     await f.manage({
       action: 'grant.set',
       groupId: animation,
@@ -468,6 +526,9 @@ describe('workspace groups', () => {
       targetUserId: f.member.id,
     });
     expect((await f.read(page)).json().canEdit).toBe(false);
+    expect(
+      await canSyncDocument(f.workspace.id, f.member.id, space, page)
+    ).toBe(true);
     projection = await database
       .selectFrom('collaborations')
       .selectAll()
@@ -478,6 +539,14 @@ describe('workspace groups', () => {
     expect(BigInt(projection.revision)).toBeGreaterThan(earlierRevision);
     await f.manage({ action: 'delete', groupId: everyone });
     expect((await f.read(page)).statusCode).toBe(404);
+    expect(
+      await Promise.all([
+        canSyncDocument(f.workspace.id, f.member.id, space, page),
+        canSyncDocument(f.workspace.id, f.owner.id, space, page),
+        canSyncDocument(f.workspace.id, f.owner.id, page, page),
+        canSyncDocument(f.workspace.id, f.member.id, space, page),
+      ])
+    ).toEqual([false, true, false, false]);
     expect(await canSyncRoot(f.workspace.id, f.member.id, space)).toBe(false);
     projection = await database
       .selectFrom('collaborations')
@@ -861,5 +930,52 @@ describe('workspace groups', () => {
       fetch.mockRestore();
       fetchOnEvent.mockRestore();
     }
+  });
+
+  it('routes document events only to matching views and shares one window per notification', async () => {
+    const router = new DocumentUpdateRouter();
+    const rootId = generateId(IdType.Space);
+    const documentId = generateId(IdType.Record);
+    const pageId = generateId(IdType.Page);
+    const viewer = vi.fn(async (_event, _windows) => {});
+    const peer = vi.fn(async (_event, _windows) => {});
+    const elsewhere = vi.fn(async () => {});
+    const closed = vi.fn(async () => {});
+    const root = vi.fn(async () => {});
+    const recordActivity = vi.fn(async () => {});
+    const scoped = { type: 'document.scoped.updates' as const, documentId, rootId };
+    router.subscribe('workspace', scoped, viewer);
+    router.subscribe('workspace', scoped, peer);
+    router.subscribe('different-workspace', scoped, elsewhere);
+    router.subscribe('workspace', { ...scoped, documentId: pageId }, elsewhere);
+    router.subscribe('workspace', { type: 'document.updates', rootId }, root);
+    router.subscribe('workspace', { type: 'record.activity', rootId }, recordActivity);
+    const unsubscribe = router.subscribe('workspace', scoped, closed);
+    unsubscribe?.();
+
+    const event = {
+      type: 'document.update.created' as const,
+      workspaceId: 'workspace',
+      rootId,
+      documentId,
+    };
+    await router.publish(event);
+    expect(viewer).toHaveBeenCalledTimes(1);
+    expect(peer).toHaveBeenCalledTimes(1);
+    const windows = viewer.mock.calls[0]?.[1];
+    expect(windows).toBeDefined();
+    expect(peer.mock.calls[0]?.[1]).toBe(windows);
+    expect(root).toHaveBeenCalledTimes(1);
+    expect(recordActivity).toHaveBeenCalledTimes(1);
+    expect(elsewhere).not.toHaveBeenCalled();
+    expect(closed).not.toHaveBeenCalled();
+
+    await router.publish(event);
+    expect(viewer.mock.calls[1]?.[1]).not.toBe(windows);
+    await router.publish({ ...event, documentId: pageId });
+    expect(viewer).toHaveBeenCalledTimes(2);
+    expect(elsewhere).toHaveBeenCalledTimes(1);
+    expect(root).toHaveBeenCalledTimes(3);
+    expect(recordActivity).toHaveBeenCalledTimes(2);
   });
 });

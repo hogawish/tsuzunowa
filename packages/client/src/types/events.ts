@@ -328,6 +328,7 @@ export type TabDeletedEvent = {
 };
 
 export type Event =
+  | { type: 'document.outbox.changed'; userId: string; documentIds: string[] }
   | { type: 'sync.blocked'; streamId: string; workspaceName: string }
   | { type: 'sync.blocked.cleared'; streamId: string }
   | UserCreatedEvent
@@ -368,6 +369,14 @@ export type Event =
   | MetadataUpdatedEvent
   | MetadataDeletedEvent
   | DocumentUpdatedEvent
+  | {
+      type: 'record.activity.updated';
+      workspace: WorkspaceEventData;
+      document: Pick<
+        Document,
+        'id' | 'createdAt' | 'createdBy' | 'updatedAt' | 'updatedBy'
+      >;
+    }
   | DocumentDeletedEvent
   | DocumentStateUpdatedEvent
   | DocumentUpdateCreatedEvent

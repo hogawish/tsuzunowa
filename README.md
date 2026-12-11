@@ -76,6 +76,15 @@ record list, and document body from the configured server. Opened documents
 are kept in a bounded offline cache. Use **Keep offline** to pin an item.
 Use the standard Web build for editing and saved database views.
 
+**Document sync in the standard Web build.** Opening a document loads its
+content and starts live collaborative editing. Pending edits are kept on the
+device and sent after reconnecting. To restore root-wide body sync with the
+same server and browser data, set `"scopedDocumentSync": false` in the API
+configuration, restart the API, and reload the browser. Keep the existing
+browser profile. Desktop and older clients continue to use root-wide sync.
+After upgrading an existing server, [body search may be temporarily
+unavailable while the index is built](docs/body-search-index.md#prepare-an-existing-database).
+
 **Tsuzunowa is in alpha.** `v0.2.0-alpha.3` provides matched, versioned
 `linux/amd64` container images for the self-hosted Web client and API.
 Earlier source-preview tags remain available. Native desktop/mobile installers

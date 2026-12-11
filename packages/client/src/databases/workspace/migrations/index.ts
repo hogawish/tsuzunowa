@@ -23,6 +23,8 @@ import { createDownloadsTable } from './00020-create-downloads-table';
 import { addCollaborationGroupRole } from './00021-add-collaboration-group-role';
 import { addNodeHasDocument } from './00022-add-node-has-document';
 
+import { addDocumentCacheAccess } from './add-document-cache-access';
+
 export const workspaceDatabaseMigrations: Record<string, Migration> = {
   '00001-create-users-table': createUsersTable,
   '00002-create-nodes-table': createNodesTable,
@@ -46,4 +48,5 @@ export const workspaceDatabaseMigrations: Record<string, Migration> = {
   '00020-create-downloads-table': createDownloadsTable,
   '00021-add-collaboration-group-role': addCollaborationGroupRole,
   '00022-add-node-has-document': addNodeHasDocument,
+  '00023-add-document-cache-access': addDocumentCacheAccess,
 };

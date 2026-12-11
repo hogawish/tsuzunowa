@@ -15,6 +15,7 @@ export type ServerAttributes = {
   integrations?: ServerIntegrationsConfig;
   bodySearch?: boolean;
   workspaceBrowse?: boolean;
+  scopedDocumentSync?: boolean;
 };
 
 export type ServerState = {

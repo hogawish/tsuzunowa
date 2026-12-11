@@ -1,9 +1,10 @@
 import {
   SynchronizerOutputMessage,
   SyncDocumentUpdatesInput,
+  SyncOpenDocumentUpdatesInput,
   SyncDocumentUpdateData,
 } from '@colanode/core';
-import { encodeState } from '@colanode/crdt';
+import { encodeState, mergeUpdates } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { SelectDocumentUpdate } from '@colanode/server/data/schema';
 import { createLogger } from '@colanode/server/lib/logger';
@@ -12,75 +13,32 @@ import { Event } from '@colanode/server/types/events';
 
 const logger = createLogger('document-update-synchronizer');
 
-export class DocumentUpdateSynchronizer extends BaseSynchronizer<SyncDocumentUpdatesInput> {
-  public async fetchData(): Promise<SynchronizerOutputMessage<SyncDocumentUpdatesInput> | null> {
-    const documentUpdates = await this.fetchDocumentUpdates();
-    if (documentUpdates.length === 0) {
-      return null;
-    }
+// Share the read and encoding for subscribers at the same cursor. Remove
+// the batch before reading so a request woken by a newer commit can't join
+// an older snapshot. SocketConnection authorizes each recipient separately.
+export type DocumentUpdateWindows = Map<
+  string,
+  Promise<SyncDocumentUpdateData[]>
+>;
+const pendingDocumentWindows: DocumentUpdateWindows = new Map();
 
-    return this.buildMessage(documentUpdates);
+export class DocumentUpdateSynchronizer<
+  T extends SyncDocumentUpdatesInput | SyncOpenDocumentUpdatesInput,
+> extends BaseSynchronizer<T> {
+  private get documentId() {
+    return this.input.type === 'document.scoped.updates'
+      ? this.input.documentId
+      : undefined;
   }
 
-  public async fetchDataFromEvent(
-    event: Event
-  ): Promise<SynchronizerOutputMessage<SyncDocumentUpdatesInput> | null> {
-    if (!this.shouldFetch(event)) {
-      return null;
-    }
-
-    const documentUpdates = await this.fetchDocumentUpdates();
-    if (documentUpdates.length === 0) {
-      return null;
-    }
-
-    return this.buildMessage(documentUpdates);
-  }
-
-  private async fetchDocumentUpdates() {
-    if (this.status === 'fetching') {
-      return [];
-    }
-
-    this.status = 'fetching';
-
-    try {
-      const documentUpdates = await database
-        .selectFrom('document_updates')
-        .selectAll()
-        .where('root_id', '=', this.input.rootId)
-        .where('revision', '>', this.cursor)
-        .orderBy('revision', 'asc')
-        .limit(100)
-        .execute();
-
-      return documentUpdates;
-    } catch (error) {
-      logger.error(error, 'Error fetching document updates for sync');
-    } finally {
-      this.status = 'pending';
-    }
-
-    return [];
-  }
-
-  private buildMessage(
-    unsyncedDocumentUpdates: SelectDocumentUpdate[]
-  ): SynchronizerOutputMessage<SyncDocumentUpdatesInput> {
-    const items: SyncDocumentUpdateData[] = unsyncedDocumentUpdates.map(
-      (documentUpdate) => ({
-        id: documentUpdate.id,
-        documentId: documentUpdate.document_id,
-        rootId: documentUpdate.root_id,
-        workspaceId: documentUpdate.workspace_id,
-        revision: documentUpdate.revision.toString(),
-        data: encodeState(documentUpdate.data),
-        createdAt: documentUpdate.created_at.toISOString(),
-        createdBy: documentUpdate.created_by,
-        mergedUpdates: documentUpdate.merged_updates,
-      })
-    );
-
+  public async fetchData(
+    eventWindows?: DocumentUpdateWindows
+  ): Promise<SynchronizerOutputMessage<T> | null> {
+    const documentId = this.documentId;
+    const items = documentId
+      ? await this.fetchDocumentWindow(documentId, eventWindows)
+      : await this.readItems();
+    if (items.length === 0) return null;
     return {
       type: 'synchronizer.output',
       userId: this.user.userId,
@@ -92,10 +50,120 @@ export class DocumentUpdateSynchronizer extends BaseSynchronizer<SyncDocumentUpd
     };
   }
 
+  public async fetchDataFromEvent(
+    event: Event
+  ): Promise<SynchronizerOutputMessage<T> | null> {
+    if (!this.shouldFetch(event)) {
+      return null;
+    }
+
+    return this.fetchData();
+  }
+
+  private fetchDocumentWindow(
+    documentId: string,
+    eventWindows?: DocumentUpdateWindows
+  ): Promise<SyncDocumentUpdateData[]> {
+    const key = JSON.stringify([
+      this.user.workspaceId,
+      this.input.rootId,
+      documentId,
+      this.cursor,
+    ]);
+    const windows = eventWindows ?? pendingDocumentWindows;
+    const pending = windows.get(key);
+    if (pending) return pending;
+
+    // Event-triggered requests share a window even if their authorization
+    // queries finish at different times. A newer event uses its own map.
+    if (eventWindows) {
+      const window = this.readItems();
+      eventWindows.set(key, window);
+      return window;
+    }
+
+    const window = new Promise<SyncDocumentUpdateData[]>((resolve, reject) => {
+      setImmediate(() => {
+        pendingDocumentWindows.delete(key);
+        void this.readItems().then(resolve, reject);
+      });
+    });
+    pendingDocumentWindows.set(key, window);
+    return window;
+  }
+
+  private async fetchDocumentUpdates() {
+    if (this.status === 'fetching') {
+      return [];
+    }
+
+    this.status = 'fetching';
+
+    try {
+      const documentId = this.documentId;
+      let query = database
+        .selectFrom('document_updates')
+        .selectAll()
+        .where('root_id', '=', this.input.rootId)
+        .where('revision', '>', this.cursor)
+        .orderBy('revision', 'asc');
+      if (documentId) {
+        query = query
+          .where('document_id', '=', documentId)
+          .where('workspace_id', '=', this.user.workspaceId);
+      }
+      if (!documentId || this.cursor !== '0')
+        return await query.limit(100).execute();
+
+      // The initial CRDT state and its delta cursor share the same SQL snapshot.
+      const updates = await query.execute();
+      const latest = updates.at(-1);
+      if (!latest || updates.length === 1) return updates;
+      return [
+        {
+          ...latest,
+          data: Buffer.from(mergeUpdates(updates.map((update) => update.data))),
+          merged_updates: updates.flatMap((update) => [
+            {
+              id: update.id,
+              createdAt: update.created_at.toISOString(),
+              createdBy: update.created_by,
+            },
+            ...(update.merged_updates ?? []),
+          ]),
+        },
+      ];
+    } catch (error) {
+      logger.error(error, 'Error fetching document updates for sync');
+    } finally {
+      this.status = 'pending';
+    }
+
+    return [];
+  }
+
+  private async readItems(): Promise<SyncDocumentUpdateData[]> {
+    const updates: SelectDocumentUpdate[] = await this.fetchDocumentUpdates();
+    return updates.map((documentUpdate) => ({
+      id: documentUpdate.id,
+      documentId: documentUpdate.document_id,
+      rootId: documentUpdate.root_id,
+      workspaceId: documentUpdate.workspace_id,
+      revision: documentUpdate.revision.toString(),
+      data: encodeState(documentUpdate.data),
+      createdAt: documentUpdate.created_at.toISOString(),
+      createdBy: documentUpdate.created_by,
+      mergedUpdates: documentUpdate.merged_updates,
+    }));
+  }
+
   private shouldFetch(event: Event) {
     if (
       event.type === 'document.update.created' &&
-      event.rootId === this.input.rootId
+      event.rootId === this.input.rootId &&
+      (!this.documentId ||
+        (event.documentId === this.documentId &&
+          event.workspaceId === this.user.workspaceId))
     ) {
       return true;
     }

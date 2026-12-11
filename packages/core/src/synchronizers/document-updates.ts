@@ -5,6 +5,12 @@ export type SyncDocumentUpdatesInput = {
   rootId: string;
 };
 
+export type SyncOpenDocumentUpdatesInput = {
+  type: 'document.scoped.updates';
+  rootId: string;
+  documentId: string;
+};
+
 export type SyncDocumentUpdateData = {
   id: string;
   documentId: string;
@@ -15,8 +21,28 @@ export type SyncDocumentUpdateData = {
   mergedUpdates: UpdateMergeMetadata[] | null | undefined;
 };
 
+export type SyncRecordActivityInput = {
+  type: 'record.activity';
+  rootId: string;
+};
+
+export type SyncRecordActivityData = {
+  nodeId: string;
+  revision: string;
+  updatedAt: string;
+  updatedBy: string;
+};
+
 declare module '@colanode/core' {
   interface SynchronizerMap {
+    'record.activity': {
+      input: SyncRecordActivityInput;
+      data: SyncRecordActivityData;
+    };
+    'document.scoped.updates': {
+      input: SyncOpenDocumentUpdatesInput;
+      data: SyncDocumentUpdateData;
+    };
     'document.updates': {
       input: SyncDocumentUpdatesInput;
       data: SyncDocumentUpdateData;

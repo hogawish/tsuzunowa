@@ -1,3 +1,6 @@
+import { sql } from 'kysely';
+
+import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMutation } from '@colanode/client/lib/mappers';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
@@ -10,6 +13,8 @@ import {
 
 const READ_SIZE = 500;
 const BATCH_SIZE = 50;
+
+type MutationBatchResult = 'more' | 'complete' | 'retry';
 
 const debug = createDebugger('desktop:service:mutation');
 
@@ -36,23 +41,30 @@ export class MutationService {
     );
   }
 
-  public async sync(): Promise<void> {
+  public async schedulePending(): Promise<void> {
+    const pending = await this.workspace.database
+      .selectFrom('mutations')
+      .select('id')
+      .limit(1)
+      .executeTakeFirst();
+    if (pending) await this.scheduleSync();
+  }
+
+  public async sync(): Promise<boolean> {
     try {
-      let hasMutations = true;
-
-      while (hasMutations) {
-        hasMutations = await this.sendMutations();
-      }
-
+      let batch = await this.sendMutations();
+      while (batch === 'more') batch = await this.sendMutations();
       await this.revertInvalidMutations();
+      return batch === 'complete';
     } catch (error) {
       debug(`Error syncing mutations: ${error}`);
+      return false;
     }
   }
 
-  private async sendMutations(): Promise<boolean> {
+  private async sendMutations(): Promise<MutationBatchResult> {
     if (!this.workspace.account.server.isAvailable) {
-      return false;
+      return 'retry';
     }
 
     const pendingMutations = await this.workspace.database
@@ -63,7 +75,7 @@ export class MutationService {
       .execute();
 
     if (pendingMutations.length === 0) {
-      return false;
+      return 'complete';
     }
 
     const allMutations: Mutation[] = pendingMutations.map(mapMutation);
@@ -104,6 +116,7 @@ export class MutationService {
 
         const syncedMutationIds: string[] = [];
         const unsyncedMutationIds: string[] = [];
+        let retryDocumentUpdates = false;
 
         for (const result of response.results) {
           if (
@@ -111,6 +124,15 @@ export class MutationService {
             result.status === MutationStatus.CREATED
           ) {
             syncedMutationIds.push(result.id);
+          } else if (
+            this.workspace.syncOpenDocuments &&
+            result.status === MutationStatus.INTERNAL_SERVER_ERROR &&
+            batch.some(
+              (mutation) =>
+                mutation.id === result.id && mutation.type === 'document.update'
+            )
+          ) {
+            retryDocumentUpdates = true;
           } else {
             unsyncedMutationIds.push(result.id);
           }
@@ -123,16 +145,17 @@ export class MutationService {
         if (unsyncedMutationIds.length > 0) {
           await this.markMutationsAsFailed(unsyncedMutationIds);
         }
+        if (retryDocumentUpdates) return 'retry';
       }
     } catch (error) {
       debug(
         `Failed to send local pending mutations for user ${this.workspace.userId}: ${error}`
       );
 
-      return false;
+      return 'retry';
     }
 
-    return pendingMutations.length > 0;
+    return 'more';
   }
 
   private async revertInvalidMutations(): Promise<void> {
@@ -184,10 +207,26 @@ export class MutationService {
       `Deleting ${mutationIds.length} local mutations for user ${this.workspace.userId}. Reason: ${reason}`
     );
 
-    await this.workspace.database
+    const deleted = await this.workspace.database
       .deleteFrom('mutations')
       .where('id', 'in', mutationIds)
+      .returning(
+        sql<string | null>`case when type = 'document.update'
+          then json_extract(data, '$.documentId') end`.as('documentId')
+      )
       .execute();
+
+    const documentIds = new Set<string>();
+    for (const { documentId } of deleted) {
+      if (documentId) documentIds.add(documentId);
+    }
+    if (documentIds.size > 0) {
+      eventBus.publish({
+        type: 'document.outbox.changed',
+        userId: this.workspace.userId,
+        documentIds: [...documentIds],
+      });
+    }
   }
 
   private async markMutationsAsFailed(mutationIds: string[]): Promise<void> {
@@ -240,7 +279,10 @@ export class MutationService {
             previousMutation.data.nodeId === mutation.data.nodeId
           ) {
             deletedMutationIds.add(previousMutation.id);
-          } else if (previousMutation.type === 'document.update') {
+          } else if (
+            previousMutation.type === 'document.update' &&
+            previousMutation.data.documentId === mutation.data.nodeId
+          ) {
             deletedMutationIds.add(previousMutation.id);
           } else if (
             previousMutation.type === 'node.interaction.seen' &&

@@ -90,6 +90,15 @@ class JobService {
     await this.initNodeUpdatesMergeRecurringJob();
     await this.initDocumentUpdatesMergeRecurringJob();
     await this.initCleanupRecurringJob();
+    await this.jobQueue?.upsertJobScheduler(
+      'body.search.refresh',
+      { every: 2000 },
+      {
+        name: 'body.search.refresh',
+        data: { type: 'body.search.refresh' } satisfies JobInput,
+        opts: { removeOnFail: 20 },
+      }
+    );
   }
 
   // private async initNodeEmbedScanRecurringJob(): Promise<void> {

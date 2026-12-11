@@ -1,4 +1,4 @@
-import { type Kysely, type Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 
 import {
   extractNodeRole,
@@ -135,6 +135,129 @@ export const canSyncRoot = async (
     .where('deleted_at', 'is', null)
     .executeTakeFirst();
   return !!collaboration;
+};
+
+// Check each recipient against the scoped document and its current root in
+// one database snapshot. Return only matching recipient IDs.
+const findDocumentSyncReaders = (
+  workspaceId: string,
+  rootId: string,
+  documentId: string,
+  userIds: string[]
+) =>
+  database
+    .selectFrom('nodes as document')
+    .innerJoin('nodes as root', (join) =>
+      join
+        .onRef('root.id', '=', 'document.root_id')
+        .onRef('root.workspace_id', '=', 'document.workspace_id')
+    )
+    .innerJoin('users as user', 'user.workspace_id', 'document.workspace_id')
+    .innerJoin(
+      'workspaces as workspace',
+      'workspace.id',
+      'document.workspace_id'
+    )
+    .select('user.id')
+    .where((eb) =>
+      eb
+        .case()
+        .when('root.type', '=', 'space')
+        .then(
+          eb.or([
+            sql<boolean>`coalesce(
+              (${eb.ref('root.attributes')} -> 'collaborators' ->> ${eb.ref('user.id')})
+              in ('admin', 'editor', 'collaborator', 'viewer'), false)`,
+            eb.exists(
+              eb
+                .selectFrom('workspace_group_grants as grant')
+                .innerJoin('workspace_group_members as member', (join) =>
+                  join
+                    .onRef('member.group_id', '=', 'grant.group_id')
+                    .onRef('member.workspace_id', '=', 'grant.workspace_id')
+                )
+                .innerJoin('workspace_groups as group', (join) =>
+                  join
+                    .onRef('group.id', '=', 'grant.group_id')
+                    .onRef('group.workspace_id', '=', 'grant.workspace_id')
+                )
+                .select('grant.target_id')
+                .whereRef('grant.target_id', '=', 'root.id')
+                .whereRef('grant.workspace_id', '=', 'workspace.id')
+                .whereRef('member.user_id', '=', 'user.id')
+            ),
+          ])
+        )
+        .else(
+          eb.exists(
+            eb
+              .selectFrom('collaborations as collaboration')
+              .select('collaboration.node_id')
+              .whereRef('collaboration.node_id', '=', 'root.id')
+              .whereRef('collaboration.workspace_id', '=', 'workspace.id')
+              .whereRef('collaboration.collaborator_id', '=', 'user.id')
+              .where('collaboration.deleted_at', 'is', null)
+          )
+        )
+        .end()
+    )
+    .where('document.id', '=', documentId)
+    .where('document.workspace_id', '=', workspaceId)
+    .where('root.id', '=', rootId)
+    .where('user.id', 'in', userIds)
+    .where('user.status', '=', UserStatus.Active)
+    .where('user.role', '!=', 'none')
+    .where('workspace.status', '=', WorkspaceStatus.Active)
+    .execute();
+
+type DocumentSyncCheck = {
+  userId: string;
+  resolve: (allowed: boolean) => void;
+  reject: (error: unknown) => void;
+};
+
+const documentSyncChecks = new Map<string, DocumentSyncCheck[]>();
+const DOCUMENT_SYNC_BATCH_SIZE = 128;
+
+export const canSyncDocument = (
+  workspaceId: string,
+  userId: string,
+  rootId: string,
+  documentId: string
+): Promise<boolean> => {
+  const key = JSON.stringify([workspaceId, rootId, documentId]);
+  return new Promise((resolve, reject) => {
+    const checks = documentSyncChecks.get(key);
+    if (checks) {
+      checks.push({ userId, resolve, reject });
+      return;
+    }
+
+    const batch = [{ userId, resolve, reject }];
+    documentSyncChecks.set(key, batch);
+    // Only coalesce checks queued before this query starts. In particular,
+    // the send-time check must not join a query started before the read.
+    setImmediate(() => {
+      documentSyncChecks.delete(key);
+      for (
+        let start = 0;
+        start < batch.length;
+        start += DOCUMENT_SYNC_BATCH_SIZE
+      ) {
+        const checks = batch.slice(start, start + DOCUMENT_SYNC_BATCH_SIZE);
+        const userIds = [...new Set(checks.map((check) => check.userId))];
+        void findDocumentSyncReaders(workspaceId, rootId, documentId, userIds)
+          .then((readers) => {
+            const allowed = new Set(readers.map((reader) => reader.id));
+            for (const check of checks)
+              check.resolve(allowed.has(check.userId));
+          })
+          .catch((error: unknown) => {
+            for (const check of checks) check.reject(error);
+          });
+      }
+    });
+  });
 };
 
 // Reconcile affected Space roots while the workspace group-management lock is held.

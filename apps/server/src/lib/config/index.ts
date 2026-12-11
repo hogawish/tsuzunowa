@@ -38,6 +38,7 @@ const configSchema = z.object({
     .default('standalone')
     .transform(resolveConfigReference),
   pathPrefix: z.string().optional().transform(resolveOptionalConfigReference),
+  scopedDocumentSync: z.boolean().default(true),
   cors: corsSchema,
   account: accountConfigSchema,
   integrations: serverIntegrationsConfigSchema.optional(),

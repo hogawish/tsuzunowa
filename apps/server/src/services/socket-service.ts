@@ -3,12 +3,18 @@ import { WebSocket } from 'ws';
 import { generateId, IdType } from '@colanode/core';
 import { redis } from '@colanode/server/data/redis';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import { createLogger } from '@colanode/server/lib/logger';
+import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
 import { ClientContext, AccountContext } from '@colanode/server/types/api';
 import { SocketContext } from '@colanode/server/types/sockets';
 
+const SOCKET_SETUP_TIMEOUT_MS = 5000;
+const logger = createLogger('server:service:socket-service');
+
 class SocketService {
   private readonly connections: Map<string, SocketConnection> = new Map();
+  private readonly documentUpdates = new DocumentUpdateRouter();
 
   constructor() {
     eventBus.subscribe((event) => {
@@ -19,6 +25,14 @@ class SocketService {
           this.connections.delete(event.deviceId);
         }
 
+        return;
+      }
+
+      if (event.type === 'document.updated') return;
+      if (event.type === 'document.update.created') {
+        this.documentUpdates.publish(event).catch((error) =>
+          logger.warn(error, 'Could not notify document subscribers')
+        );
         return;
       }
 
@@ -48,32 +62,66 @@ class SocketService {
   }
 
   public async addConnection(id: string, socket: WebSocket): Promise<boolean> {
-    const context = await this.fetchSocketContext(id);
-    if (!context) {
-      return false;
-    }
-
-    const existingConnection = this.connections.get(context.deviceId);
-    if (existingConnection) {
-      existingConnection.close();
-      this.connections.delete(context.deviceId);
-    }
-
-    const connection = new SocketConnection(context, socket, () =>
-      this.connections.delete(context.deviceId)
+    // The peer may send its first subscription as soon as the upgrade is
+    // acknowledged, while the one-time socket context is still in Redis.
+    socket.pause();
+    const setup = new AbortController();
+    const cancel = () => setup.abort();
+    socket.once('close', cancel);
+    const timer = setTimeout(cancel, SOCKET_SETUP_TIMEOUT_MS).unref();
+    const cancelled = new Promise<null>((resolve) =>
+      setup.signal.addEventListener('abort', () => resolve(null), {
+        once: true,
+      })
     );
-    this.connections.set(context.deviceId, connection);
 
-    return true;
+    try {
+      const context = await Promise.race([
+        this.fetchSocketContext(id, setup.signal),
+        cancelled,
+      ]);
+      if (
+        !context ||
+        setup.signal.aborted ||
+        socket.readyState !== WebSocket.OPEN
+      )
+        return false;
+
+      const existingConnection = this.connections.get(context.deviceId);
+      const connection = new SocketConnection(
+        context,
+        socket,
+        () => {
+          if (this.connections.get(context.deviceId) === connection)
+            this.connections.delete(context.deviceId);
+        },
+        this.documentUpdates
+      );
+      this.connections.set(context.deviceId, connection);
+      existingConnection?.close();
+      return true;
+    } catch (error) {
+      if (setup.signal.aborted) return false;
+      throw error;
+    } finally {
+      clearTimeout(timer);
+      socket.off('close', cancel);
+      cancel();
+      socket.resume();
+    }
   }
 
-  private async fetchSocketContext(id: string): Promise<SocketContext | null> {
-    const data = await redis.get(id);
+  private async fetchSocketContext(
+    id: string,
+    signal: AbortSignal
+  ): Promise<SocketContext | null> {
+    const client = redis.withAbortSignal(signal);
+    const data = await client.get(id);
     if (!data) {
       return null;
     }
 
-    await redis.del(id);
+    await client.del(id);
     return JSON.parse(data);
   }
 }

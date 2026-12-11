@@ -14,6 +14,7 @@ import { TabsListQueryHandler } from './apps/tabs-list';
 import { AvatarGetQueryHandler } from './avatars/avatar-get';
 import { BodySearchQueryHandler } from './documents/body-search';
 import { DocumentGetQueryHandler } from './documents/document-get';
+import { DocumentOutboxGetQueryHandler } from './documents/document-outbox-get';
 import { DocumentStateGetQueryHandler } from './documents/document-state-get';
 import { DocumentUpdatesListQueryHandler } from './documents/document-update-list';
 import { EmojiCategoryListQueryHandler } from './emojis/emoji-category-list';
@@ -84,6 +85,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'document.get': new DocumentGetQueryHandler(app),
     'body.search': new BodySearchQueryHandler(app),
     'document.state.get': new DocumentStateGetQueryHandler(app),
+    'document.outbox.get': new DocumentOutboxGetQueryHandler(app),
     'document.updates.list': new DocumentUpdatesListQueryHandler(app),
     'upload.list': new UploadListQueryHandler(app),
     'download.list': new DownloadListQueryHandler(app),

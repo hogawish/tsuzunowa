@@ -1,6 +1,7 @@
 import { cloneDeep } from 'lodash-es';
 
 import {
+  AccountStatus,
   CanUpdateDocumentContext,
   DocumentContent,
   generateId,
@@ -8,10 +9,13 @@ import {
   IdType,
   MutationStatus,
   UpdateDocumentMutationData,
+  UserStatus,
+  WorkspaceStatus,
 } from '@colanode/core';
 import { decodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { WorkspaceContext } from '@colanode/server/types/api';
@@ -113,34 +117,162 @@ export const createDocument = async (
   };
 };
 
+// Serialize edits for the same document in this process before reading their
+// base state. The revision check still handles direct writes and other APIs.
+const documentMutationTails = new Map<string, Promise<void>>();
+
+const COMMITTED_DOCUMENT_MAX_WEIGHT = 1024 * 1024;
+const COMMITTED_DOCUMENT_TOTAL_WEIGHT = 16 * COMMITTED_DOCUMENT_MAX_WEIGHT;
+const COMMITTED_DOCUMENT_MAX_COUNT = 128;
+
+type CommittedMutationDocument = {
+  revision: string;
+  workspaceId: string;
+  rootId: string;
+  ydoc: YDoc;
+  updateBytes: number;
+  weight: number;
+};
+
+const committedMutationDocuments = new Map<string, CommittedMutationDocument>();
+let committedDocumentWeight = 0;
+
+// Transfer ownership to the serialized writer. Validation and database failures
+// discard its modified instance instead of exposing it to a later write.
+const takeCommittedMutationDocument = (
+  documentId: string
+): CommittedMutationDocument | undefined => {
+  const cached = committedMutationDocuments.get(documentId);
+  if (!cached) return;
+
+  committedMutationDocuments.delete(documentId);
+  committedDocumentWeight -= cached.weight;
+  return cached;
+};
+
+eventBus.subscribe((event) => {
+  if (event.type === 'node.deleted') {
+    takeCommittedMutationDocument(event.nodeId);
+    if (event.nodeId !== event.rootId) return;
+  } else if (event.type !== 'workspace.deleted') {
+    return;
+  }
+  for (const [id, cached] of committedMutationDocuments) {
+    if (
+      cached.workspaceId === event.workspaceId &&
+      (event.type === 'workspace.deleted' || cached.rootId === event.rootId)
+    ) {
+      takeCommittedMutationDocument(id);
+    }
+  }
+});
+
+const rememberCommittedMutationDocument = (
+  documentId: string,
+  workspaceId: string,
+  rootId: string,
+  revision: string,
+  ydoc: YDoc,
+  updateBytes: number,
+  body: string
+): void => {
+  // The byte count of all reconstructed and applied updates plus the current
+  // body gives an eviction weight without encoding the entire Y.Doc each time.
+  // It is a cache budget, not a measurement of the process heap.
+  const weight = updateBytes + Buffer.byteLength(body);
+  if (weight > COMMITTED_DOCUMENT_MAX_WEIGHT) return;
+
+  while (
+    committedDocumentWeight + weight > COMMITTED_DOCUMENT_TOTAL_WEIGHT ||
+    committedMutationDocuments.size >= COMMITTED_DOCUMENT_MAX_COUNT
+  ) {
+    const oldest = committedMutationDocuments.keys().next().value;
+    if (oldest === undefined) break;
+    takeCommittedMutationDocument(oldest);
+  }
+
+  committedMutationDocuments.set(documentId, {
+    revision,
+    workspaceId,
+    rootId,
+    ydoc,
+    updateBytes,
+    weight,
+  });
+  committedDocumentWeight += weight;
+};
+
 export const updateDocumentFromMutation = async (
   workspace: WorkspaceContext,
   mutation: UpdateDocumentMutationData
 ): Promise<MutationStatus> => {
+  const previous =
+    documentMutationTails.get(mutation.documentId) ?? Promise.resolve();
+  const result = previous.then(() =>
+    applyDocumentMutation(workspace, mutation)
+  );
+  const tail = result.then(
+    () => undefined,
+    () => undefined
+  );
+  documentMutationTails.set(mutation.documentId, tail);
+  try {
+    return await result;
+  } finally {
+    if (documentMutationTails.get(mutation.documentId) === tail)
+      documentMutationTails.delete(mutation.documentId);
+  }
+};
+
+async function applyDocumentMutation(
+  workspace: WorkspaceContext,
+  mutation: UpdateDocumentMutationData
+): Promise<MutationStatus> {
+  // The request's membership and group roles may have changed while queued.
+  const membership = await database
+    .selectFrom('users')
+    .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
+    .innerJoin('accounts', 'accounts.id', 'users.account_id')
+    .select('users.role')
+    .where('users.id', '=', workspace.user.id)
+    .where('users.workspace_id', '=', workspace.id)
+    .where('users.account_id', '=', workspace.user.accountId)
+    .where('users.status', '=', UserStatus.Active)
+    .where('users.role', '!=', 'none')
+    .where('workspaces.status', '=', WorkspaceStatus.Active)
+    .where('accounts.status', '=', AccountStatus.Active)
+    .executeTakeFirst();
+  if (!membership || membership.role === 'none')
+    return MutationStatus.FORBIDDEN;
+
+  const currentWorkspace: WorkspaceContext = {
+    ...workspace,
+    user: {
+      ...workspace.user,
+      role: membership.role,
+      groupRoles: await getUserSpaceGroupRoles(workspace.id, workspace.user.id),
+    },
+  };
+
   for (let count = 0; count < UPDATE_RETRIES_LIMIT; count++) {
     const existingDocumentUpdate = await database
       .selectFrom('document_updates')
       .where('id', '=', mutation.updateId)
-      .selectAll()
+      .where('document_id', '=', mutation.documentId)
+      .where('workspace_id', '=', workspace.id)
+      .select('id')
       .executeTakeFirst();
+    if (existingDocumentUpdate) return MutationStatus.OK;
 
-    if (existingDocumentUpdate) {
-      return MutationStatus.OK;
-    }
-
-    const result = await tryUpdateDocumentFromMutation(workspace, mutation);
-
-    if (result.type === 'success') {
-      return result.output;
-    }
-
-    if (result.type === 'error') {
-      return MutationStatus.INTERNAL_SERVER_ERROR;
-    }
+    const result = await tryUpdateDocumentFromMutation(
+      currentWorkspace,
+      mutation
+    );
+    if (result.type === 'success') return result.output;
+    if (result.type === 'error') return MutationStatus.INTERNAL_SERVER_ERROR;
   }
-
   return MutationStatus.INTERNAL_SERVER_ERROR;
-};
+}
 
 const tryUpdateDocumentFromMutation = async (
   workspace: WorkspaceContext,
@@ -152,7 +284,7 @@ const tryUpdateDocumentFromMutation = async (
   }
 
   const node = tree[tree.length - 1];
-  if (!node) {
+  if (!node || node.workspace_id !== workspace.id) {
     return { type: 'success', output: MutationStatus.NOT_FOUND };
   }
 
@@ -180,26 +312,40 @@ const tryUpdateDocumentFromMutation = async (
   const document = await database
     .selectFrom('documents')
     .where('id', '=', mutation.documentId)
-    .selectAll()
+    .select('revision')
     .executeTakeFirst();
 
-  const documentUpdates = await database
-    .selectFrom('document_updates')
-    .where('document_id', '=', mutation.documentId)
-    .selectAll()
-    .execute();
-
-  const ydoc = new YDoc();
-  for (const update of documentUpdates) {
-    ydoc.applyUpdate(update.data);
+  const previous = takeCommittedMutationDocument(mutation.documentId);
+  const cached =
+    previous &&
+    previous.revision === document?.revision &&
+    previous.workspaceId === workspace.id &&
+    previous.rootId === node.root_id
+      ? previous
+      : undefined;
+  const ydoc = cached?.ydoc ?? new YDoc();
+  let updateBytes = cached?.updateBytes ?? 0;
+  if (!cached) {
+    const documentUpdates = await database
+      .selectFrom('document_updates')
+      .where('document_id', '=', mutation.documentId)
+      .select('data')
+      .execute();
+    for (const update of documentUpdates) {
+      ydoc.applyUpdate(update.data);
+      updateBytes += update.data.byteLength;
+    }
   }
 
-  ydoc.applyUpdate(mutation.data);
+  const delta = decodeState(mutation.data);
+  ydoc.applyUpdate(delta);
+  updateBytes += delta.byteLength;
   const content = ydoc.getObject<DocumentContent>();
 
   if (!model.documentSchema.safeParse(content).success) {
     return { type: 'success', output: MutationStatus.BAD_REQUEST };
   }
+  const serializedContent = JSON.stringify(content);
 
   try {
     const { updatedDocument, createdDocumentUpdate } = await database
@@ -207,13 +353,13 @@ const tryUpdateDocumentFromMutation = async (
       .execute(async (trx) => {
         const createdDocumentUpdate = await trx
           .insertInto('document_updates')
-          .returningAll()
+          .returning('revision')
           .values({
             id: mutation.updateId,
             document_id: mutation.documentId,
             root_id: node.root_id,
             workspace_id: workspace.id,
-            data: decodeState(mutation.data),
+            data: delta,
             created_at: new Date(mutation.createdAt),
             created_by: workspace.user.id,
             merged_updates: null,
@@ -227,9 +373,9 @@ const tryUpdateDocumentFromMutation = async (
         const updatedDocument = document
           ? await trx
               .updateTable('documents')
-              .returningAll()
+              .returning('revision')
               .set({
-                content: JSON.stringify(content),
+                content: serializedContent,
                 updated_at: new Date(mutation.createdAt),
                 updated_by: workspace.user.id,
                 revision: createdDocumentUpdate.revision,
@@ -239,11 +385,11 @@ const tryUpdateDocumentFromMutation = async (
               .executeTakeFirst()
           : await trx
               .insertInto('documents')
-              .returningAll()
+              .returning('revision')
               .values({
                 id: mutation.documentId,
                 workspace_id: workspace.id,
-                content: JSON.stringify(content),
+                content: serializedContent,
                 created_at: new Date(mutation.createdAt),
                 created_by: workspace.user.id,
                 revision: createdDocumentUpdate.revision,
@@ -277,6 +423,16 @@ const tryUpdateDocumentFromMutation = async (
       rootId: node.root_id,
       workspaceId: workspace.id,
     });
+
+    rememberCommittedMutationDocument(
+      mutation.documentId,
+      workspace.id,
+      node.root_id,
+      updatedDocument.revision,
+      ydoc,
+      updateBytes,
+      serializedContent
+    );
 
     return {
       type: 'success',

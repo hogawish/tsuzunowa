@@ -18,9 +18,7 @@ declare module '@colanode/client/jobs' {
   }
 }
 
-export class WorkspaceFilesCleanJobHandler
-  implements JobHandler<WorkspaceFilesCleanInput>
-{
+export class WorkspaceFilesCleanJobHandler implements JobHandler<WorkspaceFilesCleanInput> {
   private readonly app: AppService;
 
   constructor(app: AppService) {
@@ -43,6 +41,7 @@ export class WorkspaceFilesCleanJobHandler
     }
 
     await workspace.files.cleanupFiles();
+    await workspace.synchronizer.trimDocumentCache();
     return {
       type: 'success',
     };

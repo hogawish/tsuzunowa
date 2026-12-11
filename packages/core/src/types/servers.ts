@@ -50,6 +50,7 @@ export const serverConfigSchema = z.object({
   integrations: serverIntegrationsConfigSchema.optional(),
   bodySearch: z.boolean().optional(),
   workspaceBrowse: z.boolean().optional(),
+  scopedDocumentSync: z.boolean().optional(),
 });
 
 export type ServerConfig = z.infer<typeof serverConfigSchema>;

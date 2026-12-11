@@ -35,6 +35,14 @@ export class Mediator {
   private readonly subscribedQueries: Map<string, SubscribedQuery<QueryInput>> =
     new Map();
 
+  private readonly pendingQueries = new Map<
+    string,
+    {
+      windows: Set<string>;
+      result: Promise<unknown>;
+    }
+  >();
+
   private readonly eventsQueue: Event[] = [];
   private isProcessingEvents = false;
 
@@ -90,12 +98,36 @@ export class Mediator {
       throw new Error(`No handler found for query type: ${input.type}`);
     }
 
-    const result = await handler.handleQuery(input);
-    this.subscribedQueries.set(key, {
-      input,
-      result,
-      windowIds: new Set([windowId]),
-    });
+    const pending = this.pendingQueries.get(key);
+    if (pending) {
+      pending.windows.add(windowId);
+      return pending.result as Promise<QueryMap[T['type']]['output']>;
+    }
+
+    const windows = new Set([windowId]);
+    const result = handler
+      .handleQuery(input)
+      .then((output) => {
+        if (this.pendingQueries.get(key)?.windows === windows && windows.size) {
+          this.subscribedQueries.set(key, {
+            input,
+            result: output,
+            windowIds: windows,
+          });
+          if (input.type === 'document.state.get') {
+            this.app
+              .getWorkspace(input.userId)
+              ?.synchronizer.openDocument(input.documentId)
+              .catch((error) => debug('Could not open document stream', error));
+          }
+        }
+        return output;
+      })
+      .finally(() => {
+        if (this.pendingQueries.get(key)?.windows === windows)
+          this.pendingQueries.delete(key);
+      });
+    this.pendingQueries.set(key, { windows, result });
     return result;
   }
 
@@ -104,17 +136,38 @@ export class Mediator {
 
     const subscribedQuery = this.subscribedQueries.get(key);
     if (!subscribedQuery) {
+      const pending = this.pendingQueries.get(key);
+      pending?.windows.delete(windowId);
+      if (!pending?.windows.size) this.pendingQueries.delete(key);
       return;
     }
 
     subscribedQuery.windowIds.delete(windowId);
     if (subscribedQuery.windowIds.size === 0) {
       this.subscribedQueries.delete(key);
+      const { input } = subscribedQuery;
+      if (input.type === 'document.state.get') {
+        this.app
+          .getWorkspace(input.userId)
+          ?.synchronizer.closeDocument(input.documentId)
+          .catch((error) => debug('Could not close document stream', error));
+      }
     }
   }
 
+  public unsubscribeWindow(windowId: string) {
+    for (const key of this.pendingQueries.keys())
+      this.unsubscribeQuery(key, windowId);
+    for (const key of this.subscribedQueries.keys())
+      this.unsubscribeQuery(key, windowId);
+  }
+
   public clearSubscriptions() {
-    this.subscribedQueries.clear();
+    for (const [key, query] of this.subscribedQueries) {
+      for (const windowId of query.windowIds)
+        this.unsubscribeQuery(key, windowId);
+    }
+    this.pendingQueries.clear();
   }
 
   private async processEventsQueue() {
@@ -146,7 +199,7 @@ export class Mediator {
         }
       }
 
-      if (!hasChanges) {
+      if (!hasChanges || this.subscribedQueries.get(id) !== query) {
         continue;
       }
 

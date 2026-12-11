@@ -5,13 +5,13 @@ import { expect, it } from 'vitest';
 
 import { database } from '@colanode/server/data/database';
 import { databaseMigrations } from '@colanode/server/data/migrations';
+import { refreshBodySearchBatch } from '@colanode/server/jobs/body-search-refresh';
 import {
   bodySearchIndexReady,
   indexedBodySearchQuery,
 } from '@colanode/server/lib/body-search';
 
 import { buildTestApp } from '../helpers/app';
-
 import {
   createAccount,
   createDevice,
@@ -110,18 +110,16 @@ it.runIf(!!report)(
     }
 
     const buildStart = performance.now();
-    await sql`
-    create index concurrently documents_body_search_idx on public.documents using gin
-      ((public.tsuzunowa_body_search_keys(workspace_id, id, content) collate "C"))
-      where octet_length(content::text) <= 262144
-  `.execute(database);
+    while (await refreshBodySearchBatch()) {
+      // Drive the same durable batches as the deployed worker.
+    }
     const buildMs = performance.now() - buildStart;
     expect(await bodySearchIndexReady()).toBe(true);
-    await sql`analyze public.documents, public.nodes`.execute(database);
+    await sql`analyze public.body_search_documents, public.documents, public.nodes`.execute(database);
     const stats = await sql<Record<string, unknown>>`
     select current_setting('server_version') as postgres,
       current_setting('server_encoding') as encoding,
-      pg_relation_size('public.documents_body_search_idx') as index_bytes,
+      pg_relation_size('public.body_search_documents_grams_idx') as index_bytes,
       (select count(*) from public.documents where workspace_id = ${workspace.id}) as document_count
   `.execute(database);
     expect(Number(stats.rows[0]?.document_count)).toBe(rowCount);
@@ -170,7 +168,7 @@ it.runIf(!!report)(
         });
         expect(rows).toHaveLength(item.count);
         if (item.count === 1) expect(rows[0]?.id).toBe('bench-79999');
-        expect(JSON.stringify(plan)).toContain('documents_body_search_idx');
+        expect(JSON.stringify(plan)).toContain('body_search_documents_grams_idx');
       }
       const http = [];
       for (const q of [

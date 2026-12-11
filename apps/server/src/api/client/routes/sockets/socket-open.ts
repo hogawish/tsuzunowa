@@ -22,13 +22,15 @@ export const socketOpenHandler: FastifyPluginCallbackZod = (
       },
     },
     wsHandler: async (connection, request) => {
-      const added = await socketService.addConnection(
-        request.params.socketId,
-        connection
-      );
-
-      if (!added) {
-        connection.close(401, 'Socket ID is invalid');
+      try {
+        const added = await socketService.addConnection(
+          request.params.socketId,
+          connection
+        );
+        if (!added) connection.close(1008, 'Socket setup rejected or expired');
+      } catch (error) {
+        request.log.warn({ err: error }, 'Socket setup failed');
+        connection.close(1011, 'Socket setup unavailable');
       }
     },
     handler: () => {},

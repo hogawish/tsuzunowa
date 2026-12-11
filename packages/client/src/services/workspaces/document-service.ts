@@ -255,6 +255,11 @@ export class DocumentService {
     }
 
     if (createdMutation) {
+      eventBus.publish({
+        type: 'document.outbox.changed',
+        userId: this.workspace.userId,
+        documentIds: [id],
+      });
       this.workspace.mutations.scheduleSync();
     }
 
@@ -442,6 +447,11 @@ export class DocumentService {
     }
 
     if (createdMutation) {
+      eventBus.publish({
+        type: 'document.outbox.changed',
+        userId: this.workspace.userId,
+        documentIds: [document.id],
+      });
       this.workspace.mutations.scheduleSync();
     }
 
@@ -710,8 +720,10 @@ export class DocumentService {
       .orderBy('id', 'asc')
       .execute();
 
-    const mergedUpdateIds =
-      data.mergedUpdates?.map((update) => update.id) ?? [];
+    const acknowledgedUpdates = new Set([
+      data.id,
+      ...(data.mergedUpdates?.map((update) => update.id) ?? []),
+    ]);
 
     const ydoc = new YDoc(documentState?.state);
     ydoc.applyUpdate(data.data);
@@ -720,7 +732,7 @@ export class DocumentService {
     const serverRevision = data.revision;
 
     for (const update of documentUpdates) {
-      if (update.id === data.id || mergedUpdateIds.includes(update.id)) {
+      if (acknowledgedUpdates.has(update.id)) {
         continue;
       }
 
@@ -733,7 +745,9 @@ export class DocumentService {
       ? BigInt(document?.local_revision) + BigInt(1)
       : BigInt(0);
 
-    const updatesToDelete = [data.id, ...mergedUpdateIds];
+    const updatesToDelete = documentUpdates
+      .filter((update) => acknowledgedUpdates.has(update.id))
+      .map((update) => update.id);
     const text = extractDocumentText(data.documentId, content);
 
     const beforeContent = JSON.parse(

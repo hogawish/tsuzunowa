@@ -1,7 +1,7 @@
 const MAX_UPDATES_PER_TURN = 16;
 const TARGET_TURN_MS = 8;
 
-export class DocumentSyncScheduler {
+export class SyncScheduler {
   private completedUpdates = 0;
   private turnStartedAt = performance.now();
   private pendingYield?: Promise<void>;
@@ -20,7 +20,7 @@ export class DocumentSyncScheduler {
     }
 
     // Promise continuations alone can keep the worker from receiving query
-    // messages. Post one task shared by all document sync streams, without
+    // messages. Post one task shared by all sync streams, without
     // waiting for queries or depending on background timer throttling.
     this.pendingYield = new Promise<void>((resolve) => {
       const { port1, port2 } = new MessageChannel();

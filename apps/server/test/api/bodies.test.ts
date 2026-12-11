@@ -1,3 +1,4 @@
+import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import {
@@ -9,6 +10,7 @@ import {
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
+import { refreshBodySearchBatch } from '@colanode/server/jobs/body-search-refresh';
 import { createDocument, updateDocument } from '@colanode/server/lib/documents';
 import { createNode } from '@colanode/server/lib/nodes';
 
@@ -198,6 +200,7 @@ const seed = async () => {
 let fixture: Awaited<ReturnType<typeof seed>>;
 beforeAll(async () => {
   fixture = await seed();
+  await refreshBodySearchBatch();
 });
 
 const snapshot = (
@@ -545,6 +548,8 @@ it('finds a selective match beyond the former 64-document scan window', async ()
       }))
     )
     .execute();
+  await refreshBodySearchBatch();
+  await refreshBodySearchBatch();
   const response = await search({ q: 'terminal-match' }, ownerHeaders);
   expect(response.statusCode).toBe(200);
   expect(response.json()).toEqual({
@@ -573,6 +578,7 @@ it('matches two and three literal Unicode characters across formatting leaves', 
     { type: 'text', text: '駅の Café %_ 🛰️ abc / bcd / cde' },
   ];
   await createDocument({ ...context, nodeId: id, content });
+  await refreshBodySearchBatch();
   for (const q of ['東京', '東京駅', 'CAFÉ', 'fé', '%_', '🛰️']) {
     const result = await search({ q }, ownerHeaders);
     expect(result.statusCode, result.body).toBe(200);
@@ -597,4 +603,77 @@ it('matches two and three literal Unicode characters across formatting leaves', 
     expect(result.statusCode).toBe(200);
     expect(result.json()).toEqual({ results: [], nextCursor: null });
   }
+});
+
+it('refreshes new terms later and never returns stale snippets or deleted documents', async () => {
+  const { ownerHeaders, context } = fixture;
+  const id = await createPageNode({
+    ...context,
+    parentId: context.rootId,
+    name: 'Asynchronous index',
+  });
+  await createDocument({
+    ...context,
+    nodeId: id,
+    content: body(id, 'stale-hit-alder'),
+  });
+  await refreshBodySearchBatch();
+  const hits = async (q: string) => {
+    const response = await search({ q }, ownerHeaders);
+    expect(response.statusCode, response.body).toBe(200);
+    return response.json().results;
+  };
+  expect(await hits('stale-hit-alder')).toHaveLength(1);
+
+  for (const term of ['intermediate-beech', 'latest-hit-cedar']) {
+    expect(
+      await updateDocument({
+        ...context,
+        documentId: id,
+        updater: () => body(id, term),
+      })
+    ).not.toBeNull();
+  }
+  expect(await hits('stale-hit-alder')).toEqual([]);
+  expect(await hits('latest-hit-cedar')).toEqual([]);
+  await refreshBodySearchBatch();
+  expect(await hits('intermediate-beech')).toEqual([]);
+  expect(await hits('latest-hit-cedar')).toEqual([
+    { id, kind: 'page', name: 'Asynchronous index', snippet: 'latest-hit-cedar' },
+  ]);
+
+  const edit = (text: string) =>
+    updateDocument({ ...context, documentId: id, updater: () => body(id, text) });
+  expect(await edit('interrupted-maple')).not.toBeNull();
+  const refresh = await database.transaction().execute(async (trx) => {
+    await sql`
+      select id from public.body_search_documents where id = ${id} for update
+    `.execute(trx);
+    // Hold the old projection row until the worker starts writing its
+    // snapshot. The next editor must still be able to commit.
+    const processing = Promise.allSettled([refreshBodySearchBatch()]);
+    await expect.poll(async () => {
+      const status = await sql<{ waiting: boolean }>`
+        select exists (
+          select 1 from pg_stat_activity
+          where pid <> pg_backend_pid() and datname = current_database()
+            and wait_event_type = 'Lock'
+            and query like '%insert into public.body_search_documents as p%'
+        ) as waiting
+      `.execute(database);
+      return status.rows[0]?.waiting;
+    }, { timeout: 1200, interval: 20 }).toBe(true);
+    expect(await edit('concurrent-oak')).not.toBeNull();
+    return { processing };
+  });
+  expect(await refresh.processing).toEqual([{ status: 'fulfilled', value: true }]);
+  expect(await hits('interrupted-maple')).toEqual([]);
+  expect(await hits('concurrent-oak')).toEqual([]);
+  await refreshBodySearchBatch();
+  expect(await hits('concurrent-oak')).toHaveLength(1);
+
+  await database.deleteFrom('documents').where('id', '=', id).execute();
+  expect(await hits('concurrent-oak')).toEqual([]);
+  await refreshBodySearchBatch();
+  expect(await hits('concurrent-oak')).toEqual([]);
 });

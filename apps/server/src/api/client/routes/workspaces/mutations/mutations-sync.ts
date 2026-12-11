@@ -9,6 +9,7 @@ import {
   WorkspaceStatus,
 } from '@colanode/core';
 import { updateDocumentFromMutation } from '@colanode/server/lib/documents';
+import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import {
   markNodeAsOpened,
   markNodeAsSeen,
@@ -35,6 +36,7 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
     schema: {
       body: syncMutationsInputSchema,
     },
+    config: { deferWorkspaceGroupRoles: true },
     handler: async (request, reply) => {
       const input = request.body;
       const workspace = request.workspace;
@@ -44,6 +46,17 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
           code: ApiErrorCode.WorkspaceReadonly,
           message: 'Workspace is readonly and you cannot make any changes.',
         });
+      }
+
+      // Document edits reload the actor's roles when they leave the per-document
+      // queue. The other mutations still need the batch's original group roles.
+      if (
+        input.mutations.some((mutation) => mutation.type !== 'document.update')
+      ) {
+        workspace.user.groupRoles = await getUserSpaceGroupRoles(
+          workspace.id,
+          workspace.user.id
+        );
       }
 
       const results: SyncMutationResult[] = [];

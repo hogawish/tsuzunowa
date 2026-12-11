@@ -14,13 +14,13 @@ import { mapAccount, mapWorkspace } from '@colanode/client/lib/mappers';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { AppMeta } from '@colanode/client/services/app-meta';
 import { AssetService } from '@colanode/client/services/asset-service';
-import { DocumentSyncScheduler } from '@colanode/client/services/document-sync-scheduler';
 import { FileSystem } from '@colanode/client/services/file-system';
 import { JobService } from '@colanode/client/services/job-service';
 import { KyselyService } from '@colanode/client/services/kysely-service';
 import { MetadataService } from '@colanode/client/services/metadata-service';
 import { PathService } from '@colanode/client/services/path-service';
 import { ServerService } from '@colanode/client/services/server-service';
+import { SyncScheduler } from '@colanode/client/services/sync-scheduler';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import { Account } from '@colanode/client/types/accounts';
 import { ServerAttributes } from '@colanode/client/types/servers';
@@ -53,7 +53,7 @@ export class AppService {
   public readonly metadata: MetadataService;
   public readonly kysely: KyselyService;
   public readonly mediator: Mediator;
-  public readonly documentSyncScheduler?: DocumentSyncScheduler;
+  public readonly syncScheduler?: SyncScheduler;
   public readonly assets: AssetService;
   public readonly jobs: JobService;
   public readonly client: KyInstance;
@@ -69,7 +69,7 @@ export class AppService {
     this.path = path;
     this.kysely = kysely;
     if (meta.type === 'web') {
-      this.documentSyncScheduler = new DocumentSyncScheduler();
+      this.syncScheduler = new SyncScheduler();
     }
 
     this.database = kysely.build<AppDatabaseSchema>({
@@ -275,6 +275,7 @@ export class AppService {
       sha: config.sha,
       bodySearch: config.bodySearch,
       workspaceBrowse: config.workspaceBrowse,
+      scopedDocumentSync: config.scopedDocumentSync,
       integrations: serverIntegrationsConfigSchema.safeParse(
         config.integrations
       ).data,

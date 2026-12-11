@@ -1,5 +1,5 @@
-import { sql } from 'kysely';
 import { sha256 } from 'js-sha256';
+import { sql } from 'kysely';
 import ms from 'ms';
 
 import { eventBus } from '@colanode/client/lib/event-bus';
@@ -52,7 +52,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     this.connection = workspace.account.socket;
     this.input = input;
     this.cursorKey = cursorKey;
-    this.id = this.generateId();
+    this.id = this.documentId ? crypto.randomUUID() : this.generateId();
     this.processor = processor;
 
     this.eventLoop = new EventLoop(
@@ -87,8 +87,15 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     this.eventLoop.start();
   }
 
+  private get documentId() {
+    return this.input.type === 'document.scoped.updates'
+      ? this.input.documentId
+      : undefined;
+  }
+
   public async init() {
     this.cursor = await this.fetchCursor();
+    if (this.destroyed) return;
     this.initialized = true;
     this.initConsumer();
     this.eventLoop.start();
@@ -121,6 +128,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     const previousCursor = this.cursor;
     let lastCursor: string | null = null;
     let failed = false;
+    const scheduler = this.workspace.account.app.syncScheduler;
 
     try {
       for (const item of message.items) {
@@ -128,6 +136,8 @@ export class Synchronizer<TInput extends SynchronizerInput> {
         if (BigInt(item.cursor) <= BigInt(lastCursor ?? this.cursor)) continue;
         await this.processor(item.data);
         lastCursor = item.cursor;
+        const turn = scheduler?.afterUpdate();
+        if (turn) await turn;
       }
     } catch (error) {
       debug(`Error consuming items: ${error}`);
@@ -136,7 +146,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     }
     try {
       if (!this.destroyed && lastCursor !== null) {
-        await this.saveCursor(lastCursor);
+        if (!this.documentId) await this.saveCursor(lastCursor);
         this.cursor = await this.fetchCursor();
       }
     } catch (error) {
@@ -226,6 +236,15 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   }
 
   private async fetchCursor() {
+    if (this.documentId) {
+      const state = await this.workspace.database
+        .selectFrom('document_states')
+        .select(sql<string>`cast(revision as text)`.as('revision'))
+        .where('id', '=', this.documentId)
+        .executeTakeFirst();
+      return state?.revision ?? '0';
+    }
+
     const cursor = await this.workspace.database
       .selectFrom('cursors')
       .select(sql<string>`cast(value as text)`.as('value'))
@@ -253,11 +272,24 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   }
 
   public destroy() {
+    if (this.destroyed) return;
     this.destroyed = true;
+    if (this.documentId) {
+      this.connection.send({
+        type: 'synchronizer.cancel',
+        id: this.id,
+        userId: this.workspace.userId,
+      });
+    }
     this.clearRetryTimer();
     this.clearBlockedNotification();
     this.eventLoop.stop();
     eventBus.unsubscribe(this.eventSubscriptionId);
+  }
+
+  public async close() {
+    this.destroy();
+    await this.processing;
   }
 
   public async delete() {
