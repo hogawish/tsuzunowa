@@ -1,16 +1,16 @@
 import { type NodeViewProps } from '@tiptap/core';
 import { NodeViewContent, NodeViewWrapper } from '@tiptap/react';
 import { ChevronRight } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect } from 'react';
 
 import { defaultClasses } from '@colanode/ui/editor/classes';
+import { useToggleOpen } from '@colanode/ui/hooks/use-toggle-open';
 import { cn } from '@colanode/ui/lib/utils';
 
 export const ToggleNodeView = ({ node, editor }: NodeViewProps) => {
-  // Kept per viewer (not saved in the document). Open by default.
-  const [open, setOpen] = useState(true);
   const hasBody = node.childCount > 1;
   const id: string | null = node.attrs.id ?? null;
+  const [open, setOpen] = useToggleOpen(id);
 
   // The editor asks us to open (Enter on the summary, Tab into this toggle).
   useEffect(() => {
@@ -33,7 +33,7 @@ export const ToggleNodeView = ({ node, editor }: NodeViewProps) => {
     return () => {
       listeners.delete(listener);
     };
-  }, [editor, id]);
+  }, [editor, id, setOpen]);
 
   return (
     <NodeViewWrapper
@@ -52,7 +52,7 @@ export const ToggleNodeView = ({ node, editor }: NodeViewProps) => {
           !hasBody && 'opacity-40'
         )}
         onMouseDown={(event) => event.preventDefault()}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => setOpen(!open)}
       >
         <ChevronRight
           className={cn('size-4 transition-transform', open && 'rotate-90')}

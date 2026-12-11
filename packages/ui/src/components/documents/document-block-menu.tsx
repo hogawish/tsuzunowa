@@ -17,6 +17,7 @@ import {
   findBlockElement,
   highlightBlock,
   readBlockHash,
+  revealEditorToggles,
 } from '@colanode/ui/lib/block-links';
 
 export const DocumentBlockMenu = ({
@@ -47,8 +48,9 @@ export const DocumentBlockMenu = ({
     const locate = () => {
       if (reached || editor.isDestroyed) return;
       const element = findBlockElement(editor, targetId);
-      if (!element?.isConnected || element.getBoundingClientRect().height === 0)
-        return;
+      if (!element?.isConnected) return;
+      revealEditorToggles(element);
+      if (element.getBoundingClientRect().height === 0) return;
       reached = element;
       observer.disconnect();
       resize?.disconnect();
