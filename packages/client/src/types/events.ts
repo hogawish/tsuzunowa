@@ -328,6 +328,7 @@ export type TabDeletedEvent = {
 };
 
 export type Event =
+  | { type: 'document.outbox.changed'; userId: string; documentIds: string[] }
   | { type: 'sync.blocked'; streamId: string; workspaceName: string }
   | { type: 'sync.blocked.cleared'; streamId: string }
   | UserCreatedEvent

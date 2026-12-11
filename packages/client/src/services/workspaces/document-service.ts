@@ -255,6 +255,11 @@ export class DocumentService {
     }
 
     if (createdMutation) {
+      eventBus.publish({
+        type: 'document.outbox.changed',
+        userId: this.workspace.userId,
+        documentIds: [id],
+      });
       this.workspace.mutations.scheduleSync();
     }
 
@@ -442,6 +447,11 @@ export class DocumentService {
     }
 
     if (createdMutation) {
+      eventBus.publish({
+        type: 'document.outbox.changed',
+        userId: this.workspace.userId,
+        documentIds: [document.id],
+      });
       this.workspace.mutations.scheduleSync();
     }
 

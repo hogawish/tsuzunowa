@@ -1,3 +1,6 @@
+import { sql } from 'kysely';
+
+import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMutation } from '@colanode/client/lib/mappers';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
@@ -204,10 +207,26 @@ export class MutationService {
       `Deleting ${mutationIds.length} local mutations for user ${this.workspace.userId}. Reason: ${reason}`
     );
 
-    await this.workspace.database
+    const deleted = await this.workspace.database
       .deleteFrom('mutations')
       .where('id', 'in', mutationIds)
+      .returning(
+        sql<string | null>`case when type = 'document.update'
+          then json_extract(data, '$.documentId') end`.as('documentId')
+      )
       .execute();
+
+    const documentIds = new Set<string>();
+    for (const { documentId } of deleted) {
+      if (documentId) documentIds.add(documentId);
+    }
+    if (documentIds.size > 0) {
+      eventBus.publish({
+        type: 'document.outbox.changed',
+        userId: this.workspace.userId,
+        documentIds: [...documentIds],
+      });
+    }
   }
 
   private async markMutationsAsFailed(mutationIds: string[]): Promise<void> {
@@ -260,7 +279,10 @@ export class MutationService {
             previousMutation.data.nodeId === mutation.data.nodeId
           ) {
             deletedMutationIds.add(previousMutation.id);
-          } else if (previousMutation.type === 'document.update') {
+          } else if (
+            previousMutation.type === 'document.update' &&
+            previousMutation.data.documentId === mutation.data.nodeId
+          ) {
             deletedMutationIds.add(previousMutation.id);
           } else if (
             previousMutation.type === 'node.interaction.seen' &&

@@ -216,6 +216,7 @@ export const DocumentEditor = ({
     useState<Editor | null>(null);
 
   const hasPendingChanges = useRef(false);
+  const localWrites = useRef(0);
   const editingAllowed = useRef(canEdit);
   editingAllowed.current = canEdit;
   const ydocRef = useRef<YDoc>(buildYDoc(state, updates));
@@ -261,15 +262,17 @@ export const DocumentEditor = ({
             return;
           }
 
-          const result = await window.colanode.executeMutation({
-            type: 'document.update',
-            userId: workspace.userId,
-            documentId: node.id,
-            update: encodeState(update),
-          });
-
-          if (!result.success) {
-            toast.error(result.error.message);
+          localWrites.current++;
+          try {
+            const result = await window.colanode.executeMutation({
+              type: 'document.update',
+              userId: workspace.userId,
+              documentId: node.id,
+              update: encodeState(update),
+            });
+            if (!result.success) toast.error(result.error.message);
+          } finally {
+            localWrites.current--;
           }
         },
         500,
@@ -466,7 +469,15 @@ export const DocumentEditor = ({
 
   useEffect(() => {
     if (!isWeb) return;
+    const warnIfNotSavedLocally = (event: BeforeUnloadEvent) => {
+      if (hasPendingChanges.current || localWrites.current > 0) {
+        event.preventDefault();
+        event.returnValue = true;
+      }
+    };
+    window.addEventListener('beforeunload', warnIfNotSavedLocally);
     return () => {
+      window.removeEventListener('beforeunload', warnIfNotSavedLocally);
       if (editingAllowed.current && !editorRef.current?.view.composing) {
         void debouncedSave.flush();
       }

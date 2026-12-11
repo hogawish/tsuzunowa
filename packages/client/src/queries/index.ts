@@ -5,6 +5,7 @@ export * from './apps/metadata-list';
 export * from './documents/document-get';
 export * from './documents/body-search';
 export * from './documents/document-state-get';
+export * from './documents/document-outbox-get';
 export * from './documents/document-updates-list';
 export * from './emojis/emoji-category-list';
 export * from './emojis/emoji-get-by-skin-id';
