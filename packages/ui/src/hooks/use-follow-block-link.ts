@@ -6,6 +6,7 @@ import {
   highlightBlock,
   readBlockHash,
   readLocalDocumentLink,
+  revealEditorToggles,
 } from '@colanode/ui/lib/block-links';
 
 export const useFollowBlockLink = () => {
@@ -60,7 +61,10 @@ export const useFollowBlockLink = () => {
       const block = event.currentTarget.querySelector<HTMLElement>(
         `[data-document-block="${id}"], [data-id="${id}"]`
       );
-      if (block) highlightBlock(block);
+      if (block) {
+        revealEditorToggles(block);
+        highlightBlock(block);
+      }
       return;
     }
     const options = { hash, resetScroll: !hash, hashScrollIntoView: false };

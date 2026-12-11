@@ -74,8 +74,8 @@ const findTargetRun = (
  * Toggle (collapsible) block.
  * Content: the first paragraph is the always-visible summary line,
  * the following blocks are the collapsible body.
- * The open/closed state is kept only in the viewer's browser and is not
- * written to the document, so toggling never creates document history.
+ * Open/closed state is stored in the viewer's local preferences.
+ * Toggling never creates document history.
  *
  * Keyboard (Notion-like):
  *  - Enter at the end of the summary: open the toggle and add a child.
@@ -92,7 +92,7 @@ export const ToggleNode = Node.create({
 
   addStorage() {
     return {
-      // The node view subscribes here to be told to open (React state lives there).
+      // The node view subscribes here to be told to open.
       listeners: new Set<OpenListener>(),
     };
   },

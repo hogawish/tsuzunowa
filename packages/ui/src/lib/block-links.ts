@@ -1,5 +1,6 @@
 // Modified: stable, single-block links using the existing document block IDs.
 import type { Editor } from '@tiptap/core';
+import { flushSync } from 'react-dom';
 
 export const buildBlockLink = (
   origin: string,
@@ -79,6 +80,26 @@ export const findBlockElement = (
     return false;
   });
   return element;
+};
+
+export const revealEditorToggles = (element: HTMLElement) => {
+  const buttons: HTMLButtonElement[] = [];
+  let ancestor = element.parentElement;
+  while (ancestor) {
+    const toggle = ancestor.closest('[data-type="toggle"][data-open="false"]');
+    if (!toggle) break;
+
+    const button = toggle.querySelector<HTMLButtonElement>(
+      ':scope > button[aria-expanded="false"]'
+    );
+    if (button) buttons.push(button);
+    ancestor = toggle.parentElement;
+  }
+
+  if (buttons.length) {
+    // Reveal the target before the caller measures or scrolls to it.
+    flushSync(() => buttons.forEach((button) => button.click()));
+  }
 };
 
 export const highlightBlock = (element: HTMLElement) => {
