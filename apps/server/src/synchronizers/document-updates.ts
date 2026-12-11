@@ -16,10 +16,11 @@ const logger = createLogger('document-update-synchronizer');
 // Share the read and encoding for subscribers at the same cursor. Remove
 // the batch before reading so a request woken by a newer commit can't join
 // an older snapshot. SocketConnection authorizes each recipient separately.
-const pendingDocumentWindows = new Map<
+export type DocumentUpdateWindows = Map<
   string,
   Promise<SyncDocumentUpdateData[]>
->();
+>;
+const pendingDocumentWindows: DocumentUpdateWindows = new Map();
 
 export class DocumentUpdateSynchronizer<
   T extends SyncDocumentUpdatesInput | SyncOpenDocumentUpdatesInput,
@@ -30,10 +31,12 @@ export class DocumentUpdateSynchronizer<
       : undefined;
   }
 
-  public async fetchData(): Promise<SynchronizerOutputMessage<T> | null> {
+  public async fetchData(
+    eventWindows?: DocumentUpdateWindows
+  ): Promise<SynchronizerOutputMessage<T> | null> {
     const documentId = this.documentId;
     const items = documentId
-      ? await this.fetchDocumentWindow(documentId)
+      ? await this.fetchDocumentWindow(documentId, eventWindows)
       : await this.readItems();
     if (items.length === 0) return null;
     return {
@@ -58,7 +61,8 @@ export class DocumentUpdateSynchronizer<
   }
 
   private fetchDocumentWindow(
-    documentId: string
+    documentId: string,
+    eventWindows?: DocumentUpdateWindows
   ): Promise<SyncDocumentUpdateData[]> {
     const key = JSON.stringify([
       this.user.workspaceId,
@@ -66,8 +70,17 @@ export class DocumentUpdateSynchronizer<
       documentId,
       this.cursor,
     ]);
-    const pending = pendingDocumentWindows.get(key);
+    const windows = eventWindows ?? pendingDocumentWindows;
+    const pending = windows.get(key);
     if (pending) return pending;
+
+    // Event-triggered requests share a window even if their authorization
+    // queries finish at different times. A newer event uses its own map.
+    if (eventWindows) {
+      const window = this.readItems();
+      eventWindows.set(key, window);
+      return window;
+    }
 
     const window = new Promise<SyncDocumentUpdateData[]>((resolve, reject) => {
       setImmediate(() => {

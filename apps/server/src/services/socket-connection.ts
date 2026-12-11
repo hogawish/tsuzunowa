@@ -10,9 +10,13 @@ import {
 import { database } from '@colanode/server/data/database';
 import { canSyncDocument, canSyncRoot } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
+import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
 import { BaseSynchronizer } from '@colanode/server/synchronizers/base';
 import { CollaborationSynchronizer } from '@colanode/server/synchronizers/collaborations';
-import { DocumentUpdateSynchronizer } from '@colanode/server/synchronizers/document-updates';
+import {
+  DocumentUpdateSynchronizer,
+  type DocumentUpdateWindows,
+} from '@colanode/server/synchronizers/document-updates';
 import { NodeInteractionSynchronizer } from '@colanode/server/synchronizers/node-interactions';
 import { NodeReactionSynchronizer } from '@colanode/server/synchronizers/node-reactions';
 import { NodeTombstoneSynchronizer } from '@colanode/server/synchronizers/node-tombstones';
@@ -42,7 +46,9 @@ type PendingSynchronization = {
   synchronizer: BaseSynchronizer<SynchronizerInput>;
   waitingForEvent: boolean;
   fetching?: boolean;
-  wakeRequested?: boolean;
+  wakeWindows?: DocumentUpdateWindows;
+  deferredEvent?: Event;
+  unsubscribe?: () => void;
 };
 
 const logger = createLogger('server:service:socket-connection');
@@ -55,8 +61,14 @@ export class SocketConnection {
   private readonly watchedWorkspaces = new Map<string, string>();
   private readonly pendingUsers: Map<string, Promise<SocketUser | null>> =
     new Map();
+  private closed = false;
 
-  constructor(context: SocketContext, socket: WebSocket, onClose: () => void) {
+  constructor(
+    context: SocketContext,
+    socket: WebSocket,
+    onClose: () => void,
+    private readonly documentUpdates = new DocumentUpdateRouter()
+  ) {
     logger.debug(context, 'New socket connection');
 
     this.context = context;
@@ -70,6 +82,7 @@ export class SocketConnection {
     this.socket.on('close', () => {
       logger.debug(this.context, 'Socket connection closed');
 
+      this.releaseSubscriptions();
       onClose();
     });
   }
@@ -83,11 +96,20 @@ export class SocketConnection {
   }
 
   public sendMessage(message: Message) {
-    this.socket.send(JSON.stringify(message));
+    if (!this.closed) this.socket.send(JSON.stringify(message));
   }
 
   public close() {
+    this.releaseSubscriptions();
     this.socket.close();
+  }
+
+  private releaseSubscriptions() {
+    this.closed = true;
+    for (const user of this.users.values()) {
+      for (const id of user.synchronizers.keys()) this.removePending(user, id);
+    }
+    this.users.clear();
   }
 
   private async handleMessage(message: Message) {
@@ -104,8 +126,8 @@ export class SocketConnection {
     } else if (message.type === 'synchronizer.cancel') {
       const user = await this.getOrCreateUser(message.userId);
       const input = user?.synchronizers.get(message.id)?.synchronizer.input;
-      if (input?.type === 'document.scoped.updates') {
-        user?.synchronizers.delete(message.id);
+      if (user && input?.type === 'document.scoped.updates') {
+        this.removePending(user, message.id);
       }
     } else if (
       message.type === 'workspace.watch' &&
@@ -119,6 +141,11 @@ export class SocketConnection {
   }
 
   public async handleEvent(event: Event) {
+    if (this.closed) return;
+    if (event.type === 'document.update.created') {
+      await this.documentUpdates.publish(event);
+      return;
+    }
     if (event.type === 'account.updated') {
       this.handleAccountUpdatedEvent(event);
     } else if (event.type === 'workspace.updated') {
@@ -147,35 +174,78 @@ export class SocketConnection {
 
     for (const user of this.users.values()) {
       for (const pending of [...user.synchronizers.values()]) {
-        const { synchronizer } = pending;
-        const input = synchronizer.input;
-        if (input.type === 'document.scoped.updates') {
-          if (
-            event.type === 'document.update.created' &&
-            event.workspaceId === user.user.workspaceId &&
-            event.documentId === input.documentId
-          ) {
-            if (pending.fetching) pending.wakeRequested = true;
-            else await this.fetchScopedDocument(user, pending);
-          }
-          continue;
-        }
-        if (!pending.waitingForEvent) continue;
-        if (user.synchronizers.get(synchronizer.id) !== pending) continue;
-        const output = await synchronizer.fetchDataFromEvent(event);
-        if (output && user.synchronizers.get(synchronizer.id) === pending) {
-          const allowed = await this.canSendSynchronizer(user, synchronizer);
-          if (user.synchronizers.get(synchronizer.id) !== pending) continue;
-          user.synchronizers.delete(synchronizer.id);
-          if (allowed) this.sendMessage(output);
-        }
+        if (pending.unsubscribe) continue;
+        await this.fetchPendingFromEvent(user, pending, event);
       }
     }
   }
 
+  private async fetchPendingFromEvent(
+    user: SocketUser,
+    pending: PendingSynchronization,
+    event: Event
+  ) {
+    const { synchronizer } = pending;
+    const ownsRequest = () =>
+      user.synchronizers.get(synchronizer.id) === pending;
+    if (!pending.waitingForEvent || !ownsRequest()) return;
+    const output = await synchronizer.fetchDataFromEvent(event);
+    if (!output || !ownsRequest()) return;
+    const allowed = await this.canSendSynchronizer(user, synchronizer);
+    if (!ownsRequest()) return;
+    this.removePending(user, synchronizer.id);
+    if (allowed) this.sendMessage(output);
+  }
+
+  private async wakeDocumentRoot(
+    user: SocketUser,
+    pending: PendingSynchronization,
+    event: Event
+  ) {
+    pending.deferredEvent = event;
+    if (!pending.waitingForEvent || pending.fetching) return;
+    pending.fetching = true;
+    try {
+      while (
+        pending.deferredEvent &&
+        user.synchronizers.get(pending.synchronizer.id) === pending
+      ) {
+        const next = pending.deferredEvent;
+        pending.deferredEvent = undefined;
+        await this.fetchPendingFromEvent(user, pending, next);
+      }
+    } finally {
+      pending.fetching = false;
+    }
+  }
+
+  private setPending(user: SocketUser, pending: PendingSynchronization) {
+    const { synchronizer } = pending;
+    this.removePending(user, synchronizer.id);
+    user.synchronizers.set(synchronizer.id, pending);
+    pending.unsubscribe = this.documentUpdates.subscribe(
+      user.user.workspaceId,
+      synchronizer.input,
+      async (event, windows) => {
+        if (synchronizer.input.type !== 'document.scoped.updates') {
+          await this.wakeDocumentRoot(user, pending, event);
+        } else if (pending.fetching) {
+          pending.wakeWindows = windows;
+        } else {
+          await this.fetchScopedDocument(user, pending, windows);
+        }
+      }
+    );
+  }
+
+  private removePending(user: SocketUser, id: string) {
+    user.synchronizers.get(id)?.unsubscribe?.();
+    user.synchronizers.delete(id);
+  }
+
   private async handleSynchronizerInput(message: SynchronizerInputMessage) {
     const user = await this.getOrCreateUser(message.userId);
-    if (user === null) {
+    if (this.closed || user === null) {
       return;
     }
 
@@ -198,11 +268,11 @@ export class SocketConnection {
         previous.synchronizer.cursor === synchronizer.cursor
       )
         return;
-      user.synchronizers.set(synchronizer.id, pending);
+      this.setPending(user, pending);
       await this.fetchScopedDocument(user, pending);
       return;
     }
-    user.synchronizers.set(synchronizer.id, pending);
+    this.setPending(user, pending);
     try {
       if (
         !(await this.canSendSynchronizer(user, synchronizer)) ||
@@ -214,6 +284,8 @@ export class SocketConnection {
       if (user.synchronizers.get(synchronizer.id) !== pending) return;
       if (output === null) {
         pending.waitingForEvent = true;
+        if (pending.deferredEvent)
+          await this.wakeDocumentRoot(user, pending, pending.deferredEvent);
         return;
       }
 
@@ -226,16 +298,18 @@ export class SocketConnection {
         !pending.waitingForEvent &&
         user.synchronizers.get(synchronizer.id) === pending
       ) {
-        user.synchronizers.delete(synchronizer.id);
+        this.removePending(user, synchronizer.id);
       }
     }
   }
 
   private async fetchScopedDocument(
     user: SocketUser,
-    pending: PendingSynchronization
+    pending: PendingSynchronization,
+    eventWindows?: DocumentUpdateWindows
   ) {
     const { synchronizer } = pending;
+    if (!(synchronizer instanceof DocumentUpdateSynchronizer)) return;
     const ownsRequest = () =>
       user.synchronizers.get(synchronizer.id) === pending;
     if (pending.fetching || !ownsRequest()) return;
@@ -244,13 +318,13 @@ export class SocketConnection {
     pending.waitingForEvent = false;
     try {
       do {
-        pending.wakeRequested = false;
+        pending.wakeWindows = undefined;
         if (
           !ownsRequest() ||
           !(await this.canSendSynchronizer(user, synchronizer))
         )
           return;
-        const output = await synchronizer.fetchData();
+        const output = await synchronizer.fetchData(eventWindows);
         if (!ownsRequest()) return;
         if (output) {
           if (
@@ -261,14 +335,15 @@ export class SocketConnection {
           }
           return;
         }
-      } while (pending.wakeRequested);
+        eventWindows = pending.wakeWindows;
+      } while (eventWindows);
       pending.waitingForEvent = true;
     } catch (error) {
       logger.warn(error, 'Could not send a scoped document update');
     } finally {
       pending.fetching = false;
       if (ownsRequest() && !pending.waitingForEvent) {
-        user.synchronizers.delete(synchronizer.id);
+        this.removePending(user, synchronizer.id);
       }
     }
   }
@@ -439,6 +514,7 @@ export class SocketConnection {
       .where('collaborator_id', '=', userId)
       .execute();
 
+    if (this.closed) return null;
     const addedSocketUser = this.users.get(userId);
     if (addedSocketUser) {
       return addedSocketUser;
@@ -510,6 +586,10 @@ export class SocketConnection {
       return;
     }
 
+    for (const user of socketUsers) {
+      for (const id of user.synchronizers.keys()) this.removePending(user, id);
+      this.users.delete(user.user.userId);
+    }
     this.sendMessage({
       type: 'workspace.deleted',
       accountId: this.context.accountId,
@@ -577,7 +657,7 @@ export class SocketConnection {
           'rootId' in synchronizer.input &&
           synchronizer.input.rootId === event.nodeId
         )
-          user.synchronizers.delete(synchronizer.id);
+          this.removePending(user, synchronizer.id);
       }
     } else {
       user.rootIds.add(event.nodeId);

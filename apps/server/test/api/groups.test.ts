@@ -26,6 +26,7 @@ import {
   getUserSpaceGroupRoles,
 } from '@colanode/server/lib/groups';
 import { createNode, updateNode } from '@colanode/server/lib/nodes';
+import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
 import { DocumentUpdateSynchronizer } from '@colanode/server/synchronizers/document-updates';
 import { NodeUpdatesSynchronizer } from '@colanode/server/synchronizers/node-updates';
@@ -929,5 +930,52 @@ describe('workspace groups', () => {
       fetch.mockRestore();
       fetchOnEvent.mockRestore();
     }
+  });
+
+  it('routes document events only to matching views and shares one window per notification', async () => {
+    const router = new DocumentUpdateRouter();
+    const rootId = generateId(IdType.Space);
+    const documentId = generateId(IdType.Record);
+    const pageId = generateId(IdType.Page);
+    const viewer = vi.fn(async (_event, _windows) => {});
+    const peer = vi.fn(async (_event, _windows) => {});
+    const elsewhere = vi.fn(async () => {});
+    const closed = vi.fn(async () => {});
+    const root = vi.fn(async () => {});
+    const recordActivity = vi.fn(async () => {});
+    const scoped = { type: 'document.scoped.updates' as const, documentId, rootId };
+    router.subscribe('workspace', scoped, viewer);
+    router.subscribe('workspace', scoped, peer);
+    router.subscribe('different-workspace', scoped, elsewhere);
+    router.subscribe('workspace', { ...scoped, documentId: pageId }, elsewhere);
+    router.subscribe('workspace', { type: 'document.updates', rootId }, root);
+    router.subscribe('workspace', { type: 'record.activity', rootId }, recordActivity);
+    const unsubscribe = router.subscribe('workspace', scoped, closed);
+    unsubscribe?.();
+
+    const event = {
+      type: 'document.update.created' as const,
+      workspaceId: 'workspace',
+      rootId,
+      documentId,
+    };
+    await router.publish(event);
+    expect(viewer).toHaveBeenCalledTimes(1);
+    expect(peer).toHaveBeenCalledTimes(1);
+    const windows = viewer.mock.calls[0]?.[1];
+    expect(windows).toBeDefined();
+    expect(peer.mock.calls[0]?.[1]).toBe(windows);
+    expect(root).toHaveBeenCalledTimes(1);
+    expect(recordActivity).toHaveBeenCalledTimes(1);
+    expect(elsewhere).not.toHaveBeenCalled();
+    expect(closed).not.toHaveBeenCalled();
+
+    await router.publish(event);
+    expect(viewer.mock.calls[1]?.[1]).not.toBe(windows);
+    await router.publish({ ...event, documentId: pageId });
+    expect(viewer).toHaveBeenCalledTimes(2);
+    expect(elsewhere).toHaveBeenCalledTimes(1);
+    expect(root).toHaveBeenCalledTimes(3);
+    expect(recordActivity).toHaveBeenCalledTimes(2);
   });
 });

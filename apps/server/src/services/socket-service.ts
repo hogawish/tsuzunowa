@@ -3,14 +3,18 @@ import { WebSocket } from 'ws';
 import { generateId, IdType } from '@colanode/core';
 import { redis } from '@colanode/server/data/redis';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import { createLogger } from '@colanode/server/lib/logger';
+import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
 import { ClientContext, AccountContext } from '@colanode/server/types/api';
 import { SocketContext } from '@colanode/server/types/sockets';
 
 const SOCKET_SETUP_TIMEOUT_MS = 5000;
+const logger = createLogger('server:service:socket-service');
 
 class SocketService {
   private readonly connections: Map<string, SocketConnection> = new Map();
+  private readonly documentUpdates = new DocumentUpdateRouter();
 
   constructor() {
     eventBus.subscribe((event) => {
@@ -21,6 +25,14 @@ class SocketService {
           this.connections.delete(event.deviceId);
         }
 
+        return;
+      }
+
+      if (event.type === 'document.updated') return;
+      if (event.type === 'document.update.created') {
+        this.documentUpdates.publish(event).catch((error) =>
+          logger.warn(error, 'Could not notify document subscribers')
+        );
         return;
       }
 
@@ -76,10 +88,15 @@ class SocketService {
         return false;
 
       const existingConnection = this.connections.get(context.deviceId);
-      const connection = new SocketConnection(context, socket, () => {
-        if (this.connections.get(context.deviceId) === connection)
-          this.connections.delete(context.deviceId);
-      });
+      const connection = new SocketConnection(
+        context,
+        socket,
+        () => {
+          if (this.connections.get(context.deviceId) === connection)
+            this.connections.delete(context.deviceId);
+        },
+        this.documentUpdates
+      );
       this.connections.set(context.deviceId, connection);
       existingConnection?.close();
       return true;
