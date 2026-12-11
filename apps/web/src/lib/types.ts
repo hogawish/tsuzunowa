@@ -6,6 +6,7 @@ import { ColanodeWindowApi } from '@colanode/ui';
 
 export interface ColanodeWorkerApi {
   init: () => Promise<AppInitOutput>;
+  getWindowId: () => Promise<string>;
   reset: () => Promise<void>;
   executeMutation: <T extends MutationInput>(
     input: T
@@ -102,7 +103,8 @@ export type BroadcastMessage =
   | BroadcastQueryAndSubscribeMessage
   | BroadcastQueryAndSubscribeResultMessage
   | BroadcastQueryUnsubscribeMessage
-  | BroadcastEventMessage;
+  | BroadcastEventMessage
+  | { type: 'window.closed'; windowId: string };
 
 export type PendingInit = {
   type: 'init';

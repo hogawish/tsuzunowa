@@ -75,7 +75,8 @@ export const createNodesCollection = (userId: string) => {
             write({ type: 'update', value: remember(event.node) });
             commit();
           } else if (
-            event.type === 'document.updated' &&
+            (event.type === 'document.updated' ||
+              event.type === 'record.activity.updated') &&
             event.workspace.userId === userId
           ) {
             const node = known.get(event.document.id);

@@ -368,6 +368,14 @@ export type Event =
   | MetadataUpdatedEvent
   | MetadataDeletedEvent
   | DocumentUpdatedEvent
+  | {
+      type: 'record.activity.updated';
+      workspace: WorkspaceEventData;
+      document: Pick<
+        Document,
+        'id' | 'createdAt' | 'createdBy' | 'updatedAt' | 'updatedBy'
+      >;
+    }
   | DocumentDeletedEvent
   | DocumentStateUpdatedEvent
   | DocumentUpdateCreatedEvent

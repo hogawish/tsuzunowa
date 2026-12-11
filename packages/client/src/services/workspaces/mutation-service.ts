@@ -11,6 +11,8 @@ import {
 const READ_SIZE = 500;
 const BATCH_SIZE = 50;
 
+type MutationBatchResult = 'more' | 'complete' | 'retry';
+
 const debug = createDebugger('desktop:service:mutation');
 
 export class MutationService {
@@ -36,23 +38,30 @@ export class MutationService {
     );
   }
 
-  public async sync(): Promise<void> {
+  public async schedulePending(): Promise<void> {
+    const pending = await this.workspace.database
+      .selectFrom('mutations')
+      .select('id')
+      .limit(1)
+      .executeTakeFirst();
+    if (pending) await this.scheduleSync();
+  }
+
+  public async sync(): Promise<boolean> {
     try {
-      let hasMutations = true;
-
-      while (hasMutations) {
-        hasMutations = await this.sendMutations();
-      }
-
+      let batch = await this.sendMutations();
+      while (batch === 'more') batch = await this.sendMutations();
       await this.revertInvalidMutations();
+      return batch === 'complete';
     } catch (error) {
       debug(`Error syncing mutations: ${error}`);
+      return false;
     }
   }
 
-  private async sendMutations(): Promise<boolean> {
+  private async sendMutations(): Promise<MutationBatchResult> {
     if (!this.workspace.account.server.isAvailable) {
-      return false;
+      return 'retry';
     }
 
     const pendingMutations = await this.workspace.database
@@ -63,7 +72,7 @@ export class MutationService {
       .execute();
 
     if (pendingMutations.length === 0) {
-      return false;
+      return 'complete';
     }
 
     const allMutations: Mutation[] = pendingMutations.map(mapMutation);
@@ -129,10 +138,10 @@ export class MutationService {
         `Failed to send local pending mutations for user ${this.workspace.userId}: ${error}`
       );
 
-      return false;
+      return 'retry';
     }
 
-    return pendingMutations.length > 0;
+    return 'more';
   }
 
   private async revertInvalidMutations(): Promise<void> {

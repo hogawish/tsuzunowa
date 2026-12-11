@@ -32,6 +32,13 @@ const initializeApp = async () => {
   worker.addEventListener('error', showStartupError);
   worker.addEventListener('messageerror', showStartupError);
   const workerApi = Comlink.wrap<ColanodeWorkerApi>(worker);
+  const windowId = await workerApi.getWindowId();
+  window.addEventListener('pagehide', (event) => {
+    if (event.persisted) return;
+    const broadcast = new BroadcastChannel('colanode');
+    broadcast.postMessage({ type: 'window.closed', windowId });
+    broadcast.close();
+  });
 
   window.colanode = {
     init: async () => {

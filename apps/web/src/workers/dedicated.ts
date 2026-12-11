@@ -194,6 +194,8 @@ const handleMessage = async (message: BroadcastMessage) => {
       windowId: message.windowId,
       result,
     });
+  } else if (message.type === 'window.closed') {
+    app?.mediator.unsubscribeWindow(message.windowId);
   } else if (message.type === 'query_unsubscribe') {
     if (!app) {
       return;
@@ -247,6 +249,9 @@ const waitForInit = async () => {
 };
 
 const api: ColanodeWorkerApi = {
+  async getWindowId() {
+    return windowId;
+  },
   async init() {
     if (appInitOutput) {
       return appInitOutput;

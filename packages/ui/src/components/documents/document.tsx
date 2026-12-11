@@ -14,11 +14,14 @@ interface DocumentProps {
 export const Document = ({ node, canEdit, autoFocus }: DocumentProps) => {
   const workspace = useWorkspace();
 
-  const documentStateQuery = useLiveQuery({
-    type: 'document.state.get',
-    documentId: node.id,
-    userId: workspace.userId,
-  });
+  const documentStateQuery = useLiveQuery(
+    {
+      type: 'document.state.get',
+      documentId: node.id,
+      userId: workspace.userId,
+    },
+    { gcTime: 0 }
+  );
 
   const documentUpdatesQuery = useLiveQuery({
     type: 'document.updates.list',

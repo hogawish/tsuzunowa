@@ -17,6 +17,7 @@ import { NodeInteractionSynchronizer } from '@colanode/server/synchronizers/node
 import { NodeReactionSynchronizer } from '@colanode/server/synchronizers/node-reactions';
 import { NodeTombstoneSynchronizer } from '@colanode/server/synchronizers/node-tombstones';
 import { NodeUpdatesSynchronizer } from '@colanode/server/synchronizers/node-updates';
+import { RecordActivitySynchronizer } from '@colanode/server/synchronizers/record-activity';
 import { UserSynchronizer } from '@colanode/server/synchronizers/users';
 import {
   AccountUpdatedEvent,
@@ -40,6 +41,8 @@ type SocketUser = {
 type PendingSynchronization = {
   synchronizer: BaseSynchronizer<SynchronizerInput>;
   waitingForEvent: boolean;
+  fetching?: boolean;
+  wakeRequested?: boolean;
 };
 
 const logger = createLogger('server:service:socket-connection');
@@ -98,6 +101,12 @@ export class SocketConnection {
 
     if (message.type === 'synchronizer.input') {
       this.handleSynchronizerInput(message);
+    } else if (message.type === 'synchronizer.cancel') {
+      const user = await this.getOrCreateUser(message.userId);
+      const input = user?.synchronizers.get(message.id)?.synchronizer.input;
+      if (input?.type === 'document.scoped.updates') {
+        user?.synchronizers.delete(message.id);
+      }
     } else if (
       message.type === 'workspace.watch' &&
       typeof message.userId === 'string' &&
@@ -138,8 +147,20 @@ export class SocketConnection {
 
     for (const user of this.users.values()) {
       for (const pending of [...user.synchronizers.values()]) {
-        if (!pending.waitingForEvent) continue;
         const { synchronizer } = pending;
+        const input = synchronizer.input;
+        if (input.type === 'document.scoped.updates') {
+          if (
+            event.type === 'document.update.created' &&
+            event.workspaceId === user.user.workspaceId &&
+            event.documentId === input.documentId
+          ) {
+            if (pending.fetching) pending.wakeRequested = true;
+            else await this.fetchScopedDocument(user, pending);
+          }
+          continue;
+        }
+        if (!pending.waitingForEvent) continue;
         if (user.synchronizers.get(synchronizer.id) !== pending) continue;
         const output = await synchronizer.fetchDataFromEvent(event);
         if (output && user.synchronizers.get(synchronizer.id) === pending) {
@@ -165,7 +186,22 @@ export class SocketConnection {
 
     // Install the request before authorization or fetch yields. Older requests
     // and event callbacks must never reply for the same stream afterward.
-    const pending = { synchronizer, waitingForEvent: false };
+    const pending: PendingSynchronization = {
+      synchronizer,
+      waitingForEvent: false,
+    };
+    const input = synchronizer.input;
+    if (input.type === 'document.scoped.updates') {
+      const previous = user.synchronizers.get(synchronizer.id);
+      if (
+        previous?.fetching &&
+        previous.synchronizer.cursor === synchronizer.cursor
+      )
+        return;
+      user.synchronizers.set(synchronizer.id, pending);
+      await this.fetchScopedDocument(user, pending);
+      return;
+    }
     user.synchronizers.set(synchronizer.id, pending);
     try {
       if (
@@ -195,13 +231,70 @@ export class SocketConnection {
     }
   }
 
+  private async fetchScopedDocument(
+    user: SocketUser,
+    pending: PendingSynchronization
+  ) {
+    const { synchronizer } = pending;
+    const ownsRequest = () =>
+      user.synchronizers.get(synchronizer.id) === pending;
+    if (pending.fetching || !ownsRequest()) return;
+
+    pending.fetching = true;
+    pending.waitingForEvent = false;
+    try {
+      do {
+        pending.wakeRequested = false;
+        if (
+          !ownsRequest() ||
+          !(await this.canSendSynchronizer(user, synchronizer))
+        )
+          return;
+        const output = await synchronizer.fetchData();
+        if (!ownsRequest()) return;
+        if (output) {
+          if (
+            (await this.canSendSynchronizer(user, synchronizer)) &&
+            ownsRequest()
+          ) {
+            this.sendMessage(output);
+          }
+          return;
+        }
+      } while (pending.wakeRequested);
+      pending.waitingForEvent = true;
+    } finally {
+      pending.fetching = false;
+      if (ownsRequest() && !pending.waitingForEvent) {
+        user.synchronizers.delete(synchronizer.id);
+      }
+    }
+  }
+
   private async canSendSynchronizer(
     user: SocketUser,
     synchronizer: BaseSynchronizer<SynchronizerInput>
   ) {
     const input = synchronizer.input;
     if ('rootId' in input && typeof input.rootId === 'string') {
-      return canSyncRoot(user.user.workspaceId, user.user.userId, input.rootId);
+      if (
+        !(await canSyncRoot(
+          user.user.workspaceId,
+          user.user.userId,
+          input.rootId
+        ))
+      )
+        return false;
+      if (input.type !== 'document.scoped.updates') return true;
+
+      const node = await database
+        .selectFrom('nodes')
+        .select('id')
+        .where('id', '=', input.documentId)
+        .where('root_id', '=', input.rootId)
+        .where('workspace_id', '=', user.user.workspaceId)
+        .executeTakeFirst();
+      return !!node;
     }
     const member = await database
       .selectFrom('users')
@@ -221,6 +314,15 @@ export class SocketConnection {
     user: SocketUser
   ): BaseSynchronizer<SynchronizerInput> | null {
     const cursor = message.cursor;
+    if (
+      (message.input.type === 'record.activity' ||
+        message.input.type === 'document.scoped.updates') &&
+      (typeof cursor !== 'string' ||
+        !/^[0-9]{1,19}$/.test(cursor) ||
+        BigInt(cursor) > 9223372036854775807n)
+    )
+      return null;
+
     if (message.input.type === 'users') {
       return new UserSynchronizer(message.id, user.user, message.input, cursor);
     } else if (message.input.type === 'collaborations') {
@@ -266,11 +368,28 @@ export class SocketConnection {
         message.input,
         cursor
       );
-    } else if (message.input.type === 'document.updates') {
-      if (!user.rootIds.has(message.input.rootId)) {
+    } else if (message.input.type === 'record.activity') {
+      if (!user.rootIds.has(message.input.rootId)) return null;
+      return new RecordActivitySynchronizer(
+        message.id,
+        user.user,
+        message.input,
+        cursor
+      );
+    } else if (message.input.type === 'document.scoped.updates') {
+      if (
+        typeof message.input.documentId !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,30}$/.test(message.input.documentId)
+      )
         return null;
-      }
-
+      return new DocumentUpdateSynchronizer(
+        message.id,
+        user.user,
+        message.input,
+        cursor
+      );
+    } else if (message.input.type === 'document.updates') {
+      if (!user.rootIds.has(message.input.rootId)) return null;
       return new DocumentUpdateSynchronizer(
         message.id,
         user.user,

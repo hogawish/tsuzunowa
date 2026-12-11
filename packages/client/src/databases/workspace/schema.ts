@@ -153,7 +153,19 @@ export type SelectCollaboration = Selectable<CollaborationTable>;
 export type CreateCollaboration = Insertable<CollaborationTable>;
 export type UpdateCollaboration = Updateable<CollaborationTable>;
 
+interface RecordActivityTable {
+  id: string;
+  revision: string;
+  updated_at: string;
+  updated_by: string;
+}
+
 interface DocumentTable {
+  last_opened_at: ColumnType<
+    string | null,
+    string | null | undefined,
+    string | null
+  >;
   id: ColumnType<string, string, never>;
   type: ColumnType<DocumentType, never, never>;
   local_revision: ColumnType<string, string, string>;
@@ -316,6 +328,7 @@ export interface WorkspaceDatabaseSchema {
   node_counters: NodeCounterTable;
   node_texts: NodeTextTable;
   documents: DocumentTable;
+  record_activity: RecordActivityTable;
   document_states: DocumentStateTable;
   document_updates: DocumentUpdateTable;
   document_texts: DocumentTextTable;

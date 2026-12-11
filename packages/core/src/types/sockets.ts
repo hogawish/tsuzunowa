@@ -70,4 +70,5 @@ export type Message =
   | UserCreatedMessage
   | UserUpdatedMessage
   | SynchronizerInputMessage
+  | { type: 'synchronizer.cancel'; id: string; userId: string }
   | SynchronizerOutputMessage<SynchronizerInput>;

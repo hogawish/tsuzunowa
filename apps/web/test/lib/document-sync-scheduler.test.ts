@@ -89,7 +89,13 @@ it('serves a cached query in another workspace during a 100-update batch and adv
   const largeWorkspace = {
     userId: 'large-user',
     workspaceId: 'large-workspace',
-    account: { app, id: 'account', socket: { isConnected: () => true, send } },
+    syncOpenDocuments: false,
+    account: {
+      app,
+      id: 'account',
+      socket: { isConnected: () => true, send },
+      server: { server: { state: { lastCheckedSuccessfullyAt: new Date() }, attributes: {} } },
+    },
     database: {
       selectFrom: () => ({
         select: () => ({

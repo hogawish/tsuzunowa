@@ -109,6 +109,7 @@ export class ServerService {
         sha: config.sha,
         bodySearch: config.bodySearch,
         workspaceBrowse: config.workspaceBrowse,
+        scopedDocumentSync: config.scopedDocumentSync,
         integrations: serverIntegrationsConfigSchema.safeParse(
           config.integrations
         ).data,

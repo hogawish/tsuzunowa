@@ -1,3 +1,5 @@
+import { sql } from 'kysely';
+
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -17,6 +19,9 @@ import {
   SyncUserData,
   SyncCollaborationData,
   SyncDocumentUpdatesInput,
+  SyncOpenDocumentUpdatesInput,
+  SyncRecordActivityInput,
+  SyncRecordActivityData,
   SyncDocumentUpdateData,
 } from '@colanode/core';
 
@@ -25,7 +30,8 @@ interface RootSynchronizers {
   nodeInteractions: Synchronizer<SyncNodeInteractionsInput>;
   nodeReactions: Synchronizer<SyncNodeReactionsInput>;
   nodeTombstones: Synchronizer<SyncNodeTombstonesInput>;
-  documentUpdates: Synchronizer<SyncDocumentUpdatesInput>;
+  documentUpdates?: Synchronizer<SyncDocumentUpdatesInput>;
+  recordActivity?: Synchronizer<SyncRecordActivityInput>;
 }
 
 type SyncHandlers = {
@@ -38,13 +44,23 @@ type SyncHandlers = {
   documentUpdates: (data: SyncDocumentUpdateData) => Promise<void>;
 };
 
+type OpenDocument = {
+  rootId?: string;
+  stream?: Synchronizer<SyncOpenDocumentUpdatesInput>;
+  opening?: boolean;
+  closing?: boolean;
+};
+
 const debug = createDebugger('desktop:service:sync');
 
 export class SyncService {
   private readonly workspace: WorkspaceService;
+  private readonly eventSubscriptionId: string;
 
   private readonly rootSynchronizers: Map<string, RootSynchronizers> =
     new Map();
+
+  private readonly openDocuments = new Map<string, OpenDocument>();
 
   private readonly syncHandlers: SyncHandlers;
 
@@ -87,16 +103,32 @@ export class SyncService {
           }
         : syncDocumentUpdate,
     };
-    eventBus.subscribe(this.handleEvent.bind(this));
+    this.eventSubscriptionId = eventBus.subscribe(this.handleEvent.bind(this));
   }
 
   private handleEvent(event: Event): void {
     if (this.workspace.readOnDemand) return;
     if (
+      event.type === 'account.connection.opened' &&
+      event.accountId === this.workspace.accountId &&
+      this.workspace.syncOpenDocuments
+    ) {
+      this.workspace.mutations
+        .schedulePending()
+        .catch((error) => debug('Could not resume queued edits', error));
+    } else if (
       event.type === 'collaboration.created' &&
       event.workspace.userId === this.workspace.userId
     ) {
       this.initRootSynchronizers(event.nodeId);
+    } else if (
+      event.type === 'server.updated' &&
+      event.server.domain === this.workspace.account.server.domain &&
+      this.workspace.account.app.meta.type === 'web'
+    ) {
+      this.refreshDocumentSync().catch((error) =>
+        debug('Could not refresh document sync', error)
+      );
     } else if (
       event.type === 'collaboration.deleted' &&
       event.workspace.userId === this.workspace.userId
@@ -138,11 +170,17 @@ export class SyncService {
     for (const collaboration of collaborations) {
       await this.initRootSynchronizers(collaboration.node_id);
     }
+    if (this.workspace.syncOpenDocuments)
+      await this.workspace.mutations.schedulePending();
   }
 
   public destroy(): void {
+    eventBus.unsubscribe(this.eventSubscriptionId);
     this.userSynchronizer?.destroy();
     this.collaborationSynchronizer?.destroy();
+
+    for (const lease of this.openDocuments.values()) lease.stream?.destroy();
+    this.openDocuments.clear();
 
     for (const rootSynchronizers of this.rootSynchronizers.values()) {
       this.destroyRootSynchronizers(rootSynchronizers);
@@ -154,7 +192,8 @@ export class SyncService {
     rootSynchronizers.nodeInteractions.destroy();
     rootSynchronizers.nodeReactions.destroy();
     rootSynchronizers.nodeTombstones.destroy();
-    rootSynchronizers.documentUpdates.destroy();
+    rootSynchronizers.documentUpdates?.destroy();
+    rootSynchronizers.recordActivity?.destroy();
   }
 
   private async initRootSynchronizers(rootId: string): Promise<void> {
@@ -191,28 +230,288 @@ export class SyncService {
         `${rootId}.node.tombstones`,
         this.syncHandlers.nodeTombstones
       ),
-      documentUpdates: new Synchronizer(
-        this.workspace,
-        { type: 'document.updates', rootId },
-        `${rootId}.document.updates`,
-        this.syncHandlers.documentUpdates
-      ),
+      documentUpdates: this.syncLegacyDocuments
+        ? this.createLegacyDocumentStream(rootId)
+        : undefined,
+      recordActivity: this.workspace.syncOpenDocuments
+        ? this.createRecordActivityStream(rootId)
+        : undefined,
     };
 
     this.rootSynchronizers.set(rootId, rootSynchronizers);
     await Promise.all(
       Object.values(rootSynchronizers).map((synchronizer) =>
-        synchronizer.init()
+        synchronizer?.init()
       )
     );
   }
 
+  private get syncLegacyDocuments(): boolean {
+    if (this.workspace.account.app.meta.type !== 'web') return true;
+    const { state, attributes } = this.workspace.account.server.server;
+    return (
+      attributes.scopedDocumentSync !== true &&
+      state?.lastCheckedSuccessfullyAt != null
+    );
+  }
+
+  private createLegacyDocumentStream(rootId: string) {
+    return new Synchronizer<SyncDocumentUpdatesInput>(
+      this.workspace,
+      { type: 'document.updates', rootId },
+      rootId + '.document.updates',
+      this.syncHandlers.documentUpdates
+    );
+  }
+
+  private createRecordActivityStream(rootId: string) {
+    return new Synchronizer<SyncRecordActivityInput>(
+      this.workspace,
+      { type: 'record.activity', rootId },
+      rootId + '.record.activity',
+      (data) => this.applyRecordActivity(data)
+    );
+  }
+
+  private async applyRecordActivity(data: SyncRecordActivityData) {
+    const fields = {
+      revision: data.revision,
+      updated_at: data.updatedAt,
+      updated_by: data.updatedBy,
+    };
+    const result = await this.workspace.database
+      .insertInto('record_activity')
+      .values({ id: data.nodeId, ...fields })
+      .onConflict((conflict) =>
+        conflict
+          .column('id')
+          .doUpdateSet(fields)
+          .where('record_activity.revision', '<', data.revision)
+      )
+      .returning('id')
+      .executeTakeFirst();
+    if (!result) return;
+    eventBus.publish({
+      type: 'record.activity.updated',
+      workspace: {
+        workspaceId: this.workspace.workspaceId,
+        userId: this.workspace.userId,
+        accountId: this.workspace.accountId,
+      },
+      document: {
+        id: data.nodeId,
+        createdAt: data.updatedAt,
+        createdBy: data.updatedBy,
+        updatedAt: data.updatedAt,
+        updatedBy: data.updatedBy,
+      },
+    });
+  }
+
+  private async refreshDocumentSync() {
+    if (this.workspace.syncOpenDocuments) {
+      for (const [rootId, root] of this.rootSynchronizers) {
+        root.documentUpdates?.destroy();
+        root.documentUpdates = undefined;
+        if (!root.recordActivity) {
+          root.recordActivity = this.createRecordActivityStream(rootId);
+          await root.recordActivity.init();
+        }
+      }
+      for (const [id, lease] of this.openDocuments)
+        await this.startDocumentStream(id, lease);
+    } else if (this.syncLegacyDocuments) {
+      for (const lease of this.openDocuments.values()) {
+        const stream = lease.stream;
+        lease.stream = undefined;
+        await stream?.close();
+      }
+      for (const [rootId, root] of this.rootSynchronizers) {
+        root.recordActivity?.destroy();
+        root.recordActivity = undefined;
+        if (root.documentUpdates) continue;
+        root.documentUpdates = this.createLegacyDocumentStream(rootId);
+        await root.documentUpdates.init();
+      }
+    }
+  }
+
+  public async openDocument(documentId: string): Promise<void> {
+    if (
+      this.workspace.account.app.meta.type !== 'web' ||
+      this.workspace.readOnDemand
+    )
+      return;
+    const existing = this.openDocuments.get(documentId);
+    if (existing && !existing.closing) return;
+    const lease: OpenDocument = {};
+    this.openDocuments.set(documentId, lease);
+    await this.startDocumentStream(documentId, lease);
+  }
+
+  private async startDocumentStream(documentId: string, lease: OpenDocument) {
+    if (
+      !this.workspace.syncOpenDocuments ||
+      lease.opening ||
+      lease.closing ||
+      lease.stream
+    )
+      return;
+    lease.opening = true;
+    try {
+      const node = await this.workspace.database
+        .selectFrom('nodes')
+        .select('root_id')
+        .where('id', '=', documentId)
+        .executeTakeFirst();
+      if (this.openDocuments.get(documentId) !== lease || lease.closing) return;
+      if (!node) {
+        this.openDocuments.delete(documentId);
+        return;
+      }
+      await this.workspace.database
+        .updateTable('documents')
+        .set({ last_opened_at: new Date().toISOString() })
+        .where('id', '=', documentId)
+        .execute();
+      if (this.openDocuments.get(documentId) !== lease || lease.closing) return;
+      if (!this.workspace.syncOpenDocuments) return;
+      lease.rootId = node.root_id;
+      lease.stream = new Synchronizer<SyncOpenDocumentUpdatesInput>(
+        this.workspace,
+        { type: 'document.scoped.updates', rootId: node.root_id, documentId },
+        '',
+        this.syncHandlers.documentUpdates
+      );
+      await lease.stream.init();
+    } catch (error) {
+      lease.stream?.destroy();
+      if (this.openDocuments.get(documentId) === lease)
+        this.openDocuments.delete(documentId);
+      throw error;
+    } finally {
+      lease.opening = false;
+    }
+  }
+
+  public async closeDocument(documentId: string): Promise<void> {
+    const lease = this.openDocuments.get(documentId);
+    if (!lease || lease.closing) return;
+    lease.closing = true;
+    try {
+      await lease.stream?.close();
+      await this.workspace.database
+        .updateTable('documents')
+        .set({ last_opened_at: new Date().toISOString() })
+        .where('id', '=', documentId)
+        .execute();
+    } finally {
+      if (this.openDocuments.get(documentId) === lease)
+        this.openDocuments.delete(documentId);
+    }
+  }
+
+  public async trimDocumentCache(): Promise<void> {
+    if (!this.workspace.syncOpenDocuments) return;
+    const db = this.workspace.database;
+    const pending = db
+      .selectFrom('mutations')
+      .select(sql<string>`json_extract(data, '$.documentId')`.as('document_id'))
+      .where('type', '=', 'document.update')
+      .where(sql`json_extract(data, '$.documentId')`, 'is not', null);
+    const candidates = db
+      .selectFrom('documents as doc')
+      .leftJoin('document_states as state', 'state.id', 'doc.id')
+      .leftJoin('document_texts as text', 'text.id', 'doc.id')
+      .select([
+        'doc.id',
+        sql<number>`coalesce(length(state.state), 0)
+          + length(cast(doc.content as blob))
+          + coalesce(length(cast(text.text as blob)), 0)`.as('bytes'),
+        sql<string>`coalesce(doc.last_opened_at, doc.updated_at, doc.created_at)`.as(
+          'recent'
+        ),
+      ])
+      .where('doc.id', 'not in', pending)
+      .$if(this.openDocuments.size > 0, (query) =>
+        query.where('doc.id', 'not in', [...this.openDocuments.keys()])
+      );
+    const evictions = await db
+      .with('candidates', () => candidates)
+      .with('ranked', (query) =>
+        query
+          .selectFrom('candidates')
+          .select([
+            'id',
+            sql<number>`row_number() over (order by recent desc, id desc)`.as(
+              'position'
+            ),
+            sql<number>`sum(bytes) over (order by recent desc, id desc)`.as(
+              'cumulative_bytes'
+            ),
+          ])
+      )
+      .selectFrom('ranked')
+      .select('id')
+      .where((eb) =>
+        eb.or([
+          eb('position', '>', 128),
+          eb('cumulative_bytes', '>', 32 * 1024 * 1024),
+        ])
+      )
+      .execute();
+
+    for (let i = 0; i < evictions.length; i += 256) {
+      await db.transaction().execute(async (trx) => {
+        const ids = evictions
+          .slice(i, i + 256)
+          .map(({ id }) => id)
+          .filter((id) => !this.openDocuments.has(id));
+        if (!ids.length) return;
+        const removed = await trx
+          .deleteFrom('documents')
+          .where('id', 'in', ids)
+          .where('id', 'not in', pending)
+          .returning('id')
+          .execute();
+        if (!removed.length) return;
+        const removedIds = removed.map(({ id }) => id);
+        await trx
+          .deleteFrom('document_states')
+          .where('id', 'in', removedIds)
+          .execute();
+        await trx
+          .deleteFrom('document_texts')
+          .where('id', 'in', removedIds)
+          .execute();
+        await trx
+          .deleteFrom('document_updates')
+          .where('document_id', 'in', removedIds)
+          .execute();
+        // A legacy client must replay these documents if it uses this database again.
+        await trx
+          .deleteFrom('cursors')
+          .where('key', 'like', '%.document.updates')
+          .execute();
+      });
+    }
+  }
+
   public async revokeRoot(rootId: string): Promise<void> {
+    for (const [id, lease] of this.openDocuments) {
+      if (lease.rootId !== rootId) continue;
+      const stream = lease.stream;
+      lease.stream = undefined;
+      lease.rootId = undefined;
+      await stream?.close();
+      if (this.openDocuments.get(id) === lease && lease.closing)
+        this.openDocuments.delete(id);
+    }
     const synchronizers = this.rootSynchronizers.get(rootId);
     if (!synchronizers) return;
     this.rootSynchronizers.delete(rootId);
     await Promise.all(
-      Object.values(synchronizers).map((synchronizer) => synchronizer.delete())
+      Object.values(synchronizers).map((synchronizer) => synchronizer?.delete())
     );
   }
 

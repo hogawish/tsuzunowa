@@ -1,9 +1,10 @@
 import {
   SynchronizerOutputMessage,
   SyncDocumentUpdatesInput,
+  SyncOpenDocumentUpdatesInput,
   SyncDocumentUpdateData,
 } from '@colanode/core';
-import { encodeState } from '@colanode/crdt';
+import { encodeState, mergeUpdates } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { SelectDocumentUpdate } from '@colanode/server/data/schema';
 import { createLogger } from '@colanode/server/lib/logger';
@@ -12,8 +13,16 @@ import { Event } from '@colanode/server/types/events';
 
 const logger = createLogger('document-update-synchronizer');
 
-export class DocumentUpdateSynchronizer extends BaseSynchronizer<SyncDocumentUpdatesInput> {
-  public async fetchData(): Promise<SynchronizerOutputMessage<SyncDocumentUpdatesInput> | null> {
+export class DocumentUpdateSynchronizer<
+  T extends SyncDocumentUpdatesInput | SyncOpenDocumentUpdatesInput,
+> extends BaseSynchronizer<T> {
+  private get documentId() {
+    return this.input.type === 'document.scoped.updates'
+      ? this.input.documentId
+      : undefined;
+  }
+
+  public async fetchData(): Promise<SynchronizerOutputMessage<T> | null> {
     const documentUpdates = await this.fetchDocumentUpdates();
     if (documentUpdates.length === 0) {
       return null;
@@ -24,7 +33,7 @@ export class DocumentUpdateSynchronizer extends BaseSynchronizer<SyncDocumentUpd
 
   public async fetchDataFromEvent(
     event: Event
-  ): Promise<SynchronizerOutputMessage<SyncDocumentUpdatesInput> | null> {
+  ): Promise<SynchronizerOutputMessage<T> | null> {
     if (!this.shouldFetch(event)) {
       return null;
     }
@@ -45,16 +54,39 @@ export class DocumentUpdateSynchronizer extends BaseSynchronizer<SyncDocumentUpd
     this.status = 'fetching';
 
     try {
-      const documentUpdates = await database
+      const documentId = this.documentId;
+      let query = database
         .selectFrom('document_updates')
         .selectAll()
         .where('root_id', '=', this.input.rootId)
         .where('revision', '>', this.cursor)
-        .orderBy('revision', 'asc')
-        .limit(100)
-        .execute();
+        .orderBy('revision', 'asc');
+      if (documentId) {
+        query = query
+          .where('document_id', '=', documentId)
+          .where('workspace_id', '=', this.user.workspaceId);
+      }
+      if (!documentId || this.cursor !== '0')
+        return await query.limit(100).execute();
 
-      return documentUpdates;
+      // The initial CRDT state and its delta cursor share the same SQL snapshot.
+      const updates = await query.execute();
+      const latest = updates.at(-1);
+      if (!latest || updates.length === 1) return updates;
+      return [
+        {
+          ...latest,
+          data: Buffer.from(mergeUpdates(updates.map((update) => update.data))),
+          merged_updates: updates.flatMap((update) => [
+            {
+              id: update.id,
+              createdAt: update.created_at.toISOString(),
+              createdBy: update.created_by,
+            },
+            ...(update.merged_updates ?? []),
+          ]),
+        },
+      ];
     } catch (error) {
       logger.error(error, 'Error fetching document updates for sync');
     } finally {
@@ -66,7 +98,7 @@ export class DocumentUpdateSynchronizer extends BaseSynchronizer<SyncDocumentUpd
 
   private buildMessage(
     unsyncedDocumentUpdates: SelectDocumentUpdate[]
-  ): SynchronizerOutputMessage<SyncDocumentUpdatesInput> {
+  ): SynchronizerOutputMessage<T> {
     const items: SyncDocumentUpdateData[] = unsyncedDocumentUpdates.map(
       (documentUpdate) => ({
         id: documentUpdate.id,
@@ -95,7 +127,10 @@ export class DocumentUpdateSynchronizer extends BaseSynchronizer<SyncDocumentUpd
   private shouldFetch(event: Event) {
     if (
       event.type === 'document.update.created' &&
-      event.rootId === this.input.rootId
+      event.rootId === this.input.rootId &&
+      (!this.documentId ||
+        (event.documentId === this.documentId &&
+          event.workspaceId === this.user.workspaceId))
     ) {
       return true;
     }
