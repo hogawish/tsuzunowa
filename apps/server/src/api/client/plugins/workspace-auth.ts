@@ -12,6 +12,10 @@ import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import { WorkspaceContext } from '@colanode/server/types/api';
 
 declare module 'fastify' {
+  interface FastifyContextConfig {
+    deferWorkspaceGroupRoles?: boolean;
+  }
+
   interface FastifyRequest {
     workspace: WorkspaceContext;
   }
@@ -75,10 +79,9 @@ const workspaceAuthenticatorCallback: FastifyPluginCallback = (
         id: workspace.user_id,
         accountId: request.account.id,
         role: workspace.user_role as WorkspaceRole,
-        groupRoles: await getUserSpaceGroupRoles(
-          workspaceId,
-          workspace.user_id
-        ),
+        groupRoles: request.routeOptions.config.deferWorkspaceGroupRoles
+          ? {}
+          : await getUserSpaceGroupRoles(workspaceId, workspace.user_id),
       },
     };
 

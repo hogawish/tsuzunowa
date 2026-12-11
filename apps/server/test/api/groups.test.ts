@@ -13,8 +13,10 @@ import {
   WorkspaceStatus,
   FileStatus,
   getNodeModel,
+  MutationStatus,
+  richTextContentSchema,
+  type SynchronizerInputMessage,
 } from '@colanode/core';
-import type { SynchronizerInputMessage } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { createDocument } from '@colanode/server/lib/documents';
@@ -207,12 +209,54 @@ describe('workspace groups', () => {
       return { response, nodeId };
     };
     expect((await createChild()).response.json().results[0].status).toBe(403);
+    const document = new YDoc();
+    const blockId = generateId(IdType.Block);
+    const delta = document.update(richTextContentSchema, {
+      type: 'rich_text',
+      blocks: {
+        [blockId]: {
+          id: blockId,
+          parentId: page,
+          index: 'a0',
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'Group editor body' }],
+        },
+      },
+    });
+    expect(delta).not.toBeNull();
+    const submitBody = async () => {
+      const createdAt = new Date().toISOString();
+      const response = await app.inject({
+        method: 'POST',
+        url: `${f.base}/mutations/`,
+        headers: f.memberHeaders,
+        payload: {
+          mutations: [
+            {
+              id: generateId(IdType.Mutation),
+              type: 'document.update',
+              createdAt,
+              data: {
+                documentId: page,
+                updateId: generateId(IdType.Update),
+                createdAt,
+                data: encodeState(delta!),
+              },
+            },
+          ],
+        },
+      });
+      expect(response.statusCode, response.body).toBe(200);
+      return response.json().results[0].status;
+    };
+    expect(await submitBody()).toBe(MutationStatus.FORBIDDEN);
     await f.manage({
       action: 'grant.set',
       groupId,
       targetId: space,
       role: 'editor',
     });
+    expect(await submitBody()).toBe(MutationStatus.OK);
     const created = await createChild();
     expect(created.response.statusCode, created.response.body).toBe(200);
     expect(created.response.json().results[0].status).toBe(201);
