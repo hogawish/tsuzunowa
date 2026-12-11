@@ -56,7 +56,7 @@ export const Document = ({ node, canEdit, autoFocus }: DocumentProps) => {
 
   return (
     <>
-      {outboxQuery.data && (
+      {outboxQuery.data === true && (
         <p role="status" className="text-sm text-muted-foreground">
           Changes are on this device and waiting to sync.
         </p>
