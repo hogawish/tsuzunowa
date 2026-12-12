@@ -1,5 +1,5 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { useEffect, useRef } from 'react';
+import { QueryClientProvider } from '@tanstack/react-query';
+import { useEffect, useState } from 'react';
 import { DndProvider } from 'react-dnd';
 import { toast } from 'sonner';
 
@@ -8,14 +8,16 @@ import { AppProvider } from '@colanode/ui/components/app/app-provider';
 import { Toaster } from '@colanode/ui/components/ui/sonner';
 import { TooltipProvider } from '@colanode/ui/components/ui/tooltip';
 import { HTML5Backend } from '@colanode/ui/lib/dnd-backend';
-import { buildQueryClient } from '@colanode/ui/lib/query';
+import { buildQueryClient, connectQueryClient } from '@colanode/ui/lib/query';
 
 interface AppProps {
   type: AppType;
 }
 
 export const App = ({ type }: AppProps) => {
-  const queryClientRef = useRef<QueryClient>(buildQueryClient());
+  const [queryClient] = useState(buildQueryClient);
+
+  useEffect(() => connectQueryClient(queryClient), [queryClient]);
 
   useEffect(() => {
     const subscription = window.eventBus.subscribe((event) => {
@@ -33,7 +35,7 @@ export const App = ({ type }: AppProps) => {
   }, []);
 
   return (
-    <QueryClientProvider client={queryClientRef.current}>
+    <QueryClientProvider client={queryClient}>
       <DndProvider backend={HTML5Backend}>
         <TooltipProvider>
           <AppProvider type={type} />
