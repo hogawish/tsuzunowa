@@ -122,6 +122,51 @@ test('pairs a flat CSV row through its database HTML and retains title-only page
   );
 });
 
+test('restores a flat ZIP page tree and leaves ambiguous or circular links as references', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const file = (name: string, digit: string) => `${name} ${id(digit)}.html`;
+  const link = (name: string, digit: string, blockDigit = digit) =>
+    `<figure class="link-to-page" id="${id(blockDigit)}"><a href="${encodeURIComponent(file(name, digit))}">${name}</a></figure>`;
+  await planZipRows(
+    {
+      'Home.html': page(link('Team', '1') + link('Unclear', '4')),
+      [file('Team', '1')]: page(
+        link('Guide', '2') + link('Reference', '3', '8')
+      ),
+      [file('Guide', '2')]: page('<p>Guide body</p>'),
+      [file('Reference', '3')]: page(link('Unclear', '4')),
+      [file('Unclear', '4')]: page('<p>Conflicting parents</p>'),
+      [file('Loop A', '5')]: page(link('Loop B', '6')),
+      [file('Loop B', '6')]: page(link('Loop A', '5')),
+    },
+    (summary, fetch, body) => {
+      const home = fetch('Home.html')!;
+      const team = fetch(file('Team', '1'))!;
+      const guide = fetch(file('Guide', '2'))!;
+      const reference = fetch(file('Reference', '3'))!;
+      assert.equal(home.parent_id, summary.rootId);
+      assert.equal(team.parent_id, home.id);
+      assert.equal(guide.parent_id, team.id);
+      assert.equal(reference.parent_id, summary.rootId);
+      assert(body(team).includes('/workspaceid/' + reference.id));
+      for (const [name, digit] of [
+        ['Unclear', '4'],
+        ['Loop A', '5'],
+        ['Loop B', '6'],
+      ] as const)
+        assert.equal(fetch(file(name, digit))!.parent_id, summary.rootId);
+      assert(
+        summary.warnings.some((warning) =>
+          warning.includes('conflicting parent')
+        )
+      );
+      assert(
+        summary.warnings.some((warning) => warning.includes('Circular Notion'))
+      );
+    }
+  );
+});
+
 test('leaves ambiguous names and competing CSV claims unpaired', async () => {
   const first = 'Shared aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html';
   const second = 'Shared bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html';

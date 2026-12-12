@@ -15,6 +15,15 @@ export const cleanName = (path: string) =>
 export const stem = (path: string) => path.replace(/\.(html?|md|csv)$/i, '');
 export const dir = (path: string) => path.slice(0, path.lastIndexOf('/') + 1);
 
+export function notionId(value: string) {
+  return value
+    .match(
+      /(?:^|[- \x2F])([0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i
+    )?.[1]
+    ?.replaceAll('-', '')
+    .toLowerCase();
+}
+
 // Archive paths never become filesystem paths. Reject aliases before unzip so
 // traversal, duplicate names and oversized entries cannot bypass the preview.
 export const archivePath = (path: string) => {
@@ -125,6 +134,84 @@ type NotionPageReference = {
   kind: 'page' | 'database' | 'record';
   parent?: string;
 };
+
+// A child's block ID equals the actual page ID. Ordinary links to pages
+// have their own block ID, including when they use the same figure class.
+export function readNotionChildPaths(body: DocumentFragment, path: string) {
+  const children = new Set<string>();
+  for (const figure of body.querySelectorAll('figure.link-to-page[id]')) {
+    const links = figure.querySelectorAll(':scope > a[href]');
+    if (links.length !== 1) continue;
+    const href = links[0]!.getAttribute('href')!;
+    if (/[?#]/.test(href)) continue;
+    const target = localPath(path, href);
+    if (
+      target &&
+      /\.(?:html?|md|csv)$/i.test(target) &&
+      notionId(stem(target)) === figure.id.replaceAll('-', '').toLowerCase()
+    ) {
+      children.add(target);
+    }
+  }
+  return [...children];
+}
+
+export function restoreNotionChildParents(
+  childPaths: ReadonlyMap<string, readonly string[]>,
+  byPath: ReadonlyMap<string, NotionPageReference>,
+  warnings: Set<string>
+) {
+  const parents = new Map<string, string | null>();
+  for (const [source, targets] of childPaths) {
+    if (byPath.get(source)?.kind !== 'page') continue;
+    for (const path of targets) {
+      const child = byPath.get(path);
+      if (
+        !child ||
+        child.path === source ||
+        child.parent ||
+        child.kind === 'record'
+      )
+        continue;
+      const previous = parents.get(child.path);
+      if (previous === undefined || previous === source) {
+        parents.set(child.path, source);
+      } else {
+        parents.set(child.path, null);
+        warnings.add(
+          'A Notion page had conflicting parent links; it was kept at the import root.'
+        );
+      }
+    }
+  }
+
+  const checked = new Set<string>();
+  const parentOf = (path: string) =>
+    byPath.get(path)?.parent ?? parents.get(path);
+  for (const child of parents.keys()) {
+    const path = new Set<string>();
+    let current: string | null | undefined = child;
+    while (current && !checked.has(current) && !path.has(current)) {
+      path.add(current);
+      current = parentOf(current);
+    }
+    if (current && path.has(current)) {
+      // Drop inferred edges in the cycle. The archive's existing hierarchy
+      // and any incoming chain leading to it can still be imported.
+      let cycleNode = current;
+      do {
+        const next = parentOf(cycleNode)!;
+        parents.delete(cycleNode);
+        cycleNode = next;
+      } while (cycleNode !== current);
+      warnings.add('Circular Notion parent links were left as references.');
+    }
+    for (const item of path) checked.add(item);
+  }
+  for (const [child, parent] of parents) {
+    if (parent) byPath.get(child)!.parent = parent;
+  }
+}
 
 export function readNotionBlocks({
   document,

@@ -6,6 +6,11 @@ the original ZIP. The CLI reads ZIP64 and Notion's ZIP-only envelopes, indexes
 the whole tree, and transfers nodes and files in bounded batches. It needs no
 Notion connection and does not send the source to an AI service.
 
+Keep **Create folders for subpages** on when possible. In a flat HTML export,
+the importer can recover a parent when a child-page block identifies the
+exact exported page by its Notion ID. Pages whose ownership cannot be
+established remain under the import root.
+
 The CLI is a preview for self-hosted Tsuzunowa. Start with a private test
 destination and an account that can edit its saved parent page. Confirm who
 can read that destination before applying. The CLI uses normal Tsuzunowa

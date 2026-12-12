@@ -15,9 +15,12 @@ import {
   cleanName,
   dir,
   localPath,
+  notionId,
   parseNotionCsv,
   parseNotionDocument,
   readNotionBlocks,
+  readNotionChildPaths,
+  restoreNotionChildParents,
   scanNotionAttachments,
   stem,
 } from '../../packages/ui/src/lib/notion-import-html';
@@ -129,15 +132,6 @@ function readCollections(fragment: DocumentFragment): Collection[] {
   });
 }
 
-function notionId(value: string) {
-  return value
-    .match(
-      /(?:^|[- \x2F])([0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i
-    )?.[1]
-    ?.replaceAll('-', '')
-    .toLowerCase();
-}
-
 function linkedNotionId(href: string) {
   try {
     const url = new URL(href);
@@ -235,6 +229,7 @@ async function planWithDocument(
     warnings: [],
   };
   const items = new Map<string, Item>();
+  const childPaths = new Map<string, string[]>();
   const explicitAttachments = new Set<string>();
   const oversizedPaths = new Set<string>();
 
@@ -244,6 +239,8 @@ async function planWithDocument(
     for (const target of scanNotionAttachments(document, path, text))
       explicitAttachments.add(target);
     const { title, fragment } = parseNotionDocument(document, path, text);
+    const children = readNotionChildPaths(fragment, path);
+    if (children.length) childPaths.set(path, children);
     items.set(path, {
       id: '',
       path,
@@ -494,6 +491,7 @@ async function planWithDocument(
   }
 
   const byPath = new Map([...items, ...aliases]);
+  restoreNotionChildParents(childPaths, byPath, warnings);
   const fieldIds = new Map<string, string[]>();
   const visited = new Set<string>();
   const visiting = new Set<string>();
