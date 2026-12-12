@@ -13,6 +13,30 @@ import DedicatedWorker from '@colanode/web/workers/dedicated?worker';
 
 const root = createRoot(document.getElementById('root') as HTMLElement);
 
+async function waitForWorker<T>(
+  request: () => Promise<T>,
+  onTimeout: () => void
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      request(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          onTimeout();
+          reject(
+            new Error(
+              'The local database did not respond. Try the request again.'
+            )
+          );
+        }, 30_000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const initializeApp = async () => {
   root.render(<AppLoading />);
   const isMobile = isMobileDevice();
@@ -28,11 +52,36 @@ const initializeApp = async () => {
   }
 
   const worker = new DedicatedWorker();
-  const showStartupError = () => root.render(<AppStartupError />);
+  let workerFailed = false;
+  const showStartupError = () => {
+    if (workerFailed) return;
+    workerFailed = true;
+    worker.terminate();
+    root.render(<AppStartupError />);
+  };
+  const checkOwner = () => {
+    void navigator.locks
+      .query()
+      .then(({ held, pending }) => {
+        const ownerExpected = [...(held ?? []), ...(pending ?? [])].some(
+          ({ name }) => name === 'colanode'
+        );
+        if (!ownerExpected) showStartupError();
+      })
+      .catch(() => {
+        // The deadline still rejects the read if lock inspection is unavailable.
+      });
+  };
   worker.addEventListener('error', showStartupError);
   worker.addEventListener('messageerror', showStartupError);
+  worker.addEventListener('message', (event) => {
+    if (event.data?.type === 'local_database_worker_failed') showStartupError();
+  });
   const workerApi = Comlink.wrap<ColanodeWorkerApi>(worker);
-  const windowId = await workerApi.getWindowId();
+  const windowId = await waitForWorker(
+    () => workerApi.getWindowId(),
+    showStartupError
+  );
   window.addEventListener('pagehide', (event) => {
     if (event.persisted) return;
     const broadcast = new BroadcastChannel('colanode');
@@ -52,10 +101,16 @@ const initializeApp = async () => {
       return workerApi.executeMutation(input);
     },
     executeQuery: async (input) => {
-      return workerApi.executeQuery(input);
+      return waitForWorker(
+        async () => workerApi.executeQuery(input),
+        checkOwner
+      );
     },
     executeQueryAndSubscribe: async (key, input) => {
-      return workerApi.executeQueryAndSubscribe(key, input);
+      return waitForWorker(
+        async () => workerApi.executeQueryAndSubscribe(key, input),
+        checkOwner
+      );
     },
     saveTempFile: async (file) => {
       return workerApi.saveTempFile(file);

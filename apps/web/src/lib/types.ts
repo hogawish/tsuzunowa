@@ -44,12 +44,14 @@ export type BroadcastInitResultMessage = {
 
 export type BroadcastMutationMessage = {
   type: 'mutation';
+  leaderId?: string;
   mutationId: string;
   input: MutationInput;
 };
 
 export type BroadcastMutationResultMessage = {
   type: 'mutation_result';
+  leaderId?: string;
   mutationId: string;
   result: MutationResult<MutationInput>;
 };
@@ -109,12 +111,13 @@ export type BroadcastMessage =
   | BroadcastQueryAndSubscribeResultMessage
   | BroadcastQueryUnsubscribeMessage
   | BroadcastEventMessage
+  | { type: 'request_error'; requestId: string; leaderId: string }
   | { type: 'window.closed'; windowId: string };
 
 export type PendingInit = {
   type: 'init';
   resolve: (result: AppInitOutput) => void;
-  reject: (error: string) => void;
+  reject: (error: Error) => void;
 };
 
 export type PendingQuery = {
@@ -122,7 +125,7 @@ export type PendingQuery = {
   queryId: string;
   input: QueryInput;
   resolve: (result: QueryMap[QueryInput['type']]['output']) => void;
-  reject: (error: string) => void;
+  reject: (error: Error) => void;
 };
 
 export type PendingQueryAndSubscribe = {
@@ -132,7 +135,7 @@ export type PendingQueryAndSubscribe = {
   windowId: string;
   input: QueryInput;
   resolve: (result: QueryMap[QueryInput['type']]['output']) => void;
-  reject: (error: string) => void;
+  reject: (error: Error) => void;
 };
 
 export type PendingMutation = {
@@ -140,7 +143,7 @@ export type PendingMutation = {
   mutationId: string;
   input: MutationInput;
   resolve: (result: MutationResult<MutationInput>) => void;
-  reject: (error: string) => void;
+  reject: (error: Error) => void;
 };
 
 export type PendingPromise =
