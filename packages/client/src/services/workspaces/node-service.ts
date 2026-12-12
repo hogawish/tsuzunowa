@@ -754,6 +754,7 @@ export class NodeService {
   }
 
   public async syncServerNodeUpdate(update: SyncNodeUpdateData) {
+    let lastError: unknown;
     for (let count = 0; count < UPDATE_RETRIES_LIMIT; count++) {
       try {
         const existingNode = await this.workspace.database
@@ -774,9 +775,12 @@ export class NodeService {
           }
         }
       } catch (error) {
+        lastError = error;
         debug(`Failed to update node ${update.id}: ${error}`);
       }
     }
+    // The synchronizer checkpoints only the successfully applied prefix.
+    throw new Error('Node update retries exhausted.', { cause: lastError });
   }
 
   private async tryCreateServerNode(
