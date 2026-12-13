@@ -4,6 +4,8 @@ import { isAbsolute } from 'node:path';
 
 import { z } from 'zod/v4';
 
+import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
+
 import { withArchive, zipHash } from './archive';
 import { meta, putMeta, withCheckpoint } from './checkpoint';
 import { buildPlan, type PlanSummary } from './plan';
@@ -140,13 +142,57 @@ async function main() {
         );
     }
 
+    const report = (
+      plan: PlanSummary,
+      phase: 'plan' | 'verify',
+      sha256: string
+    ) =>
+      writeMigrationReport(output, {
+        phase,
+        status:
+          phase === 'verify'
+            ? 'verified'
+            : plan.blockedDocuments
+              ? 'blocked'
+              : 'planned',
+        mode: 'zip',
+        runner: 'bulk',
+        source: { sha256 },
+        destination: {
+          workspaceId: target.workspaceId,
+          parentId: target.parentId,
+          ...(phase === 'verify' && { rootId: plan.rootId }),
+        },
+        counts: {
+          pages: plan.pages,
+          databases: plan.databases,
+          records: plan.records,
+          attachments: plan.attachments,
+        },
+        differences: [
+          ...plan.oversizedFiles.map(({ path }) => ({
+            code: 'oversized-attachment',
+            source: { path },
+          })),
+          ...plan.largeDocuments
+            .filter(({ status }) => status === 'blocked')
+            .map(({ path }) => ({
+              code: 'blocked-document',
+              source: { path },
+            })),
+          ...plan.warnings.map((message) => ({ code: 'zip-warning', message })),
+        ],
+      });
+
     if (action === 'plan') {
-      if (summary)
+      if (summary) {
+        await report(summary, 'plan', options.sha256);
         return write({
           phase: 'planned',
           zipSha256: options.sha256,
           ...summary,
         });
+      }
       putMeta(db, 'binding', options);
       const result = await withArchive(zip, output, limits, (archive) =>
         buildPlan(
@@ -158,6 +204,7 @@ async function main() {
           maxFileBytes
         )
       );
+      await report(result, 'plan', options.sha256);
       return write({ phase: 'planned', zipSha256: options.sha256, ...result });
     }
 
@@ -179,6 +226,7 @@ async function main() {
         verifyPlan(db, client, target, summary!.rootId)
       );
       putMeta(db, 'verification', verified);
+      await report(summary!, 'verify', saved!.sha256);
       return write({ phase: 'verified', rootId: summary!.rootId, ...verified });
     }
 

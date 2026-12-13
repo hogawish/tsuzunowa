@@ -5,6 +5,7 @@ import { mkdir, open, readFile, rename, unlink, writeFile } from 'node:fs/promis
 import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { generateNKeysBetween } from 'fractional-indexing';
+import { writeMigrationReport } from '../skills/notion-to-tsuzunowa/migration-report.mjs';
 import { API_TREE_VERSION, UNAVAILABLE_DATABASE, notionId } from './source.mjs';
 import { stableId } from './database.mjs';
 
@@ -215,7 +216,10 @@ export async function planMigration({ output, root, rootKind, target, mode, read
   const runId = previous?.runId ?? randomUUID();
   if (!previous) await saveJson(started, { runId, config });
   const complete = await existingJson(path);
-  if (complete) return planSummary(complete);
+  if (complete) {
+    await reportConnectedMigration(output, complete);
+    return planSummary(complete);
+  }
   await mkdir(join(output, 'pages'), { recursive: true, mode: 0o700 });
   const inventory = [];
   const databases = new Map();
@@ -257,6 +261,7 @@ export async function planMigration({ output, root, rootKind, target, mode, read
   const plan = { runId, config, inventory, differences, insideLinks, outsideLinks,
     ...(unavailableDatabases.size && { unavailableDatabases: [...unavailableDatabases.values()] }) };
   await saveJson(path, plan);
+  await reportConnectedMigration(output, plan);
   return planSummary(plan);
 }
 
@@ -269,6 +274,42 @@ const planSummary = (plan) => ({ pages: plan.inventory.filter(({ kind }) => !kin
   ...(plan.unavailableDatabases?.length && { unavailableDatabases: plan.unavailableDatabases.length }),
   insideLinks: plan.insideLinks, outsideLinks: plan.outsideLinks,
   differences: plan.differences, destination: pageUrl(plan.config.target, plan.config.target.parentId) });
+
+async function reportConnectedMigration(output, plan, ledger, rootId) {
+  const { mode, root, target } = plan.config;
+  const { pages, databases = 0, records = 0 } = planSummary(plan);
+  const unavailable = plan.unavailableDatabases ?? [];
+  const unavailableIds = new Set(unavailable.map(({ id }) => id));
+  const differences = ledger
+    ? ledger.flatMap(({ sourceId, sourceUrl, destinationUrl, reasons, details }) => {
+        const source = { id: sourceId, url: sourceUrl };
+        const destination = destinationUrl ? { url: destinationUrl } : undefined;
+        const include = (code) => code !== UNAVAILABLE_DATABASE ||
+          !unavailable.length || unavailableIds.has(sourceId);
+        const detailedCodes = new Set(details.map(({ code }) => code));
+        return [
+          ...details.filter(({ code }) => include(code))
+            .map(({ code, view, setting }) => ({ code, source, destination, view, setting })),
+          ...reasons.filter((code) => include(code) && !detailedCodes.has(code))
+            .map((code) => ({ code, source, destination })),
+        ];
+      })
+    : [
+        ...Object.entries(plan.differences)
+          .filter(([code]) => code !== UNAVAILABLE_DATABASE || !unavailable.length)
+          .map(([code, count]) => ({ code, count })),
+        ...unavailable.map(({ id, sourceUrl, reason }) => ({
+          code: UNAVAILABLE_DATABASE, source: { id, url: sourceUrl }, setting: reason,
+        })),
+      ];
+  await writeMigrationReport(output, {
+    mode, runner: 'connected', phase: ledger ? 'verify' : 'plan',
+    status: ledger ? 'verified' : 'planned', source: { id: root },
+    destination: { workspaceId: target.workspaceId, parentId: target.parentId,
+      rootId, url: pageUrl(target, rootId ?? target.parentId) },
+    counts: { pages, databases, records }, differences,
+  });
+}
 
 export async function migrationStatus({ output, root, rootKind, target, plugin }) {
   const [start, plan, receipt, verification] = await Promise.all(
@@ -585,6 +626,7 @@ export async function transfer({ output, root, rootKind, target, bridge, apply, 
   }
   if (verification) {
     await saveJson(join(output, 'migration-ledger.json'), ledger);
+    await reportConnectedMigration(output, plan, ledger, links[root].id);
     verification.completedAt = new Date().toISOString();
     await saveJson(verificationPath, verification);
   }
