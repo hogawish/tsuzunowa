@@ -59,6 +59,8 @@ its checkpoint. Keep the env file out of the checkout and agent context.
 
 ## Plan, apply, and verify
 
+Planning and read-back save the [local migration reports](notion-migration-report.md).
+
 ```sh
 npm run notion:bulk -w scripts -- plan /absolute/private/location/run.json
 node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts apply /absolute/private/location/run.json

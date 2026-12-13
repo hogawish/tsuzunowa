@@ -58,6 +58,11 @@ Each output directory is for one import attempt. The local receipt preserves the
 
 The script handles the ZIP and detailed receipts locally. Claude needs the compact summaries and the comparison image when layout matters.
 
+The output directory also gets `migration-report.plan.json` and
+`migration-report.verify.json` in the same format as the large ZIP, API, and
+Plugin runners. Read `differenceCounts` first, then filter `differences`
+by code or ZIP path.
+
 ## Use the migration ledger
 
 With `ledgerParentId` set, **Notion移行台帳** gets one row for each matched ordinary HTML page. The row includes the original Notion URL where available, the destination link, an automated status, and difference reasons. The temporary or existing destination pages keep their usual appearance. The skill also records the server build, skill fingerprint, and first saved body hash in the ledger.
