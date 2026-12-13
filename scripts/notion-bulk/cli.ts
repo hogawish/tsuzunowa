@@ -128,6 +128,7 @@ async function main() {
       largeDocuments: originalSummary.largeDocuments ?? [],
       oversizedFiles: originalSummary.oversizedFiles ?? [],
       rowBodyDifferences: originalSummary.rowBodyDifferences ?? [],
+      ambiguousFolderParents: originalSummary.ambiguousFolderParents ?? [],
       blockedDocuments: originalSummary.blockedDocuments ?? 0,
     };
     const saved = meta<typeof options>(db, 'binding');
@@ -174,6 +175,10 @@ async function main() {
           attachments: plan.attachments,
         },
         differences: [
+          ...plan.ambiguousFolderParents.map((path) => ({
+            code: 'folder-parent-ambiguous',
+            source: { path },
+          })),
           ...plan.rowBodyDifferences.map(({ code, path, databasePath }) => ({
             code,
             source: { path },

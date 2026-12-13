@@ -28,6 +28,10 @@ import { documentText, type ArchiveFile } from './archive';
 import { putMeta } from './checkpoint';
 import { MUTATION_LIMIT, planDocument } from './document-updates';
 import {
+  cellEvidence,
+  cyclicPaths,
+  exactFolderParent,
+  folderIndex,
   selectRowBodies,
   type Collection,
   type CsvTable,
@@ -75,9 +79,13 @@ export type PlanSummary = {
   blockedDocuments: number;
   warnings: string[];
   rowBodyDifferences: RowBodyDifference[];
+  ambiguousFolderParents: string[];
 };
 
-function readCollections(fragment: DocumentFragment): Collection[] {
+function readCollections(
+  fragment: DocumentFragment,
+  source: string
+): Collection[] {
   const tables = Array.from(
     fragment.querySelectorAll('table.collection-content')
   );
@@ -96,13 +104,19 @@ function readCollections(fragment: DocumentFragment): Collection[] {
       (row) => row.closest('table') === table
     );
     if (rows.length === 0) return [];
+    const header = Array.from(rows[0]!.cells);
+    const spans = (cell: HTMLTableCellElement) =>
+      cell.rowSpan !== 1 || cell.colSpan !== 1;
+    const simpleHeader = !header.some(spans);
+    let rowGroup: HTMLElement | null = null;
+    let spanEnd = 0;
     return [
       {
         index,
         standalone,
         name: table.querySelector('caption')?.textContent?.trim() || '',
         ownerId: notionId(table.closest('[id]')?.id ?? ''),
-        widths: Array.from(rows[0]!.querySelectorAll('th,td')).map((cell) => {
+        widths: header.map((cell) => {
           const value =
             cell
               .getAttribute('style')
@@ -111,22 +125,30 @@ function readCollections(fragment: DocumentFragment): Collection[] {
           const width = Number(value);
           return width >= 60 && width <= 1600 ? width : undefined;
         }),
-        rows: rows.map((row) => {
-          const titleCell = row.cells[0];
-          const titleLinks = titleCell?.querySelectorAll('a[href]');
-          const titleLink =
-            titleLinks?.length === 1 ? titleLinks[0] : undefined;
+        rows: rows.map((row, position) => {
+          if (row.parentElement !== rowGroup) {
+            rowGroup = row.parentElement;
+            spanEnd = 0;
+          }
+          const cells = Array.from(row.cells);
+          const aligned =
+            simpleHeader &&
+            position >= spanEnd &&
+            cells.length === header.length &&
+            !cells.some(spans);
+          for (const cell of cells) {
+            if (cell.rowSpan !== 1)
+              spanEnd = Math.max(
+                spanEnd,
+                cell.rowSpan === 0 ? Infinity : position + cell.rowSpan
+              );
+          }
           return {
-            values: Array.from(
-              row.querySelectorAll('th,td'),
-              (cell) => cell.textContent?.trim() ?? ''
-            ),
+            values: cells.map((cell) => cell.textContent?.trim() ?? ''),
+            ...(aligned && {
+              evidence: cells.map((cell) => cellEvidence(cell, source)),
+            }),
             notionId: notionId(row.id),
-            titleHref:
-              titleLink &&
-              titleLink.textContent?.trim() === titleCell?.textContent?.trim()
-                ? (titleLink.getAttribute('href') ?? undefined)
-                : undefined,
           };
         }),
       },
@@ -230,6 +252,7 @@ async function planWithDocument(
     blockedDocuments: 0,
     warnings: [],
     rowBodyDifferences: [],
+    ambiguousFolderParents: [],
   };
   const items = new Map<string, Item>();
   const childPaths = new Map<string, string[]>();
@@ -250,7 +273,7 @@ async function planWithDocument(
       name: title,
       kind: 'page',
       html: path,
-      collections: readCollections(fragment),
+      collections: readCollections(fragment, path),
     });
   }
   for (const path of explicitAttachments) items.delete(path);
@@ -298,11 +321,13 @@ async function planWithDocument(
   }
 
   // Gather and resolve every body claim before changing any item to a record.
+  const folders = folderIndex(items);
   const { bodies, references, differences } = selectRowBodies(
     items,
     csvTables,
     childPaths,
-    resolveBodyReference
+    resolveBodyReference,
+    folders
   );
   totals.rowBodyDifferences = differences;
   const heldBodies = new Set(differences.map(({ path }) => path));
@@ -334,7 +359,10 @@ async function planWithDocument(
         id: '',
         path: database.path + '#row-' + index,
         kind: 'record',
-        name: row.values[0] || 'Untitled',
+        name:
+          row.values[0] ||
+          items.get(references.get(row) ?? '')?.name ||
+          'Untitled',
         linkedBody: references.get(row),
       };
       if (csvPath && !matched) unpairedCsvRows++;
@@ -379,12 +407,8 @@ async function planWithDocument(
   }
 
   if (!items.size) throw new Error('No documents found in the archive.');
-  const structural = new Map(
-    [...items.values()]
-      .filter((item) => item.html === item.path)
-      .map((item) => [stem(item.path), item])
-  );
   const notionPages = new Map<string, Item>();
+  const ambiguousFolders = new Set<string>();
   for (const item of items.values()) {
     item.id = generateId(
       item.kind === 'page'
@@ -401,22 +425,13 @@ async function planWithDocument(
       notionPages.set(linkId, item);
     }
     if (!item.parent) {
-      for (
-        let prefix = dir(item.path);
-        prefix;
-        prefix = dir(prefix.slice(0, -1))
-      ) {
-        const candidate = structural.get(prefix.slice(0, -1));
-        if (!candidate || candidate === item) continue;
-        if (candidate.kind === 'database' && item.kind === 'page') {
-          warnings.add(
-            'An unmatched DB row body was retained as a separate page.'
-          );
-          continue;
-        }
-        item.parent = candidate.path;
-        break;
-      }
+      const candidate = exactFolderParent(item.path, folders);
+      if (candidate === null) ambiguousFolders.add(item.path);
+      else if (candidate?.kind === 'database')
+        warnings.add(
+          'An unmatched DB row body was retained as a separate page.'
+        );
+      else if (candidate) item.parent = candidate.path;
     }
   }
   for (const item of items.values()) {
@@ -426,6 +441,42 @@ async function planWithDocument(
 
   const byPath = new Map([...items, ...aliases]);
   restoreNotionChildParents(childPaths, byPath, warnings);
+  const linked = new Map<string, Set<string>>();
+  for (const [source, targets] of childPaths) {
+    if (!items.has(source)) continue;
+    for (const path of targets) {
+      const target = byPath.get(path)?.path ?? path;
+      const parents = linked.get(target) ?? new Set<string>();
+      parents.add(source);
+      linked.set(target, parents);
+    }
+  }
+  const proposed = new Map<string, string>();
+  // Only use the immediate folder as a fallback. Never bypass an
+  // unmatched database or override a rejected child link.
+  for (const item of items.values()) {
+    if (item.parent || heldBodies.has(item.path)) continue;
+    const folder = dir(item.path).slice(0, -1);
+    if (!folder || folders.exact.has(folder)) continue;
+    const owner = folders.shortened.get(folder);
+    if (!owner || owner.kind === 'database') continue;
+    // A record may also contain a link-to-page block. Require agreement.
+    const sources = linked.get(item.path);
+    if (sources && (sources.size !== 1 || !sources.has(owner.path))) continue;
+    proposed.set(item.path, owner.path);
+  }
+  const cycles = cyclicPaths(
+    proposed.keys(),
+    (path) => items.get(path)?.parent ?? proposed.get(path)
+  );
+  for (const [child, parent] of proposed) {
+    if (cycles.has(child))
+      warnings.add('Skipped a cyclic Notion folder relationship.');
+    else items.get(child)!.parent = parent;
+  }
+  totals.ambiguousFolderParents = [...ambiguousFolders]
+    .filter((path) => !items.get(path)?.parent)
+    .sort();
   const fieldIds = new Map<string, string[]>();
   const visited = new Set<string>();
   const visiting = new Set<string>();
