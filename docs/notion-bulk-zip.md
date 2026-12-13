@@ -214,6 +214,23 @@ The planner then looks for an explicit body reference or a unique CSV row with
 matching exported values in the owning view. Confirmed bodies are imported
 once, and repeated rows keep their values and order with a link to that record.
 
+If a Notion export omits trailing IDs from directory names, the planner
+checks the immediate directory against unambiguous sibling filenames.
+Explicit links and existing assignments take priority. A CSV folder can
+supply a missing association only when both the row name and the body are
+unique in that directory. Review these inferred matches before importing.
+
+An owning view can hide or reorder columns. The planner compares shared
+columns by header and requires a unique CSV row with a matching title.
+When no shared non-title field is populated, a single sighting must also
+have a matching row ID, a direct title link and an independent match in
+the ID-less CSV folder. A conflicting visible value still prevents this
+match. The planner compares line breaks, checkbox states, selected
+labels and local relation IDs without changing exported field values.
+Hidden columns cannot break ties. A link in a related column is not the
+title link of a reordered owning view. These checks run locally without
+Notion credentials.
+
 Review `row-body-owner-unconfirmed` and `row-body-csv-row-unconfirmed` in
 `migration-report.plan.json`. The first identifies a body with unclear
 ownership. The second includes the owning database path in `setting` so you

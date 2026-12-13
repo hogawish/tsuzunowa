@@ -635,3 +635,385 @@ test('attachments above the configured limit are listed and kept as text', async
     await rm(temporary, { recursive: true, force: true });
   }
 });
+
+const exported = (name: string, digit: string, ext = 'html') =>
+  name + ' ' + digit.repeat(32) + '.' + ext;
+const childBlock = (href: string, digit: string) =>
+  `<figure class="link-to-page" id="${digit.repeat(32)}"><a href="${encodeURI(href)}">Child</a></figure>`;
+
+test('restores ID-less folders, CSV bodies and children linked from records', async () => {
+  const top = exported('Export/Top', '1');
+  const db = exported('Export/Top/Tasks', '2', 'csv');
+  const row = exported('Export/Top/Tasks/Task', '3');
+  const child = exported('Export/Top/Tasks/Task/Sub', '4');
+  const loose = exported('Export/Top/Tasks/Loose', '5');
+  const plain = exported('Export/Top/Plain', '6');
+  const linked = exported('Export/Top/Linked', '7');
+  await planZipRows(
+    {
+      [top]: page(childBlock(exported('Top/Linked', '7'), '7')),
+      [db]: 'Name,State\nTask,Open',
+      [row]: page(childBlock(exported('Task/Sub', '4'), '4')),
+      [child]: page('nested'),
+      [loose]: page('unmatched'),
+      [plain]: page('plain'),
+      [linked]: page('linked'),
+    },
+    (summary, fetch) => {
+      assert.equal(fetch(db)!.parent_id, fetch(top)!.id);
+      assert.equal(fetch(row)!.parent_id, fetch(db)!.id);
+      assert.equal(attributes(fetch(row)!).type, 'record');
+      assert.equal(fetch(db + '#row-0'), undefined);
+      assert.equal(fetch(child)!.parent_id, fetch(row)!.id);
+      assert.equal(fetch(plain)!.parent_id, fetch(top)!.id);
+      assert.equal(fetch(linked)!.parent_id, fetch(top)!.id);
+      assert.equal(fetch(loose)!.parent_id, summary.rootId);
+    }
+  );
+});
+
+test('keeps ambiguous folders, duplicate rows and conflicting links unresolved', async () => {
+  const a = exported('A', '1');
+  const b = exported('B', '2');
+  const child = exported('A/Child', '3');
+  const db = exported('Tasks', '4', 'csv');
+  const row = exported('Tasks/Work', '5');
+  const ambiguous = exported('Same/Child', '6');
+  const link = childBlock(child, '3');
+  await planZipRows(
+    {
+      [a]: page(link),
+      [b]: page(link),
+      [child]: page('child'),
+      [db]: 'Name,State\nWork,Open\nWork,Done',
+      [row]: page('work'),
+      [exported('Same', '7')]: page('one'),
+      [exported('Same', '8')]: page('two'),
+      [ambiguous]: page('child'),
+    },
+    (summary, fetch) => {
+      for (const path of [child, row, ambiguous])
+        assert.equal(fetch(path)!.parent_id, summary.rootId);
+      assert(fetch(db + '#row-0'));
+      assert(fetch(db + '#row-1'));
+      assert(summary.warnings.some((w) => w.includes('conflicting parent')));
+    }
+  );
+});
+
+test('does not close a cycle or replace stronger child and row links', async () => {
+  const top = exported('Top', '1');
+  const inner = exported('Top/Inner', '2');
+  const other = exported('Other', '3');
+  const child = exported('Top/Child', '4');
+  const db = exported('Tasks', '5', 'csv');
+  const row = exported('Tasks/Task', '6');
+  const exact = exported('Explicit', '7');
+  await planZipRows(
+    {
+      [top]: page('top'),
+      [inner]: page(childBlock('../' + top, '1')),
+      [other]: page(childBlock(child, '4')),
+      [child]: page('child'),
+      [db]: 'Name,Body page\nTask,' + exact,
+      [row]: page('loose'),
+      [exact]: page('body'),
+    },
+    (summary, fetch) => {
+      assert.equal(fetch(top)!.parent_id, fetch(inner)!.id);
+      assert.equal(fetch(inner)!.parent_id, summary.rootId);
+      assert.equal(fetch(child)!.parent_id, fetch(other)!.id);
+      assert.equal(fetch(exact)!.parent_id, fetch(db)!.id);
+      assert.equal(fetch(row)!.parent_id, summary.rootId);
+      assert(summary.warnings.some((w) => w.includes('cyclic Notion folder')));
+    }
+  );
+});
+
+test('matches a unique projection of reordered fields without editing exported values', async () => {
+  const owner = 'a'.repeat(32),
+    id = 'b'.repeat(32),
+    rel = 'c'.repeat(32);
+  const csv = csvFile('Jobs', owner),
+    bodyPath = rowFile('Task', id);
+  const url = 'https://docs.example.org/item-' + rel;
+  const html = exportedTable(
+    owner,
+    'Tasks',
+    ['Done', 'Name', 'Labels', 'Related'],
+    [
+      {
+        id,
+        cells: [
+          '<span class="checkbox-on"></span>',
+          rowLink(bodyPath, 'Task'),
+          '<span class="selected-value">A</span><span class="selected-value">B</span>',
+          rowLink(rowFile('Source', rel), 'Source'),
+        ],
+      },
+    ]
+  );
+  for (const reverse of [false, true])
+    await planZipRows(
+      {
+        'View.html': page('<p>View</p>' + html),
+        [csv]:
+          'Name,Done,Labels,Related,Hidden\nTask,Yes,"A, B",' +
+          url +
+          ',Keep\nTask,No,"A, B",' +
+          url +
+          ',Other',
+        [bodyPath]: page('Original'),
+      },
+      (summary, fetch, body) => {
+        const record = fetch(bodyPath)!;
+        assert.equal(record.parent_id, fetch(csv)!.id);
+        const attrs = attributes(record);
+        assert(attrs.type === 'record');
+        assert.deepEqual(
+          Object.values(attrs.fields).map((x) => x.value),
+          ['Yes', 'A, B', url, 'Keep']
+        );
+        assert.equal(fetch(csv + '#row-0'), undefined);
+        assert(fetch(csv + '#row-1'));
+        assert(body(fetch('View.html#inline-db-0#row-0')!).includes(record.id));
+        assert.deepEqual(summary.rowBodyDifferences, []);
+      },
+      reverse
+    );
+});
+
+test('defers hidden-column ties, title-only views and conflicting relations', async () => {
+  const owner = '1'.repeat(32),
+    csv = csvFile('Tasks', owner);
+  const make = (
+    digit: string,
+    title: string,
+    columns: string[],
+    cells: string[]
+  ) =>
+    exportedTable(
+      owner,
+      title,
+      ['Name', ...columns],
+      [{ id: digit.repeat(32), cells: [title, ...cells] }]
+    );
+  const paths = ['Duplicate', 'Title', 'Wrong', 'Empty'].map((v, i) =>
+    rowFile(v, String(i + 2).repeat(32))
+  );
+  await planZipRows(
+    {
+      [csv]:
+        'Name,Status,Hidden\nDuplicate,Open,A\nDuplicate,Open,B\nTitle,Open,C\nWrong,https://docs.example.org/' +
+        'e'.repeat(32) +
+        ',D\nEmpty,,Z',
+      'Dashboard.html': page(
+        '<p>View</p>' +
+          make('2', 'Duplicate', ['Status'], ['Open']) +
+          make('3', 'Title', [], []) +
+          make(
+            '4',
+            'Wrong',
+            ['Status'],
+            [rowLink(rowFile('Wrong', 'f'.repeat(32)), 'Wrong')]
+          ) +
+          make('5', 'Empty', ['Status'], [''])
+      ),
+      ...Object.fromEntries(paths.map((p) => [p, page('Body')])),
+    },
+    (summary, fetch) => {
+      for (const p of paths) assert.equal(fetch(p)!.parent_id, summary.rootId);
+      assert.equal(
+        summary.rowBodyDifferences.filter((d) => d.databasePath === csv).length,
+        4
+      );
+    }
+  );
+});
+
+test('keeps view ownership ahead of a weaker folder match when the first column is a relation', async () => {
+  const db = 'a'.repeat(32),
+    id = 'b'.repeat(32),
+    rel = 'c'.repeat(32);
+  const csv = csvFile('Jobs', db),
+    real = rowFile('Task', id),
+    other = rowFile('Related', rel),
+    weak = rowFile('Jobs/Task', 'd'.repeat(32));
+  const view = exportedTable(
+    db,
+    'Tasks',
+    ['Related', 'Name'],
+    [{ id, cells: [rowLink(other, 'Related'), rowLink(real, 'Task')] }]
+  );
+  for (const reverse of [false, true])
+    await planZipRows(
+      {
+        [csv]: 'Name,Related\nTask,Related (' + other + ')',
+        'View.html': page('<p>List</p>' + view),
+        [other]: page('Related item'),
+        [real]: page('Actual task'),
+        [weak]: page('Unconfirmed'),
+      },
+      (summary, fetch) => {
+        assert.equal(fetch(real)!.parent_id, fetch(csv)!.id);
+        assert.equal(fetch(other)!.parent_id, summary.rootId);
+        assert.equal(fetch(weak)!.parent_id, summary.rootId);
+        assert.equal(summary.rowBodyDifferences.length, 0);
+      },
+      reverse
+    );
+});
+
+test('does not accept a relation suffix, an empty link, or unrelated external URLs as equal', async () => {
+  const db = 'a'.repeat(32),
+    rel = 'c'.repeat(32),
+    csv = csvFile('Tasks', db);
+  const file = rowFile('Link', rel);
+  const rows = [
+    ['Many', rowLink(file, 'B')],
+    ['Empty', rowLink(file, '')],
+    ['URL', '<a href="https://two.example/' + rel + '">Page</a>'],
+  ].map((cells, i) => ({ cells, id: String(i + 1).repeat(32) }));
+  await planZipRows(
+    {
+      [csv]:
+        'Name,Relation,Hidden\nMany,"' +
+        rowFile('First', 'd'.repeat(32)) +
+        ', ' +
+        file +
+        '",1\nEmpty,,2\nURL,https://one.example/' +
+        rel +
+        ',3',
+      'View.html': page(
+        '<p>List</p>' + exportedTable(db, 'Tasks', ['Name', 'Relation'], rows)
+      ),
+      ...Object.fromEntries(
+        rows.map((r) => [rowFile(r.cells[0]!, r.id), page('Body')])
+      ),
+    },
+    (summary, fetch) => {
+      for (const r of rows)
+        assert.equal(
+          fetch(rowFile(r.cells[0]!, r.id))!.parent_id,
+          summary.rootId
+        );
+      assert.equal(summary.rowBodyDifferences.length, 3);
+    }
+  );
+});
+
+test('prefers a closer ID-less folder and stops at a database in mixed exports', async () => {
+  const prefix = 'Top ' + '1'.repeat(32);
+  const inner = exported(prefix + '/Inner', '2');
+  const child = exported(prefix + '/Inner/Child', '3');
+  const db = exported(prefix + '/Jobs', '4', 'csv').replace('.csv', '_all.csv');
+  const loose = exported(prefix + '/Jobs/Other', '5');
+  const matched = exported(prefix + '/Jobs/Task', '6');
+  await planZipRows(
+    {
+      [prefix + '.html']: page('Top'),
+      [inner]: page('Inner'),
+      [child]: page('Child'),
+      [db]: 'Name\nTask',
+      [loose]: page('Loose'),
+      [matched]: page('Task'),
+    },
+    (summary, fetch) => {
+      assert.equal(fetch(child)!.parent_id, fetch(inner)!.id);
+      assert.equal(fetch(loose)!.parent_id, summary.rootId);
+      assert.equal(fetch(matched)!.parent_id, fetch(db)!.id);
+      assert.equal(fetch(db)!.parent_id, fetch(prefix + '.html')!.id);
+    }
+  );
+});
+
+test('drops all inferred edges in a mixed folder and link cycle in either order', async () => {
+  const a = exported('A', '1'),
+    b = exported('B', '2'),
+    x = exported('A/X', '3'),
+    y = exported('B/Y', '4');
+  for (const reverse of [false, true])
+    await planZipRows(
+      {
+        [a]: page('A'),
+        [b]: page('B'),
+        [x]: page(childBlock('../' + b, '2')),
+        [y]: page(childBlock('../' + a, '1')),
+      },
+      (summary, fetch) => {
+        assert.equal(fetch(a)!.parent_id, fetch(y)!.id);
+        assert.equal(fetch(b)!.parent_id, fetch(x)!.id);
+        assert.equal(fetch(x)!.parent_id, summary.rootId);
+        assert.equal(fetch(y)!.parent_id, summary.rootId);
+      },
+      reverse
+    );
+});
+
+test('requires independent folder and link evidence for title-only views', async () => {
+  const db = 'a'.repeat(32),
+    csv = csvFile('Jobs', db);
+  const names = ['Confirmed', 'Duplicate', 'Unlinked', 'Conflicting', 'Blank'];
+  const paths = names.map((name, i) =>
+    rowFile('Jobs/' + name, String(i + 1).repeat(32))
+  );
+  const rows = names.map((name, i) => ({
+    id: String(i + 1).repeat(32),
+    cells: [i === 2 ? name : rowLink(paths[i]!, name)],
+  }));
+  const view =
+    exportedTable(db, 'List', ['Name'], rows.slice(0, 3)) +
+    exportedTable(
+      db,
+      'Other',
+      ['Name', 'Status'],
+      rows
+        .slice(3)
+        .map((row, i) => ({ ...row, cells: [...row.cells, i ? '' : 'Old'] }))
+    );
+  for (const reverse of [false, true])
+    await planZipRows(
+      {
+        [csv]:
+          'Name,Status\nConfirmed,New\nDuplicate,One\nDuplicate,Two\nUnlinked,New\nConflicting,New\nBlank,New',
+        'View.html': page('<p>List</p>' + view),
+        ...Object.fromEntries(paths.map((p) => [p, page('Body')])),
+      },
+      (summary, fetch) => {
+        assert.equal(fetch(paths[0]!)!.parent_id, fetch(csv)!.id);
+        for (const path of paths.slice(1))
+          assert.equal(fetch(path)!.parent_id, summary.rootId);
+      },
+      reverse
+    );
+});
+
+test('matches exported line breaks without collapsing distinct strings', async () => {
+  const db = 'a'.repeat(32),
+    csv = csvFile('Jobs', db);
+  const rows = ['Multi', 'Single'].map((name, i) => ({
+    id: String(i + 1).repeat(32),
+    cells: [name, 'first<br>second'],
+  }));
+  await planZipRows(
+    {
+      [csv]: 'Name,Notes,Hidden\nMulti,"first\nsecond",1\nSingle,firstsecond,2',
+      'View.html': page(
+        '<p>List</p>' + exportedTable(db, 'List', ['Name', 'Notes'], rows)
+      ),
+      ...Object.fromEntries(
+        rows.map((r) => [rowFile(r.cells[0]!, r.id), page('Body')])
+      ),
+    },
+    (summary, fetch) => {
+      assert.equal(
+        fetch(rowFile('Multi', rows[0]!.id))!.parent_id,
+        fetch(csv)!.id
+      );
+      assert.equal(
+        fetch(rowFile('Single', rows[1]!.id))!.parent_id,
+        summary.rootId
+      );
+    }
+  );
+});

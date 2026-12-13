@@ -1,13 +1,14 @@
 import {
   cleanName,
   dir,
+  localPath,
   notionId,
   stem,
 } from '../../packages/ui/src/lib/notion-import-html';
 
 export type CollectionRow = {
   values: string[];
-  titleHref?: string;
+  evidence?: CellEvidence[];
   notionId?: string;
 };
 
@@ -52,7 +53,6 @@ type Sighting<T extends Item> = {
 };
 
 const normalized = (value?: string) => (value ?? '').trim().normalize('NFC');
-const signature = (values: string[]) => JSON.stringify(values.map(normalized));
 
 function group<K, V>(index: Map<K, V[]>, key: K, value: V) {
   const existing = index.get(key);
@@ -60,54 +60,171 @@ function group<K, V>(index: Map<K, V[]>, key: K, value: V) {
   else index.set(key, [value]);
 }
 
-// Compare through column names because an exported view can reorder columns.
-// The entire visible identity tuple must match, with evidence beyond the title.
+// Keep the exported values intact. These keys are used only for matching.
+export type CellEvidence = { text: string; links?: string[]; href?: string };
+
+export function cellEvidence(cell: Element, source: string): CellEvidence {
+  const copy = cell.querySelector('br')
+    ? (cell.cloneNode(true) as Element)
+    : cell;
+  if (copy !== cell)
+    for (const br of copy.querySelectorAll('br')) br.replaceWith('\n');
+  const text = normalized(copy.textContent ?? '');
+  if (cell.querySelector('.checkbox-on')) return { text: 'Yes' };
+  if (cell.querySelector('.checkbox-off')) return { text: 'No' };
+  const children = Array.from(cell.children);
+  if (
+    children.length &&
+    children.every((child) =>
+      child.matches('span.selected-value,span.user,span.person')
+    )
+  )
+    return {
+      text: children
+        .map((child) => normalized(child.textContent ?? ''))
+        .join(', '),
+    };
+  const anchors = Array.from(cell.querySelectorAll('a[href]'));
+  const href =
+    anchors.length === 1 && normalized(anchors[0]!.textContent ?? '') === text
+      ? (anchors[0]!.getAttribute('href') ?? undefined)
+      : undefined;
+  const links = anchors.map((link) => {
+    const href = link.getAttribute('href')!;
+    const path = localPath(source, href);
+    return path && /\.html?$/i.test(path) ? notionId(stem(path)) : undefined;
+  });
+  return links.length && links.every((id): id is string => !!id)
+    ? { text, href, links: links.sort() }
+    : { text, href };
+}
+
+// Compare IDs only within an already identified view. Published exports can
+// use a custom HTTPS host. These URLs are never fetched or used as parents.
+function urlPageId(value: string) {
+  if (!/^https:\/\//i.test(value)) return;
+  try {
+    const url = new URL(value);
+    return notionId(decodeURIComponent(url.pathname).replace(/\/$/, ''));
+  } catch {
+    return;
+  }
+}
+
+function csvLinks(text: string) {
+  const links = text.split(/,\s*/).map((part) => {
+    const href = part.match(/\(([^()]*)\)$/)?.[1] ?? part;
+    if (/^https:/i.test(href)) return urlPageId(href);
+    try {
+      const path = decodeURIComponent(href);
+      if (/\.html?$/i.test(path)) return notionId(stem(path));
+    } catch {
+      return;
+    }
+  });
+  return links.every(Boolean) ? links.sort() : undefined;
+}
+
+function matchesCell(csv: string, cell: CellEvidence) {
+  const links = cell.links && csvLinks(csv);
+  if (links) return JSON.stringify(links) === JSON.stringify(cell.links);
+  if (cell.links && (!csv || /\.html?|https:\/\//i.test(csv))) return false;
+  if (cell.href && /^https?:/i.test(cell.href) && /^https?:/i.test(csv))
+    return cell.href === csv;
+  return cell.text.replace(/\r\n?/g, '\n') === csv.replace(/\r\n?/g, '\n');
+}
+
+// Compare every visible CSV column, even when a view hides or reorders fields.
+// Never break a tie using row order or a title alone.
 function indexCsvRows(rows: CollectionRow[]) {
   const columns = (rows[0]?.values ?? []).map(normalized);
-  const positions = columns
-    .map((_, index) => index)
-    .filter((index) => columns[index] !== 'Body page');
-  const comparable = positions.map((index) => columns[index]!);
-  const indexed = new Map<string, CollectionRow | null>();
-  if (
-    comparable.length < 2 ||
-    comparable.some((column) => !column) ||
-    new Set(comparable).size !== comparable.length
-  )
-    return () => undefined;
-
-  for (const row of rows.slice(1)) {
-    const values = positions.map((index) => normalized(row.values[index]));
-    if (!values[0] || !values.slice(1).some(Boolean)) continue;
-    const key = signature(values);
-    indexed.set(key, indexed.has(key) ? null : row);
-  }
-  return (table: Collection, row: CollectionRow) => {
+  const named = new Map<string, CollectionRow[]>();
+  for (const row of rows.slice(1)) group(named, normalized(row.values[0]), row);
+  return (
+    table: Collection,
+    row: CollectionRow,
+    folderRow?: CollectionRow,
+    linkedBody?: (href: string) => boolean
+  ) => {
     const visible = (table.rows[0]?.values ?? []).map(normalized);
-    if (new Set(visible).size !== visible.length) return;
-    const offsets = comparable.map((column) => visible.indexOf(column));
-    if (offsets.some((index) => index < 0)) return;
-    return (
-      indexed.get(
-        signature(offsets.map((index) => normalized(row.values[index])))
-      ) ?? undefined
-    );
+    if (
+      columns.some((column) => !column) ||
+      !columns[0] ||
+      columns[0] === 'Body page' ||
+      new Set(columns).size !== columns.length ||
+      new Set(visible).size !== visible.length
+    )
+      return;
+    const title = visible.indexOf(columns[0]);
+    if (title < 0) return;
+    const name = normalized(row.values[title]);
+    if (!name) return;
+    const fields = visible.flatMap((column, i) => {
+      const index = columns.indexOf(column);
+      if (index <= 0 || !column || column === 'Body page') return [];
+      return [
+        {
+          index,
+          cell: row.evidence?.[i] ?? { text: normalized(row.values[i]) },
+        },
+      ];
+    });
+    if (!fields.some(({ cell }) => cell.text || cell.links?.length)) {
+      const candidates = named.get(name);
+      if (
+        !folderRow ||
+        candidates?.length !== 1 ||
+        candidates[0] !== folderRow ||
+        !row.evidence?.[title]?.href ||
+        !linkedBody?.(row.evidence[title]!.href!)
+      )
+        return;
+    }
+    let match: CollectionRow | undefined;
+    for (const candidate of named.get(name) ?? []) {
+      if (
+        !fields.every(({ index, cell }) =>
+          matchesCell(normalized(candidate.values[index]), cell)
+        )
+      )
+        continue;
+      if (match) return;
+      match = candidate;
+    }
+    return match;
   };
+}
+
+export function folderIndex<T extends Item>(items: ReadonlyMap<string, T>) {
+  const owners = new Map<string, T | null>();
+  for (const item of items.values()) {
+    const full = stem(item.path);
+    for (const key of new Set([full, shortStem(item.path)]))
+      owners.set(key, owners.has(key) ? null : item);
+  }
+  return owners;
+}
+function shortStem(path: string) {
+  const base = stem(path);
+  return /\.csv$/i.test(path)
+    ? base.replace(/ [a-f\d]{32}(?:_all)?$/i, '')
+    : base.replace(/ [a-f\d]{32}$/i, '');
 }
 
 export function selectRowBodies<T extends Item>(
   items: ReadonlyMap<string, T>,
   csvTables: CsvTable<T>[],
   childPaths: ReadonlyMap<string, readonly string[]>,
-  resolve: (source: string, reference: string) => T | null | undefined
+  resolve: (source: string, reference: string) => T | null | undefined,
+  folders: ReadonlyMap<string, T | null>
 ) {
+  const linked = new Set<string>();
+  for (const targets of childPaths.values())
+    for (const target of targets) linked.add(target);
   const folderBodies = new Map<string, T[]>();
-  const folderOwners = new Map<string, T | null>();
   const csvById = new Map<string, CsvTable<T> | null>();
   const childrenOf = new Map<string, string[]>();
   for (const item of items.values()) {
-    const base = stem(item.path);
-    folderOwners.set(base, folderOwners.has(base) ? null : item);
     if (item.kind === 'page')
       group(folderBodies, dir(item.path) + '\0' + cleanName(item.path), item);
   }
@@ -132,13 +249,14 @@ export function selectRowBodies<T extends Item>(
   const htmlTarget = (
     source: string,
     table: Collection,
-    row: CollectionRow
+    row: CollectionRow,
+    titleColumn = 0
   ) => {
     const explicit = table.rows[0]?.values.indexOf('Body page') ?? -1;
     const options = [
       ...new Set(
         [
-          pageFor(source, row.titleHref),
+          pageFor(source, row.evidence?.[titleColumn]?.href),
           pageFor(source, row.values[explicit]),
           pageFor(source, row.notionId),
         ].filter((item): item is T => !!item)
@@ -156,6 +274,7 @@ export function selectRowBodies<T extends Item>(
     return options[0];
   };
 
+  const inferred = new Map<T, Claim<T>>();
   for (const table of csvTables) {
     const { path, database, rows } = table;
     const columns = rows[0]?.values ?? [];
@@ -184,6 +303,25 @@ export function selectRowBodies<T extends Item>(
           ? namedRows[0]
           : undefined;
       const explicit = row.values[bodyColumn];
+      const short = shortStem(path);
+      if (
+        !explicit &&
+        !inFolder &&
+        !namedRows &&
+        name &&
+        names.get(name) === 1 &&
+        short !== stem(path) &&
+        folders.get(short) === database
+      ) {
+        const group = folderBodies.get(short + '/\0' + name);
+        const body = group?.length === 1 ? group[0] : undefined;
+        if (
+          body &&
+          !linked.has(body.path) &&
+          !body.collections?.some((view) => view.standalone)
+        )
+          inferred.set(body, { table, row });
+      }
       const reference = explicit
         ? pageFor(path, explicit)
         : companion && companionRow
@@ -204,8 +342,12 @@ export function selectRowBodies<T extends Item>(
             name !== 'Body page' &&
             position >= 0 &&
             position === visible.lastIndexOf(name) &&
-            normalized(row.values[index]) !==
-              normalized(companionRow.values[position])
+            !matchesCell(
+              normalized(row.values[index]),
+              companionRow.evidence?.[position] ?? {
+                text: normalized(companionRow.values[position]),
+              }
+            )
           );
         });
         if (disagrees) {
@@ -224,7 +366,11 @@ export function selectRowBodies<T extends Item>(
         ? (csvById.get(table.ownerId) ?? undefined)
         : undefined;
       for (const row of table.rows.slice(1)) {
-        const body = htmlTarget(source.path, table, row);
+        const name = csv?.rows[0]?.values[0];
+        const titleColumn = name
+          ? table.rows[0]!.values.map(normalized).indexOf(normalized(name))
+          : 0;
+        const body = htmlTarget(source.path, table, row, titleColumn);
         if (!body) continue;
         if (body === source || source.path.startsWith(stem(body.path) + '/')) {
           contested.add(body);
@@ -303,7 +449,19 @@ export function selectRowBodies<T extends Item>(
       }
       const matched = new Set(csvClaims.map(({ row }) => row));
       for (const view of ownedViews) {
-        const row = lookup(view.table, view.row);
+        // With no populated supporting field, require the folder claim
+        // and a title link to the same identified body as the row ID.
+        const folder = inferred.get(body);
+        const row = lookup(
+          view.table,
+          view.row,
+          folder?.table === owner &&
+            observed.length === 1 &&
+            view.row.notionId === notionId(stem(body.path))
+            ? folder.row
+            : undefined,
+          (href) => localPath(view.source.path, href) === body.path
+        );
         if (row) matched.add(row);
       }
       if (matched.size !== 1) {
@@ -329,6 +487,24 @@ export function selectRowBodies<T extends Item>(
     }
   }
 
+  // A shortened folder may only fill an unclaimed row. A weak match
+  // must not cancel an assignment already supported by a view or link.
+  const reserved = new Set([...assignments.values()].map(({ row }) => row));
+  for (const [body, claim] of inferred) {
+    if (
+      reserved.has(claim.row) ||
+      candidates.has(body) ||
+      mismatched.has(body) ||
+      sightings.has(body) ||
+      contested.has(body)
+    )
+      continue;
+    assignments.set(body, {
+      row: claim.row,
+      parent: claim.table.database.path,
+      csv: claim.table,
+    });
+  }
   const assignedByRow = new Map<CollectionRow, T[]>();
   for (const [body, { row }] of assignments) group(assignedByRow, row, body);
   for (const assigned of assignedByRow.values()) {
@@ -345,27 +521,13 @@ export function selectRowBodies<T extends Item>(
     if (attached) return attached.parent;
     const structural = childrenOf.get(path);
     if (structural?.length === 1) return structural[0];
-    for (let prefix = dir(path); prefix; prefix = dir(prefix.slice(0, -1))) {
-      const owner = folderOwners.get(prefix.slice(0, -1));
-      if (owner && owner.path !== path && owner.kind !== 'database')
-        return owner.path;
-    }
+    const owner = exactFolderParent(path, folders);
+    if (owner?.kind !== 'database') return owner?.path;
   }
-  const checked = new Set<string>();
-  const cyclic = new Set<string>();
-  for (const body of assignments.keys()) {
-    const chain = new Map<string, number>();
-    let path: string | undefined = body.path;
-    while (path && !checked.has(path) && !chain.has(path)) {
-      chain.set(path, chain.size);
-      path = parentOf(path);
-    }
-    if (path && chain.has(path)) {
-      const start = chain.get(path)!;
-      for (const [entry, index] of chain) if (index >= start) cyclic.add(entry);
-    }
-    for (const entry of chain.keys()) checked.add(entry);
-  }
+  const cyclic = cyclicPaths(
+    Array.from(assignments.keys(), (body) => body.path),
+    parentOf
+  );
   const bodies = new Map<CollectionRow, T>();
   const references = new Map<CollectionRow, string>();
   for (const [body, assignment] of assignments) {
@@ -386,4 +548,40 @@ export function selectRowBodies<T extends Item>(
       a.path.localeCompare(b.path)
     ),
   };
+}
+
+export function cyclicPaths(
+  paths: Iterable<string>,
+  parentOf: (path: string) => string | undefined
+) {
+  const checked = new Set<string>();
+  const cyclic = new Set<string>();
+  for (const first of paths) {
+    const chain = new Map<string, number>();
+    let path: string | undefined = first;
+    while (path && !checked.has(path) && !chain.has(path)) {
+      chain.set(path, chain.size);
+      path = parentOf(path);
+    }
+    if (path && chain.has(path)) {
+      const start = chain.get(path)!;
+      for (const [entry, index] of chain) if (index >= start) cyclic.add(entry);
+    }
+    for (const entry of chain.keys()) checked.add(entry);
+  }
+  return cyclic;
+}
+
+export function exactFolderParent<T extends Item>(
+  path: string,
+  folders: ReadonlyMap<string, T | null>
+) {
+  for (let prefix = dir(path); prefix; prefix = dir(prefix.slice(0, -1))) {
+    const key = prefix.slice(0, -1);
+    // A closer ambiguous or ID-less folder must not be skipped for a distant ancestor.
+    if (!folders.has(key)) continue;
+    const owner = folders.get(key);
+    if (owner && owner.path !== path && stem(owner.path) === key) return owner;
+    break;
+  }
 }
