@@ -173,6 +173,13 @@ export function restoreNotionChildParents(
         child.kind === 'record'
       )
         continue;
+      // A link-to-page block is also how Notion exports a plain reference
+      // to a page elsewhere in the workspace. An exported sub-page is
+      // written beside the page that owns it or below that folder, so a
+      // target in another branch of the archive is a reference, not a
+      // child. A flat export keeps every page in one folder and still
+      // relies on these links, so an equal folder stays eligible.
+      if (!dir(child.path).startsWith(dir(source))) continue;
       const previous = parents.get(child.path);
       if (previous === undefined || previous === source) {
         parents.set(child.path, source);

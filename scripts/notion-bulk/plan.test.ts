@@ -183,6 +183,39 @@ test('restores a flat ZIP page tree and leaves ambiguous or circular links as re
   );
 });
 
+test('treats a link to another branch of the archive as a reference', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const file = (name: string, digit: string) => `${name} ${id(digit)}.html`;
+  const link = (from: string, name: string, digit: string) =>
+    `<figure class=\"link-to-page\" id=\"${id(digit)}\"><a href=\"${encodeURIComponent(
+      from + file(name, digit)
+    )}\">${name}</a></figure>`;
+  await planZipRows(
+    {
+      // Two sibling sections. The meeting note links to a page that lives
+      // under the other section, the way a Notion reference block does.
+      [`Meetings/${file('Review', '1')}`]: page(
+        link('../Scenes/', 'Scene', '2')
+      ),
+      [`Scenes/${file('Scene', '2')}`]: page('<p>Scene body</p>'),
+      // A real sub-page is written below the folder of the page above it.
+      [`Meetings/${file('Agenda', '3')}`]: page(
+        link('Agenda/', 'Topic', '4')
+      ),
+      [`Meetings/Agenda/${file('Topic', '4')}`]: page('<p>Topic body</p>'),
+    },
+    (summary, fetch) => {
+      const scene = fetch(`Scenes/${file('Scene', '2')}`)!;
+      const agenda = fetch(`Meetings/${file('Agenda', '3')}`)!;
+      const topic = fetch(`Meetings/Agenda/${file('Topic', '4')}`)!;
+      // The cross-branch link must not adopt the page it points at.
+      assert.equal(scene.parent_id, summary.rootId);
+      // A link below the page's own folder still restores the parent.
+      assert.equal(topic.parent_id, agenda.id);
+    }
+  );
+});
+
 test('leaves ambiguous names and competing CSV claims unpaired', async () => {
   const first = 'Shared aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html';
   const second = 'Shared bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html';
@@ -834,12 +867,14 @@ test('does not close a cycle or replace stronger child and row links', async () 
       [exact]: page('body'),
     },
     (summary, fetch) => {
-      assert.equal(fetch(top)!.parent_id, fetch(inner)!.id);
-      assert.equal(fetch(inner)!.parent_id, summary.rootId);
+      // The link in Top/Inner points up out of its own folder, so it is a
+      // reference. The folder hierarchy stands and no cycle is created.
+      assert.equal(fetch(top)!.parent_id, summary.rootId);
+      assert.equal(fetch(inner)!.parent_id, fetch(top)!.id);
       assert.equal(fetch(child)!.parent_id, fetch(other)!.id);
       assert.equal(fetch(exact)!.parent_id, fetch(db)!.id);
       assert.equal(fetch(row)!.parent_id, summary.rootId);
-      assert(summary.warnings.some((w) => w.includes('cyclic Notion folder')));
+      assert(!summary.warnings.some((w) => w.includes('cyclic Notion folder')));
     }
   );
 });
@@ -1055,10 +1090,12 @@ test('drops all inferred edges in a mixed folder and link cycle in either order'
         [y]: page(childBlock('../' + a, '1')),
       },
       (summary, fetch) => {
-        assert.equal(fetch(a)!.parent_id, fetch(y)!.id);
-        assert.equal(fetch(b)!.parent_id, fetch(x)!.id);
-        assert.equal(fetch(x)!.parent_id, summary.rootId);
-        assert.equal(fetch(y)!.parent_id, summary.rootId);
+        // Both links leave their own folder, so neither forms a parent and
+        // the two folders keep their own pages.
+        assert.equal(fetch(a)!.parent_id, summary.rootId);
+        assert.equal(fetch(b)!.parent_id, summary.rootId);
+        assert.equal(fetch(x)!.parent_id, fetch(a)!.id);
+        assert.equal(fetch(y)!.parent_id, fetch(b)!.id);
       },
       reverse
     );
