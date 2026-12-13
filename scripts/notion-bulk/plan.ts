@@ -38,6 +38,11 @@ import {
   type RowBodyDifference,
 } from './row-bodies';
 
+export type NotionParent = {
+  parent: string | null;
+  kind: 'page' | 'database';
+};
+
 type Item = {
   id: string;
   path: string;
@@ -52,6 +57,8 @@ type Item = {
   records?: string[];
   values?: string[];
   linkedBody?: string;
+  /** The archive marks this page as a row of some database. */
+  row?: boolean;
 };
 
 export type PlanSummary = {
@@ -80,6 +87,14 @@ export type PlanSummary = {
   warnings: string[];
   rowBodyDifferences: RowBodyDifference[];
   ambiguousFolderParents: string[];
+  /** Parents taken from the Notion API instead of the archive layout. */
+  notionApiParents: number;
+  /** Items the API placed under a database; the archive decides those. */
+  notionApiDatabaseParents: number;
+  /** Pages the archive marks as rows that no database claimed. */
+  unclaimedRowPages: number;
+  /** Row bodies paired to a row by title alone, when that was allowed. */
+  titlePairedRows: number;
 };
 
 function readCollections(
@@ -206,7 +221,9 @@ export async function buildPlan(
   workspaceId: string,
   parentId: string,
   rootName: string,
-  maxFileBytes?: number
+  maxFileBytes?: number,
+  notionParents?: ReadonlyMap<string, NotionParent>,
+  pairRowsByTitle = false
 ): Promise<PlanSummary> {
   const dom = new JSDOM('');
   try {
@@ -217,7 +234,9 @@ export async function buildPlan(
       workspaceId,
       parentId,
       rootName,
-      maxFileBytes
+      maxFileBytes,
+      notionParents,
+      pairRowsByTitle
     );
   } finally {
     dom.window.close();
@@ -231,7 +250,9 @@ async function planWithDocument(
   workspaceId: string,
   parentId: string,
   rootName: string,
-  maxFileBytes?: number
+  maxFileBytes?: number,
+  notionParents?: ReadonlyMap<string, NotionParent>,
+  pairRowsByTitle = false
 ): Promise<PlanSummary> {
   const rootId = generateId(IdType.Page);
   const warnings = new Set([
@@ -253,6 +274,10 @@ async function planWithDocument(
     warnings: [],
     rowBodyDifferences: [],
     ambiguousFolderParents: [],
+    notionApiParents: 0,
+    notionApiDatabaseParents: 0,
+    unclaimedRowPages: 0,
+    titlePairedRows: 0,
   };
   const items = new Map<string, Item>();
   const childPaths = new Map<string, string[]>();
@@ -264,7 +289,7 @@ async function planWithDocument(
     const text = await documentText(entry);
     for (const target of scanNotionAttachments(document, path, text))
       explicitAttachments.add(target);
-    const { title, fragment } = parseNotionDocument(document, path, text);
+    const { title, fragment, row } = parseNotionDocument(document, path, text);
     const children = readNotionChildPaths(fragment, path);
     if (children.length) childPaths.set(path, children);
     items.set(path, {
@@ -273,6 +298,7 @@ async function planWithDocument(
       name: title,
       kind: 'page',
       html: path,
+      row,
       collections: readCollections(fragment, path),
     });
   }
@@ -322,14 +348,20 @@ async function planWithDocument(
 
   // Gather and resolve every body claim before changing any item to a record.
   const folders = folderIndex(items);
-  const { bodies, references, differences } = selectRowBodies(
+  const { bodies, references, differences, titled } = selectRowBodies(
     items,
     csvTables,
     childPaths,
     resolveBodyReference,
-    folders
+    folders,
+    pairRowsByTitle
   );
   totals.rowBodyDifferences = differences;
+  totals.titlePairedRows = titled;
+  if (titled)
+    warnings.add(
+      `Paired ${titled} row bodies to a row by title alone, as the run allows.`
+    );
   const heldBodies = new Set(differences.map(({ path }) => path));
   const unconfirmedOwners = differences.filter(
     ({ code }) => code === 'row-body-owner-unconfirmed'
@@ -441,6 +473,34 @@ async function planWithDocument(
 
   const byPath = new Map([...items, ...aliases]);
   restoreNotionChildParents(childPaths, byPath, warnings);
+  // A harvested Notion parent is a statement from the workspace itself, so
+  // it outranks anything inferred from the archive layout. Only items the
+  // archive could not place are looked up, and only a page may adopt them:
+  // joining a database also decides a row's fields, which the archive owns.
+  for (const [notionId, item] of notionParents?.size ? notionPages : []) {
+    if (item.parent) continue;
+    // Walk up until the chain reaches something the archive also holds:
+    // a container may sit between the two without being exported.
+    const seen = new Set([notionId]);
+    let placed = notionParents!.get(notionId);
+    while (
+      placed?.parent &&
+      !seen.has(placed.parent) &&
+      !notionPages.has(placed.parent)
+    ) {
+      seen.add(placed.parent);
+      placed = notionParents!.get(placed.parent);
+    }
+    const owner = placed?.parent ? notionPages.get(placed.parent) : undefined;
+    if (!owner || owner.path === item.path) continue;
+    if (placed!.kind === 'database' || owner.kind !== 'page') {
+      // The row keeps its values in the archive, so the CSV pairing owns it.
+      totals.notionApiDatabaseParents++;
+      continue;
+    }
+    item.parent = owner.path;
+    totals.notionApiParents++;
+  }
   const linked = new Map<string, Set<string>>();
   for (const [source, targets] of childPaths) {
     if (!items.has(source)) continue;
@@ -474,6 +534,9 @@ async function planWithDocument(
       warnings.add('Skipped a cyclic Notion folder relationship.');
     else items.get(child)!.parent = parent;
   }
+  for (const item of items.values())
+    if (item.row && item.kind === 'page' && !item.parent)
+      totals.unclaimedRowPages++;
   totals.ambiguousFolderParents = [...ambiguousFolders]
     .filter((path) => !items.get(path)?.parent)
     .sort();

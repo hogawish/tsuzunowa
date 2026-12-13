@@ -1,14 +1,21 @@
 import assert from 'node:assert/strict';
-import { readFile, realpath, stat } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 
 import { z } from 'zod/v4';
+
+import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
 
 import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
 
 import { withArchive, zipHash } from './archive';
 import { meta, putMeta, withCheckpoint } from './checkpoint';
 import { deltaSchema, syncDelta } from './delta';
+import {
+  harvestParents,
+  parentsFileSchema,
+  type NotionKind,
+} from './notion-parents';
 import { buildPlan, type PlanSummary } from './plan';
 import { applyPlan, progress, verifyPlan, withClient } from './transfer';
 
@@ -53,6 +60,9 @@ const configSchema = z.strictObject({
     .positive()
     .default(100 * 1024 ** 3),
   maxFileBytes: z.number().int().positive().optional(),
+  parents: z.string().refine(isAbsolute).optional(),
+  // A title is weak evidence; the run says whether this archive needs it.
+  pairRowsByTitle: z.boolean().default(false),
   sync: deltaSchema.optional(),
 });
 
@@ -68,7 +78,9 @@ async function main() {
   const deferUploadVerification = flags.includes(deferFlag);
   if (
     !path ||
-    !['plan', 'apply', 'status', 'verify', 'sync'].includes(action ?? '') ||
+    !['plan', 'apply', 'status', 'verify', 'sync', 'harvest'].includes(
+      action ?? ''
+    ) ||
     (flags.length &&
       !(action === 'sync' && flags.length === 1 && flags[0] === '--dry-run') &&
       !(
@@ -82,7 +94,7 @@ async function main() {
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification] [--dry-run]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification] [--dry-run]'
     );
   }
 
@@ -208,6 +220,13 @@ async function main() {
         });
       }
       putMeta(db, 'binding', options);
+      // Parents harvested from Notion, when the workspace was still there.
+      const harvested = config.parents
+        ? parentsFileSchema.parse(
+            JSON.parse(await readFile(config.parents, 'utf8'))
+          )
+        : undefined;
+      const notionParents = new Map(Object.entries(harvested?.parents ?? {}));
       const result = await withArchive(zip, output, limits, (archive) =>
         buildPlan(
           db,
@@ -215,7 +234,9 @@ async function main() {
           target.workspaceId,
           target.parentId,
           title,
-          maxFileBytes
+          maxFileBytes,
+          notionParents,
+          config.pairRowsByTitle
         )
       );
       await report(result, 'plan', options.sha256);
@@ -229,6 +250,48 @@ async function main() {
         blockedDocuments: summary!.blockedDocuments,
         verification: meta(db, 'verification') ?? null,
       });
+
+    if (action === 'harvest') {
+      const token = process.env.NOTION_TOKEN;
+      assert(
+        token,
+        'Set NOTION_TOKEN to a Notion integration that can read the exported pages.'
+      );
+      // Only the items the archive could not place are worth asking about.
+      const ambiguous = new Set(summary!.ambiguousFolderParents);
+      const rows = db
+        .prepare('SELECT path, parent_id, attrs FROM nodes')
+        .all() as { path: string; parent_id: string; attrs: string }[];
+      const items = new Map<string, { id: string; kind: NotionKind }>();
+      for (const row of rows) {
+        if (row.parent_id !== summary!.rootId && !ambiguous.has(row.path))
+          continue;
+        const id = notionId(stem(row.path));
+        if (!id || items.has(id)) continue;
+        const kind: NotionKind =
+          (JSON.parse(row.attrs) as { type?: string }).type === 'database'
+            ? 'database'
+            : 'page';
+        items.set(id, { id, kind });
+      }
+      const harvested = await harvestParents({
+        items: [...items.values()],
+        token,
+        onProgress: (done, total) => {
+          if (done % 100 === 0 || done === total)
+            process.stderr.write(`Read ${done}/${total} Notion parents.\n`);
+        },
+      });
+      const file = join(output, 'notion-parents.json');
+      await writeFile(file, JSON.stringify(harvested, null, 2));
+      return write({
+        phase: 'harvested',
+        file,
+        asked: items.size,
+        resolved: Object.keys(harvested.parents).length,
+        missing: harvested.missing.length,
+      });
+    }
 
     if (action === 'sync') {
       const sync = config.sync;

@@ -24,6 +24,7 @@ export type Collection = {
 type Item = {
   path: string;
   kind: 'page' | 'database' | 'record';
+  name?: string;
   collections?: Collection[];
 };
 
@@ -234,7 +235,10 @@ export function selectRowBodies<T extends Item>(
   csvTables: CsvTable<T>[],
   childPaths: ReadonlyMap<string, readonly string[]>,
   resolve: (source: string, reference: string) => T | null | undefined,
-  folders: FolderIndex<T>
+  folders: FolderIndex<T>,
+  // Off by default: a title alone is not evidence. An operator who knows
+  // the archive lost its row identities can turn it on for that migration.
+  pairByTitle = false
 ) {
   const linked = new Set<string>();
   for (const targets of childPaths.values())
@@ -527,6 +531,38 @@ export function selectRowBodies<T extends Item>(
       csv: claim.table,
     });
   }
+  // A title is the weakest evidence there is, so it may only fill a row of
+  // the database the archive already named as this body's owner, and only
+  // when exactly one unclaimed row and one waiting body carry that title.
+  // Anything repeated stays apart: a wrong row would also give the body the
+  // wrong field values, which is worse than leaving the page where it is.
+  const titled: T[] = [];
+  const claimedRows = new Set([...assignments.values()].map(({ row }) => row));
+  const tableOf = new Map(csvTables.map((table) => [table.database.path, table]));
+  const waiting = new Map<string, T[]>();
+  for (const [path, difference] of pairByTitle ? held : []) {
+    const body = items.get(path);
+    if (!difference.databasePath || !body?.name) continue;
+    if (contested.has(body) || mismatched.has(body)) continue;
+    group(waiting, difference.databasePath + '\0' + body.name, body);
+  }
+  for (const [key, named] of waiting) {
+    const body = named.length === 1 ? named[0]! : undefined;
+    const table = tableOf.get(key.slice(0, key.indexOf('\0')));
+    if (!body || !table) continue;
+    const rows = table.rows
+      .slice(1)
+      .filter((row) => row.values[0] === body.name && !claimedRows.has(row));
+    if (rows.length !== 1) continue;
+    assignments.set(body, {
+      row: rows[0]!,
+      parent: table.database.path,
+      csv: table,
+    });
+    claimedRows.add(rows[0]!);
+    held.delete(body.path);
+    titled.push(body);
+  }
   const assignedByRow = new Map<CollectionRow, T[]>();
   for (const [body, { row }] of assignments) group(assignedByRow, row, body);
   for (const assigned of assignedByRow.values()) {
@@ -566,6 +602,7 @@ export function selectRowBodies<T extends Item>(
   return {
     bodies,
     references,
+    titled: titled.filter((body) => !cyclic.has(body.path)).length,
     differences: [...held.values()].sort((a, b) =>
       a.path.localeCompare(b.path)
     ),

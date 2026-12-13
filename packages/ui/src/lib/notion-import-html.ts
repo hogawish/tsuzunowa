@@ -108,6 +108,10 @@ export function parseNotionDocument(
     template.content
       .querySelector('h1.page-title,header h1,title')
       ?.textContent?.trim() || cleanName(path);
+  // Notion writes a properties table only for a page that is a row of a
+  // database. A page outside a database cannot carry properties, so this
+  // marks the page as a row even when the archive loses the owning table.
+  const row = !!template.content.querySelector('table.properties');
   const body =
     template.content.querySelector('.page-body,main,article') ??
     template.content;
@@ -126,13 +130,14 @@ export function parseNotionDocument(
     body.firstElementChild.remove();
   const fragment = document.createDocumentFragment();
   fragment.append(...Array.from(body.childNodes));
-  return { title, fragment };
+  return { title, fragment, row };
 }
 
 type NotionPageReference = {
   path: string;
   kind: 'page' | 'database' | 'record';
   parent?: string;
+  row?: boolean;
 };
 
 // A child's block ID equals the actual page ID. Ordinary links to pages
@@ -170,9 +175,18 @@ export function restoreNotionChildParents(
         !child ||
         child.path === source ||
         child.parent ||
-        child.kind === 'record'
+        child.kind === 'record' ||
+        // A row belongs to its database, never to whoever links to it.
+        child.row
       )
         continue;
+      // A link-to-page block is also how Notion exports a plain reference
+      // to a page elsewhere in the workspace. An exported sub-page is
+      // written beside the page that owns it or below that folder, so a
+      // target in another branch of the archive is a reference, not a
+      // child. A flat export keeps every page in one folder and still
+      // relies on these links, so an equal folder stays eligible.
+      if (!dir(child.path).startsWith(dir(source))) continue;
       const previous = parents.get(child.path);
       if (previous === undefined || previous === source) {
         parents.set(child.path, source);

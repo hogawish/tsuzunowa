@@ -14,7 +14,7 @@ import {
   withCheckpoint,
   type PlannedNode,
 } from './checkpoint';
-import { buildPlan } from './plan';
+import { buildPlan, type NotionParent } from './plan';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
 const page = (body: string) => '<div class="page-body">' + body + '</div>';
@@ -26,7 +26,9 @@ async function planZipRows(
     fetch: (path: string) => PlannedNode | undefined,
     body: (node: PlannedNode) => string
   ) => void,
-  reverseEntries = false
+  reverseEntries = false,
+  notionParents?: ReadonlyMap<string, NotionParent>,
+  pairRowsByTitle = false
 ) {
   const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-notion-rows-'));
   try {
@@ -50,7 +52,10 @@ async function planZipRows(
           reverseEntries ? new Map([...archive].reverse()) : archive,
           'workspaceid',
           'parentid',
-          'Migration'
+          'Migration',
+          undefined,
+          notionParents,
+          pairRowsByTitle
         );
         const fetch = (path: string) =>
           db.prepare('SELECT * FROM nodes WHERE path=?').get(path) as
@@ -179,6 +184,39 @@ test('restores a flat ZIP page tree and leaves ambiguous or circular links as re
           )
         )
       );
+    }
+  );
+});
+
+test('treats a link to another branch of the archive as a reference', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const file = (name: string, digit: string) => `${name} ${id(digit)}.html`;
+  const link = (from: string, name: string, digit: string) =>
+    `<figure class=\"link-to-page\" id=\"${id(digit)}\"><a href=\"${encodeURIComponent(
+      from + file(name, digit)
+    )}\">${name}</a></figure>`;
+  await planZipRows(
+    {
+      // Two sibling sections. The meeting note links to a page that lives
+      // under the other section, the way a Notion reference block does.
+      [`Meetings/${file('Review', '1')}`]: page(
+        link('../Scenes/', 'Scene', '2')
+      ),
+      [`Scenes/${file('Scene', '2')}`]: page('<p>Scene body</p>'),
+      // A real sub-page is written below the folder of the page above it.
+      [`Meetings/${file('Agenda', '3')}`]: page(
+        link('Agenda/', 'Topic', '4')
+      ),
+      [`Meetings/Agenda/${file('Topic', '4')}`]: page('<p>Topic body</p>'),
+    },
+    (summary, fetch) => {
+      const scene = fetch(`Scenes/${file('Scene', '2')}`)!;
+      const agenda = fetch(`Meetings/${file('Agenda', '3')}`)!;
+      const topic = fetch(`Meetings/Agenda/${file('Topic', '4')}`)!;
+      // The cross-branch link must not adopt the page it points at.
+      assert.equal(scene.parent_id, summary.rootId);
+      // A link below the page's own folder still restores the parent.
+      assert.equal(topic.parent_id, agenda.id);
     }
   );
 });
@@ -834,12 +872,14 @@ test('does not close a cycle or replace stronger child and row links', async () 
       [exact]: page('body'),
     },
     (summary, fetch) => {
-      assert.equal(fetch(top)!.parent_id, fetch(inner)!.id);
-      assert.equal(fetch(inner)!.parent_id, summary.rootId);
+      // The link in Top/Inner points up out of its own folder, so it is a
+      // reference. The folder hierarchy stands and no cycle is created.
+      assert.equal(fetch(top)!.parent_id, summary.rootId);
+      assert.equal(fetch(inner)!.parent_id, fetch(top)!.id);
       assert.equal(fetch(child)!.parent_id, fetch(other)!.id);
       assert.equal(fetch(exact)!.parent_id, fetch(db)!.id);
       assert.equal(fetch(row)!.parent_id, summary.rootId);
-      assert(summary.warnings.some((w) => w.includes('cyclic Notion folder')));
+      assert(!summary.warnings.some((w) => w.includes('cyclic Notion folder')));
     }
   );
 });
@@ -1055,10 +1095,12 @@ test('drops all inferred edges in a mixed folder and link cycle in either order'
         [y]: page(childBlock('../' + a, '1')),
       },
       (summary, fetch) => {
-        assert.equal(fetch(a)!.parent_id, fetch(y)!.id);
-        assert.equal(fetch(b)!.parent_id, fetch(x)!.id);
-        assert.equal(fetch(x)!.parent_id, summary.rootId);
-        assert.equal(fetch(y)!.parent_id, summary.rootId);
+        // Both links leave their own folder, so neither forms a parent and
+        // the two folders keep their own pages.
+        assert.equal(fetch(a)!.parent_id, summary.rootId);
+        assert.equal(fetch(b)!.parent_id, summary.rootId);
+        assert.equal(fetch(x)!.parent_id, fetch(a)!.id);
+        assert.equal(fetch(y)!.parent_id, fetch(b)!.id);
       },
       reverse
     );
@@ -1129,5 +1171,101 @@ test('matches exported line breaks without collapsing distinct strings', async (
         summary.rootId
       );
     }
+  );
+});
+
+test('a harvested Notion parent places what the archive could not', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const file = (name: string, digit: string) => `${name} ${id(digit)}.html`;
+  await planZipRows(
+    {
+      // Three pages in one folder each. Nothing links them, so the archive
+      // can only put them under the import root.
+      [`A/${file('Top', '1')}`]: page('top'),
+      [`B/${file('Middle', '2')}`]: page('middle'),
+      [`C/${file('Leaf', '3')}`]: page('leaf'),
+    },
+    (summary, fetch) => {
+      const top = fetch(`A/${file('Top', '1')}`)!;
+      const leaf = fetch(`C/${file('Leaf', '3')}`)!;
+      const middle = fetch(`B/${file('Middle', '2')}`)!;
+      assert.equal(middle.parent_id, top.id);
+      // The chain Leaf -> missing -> Middle skips the container Notion
+      // reported but the export does not hold.
+      assert.equal(leaf.parent_id, middle.id);
+      assert.equal(top.parent_id, summary.rootId);
+      assert.equal(summary.notionApiParents, 2);
+    },
+    false,
+    new Map<string, NotionParent>([
+      [id('2'), { parent: id('1'), kind: 'page' }],
+      [id('3'), { parent: id('9'), kind: 'page' }],
+      [id('9'), { parent: id('2'), kind: 'page' }],
+    ])
+  );
+});
+
+test('a page with Notion properties is a row, so no link adopts it', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const file = (name: string, digit: string) => `${name} ${id(digit)}.html`;
+  const rowPage = (title: string) =>
+    `<header><h1 class=\"page-title\">${title}</h1>` +
+    '<table class=\"properties\"><tr class=\"property-row property-row-text\">' +
+    '<th>Name</th><td>value</td></tr></table></header>' +
+    page('row body');
+  await planZipRows(
+    {
+      [`Notes/${file('Note', '1')}`]: page(
+        `<figure class=\"link-to-page\" id=\"${id('2')}\"><a href=\"${encodeURIComponent(
+          `Notes/${file('Row', '2')}`
+        )}\">Row</a></figure>`
+      ),
+      [`Notes/${file('Row', '2')}`]: rowPage('Row'),
+    },
+    (summary, fetch) => {
+      const row = fetch(`Notes/${file('Row', '2')}`)!;
+      // Without the properties table the link above would adopt it.
+      assert.equal(row.parent_id, summary.rootId);
+      assert.equal(summary.unclaimedRowPages, 1);
+    }
+  );
+});
+
+test('pairing by title fills a unique row and leaves repeats apart', async () => {
+  const db = 'a'.repeat(32);
+  const csv = csvFile('Jobs', db);
+  const names = ['Only', 'Twin', 'Twin'];
+  const paths = names.map((name, i) =>
+    rowFile('Jobs/' + name, String(i + 1).repeat(32))
+  );
+  // A view that names the rows but does not link them: the owning database
+  // is known, the row is not, which is what a title may be asked to settle.
+  const view = exportedTable(
+    db,
+    'List',
+    ['Name'],
+    names.map((name, i) => ({ id: String(i + 1).repeat(32), cells: [name] }))
+  );
+  const files = {
+    [csv]: 'Name,Status\nOnly,New\nTwin,One\nTwin,Two',
+    'View.html': page('<p>List</p>' + view),
+    ...Object.fromEntries(paths.map((path) => [path, page('Body')])),
+  };
+  await planZipRows(files, (summary, fetch) => {
+    for (const path of paths)
+      assert.equal(fetch(path)!.parent_id, summary.rootId);
+    assert.equal(summary.titlePairedRows, 0);
+  });
+  await planZipRows(
+    files,
+    (summary, fetch) => {
+      assert.equal(fetch(paths[0]!)!.parent_id, fetch(csv)!.id);
+      for (const path of paths.slice(1))
+        assert.equal(fetch(path)!.parent_id, summary.rootId);
+      assert.equal(summary.titlePairedRows, 1);
+    },
+    false,
+    undefined,
+    true
   );
 });
