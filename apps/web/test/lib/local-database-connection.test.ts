@@ -56,6 +56,14 @@ it('reconnects active reads and never replays an ambiguous write', async () => {
   await bridge.subscribe('visible', { type: 'workspace.list' });
   const oldWorker = workers[0]!;
   const prior = oldWorker.api.subscribe.mock.calls[0]![0];
+  const saved = { success: true, output: null };
+  let acknowledge: () => void = () => {};
+  oldWorker.api.executeMutation.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        acknowledge = () => resolve(saved);
+      })
+  );
   const write = bridge.call(
     (api) =>
       api.executeMutation({
@@ -75,6 +83,7 @@ it('reconnects active reads and never replays an ambiguous write', async () => {
   oldWorker.dispatchEvent(new Event('error'));
   await writeRejected;
   await bridge.connect();
+  acknowledge();
 
   expect(oldWorker.terminate).toHaveBeenCalledTimes(1);
   expect(workers).toHaveLength(2);
@@ -115,4 +124,26 @@ it('leaves a slow reader alone while the database lock is held', async () => {
   expect(locks).toHaveBeenCalledTimes(1);
   expect(workers).toHaveLength(1);
   expect(workers[0]!.terminate).not.toHaveBeenCalled();
+});
+
+it('registers new subscriptions once and skips cancellations during recovery', async () => {
+  const { bridge, workers, publish } = setup();
+  const input = { type: 'workspace.list' } as const;
+  await bridge.subscribe('restored', input);
+  workers[0]!.dispatchEvent(new Event('error'));
+
+  const opened = bridge.subscribe('opened', input);
+  const cancelled = expect(
+    bridge.subscribe('cancelled', input)
+  ).rejects.toThrow('The local subscription was cancelled.');
+  await bridge.unsubscribe('cancelled');
+  await Promise.all([opened, cancelled]);
+
+  expect(workers[1]!.api.executeQueryAndSubscribe.mock.calls).toEqual([
+    ['restored', input],
+    ['opened', input],
+  ]);
+  expect(publish.mock.calls).toEqual([
+    [{ type: 'query.result.updated', id: 'restored', result: 2 }],
+  ]);
 });

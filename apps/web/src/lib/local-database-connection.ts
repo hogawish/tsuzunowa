@@ -20,12 +20,17 @@ type Session = {
   output?: AppInitOutput;
 };
 
+type Subscription = {
+  input: QueryInput;
+  started: boolean;
+};
+
 export class LocalDatabaseConnection {
   private session?: Session;
   private connecting?: Promise<AppInitOutput>;
   private unavailable = false;
   private opened = false;
-  private readonly subscriptions = new Map<string, QueryInput>();
+  private readonly subscriptions = new Map<string, Subscription>();
 
   constructor(
     private readonly createWorker: () => Worker,
@@ -213,10 +218,12 @@ export class LocalDatabaseConnection {
   }
 
   public subscribe<T extends QueryInput>(key: string, input: T) {
-    this.subscriptions.set(key, input);
+    const subscription = { input, started: false };
+    this.subscriptions.set(key, subscription);
     return this.call((api) => {
-      if (this.subscriptions.get(key) !== input)
+      if (this.subscriptions.get(key) !== subscription)
         throw new Error('The local subscription was cancelled.');
+      subscription.started = true;
       return api.executeQueryAndSubscribe(key, input);
     });
   }
@@ -229,14 +236,17 @@ export class LocalDatabaseConnection {
   }
 
   private restoreSubscriptions(session: Session) {
-    for (const [key, input] of this.subscriptions) {
-      void this.request(session, () =>
-        session.api.executeQueryAndSubscribe(key, input)
-      ).then(
+    for (const [key, subscription] of this.subscriptions) {
+      if (!subscription.started) continue;
+      void this.request(session, () => {
+        if (this.subscriptions.get(key) !== subscription)
+          throw new Error('The local subscription was cancelled.');
+        return session.api.executeQueryAndSubscribe(key, subscription.input);
+      }).then(
         (result) => {
           if (
             this.session === session &&
-            this.subscriptions.get(key) === input
+            this.subscriptions.get(key) === subscription
           ) {
             this.publish({ type: 'query.result.updated', id: key, result });
           } else if (this.session === session && !this.subscriptions.has(key)) {
