@@ -220,6 +220,7 @@ export const DocumentEditor = ({
     useState<Editor | null>(null);
 
   const hasPendingChanges = useRef(false);
+  const unconfirmedLocalSave = useRef(false);
   const localWrites = useRef(0);
   const editingAllowed = useRef(canEdit);
   editingAllowed.current = canEdit;
@@ -275,6 +276,12 @@ export const DocumentEditor = ({
               update: encodeState(update),
             });
             if (!result.success) toast.error(result.error.message);
+          } catch {
+            unconfirmedLocalSave.current = true;
+            toast.error('Could not confirm that the last edit was saved.', {
+              description:
+                'Keep this tab open and copy any unsaved text before leaving.',
+            });
           } finally {
             localWrites.current--;
           }
@@ -478,7 +485,11 @@ export const DocumentEditor = ({
   useEffect(() => {
     if (!isWeb) return;
     const warnIfNotSavedLocally = (event: BeforeUnloadEvent) => {
-      if (hasPendingChanges.current || localWrites.current > 0) {
+      if (
+        hasPendingChanges.current ||
+        localWrites.current > 0 ||
+        unconfirmedLocalSave.current
+      ) {
         event.preventDefault();
         event.returnValue = true;
       }

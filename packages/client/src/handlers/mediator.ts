@@ -44,6 +44,9 @@ export class Mediator {
   >();
 
   private readonly eventsQueue: Event[] = [];
+  private readonly queriesNeedingRefresh = new WeakSet<
+    SubscribedQuery<QueryInput>
+  >();
   private isProcessingEvents = false;
 
   constructor(app: AppService) {
@@ -57,7 +60,7 @@ export class Mediator {
       }
 
       this.eventsQueue.push(event);
-      this.processEventsQueue();
+      void this.processEventsQueue();
     });
   }
 
@@ -171,13 +174,23 @@ export class Mediator {
   }
 
   private async processEventsQueue() {
-    if (this.isProcessingEvents) {
-      return;
-    }
+    if (this.isProcessingEvents) return;
 
     this.isProcessingEvents = true;
+    try {
+      while (this.eventsQueue.length > 0) {
+        const events = this.eventsQueue.splice(0);
+        await this.refreshSubscriptions(events);
+      }
+    } catch {
+      console.warn('Could not dispatch subscription updates.');
+    } finally {
+      this.isProcessingEvents = false;
+      if (this.eventsQueue.length > 0) void this.processEventsQueue();
+    }
+  }
 
-    const events = this.eventsQueue.splice(0, this.eventsQueue.length);
+  private async refreshSubscriptions(events: Event[]) {
     for (const [id, query] of this.subscribedQueries) {
       const handler = this.queryHandlerMap[query.input.type] as QueryHandler<
         typeof query.input
@@ -185,25 +198,41 @@ export class Mediator {
 
       type QueryOutput = QueryMap[(typeof query.input)['type']]['output'];
       let result: QueryOutput = query.result;
-      let hasChanges = false;
-      for (const event of events) {
-        const changeCheckResult = await handler.checkForChanges(
-          event,
-          query.input,
-          result
-        );
-
-        if (changeCheckResult.hasChanges) {
-          result = changeCheckResult.result as QueryOutput;
-          hasChanges = true;
+      const needsRefresh = this.queriesNeedingRefresh.has(query);
+      if (!needsRefresh) {
+        try {
+          for (const event of events) {
+            const change = await handler.checkForChanges(
+              event,
+              query.input,
+              result
+            );
+            if (change.hasChanges) result = change.result as QueryOutput;
+          }
+        } catch {
+          debug(`Subscription change check failed for ${query.input.type}`);
+          this.queriesNeedingRefresh.add(query);
         }
       }
 
-      if (!hasChanges || this.subscribedQueries.get(id) !== query) {
-        continue;
+      if (this.subscribedQueries.get(id) !== query) continue;
+      if (this.queriesNeedingRefresh.has(query)) {
+        try {
+          result = await handler.handleQuery(query.input);
+          this.queriesNeedingRefresh.delete(query);
+        } catch {
+          if (!needsRefresh)
+            console.warn(
+              `Could not refresh a ${query.input.type} subscription.`
+            );
+          continue;
+        }
       }
 
-      if (isEqual(result, query.result)) {
+      if (
+        this.subscribedQueries.get(id) !== query ||
+        isEqual(result, query.result)
+      ) {
         continue;
       }
 
@@ -212,17 +241,11 @@ export class Mediator {
         result,
         windowIds: query.windowIds,
       });
-
       eventBus.publish({
         type: 'query.result.updated',
         id,
         result,
       });
-    }
-
-    this.isProcessingEvents = false;
-    if (this.eventsQueue.length > 0) {
-      this.processEventsQueue();
     }
   }
 

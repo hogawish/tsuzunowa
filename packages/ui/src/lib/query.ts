@@ -1,9 +1,9 @@
 import { QueryClient } from '@tanstack/react-query';
 
-import { Event } from '@colanode/client/types';
+const mountedClients = new Set<QueryClient>();
 
-export const buildQueryClient = () => {
-  const queryClient = new QueryClient({
+export const buildQueryClient = () =>
+  new QueryClient({
     defaultOptions: {
       queries: {
         networkMode: 'always',
@@ -14,29 +14,42 @@ export const buildQueryClient = () => {
     },
   });
 
-  window.eventBus.subscribe((event: Event) => {
-    if (event.type === 'query.result.updated') {
-      const result = event.result;
-      const queryId = event.id;
+export const connectQueryClient = (queryClient: QueryClient) => {
+  const bus = window.eventBus;
+  const colanode = window.colanode;
+  mountedClients.add(queryClient);
+  const unsubscribeUnusedQuery = (queryKey: readonly unknown[]) => {
+    const [key] = queryKey;
+    if (typeof key !== 'string') return;
+    for (const client of mountedClients) {
+      if (client.getQueryState(queryKey)) return;
+    }
+    void colanode.unsubscribeQuery(key).catch(() => {
+      console.warn('Could not unsubscribe a removed query.');
+    });
+  };
+  const subscription = bus.subscribe((event) => {
+    if (event.type === 'query.result.updated' && event.id) {
+      queryClient.setQueryData([event.id], event.result);
+    }
+  });
 
-      if (!queryId) {
-        return;
+  const unsubscribeCache = queryClient.getQueryCache().subscribe((event) => {
+    if (event.type === 'removed') unsubscribeUnusedQuery(event.query.queryKey);
+  });
+
+  return () => {
+    bus.unsubscribe(subscription);
+    unsubscribeCache();
+    mountedClients.delete(queryClient);
+    const remaining = queryClient.getQueryCache().getAll();
+    // StrictMode can reconnect the cache in the same commit. Release worker
+    // queries only when no mounted client has claimed their keys.
+    queueMicrotask(() => {
+      if (mountedClients.has(queryClient)) return;
+      for (const { queryKey } of remaining) {
+        unsubscribeUnusedQuery(queryKey);
       }
-
-      queryClient.setQueryData([queryId], result);
-    }
-  });
-
-  queryClient.getQueryCache().subscribe(async (event) => {
-    if (
-      event.type === 'removed' &&
-      event.query &&
-      event.query.queryKey &&
-      event.query.queryKey.length > 0
-    ) {
-      await window.colanode.unsubscribeQuery(event.query.queryKey[0]);
-    }
-  });
-
-  return queryClient;
+    });
+  };
 };

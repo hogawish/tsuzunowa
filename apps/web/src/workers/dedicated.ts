@@ -20,11 +20,11 @@ import {
   BroadcastInitMessage,
   BroadcastMessage,
   BroadcastMutationMessage,
-  BroadcastQueryAndSubscribeMessage,
   BroadcastQueryMessage,
   BroadcastQueryUnsubscribeMessage,
   ColanodeWorkerApi,
   PendingPromise,
+  workerDeadline,
 } from '@colanode/web/lib/types';
 import { WebBootstrapService } from '@colanode/web/services/bootstrap';
 import { WebFileSystem } from '@colanode/web/services/file-system';
@@ -33,18 +33,49 @@ import { WebPathService } from '@colanode/web/services/path-service';
 
 const windowId = generateId(IdType.Window);
 const pendingPromises = new Map<string, PendingPromise>();
+const deadlines = new Map<string, ReturnType<typeof setTimeout>>();
+const subscriptions = new Map<string, QueryInput>();
+const retiredLeaders = new Set<string>();
 
 const fs = new WebFileSystem();
 const path = new WebPathService();
 let app: AppService | null = null;
 let appInitOutput: AppInitOutput | null = null;
+let leaderId: string | undefined;
+let initialization: Promise<AppInitOutput> | undefined;
 
 const broadcast = new BroadcastChannel('colanode');
 broadcast.onmessage = (event) => {
-  handleMessage(event.data);
+  void handleMessage(event.data).catch(() => {
+    console.warn('Could not process a local database message.');
+  });
 };
 
-navigator.locks.request('colanode', async () => {
+function takePending(id: string) {
+  const pending = pendingPromises.get(id);
+  pendingPromises.delete(id);
+  clearTimeout(deadlines.get(id));
+  deadlines.delete(id);
+  return pending;
+}
+
+function setPending(id: string, pending: PendingPromise) {
+  pendingPromises.set(id, pending);
+  deadlines.set(
+    id,
+    setTimeout(() => {
+      const error = new Error(
+        pending.type === 'mutation'
+          ? 'The result of this change is unknown. Check the data before trying again.'
+          : 'The local database did not respond. Try the request again.'
+      );
+      error.name = workerDeadline;
+      takePending(id)?.reject(error);
+    }, 25_000)
+  );
+}
+
+const initializeOwner = async () => {
   const appMeta: AppMeta = {
     type: 'web',
     platform: navigator.userAgent,
@@ -57,70 +88,42 @@ navigator.locks.request('colanode', async () => {
   const bootstrap = await WebBootstrapService.create(path, fs);
   if (bootstrap.needsFreshInstall) {
     appInitOutput = 'reset';
-
-    if (pendingPromises.has('init')) {
-      const promise = pendingPromises.get('init');
-      if (promise && promise.type === 'init') {
-        promise.resolve(appInitOutput);
-      }
-    }
+    const pending = takePending('init');
+    if (pending?.type === 'init') pending.resolve(appInitOutput);
 
     broadcastMessage({
       type: 'init_result',
+      leaderId: windowId,
       result: appInitOutput,
     });
 
-    return;
+    return false;
   }
 
-  app = new AppService(appMeta, fs, new WebKyselyService(), path);
+  const candidate = new AppService(appMeta, fs, new WebKyselyService(), path);
 
-  await app.migrate();
-  await app.init();
+  await candidate.migrate();
+  await candidate.init();
   await bootstrap.updateVersion(build.version);
 
-  await app.metadata.set('app', 'version', build.version);
-  await app.metadata.set('app', 'platform', appMeta.platform);
+  await candidate.metadata.set('app', 'version', build.version);
+  await candidate.metadata.set('app', 'platform', appMeta.platform);
 
   const domain = self.location.hostname;
   if (isColanodeDomain(domain)) {
-    await app.createServer(new URL('https://eu.colanode.com/config'));
-    await app.createServer(new URL('https://us.colanode.com/config'));
+    await candidate.createServer(new URL('https://eu.colanode.com/config'));
+    await candidate.createServer(new URL('https://us.colanode.com/config'));
   }
 
+  app = candidate;
   appInitOutput = 'success';
+  leaderId = windowId;
 
   broadcastMessage({
     type: 'init_result',
+    leaderId: windowId,
     result: appInitOutput,
   });
-
-  const ids = Array.from(pendingPromises.keys());
-  for (const id of ids) {
-    const promise = pendingPromises.get(id);
-    if (!promise) {
-      continue;
-    }
-
-    if (promise.type === 'init') {
-      promise.resolve(appInitOutput);
-    } else if (promise.type === 'query') {
-      const result = await app.mediator.executeQuery(promise.input);
-      promise.resolve(result);
-    } else if (promise.type === 'query_and_subscribe') {
-      const result = await app.mediator.executeQueryAndSubscribe(
-        promise.key,
-        promise.windowId,
-        promise.input
-      );
-      promise.resolve(result);
-    } else if (promise.type === 'mutation') {
-      const result = await app.mediator.executeMutation(promise.input);
-      promise.resolve(result);
-    }
-
-    pendingPromises.delete(id);
-  }
 
   eventBus.subscribe((event) => {
     broadcastMessage({
@@ -129,15 +132,126 @@ navigator.locks.request('colanode', async () => {
       event,
     });
   });
+  restoreSubscriptions();
 
-  await new Promise(() => {});
-});
+  for (const [id, pending] of pendingPromises)
+    void settleTakeoverRequest(id, pending, candidate);
+  return true;
+};
+
+async function settleTakeoverRequest(
+  id: string,
+  pending: PendingPromise,
+  owner: AppService
+) {
+  try {
+    switch (pending.type) {
+      case 'init':
+        pending.resolve('success');
+        break;
+      case 'query':
+        pending.resolve(await owner.mediator.executeQuery(pending.input));
+        break;
+      case 'query_and_subscribe':
+        if (subscriptions.get(pending.key) !== pending.input)
+          throw new Error('The local subscription was cancelled.');
+        pending.resolve(
+          await owner.mediator.executeQueryAndSubscribe(
+            pending.key,
+            pending.windowId,
+            pending.input
+          )
+        );
+        if (!subscriptions.has(pending.key))
+          owner.mediator.unsubscribeQuery(pending.key, pending.windowId);
+        break;
+      case 'mutation':
+        throw new Error(
+          'The result of this change is unknown. Check the data before trying again.'
+        );
+    }
+  } catch (error) {
+    pending.reject(
+      error instanceof Error
+        ? error
+        : new Error('Local database request failed.')
+    );
+  } finally {
+    takePending(id);
+  }
+}
 
 const broadcastMessage = (message: BroadcastMessage) => {
   broadcast.postMessage(message);
 };
 
+const restoreSubscriptions = () => {
+  const pendingKeys = new Set<string>();
+  for (const promise of pendingPromises.values()) {
+    if (
+      promise.type === 'query_and_subscribe' &&
+      subscriptions.get(promise.key) === promise.input
+    ) {
+      pendingKeys.add(promise.key);
+    }
+  }
+
+  for (const [key, input] of subscriptions) {
+    if (pendingKeys.has(key)) continue;
+
+    void subscribeToQuery(key, input).then(
+      (result) => {
+        if (subscriptions.get(key) === input) {
+          eventBus.publish({ type: 'query.result.updated', id: key, result });
+        } else if (!subscriptions.has(key)) {
+          void api.unsubscribeQuery(key);
+        }
+      },
+      () => {
+        console.warn('Could not restore a live query after changing tabs.');
+      }
+    );
+  }
+};
+
+const replayPendingReads = () => {
+  for (const promise of pendingPromises.values()) {
+    if (promise.type === 'query') {
+      broadcastMessage({
+        type: 'query',
+        leaderId,
+        queryId: promise.queryId,
+        input: promise.input,
+      });
+    } else if (
+      promise.type === 'query_and_subscribe' &&
+      subscriptions.get(promise.key) === promise.input
+    ) {
+      broadcastMessage({
+        type: 'query_and_subscribe',
+        leaderId,
+        queryId: promise.queryId,
+        key: promise.key,
+        windowId,
+        input: promise.input,
+      });
+    }
+  }
+};
+
 const handleMessage = async (message: BroadcastMessage) => {
+  if (
+    (message.type === 'query_result' ||
+      message.type === 'query_and_subscribe_result' ||
+      message.type === 'mutation_result' ||
+      message.type === 'request_error') &&
+    message.leaderId &&
+    leaderId &&
+    message.leaderId !== leaderId
+  ) {
+    return;
+  }
+
   if (message.type === 'init') {
     if (!appInitOutput) {
       return;
@@ -145,6 +259,7 @@ const handleMessage = async (message: BroadcastMessage) => {
 
     broadcastMessage({
       type: 'init_result',
+      leaderId: windowId,
       result: appInitOutput,
     });
   } else if (message.type === 'event') {
@@ -154,46 +269,58 @@ const handleMessage = async (message: BroadcastMessage) => {
 
     eventBus.publish(message.event);
   } else if (message.type === 'mutation') {
-    if (!app) {
+    const owner = app;
+    if (
+      !owner ||
+      appInitOutput !== 'success' ||
+      (message.leaderId && message.leaderId !== windowId)
+    ) {
       return;
     }
-
-    const result = await app.mediator.executeMutation(message.input);
-    broadcastMessage({
+    await respond(message.mutationId, async () => ({
       type: 'mutation_result',
+      leaderId: windowId,
       mutationId: message.mutationId,
-      result,
-    });
+      result: await owner.mediator.executeMutation(message.input),
+    }));
   } else if (message.type === 'query') {
-    if (!app) {
+    if (
+      !app ||
+      appInitOutput !== 'success' ||
+      (message.leaderId && message.leaderId !== windowId)
+    ) {
       return;
     }
 
-    const result = await app.mediator.executeQuery(message.input);
-
-    broadcastMessage({
+    const owner = app;
+    await respond(message.queryId, async () => ({
       type: 'query_result',
+      leaderId: windowId,
       queryId: message.queryId,
-      result,
-    });
+      result: await owner.mediator.executeQuery(message.input),
+    }));
   } else if (message.type === 'query_and_subscribe') {
-    if (!app) {
+    if (
+      !app ||
+      appInitOutput !== 'success' ||
+      (message.leaderId && message.leaderId !== windowId)
+    ) {
       return;
     }
 
-    const result = await app.mediator.executeQueryAndSubscribe(
-      message.key,
-      message.windowId,
-      message.input
-    );
-
-    broadcastMessage({
+    const owner = app;
+    await respond(message.queryId, async () => ({
       type: 'query_and_subscribe_result',
+      leaderId: windowId,
       queryId: message.queryId,
       key: message.key,
       windowId: message.windowId,
-      result,
-    });
+      result: await owner.mediator.executeQueryAndSubscribe(
+        message.key,
+        message.windowId,
+        message.input
+      ),
+    }));
   } else if (message.type === 'window.closed') {
     app?.mediator.unsubscribeWindow(message.windowId);
   } else if (message.type === 'query_unsubscribe') {
@@ -203,49 +330,97 @@ const handleMessage = async (message: BroadcastMessage) => {
 
     app.mediator.unsubscribeQuery(message.key, message.windowId);
   } else if (message.type === 'init_result') {
-    const promise = pendingPromises.get('init');
+    if (
+      !appInitOutput &&
+      message.result === 'success' &&
+      message.leaderId &&
+      message.leaderId !== leaderId &&
+      !retiredLeaders.has(message.leaderId)
+    ) {
+      if (leaderId) retiredLeaders.add(leaderId);
+      leaderId = message.leaderId;
+      replayPendingReads();
+      restoreSubscriptions();
+    }
+
+    const promise = takePending('init');
     if (!promise || promise.type !== 'init') {
       return;
     }
 
     promise.resolve(message.result);
-    pendingPromises.delete('init');
   } else if (message.type === 'query_result') {
-    const promise = pendingPromises.get(message.queryId);
+    const promise = takePending(message.queryId);
     if (!promise || promise.type !== 'query') {
       return;
     }
 
     promise.resolve(message.result);
-    pendingPromises.delete(message.queryId);
   } else if (message.type === 'query_and_subscribe_result') {
-    const promise = pendingPromises.get(message.queryId);
+    const promise = takePending(message.queryId);
     if (!promise || promise.type !== 'query_and_subscribe') {
       return;
     }
 
     promise.resolve(message.result);
-    pendingPromises.delete(message.queryId);
   } else if (message.type === 'mutation_result') {
-    const promise = pendingPromises.get(message.mutationId);
+    const promise = takePending(message.mutationId);
     if (!promise || promise.type !== 'mutation') {
       return;
     }
 
     promise.resolve(message.result);
-    pendingPromises.delete(message.mutationId);
+  } else if (message.type === 'request_error') {
+    const pending = takePending(message.requestId);
+    pending?.reject(
+      new Error('The local database could not complete the request.')
+    );
   }
 };
 
-const waitForInit = async () => {
-  let count = 0;
-  while (!appInitOutput) {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    count++;
-    if (count > 100) {
-      throw new Error('App initialization timed out');
-    }
+async function respond(id: string, execute: () => Promise<BroadcastMessage>) {
+  try {
+    broadcastMessage(await execute());
+  } catch {
+    broadcastMessage({
+      type: 'request_error',
+      requestId: id,
+      leaderId: windowId,
+    });
   }
+}
+
+const subscribeToQuery: ColanodeWorkerApi['executeQueryAndSubscribe'] = async (
+  key,
+  input
+) => {
+  if (app && appInitOutput === 'success') {
+    return app.mediator.executeQueryAndSubscribe(key, windowId, input);
+  }
+
+  const queryId = generateId(IdType.Query);
+  const promise = new Promise<QueryMap[QueryInput['type']]['output']>(
+    (resolve, reject) => {
+      setPending(queryId, {
+        type: 'query_and_subscribe',
+        queryId,
+        key,
+        windowId,
+        input,
+        resolve,
+        reject,
+      });
+    }
+  );
+  broadcastMessage({
+    type: 'query_and_subscribe',
+    leaderId,
+    queryId,
+    key,
+    windowId,
+    input,
+  });
+  return promise;
 };
 
 const api: ColanodeWorkerApi = {
@@ -253,32 +428,17 @@ const api: ColanodeWorkerApi = {
     return windowId;
   },
   async init() {
-    if (appInitOutput) {
-      return appInitOutput;
-    }
-
-    if (!appInitOutput) {
-      const message: BroadcastInitMessage = {
-        type: 'init',
-      };
-
-      const promise = new Promise<AppInitOutput>((resolve, reject) => {
-        pendingPromises.set('init', {
-          type: 'init',
-          resolve,
-          reject,
-        });
+    if (appInitOutput) return appInitOutput;
+    if (!initialization) {
+      initialization = new Promise<AppInitOutput>((resolve, reject) => {
+        setPending('init', { type: 'init', resolve, reject });
+      }).finally(() => {
+        initialization = undefined;
       });
+      const message: BroadcastInitMessage = { type: 'init' };
       broadcastMessage(message);
-      return promise;
     }
-
-    await waitForInit();
-    if (!appInitOutput) {
-      return Promise.reject(new Error('App not initialized'));
-    }
-
-    return appInitOutput;
+    return initialization;
   },
   async reset() {
     await fs.reset();
@@ -288,13 +448,14 @@ const api: ColanodeWorkerApi = {
       const mutationId = generateId(IdType.Mutation);
       const message: BroadcastMutationMessage = {
         type: 'mutation',
+        leaderId,
         mutationId,
         input,
       };
 
       const promise = new Promise<MutationResult<MutationInput>>(
         (resolve, reject) => {
-          pendingPromises.set(mutationId, {
+          setPending(mutationId, {
             type: 'mutation',
             mutationId,
             input,
@@ -319,13 +480,14 @@ const api: ColanodeWorkerApi = {
       const queryId = generateId(IdType.Query);
       const message: BroadcastQueryMessage = {
         type: 'query',
+        leaderId,
         queryId,
         input,
       };
 
       const promise = new Promise<QueryMap[QueryInput['type']]['output']>(
         (resolve, reject) => {
-          pendingPromises.set(queryId, {
+          setPending(queryId, {
             type: 'query',
             queryId,
             input,
@@ -346,41 +508,16 @@ const api: ColanodeWorkerApi = {
     return app.mediator.executeQuery(input);
   },
   async executeQueryAndSubscribe(key, input) {
-    if (!appInitOutput) {
-      const queryId = generateId(IdType.Query);
-      const message: BroadcastQueryAndSubscribeMessage = {
-        type: 'query_and_subscribe',
-        queryId,
-        key,
-        windowId,
-        input,
-      };
-
-      const promise = new Promise<QueryMap[QueryInput['type']]['output']>(
-        (resolve, reject) => {
-          pendingPromises.set(queryId, {
-            type: 'query_and_subscribe',
-            queryId,
-            key,
-            windowId,
-            input,
-            resolve,
-            reject,
-          });
-        }
-      );
-
-      broadcastMessage(message);
-      return promise;
-    }
-
-    if (!app || appInitOutput !== 'success') {
+    if (appInitOutput === 'reset') {
       return Promise.reject(new Error('App not initialized'));
     }
 
-    return app.mediator.executeQueryAndSubscribe(key, windowId, input);
+    subscriptions.set(key, input);
+    return subscribeToQuery(key, input);
   },
   async unsubscribeQuery(key) {
+    subscriptions.delete(key);
+
     if (!appInitOutput) {
       const message: BroadcastQueryUnsubscribeMessage = {
         type: 'query_unsubscribe',
@@ -437,13 +574,14 @@ const api: ColanodeWorkerApi = {
       const mutationId = generateId(IdType.Mutation);
       const message: BroadcastMutationMessage = {
         type: 'mutation',
+        leaderId,
         mutationId,
         input,
       };
 
       const promise = new Promise<MutationResult<MutationInput>>(
         (resolve, reject) => {
-          pendingPromises.set(mutationId, {
+          setPending(mutationId, {
             type: 'mutation',
             mutationId,
             input,
@@ -477,3 +615,23 @@ const api: ColanodeWorkerApi = {
 };
 
 Comlink.expose(api);
+
+function reportStartupFailure() {
+  app = null;
+  appInitOutput = null;
+  for (const id of pendingPromises.keys())
+    takePending(id)?.reject(new Error('Could not open the local database.'));
+  self.postMessage({ type: 'local_database_worker_failed' });
+}
+
+void navigator.locks
+  .request('colanode', async () => {
+    try {
+      if (!(await initializeOwner())) return;
+    } catch {
+      // Keep the lock until the parent terminates this worker and releases OPFS.
+      reportStartupFailure();
+    }
+    await new Promise(() => {});
+  })
+  .catch(reportStartupFailure);

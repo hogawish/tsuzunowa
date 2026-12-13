@@ -1,0 +1,193 @@
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import type { ColanodeWorkerApi } from '@colanode/web/lib/types';
+
+const mocks = vi.hoisted(() => ({
+  expose: vi.fn(),
+  initialize: vi.fn(),
+  executeQuery: vi.fn(),
+  executeMutation: vi.fn(),
+  executeQueryAndSubscribe: vi.fn(),
+  unsubscribeQuery: vi.fn(),
+  subscribe: vi.fn(),
+}));
+
+vi.mock('comlink', () => ({ expose: mocks.expose }));
+vi.mock('@colanode/client/lib', () => ({
+  eventBus: { subscribe: mocks.subscribe, publish: vi.fn() },
+}));
+vi.mock('@colanode/client/services', () => ({
+  AppService: class {
+    migrate = vi.fn();
+    init = mocks.initialize;
+    metadata = { set: vi.fn() };
+    mediator = {
+      executeQuery: mocks.executeQuery,
+      executeMutation: mocks.executeMutation,
+      executeQueryAndSubscribe: mocks.executeQueryAndSubscribe,
+      unsubscribeQuery: mocks.unsubscribeQuery,
+    };
+  },
+}));
+vi.mock('@colanode/web/services/bootstrap', () => ({
+  WebBootstrapService: {
+    create: vi.fn(async () => ({
+      needsFreshInstall: false,
+      updateVersion: vi.fn(),
+    })),
+  },
+}));
+vi.mock('@colanode/web/services/file-system', () => ({
+  WebFileSystem: class {},
+}));
+vi.mock('@colanode/web/services/kysely-service', () => ({
+  WebKyselyService: class {},
+}));
+vi.mock('@colanode/web/services/path-service', () => ({
+  WebPathService: class {},
+}));
+
+beforeEach(() => {
+  vi.resetModules();
+  vi.resetAllMocks();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+async function loadWorker() {
+  const messages: Array<Record<string, unknown>> = [];
+  const publish = vi.fn();
+  let receive!: (message: { data: Record<string, unknown> }) => void;
+  let takeOwnership!: () => Promise<void>;
+  vi.stubGlobal('self', {
+    location: { hostname: '127.0.0.1' },
+    postMessage: publish,
+  });
+  vi.stubGlobal('navigator', {
+    userAgent: 'test',
+    locks: {
+      request: (_name: string, callback: () => Promise<void>) => {
+        takeOwnership = callback;
+        return new Promise(() => {});
+      },
+    },
+  });
+  vi.stubGlobal(
+    'BroadcastChannel',
+    class {
+      set onmessage(callback: typeof receive) {
+        receive = callback;
+      }
+      postMessage(message: Record<string, unknown>) {
+        messages.push(message);
+      }
+    }
+  );
+  await import('@colanode/web/workers/dedicated');
+  const api = mocks.expose.mock.calls[0]![0] as ColanodeWorkerApi;
+  return { api, messages, publish, receive, takeOwnership };
+}
+
+it('settles startup requests and asks the parent to terminate failed ownership', async () => {
+  mocks.initialize.mockRejectedValueOnce(
+    new Error('Injected initialization error')
+  );
+  const worker = await loadWorker();
+  const startup = expect(worker.api.init()).rejects.toThrow(
+    'Could not open the local database'
+  );
+  void worker.takeOwnership();
+  await startup;
+  expect(worker.publish).toHaveBeenCalledWith({
+    type: 'local_database_worker_failed',
+  });
+  expect(worker.messages.some(({ type }) => type === 'init_result')).toBe(
+    false
+  );
+});
+
+it('isolates a rejected replay and never retries an ambiguous write during takeover', async () => {
+  mocks.executeQuery
+    .mockRejectedValueOnce(new Error('Injected replay error'))
+    .mockResolvedValue([]);
+  const { api, takeOwnership, messages } = await loadWorker();
+  const read = expect(
+    api.executeQuery({ type: 'workspace.list' })
+  ).rejects.toThrow('Injected replay error');
+  const write = expect(
+    api.executeMutation({
+      type: 'server.create',
+      url: 'http://localhost/config',
+    })
+  ).rejects.toThrow('result of this change is unknown');
+  void takeOwnership();
+  await Promise.all([read, write]);
+  expect(
+    messages.some(
+      ({ type, result }) => type === 'init_result' && result === 'success'
+    )
+  ).toBe(true);
+  expect(mocks.executeMutation).not.toHaveBeenCalled();
+  await expect(api.executeQuery({ type: 'workspace.list' })).resolves.toEqual(
+    []
+  );
+});
+
+it('reports a failed forwarded read by ID while continuing to serve valid reads', async () => {
+  mocks.executeQuery
+    .mockRejectedValueOnce(new Error('Unknown query'))
+    .mockResolvedValue([]);
+  const { api, takeOwnership, receive, messages } = await loadWorker();
+  const init = api.init();
+  void takeOwnership();
+  await expect(init).resolves.toBe('success');
+  receive({
+    data: { type: 'query', queryId: 'failed-read', input: { type: 'unknown' } },
+  });
+  await vi.waitFor(() =>
+    expect(messages).toContainEqual(
+      expect.objectContaining({
+        type: 'request_error',
+        requestId: 'failed-read',
+      })
+    )
+  );
+  await expect(api.executeQuery({ type: 'workspace.list' })).resolves.toEqual(
+    []
+  );
+});
+
+it('expires an unanswered read and only replays live reads on a new owner', async () => {
+  vi.useFakeTimers();
+  const { api, receive, messages } = await loadWorker();
+  const expired = expect(
+    api.executeQuery({ type: 'workspace.list' })
+  ).rejects.toThrow('did not respond');
+  await vi.advanceTimersByTimeAsync(25_000);
+  await expired;
+  const expiredId = messages[0]?.queryId;
+  const read = api.executeQuery({ type: 'workspace.list' });
+  const liveId = messages.at(-1)?.queryId;
+  receive({
+    data: { type: 'init_result', leaderId: 'successor', result: 'success' },
+  });
+  expect(messages.filter(({ queryId }) => queryId === expiredId)).toHaveLength(
+    1
+  );
+  expect(messages.at(-1)).toMatchObject({
+    type: 'query',
+    leaderId: 'successor',
+    queryId: liveId,
+  });
+  receive({
+    data: {
+      type: 'query_result',
+      leaderId: 'successor',
+      queryId: liveId,
+      result: [],
+    },
+  });
+  await expect(read).resolves.toEqual([]);
+});

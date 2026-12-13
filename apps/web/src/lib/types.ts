@@ -4,6 +4,8 @@ import { QueryInput, QueryMap } from '@colanode/client/queries';
 import { AppInitOutput, Event, TempFile } from '@colanode/client/types';
 import { ColanodeWindowApi } from '@colanode/ui';
 
+export const workerDeadline = 'LocalDatabaseDeadline';
+
 export interface ColanodeWorkerApi {
   init: () => Promise<AppInitOutput>;
   getWindowId: () => Promise<string>;
@@ -38,35 +40,41 @@ export type BroadcastInitMessage = {
 
 export type BroadcastInitResultMessage = {
   type: 'init_result';
+  leaderId?: string;
   result: AppInitOutput;
 };
 
 export type BroadcastMutationMessage = {
   type: 'mutation';
+  leaderId?: string;
   mutationId: string;
   input: MutationInput;
 };
 
 export type BroadcastMutationResultMessage = {
   type: 'mutation_result';
+  leaderId?: string;
   mutationId: string;
   result: MutationResult<MutationInput>;
 };
 
 export type BroadcastQueryMessage = {
   type: 'query';
+  leaderId?: string;
   queryId: string;
   input: QueryInput;
 };
 
 export type BroadcastQueryResultMessage = {
   type: 'query_result';
+  leaderId?: string;
   queryId: string;
   result: QueryMap[QueryInput['type']]['output'];
 };
 
 export type BroadcastQueryAndSubscribeMessage = {
   type: 'query_and_subscribe';
+  leaderId?: string;
   queryId: string;
   key: string;
   windowId: string;
@@ -75,6 +83,7 @@ export type BroadcastQueryAndSubscribeMessage = {
 
 export type BroadcastQueryAndSubscribeResultMessage = {
   type: 'query_and_subscribe_result';
+  leaderId?: string;
   key: string;
   windowId: string;
   queryId: string;
@@ -104,12 +113,13 @@ export type BroadcastMessage =
   | BroadcastQueryAndSubscribeResultMessage
   | BroadcastQueryUnsubscribeMessage
   | BroadcastEventMessage
+  | { type: 'request_error'; requestId: string; leaderId: string }
   | { type: 'window.closed'; windowId: string };
 
 export type PendingInit = {
   type: 'init';
   resolve: (result: AppInitOutput) => void;
-  reject: (error: string) => void;
+  reject: (error: Error) => void;
 };
 
 export type PendingQuery = {
@@ -117,7 +127,7 @@ export type PendingQuery = {
   queryId: string;
   input: QueryInput;
   resolve: (result: QueryMap[QueryInput['type']]['output']) => void;
-  reject: (error: string) => void;
+  reject: (error: Error) => void;
 };
 
 export type PendingQueryAndSubscribe = {
@@ -127,7 +137,7 @@ export type PendingQueryAndSubscribe = {
   windowId: string;
   input: QueryInput;
   resolve: (result: QueryMap[QueryInput['type']]['output']) => void;
-  reject: (error: string) => void;
+  reject: (error: Error) => void;
 };
 
 export type PendingMutation = {
@@ -135,7 +145,7 @@ export type PendingMutation = {
   mutationId: string;
   input: MutationInput;
   resolve: (result: MutationResult<MutationInput>) => void;
-  reject: (error: string) => void;
+  reject: (error: Error) => void;
 };
 
 export type PendingPromise =
