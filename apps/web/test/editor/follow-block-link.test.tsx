@@ -125,8 +125,9 @@ describe('in-tab block navigation', () => {
     );
   });
 
-  it('handles the editor mouseup without invoking the link mark popup handler', () => {
+  it('suppresses the mouseup popup only when the editor has a document link handler', () => {
     const root = document.createElement('div');
+    root.dataset.documentLinkNavigation = '';
     document.body.append(root);
     const editor = new Editor({
       element: root,
@@ -143,6 +144,12 @@ describe('in-tab block navigation', () => {
       );
       expect(handled).toBe(true);
       expect(open).not.toHaveBeenCalled();
+
+      delete root.dataset.documentLinkNavigation;
+      editor.view.someProp('handleClick', (handler) =>
+        handler(editor.view, 1, event)
+      );
+      expect(open).toHaveBeenCalledWith(link.href, '_blank');
     } finally {
       open.mockRestore();
       editor.destroy();

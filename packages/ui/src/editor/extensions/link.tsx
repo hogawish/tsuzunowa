@@ -55,7 +55,8 @@ export const LinkMark = Link.extend({
               // for internal links to the DOM click handler.
               return (
                 link.dataset.routerLink === 'true' ||
-                (link.hasAttribute('href') &&
+                (link.closest('[data-document-link-navigation]') !== null &&
+                  link.hasAttribute('href') &&
                   readLocalDocumentLink(link.href, window.location.href) !==
                     null)
               );
