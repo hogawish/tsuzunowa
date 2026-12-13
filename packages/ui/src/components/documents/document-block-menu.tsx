@@ -86,6 +86,7 @@ export const DocumentBlockMenu = ({
     <ContextMenu>
       <ContextMenuTrigger asChild>
         <div
+          data-document-link-navigation=""
           onClickCapture={followBlockLink}
           onContextMenu={(event) =>
             setBlockId(editor ? blockAtTarget(editor, event.target) : null)

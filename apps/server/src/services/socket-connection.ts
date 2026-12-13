@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { WebSocket } from 'ws';
 
 import {
@@ -174,8 +176,9 @@ export class SocketConnection {
 
     for (const user of this.users.values()) {
       for (const pending of [...user.synchronizers.values()]) {
-        if (pending.unsubscribe) continue;
-        await this.fetchPendingFromEvent(user, pending, event);
+        if (pending.unsubscribe || !pending.synchronizer.acceptsEvent(event))
+          continue;
+        await this.wakePending(user, pending, event);
       }
     }
   }
@@ -197,7 +200,7 @@ export class SocketConnection {
     if (allowed) this.sendMessage(output);
   }
 
-  private async wakeDocumentRoot(
+  private async wakePending(
     user: SocketUser,
     pending: PendingSynchronization,
     event: Event
@@ -228,7 +231,7 @@ export class SocketConnection {
       synchronizer.input,
       async (event, windows) => {
         if (synchronizer.input.type !== 'document.scoped.updates') {
-          await this.wakeDocumentRoot(user, pending, event);
+          await this.wakePending(user, pending, event);
         } else if (pending.fetching) {
           pending.wakeWindows = windows;
         } else {
@@ -254,6 +257,16 @@ export class SocketConnection {
       return;
     }
 
+    const previous = user.synchronizers.get(synchronizer.id);
+    if (
+      previous &&
+      (previous.fetching || !previous.waitingForEvent) &&
+      previous.synchronizer.cursor === synchronizer.cursor &&
+      isDeepStrictEqual(previous.synchronizer.input, synchronizer.input)
+    ) {
+      return;
+    }
+
     // Install the request before authorization or fetch yields. Older requests
     // and event callbacks must never reply for the same stream afterward.
     const pending: PendingSynchronization = {
@@ -262,12 +275,6 @@ export class SocketConnection {
     };
     const input = synchronizer.input;
     if (input.type === 'document.scoped.updates') {
-      const previous = user.synchronizers.get(synchronizer.id);
-      if (
-        previous?.fetching &&
-        previous.synchronizer.cursor === synchronizer.cursor
-      )
-        return;
       this.setPending(user, pending);
       await this.fetchScopedDocument(user, pending);
       return;
@@ -285,7 +292,7 @@ export class SocketConnection {
       if (output === null) {
         pending.waitingForEvent = true;
         if (pending.deferredEvent)
-          await this.wakeDocumentRoot(user, pending, pending.deferredEvent);
+          await this.wakePending(user, pending, pending.deferredEvent);
         return;
       }
 

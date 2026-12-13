@@ -59,12 +59,14 @@ export class RecordActivitySynchronizer extends BaseSynchronizer<SyncRecordActiv
   }
 
   public async fetchDataFromEvent(event: Event) {
-    if (
-      event.type !== 'document.update.created' ||
-      event.rootId !== this.input.rootId ||
-      getIdType(event.documentId) !== IdType.Record
-    )
-      return null;
-    return this.fetchData();
+    return this.acceptsEvent(event) ? this.fetchData() : null;
+  }
+
+  public acceptsEvent(event: Event) {
+    return (
+      event.type === 'document.update.created' &&
+      event.rootId === this.input.rootId &&
+      getIdType(event.documentId) === IdType.Record
+    );
   }
 }

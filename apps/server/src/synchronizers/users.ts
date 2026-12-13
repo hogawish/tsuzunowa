@@ -24,7 +24,7 @@ export class UserSynchronizer extends BaseSynchronizer<SyncUsersInput> {
   public async fetchDataFromEvent(
     event: Event
   ): Promise<SynchronizerOutputMessage<SyncUsersInput> | null> {
-    if (!this.shouldFetch(event)) {
+    if (!this.acceptsEvent(event)) {
       return null;
     }
 
@@ -92,7 +92,7 @@ export class UserSynchronizer extends BaseSynchronizer<SyncUsersInput> {
     };
   }
 
-  private shouldFetch(event: Event) {
+  public acceptsEvent(event: Event) {
     if (
       event.type === 'user.created' &&
       event.workspaceId === this.user.workspaceId

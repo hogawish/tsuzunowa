@@ -14,6 +14,7 @@ import {
   CollapsibleTrigger,
 } from '@colanode/ui/components/ui/collapsible';
 import { Link } from '@colanode/ui/components/ui/link';
+import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { cn } from '@colanode/ui/lib/utils';
 
@@ -60,9 +61,10 @@ export const DatabaseSidebarItem = ({ database }: DatabaseSidebarItemProps) => {
                 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
             )}
           >
-            {hasViews ? (
+            {viewsQuery.isLoading || hasViews ? (
               <CollapsibleTrigger asChild>
                 <button
+                  aria-label={`${open ? 'Collapse' : 'Expand'} ${database.name ?? 'Unnamed'}`}
                   onClick={(e) => {
                     e.preventDefault();
                     e.stopPropagation();
@@ -90,6 +92,13 @@ export const DatabaseSidebarItem = ({ database }: DatabaseSidebarItemProps) => {
             <span className="line-clamp-1 w-full grow text-left">
               {database.name ?? 'Unnamed'}
             </span>
+            {open && viewsQuery.isLoading && (
+              <SyncIndicator
+                kind="loading"
+                message="Loading database views…"
+                compact
+              />
+            )}
           </div>
         )}
       </Link>

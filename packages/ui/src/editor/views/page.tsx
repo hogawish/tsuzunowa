@@ -5,10 +5,12 @@ import { NodeViewWrapper } from '@tiptap/react';
 import { LocalPageNode } from '@colanode/client/types';
 import { PageLinkContent } from '@colanode/ui/components/pages/page-link-content';
 import { Link } from '@colanode/ui/components/ui/link';
+import { usePageLinkPreference } from '@colanode/ui/contexts/page-link-preference';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 export const PageNodeView = ({ node }: NodeViewProps) => {
   const workspace = useWorkspace();
+  const { openInNewTab } = usePageLinkPreference();
 
   const id = node.attrs.id;
 
@@ -43,7 +45,13 @@ export const PageNodeView = ({ node }: NodeViewProps) => {
 
   return (
     <NodeViewWrapper data-id={node.attrs.id}>
-      <Link from="/workspace/$userId" to="$nodeId" params={{ nodeId: id }}>
+      <Link
+        from="/workspace/$userId"
+        to="$nodeId"
+        params={{ nodeId: id }}
+        target={openInNewTab ? '_blank' : undefined}
+        rel={openInNewTab ? 'noopener noreferrer' : undefined}
+      >
         <PageLinkContent id={id} name={name} avatar={avatar} />
       </Link>
     </NodeViewWrapper>

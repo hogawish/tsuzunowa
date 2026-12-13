@@ -24,7 +24,7 @@ export class NodeReactionSynchronizer extends BaseSynchronizer<SyncNodeReactions
   public async fetchDataFromEvent(
     event: Event
   ): Promise<SynchronizerOutputMessage<SyncNodeReactionsInput> | null> {
-    if (!this.shouldFetch(event)) {
+    if (!this.acceptsEvent(event)) {
       return null;
     }
 
@@ -90,7 +90,7 @@ export class NodeReactionSynchronizer extends BaseSynchronizer<SyncNodeReactions
     };
   }
 
-  private shouldFetch(event: Event) {
+  public acceptsEvent(event: Event) {
     if (
       event.type === 'node.reaction.created' &&
       event.rootId === this.input.rootId

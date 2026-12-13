@@ -24,7 +24,7 @@ export class CollaborationSynchronizer extends BaseSynchronizer<SyncCollaboratio
   public async fetchDataFromEvent(
     event: Event
   ): Promise<SynchronizerOutputMessage<SyncCollaborationsInput> | null> {
-    if (!this.shouldFetch(event)) {
+    if (!this.acceptsEvent(event)) {
       return null;
     }
 
@@ -93,7 +93,7 @@ export class CollaborationSynchronizer extends BaseSynchronizer<SyncCollaboratio
     };
   }
 
-  private shouldFetch(event: Event) {
+  public acceptsEvent(event: Event) {
     if (
       event.type === 'collaboration.created' &&
       event.workspaceId === this.user.workspaceId &&

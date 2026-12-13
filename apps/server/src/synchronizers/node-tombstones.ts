@@ -24,7 +24,7 @@ export class NodeTombstoneSynchronizer extends BaseSynchronizer<SyncNodeTombston
   public async fetchDataFromEvent(
     event: Event
   ): Promise<SynchronizerOutputMessage<SyncNodeTombstonesInput> | null> {
-    if (!this.shouldFetch(event)) {
+    if (!this.acceptsEvent(event)) {
       return null;
     }
 
@@ -88,7 +88,7 @@ export class NodeTombstoneSynchronizer extends BaseSynchronizer<SyncNodeTombston
     };
   }
 
-  private shouldFetch(event: Event) {
+  public acceptsEvent(event: Event) {
     if (event.type === 'node.deleted' && event.rootId === this.input.rootId) {
       return true;
     }

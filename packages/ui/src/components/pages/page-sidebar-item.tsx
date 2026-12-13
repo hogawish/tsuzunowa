@@ -12,6 +12,8 @@ import {
   CollapsibleTrigger,
 } from '@colanode/ui/components/ui/collapsible';
 import { Link } from '@colanode/ui/components/ui/link';
+import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
+import { ActivePageSyncIndicator } from '@colanode/ui/contexts/active-page-sync';
 import { useSidebarVisibility } from '@colanode/ui/contexts/sidebar-visibility';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { sortSpaceChildren } from '@colanode/ui/lib/spaces';
@@ -64,7 +66,12 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
       onOpenChange={setOpen}
       className="group/page-item w-full"
     >
-      <Link from="/workspace/$userId" to="$nodeId" params={{ nodeId: page.id }}>
+      <Link
+        from="/workspace/$userId"
+        to="$nodeId"
+        params={{ nodeId: page.id }}
+        aria-label={page.name ?? 'Unnamed'}
+      >
         {({ isActive }) => (
           <div
             className={cn(
@@ -73,7 +80,7 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
                 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
             )}
           >
-            {hasChildren ? (
+            {childrenQuery.isLoading || hasChildren ? (
               <CollapsibleTrigger asChild>
                 <button
                   aria-label={`${open ? 'Collapse' : 'Expand'} ${page.name ?? 'Unnamed'}`}
@@ -104,6 +111,14 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
             <span className="line-clamp-1 w-full grow text-left">
               {page.name ?? 'Unnamed'}
             </span>
+            {open && childrenQuery.isLoading && (
+              <SyncIndicator
+                kind="loading"
+                message="Loading child pages…"
+                compact
+              />
+            )}
+            {isActive && <ActivePageSyncIndicator pageId={page.id} />}
           </div>
         )}
       </Link>
