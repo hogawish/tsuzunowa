@@ -11,6 +11,7 @@ import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/m
 import { withArchive, zipHash } from './archive';
 import { meta, putMeta, withCheckpoint } from './checkpoint';
 import { deltaSchema, syncDelta } from './delta';
+import { enrichDatabase, enrichmentSchema } from './enrich';
 import {
   harvestParents,
   parentsFileSchema,
@@ -64,6 +65,7 @@ const configSchema = z.strictObject({
   // A title is weak evidence; the run says whether this archive needs it.
   pairRowsByTitle: z.boolean().default(false),
   sync: deltaSchema.optional(),
+  enrichment: enrichmentSchema.optional(),
 });
 
 function write(value: unknown) {
@@ -78,11 +80,21 @@ async function main() {
   const deferUploadVerification = flags.includes(deferFlag);
   if (
     !path ||
-    !['plan', 'apply', 'status', 'verify', 'sync', 'harvest'].includes(
-      action ?? ''
-    ) ||
+    ![
+      'plan',
+      'apply',
+      'status',
+      'verify',
+      'sync',
+      'harvest',
+      'enrich',
+    ].includes(action ?? '') ||
     (flags.length &&
-      !(action === 'sync' && flags.length === 1 && flags[0] === '--dry-run') &&
+      !(
+        ['sync', 'enrich'].includes(action) &&
+        flags.length === 1 &&
+        flags[0] === '--dry-run'
+      ) &&
       !(
         action === 'apply' &&
         new Set(flags).size === flags.length &&
@@ -94,7 +106,7 @@ async function main() {
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification] [--dry-run]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification] [--dry-run]'
     );
   }
 
@@ -140,6 +152,7 @@ async function main() {
       largeDocuments: originalSummary.largeDocuments ?? [],
       oversizedFiles: originalSummary.oversizedFiles ?? [],
       rowBodyDifferences: originalSummary.rowBodyDifferences ?? [],
+      fieldFallbacks: originalSummary.fieldFallbacks ?? [],
       ambiguousFolderParents: originalSummary.ambiguousFolderParents ?? [],
       blockedDocuments: originalSummary.blockedDocuments ?? 0,
     };
@@ -195,6 +208,11 @@ async function main() {
             code,
             source: { path },
             ...(databasePath && { setting: databasePath }),
+          })),
+          ...plan.fieldFallbacks.map(({ path, name }) => ({
+            code: 'zip-field-kept-as-text',
+            source: { path },
+            setting: name,
           })),
           ...plan.oversizedFiles.map(({ path }) => ({
             code: 'oversized-attachment',
@@ -301,6 +319,17 @@ async function main() {
       );
       if (!result.complete && !result.paused) process.exitCode = 2;
       return write(result);
+    }
+
+    if (action === 'enrich') {
+      const enrichment = config.enrichment;
+      assert(enrichment, 'Set enrichment in the ZIP run configuration.');
+      const dryRun = flags.includes('--dry-run');
+      return write(
+        await withClient(target, !dryRun, (client) =>
+          enrichDatabase(db, client, target, enrichment, output, dryRun)
+        )
+      );
     }
 
     assert(

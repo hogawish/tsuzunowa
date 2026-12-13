@@ -12,7 +12,7 @@ const values = z.object({
   fields: z.record(id, z.string().max(100_000).nullable()),
 });
 
-async function editableRecord(workspace: WorkspaceContext, recordId: string) {
+export async function editableRecord(workspace: WorkspaceContext, recordId: string) {
   const rows = await fetchNodeTree(recordId);
   if (rows.some((row) => row.workspace_id !== workspace.id)) return null;
   const tree = rows.map(mapNode);

@@ -12,6 +12,11 @@ import { JSDOM } from 'jsdom';
 
 import { mapContentsToBlocks } from '../../packages/client/src/lib/editor';
 import {
+  buildNotionRecordFields,
+  planNotionFields,
+  type NotionImportRow,
+} from '../../packages/ui/src/lib/notion-import-fields';
+import {
   cleanName,
   dir,
   localPath,
@@ -43,7 +48,7 @@ export type NotionParent = {
   kind: 'page' | 'database';
 };
 
-type Item = {
+type Item = NotionImportRow & {
   id: string;
   path: string;
   name: string;
@@ -55,7 +60,6 @@ type Item = {
   columns?: string[];
   widths?: (number | undefined)[];
   records?: string[];
-  values?: string[];
   linkedBody?: string;
   /** The archive marks this page as a row of some database. */
   row?: boolean;
@@ -85,6 +89,7 @@ export type PlanSummary = {
   }[];
   blockedDocuments: number;
   warnings: string[];
+  fieldFallbacks: { path: string; name: string }[];
   rowBodyDifferences: RowBodyDifference[];
   ambiguousFolderParents: string[];
   /** Parents taken from the Notion API instead of the archive layout. */
@@ -256,7 +261,7 @@ async function planWithDocument(
 ): Promise<PlanSummary> {
   const rootId = generateId(IdType.Page);
   const warnings = new Set([
-    'Database values are text. The imported table uses the exported column and row order. Other views, filters, formulas, relations, permissions and history require separate review.',
+    'Typed fields use evidence from confirmed HTML rows. Other fields retain text. The imported table keeps the exported column and row order.',
   ]);
   const totals: PlanSummary = {
     rootId,
@@ -272,6 +277,7 @@ async function planWithDocument(
     oversizedFiles: [],
     blockedDocuments: 0,
     warnings: [],
+    fieldFallbacks: [],
     rowBodyDifferences: [],
     ambiguousFolderParents: [],
     notionApiParents: 0,
@@ -289,7 +295,11 @@ async function planWithDocument(
     const text = await documentText(entry);
     for (const target of scanNotionAttachments(document, path, text))
       explicitAttachments.add(target);
-    const { title, fragment, row } = parseNotionDocument(document, path, text);
+    const { title, fragment, row, properties } = parseNotionDocument(
+      document,
+      path,
+      text
+    );
     const children = readNotionChildPaths(fragment, path);
     if (children.length) childPaths.set(path, children);
     items.set(path, {
@@ -299,6 +309,7 @@ async function planWithDocument(
       kind: 'page',
       html: path,
       row,
+      ...(properties.size && { properties }),
       collections: readCollections(fragment, path),
     });
   }
@@ -540,7 +551,22 @@ async function planWithDocument(
   totals.ambiguousFolderParents = [...ambiguousFolders]
     .filter((path) => !items.get(path)?.parent)
     .sort();
-  const fieldIds = new Map<string, string[]>();
+  const recordsById = new Map(
+    [...items.values()]
+      .filter(({ kind }) => kind === 'record')
+      .map((item) => [item.id, item])
+  );
+  const databaseFields = new Map<string, ReturnType<typeof planNotionFields>>();
+  for (const item of items.values()) {
+    if (item.kind !== 'database') continue;
+    const rows = (item.records ?? []).map((id) => recordsById.get(id)!);
+    databaseFields.set(
+      item.path,
+      planNotionFields(item.columns ?? [], rows, warnings, item.name, (name) =>
+        totals.fieldFallbacks.push({ path: item.path, name })
+      )
+    );
+  }
   const visited = new Set<string>();
   const visiting = new Set<string>();
   const insert = db.prepare(
@@ -569,30 +595,15 @@ async function planWithDocument(
     const parentId = parent?.id ?? rootId;
 
     if (item.kind === 'database') {
-      const fields = [
-        'name',
-        ...(item.columns?.slice(1) ?? []).map(() => generateId(IdType.Field)),
-      ];
-      fieldIds.set(item.path, fields);
-      let index: string | null = null;
+      const columns = databaseFields.get(item.path)!;
+      const fields = ['name', ...columns.map(({ field }) => field.id)];
       add(item.id, item.path, {
         type: 'database',
         parentId,
         name: item.name,
         nameField: { name: item.columns?.[0] || 'Name' },
         fields: Object.fromEntries(
-          fields.slice(1).map((id, i) => {
-            index = generateFractionalIndex(index, null);
-            return [
-              id,
-              {
-                id,
-                type: 'text',
-                name: item.columns?.[i + 1] || 'Column ' + (i + 2),
-                index,
-              },
-            ];
-          })
+          columns.map(({ field }) => [field.id, field])
         ),
       });
       const view = viewFor(item, fields);
@@ -600,7 +611,7 @@ async function planWithDocument(
       totals.databases++;
       totals.tableViews++;
     } else {
-      const fields = parent ? (fieldIds.get(parent.path) ?? []) : [];
+      const columns = parent ? (databaseFields.get(parent.path) ?? []) : [];
       const attrs: NodeAttributes =
         item.kind === 'record'
           ? {
@@ -608,14 +619,7 @@ async function planWithDocument(
               name: item.name,
               parentId,
               databaseId: parentId,
-              fields: Object.fromEntries(
-                fields
-                  .slice(1)
-                  .map((id, index) => [
-                    id,
-                    { type: 'text', value: item.values?.[index + 1] ?? '' },
-                  ])
-              ),
+              fields: buildNotionRecordFields(columns, item),
             }
           : { type: 'page', name: item.name, parentId };
       const resolvePage = (base: string, href: string) =>

@@ -9,6 +9,7 @@ import { contentReviewsRoutes } from './content-reviews';
 import { fileRoutes } from './files';
 import { groupRoutes } from './groups';
 import { mutationsRoutes } from './mutations';
+import { notionEnrichmentRoutes } from './notion-enrichment';
 import { pageInvitationAcceptRoute } from './page-invitation-accept';
 import { pageSharesRoutes } from './page-shares';
 import { recordRoutes } from './records';
@@ -40,6 +41,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(fileRoutes, { prefix: '/files' });
       subInstance.register(pageSharesRoutes, { prefix: '/page-shares' });
       subInstance.register(recordRoutes, { prefix: '/records' });
+      subInstance.register(notionEnrichmentRoutes, { prefix: '/notion-enrichment' });
       subInstance.register(userRoutes, { prefix: '/users' });
       subInstance.register(mutationsRoutes, { prefix: '/mutations' });
       subInstance.register(browseRoutes, { prefix: '/browse' });

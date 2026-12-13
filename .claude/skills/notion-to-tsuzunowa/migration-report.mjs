@@ -8,14 +8,17 @@ import { join } from 'node:path';
  * @typedef {{ code: string, source?: ItemReference, destination?: ItemReference,
  *   count?: number, message?: string, view?: string, setting?: string }} Difference
  * @typedef {{ mode: 'zip' | 'api' | 'plugin', runner: 'bulk' | 'browser' | 'connected',
- *   phase: 'plan' | 'verify' | 'sync', status: 'planned' | 'blocked' | 'verified' | 'incomplete',
+ *   phase: 'plan' | 'verify' | 'sync' | 'enrich', status: 'planned' | 'blocked' | 'verified' | 'incomplete',
  *   source: { id?: string, sha256?: string },
  *   destination: { workspaceId: string, parentId: string, rootId?: string, url?: string },
  *   counts: { pages: number, databases: number, records: number, attachments?: number },
  *   differences: Difference[], sync?: { updated: number, unchanged: number, wouldUpdate: number, reconciled: number,
  *     skipped: number, conflicts: number, dryRun: boolean, paused: boolean,
  *     columns: { sourceId: string, targetId: string, name: string }[],
- *     since: string, through: string, cursor: string } }} Report
+ *     since: string, through: string, cursor: string },
+ *   enrichment?: { databaseId: string, records: number, fieldsAdded: number,
+ *     assignmentsAdded: number, viewsAdded: number, unchanged: number,
+ *     wouldAdd: number, dryRun: boolean } }} Report
  */
 
 /** @param {string} output @param {Report} report */

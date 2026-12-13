@@ -12,6 +12,13 @@ exact exported page by its Notion ID. Pages whose ownership cannot be
 established remain under the import root. The plan reports how many items
 will land there when the export has no folder hierarchy.
 
+If the original Notion pages are still reachable, run `harvest` after a first
+`plan` with a read-only `NOTION_TOKEN`. It writes `notion-parents.json` from
+the source IDs of unresolved archive items. To use it, set `parents` to that
+file's absolute path and run `plan` again with a new empty `output`. Use
+`pairRowsByTitle: true` only when you have checked that the export needs
+title-based row matching. Review `titlePairedRows` before applying that plan.
+
 The CLI is a preview for self-hosted Tsuzunowa. Start with a private test
 destination and an account that can edit its saved parent page. Confirm who
 can read that destination before applying. The CLI uses normal Tsuzunowa
@@ -197,13 +204,54 @@ native databases and rows, and relative or identifiable Notion links that
 point to pages included in the export. Missing local references are reported;
 Notion links outside the export keep their original URL when present.
 
-Each exported database gets a native **table** view. It keeps the exported
-column order and row order, and uses pixel column widths when the source HTML
-contains them. CSV properties become text. Gallery, board and calendar
-configurations, filters, and hidden properties require source view metadata;
-they are outside the ZIP migration. To improve fidelity in a connected
-migration, Notion's [List views endpoint](https://developers.notion.com/reference/list-views)
-can supply view metadata for accessible databases.
+Each database gets a native **table** view with the exported column and row
+order and any supported pixel widths from HTML. Properties with usable evidence
+from a confirmed HTML row can retain types such as multi-select, select, number,
+checkbox and date. Multi-select uses the exported tags and colors where
+available. Ambiguous values stay as text, and any typed-field fallback appears
+in the local report. To recover saved views or People assignments, use the
+optional API step below.
+
+### Enrich one verified ZIP database
+
+Run `verify` before enrichment. Use a Tsuzunowa API built from this branch, a
+destination Workspace admin who can edit the imported database, and a read-only
+Notion integration connected to the original database. Use the same ZIP run
+file and checkpoint. Add this top-level setting to the existing run file:
+
+```json
+{
+  "enrichment": {
+    "databaseId": "<imported Tsuzunowa database ID>",
+    "dataSourceId": "<original Notion data source ID>"
+  }
+}
+```
+
+Set `NOTION_MIGRATION_TOKEN` alongside the Tsuzunowa login credentials in the
+local environment. Preview the changes first:
+
+```sh
+node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts enrich /absolute/private/location/run.json --dry-run
+node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts enrich /absolute/private/location/run.json
+```
+
+The API reads only the selected database's metadata, rows and saved views,
+plus user details for People values where needed. The ZIP's Notion row IDs
+anchor assignments to existing records. People are matched to a unique active
+member of the destination Workspace by trimmed, case-insensitive email. The
+original ZIP column stays available as text and a Collaborator column holds
+the matches. The command keeps existing assignments and reports conflicting
+values, missing email, and unresolved matches. It does not invite members.
+
+Supported saved table and board views are added to the existing database using
+its field IDs and option IDs. The command reads back saved assignments and
+views, and reuses their IDs if the run is repeated. The imported table, record
+bodies and assets stay in place. Any unsupported filter, sort, grouping or
+view type is listed in `migration-report.enrich.json`, along with ambiguous
+identities and any write that could not be confirmed. The original ZIP
+`verify` checks the pre-enrichment shape, so perform that verification before
+adding fields or views. Enrichment has its own read-back report.
 
 Check the plan warnings for CSV rows without paired body pages. A body can be
 paired through the database's export folder, a body reference in the row, or a

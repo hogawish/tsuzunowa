@@ -43,6 +43,16 @@ export type RecordMetadata = {
   fields: Extract<NodeAttributes, { type: 'record' }>['fields'];
 };
 
+export type EnrichmentDatabase = {
+  id: string;
+  parentId: string;
+  fields: Extract<NodeAttributes, { type: 'database' }>['fields'];
+  views: {
+    id: string;
+    attributes: Extract<NodeAttributes, { type: 'database_view' }>;
+  }[];
+};
+
 async function discoverPathPrefix(origin: string) {
   for (const path of ['/config', '/api/config']) {
     const response = await fetch(new URL(path, origin), {
@@ -252,6 +262,38 @@ class Client {
     return true;
   }
 
+  enrichmentDatabase(id: string) {
+    return this.json<EnrichmentDatabase>(
+      this.base + '/notion-enrichment/' + id
+    );
+  }
+
+  enrichmentMembers(id: string, emails: string[]) {
+    return this.json<{ ids: (string | null)[] }>(
+      this.base + '/notion-enrichment/' + id + '/members',
+      { emails }
+    );
+  }
+
+  async putEnrichment(databaseId: string, path: string, payload: object) {
+    const response = await this.request(
+      this.base + '/notion-enrichment/' + databaseId + path,
+      {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    );
+    await response.body?.cancel();
+    if (response.status === 409) return false;
+    assert.equal(
+      response.status,
+      204,
+      'Tsuzunowa rejected the enrichment write'
+    );
+    return true;
+  }
+
   async download(id: string) {
     const response = await this.request(
       this.base + '/files/' + id,
@@ -424,7 +466,7 @@ async function hashResponse(body: ReadableStream<Uint8Array>) {
   }
 }
 
-function creation(row: PlannedNode): Mutation {
+export function creation(row: PlannedNode): Mutation {
   const attrs = attributes(row);
   const doc = new YDoc();
   doc.update(getNodeModel(attrs.type).attributesSchema, attrs);
