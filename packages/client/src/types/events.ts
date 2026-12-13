@@ -328,8 +328,23 @@ export type TabDeletedEvent = {
 };
 
 export type Event =
-  | { type: 'document.outbox.changed'; userId: string; documentIds: string[] }
-  | { type: 'sync.blocked'; streamId: string; workspaceName: string }
+  | {
+      type: 'document.outbox.changed';
+      userId: string;
+      documentIds: string[];
+      syncedMutationIds?: string[];
+    }
+  | {
+      type: 'document.outbox.failed';
+      userId: string;
+      updates: { documentId: string; mutationId: string }[];
+    }
+  | {
+      type: 'sync.blocked';
+      streamId: string;
+      workspaceName: string;
+      document?: { userId: string; documentId: string };
+    }
   | { type: 'sync.blocked.cleared'; streamId: string }
   | UserCreatedEvent
   | UserUpdatedEvent

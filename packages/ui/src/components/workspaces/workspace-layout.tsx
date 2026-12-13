@@ -2,6 +2,7 @@ import { Outlet } from '@tanstack/react-router';
 
 import { SidebarDesktop } from '@colanode/ui/components/layouts/sidebars/sidebar-desktop';
 import { WorkspaceBrowseHeader } from '@colanode/ui/components/workspaces/workspace-browse';
+import { ActivePageSyncProvider } from '@colanode/ui/contexts/active-page-sync';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useIsMobile } from '@colanode/ui/hooks/use-is-mobile';
 
@@ -21,11 +22,13 @@ export const WorkspaceLayout = () => {
   }
 
   return (
-    <div className="w-full h-full flex">
-      {!isMobile && <SidebarDesktop />}
-      <section className="min-w-0 flex-1">
-        <Outlet />
-      </section>
-    </div>
+    <ActivePageSyncProvider>
+      <div className="w-full h-full flex">
+        {!isMobile && <SidebarDesktop />}
+        <section className="min-w-0 flex-1">
+          <Outlet />
+        </section>
+      </div>
+    </ActivePageSyncProvider>
   );
 };

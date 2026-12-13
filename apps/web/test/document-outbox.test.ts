@@ -12,7 +12,7 @@ import { MutationService } from '@colanode/client/services/workspaces/mutation-s
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import { MutationStatus } from '@colanode/core';
 
-it('keeps queued edits to other pages when deleting a page and clears pending status on acknowledgment', async () => {
+it('keeps edits queued on failure, reports affected documents, and clears pending status on acknowledgment', async () => {
   const { DatabaseSync } = createRequire(import.meta.url)(
     'node:sqlite'
   ) as typeof import('node:sqlite');
@@ -74,6 +74,18 @@ it('keeps queued edits to other pages when deleting a page and clears pending st
       userId: 'editor',
     };
     expect(await status.handleQuery(input)).toBe(true);
+    post.mockImplementationOnce(() => ({
+      json: async () => ({
+        results: [{ id: '01', status: MutationStatus.INTERNAL_SERVER_ERROR }],
+      }),
+    }));
+    expect(await service.sync()).toBe(false);
+    expect(await status.handleQuery(input)).toBe(true);
+    expect(events).toHaveBeenCalledWith({
+      type: 'document.outbox.failed',
+      userId: 'editor',
+      updates: [{ documentId: 'kept', mutationId: '01' }],
+    });
     expect(await service.sync()).toBe(true);
     const [, { json }] = post.mock.calls[0]!;
     expect(json.mutations.map(({ id }: { id: string }) => id)).toEqual([
@@ -85,6 +97,7 @@ it('keeps queued edits to other pages when deleting a page and clears pending st
       type: 'document.outbox.changed',
       userId: 'editor',
       documentIds: ['kept'],
+      syncedMutationIds: ['01'],
     });
   } finally {
     eventBus.unsubscribe(subscription);

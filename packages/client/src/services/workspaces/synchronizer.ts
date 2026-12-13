@@ -182,6 +182,12 @@ export class Synchronizer<TInput extends SynchronizerInput> {
           type: 'sync.blocked',
           streamId: this.id,
           workspaceName: this.workspace.workspace.name,
+          ...(this.documentId && {
+            document: {
+              userId: this.workspace.userId,
+              documentId: this.documentId,
+            },
+          }),
         });
       }
       return;
