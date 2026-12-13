@@ -13,9 +13,13 @@ established remain under the import root. The plan reports how many items
 will land there when the export has no folder hierarchy.
 
 If the original Notion pages are still reachable, run `harvest` after a first
-`plan` with a read-only `NOTION_TOKEN`. It writes `notion-parents.json` from
-the source IDs of unresolved archive items. To use it, set `parents` to that
-file's absolute path and run `plan` again with a new empty `output`. Use
+`plan` with a read-only `NOTION_TOKEN`. It writes `notion-parents.json` for
+unresolved archive items and `notion-rows.json` for the databases that may
+own their row bodies. Set `parents` and `rows` to those files' absolute
+paths and run `plan` again with a new empty `output`. The API row ID
+identifies the HTML body. The importer then pairs it with a CSV row only if
+the comparable columns identify a unique match in both directions. Check
+`rowBodyAssignments.notionApi` and the unresolved row-body differences. Use
 `pairRowsByTitle: true` only when you have checked that the export needs
 title-based row matching. Review `titlePairedRows` before applying that plan.
 
@@ -213,15 +217,21 @@ in the local report. To recover saved views or People assignments, use the
 optional API step below.
 
 New ZIP plans record `databaseColumnTypes` in both
-`migration-report.plan.json` and `migration-report.verify.json`. It records
-each observed Notion type and the number of matched HTML rows that showed it,
-along with the destination database and field IDs and field type. It also
-records types found only in row HTML, including properties absent from the
-exported table. An empty `sourceTypes` list means there was no usable type
-evidence. Ambiguous headings and rows are marked. This section contains
-column metadata and counts. Imported cell values are kept in the existing
-checkpoint. Use a new plan to collect this metadata from a previously planned
-ZIP.
+`migration-report.plan.json` and `migration-report.verify.json`, together
+with the destination database and field IDs and field type.
+
+- `sourceTypes` records types observed in the ZIP row HTML and the number
+  of matched rows that showed each type. An empty list means there was no
+  usable HTML evidence. Ambiguous headings and rows are marked.
+- `apiTypes` records types and available option labels from `notion-rows.json`.
+  The database's `notionApi` entry gives the source database ID and snapshot
+  timestamp. API types are retained alongside the HTML observations. Field
+  creation still uses the ZIP's evidence and values.
+
+Properties seen only in row HTML or in the API snapshot also appear, with no
+destination field ID when the export lacks that column. Keep the reports and
+harvest files private. Use a new plan to collect this metadata from a
+previously planned ZIP.
 
 ### Enrich one verified ZIP database
 

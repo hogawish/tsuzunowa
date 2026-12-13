@@ -26,6 +26,7 @@ type Item = {
   kind: 'page' | 'database' | 'record';
   name?: string;
   collections?: Collection[];
+  row?: boolean;
 };
 
 export type CsvTable<T extends Item> = {
@@ -238,7 +239,11 @@ export function selectRowBodies<T extends Item>(
   folders: FolderIndex<T>,
   // Off by default: a title alone is not evidence. An operator who knows
   // the archive lost its row identities can turn it on for that migration.
-  pairByTitle = false
+  pairByTitle = false,
+  resolveApiRow?: (
+    body: T,
+    difference: RowBodyDifference
+  ) => Claim<T> | null | undefined
 ) {
   const linked = new Set<string>();
   for (const targets of childPaths.values())
@@ -531,18 +536,52 @@ export function selectRowBodies<T extends Item>(
       csv: claim.table,
     });
   }
+  for (const body of items.values()) {
+    if (
+      body.kind === 'page' &&
+      body.row &&
+      !assignments.has(body) &&
+      !held.has(body.path)
+    )
+      defer(body);
+  }
+  const claimedRows = new Set([...assignments.values()].map(({ row }) => row));
+  const apiBound: T[] = [];
+  const checkedByApi = new Set<string>();
+  for (const [path, difference] of resolveApiRow ? held : []) {
+    const body = items.get(path);
+    if (!body || !resolveApiRow) continue;
+    const claim = resolveApiRow(body, difference);
+    if (claim !== undefined) checkedByApi.add(path);
+    if (
+      !claim ||
+      claimedRows.has(claim.row) ||
+      !structuralAgrees(body, claim.table.database.path)
+    )
+      continue;
+    assignments.set(body, {
+      row: claim.row,
+      parent: claim.table.database.path,
+      csv: claim.table,
+    });
+    claimedRows.add(claim.row);
+    held.delete(path);
+    apiBound.push(body);
+  }
   // A title is the weakest evidence there is, so it may only fill a row of
   // the database the archive already named as this body's owner, and only
   // when exactly one unclaimed row and one waiting body carry that title.
   // Anything repeated stays apart: a wrong row would also give the body the
   // wrong field values, which is worse than leaving the page where it is.
   const titled: T[] = [];
-  const claimedRows = new Set([...assignments.values()].map(({ row }) => row));
-  const tableOf = new Map(csvTables.map((table) => [table.database.path, table]));
+  const tableOf = new Map(
+    csvTables.map((table) => [table.database.path, table])
+  );
   const waiting = new Map<string, T[]>();
   for (const [path, difference] of pairByTitle ? held : []) {
     const body = items.get(path);
-    if (!difference.databasePath || !body?.name) continue;
+    if (checkedByApi.has(path) || !difference.databasePath || !body?.name)
+      continue;
     if (contested.has(body) || mismatched.has(body)) continue;
     group(waiting, difference.databasePath + '\0' + body.name, body);
   }
@@ -603,6 +642,9 @@ export function selectRowBodies<T extends Item>(
     bodies,
     references,
     titled: titled.filter((body) => !cyclic.has(body.path)).length,
+    notionBound: apiBound.filter(
+      (body) => assignments.has(body) && !cyclic.has(body.path)
+    ).length,
     differences: [...held.values()].sort((a, b) =>
       a.path.localeCompare(b.path)
     ),

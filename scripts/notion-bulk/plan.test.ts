@@ -15,6 +15,7 @@ import {
   withCheckpoint,
   type PlannedNode,
 } from './checkpoint';
+import type { RowsFile } from './notion-rows';
 import { buildPlan, type DatabaseColumnTypes, type NotionParent } from './plan';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
@@ -30,7 +31,8 @@ async function planZipRows(
   ) => void,
   reverseEntries = false,
   notionParents?: ReadonlyMap<string, NotionParent>,
-  pairRowsByTitle = false
+  pairRowsByTitle = false,
+  notionRows?: RowsFile
 ) {
   const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-notion-rows-'));
   try {
@@ -57,7 +59,8 @@ async function planZipRows(
           'Migration',
           undefined,
           notionParents,
-          pairRowsByTitle
+          pairRowsByTitle,
+          notionRows
         );
         const fetch = (path: string) =>
           db.prepare('SELECT * FROM nodes WHERE path=?').get(path) as
@@ -157,6 +160,105 @@ test('keeps raw column types and destination bindings, including unsupported and
       ]);
       assert.equal(field('Hidden reference').destination, undefined);
       assert(!JSON.stringify(evidence).includes('Fixture Person'));
+    }
+  );
+});
+
+test('harvested row IDs place only unique bodies and keep ZIP and API column types distinct', async () => {
+  const databaseId = 'a'.repeat(32);
+  const path = 'Tasks ' + databaseId + '_all.csv';
+  const ids = ['b', 'c', 'd', 'e'].map((char) => char.repeat(32));
+  const paths = ids.map(
+    (id, index) => (index < 2 ? 'Twin ' : 'Same ') + id + '.html'
+  );
+  const fetchedAt = '2026-12-14T00:00:00.000Z';
+  const parents = new Map<string, NotionParent>(
+    ids.map((id) => [id, { parent: databaseId, kind: 'database' }])
+  );
+  const files: Record<string, string> = {
+    [path]: 'Name,State\nTwin,Red\nTwin,Blue\nSame,Red\nSame,Red',
+  };
+  for (const [index, body] of paths.entries()) {
+    const state = index === 1 ? 'Blue' : 'Red';
+    files[body] =
+      '<table class="properties"><tr class="property-row-status"><th>State</th><td>' +
+      '<span class="selected-value">' +
+      state +
+      '</span></td></tr></table>' +
+      page('<p>Unique body ' + index + '</p>');
+  }
+  await planZipRows(
+    files,
+    (summary, fetch, body, report) => {
+      const database = fetch(path)!;
+      assert.equal(summary.notionBoundRows, 2);
+      assert.equal(summary.titlePairedRows, 0);
+      assert.equal(summary.rowBodyDifferences.length, 2);
+      for (const [index, path] of paths.entries()) {
+        const node = fetch(path)!;
+        const attrs = attributes(node);
+        assert.match(body(node), new RegExp('Unique body ' + index));
+        if (index >= 2) {
+          assert.equal(attrs.type, 'page');
+          assert(
+            summary.rowBodyDifferences.some(
+              (difference) => difference.path === path
+            )
+          );
+          continue;
+        }
+        assert(attrs.type === 'record');
+        assert.equal(attrs.parentId, database.id);
+        const db = attributes(database);
+        assert(db.type === 'database');
+        const state = Object.values(db.fields).find(
+          ({ name }) => name === 'State'
+        )!;
+        assert(state.type === 'select');
+        const selected = attrs.fields[state.id];
+        assert(selected?.type === 'string');
+        assert.equal(
+          state.options?.[selected.value]?.name,
+          index === 0 ? 'Red' : 'Blue'
+        );
+      }
+      const columns = report[0]!.columns;
+      assert.deepEqual(report[0]!.notionApi, { databaseId, fetchedAt });
+      const state = columns.find(({ name }) => name === 'State')!;
+      assert.deepEqual(state.sourceTypes, [{ type: 'status', rows: 2 }]);
+      assert.deepEqual(state.apiTypes, [
+        { name: 'State', type: 'select', options: ['Red', 'Blue', 'Green'] },
+      ]);
+      assert.equal(state.destination?.type, 'select');
+      const hidden = columns.find(({ name }) => name === 'Hidden')!;
+      assert.deepEqual(hidden.apiTypes, [{ name: 'Hidden', type: 'people' }]);
+      assert.deepEqual(hidden.sourceTypes, []);
+      assert.equal(hidden.destination, undefined);
+    },
+    true,
+    parents,
+    true,
+    {
+      format: 1,
+      fetchedAt,
+      missing: [],
+      databases: {
+        [databaseId]: {
+          fields: {
+            Name: { type: 'title' },
+            State: { type: 'select', options: ['Red', 'Blue', 'Green'] },
+            Hidden: { type: 'people' },
+          },
+          rows: ids.map((id, index) => {
+            const title = index < 2 ? 'Twin' : 'Same';
+            return {
+              id,
+              title,
+              values: { Name: title, State: index === 1 ? 'Blue' : 'Red' },
+            };
+          }),
+        },
+      },
     }
   );
 });

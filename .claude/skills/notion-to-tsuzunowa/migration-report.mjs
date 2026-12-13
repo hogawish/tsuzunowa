@@ -13,9 +13,12 @@ import { join } from 'node:path';
  *   destination: { workspaceId: string, parentId: string, rootId?: string, url?: string },
  *   counts: { pages: number, databases: number, records: number, attachments?: number },
  *   differences: Difference[],
- *   databaseColumnTypes?: { source: ItemReference, destination: ItemReference, columns: {
+ *   rowBodyAssignments?: { notionApi: number, title: number },
+ *   databaseColumnTypes?: { source: ItemReference, destination: ItemReference,
+ *     notionApi?: { databaseId: string, fetchedAt: string }, columns: {
  *     name: string, sourceIndex?: number, ambiguousHeading?: boolean,
  *     sourceTypes: { type: string, rows: number }[], ambiguousRows: number,
+ *     apiTypes?: { name: string, type: string, options?: string[] }[],
  *     destination?: { id: string, type: string } }[] }[],
  *   sync?: { updated: number, unchanged: number, wouldUpdate: number, reconciled: number,
  *     skipped: number, conflicts: number, dryRun: boolean, paused: boolean,

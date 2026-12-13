@@ -30,6 +30,12 @@ import {
   stem,
 } from '../../packages/ui/src/lib/notion-import-html';
 import { documentText, type ArchiveFile } from './archive';
+import {
+  archiveDatabaseId,
+  bindRows,
+  type NotionDatabase,
+  type RowsFile,
+} from './notion-rows';
 import { putMeta } from './checkpoint';
 import { MUTATION_LIMIT, planDocument } from './document-updates';
 import {
@@ -39,6 +45,7 @@ import {
   folderIndex,
   selectRowBodies,
   type Collection,
+  type CollectionRow,
   type CsvTable,
   type RowBodyDifference,
 } from './row-bodies';
@@ -69,11 +76,13 @@ type Item = NotionImportRow & {
 export type DatabaseColumnTypes = {
   source: { path: string };
   destination: { id: string };
+  notionApi?: { databaseId: string; fetchedAt: string };
   columns: {
     name: string;
     sourceIndex?: number;
     ambiguousHeading?: boolean;
     sourceTypes: { type: string; rows: number }[];
+    apiTypes?: { name: string; type: string; options?: string[] }[];
     ambiguousRows: number;
     destination?: { id: string; type: string };
   }[];
@@ -82,7 +91,12 @@ export type DatabaseColumnTypes = {
 function describeColumns(
   database: Item,
   rows: Item[],
-  planned: ReturnType<typeof planNotionFields>
+  planned: ReturnType<typeof planNotionFields>,
+  api?: {
+    databaseId: string;
+    fetchedAt: string;
+    fields: NotionDatabase['fields'];
+  }
 ): DatabaseColumnTypes {
   const evidence = new Map<
     string,
@@ -106,17 +120,29 @@ function describeColumns(
   const headings = database.columns ?? [];
   const occurrence = new Map<string, number>();
   const key = (value: string) => value.trim().normalize('NFC');
+  const apiTypes = new Map<
+    string,
+    { name: string; type: string; options?: string[] }[]
+  >();
+  for (const [name, field] of Object.entries(api?.fields ?? {})) {
+    const canonical = key(name);
+    const sameName = apiTypes.get(canonical) ?? [];
+    sameName.push({ name, ...field });
+    apiTypes.set(canonical, sameName);
+  }
   for (const heading of headings) {
     const name = key(heading);
     occurrence.set(name, (occurrence.get(name) ?? 0) + 1);
   }
   const describe = (name: string) => {
     const observed = evidence.get(key(name));
+    const fromApi = apiTypes.get(key(name));
     return {
       sourceTypes: [...(observed?.types ?? [])]
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([type, rows]) => ({ type, rows })),
       ambiguousRows: observed?.ambiguousRows ?? 0,
+      ...(fromApi && { apiTypes: fromApi }),
     };
   };
   const columns: DatabaseColumnTypes['columns'] = headings.map(
@@ -134,12 +160,15 @@ function describeColumns(
       };
     }
   );
-  for (const name of evidence.keys()) {
+  for (const name of new Set([...evidence.keys(), ...apiTypes.keys()])) {
     if (!occurrence.has(name)) columns.push({ name, ...describe(name) });
   }
   return {
     source: { path: database.path },
     destination: { id: database.id },
+    ...(api && {
+      notionApi: { databaseId: api.databaseId, fetchedAt: api.fetchedAt },
+    }),
     columns,
   };
 }
@@ -179,6 +208,8 @@ export type PlanSummary = {
   unclaimedRowPages: number;
   /** Row bodies paired to a row by title alone, when that was allowed. */
   titlePairedRows: number;
+  /** Row bodies bound to their row by the ID Notion holds for it. */
+  notionBoundRows: number;
 };
 
 function readCollections(
@@ -307,7 +338,8 @@ export async function buildPlan(
   rootName: string,
   maxFileBytes?: number,
   notionParents?: ReadonlyMap<string, NotionParent>,
-  pairRowsByTitle = false
+  pairRowsByTitle = false,
+  notionRows?: RowsFile
 ): Promise<PlanSummary> {
   const dom = new JSDOM('');
   try {
@@ -320,7 +352,8 @@ export async function buildPlan(
       rootName,
       maxFileBytes,
       notionParents,
-      pairRowsByTitle
+      pairRowsByTitle,
+      notionRows
     );
   } finally {
     dom.window.close();
@@ -336,7 +369,8 @@ async function planWithDocument(
   rootName: string,
   maxFileBytes?: number,
   notionParents?: ReadonlyMap<string, NotionParent>,
-  pairRowsByTitle = false
+  pairRowsByTitle = false,
+  notionRows?: RowsFile
 ): Promise<PlanSummary> {
   const rootId = generateId(IdType.Page);
   const warnings = new Set([
@@ -363,6 +397,7 @@ async function planWithDocument(
     notionApiDatabaseParents: 0,
     unclaimedRowPages: 0,
     titlePairedRows: 0,
+    notionBoundRows: 0,
   };
   const items = new Map<string, Item>();
   const childPaths = new Map<string, string[]>();
@@ -434,17 +469,66 @@ async function planWithDocument(
     return id ? bodiesByNotionId.get(id) : undefined;
   }
 
+  const csvById = new Map<string, CsvTable<Item> | null>();
+  const idsByPath = new Map<string, string>();
+  for (const table of csvTables) {
+    const id =
+      archiveDatabaseId(table.path) ?? archiveDatabaseId(table.database.path);
+    if (!id) continue;
+    csvById.set(id, csvById.has(id) ? null : table);
+    idsByPath.set(table.database.path, id);
+  }
+  const boundByDb = new Map<string, Map<string, CollectionRow>>();
+  function resolveApiRow(body: Item, difference: RowBodyDifference) {
+    const id = notionId(stem(body.path));
+    if (!id || bodiesByNotionId.get(id) !== body) return;
+    const parent = notionParents?.get(id);
+    const archiveOwner = difference.databasePath
+      ? idsByPath.get(difference.databasePath)
+      : undefined;
+    if (
+      parent &&
+      (parent.kind !== 'database' ||
+        (archiveOwner && archiveOwner !== parent.parent))
+    )
+      return null;
+    const owner = archiveOwner ?? parent?.parent;
+    if (!owner) return;
+    const source = notionRows?.databases[owner];
+    const table = csvById.get(owner);
+    if (!source) return;
+    if (
+      !table ||
+      (difference.databasePath &&
+        difference.databasePath !== table.database.path)
+    )
+      return null;
+    let bound = boundByDb.get(owner);
+    if (!bound) {
+      bound = bindRows(
+        source.rows,
+        table.rows.slice(1),
+        table.rows[0]?.values ?? []
+      );
+      boundByDb.set(owner, bound);
+    }
+    const row = bound.get(id);
+    return row ? { row, table } : null;
+  }
   // Gather and resolve every body claim before changing any item to a record.
   const folders = folderIndex(items);
-  const { bodies, references, differences, titled } = selectRowBodies(
-    items,
-    csvTables,
-    childPaths,
-    resolveBodyReference,
-    folders,
-    pairRowsByTitle
-  );
+  const { bodies, references, differences, titled, notionBound } =
+    selectRowBodies(
+      items,
+      csvTables,
+      childPaths,
+      resolveBodyReference,
+      folders,
+      pairRowsByTitle,
+      notionRows && resolveApiRow
+    );
   totals.rowBodyDifferences = differences;
+  totals.notionBoundRows = notionBound;
   totals.titlePairedRows = titled;
   if (titled)
     warnings.add(
@@ -646,7 +730,25 @@ async function planWithDocument(
       (name) => totals.fieldFallbacks.push({ path: item.path, name })
     );
     databaseFields.set(item.path, columns);
-    columnTypes.push(describeColumns(item, rows, columns));
+    const apiId = idsByPath.get(item.path) ?? archiveDatabaseId(item.path);
+    const apiSource =
+      apiId && csvById.get(apiId) !== null
+        ? notionRows?.databases[apiId]
+        : undefined;
+    columnTypes.push(
+      describeColumns(
+        item,
+        rows,
+        columns,
+        apiId && apiSource && notionRows
+          ? {
+              databaseId: apiId,
+              fetchedAt: notionRows.fetchedAt,
+              fields: apiSource.fields,
+            }
+          : undefined
+      )
+    );
   }
   const visited = new Set<string>();
   const visiting = new Set<string>();
