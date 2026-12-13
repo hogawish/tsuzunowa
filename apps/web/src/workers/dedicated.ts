@@ -24,6 +24,7 @@ import {
   BroadcastQueryUnsubscribeMessage,
   ColanodeWorkerApi,
   PendingPromise,
+  workerDeadline,
 } from '@colanode/web/lib/types';
 import { WebBootstrapService } from '@colanode/web/services/bootstrap';
 import { WebFileSystem } from '@colanode/web/services/file-system';
@@ -63,13 +64,13 @@ function setPending(id: string, pending: PendingPromise) {
   deadlines.set(
     id,
     setTimeout(() => {
-      takePending(id)?.reject(
-        new Error(
-          pending.type === 'mutation'
-            ? 'The result of this change is unknown. Check the data before trying again.'
-            : 'The local database did not respond. Try the request again.'
-        )
+      const error = new Error(
+        pending.type === 'mutation'
+          ? 'The result of this change is unknown. Check the data before trying again.'
+          : 'The local database did not respond. Try the request again.'
       );
+      error.name = workerDeadline;
+      takePending(id)?.reject(error);
     }, 25_000)
   );
 }

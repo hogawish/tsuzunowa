@@ -4,6 +4,8 @@ import { QueryInput, QueryMap } from '@colanode/client/queries';
 import { AppInitOutput, Event, TempFile } from '@colanode/client/types';
 import { ColanodeWindowApi } from '@colanode/ui';
 
+export const workerDeadline = 'LocalDatabaseDeadline';
+
 export interface ColanodeWorkerApi {
   init: () => Promise<AppInitOutput>;
   getWindowId: () => Promise<string>;
