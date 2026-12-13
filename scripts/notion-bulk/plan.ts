@@ -93,6 +93,8 @@ export type PlanSummary = {
   notionApiDatabaseParents: number;
   /** Pages the archive marks as rows that no database claimed. */
   unclaimedRowPages: number;
+  /** Row bodies paired to a row by title alone, when that was allowed. */
+  titlePairedRows: number;
 };
 
 function readCollections(
@@ -220,7 +222,8 @@ export async function buildPlan(
   parentId: string,
   rootName: string,
   maxFileBytes?: number,
-  notionParents?: ReadonlyMap<string, NotionParent>
+  notionParents?: ReadonlyMap<string, NotionParent>,
+  pairRowsByTitle = false
 ): Promise<PlanSummary> {
   const dom = new JSDOM('');
   try {
@@ -232,7 +235,8 @@ export async function buildPlan(
       parentId,
       rootName,
       maxFileBytes,
-      notionParents
+      notionParents,
+      pairRowsByTitle
     );
   } finally {
     dom.window.close();
@@ -247,7 +251,8 @@ async function planWithDocument(
   parentId: string,
   rootName: string,
   maxFileBytes?: number,
-  notionParents?: ReadonlyMap<string, NotionParent>
+  notionParents?: ReadonlyMap<string, NotionParent>,
+  pairRowsByTitle = false
 ): Promise<PlanSummary> {
   const rootId = generateId(IdType.Page);
   const warnings = new Set([
@@ -272,6 +277,7 @@ async function planWithDocument(
     notionApiParents: 0,
     notionApiDatabaseParents: 0,
     unclaimedRowPages: 0,
+    titlePairedRows: 0,
   };
   const items = new Map<string, Item>();
   const childPaths = new Map<string, string[]>();
@@ -342,14 +348,20 @@ async function planWithDocument(
 
   // Gather and resolve every body claim before changing any item to a record.
   const folders = folderIndex(items);
-  const { bodies, references, differences } = selectRowBodies(
+  const { bodies, references, differences, titled } = selectRowBodies(
     items,
     csvTables,
     childPaths,
     resolveBodyReference,
-    folders
+    folders,
+    pairRowsByTitle
   );
   totals.rowBodyDifferences = differences;
+  totals.titlePairedRows = titled;
+  if (titled)
+    warnings.add(
+      `Paired ${titled} row bodies to a row by title alone, as the run allows.`
+    );
   const heldBodies = new Set(differences.map(({ path }) => path));
   const unconfirmedOwners = differences.filter(
     ({ code }) => code === 'row-body-owner-unconfirmed'

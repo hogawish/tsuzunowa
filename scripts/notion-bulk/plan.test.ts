@@ -27,7 +27,8 @@ async function planZipRows(
     body: (node: PlannedNode) => string
   ) => void,
   reverseEntries = false,
-  notionParents?: ReadonlyMap<string, NotionParent>
+  notionParents?: ReadonlyMap<string, NotionParent>,
+  pairRowsByTitle = false
 ) {
   const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-notion-rows-'));
   try {
@@ -53,7 +54,8 @@ async function planZipRows(
           'parentid',
           'Migration',
           undefined,
-          notionParents
+          notionParents,
+          pairRowsByTitle
         );
         const fetch = (path: string) =>
           db.prepare('SELECT * FROM nodes WHERE path=?').get(path) as
@@ -1226,5 +1228,44 @@ test('a page with Notion properties is a row, so no link adopts it', async () =>
       assert.equal(row.parent_id, summary.rootId);
       assert.equal(summary.unclaimedRowPages, 1);
     }
+  );
+});
+
+test('pairing by title fills a unique row and leaves repeats apart', async () => {
+  const db = 'a'.repeat(32);
+  const csv = csvFile('Jobs', db);
+  const names = ['Only', 'Twin', 'Twin'];
+  const paths = names.map((name, i) =>
+    rowFile('Jobs/' + name, String(i + 1).repeat(32))
+  );
+  // A view that names the rows but does not link them: the owning database
+  // is known, the row is not, which is what a title may be asked to settle.
+  const view = exportedTable(
+    db,
+    'List',
+    ['Name'],
+    names.map((name, i) => ({ id: String(i + 1).repeat(32), cells: [name] }))
+  );
+  const files = {
+    [csv]: 'Name,Status\nOnly,New\nTwin,One\nTwin,Two',
+    'View.html': page('<p>List</p>' + view),
+    ...Object.fromEntries(paths.map((path) => [path, page('Body')])),
+  };
+  await planZipRows(files, (summary, fetch) => {
+    for (const path of paths)
+      assert.equal(fetch(path)!.parent_id, summary.rootId);
+    assert.equal(summary.titlePairedRows, 0);
+  });
+  await planZipRows(
+    files,
+    (summary, fetch) => {
+      assert.equal(fetch(paths[0]!)!.parent_id, fetch(csv)!.id);
+      for (const path of paths.slice(1))
+        assert.equal(fetch(path)!.parent_id, summary.rootId);
+      assert.equal(summary.titlePairedRows, 1);
+    },
+    false,
+    undefined,
+    true
   );
 });

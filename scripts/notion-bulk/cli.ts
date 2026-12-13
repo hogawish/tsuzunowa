@@ -61,6 +61,8 @@ const configSchema = z.strictObject({
     .default(100 * 1024 ** 3),
   maxFileBytes: z.number().int().positive().optional(),
   parents: z.string().refine(isAbsolute).optional(),
+  // A title is weak evidence; the run says whether this archive needs it.
+  pairRowsByTitle: z.boolean().default(false),
   sync: deltaSchema.optional(),
 });
 
@@ -233,7 +235,8 @@ async function main() {
           target.parentId,
           title,
           maxFileBytes,
-          notionParents
+          notionParents,
+          config.pairRowsByTitle
         )
       );
       await report(result, 'plan', options.sha256);
