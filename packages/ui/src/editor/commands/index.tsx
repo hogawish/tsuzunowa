@@ -2,6 +2,7 @@ import { EditorCommand, EditorCommandProps } from '@colanode/client/types';
 import { BlockquoteCommand } from '@colanode/ui/editor/commands/blockquote';
 import { BulletListCommand } from '@colanode/ui/editor/commands/bullet-list';
 import { CodeBlockCommand } from '@colanode/ui/editor/commands/code-block';
+import { ThreeColumnsCommand, TwoColumnsCommand } from '@colanode/ui/editor/commands/columns';
 import { DatabaseCommand } from '@colanode/ui/editor/commands/database';
 import { DatabaseInlineCommand } from '@colanode/ui/editor/commands/database-inline';
 import { DividerCommand } from '@colanode/ui/editor/commands/divider';
@@ -35,6 +36,8 @@ export {
   TableCommand,
   TodoCommand,
   ToggleCommand,
+  TwoColumnsCommand,
+  ThreeColumnsCommand,
   DatabaseCommand,
   DatabaseInlineCommand,
 };

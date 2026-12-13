@@ -11,6 +11,8 @@ export const EditorNodeTypes = {
   TaskList: 'taskList',
   TaskItem: 'taskItem',
   Toggle: 'toggle',
+  ColumnList: 'columnList',
+  Column: 'column',
   HorizontalRule: 'horizontalRule',
   Page: 'page',
   File: 'file',

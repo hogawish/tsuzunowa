@@ -98,6 +98,101 @@ function bridgeFixture({ interrupt = false, activeWorkspace = true, rejectCreate
   return { bridge, pages, counters: () => ({ creates, patches }), allowWrites: () => { rejectCreate = false; } };
 }
 
+test('API and plugin migrations read, save and verify Notion columns in order', async (t) => {
+  const list = 'a'.repeat(32);
+  const left = 'b'.repeat(32);
+  const right = 'c'.repeat(32);
+  const third = 'd'.repeat(32);
+  const children = new Map([
+    [root, [
+      block('paragraph', { rich_text: [text('Before')] }),
+      { ...block('column_list', {}, list), has_children: true },
+      block('paragraph', { rich_text: [text('After')] }),
+    ]],
+    [list, [left, right, third].map((id) => block('column', {}, id))],
+    [left, [
+      block('heading_2', { rich_text: [text('First heading')] }),
+      block('paragraph', { rich_text: [text('First body')] }),
+    ]],
+    [right, []],
+    [third, [block('paragraph', { rich_text: [text('Back to this page', notion(root))] })]],
+  ]);
+  const readPage = createNotionReader('fixture', {
+    async request(input) {
+      const { pathname } = new URL(input);
+      if (pathname === '/v1/pages/' + root)
+        return json({ object: 'page', id: root, url: notion(root), properties: { title: { type: 'title', title: [text('Columns')] } } });
+      const [, , blocks, id, action] = pathname.split('/');
+      assert(blocks === 'blocks' && action === 'children' && children.has(id));
+      return json({ results: children.get(id), has_more: false });
+    },
+  });
+  const plugin = createPluginReader({ pages: [{
+    url: notion(root), title: 'Columns', children: [], differences: [],
+    markdown: [
+      'Before', '<columns>',
+      '\t<column>', '\t\t## First heading', '', '\t\tFirst body', '\t</column>',
+      '\t<column>', '\t</column>',
+      '\t<column>', '\t\t[Back to this page](' + notion(root) + ')', '\t</column>',
+      '</columns>', 'After',
+    ].join('\n'),
+  }] });
+  for (const [mode, reader] of [['api', readPage], ['plugin', plugin]]) {
+    const output = await fixtureDirectory(t);
+    const { bridge, pages } = bridgeFixture();
+    const plan = await planMigration({ output, root, target, mode, readPage: reader });
+    assert.deepEqual(plan.differences, {});
+    assert.equal(plan.insideLinks, 1);
+    await transfer({ output, root, target, bridge, apply: true });
+    await transfer({ output, root, target, bridge });
+    const stored = pages.values().next().value;
+    const sorted = (parentId) => Object.values(stored.document.content.blocks)
+      .filter((part) => part.parentId === parentId)
+      .sort((a, b) => a.index < b.index ? -1 : 1);
+    const [first, layout, last] = sorted(stored.page.id);
+    assert.equal(first.content[0].text, 'Before');
+    assert.equal(layout.type, 'columnList');
+    assert.equal(last.content[0].text, 'After');
+    const columns = sorted(layout.id);
+    assert.deepEqual(columns.map(({ type }) => type), ['column', 'column', 'column']);
+    assert.deepEqual(columns.map(({ id }) => sorted(id).map((item) => item.content[0]?.text)),
+      [['First heading', 'First body'], [undefined], ['Back to this page']]);
+    const link = sorted(columns[2].id)[0].content[0].marks[0];
+    assert.equal(link.attrs.href, target.webUrl + '/' + target.workspaceId + '/' + stored.page.id);
+  }
+});
+
+test('current Notion connector Markdown preserves columns and a native child inside the first column', async (t) => {
+  const snapshot = { pages: [
+    { url: notion(root), title: 'Root', children: [notion(child)], differences: [],
+      markdown: [
+        '<columns>', '<column ratio="50">', '## Left', '',
+        '<page url="' + notion(child) + '">', 'Interview', '</page>', '</column>',
+        '<column ratio="50">', '## Right', '', 'Right body', '</column>', '</columns>',
+        '', 'After the columns',
+      ].join('\n') },
+    { url: notion(child), title: 'Interview', children: [], differences: [], markdown: 'Child body' },
+  ] };
+  const output = await fixtureDirectory(t);
+  const readPage = createPluginReader(snapshot);
+  const plan = await planMigration({ output, root, target, mode: 'plugin', readPage });
+  assert.equal(plan.insideLinks, 1);
+  assert.deepEqual(plan.differences, {});
+  const { bridge, pages } = bridgeFixture();
+  await transfer({ output, root, target, bridge, apply: true });
+  await transfer({ output, root, target, bridge });
+  const parent = [...pages.values()].find(({ page }) => page.name === 'Root');
+  const interview = [...pages.values()].find(({ page }) => page.name === 'Interview');
+  assert.equal(interview.page.parentId, parent.page.id);
+  const blocks = Object.values(parent.document.content.blocks);
+  const layout = blocks.find(({ type }) => type === 'columnList');
+  const left = blocks.filter(({ parentId }) => parentId === layout.id)
+    .sort((a, b) => a.index < b.index ? -1 : 1)[0];
+  const nestedLink = blocks.find(({ parentId, content }) => parentId === left.id && content[0].text === 'Interview');
+  assert.equal(nestedLink.content[0].marks[0].attrs.href,
+    target.webUrl + '/' + target.workspaceId + '/' + interview.page.id);
+});
+
 test('API and plugin carry typed records and view settings, and record each unsupported setting', async (t) => {
   const api = createNotionReader('fixture', { request: notionFixtureRequest });
   const plugin = createPluginReader(pluginFixture());

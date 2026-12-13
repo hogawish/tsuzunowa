@@ -355,6 +355,41 @@ export function readNotionBlocks({
         }
         if (item) return [{ type: 'paragraph', content: inline([node], base) }];
       }
+      if (node.matches('.column-list, [data-type="column_list"]')) {
+        const columns = Array.from(node.children);
+        if (
+          columns.length >= 2 &&
+          columns.every((column) =>
+            column.matches('.column, [data-type="column"]')
+          ) &&
+          Array.from(node.childNodes).every(
+            (child) => child.nodeType !== 3 || !child.textContent?.trim()
+          )
+        ) {
+          const widths = columns
+            .map((column) => (column as HTMLElement).style?.width)
+            .filter(Boolean);
+          if (new Set(widths).size > 1)
+            warnings.add(
+              'Custom column widths were converted to equal widths.'
+            );
+          return [
+            {
+              type: 'columnList',
+              content: columns.map((column) => {
+                const content = blocks(column.childNodes, base, depth + 2);
+                return {
+                  type: 'column',
+                  content: content.length ? content : [{ type: 'paragraph' }],
+                };
+              }),
+            },
+          ];
+        }
+        warnings.add(
+          'An unrecognized column layout was imported in reading order.'
+        );
+      }
       if (node.tagName === 'DETAILS') {
         const summary = Array.from(node.children).find(
           (child) => child.tagName === 'SUMMARY'

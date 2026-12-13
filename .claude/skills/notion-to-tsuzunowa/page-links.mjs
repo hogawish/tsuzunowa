@@ -51,8 +51,17 @@ export async function preparePageLinks(page, archive) {
       return template.innerHTML;
     }
     const title = template.content.querySelector('h1.page-title,header h1,title')?.textContent?.trim();
+    const columnGroups = [...scope.querySelectorAll('.column-list, [data-type="column_list"]')];
+    const columnCounts = columnGroups.map((group) =>
+      [...group.children].filter((child) => child.matches('.column, [data-type="column"]')).length
+    ).sort((a, b) => a - b);
+    const customColumnWidths = columnGroups.some((group) =>
+      new Set([...group.children].map((column) => column.style?.width).filter(Boolean)).size > 1
+    );
     return {
       title,
+      columnCounts,
+      customColumnWidths,
       canonical: template.content.querySelector('link[rel="canonical"]')?.getAttribute('href') ??
         template.content.querySelector('meta[property="og:url"]')?.getAttribute('content'),
       differences: [
@@ -147,6 +156,8 @@ export async function preparePageLinks(page, archive) {
     return {
       file, title, parent: byStem.get(dir) ?? null, html: !!document,
       sourceUrl: givenUrl ?? (id ? 'https://www.notion.so/' + id : null),
+      ...(document?.columnCounts.length ? { columnCounts: document.columnCounts,
+        customColumnWidths: document.customColumnWidths } : {}),
       sourceUrlBasis: givenUrl ? 'HTML' : id ? 'ファイル名のページID' : '取得不可',
       differences: [...new Set([...(document?.differences ?? []),
         ...(!document && /\.csv$/i.test(file) && byStem.get(stem(file)) === file ? ['database-view'] : [])])],

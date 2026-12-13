@@ -298,6 +298,54 @@ it('freezes a submitted page, requires admin approval, publishes only the approv
   expect(JSON.stringify(reader.json())).toContain('Reviewed body');
 });
 
+it('reads the saved column tree back from an approved copy', async () => {
+  const f = await fixture();
+  const columns: DocumentContent = {
+    type: 'rich_text',
+    blocks: {
+      layout: { id: 'layout', type: 'columnList', parentId: f.nodeId, index: 'a0' },
+      left: { id: 'left', type: 'column', parentId: 'layout', index: 'a0' },
+      right: { id: 'right', type: 'column', parentId: 'layout', index: 'a1' },
+      intro: {
+        id: 'intro', type: 'heading2', parentId: 'left', index: 'a0',
+        content: [{ type: 'text', text: 'Left heading' }],
+      },
+      body: {
+        id: 'body', type: 'paragraph', parentId: 'right', index: 'a0',
+        content: [{ type: 'text', text: 'Right body' }],
+      },
+    },
+  };
+  expect(await updateDocument({
+    documentId: f.nodeId,
+    workspaceId: f.ws.id,
+    userId: f.users[1]!.id,
+    updater: () => columns,
+  })).not.toBeNull();
+  const submitted = await f.action(1, { action: 'submit', targetSpaceId: f.target });
+  expect(submitted.statusCode).toBe(200);
+  const reviewId = submitted.json().reviews[0].id;
+  expect((await f.action(0, { action: 'approve', reviewId })).statusCode).toBe(200);
+  const published = await f.action(1, { action: 'publish', reviewId });
+  expect(published.statusCode).toBe(200);
+  const id = published.json().reviews[0].publishedNodeId;
+  const reader = await app.inject({
+    method: 'GET',
+    url: `/client/v1/workspaces/${f.ws.id}/page-shares/${id}`,
+    headers: f.headers[2],
+  });
+  expect(reader.statusCode).toBe(200);
+  const stored = await database
+    .selectFrom('documents')
+    .select('content')
+    .where('id', '=', id)
+    .executeTakeFirstOrThrow();
+  expect(stored.content).toEqual({
+    ...columns,
+    blocks: { ...columns.blocks, layout: { ...columns.blocks.layout, parentId: id } },
+  });
+});
+
 it('keeps changes-requested versions immutable and requires a new review before publishing', async () => {
   const f = await fixture();
   let response = await f.action(1, {
