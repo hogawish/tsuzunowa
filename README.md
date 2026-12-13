@@ -76,7 +76,8 @@ record list, and document body from the configured server. Opened documents
 are kept in a bounded offline cache. Use **Keep offline** to pin an item.
 Use the standard Web build for editing and saved database views.
 
-**Document sync in the standard Web build.** Opening a document loads its
+**Document sync in the standard Web build.** See the [test guide](docs/open-document-sync-preview.md)
+for trying collaborative editing in a separate stack. Opening a document loads its
 content and starts live collaborative editing. Pending edits are kept on the
 device and sent after reconnecting. To restore root-wide body sync with the
 same server and browser data, set `"scopedDocumentSync": false` in the API
