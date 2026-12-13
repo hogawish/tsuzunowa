@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from 'node:assert/strict';
 import { setTimeout as wait } from 'node:timers/promises';
-import { marked } from 'marked';
+import { Marked } from 'marked';
 import { convertDatabase } from './database.mjs';
 import { normalizeMcpDatabase } from './mcp-database.mjs';
 
 const uuid = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 const notionUrlId = /(?:^|[-/])([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i;
-export const API_TREE_VERSION = 1;
+export const API_TREE_VERSION = 2;
 export const UNAVAILABLE_DATABASE = 'database-source-unavailable';
 
 export function notionId(value) {
@@ -182,10 +182,33 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
       details.push(...converted.details);
       for (const { code } of details) differences.add(code);
     }
-    async function collect(blockId, depth = 0) {
+    async function collect(blockId, depth = 0, destination = body, flattened = false) {
       if (depth > 30) throw new Error('Notion block nesting exceeded the supported depth');
       for await (const block of paginate('/blocks/' + blockId + '/children')) {
         const data = block[block.type] ?? {};
+        if (block.type === 'column_list') {
+          const columns = [];
+          const ratios = [];
+          const listId = notionId(block.id);
+          assert(listId, 'Notion returned an invalid column list');
+          for await (const column of paginate('/blocks/' + listId + '/children')) {
+            const columnId = notionId(column.id);
+            assert(column.type === 'column' && columnId, 'Notion returned an invalid column');
+            const contents = [];
+            await collect(columnId, depth + 2, contents);
+            columns.push(contents);
+            ratios.push(column.column?.width_ratio);
+          }
+          if (columns.length < 2) {
+            differences.add('block:column_list');
+            destination.push(...columns.flat());
+          } else {
+            if (ratios.some((ratio) => ratio != null && Math.abs(ratio - 1 / columns.length) > 0.001))
+              differences.add('column-width');
+            destination.push({ columns });
+          }
+          continue;
+        }
         if (block.type === 'child_database' && kind !== 'record') {
           const database = notionId(block.id);
           assert(database, 'Notion returned an invalid child database ID');
@@ -198,41 +221,41 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
             differences.add(UNAVAILABLE_DATABASE);
             unavailableDatabases.push({ id: database, parentId: id, ...(sourceBlockId && { sourceBlockId }),
               title, sourceUrl, reason: 'empty-data-sources' });
-            body.push({ runs: [{ text: title, href: sourceUrl }] });
+            destination.push({ runs: [{ text: title, href: sourceUrl }] });
             continue;
           }
           if (metadata.linked) {
             const title = data.title || 'Linked database view';
             differences.add('linked-database');
             details.push({ code: 'linked-database', setting: title });
-            body.push({ runs: [{ text: title,
+            destination.push({ runs: [{ text: title,
               href: safeLink(metadata.database.url) ?? 'https://www.notion.so/' + database }] });
             continue;
           }
           databaseMetadata.set(database, metadata);
           entities.push({ id: database, kind: 'database',
             ...(sourceBlockId && { sourceBlockId }) });
-          body.push({ runs: [{ text: data.title || 'Database', page: database }] });
+          destination.push({ runs: [{ text: data.title || 'Database', page: database }] });
           continue;
         }
         if (block.type === 'child_page') {
           const child = notionId(block.id);
           assert(child, 'Notion returned an invalid child page ID');
           pages.push(child);
-          body.push({ runs: [{ text: data.title || 'Child page', page: child }] });
+          destination.push({ runs: [{ text: data.title || 'Child page', page: child }] });
           continue;
         }
         if (block.type === 'link_to_page' && ['page_id', 'database_id'].includes(data.type)) {
           const target = notionId(data[data.type]);
           assert(target, 'Notion returned an invalid page reference');
-          body.push({ runs: [{ text: 'Linked page', page: target }] });
+          destination.push({ runs: [{ text: 'Linked page', page: target }] });
           continue;
         }
         const supported = ['paragraph', 'heading_1', 'heading_2', 'heading_3',
           'bulleted_list_item', 'numbered_list_item', 'to_do', 'quote', 'code'].includes(block.type);
         const prefix = { bulleted_list_item: '• ', numbered_list_item: '1. ',
           to_do: data.checked ? '☑ ' : '☐ ', quote: '> ' }[block.type];
-        if (!supported || prefix || depth || block.type === 'code') differences.add('block:' + block.type);
+        if (!supported || prefix || flattened || block.type === 'code') differences.add('block:' + block.type);
         if (Array.isArray(data.rich_text)) {
           const runs = data.rich_text.map((item) => {
             const annotations = item.annotations ?? {};
@@ -249,13 +272,13 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
           if (prefix) runs.unshift({ text: prefix });
           if (runs.some((run) => run.text)) {
             const level = /^heading_[1-3]$/.test(block.type) ? Number(block.type.at(-1)) : undefined;
-            body.push({ runs, level });
+            destination.push({ runs, level });
           }
         }
         // Follow content owned by an original synced block, never its mirrors.
         if (block.has_children && block.type !== 'child_database' &&
             (block.type !== 'synced_block' || data.synced_from === null))
-          await collect(notionId(block.id) ?? assert.fail('Notion returned an invalid block ID'), depth + 1);
+          await collect(notionId(block.id) ?? assert.fail('Notion returned an invalid block ID'), depth + 1, destination, true);
       }
     }
     await collect(id);
@@ -265,6 +288,34 @@ export function createNotionReader(token, { request = fetch, delay = wait } = {}
       ...(entities.length && { entities }), ...(record && { record }), ...(details.length && { details }) };
   };
 }
+
+// The plugin snapshot uses Notion's enhanced Markdown with tab-indented blocks.
+const pluginMarkdown = new Marked({
+  extensions: [{
+    name: 'notionColumns',
+    level: 'block',
+    start: (src) => /^<columns>[ \t]*$/m.exec(src)?.index,
+    tokenizer(src) {
+      const start = /^<columns>[ \t]*\n/.exec(src);
+      if (!start) return;
+      const end = /^<\/columns>[ \t]*(?:\n|$)/m.exec(src);
+      if (!end) return;
+      const columns = [];
+      let lines = null;
+      for (const line of src.slice(start[0].length, end.index).split('\n')) {
+        if (lines && line.startsWith('\t\t')) lines.push(line.slice(2));
+        else if (!line.trim()) lines?.push('');
+        else if (!lines && /^\t<column>[ \t]*$/.test(line)) lines = [];
+        else if (lines && /^\t<\/column>[ \t]*$/.test(line)) {
+          columns.push(lines.join('\n'));
+          lines = null;
+        } else return;
+      }
+      if (lines || columns.length < 2) return;
+      return { type: 'notionColumns', raw: src.slice(0, end.index + end[0].length), columns };
+    },
+  }],
+});
 
 export function createPluginReader(snapshot) {
   assert(snapshot && Array.isArray(snapshot.pages), 'Expected a Notion plugin snapshot with a pages array');
@@ -314,6 +365,7 @@ export function createPluginReader(snapshot) {
     const differences = new Set(page.differences ?? []);
     const details = [];
     const body = [];
+    const placed = new Set();
     const children = (page.children ?? []).map((url) => {
       const child = notionId(url);
       assert(child && pages.has(child), 'The Notion plugin snapshot is missing a listed child page');
@@ -363,46 +415,62 @@ export function createPluginReader(snapshot) {
         }
       });
     }
-    function blocks(tokens) {
+    function blocks(tokens, destination = body) {
       for (const token of tokens) {
         if (token.type === 'space') continue;
-        if (['paragraph', 'heading', 'text'].includes(token.type)) {
+        if (token.type === 'notionColumns') {
+          const columns = token.columns.map((markdown) => {
+            const contents = [];
+            blocks(pluginMarkdown.lexer(markdown), contents);
+            return contents;
+          });
+          destination.push({ columns });
+        } else if (['paragraph', 'heading', 'text'].includes(token.type)) {
           if (token.depth > 3) differences.add('markdown:heading-depth');
           const runs = inline(token.tokens ?? [token]);
-          if (runs.some((run) => run.text)) body.push({ runs, level: token.depth ? Math.min(3, token.depth) : undefined });
+          if (runs.some((run) => run.text)) destination.push({ runs, level: token.depth ? Math.min(3, token.depth) : undefined });
         } else if (token.type === 'html' && /^<page\b[^<>]*>[\s\S]*<\/page>\s*$/i.test(token.raw)) {
-          assert(children.includes(notionId(tagUrl(token.raw))), 'The Notion plugin snapshot omitted a native child page');
+          const child = notionId(tagUrl(token.raw));
+          assert(children.includes(child), 'The Notion plugin snapshot omitted a native child page');
+          if (destination !== body) {
+            destination.push({ runs: [{ text: pages.get(child).title, page: child }] });
+            placed.add(child);
+          }
         } else if (token.type === 'html' && /^<database\b/i.test(token.raw.trim())) {
           const url = tagUrl(token.raw);
           const database = databases.get(notionId(url));
           if (database?.parent !== id) {
             differences.add('database-unavailable');
             details.push({ code: 'database-unavailable', setting: 'plugin did not return complete database metadata' });
-            if (safeLink(url)) body.push({ runs: [{ text: 'Database', href: safeLink(url) }] });
+            if (safeLink(url)) destination.push({ runs: [{ text: 'Database', href: safeLink(url) }] });
+          } else if (destination !== body) {
+            const databaseId = notionId(url);
+            destination.push({ runs: [{ text: database.input.title || 'Database', page: databaseId }] });
+            placed.add(databaseId);
           }
         } else if (token.type === 'html' && /^<p\s*\/>\s*$/i.test(token.raw)) {
           continue;
         } else if (token.type === 'html' && /^<mention\b[^<>]*\/\s*>\s*$/i.test(token.raw)) {
           const runs = inline([{ ...token, raw: token.raw.trim() }]);
-          if (runs.length) body.push({ runs });
+          if (runs.length) destination.push({ runs });
         } else if (token.type === 'list') {
           differences.add('markdown:list');
-          for (const item of token.items) blocks(item.tokens);
+          for (const item of token.items) blocks(item.tokens, destination);
         } else if (token.type === 'blockquote') {
           differences.add('markdown:blockquote');
-          blocks(token.tokens);
+          blocks(token.tokens, destination);
         } else if (token.type === 'code') {
           differences.add('markdown:code');
-          body.push({ runs: [{ text: token.text, marks: ['code'] }] });
+          destination.push({ runs: [{ text: token.text, marks: ['code'] }] });
         } else differences.add('markdown:' + token.type);
       }
     }
-    blocks(marked.lexer(page.markdown));
+    blocks(pluginMarkdown.lexer(page.markdown));
     for (const child of children)
-      body.push({ runs: [{ text: pages.get(child).title, page: child }] });
+      if (!placed.has(child)) body.push({ runs: [{ text: pages.get(child).title, page: child }] });
     const entities = (page.databases ?? []).map((database) => {
       const id = notionId(database.url);
-      body.push({ runs: [{ text: database.title || 'Database', page: id }] });
+      if (!placed.has(id)) body.push({ runs: [{ text: database.title || 'Database', page: id }] });
       return { id, kind: 'database' };
     });
     const converted = row && databases.get(parent).converted.record(page.properties);

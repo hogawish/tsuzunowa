@@ -70,6 +70,6 @@ Internal page links with a matching page in the ZIP are retargeted to the import
 
 The import supports page hierarchies, databases, rows, and referenced attachments. CSV fields initially import as text. A Tsuzunowa build with view-order import keeps the row and column order of the exported CSV or HTML table in the default view. The original saved filters, sort rules, and board grouping need structured metadata from the [Notion API route](../../notion-connected-migration/RUN.md). The ledger flags imported databases as **DBビューの再設定が必要**.
 
-Callouts, columns, embeds, formulas, relations, original permissions, comments, and edit history can differ or require manual work. The ledger's **自動検査OK** status reports that the automated checks passed for that page. For layout, inspect the optional screenshot.
+HTML exports with column groups keep their column order in versions that support columns. Imported columns use equal widths. Callouts, embeds, formulas, relations, original permissions, comments, and edit history can differ or require manual work. The ledger's **自動検査OK** status reports that the automated checks passed for that page. For layout, inspect the optional screenshot.
 
 The skill and first-party scripts are licensed under [Apache 2.0](LICENSE). The importer retains its existing Tsuzunowa notices. Dependencies and the content you migrate retain their own terms.
