@@ -191,6 +191,11 @@ it('creates native parent IDs from a flat HTML export without moving linked page
   expect(nodes.get('Team')?.parentId).toBe(nodes.get('Home')?.id);
   expect(nodes.get('Guide')?.parentId).toBe(nodes.get('Team')?.id);
   expect(nodes.get('Reference')?.parentId).toBe(root);
+  expect(plan.warnings).toContainEqual(
+    expect.stringContaining(
+      '2 pages and databases will be placed directly under the import root'
+    )
+  );
 });
 
 it('keeps the surrounding page body when an HTML export contains an inline collection table', () => {

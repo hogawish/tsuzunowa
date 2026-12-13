@@ -211,6 +211,21 @@ export function restoreNotionChildParents(
   for (const [child, parent] of parents) {
     if (parent) byPath.get(child)!.parent = parent;
   }
+
+  let sourceDirectory: string | undefined;
+  let rootCount = 0;
+  for (const [path, item] of byPath) {
+    if (path !== item.path || item.kind === 'record') continue;
+    const directory = dir(path);
+    if (sourceDirectory !== undefined && sourceDirectory !== directory) return;
+    sourceDirectory = directory;
+    if (!item.parent) rootCount++;
+  }
+  if (rootCount > 1) {
+    warnings.add(
+      `No subpage folders were found. ${rootCount} pages and databases will be placed directly under the import root. If they were nested in Notion, re-export with "Create folders for subpages" enabled.`
+    );
+  }
 }
 
 export function readNotionBlocks({

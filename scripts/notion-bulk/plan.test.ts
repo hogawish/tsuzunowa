@@ -163,6 +163,13 @@ test('restores a flat ZIP page tree and leaves ambiguous or circular links as re
       assert(
         summary.warnings.some((warning) => warning.includes('Circular Notion'))
       );
+      assert(
+        summary.warnings.some((warning) =>
+          warning.includes(
+            '5 pages and databases will be placed directly under the import root'
+          )
+        )
+      );
     }
   );
 });

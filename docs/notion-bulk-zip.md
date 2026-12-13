@@ -9,7 +9,8 @@ Notion connection and does not send the source to an AI service.
 Keep **Create folders for subpages** on when possible. In a flat HTML export,
 the importer can recover a parent when a child-page block identifies the
 exact exported page by its Notion ID. Pages whose ownership cannot be
-established remain under the import root.
+established remain under the import root. The plan reports how many items
+will land there when the export has no folder hierarchy.
 
 The CLI is a preview for self-hosted Tsuzunowa. Start with a private test
 destination and an account that can edit its saved parent page. Confirm who
