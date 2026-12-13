@@ -40,6 +40,8 @@ at `.claude/skills/notion-to-tsuzunowa/migration-report.mjs`.
 3. Put the connection's internal token in `NOTION_MIGRATION_TOKEN` in the local environment. Keep the token out of Claude prompts, the run JSON, and version control.
 4. In Claude Code run `/notion-to-tsuzunowa-api /absolute/path/to/run.json`, or run the API plan command below. Pagination and Notion's `Retry-After` response are handled by the local script. A successful source snapshot is reused when resuming the same plan.
 
+The API path keeps column order and supported blocks within each column. The destination uses equal widths and reports custom widths as a difference.
+
 For a database URL, set `"sourceType": "database"` in the run configuration. From a page, the runner follows owned child databases, including databases nested in toggles, callouts and original synced blocks. It places these databases under the corresponding Tsuzunowa page and records unsupported block formatting. It uses a read-only query for the complete first data source and fetches each record body. A linked database with a different data-source owner becomes a Notion link and is recorded as `linked-database`. Ordinary links and synced-block references leave their source targets out of scope. If a database has additional data sources, the ledger records each skipped view and why.
 
 If Notion returns an empty `data_sources` list for a child database, planning continues. The parent retains a link to the original database. The summary reports the number under `unavailableDatabases`, and the list of the same name in `output/plan.json` shows the database, its containing page or block, and the reason. These databases have no destination in the migration ledger. If the selected root is itself a database with no data source, planning stops so you can check the original database and its migration connection.
@@ -52,7 +54,7 @@ If you use a local environment file, set `NOTION_MIGRATION_TOKEN` and `TSUZUNOWA
 
 Install the [official Notion plugin for Claude Code](https://developers.notion.com/guides/mcp/get-started-with-mcp#option-2-install-the-notion-plugin), or follow the manual MCP setup on that page. Use Claude Code's `/mcp` to authorize the intended Notion Workspace. Run `/notion-to-tsuzunowa-plugin /absolute/path/to/run.json`. This variant uses the existing Notion connection.
 
-The skill writes a local snapshot with one entry per fetched page. `children` contains actual subpages only, with a separate snapshot entry for each. Put the contents of the fetch result's `<content>` element in `markdown`. Keep ordinary links and native child tags as returned. Mark a truncated fetch with `"incomplete": true` so the plan stops. Add short reason codes for unsupported material, such as `database-unavailable` or `file`. Remove temporary file URLs and keep attachment captions as text.
+The skill writes a local snapshot with one entry per fetched page. `children` contains actual subpages only, with a separate snapshot entry for each. Put the contents of the fetch result's `<content>` element in `markdown`. Keep ordinary links, native child tags, and tab-indented column groups as returned. Mark a truncated fetch with `"incomplete": true` so the plan stops. Add short reason codes for unsupported material, such as `database-unavailable` or `file`. Remove temporary file URLs and keep attachment captions as text.
 
 ```json
 {

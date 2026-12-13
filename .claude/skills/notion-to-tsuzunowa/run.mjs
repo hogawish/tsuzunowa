@@ -263,8 +263,16 @@ async function inspectTree(page, rootId) {
         counts.attachments += snapshot.files.length;
         if (snapshot.files.some((file) => file.subtype === 'image')) imagePages.push(id);
         const bodySha256 = createHash('sha256').update(JSON.stringify(snapshot.content)).digest('hex');
-        details.push({ id, parent, name: snapshot.name, kind: snapshot.kind, bodySha256 });
-        for (const block of Object.values(snapshot.content?.blocks ?? {})) {
+        const blocks = Object.values(snapshot.content?.blocks ?? {});
+        const columnsByParent = new Map();
+        for (const { type, parentId } of blocks) {
+          if (type === 'column') columnsByParent.set(parentId, (columnsByParent.get(parentId) ?? 0) + 1);
+        }
+        const columnCounts = blocks.filter((block) => block.type === 'columnList')
+          .map(({ id }) => columnsByParent.get(id) ?? 0).sort((a, b) => a - b);
+        details.push({ id, parent, name: snapshot.name, kind: snapshot.kind, bodySha256,
+          ...(columnCounts.length ? { columnCounts } : {}) });
+        for (const block of blocks) {
           // Tsuzunowa uses the linked node ID as the stored block ID for these widgets.
           if (['page', 'database'].includes(block.type)) {
             internalLinks.push({ from: id, to: block.id, kind: block.type });

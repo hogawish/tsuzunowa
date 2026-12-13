@@ -300,6 +300,78 @@ it('creates fresh native nodes and CRDT documents with rewritten page/image IDs 
   expect(JSON.stringify(content)).not.toContain('importTarget');
   expect(root).not.toBe('existing');
 });
+it('saves imported columns with the original order, image placement and rewritten link', async () => {
+  const plan = previewNotionZip(
+    archive({
+      'Page.html': [
+        '<p>Before</p>',
+        '<div class="column-list">',
+        '<!-- export marker -->',
+        '<div class="column"><h2>Left heading</h2><p>Left body</p></div>',
+        '<div class="column"><p>Right <a href="Page/Child.html">child</a></p><img src="assets/p.png"></div>',
+        '</div>',
+        '<div data-type="column_list">',
+        '<div data-type="column"><p>One</p></div>',
+        '<div data-type="column"></div>',
+        '<div data-type="column"><p>Three</p></div>',
+        '</div>',
+        '<p>After</p>',
+      ].join(''),
+      'Page/Child.html': '<p>Child body</p>',
+      'assets/p.png': new Uint8Array([137, 80, 78, 71]),
+    })
+  );
+  const inputs: Record<string, unknown>[] = [];
+  Object.defineProperty(window, 'colanode', {
+    configurable: true,
+    value: {
+      executeMutation: vi.fn(async (input: Record<string, unknown>) => {
+        inputs.push(input);
+        return { success: true, output: { id: 'image-new' } };
+      }),
+      saveTempFile: vi.fn(async () => ({ id: 'temp-new' })),
+    },
+  });
+  await importNotionPlan(plan, {
+    parentId: 'existing',
+    workspaceId: 'ws',
+    userId: 'user',
+  });
+  const document = inputs.find((input) => input.type === 'document.update')!;
+  const saved = new YDoc(document.update as string);
+  const content = richTextContentSchema.parse(saved.getObject());
+  const editor = buildEditorContent(document.documentId as string, content);
+  expect(editor.content?.map((node) => node.type)).toEqual([
+    'paragraph',
+    'columnList',
+    'columnList',
+    'paragraph',
+  ]);
+  const two = editor.content![1]!.content!;
+  const three = editor.content![2]!.content!;
+  expect(
+    two.map((column) => column.content?.map((block) => block.type))
+  ).toEqual([
+    ['heading2', 'paragraph'],
+    ['paragraph', 'file'],
+  ]);
+  expect(two[0]?.content?.map((node) => node.content?.[0]?.text)).toEqual([
+    'Left heading',
+    'Left body',
+  ]);
+  expect(two[1]?.content?.[1]?.attrs?.id).toBe('image-new');
+  const child = inputs.find(
+    (input) =>
+      (input.attributes as { name?: string } | undefined)?.name === 'Child'
+  );
+  expect(two[1]?.content?.[0]?.content?.[1]?.marks?.[0]?.attrs?.href).toContain(
+    String(child!.nodeId)
+  );
+  expect(
+    three.map((column) => column.content?.[0]?.content?.[0]?.text)
+  ).toEqual(['One', undefined, 'Three']);
+});
+
 it('retains an inspectable partial root on failure and does not automatically delete or overwrite anything', async () => {
   const plan = previewNotionZip(archive({ 'Page.html': '<p>Body</p>' }));
   const onRoot = vi.fn();

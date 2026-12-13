@@ -20,7 +20,7 @@ const states = {
   incomplete: ['検査未完了', 'red'],
 };
 const reasons = {
-  columns: ['段組み未対応', 'orange'],
+  columns: ['段組み要確認', 'orange'],
   callout: ['Callout未対応', 'violet'],
   embeds: ['外部埋め込み未対応', 'blue'],
   'database-view': ['DBビューの再設定が必要', 'blue'],
@@ -111,6 +111,9 @@ export async function recordMigration({
     }
     if (!['page', 'database'].includes(destination.kind)) continue;
     const differenceCodes = new Set(source.differences);
+    if (source.columnCounts && !source.customColumnWidths &&
+        JSON.stringify(source.columnCounts) === JSON.stringify(destination.columnCounts))
+      differenceCodes.delete('columns');
     if (destination.kind === 'database') differenceCodes.add('database-view');
     if (plan.unresolved.some((link) => link.from === source.file)) differenceCodes.add('outside-zip');
     if (verification.missing.some((link) => link.from === source.file)) differenceCodes.add('missing-link');

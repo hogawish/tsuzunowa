@@ -17,6 +17,8 @@ const types = [
   EditorNodeTypes.TaskList,
   EditorNodeTypes.TaskItem,
   EditorNodeTypes.Toggle,
+  EditorNodeTypes.ColumnList,
+  EditorNodeTypes.Column,
   EditorNodeTypes.CodeBlock,
   EditorNodeTypes.HorizontalRule,
   EditorNodeTypes.Table,

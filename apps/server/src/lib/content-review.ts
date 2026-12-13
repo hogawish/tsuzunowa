@@ -97,6 +97,8 @@ export const validateReviewSnapshot = (snapshot: ReviewSnapshot) => {
     'taskList',
     'taskItem',
     'toggle',
+    'columnList',
+    'column',
     'toggleHeader',
     'toggleContent',
     'table',

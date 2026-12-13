@@ -24,6 +24,8 @@ import {
   TableCommand,
   TodoCommand,
   ToggleCommand,
+  TwoColumnsCommand,
+  ThreeColumnsCommand,
 } from '@colanode/ui/editor/commands';
 import {
   createExternalReferenceCommand,
@@ -67,6 +69,8 @@ import {
   TaskListNode,
   TextNode,
   ToggleNode,
+  ColumnListNode,
+  ColumnNode,
   UnderlineMark,
 } from '@colanode/ui/editor/extensions';
 import { sharedPageReferenceNodes } from '@colanode/ui/editor/extensions/shared-page-reference';
@@ -113,6 +117,8 @@ export const SharedPageEditor = ({
       DocumentNode,
       ...sharedPageReferenceNodes,
       ToggleNode,
+      ColumnListNode,
+      ColumnNode,
       TextNode,
       ParagraphNode,
       HardBreakNode,
@@ -154,6 +160,8 @@ export const SharedPageEditor = ({
           DividerCommand,
           TodoCommand,
           ToggleCommand,
+          TwoColumnsCommand,
+          ThreeColumnsCommand,
           createExternalReferenceCommand(setExternalReference),
         ],
       }),

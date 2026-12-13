@@ -16,6 +16,7 @@ import { ListItemRenderer } from '@colanode/ui/editor/renderers/list-item';
 import { MarkRenderer } from '@colanode/ui/editor/renderers/mark';
 import { MentionRenderer } from '@colanode/ui/editor/renderers/mention';
 import { MessageRenderer } from '@colanode/ui/editor/renderers/message';
+import { NodeChildrenRenderer } from '@colanode/ui/editor/renderers/node-children';
 import { OrderedListRenderer } from '@colanode/ui/editor/renderers/ordered-list';
 import { ParagraphRenderer } from '@colanode/ui/editor/renderers/paragraph';
 import { SharedPageLink } from '@colanode/ui/editor/renderers/shared-page-link';
@@ -85,6 +86,18 @@ export const NodeRenderer = ({
         ))
         .with('toggle', () => (
           <ToggleRenderer node={node} keyPrefix={keyPrefix} />
+        ))
+        .with('columnList', () => (
+          <div data-type="columnList" data-document-block={node.attrs?.id}>
+            <div data-column-grid="">
+              <NodeChildrenRenderer node={node} keyPrefix={keyPrefix} />
+            </div>
+          </div>
+        ))
+        .with('column', () => (
+          <div data-type="column" data-document-block={node.attrs?.id}>
+            <NodeChildrenRenderer node={node} keyPrefix={keyPrefix} />
+          </div>
         ))
         .with('file', () => <FileRenderer node={node} keyPrefix={keyPrefix} />)
         .with('page', () => <SharedPageLink id={node.attrs?.id} />)

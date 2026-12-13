@@ -1457,3 +1457,39 @@ test('pairing by title fills a unique row and leaves repeats apart', async () =>
     true
   );
 });
+
+test('reconstructs both columns from a ZIP checkpoint and keeps a child link in its original column', async () => {
+  await planZipRows(
+    {
+      'Page.html': page(
+        '<div class="column-list">' +
+          '<div class="column"><h2>Left heading</h2><p>Left body</p></div>' +
+          '<div class="column"><p>Right <a href="Page/Child.html">child</a></p></div>' +
+          '</div>'
+      ),
+      'Page/Child.html': page('<p>Child body</p>'),
+    },
+    (_summary, fetch, body) => {
+      const source = fetch('Page.html')!;
+      const child = fetch('Page/Child.html')!;
+      const { blocks } = JSON.parse(body(source)) as {
+        blocks: Record<string, import('@colanode/core').Block>;
+      };
+      const children = (parentId: string) =>
+        Object.values(blocks)
+          .filter((block) => block.parentId === parentId)
+          .sort((a, b) => (a.index < b.index ? -1 : 1));
+      const [layout] = children(source.id);
+      assert.equal(layout?.type, 'columnList');
+      const [left, right] = children(layout.id);
+      assert.equal(left?.type, 'column');
+      assert.equal(right?.type, 'column');
+      assert.deepEqual(
+        children(left.id).map((block) => block.content?.[0]?.text),
+        ['Left heading', 'Left body']
+      );
+      const link = children(right.id)[0]?.content?.[1]?.marks?.[0];
+      assert.equal(link?.attrs?.href, '/workspaceid/' + child.id);
+    }
+  );
+});

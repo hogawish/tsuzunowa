@@ -1,3 +1,33 @@
+[data-type='columnList'] {
+  container-type: inline-size;
+  margin-block: 0.5rem;
+}
+
+[data-column-grid] {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+[data-type='column'] {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ProseMirror[contenteditable='true'] [data-type='column'] {
+  min-height: calc(1lh + 0.5rem);
+  border-inline-start: 1px solid var(--border);
+  padding-inline-start: 0.5rem;
+}
+
+@container (max-width: 480px) {
+  [data-column-grid] {
+    grid-auto-flow: row;
+    grid-auto-columns: minmax(0, 1fr);
+  }
+}
+
 .ProseMirror {
   padding: 0;
 }

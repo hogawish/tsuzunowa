@@ -229,20 +229,18 @@ export async function planMigration({ output, root, rootKind, target, mode, read
   async function readSource(id, entry) {
     const cached = await existingJson(cachePath(output, id));
     // An interrupted older API plan may have cached the containing page
-    // without its database block locations or the original synced children.
+    // without database locations, synced children, or column boundaries.
     const needsRefresh = mode === 'api' && cached && cached.apiTreeVersion !== API_TREE_VERSION &&
       (cached.entities?.some(({ kind }) => kind === 'database') ||
-        cached.differences.includes('block:synced_block'));
+        cached.differences.some((code) => ['block:synced_block', 'block:column_list', 'block:column'].includes(code)));
     return cached && !needsRefresh ? cached : readPage(id, entry, databases.get(entry.parent));
   }
   for await (const { id, parent, kind, page } of walkPages(root, readSource, rootKind)) {
     assert(page && !page.incomplete, 'An incomplete source page cannot be planned');
-    for (const block of page.body) {
-      for (const run of block.runs) {
-        const reference = run.page ?? notionId(run.href);
-        if (reference) referenced.set(reference, (referenced.get(reference) ?? 0) + 1);
-        if (reference && run.href && new URL(run.href).hash) differences['page-anchor'] = 1;
-      }
+    for (const run of bodyRuns(page.body)) {
+      const reference = run.page ?? notionId(run.href);
+      if (reference) referenced.set(reference, (referenced.get(reference) ?? 0) + 1);
+      if (reference && run.href && new URL(run.href).hash) differences['page-anchor'] = 1;
     }
     for (const reason of new Set(page.differences)) differences[reason] = (differences[reason] ?? 0) + 1;
     for (const database of page.unavailableDatabases ?? []) unavailableDatabases.set(database.id, database);
@@ -363,21 +361,45 @@ export async function migrationStatus({ output, root, rootKind, target, plugin }
     verifiedAt: verification?.completedAt ?? null };
 }
 
+function* bodyRuns(body) {
+  for (const block of body) {
+    if (block.columns) {
+      for (const column of block.columns) yield* bodyRuns(column);
+    } else yield* block.runs;
+  }
+}
+
 function toContent(page, targetId, links, target) {
-  const body = page.body.length ? page.body : [{ runs: [] }];
-  const indices = generateNKeysBetween(null, null, body.length);
-  return { type: 'rich_text', blocks: Object.fromEntries(body.map(({ runs, level }, index) => {
-    const id = '0' + hash(targetId + ':' + index).slice(0, 25) + 'bl';
-    return [id, {
-      id, type: level ? 'heading' + level : 'paragraph', parentId: targetId, index: indices[index],
-      content: runs.filter(({ text }) => text).map((run) => {
-        const href = destinationLink(run, links, target);
-        const marks = (run.marks ?? []).map((type) => ({ type }));
-        if (href) marks.push({ type: 'link', attrs: { href } });
-        return { type: 'text', text: run.text, ...(marks.length ? { marks } : {}) };
-      }),
-    }];
-  })) };
+  const blocks = {};
+  function addBody(body, parentId) {
+    const entries = body.length ? body : [{ runs: [] }];
+    const indexes = generateNKeysBetween(null, null, entries.length);
+    for (const [position, { runs, level, columns }] of entries.entries()) {
+      const id = '0' + hash(parentId + ':' + position).slice(0, 25) + 'bl';
+      const index = indexes[position];
+      if (columns) {
+        blocks[id] = { id, type: 'columnList', parentId, index };
+        const columnIndexes = generateNKeysBetween(null, null, columns.length);
+        for (const [number, body] of columns.entries()) {
+          const columnId = '0' + hash(id + ':' + number).slice(0, 25) + 'bl';
+          blocks[columnId] = { id: columnId, type: 'column', parentId: id, index: columnIndexes[number] };
+          addBody(body, columnId);
+        }
+        continue;
+      }
+      blocks[id] = {
+        id, type: level ? 'heading' + level : 'paragraph', parentId, index,
+        content: runs.filter(({ text }) => text).map((run) => {
+          const href = destinationLink(run, links, target);
+          const marks = (run.marks ?? []).map((type) => ({ type }));
+          if (href) marks.push({ type: 'link', attrs: { href } });
+          return { type: 'text', text: run.text, ...(marks.length ? { marks } : {}) };
+        }),
+      };
+    }
+  }
+  addBody(page.body, targetId);
+  return { type: 'rich_text', blocks };
 }
 
 function fingerprint(content) {
