@@ -24,7 +24,7 @@ export class NodeInteractionSynchronizer extends BaseSynchronizer<SyncNodeIntera
   public async fetchDataFromEvent(
     event: Event
   ): Promise<SynchronizerOutputMessage<SyncNodeInteractionsInput> | null> {
-    if (!this.shouldFetch(event)) {
+    if (!this.acceptsEvent(event)) {
       return null;
     }
 
@@ -91,7 +91,7 @@ export class NodeInteractionSynchronizer extends BaseSynchronizer<SyncNodeIntera
     };
   }
 
-  private shouldFetch(event: Event) {
+  public acceptsEvent(event: Event) {
     if (
       event.type === 'node.interaction.updated' &&
       event.rootId === this.input.rootId

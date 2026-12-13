@@ -53,7 +53,7 @@ export class DocumentUpdateSynchronizer<
   public async fetchDataFromEvent(
     event: Event
   ): Promise<SynchronizerOutputMessage<T> | null> {
-    if (!this.shouldFetch(event)) {
+    if (!this.acceptsEvent(event)) {
       return null;
     }
 
@@ -157,7 +157,7 @@ export class DocumentUpdateSynchronizer<
     }));
   }
 
-  private shouldFetch(event: Event) {
+  public acceptsEvent(event: Event) {
     if (
       event.type === 'document.update.created' &&
       event.rootId === this.input.rootId &&

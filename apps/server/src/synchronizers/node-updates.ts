@@ -25,7 +25,7 @@ export class NodeUpdatesSynchronizer extends BaseSynchronizer<SyncNodeUpdatesInp
   public async fetchDataFromEvent(
     event: Event
   ): Promise<SynchronizerOutputMessage<SyncNodeUpdatesInput> | null> {
-    if (!this.shouldFetch(event)) {
+    if (!this.acceptsEvent(event)) {
       return null;
     }
 
@@ -101,7 +101,7 @@ export class NodeUpdatesSynchronizer extends BaseSynchronizer<SyncNodeUpdatesInp
     };
   }
 
-  private shouldFetch(event: Event) {
+  public acceptsEvent(event: Event) {
     if (event.type === 'node.created' && event.rootId === this.input.rootId) {
       return true;
     }
