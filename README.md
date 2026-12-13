@@ -68,6 +68,10 @@ locally with fresh test data.
 canvas, content review, and Bridge settings. Expect frequent changes to the
 Groups interface and possible changes to permission rules as the preview evolves.
 
+**Organization administration preview:** the [trial guide](docs/organization-administration-trial.md)
+shows how to enable Workspace and Space creation controls, personal Workspace
+limits, and the chat policy in an independent test stack.
+
 **On-demand reading preview:** build the Web image with
 `--build-arg VITE_WORKSPACE_READ_MODE=on-demand` and use the API from the
 same checkout. For a local Web build, set `VITE_WORKSPACE_READ_MODE=on-demand`
