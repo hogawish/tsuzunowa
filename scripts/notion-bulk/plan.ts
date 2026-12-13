@@ -27,14 +27,12 @@ import {
 import { documentText, type ArchiveFile } from './archive';
 import { putMeta } from './checkpoint';
 import { MUTATION_LIMIT, planDocument } from './document-updates';
-
-type Collection = {
-  index: number;
-  standalone: boolean;
-  name: string;
-  rows: { values: string[]; href?: string; titleHref?: string }[];
-  widths: (number | undefined)[];
-};
+import {
+  selectRowBodies,
+  type Collection,
+  type CsvTable,
+  type RowBodyDifference,
+} from './row-bodies';
 
 type Item = {
   id: string;
@@ -49,6 +47,7 @@ type Item = {
   widths?: (number | undefined)[];
   records?: string[];
   values?: string[];
+  linkedBody?: string;
 };
 
 export type PlanSummary = {
@@ -75,6 +74,7 @@ export type PlanSummary = {
   }[];
   blockedDocuments: number;
   warnings: string[];
+  rowBodyDifferences: RowBodyDifference[];
 };
 
 function readCollections(fragment: DocumentFragment): Collection[] {
@@ -92,13 +92,16 @@ function readCollections(fragment: DocumentFragment): Collection[] {
     !remainder.querySelector('img,video,audio,object,embed');
 
   return tables.flatMap((table, index) => {
-    const rows = Array.from(table.querySelectorAll('tr'));
+    const rows = Array.from(table.querySelectorAll('tr')).filter(
+      (row) => row.closest('table') === table
+    );
     if (rows.length === 0) return [];
     return [
       {
         index,
         standalone,
         name: table.querySelector('caption')?.textContent?.trim() || '',
+        ownerId: notionId(table.closest('[id]')?.id ?? ''),
         widths: Array.from(rows[0]!.querySelectorAll('th,td')).map((cell) => {
           const value =
             cell
@@ -118,8 +121,7 @@ function readCollections(fragment: DocumentFragment): Collection[] {
               row.querySelectorAll('th,td'),
               (cell) => cell.textContent?.trim() ?? ''
             ),
-            href:
-              row.querySelector('a[href]')?.getAttribute('href') ?? undefined,
+            notionId: notionId(row.id),
             titleHref:
               titleLink &&
               titleLink.textContent?.trim() === titleCell?.textContent?.trim()
@@ -227,6 +229,7 @@ async function planWithDocument(
     oversizedFiles: [],
     blockedDocuments: 0,
     warnings: [],
+    rowBodyDifferences: [],
   };
   const items = new Map<string, Item>();
   const childPaths = new Map<string, string[]>();
@@ -253,25 +256,16 @@ async function planWithDocument(
   for (const path of explicitAttachments) items.delete(path);
 
   const byStem = new Map<string, Item | null>();
-  const rowBodies = new Map<string, Item[]>();
   const bodiesByNotionId = new Map<string, Item | null>();
   for (const item of items.values()) {
     const itemStem = stem(item.path);
     byStem.set(itemStem, byStem.has(itemStem) ? null : item);
-    const key = dir(item.path) + '\0' + cleanName(item.path);
-    const rows = rowBodies.get(key) ?? [];
-    rows.push(item);
-    rowBodies.set(key, rows);
     const id = notionId(itemStem);
     if (id) bodiesByNotionId.set(id, bodiesByNotionId.has(id) ? null : item);
   }
 
   const aliases = new Map<string, Item>();
-  const csvTables: {
-    path: string;
-    database: Item;
-    rows: Collection['rows'];
-  }[] = [];
+  const csvTables: CsvTable<Item>[] = [];
   for (const [path, entry] of archive) {
     if (!/\.csv$/i.test(path) || explicitAttachments.has(path)) continue;
     const main = path.replace(/_all\.csv$/i, '.csv');
@@ -303,78 +297,27 @@ async function planWithDocument(
     return id ? bodiesByNotionId.get(id) : undefined;
   }
 
-  // Resolve CSV claims before changing any page into a record. A title
-  // match alone cannot identify a body in a flat export. Null marks a
-  // contested body that must stay separate.
-  type Row = Collection['rows'][number];
-  const claims = new Map<Item, Row | null>();
-  for (const { path, database, rows } of csvTables) {
-    const columns = rows[0]?.values ?? [];
-    const bodyColumn = columns.indexOf('Body page');
-    const companion = database.collections?.find(
-      (table) =>
-        !!columns[0] &&
-        table.standalone &&
-        table.rows[0]?.values[0] === columns[0]
+  // Gather and resolve every body claim before changing any item to a record.
+  const { bodies, references, differences } = selectRowBodies(
+    items,
+    csvTables,
+    childPaths,
+    resolveBodyReference
+  );
+  totals.rowBodyDifferences = differences;
+  const heldBodies = new Set(differences.map(({ path }) => path));
+  const unconfirmedOwners = differences.filter(
+    ({ code }) => code === 'row-body-owner-unconfirmed'
+  ).length;
+  const unconfirmedRows = differences.length - unconfirmedOwners;
+  if (unconfirmedOwners)
+    warnings.add(
+      `Retained ${unconfirmedOwners} separate row bodies whose owning database was unclear.`
     );
-    const companionLinks = new Map<string, string | undefined>();
-    for (const row of companion?.rows.slice(1) ?? []) {
-      const name = row.values[0]?.normalize('NFC') ?? '';
-      companionLinks.set(
-        name,
-        companionLinks.has(name) ? undefined : row.titleHref
-      );
-    }
-    const data = rows.slice(1);
-    const titleCounts = new Map<string, number>();
-    for (const row of data) {
-      const name = row.values[0]?.normalize('NFC') ?? '';
-      titleCounts.set(name, (titleCounts.get(name) ?? 0) + 1);
-    }
-    for (const row of data) {
-      const name = row.values[0]?.normalize('NFC') ?? '';
-      const folder = (rowBodies.get(stem(path) + '/\0' + name) ?? []).filter(
-        (item) => item.kind === 'page'
-      );
-      const folderBody = folder.length === 1 ? folder[0] : undefined;
-      const explicit = row.values[bodyColumn];
-      const companionHref =
-        name && titleCounts.get(name) === 1
-          ? companionLinks.get(name)
-          : undefined;
-      const reference = explicit
-        ? resolveBodyReference(path, explicit)
-        : companionHref && resolveBodyReference(database.path, companionHref);
-      const matched = reference || folderBody;
-      if (matched?.kind === 'page' && folderBody && matched !== folderBody) {
-        claims.set(folderBody, null);
-        claims.set(matched, null);
-        continue;
-      }
-      if (matched?.kind === 'page')
-        claims.set(matched, claims.has(matched) ? null : row);
-    }
-  }
-  const htmlRowBody = (source: string, row: Row, bodyColumn: number) =>
-    items.get(
-      localPath(source, row.href || row.values[bodyColumn] || '') ?? ''
+  if (unconfirmedRows)
+    warnings.add(
+      `Retained ${unconfirmedRows} separate row bodies whose exact CSV row was unclear.`
     );
-  // A separate HTML table can also claim the body. The companion table
-  // for a CSV has already contributed its links and is skipped here.
-  if (claims.size) {
-    for (const item of items.values()) {
-      if (item.kind === 'database') continue;
-      for (const table of item.collections ?? []) {
-        const bodyColumn = table.rows[0]?.values.indexOf('Body page') ?? -1;
-        for (const row of table.rows.slice(1)) {
-          const body = htmlRowBody(item.path, row, bodyColumn);
-          if (body && body !== item && claims.has(body)) claims.set(body, null);
-        }
-      }
-    }
-  }
-  const csvBodies = new Map<Row, Item>();
-  for (const [body, row] of claims) if (row) csvBodies.set(row, body);
 
   let unpairedCsvRows = 0;
   function attachRows(
@@ -384,26 +327,17 @@ async function planWithDocument(
   ) {
     database.columns = rows[0]?.values ?? [];
     database.kind = 'database';
-    const bodyColumn = database.columns.indexOf('Body page');
     database.records = [];
     for (const [index, row] of rows.slice(1).entries()) {
-      const matched = csvPath
-        ? csvBodies.get(row)
-        : htmlRowBody(database.html ?? database.path, row, bodyColumn);
-      const item: Item =
-        matched?.kind === 'page' && (csvPath || !claims.has(matched))
-          ? matched
-          : {
-              id: '',
-              path: database.path + '#row-' + index,
-              kind: 'record',
-              name: row.values[0] || 'Untitled',
-            };
-      if (csvPath && matched !== item) unpairedCsvRows++;
-      if (matched && matched !== item)
-        warnings.add(
-          'A row body is linked more than once or is not an ordinary page. Its data row was preserved separately.'
-        );
+      const matched = bodies.get(row);
+      const item: Item = matched ?? {
+        id: '',
+        path: database.path + '#row-' + index,
+        kind: 'record',
+        name: row.values[0] || 'Untitled',
+        linkedBody: references.get(row),
+      };
+      if (csvPath && !matched) unpairedCsvRows++;
       item.kind = 'record';
       item.name = row.values[0] || item.name;
       item.parent = database.path;
@@ -424,7 +358,7 @@ async function planWithDocument(
     if (item.kind === 'database') continue;
     for (const table of item.collections ?? []) {
       const database: Item =
-        table.standalone && item.kind === 'page'
+        table.standalone && item.kind === 'page' && !heldBodies.has(item.path)
           ? item
           : {
               id: '',
@@ -601,6 +535,22 @@ async function planWithDocument(
           content = [
             { type: 'paragraph', content: [{ type: 'text', text: value }] },
           ];
+        if (item.linkedBody)
+          content.push({
+            type: 'paragraph',
+            content: [
+              {
+                type: 'text',
+                text: 'Open original record',
+                marks: [
+                  {
+                    type: 'link',
+                    attrs: { href: 'import:' + item.linkedBody },
+                  },
+                ],
+              },
+            ],
+          });
       }
       const plannedFiles: {
         id: string;

@@ -25,20 +25,29 @@ async function planZipRows(
     summary: Awaited<ReturnType<typeof buildPlan>>,
     fetch: (path: string) => PlannedNode | undefined,
     body: (node: PlannedNode) => string
-  ) => void
+  ) => void,
+  reverseEntries = false
 ) {
   const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-notion-rows-'));
   try {
     const zip = new Zip();
+    const csvPart = reverseEntries ? new Zip() : zip;
     for (const [path, text] of Object.entries(files))
-      zip.addFile(path, Buffer.from(text));
+      (path.endsWith('.csv') ? csvPart : zip).addFile(path, Buffer.from(text));
     const path = join(temporary, 'export.zip');
-    zip.writeZip(path);
+    if (reverseEntries) {
+      const envelope = new Zip();
+      envelope.addFile('Export-Part-1.zip', csvPart.toBuffer());
+      envelope.addFile('Export-Part-2.zip', zip.toBuffer());
+      envelope.writeZip(path);
+    } else {
+      zip.writeZip(path);
+    }
     await withCheckpoint(temporary, (db) =>
       withArchive(path, temporary, limits, async (archive) => {
         const summary = await buildPlan(
           db,
-          archive,
+          reverseEntries ? new Map([...archive].reverse()) : archive,
           'workspaceid',
           'parentid',
           'Migration'
@@ -259,6 +268,209 @@ test('keeps folder and exact Notion ID associations without guessing on duplicat
       assert.equal(summary.records, 7);
       assert(
         summary.warnings.some((warning) => warning.includes('4 CSV rows'))
+      );
+    }
+  );
+});
+
+const rowFile = (name: string, id: string) => name + ' ' + id + '.html';
+const csvFile = (name: string, id: string) => name + ' ' + id + '.csv';
+const rowLink = (path: string, label: string) =>
+  `<a href="${encodeURIComponent(path)}">${label}</a>`;
+const exportedTable = (
+  ownerId: string,
+  caption: string,
+  columns: string[],
+  rows: { id?: string; cells: string[] }[]
+) =>
+  `<div id="${ownerId}"><table class="collection-content"><caption>${caption}</caption><tr>${columns.map((column) => `<th>${column}</th>`).join('')}</tr>` +
+  rows
+    .map(
+      ({ id, cells }) =>
+        `<tr${id ? ` id="${id}"` : ''}>${cells.map((cell) => `<td>${cell}</td>`).join('')}</tr>`
+    )
+    .join('') +
+  '</table></div>';
+
+test('binds a repeated body to the exact owning CSV row regardless of export order', async () => {
+  const owner = 'a'.repeat(32);
+  const record = 'b'.repeat(32);
+  const csv = csvFile('Tasks', owner);
+  const html = rowFile('Task', record);
+  const title = rowLink(html, 'Task');
+  const views = [
+    exportedTable(
+      'c'.repeat(32),
+      'Board copy',
+      ['Name', 'Status'],
+      [{ id: record, cells: [title, 'Open'] }]
+    ),
+    exportedTable(
+      owner,
+      'Owning view',
+      ['Name', 'Priority', 'Status'],
+      [{ id: record, cells: [title, 'High', 'Open'] }]
+    ),
+    exportedTable(
+      'd'.repeat(32),
+      'Dashboard copy',
+      ['Name', 'Status'],
+      [{ id: record, cells: [title, 'Open'] }]
+    ),
+  ];
+  for (const reverse of [false, true]) {
+    await planZipRows(
+      {
+        'Dashboard.html': page(
+          '<p>Dashboard</p>' + (reverse ? [...views].reverse() : views).join('')
+        ),
+        [csv]: 'Name,Status,Priority\nTask,Done,Low\nTask,Open,High',
+        [html]: page('<p>Original task body</p>'),
+      },
+      (summary, fetch, body) => {
+        const original = fetch(html)!;
+        assert.equal(original.parent_id, fetch(csv)!.id);
+        assert(body(original).includes('Original task body'));
+        const recordAttributes = attributes(original);
+        assert(recordAttributes.type === 'record');
+        assert.deepEqual(
+          Object.values(recordAttributes.fields).map(({ value }) => value),
+          ['Open', 'High']
+        );
+        assert.equal(fetch(csv + '#row-1'), undefined);
+        const view = attributes(fetch(csv + '#table-view')!);
+        assert(view.type === 'database_view');
+        assert.deepEqual(view.manualRowOrder, [
+          fetch(csv + '#row-0')!.id,
+          original.id,
+        ]);
+        for (const index of views.keys()) {
+          const copy = fetch('Dashboard.html#inline-db-' + index + '#row-0')!;
+          assert(body(copy).includes('/workspaceid/' + original.id));
+          assert(!body(copy).includes('Original task body'));
+        }
+        assert.deepEqual(summary.rowBodyDifferences, []);
+      },
+      reverse
+    );
+  }
+});
+
+test('retains bodies when the owner or exact CSV row cannot be determined', async () => {
+  const alpha = 'a'.repeat(32);
+  const beta = 'b'.repeat(32);
+  const same = 'c'.repeat(32);
+  const duplicate = 'd'.repeat(32);
+  const samePage = rowFile('Shared', same);
+  const duplicatePage = rowFile('Duplicate', duplicate);
+  const alphaPath = csvFile('Alpha', alpha);
+  const betaPath = csvFile('Beta', beta);
+  const view = (
+    id: string,
+    name: string,
+    row: string,
+    path: string,
+    title: string
+  ) =>
+    exportedTable(
+      id,
+      name,
+      ['Name', 'Status'],
+      [{ id: row, cells: [rowLink(path, title), 'Open'] }]
+    );
+  await planZipRows(
+    {
+      'Views.html': page(
+        '<p>Views</p>' +
+          view(alpha, 'Alpha view', same, samePage, 'Shared') +
+          view(beta, 'Beta view', same, samePage, 'Shared') +
+          view(alpha, 'Another view', duplicate, duplicatePage, 'Duplicate')
+      ),
+      [alphaPath]: 'Name,Status\nShared,Open\nDuplicate,Open\nDuplicate,Open',
+      [betaPath]: 'Name,Status\nShared,Open',
+      [samePage]: page('<p>Shared notes</p>'),
+      [duplicatePage]: page('<p>Distinct notes with duplicate CSV rows</p>'),
+    },
+    (summary, fetch, body) => {
+      for (const path of [samePage, duplicatePage]) {
+        const original = fetch(path)!;
+        assert.equal(attributes(original).type, 'page');
+        assert.equal(original.parent_id, summary.rootId);
+      }
+      assert(body(fetch(samePage)!).includes('Shared notes'));
+      assert(body(fetch(duplicatePage)!).includes('Distinct notes'));
+      assert.deepEqual(summary.rowBodyDifferences, [
+        {
+          code: 'row-body-csv-row-unconfirmed',
+          path: duplicatePage,
+          databasePath: alphaPath,
+        },
+        { code: 'row-body-owner-unconfirmed', path: samePage },
+      ]);
+      const view = attributes(fetch(alphaPath + '#table-view')!);
+      assert(view.type === 'database_view');
+      assert.deepEqual(
+        view.manualRowOrder,
+        [0, 1, 2].map((index) => fetch(alphaPath + '#row-' + index)!.id)
+      );
+      for (const index of [0, 1, 2])
+        assert(
+          !body(fetch('Views.html#inline-db-' + index + '#row-0')!).includes(
+            'Open original record'
+          )
+        );
+    }
+  );
+});
+
+test('keeps related-column links, self links, and mutually nested table claims from becoming bodies', async () => {
+  const first = '1'.repeat(32);
+  const second = '2'.repeat(32);
+  const self = '3'.repeat(32);
+  const firstPage = rowFile('First', first);
+  const secondPage = rowFile('Second', second);
+  const selfPage = rowFile('Self', self);
+  const table = (id: string, path: string, title: string) =>
+    exportedTable(
+      '4'.repeat(32),
+      'Inline',
+      ['Name'],
+      [{ id, cells: [rowLink(path, title)] }]
+    );
+  await planZipRows(
+    {
+      [firstPage]: page(
+        '<p>First body</p>' + table(second, secondPage, 'Second')
+      ),
+      [secondPage]: page(
+        '<p>Second body</p>' + table(first, firstPage, 'First')
+      ),
+      [selfPage]: page(table(self, selfPage, 'Self')),
+      'Related.html': page(
+        exportedTable(
+          '5'.repeat(32),
+          'References',
+          ['Name', 'Related'],
+          [{ cells: ['Note', rowLink('Reference.html', 'Reference')] }]
+        )
+      ),
+      'Reference.html': page('<p>Ordinary related page</p>'),
+    },
+    (summary, fetch, body) => {
+      for (const path of [firstPage, secondPage, selfPage, 'Reference.html']) {
+        const original = fetch(path)!;
+        assert.equal(attributes(original).type, 'page');
+        assert.equal(original.parent_id, summary.rootId);
+      }
+      assert(body(fetch('Reference.html')!).includes('Ordinary related page'));
+      assert.deepEqual(
+        summary.rowBodyDifferences.map(({ path }) => path),
+        [firstPage, secondPage, selfPage].sort()
+      );
+      assert(
+        summary.rowBodyDifferences.every(
+          ({ code }) => code === 'row-body-owner-unconfirmed'
+        )
       );
     }
   );

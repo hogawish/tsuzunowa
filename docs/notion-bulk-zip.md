@@ -207,10 +207,19 @@ can supply view metadata for accessible databases.
 
 Check the plan warnings for CSV rows without paired body pages. A body can be
 paired through the database's export folder, a body reference in the row, or a
-matching link in the database's companion HTML table. When an export with
-subpages placed at the archive root contains only a shared title, the importer
-preserves the record fields and the standalone page separately. The plan counts
-such rows together with missing bodies and conflicting matches before any writes.
+matching link in the database's companion HTML table. If the same row appears
+in multiple HTML tables, the planner collects every occurrence first. An exact
+Notion row ID and an HTML table identifier can establish a single owning CSV.
+The planner then looks for an explicit body reference or a unique CSV row with
+matching exported values in the owning view. Confirmed bodies are imported
+once, and repeated rows keep their values and order with a link to that record.
+
+Review `row-body-owner-unconfirmed` and `row-body-csv-row-unconfirmed` in
+`migration-report.plan.json`. The first identifies a body with unclear
+ownership. The second includes the owning database path in `setting` so you
+can check the CSV row. Both leave the original body available as a page and
+preserve the separate data rows. Use a fresh `output` directory to test the
+new assignment rules, since a saved plan keeps its original assignments.
 
 Default archive limits are 100,000 entries and 100 GiB of expanded data
 (including wrapper parts). The maximum nesting of ZIP-only envelopes is
