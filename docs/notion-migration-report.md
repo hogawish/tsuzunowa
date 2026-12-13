@@ -5,6 +5,8 @@ save the same versioned JSON format in the run's local output directory.
 Read `migration-report.plan.json` after planning and
 `migration-report.verify.json` after read-back. The two files let you compare
 what was expected with what was checked.
+The [one-way sync preview](notion-bulk-zip.md#sync-one-verified-database-from-notion)
+uses `migration-report.sync.json` for each batch's counts and conflicts.
 
 `schemaVersion` is `1`. The report identifies the source method in `mode`,
 the executable in `runner`, and the step in `phase`.

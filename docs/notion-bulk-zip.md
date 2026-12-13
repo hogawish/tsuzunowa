@@ -61,6 +61,9 @@ its checkpoint. Keep the env file out of the checkout and agent context.
 
 Planning and read-back save the [local migration reports](notion-migration-report.md).
 
+To keep one imported database up to date while moving to Tsuzunowa, see
+[the one-way Notion sync preview](#sync-one-verified-database-from-notion).
+
 ```sh
 npm run notion:bulk -w scripts -- plan /absolute/private/location/run.json
 node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts apply /absolute/private/location/run.json
@@ -132,6 +135,58 @@ upgrade in place.
 The CLI pauses when the API returns a rate-limit response. Full verification
 reads every imported document and original attachment, so plan time for a
 large migration and its readback.
+
+## Sync one verified database from Notion
+
+Use a Tsuzunowa API build from the same sync preview branch. Run the initial
+ZIP import and `verify` first. Keep the same ZIP run configuration and
+output directory so the sync can use the original record IDs.
+
+Add a `sync` object to that run configuration.
+
+```json
+{
+  "sync": {
+    "databaseId": "<Tsuzunowa database ID from its URL>",
+    "dataSourceId": "<Notion data source ID>",
+    "since": "2026-12-13T08:00:00+09:00",
+    "fields": { "<Notion property ID>": "Status" },
+    "maxWrites": 100
+  }
+}
+```
+
+Set `since` to the time the ZIP export began, or an earlier confirmed time.
+In Notion, retrieve the source database to find its data source ID. Each
+`fields` key is a Notion property ID, and its value is the exact name of
+a text column created by ZIP import. A title-only sync uses an empty
+`fields` object. Once a sync has started, keep the database IDs, start
+time, and field mapping fixed for this checkpoint.
+
+Use a read-only Notion integration with access to the source database. Set
+`NOTION_MIGRATION_TOKEN` alongside the existing Tsuzunowa migration
+credentials in the private environment file.
+
+```sh
+node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts sync /absolute/private/location/run.json --dry-run
+node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts sync /absolute/private/location/run.json
+```
+
+The sync matches existing records by the Notion ID preserved in the ZIP
+path and checks the source data source against the imported database.
+It updates titles and the mapped text fields. Notion text, numbers,
+checkboxes, select and status labels, URLs, email, and phone values can
+be rendered into a ZIP text field. It leaves document bodies, attachments,
+views, People, and schema changes for a separate migration step.
+
+Read `migration-report.sync.json` for the count of updated rows and the rows
+that need review. Rows without an unambiguous ZIP ID, new Notion rows, and
+archived rows can appear as differences. A change on the Tsuzunowa side in a
+mapped value is a conflict and keeps the last completed watermark in
+place. A paused or interrupted batch resumes with the same configuration.
+If a request committed before its reply was lost, the read-back recognizes
+that value before it considers another write. When a database has moved to
+Tsuzunowa, stop running its Notion sync.
 
 ## Data and view fidelity
 

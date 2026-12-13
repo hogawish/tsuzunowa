@@ -8,6 +8,7 @@ import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/m
 
 import { withArchive, zipHash } from './archive';
 import { meta, putMeta, withCheckpoint } from './checkpoint';
+import { deltaSchema, syncDelta } from './delta';
 import { buildPlan, type PlanSummary } from './plan';
 import { applyPlan, progress, verifyPlan, withClient } from './transfer';
 
@@ -52,6 +53,7 @@ const configSchema = z.strictObject({
     .positive()
     .default(100 * 1024 ** 3),
   maxFileBytes: z.number().int().positive().optional(),
+  sync: deltaSchema.optional(),
 });
 
 function write(value: unknown) {
@@ -66,8 +68,9 @@ async function main() {
   const deferUploadVerification = flags.includes(deferFlag);
   if (
     !path ||
-    !['plan', 'apply', 'status', 'verify'].includes(action ?? '') ||
+    !['plan', 'apply', 'status', 'verify', 'sync'].includes(action ?? '') ||
     (flags.length &&
+      !(action === 'sync' && flags.length === 1 && flags[0] === '--dry-run') &&
       !(
         action === 'apply' &&
         new Set(flags).size === flags.length &&
@@ -79,7 +82,7 @@ async function main() {
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification] [--dry-run]'
     );
   }
 
@@ -215,6 +218,16 @@ async function main() {
         blockedDocuments: summary!.blockedDocuments,
         verification: meta(db, 'verification') ?? null,
       });
+
+    if (action === 'sync') {
+      const sync = config.sync;
+      assert(sync, 'Set sync in the ZIP run configuration.');
+      const result = await withClient(target, true, (client) =>
+        syncDelta(db, client, target, sync, output, flags.includes('--dry-run'))
+      );
+      if (!result.complete && !result.paused) process.exitCode = 2;
+      return write(result);
+    }
 
     assert(
       !summary!.blockedDocuments,

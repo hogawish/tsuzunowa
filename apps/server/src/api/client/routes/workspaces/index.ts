@@ -11,6 +11,7 @@ import { groupRoutes } from './groups';
 import { mutationsRoutes } from './mutations';
 import { pageInvitationAcceptRoute } from './page-invitation-accept';
 import { pageSharesRoutes } from './page-shares';
+import { recordRoutes } from './records';
 import { userRoutes } from './users';
 import { workspaceCreateRoute } from './workspace-create';
 import { workspaceDeleteRoute } from './workspace-delete';
@@ -38,6 +39,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       });
       subInstance.register(fileRoutes, { prefix: '/files' });
       subInstance.register(pageSharesRoutes, { prefix: '/page-shares' });
+      subInstance.register(recordRoutes, { prefix: '/records' });
       subInstance.register(userRoutes, { prefix: '/users' });
       subInstance.register(mutationsRoutes, { prefix: '/mutations' });
       subInstance.register(browseRoutes, { prefix: '/browse' });
