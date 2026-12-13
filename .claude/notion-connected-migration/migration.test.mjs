@@ -162,6 +162,37 @@ test('API and plugin migrations read, save and verify Notion columns in order', 
   }
 });
 
+test('current Notion connector Markdown preserves columns and a native child inside the first column', async (t) => {
+  const snapshot = { pages: [
+    { url: notion(root), title: 'Root', children: [notion(child)], differences: [],
+      markdown: [
+        '<columns>', '<column ratio="50">', '## Left', '',
+        '<page url="' + notion(child) + '">', 'Interview', '</page>', '</column>',
+        '<column ratio="50">', '## Right', '', 'Right body', '</column>', '</columns>',
+        '', 'After the columns',
+      ].join('\n') },
+    { url: notion(child), title: 'Interview', children: [], differences: [], markdown: 'Child body' },
+  ] };
+  const output = await fixtureDirectory(t);
+  const readPage = createPluginReader(snapshot);
+  const plan = await planMigration({ output, root, target, mode: 'plugin', readPage });
+  assert.equal(plan.insideLinks, 1);
+  assert.deepEqual(plan.differences, {});
+  const { bridge, pages } = bridgeFixture();
+  await transfer({ output, root, target, bridge, apply: true });
+  await transfer({ output, root, target, bridge });
+  const parent = [...pages.values()].find(({ page }) => page.name === 'Root');
+  const interview = [...pages.values()].find(({ page }) => page.name === 'Interview');
+  assert.equal(interview.page.parentId, parent.page.id);
+  const blocks = Object.values(parent.document.content.blocks);
+  const layout = blocks.find(({ type }) => type === 'columnList');
+  const left = blocks.filter(({ parentId }) => parentId === layout.id)
+    .sort((a, b) => a.index < b.index ? -1 : 1)[0];
+  const nestedLink = blocks.find(({ parentId, content }) => parentId === left.id && content[0].text === 'Interview');
+  assert.equal(nestedLink.content[0].marks[0].attrs.href,
+    target.webUrl + '/' + target.workspaceId + '/' + interview.page.id);
+});
+
 test('API and plugin carry typed records and view settings, and record each unsupported setting', async (t) => {
   const api = createNotionReader('fixture', { request: notionFixtureRequest });
   const plugin = createPluginReader(pluginFixture());

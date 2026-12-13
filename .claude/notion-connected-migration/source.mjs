@@ -246,7 +246,7 @@ export function createNotionReader(token, options) {
   };
 }
 
-// The plugin snapshot uses Notion's enhanced Markdown with tab-indented blocks.
+// The connector returns unindented Notion Markdown. Earlier captures used tab indentation.
 const pluginMarkdown = new Marked({
   extensions: [{
     name: 'notionColumns',
@@ -255,21 +255,54 @@ const pluginMarkdown = new Marked({
     tokenizer(src) {
       const start = /^<columns>[ \t]*\n/.exec(src);
       if (!start) return;
-      const end = /^<\/columns>[ \t]*(?:\n|$)/m.exec(src);
-      if (!end) return;
       const columns = [];
       let lines = null;
-      for (const line of src.slice(start[0].length, end.index).split('\n')) {
-        if (lines && line.startsWith('\t\t')) lines.push(line.slice(2));
-        else if (!line.trim()) lines?.push('');
-        else if (!lines && /^\t<column>[ \t]*$/.test(line)) lines = [];
-        else if (lines && /^\t<\/column>[ \t]*$/.test(line)) {
-          columns.push(lines.join('\n'));
+      let indent;
+      let ratio;
+      let nested = 0;
+      let fence;
+      for (const match of src.slice(start[0].length).matchAll(/[^\n]*(?:\n|$)/g)) {
+        const line = match[0].replace(/\n$/, '');
+        const tag = line.trimEnd();
+        if (!lines) {
+          if (!tag) continue;
+          if (tag === '</columns>' && columns.length >= 2) {
+            const end = start[0].length + match.index + match[0].length;
+            return { type: 'notionColumns', raw: src.slice(0, end), columns };
+          }
+          const open = /^(\t?)<column(?: ratio="([\d.]+)")?>$/.exec(tag);
+          if (!open || (indent !== undefined && indent !== open[1])) return;
+          indent = open[1];
+          ratio = open[2] === undefined ? undefined : Number(open[2]);
+          lines = [];
+          continue;
+        }
+        if (indent && line.startsWith('\t\t')) {
+          lines.push(line.slice(2));
+          continue;
+        }
+        if (!indent) {
+          const delimiter = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
+          if (fence || delimiter) {
+            if (!fence) fence = delimiter;
+            else if (delimiter?.[0] === fence[0] && delimiter.length >= fence.length &&
+                     tag.trim() === delimiter) fence = undefined;
+            lines.push(line);
+            continue;
+          }
+          if (tag === '<columns>') nested++;
+          if (tag === '</columns>' && nested) {
+            nested--;
+            lines.push(line);
+            continue;
+          }
+        }
+        if (tag === indent + '</column>' && nested === 0) {
+          columns.push({ markdown: lines.join('\n'), ratio });
           lines = null;
-        } else return;
+        } else if (!indent || !tag) lines.push(line);
+        else return;
       }
-      if (lines || columns.length < 2) return;
-      return { type: 'notionColumns', raw: src.slice(0, end.index + end[0].length), columns };
     },
   }],
 });
@@ -376,7 +409,9 @@ export function createPluginReader(snapshot) {
       for (const token of tokens) {
         if (token.type === 'space') continue;
         if (token.type === 'notionColumns') {
-          const columns = token.columns.map((markdown) => {
+          if (token.columns.some(({ ratio }) => ratio != null && Math.abs(ratio - 100 / token.columns.length) > 0.1))
+            differences.add('column-width');
+          const columns = token.columns.map(({ markdown }) => {
             const contents = [];
             blocks(pluginMarkdown.lexer(markdown), contents);
             return contents;
