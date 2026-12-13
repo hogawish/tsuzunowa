@@ -212,6 +212,17 @@ available. Ambiguous values stay as text, and any typed-field fallback appears
 in the local report. To recover saved views or People assignments, use the
 optional API step below.
 
+New ZIP plans record `databaseColumnTypes` in both
+`migration-report.plan.json` and `migration-report.verify.json`. It records
+each observed Notion type and the number of matched HTML rows that showed it,
+along with the destination database and field IDs and field type. It also
+records types found only in row HTML, including properties absent from the
+exported table. An empty `sourceTypes` list means there was no usable type
+evidence. Ambiguous headings and rows are marked. This section contains
+column metadata and counts. Imported cell values are kept in the existing
+checkpoint. Use a new plan to collect this metadata from a previously planned
+ZIP.
+
 ### Enrich one verified ZIP database
 
 Run `verify` before enrichment. Use a Tsuzunowa API built from this branch, a

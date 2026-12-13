@@ -11,10 +11,11 @@ import { withArchive } from './archive';
 import {
   attributes,
   bodyMutations,
+  meta,
   withCheckpoint,
   type PlannedNode,
 } from './checkpoint';
-import { buildPlan, type NotionParent } from './plan';
+import { buildPlan, type DatabaseColumnTypes, type NotionParent } from './plan';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
 const page = (body: string) => '<div class="page-body">' + body + '</div>';
@@ -24,7 +25,8 @@ async function planZipRows(
   check: (
     summary: Awaited<ReturnType<typeof buildPlan>>,
     fetch: (path: string) => PlannedNode | undefined,
-    body: (node: PlannedNode) => string
+    body: (node: PlannedNode) => string,
+    columnTypes: DatabaseColumnTypes[]
   ) => void,
   reverseEntries = false,
   notionParents?: ReadonlyMap<string, NotionParent>,
@@ -67,13 +69,97 @@ async function planZipRows(
               [...bodyMutations(db, node.id)].map(({ data }) => data.data)
             ).getObject()
           );
-        check(summary, fetch, body);
+        check(
+          summary,
+          fetch,
+          body,
+          meta<DatabaseColumnTypes[]>(db, 'database-column-types')!
+        );
       })
     );
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
 }
+
+test('keeps raw column types and destination bindings, including unsupported and ambiguous types', async () => {
+  const row = 'Build aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html';
+  const properties = [
+    [
+      'multi_select',
+      'Labels',
+      '<span class="selected-value">A</span><span class="selected-value">B</span>',
+    ],
+    ['people', 'Owner', 'Fixture Person'],
+    ['people', 'Mixed', 'Fixture Person'],
+    ['formula', 'Mixed', 'Calculated'],
+    ['relation', 'Hidden reference', 'Linked item'],
+  ]
+    .map(
+      ([type, name, value]) =>
+        `<tr class="property-row-${type}"><th>${name}</th><td>${value}</td></tr>`
+    )
+    .join('');
+  await planZipRows(
+    {
+      'Tasks.csv':
+        'Name,Labels,Owner,Mixed,CSV only\nBuild,"A, B",Fixture Person,Original,Plain',
+      'Tasks.html': page(
+        '<table class="collection-content"><tr><th>Name</th><th>Labels</th><th>Owner</th><th>Mixed</th><th>CSV only</th></tr>' +
+          '<tr><td><a href="' +
+          encodeURIComponent(row) +
+          '">Build</a></td>' +
+          '<td><span class="selected-value">A</span><span class="selected-value">B</span></td>' +
+          '<td>Fixture Person</td><td>Original</td><td>Plain</td></tr></table>'
+      ),
+      [row]:
+        '<table class="properties">' +
+        properties +
+        '</table>' +
+        page('<p>Original row body</p>'),
+    },
+    (_summary, fetch, body, evidence) => {
+      const database = fetch('Tasks.html')!;
+      const record = fetch(row)!;
+      const node = attributes(database);
+      assert(node.type === 'database');
+      assert.equal(record.parent_id, database.id);
+      assert.match(body(record), /Original row body/);
+      assert.equal(evidence.length, 1);
+      assert.deepEqual(evidence[0]?.source, { path: 'Tasks.html' });
+      assert.deepEqual(evidence[0]?.destination, { id: database.id });
+      const field = (name: string) =>
+        evidence[0]!.columns.find((column) => column.name === name)!;
+      const destination = (name: string) => {
+        const { id, type } = Object.values(node.fields).find(
+          (item) => item.name === name
+        )!;
+        return { id, type };
+      };
+      assert.deepEqual(field('Labels').sourceTypes, [
+        { type: 'multi_select', rows: 1 },
+      ]);
+      assert.deepEqual(field('Labels').destination, destination('Labels'));
+      assert.equal(field('Labels').destination?.type, 'multi_select');
+      assert.deepEqual(field('Owner').sourceTypes, [
+        { type: 'people', rows: 1 },
+      ]);
+      assert.deepEqual(field('Owner').destination, destination('Owner'));
+      assert.equal(field('Owner').destination?.type, 'text');
+      assert.deepEqual(field('Mixed').sourceTypes, [
+        { type: 'formula', rows: 1 },
+        { type: 'people', rows: 1 },
+      ]);
+      assert.equal(field('Mixed').ambiguousRows, 1);
+      assert.deepEqual(field('CSV only').sourceTypes, []);
+      assert.deepEqual(field('Hidden reference').sourceTypes, [
+        { type: 'relation', rows: 1 },
+      ]);
+      assert.equal(field('Hidden reference').destination, undefined);
+      assert(!JSON.stringify(evidence).includes('Fixture Person'));
+    }
+  );
+});
 
 test('pairs a flat CSV row through its database HTML and retains title-only pages', async () => {
   const entry = 'Install aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html';

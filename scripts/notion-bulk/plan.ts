@@ -63,7 +63,86 @@ type Item = NotionImportRow & {
   linkedBody?: string;
   /** The archive marks this page as a row of some database. */
   row?: boolean;
+  ambiguousPropertyTypes?: Map<string, Set<string>>;
 };
+
+export type DatabaseColumnTypes = {
+  source: { path: string };
+  destination: { id: string };
+  columns: {
+    name: string;
+    sourceIndex?: number;
+    ambiguousHeading?: boolean;
+    sourceTypes: { type: string; rows: number }[];
+    ambiguousRows: number;
+    destination?: { id: string; type: string };
+  }[];
+};
+
+function describeColumns(
+  database: Item,
+  rows: Item[],
+  planned: ReturnType<typeof planNotionFields>
+): DatabaseColumnTypes {
+  const evidence = new Map<
+    string,
+    { types: Map<string, number>; ambiguousRows: number }
+  >();
+  for (const row of rows) {
+    for (const [name, property] of row.properties ?? []) {
+      const observed = evidence.get(name) ?? {
+        types: new Map<string, number>(),
+        ambiguousRows: 0,
+      };
+      const types = property
+        ? [property.type]
+        : (row.ambiguousPropertyTypes?.get(name) ?? []);
+      if (!property) observed.ambiguousRows++;
+      for (const type of types)
+        observed.types.set(type, (observed.types.get(type) ?? 0) + 1);
+      evidence.set(name, observed);
+    }
+  }
+  const headings = database.columns ?? [];
+  const occurrence = new Map<string, number>();
+  const key = (value: string) => value.trim().normalize('NFC');
+  for (const heading of headings) {
+    const name = key(heading);
+    occurrence.set(name, (occurrence.get(name) ?? 0) + 1);
+  }
+  const describe = (name: string) => {
+    const observed = evidence.get(key(name));
+    return {
+      sourceTypes: [...(observed?.types ?? [])]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([type, rows]) => ({ type, rows })),
+      ambiguousRows: observed?.ambiguousRows ?? 0,
+    };
+  };
+  const columns: DatabaseColumnTypes['columns'] = headings.map(
+    (name, sourceIndex) => {
+      const field =
+        sourceIndex === 0
+          ? { id: 'name', type: 'name' }
+          : planned[sourceIndex - 1]!.field;
+      return {
+        name,
+        sourceIndex,
+        ...((occurrence.get(key(name)) ?? 0) > 1 && { ambiguousHeading: true }),
+        ...describe(name),
+        destination: { id: field.id, type: field.type },
+      };
+    }
+  );
+  for (const name of evidence.keys()) {
+    if (!occurrence.has(name)) columns.push({ name, ...describe(name) });
+  }
+  return {
+    source: { path: database.path },
+    destination: { id: database.id },
+    columns,
+  };
+}
 
 export type PlanSummary = {
   rootId: string;
@@ -295,11 +374,8 @@ async function planWithDocument(
     const text = await documentText(entry);
     for (const target of scanNotionAttachments(document, path, text))
       explicitAttachments.add(target);
-    const { title, fragment, row, properties } = parseNotionDocument(
-      document,
-      path,
-      text
-    );
+    const { title, fragment, row, properties, ambiguousPropertyTypes } =
+      parseNotionDocument(document, path, text);
     const children = readNotionChildPaths(fragment, path);
     if (children.length) childPaths.set(path, children);
     items.set(path, {
@@ -310,6 +386,7 @@ async function planWithDocument(
       html: path,
       row,
       ...(properties.size && { properties }),
+      ...(ambiguousPropertyTypes.size && { ambiguousPropertyTypes }),
       collections: readCollections(fragment, path),
     });
   }
@@ -557,15 +634,19 @@ async function planWithDocument(
       .map((item) => [item.id, item])
   );
   const databaseFields = new Map<string, ReturnType<typeof planNotionFields>>();
+  const columnTypes: DatabaseColumnTypes[] = [];
   for (const item of items.values()) {
     if (item.kind !== 'database') continue;
     const rows = (item.records ?? []).map((id) => recordsById.get(id)!);
-    databaseFields.set(
-      item.path,
-      planNotionFields(item.columns ?? [], rows, warnings, item.name, (name) =>
-        totals.fieldFallbacks.push({ path: item.path, name })
-      )
+    const columns = planNotionFields(
+      item.columns ?? [],
+      rows,
+      warnings,
+      item.name,
+      (name) => totals.fieldFallbacks.push({ path: item.path, name })
     );
+    databaseFields.set(item.path, columns);
+    columnTypes.push(describeColumns(item, rows, columns));
   }
   const visited = new Set<string>();
   const visiting = new Set<string>();
@@ -782,6 +863,7 @@ async function planWithDocument(
         'Some document metadata cannot fit in a bounded API update. The plan is complete, and apply is blocked until those documents can be migrated without loss.'
       );
     totals.warnings = [...warnings];
+    putMeta(db, 'database-column-types', columnTypes);
     putMeta(db, 'summary', totals);
     db.exec('COMMIT');
     return totals;

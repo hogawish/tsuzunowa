@@ -12,7 +12,12 @@ import { join } from 'node:path';
  *   source: { id?: string, sha256?: string },
  *   destination: { workspaceId: string, parentId: string, rootId?: string, url?: string },
  *   counts: { pages: number, databases: number, records: number, attachments?: number },
- *   differences: Difference[], sync?: { updated: number, unchanged: number, wouldUpdate: number, reconciled: number,
+ *   differences: Difference[],
+ *   databaseColumnTypes?: { source: ItemReference, destination: ItemReference, columns: {
+ *     name: string, sourceIndex?: number, ambiguousHeading?: boolean,
+ *     sourceTypes: { type: string, rows: number }[], ambiguousRows: number,
+ *     destination?: { id: string, type: string } }[] }[],
+ *   sync?: { updated: number, unchanged: number, wouldUpdate: number, reconciled: number,
  *     skipped: number, conflicts: number, dryRun: boolean, paused: boolean,
  *     columns: { sourceId: string, targetId: string, name: string }[],
  *     since: string, through: string, cursor: string },

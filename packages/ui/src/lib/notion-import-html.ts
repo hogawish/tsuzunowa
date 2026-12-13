@@ -100,6 +100,7 @@ export type NotionRowProperty = {
 
 function readRowProperties(fragment: DocumentFragment) {
   const properties = new Map<string, NotionRowProperty | null>();
+  const ambiguousPropertyTypes = new Map<string, Set<string>>();
   for (const row of fragment.querySelectorAll<HTMLTableRowElement>(
     'tr[class*="property-row-"]'
   )) {
@@ -110,6 +111,15 @@ function readRowProperties(fragment: DocumentFragment) {
       .find((name) => name.startsWith('property-row-'))
       ?.slice('property-row-'.length);
     if (!name || heading?.tagName !== 'TH' || !cell || !type) continue;
+    const previous = properties.get(name);
+    if (previous !== undefined) {
+      const types = ambiguousPropertyTypes.get(name) ?? new Set<string>();
+      if (previous) types.add(previous.type);
+      types.add(type);
+      ambiguousPropertyTypes.set(name, types);
+      properties.set(name, null);
+      continue;
+    }
     const tags = Array.from(cell.querySelectorAll('.selected-value')).flatMap(
       (tag) => {
         const name = tag.textContent?.trim();
@@ -121,22 +131,17 @@ function readRowProperties(fragment: DocumentFragment) {
     );
     const on = Boolean(cell.querySelector('.checkbox-on'));
     const off = Boolean(cell.querySelector('.checkbox-off'));
-    properties.set(
-      name,
-      properties.has(name)
-        ? null
-        : {
-            type,
-            tags,
-            text: cell.textContent?.trim() ?? '',
-            date:
-              cell.querySelector('time[datetime]')?.getAttribute('datetime') ??
-              undefined,
-            checked: on === off ? undefined : on,
-          }
-    );
+    properties.set(name, {
+      type,
+      tags,
+      text: cell.textContent?.trim() ?? '',
+      date:
+        cell.querySelector('time[datetime]')?.getAttribute('datetime') ??
+        undefined,
+      checked: on === off ? undefined : on,
+    });
   }
-  return properties;
+  return { properties, ambiguousPropertyTypes };
 }
 
 export function parseNotionDocument(
@@ -161,7 +166,9 @@ export function parseNotionDocument(
   // database. A page outside a database cannot carry properties, so this
   // marks the page as a row even when the archive loses the owning table.
   const row = !!template.content.querySelector('table.properties');
-  const properties = readRowProperties(template.content);
+  const { properties, ambiguousPropertyTypes } = readRowProperties(
+    template.content
+  );
   const body =
     template.content.querySelector('.page-body,main,article') ??
     template.content;
@@ -180,7 +187,7 @@ export function parseNotionDocument(
     body.firstElementChild.remove();
   const fragment = document.createDocumentFragment();
   fragment.append(...Array.from(body.childNodes));
-  return { title, fragment, row, properties };
+  return { title, fragment, row, properties, ambiguousPropertyTypes };
 }
 
 type NotionPageReference = {

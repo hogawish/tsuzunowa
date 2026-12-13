@@ -17,7 +17,7 @@ import {
   parentsFileSchema,
   type NotionKind,
 } from './notion-parents';
-import { buildPlan, type PlanSummary } from './plan';
+import { buildPlan, type DatabaseColumnTypes, type PlanSummary } from './plan';
 import { applyPlan, progress, verifyPlan, withClient } from './transfer';
 
 const id = z.string().regex(/^[a-z0-9]+$/);
@@ -199,6 +199,10 @@ async function main() {
           records: plan.records,
           attachments: plan.attachments,
         },
+        databaseColumnTypes: meta<DatabaseColumnTypes[]>(
+          db,
+          'database-column-types'
+        ),
         differences: [
           ...plan.ambiguousFolderParents.map((path) => ({
             code: 'folder-parent-ambiguous',
