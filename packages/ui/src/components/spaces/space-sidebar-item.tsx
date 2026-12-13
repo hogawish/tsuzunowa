@@ -12,6 +12,7 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@colanode/ui/components/ui/collapsible';
+import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
 import { useApp } from '@colanode/ui/contexts/app';
 import {
   SidebarVisibilityContext,
@@ -86,6 +87,14 @@ export const SpaceSidebarItem = ({
               )}
             </button>
           </CollapsibleTrigger>
+          {nodeChildrenGetQuery.isLoading && (
+            <SyncIndicator
+              kind="loading"
+              message="Loading space contents…"
+              className="group-data-[state=closed]/sidebar-space:hidden"
+              compact
+            />
+          )}
           <SpaceSidebarDropdown
             space={space}
             pinned={pinned}

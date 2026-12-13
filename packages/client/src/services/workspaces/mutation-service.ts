@@ -112,10 +112,15 @@ export class MutationService {
           .post(`v1/workspaces/${this.workspace.workspaceId}/mutations`, {
             json: body,
           })
-          .json<SyncMutationsOutput>();
+          .json<SyncMutationsOutput>()
+          .catch((error: unknown) => {
+            this.reportDocumentFailures(batch);
+            throw error;
+          });
 
         const syncedMutationIds: string[] = [];
         const unsyncedMutationIds: string[] = [];
+        const failedIds = new Set<string>();
         let retryDocumentUpdates = false;
 
         for (const result of response.results) {
@@ -124,7 +129,10 @@ export class MutationService {
             result.status === MutationStatus.CREATED
           ) {
             syncedMutationIds.push(result.id);
-          } else if (
+            continue;
+          }
+          failedIds.add(result.id);
+          if (
             this.workspace.syncOpenDocuments &&
             result.status === MutationStatus.INTERNAL_SERVER_ERROR &&
             batch.some(
@@ -142,6 +150,11 @@ export class MutationService {
           await this.deleteMutations(syncedMutationIds, 'synced');
         }
 
+        if (failedIds.size > 0) {
+          this.reportDocumentFailures(
+            batch.filter((mutation) => failedIds.has(mutation.id))
+          );
+        }
         if (unsyncedMutationIds.length > 0) {
           await this.markMutationsAsFailed(unsyncedMutationIds);
         }
@@ -156,6 +169,21 @@ export class MutationService {
     }
 
     return 'more';
+  }
+
+  private reportDocumentFailures(mutations: Mutation[]): void {
+    const updates = mutations
+      .filter((mutation) => mutation.type === 'document.update')
+      .map((mutation) => ({
+        documentId: mutation.data.documentId,
+        mutationId: mutation.id,
+      }));
+    if (updates.length === 0) return;
+    eventBus.publish({
+      type: 'document.outbox.failed',
+      userId: this.workspace.userId,
+      updates,
+    });
   }
 
   private async revertInvalidMutations(): Promise<void> {
@@ -201,7 +229,7 @@ export class MutationService {
 
   private async deleteMutations(
     mutationIds: string[],
-    reason: string
+    reason: 'synced' | 'consolidated' | 'invalid'
   ): Promise<void> {
     debug(
       `Deleting ${mutationIds.length} local mutations for user ${this.workspace.userId}. Reason: ${reason}`
@@ -210,6 +238,7 @@ export class MutationService {
     const deleted = await this.workspace.database
       .deleteFrom('mutations')
       .where('id', 'in', mutationIds)
+      .returning('id')
       .returning(
         sql<string | null>`case when type = 'document.update'
           then json_extract(data, '$.documentId') end`.as('documentId')
@@ -217,14 +246,18 @@ export class MutationService {
       .execute();
 
     const documentIds = new Set<string>();
-    for (const { documentId } of deleted) {
-      if (documentId) documentIds.add(documentId);
+    const syncedMutationIds: string[] = [];
+    for (const { documentId, id } of deleted) {
+      if (!documentId) continue;
+      documentIds.add(documentId);
+      if (reason === 'synced') syncedMutationIds.push(id);
     }
     if (documentIds.size > 0) {
       eventBus.publish({
         type: 'document.outbox.changed',
         userId: this.workspace.userId,
         documentIds: [...documentIds],
+        ...(syncedMutationIds.length > 0 && { syncedMutationIds }),
       });
     }
   }
