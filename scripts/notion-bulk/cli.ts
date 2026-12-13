@@ -16,6 +16,7 @@ import {
   parentsFileSchema,
   type NotionKind,
 } from './notion-parents';
+import { harvestRows, rowsFileSchema } from './notion-rows';
 import { buildPlan, type PlanSummary } from './plan';
 import { applyPlan, progress, verifyPlan, withClient } from './transfer';
 
@@ -61,6 +62,7 @@ const configSchema = z.strictObject({
     .default(100 * 1024 ** 3),
   maxFileBytes: z.number().int().positive().optional(),
   parents: z.string().refine(isAbsolute).optional(),
+  rows: z.string().refine(isAbsolute).optional(),
   // A title is weak evidence; the run says whether this archive needs it.
   pairRowsByTitle: z.boolean().default(false),
   sync: deltaSchema.optional(),
@@ -227,6 +229,11 @@ async function main() {
           )
         : undefined;
       const notionParents = new Map(Object.entries(harvested?.parents ?? {}));
+      const notionRows = config.rows
+        ? rowsFileSchema.parse(
+            JSON.parse(await readFile(config.rows, 'utf8'))
+          ).databases
+        : undefined;
       const result = await withArchive(zip, output, limits, (archive) =>
         buildPlan(
           db,
@@ -236,7 +243,8 @@ async function main() {
           title,
           maxFileBytes,
           notionParents,
-          config.pairRowsByTitle
+          config.pairRowsByTitle,
+          notionRows
         )
       );
       await report(result, 'plan', options.sha256);
@@ -284,12 +292,47 @@ async function main() {
       });
       const file = join(output, 'notion-parents.json');
       await writeFile(file, JSON.stringify(harvested, null, 2));
+
+      // A row body the archive could not place needs its database's rows:
+      // the row IDs are what tell the bodies apart, and a database answers
+      // for all of its rows at once.
+      const wanted = new Set<string>();
+      for (const difference of summary!.rowBodyDifferences ?? []) {
+        const owner = difference.databasePath
+          ? notionId(stem(difference.databasePath))
+          : notionId(stem(difference.path));
+        if (!owner) continue;
+        const placed = difference.databasePath
+          ? owner
+          : harvested.parents[owner]?.kind === 'database'
+            ? harvested.parents[owner]!.parent
+            : undefined;
+        if (placed) wanted.add(placed);
+      }
+      const harvestedRows = await harvestRows({
+        databases: [...wanted],
+        token,
+        fetcher: fetch as never,
+        onProgress: (done: number, total: number) => {
+          if (done % 10 === 0 || done === total)
+            process.stderr.write(`Read ${done}/${total} Notion databases.\n`);
+        },
+      });
+      const rowsFile = join(output, 'notion-rows.json');
+      await writeFile(rowsFile, JSON.stringify(harvestedRows, null, 2));
       return write({
         phase: 'harvested',
         file,
         asked: items.size,
         resolved: Object.keys(harvested.parents).length,
         missing: harvested.missing.length,
+        rowsFile,
+        databasesAsked: wanted.size,
+        rowsRead: Object.values(harvestedRows.databases).reduce<number>(
+          (total, database) => total + database.rows.length,
+          0
+        ),
+        databasesMissing: harvestedRows.missing.length,
       });
     }
 

@@ -25,6 +25,7 @@ import {
   stem,
 } from '../../packages/ui/src/lib/notion-import-html';
 import { documentText, type ArchiveFile } from './archive';
+import { bindRows, type RowsFile } from './notion-rows';
 import { putMeta } from './checkpoint';
 import { MUTATION_LIMIT, planDocument } from './document-updates';
 import {
@@ -34,6 +35,7 @@ import {
   folderIndex,
   selectRowBodies,
   type Collection,
+  type CollectionRow,
   type CsvTable,
   type RowBodyDifference,
 } from './row-bodies';
@@ -95,6 +97,8 @@ export type PlanSummary = {
   unclaimedRowPages: number;
   /** Row bodies paired to a row by title alone, when that was allowed. */
   titlePairedRows: number;
+  /** Row bodies bound to their row by the ID Notion holds for it. */
+  notionBoundRows: number;
 };
 
 function readCollections(
@@ -223,7 +227,8 @@ export async function buildPlan(
   rootName: string,
   maxFileBytes?: number,
   notionParents?: ReadonlyMap<string, NotionParent>,
-  pairRowsByTitle = false
+  pairRowsByTitle = false,
+  notionRows?: RowsFile['databases']
 ): Promise<PlanSummary> {
   const dom = new JSDOM('');
   try {
@@ -236,7 +241,8 @@ export async function buildPlan(
       rootName,
       maxFileBytes,
       notionParents,
-      pairRowsByTitle
+      pairRowsByTitle,
+      notionRows
     );
   } finally {
     dom.window.close();
@@ -252,7 +258,8 @@ async function planWithDocument(
   rootName: string,
   maxFileBytes?: number,
   notionParents?: ReadonlyMap<string, NotionParent>,
-  pairRowsByTitle = false
+  pairRowsByTitle = false,
+  notionRows?: RowsFile['databases']
 ): Promise<PlanSummary> {
   const rootId = generateId(IdType.Page);
   const warnings = new Set([
@@ -278,6 +285,7 @@ async function planWithDocument(
     notionApiDatabaseParents: 0,
     unclaimedRowPages: 0,
     titlePairedRows: 0,
+    notionBoundRows: 0,
   };
   const items = new Map<string, Item>();
   const childPaths = new Map<string, string[]>();
@@ -348,7 +356,7 @@ async function planWithDocument(
 
   // Gather and resolve every body claim before changing any item to a record.
   const folders = folderIndex(items);
-  const { bodies, references, differences, titled } = selectRowBodies(
+  const { bodies, references, differences: held, titled } = selectRowBodies(
     items,
     csvTables,
     childPaths,
@@ -356,6 +364,45 @@ async function planWithDocument(
     folders,
     pairRowsByTitle
   );
+  // Notion knows which row a body is, by the ID it keeps for that row. The
+  // archive still owns the row's values: this only joins a body to the CSV
+  // row the two agree on, and only where the comparable columns single it
+  // out. A row the comparison cannot separate is left as it was.
+  let differences = held;
+  if (notionRows) {
+    const tableOf = new Map(
+      csvTables.map((table) => [notionId(stem(table.database.path)), table])
+    );
+    const boundOf = new Map<string, Map<string, CollectionRow>>();
+    const settled = new Set<string>();
+    for (const difference of held) {
+      const body = items.get(difference.path);
+      const id = body && notionId(stem(body.path));
+      if (!id) continue;
+      const owner = difference.databasePath
+        ? notionId(stem(difference.databasePath))
+        : notionParents?.get(id)?.parent;
+      const held = owner ? notionRows[owner] : undefined;
+      const rows = held?.rows;
+      const table = owner ? tableOf.get(owner) : undefined;
+      if (!rows || !table) continue;
+      let bound = boundOf.get(owner!);
+      if (!bound) {
+        bound = bindRows(
+          rows,
+          table.rows.slice(1),
+          table.rows[0]?.values ?? []
+        );
+        boundOf.set(owner!, bound);
+      }
+      const row = bound.get(id);
+      if (!row || bodies.has(row)) continue;
+      bodies.set(row, body!);
+      settled.add(difference.path);
+      totals.notionBoundRows++;
+    }
+    differences = held.filter(({ path }) => !settled.has(path));
+  }
   totals.rowBodyDifferences = differences;
   totals.titlePairedRows = titled;
   if (titled)
