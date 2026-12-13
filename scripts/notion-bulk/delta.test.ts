@@ -127,7 +127,20 @@ test('sync resumes an unacknowledged update without another write and preserves 
   assert.equal((await run(true)).wouldUpdate, 1);
   assert.equal(writes, 0);
   await assert.rejects(run(), /Response lost after commit/);
-  assert.equal((await run()).unchanged, 1);
+  const interrupted = JSON.parse(
+    await readFile(join(output, 'migration-report.sync.json'), 'utf8')
+  );
+  assert.equal(interrupted.status, 'incomplete');
+  assert.deepEqual(interrupted.differences, [
+    {
+      code: 'record-write-unconfirmed',
+      source: { id: sourceRecordId },
+      destination: { id: recordId },
+    },
+  ]);
+  const resumed = await run();
+  assert.equal(resumed.unchanged, 1);
+  assert.equal(resumed.reconciled, 1);
   assert.equal((await run()).updated, 0);
   assert.equal(writes, 1);
   row = { ...row, name: 'Local edit' };
@@ -140,6 +153,9 @@ test('sync resumes an unacknowledged update without another write and preserves 
     await readFile(join(output, 'migration-report.sync.json'), 'utf8')
   );
   assert.equal(report.status, 'incomplete');
+  assert.deepEqual(report.sync.columns, [
+    { sourceId: 'note', targetId: fieldId, name: 'Notes' },
+  ]);
   assert.deepEqual(report.differences, [
     {
       code: 'destination-record-changed',

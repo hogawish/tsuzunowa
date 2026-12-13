@@ -12,8 +12,9 @@ import { join } from 'node:path';
  *   source: { id?: string, sha256?: string },
  *   destination: { workspaceId: string, parentId: string, rootId?: string, url?: string },
  *   counts: { pages: number, databases: number, records: number, attachments?: number },
- *   differences: Difference[], sync?: { updated: number, unchanged: number, wouldUpdate: number,
+ *   differences: Difference[], sync?: { updated: number, unchanged: number, wouldUpdate: number, reconciled: number,
  *     skipped: number, conflicts: number, dryRun: boolean, paused: boolean,
+ *     columns: { sourceId: string, targetId: string, name: string }[],
  *     since: string, through: string, cursor: string } }} Report
  */
 

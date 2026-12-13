@@ -184,7 +184,7 @@ export async function syncDelta(
         ),
       'Choose one existing ZIP text column for each declared Notion property.'
     );
-    return { sourceId, targetId: fields[0]!.id };
+    return { sourceId, targetId: fields[0]!.id, name };
   });
   const keys = bindings.map(({ targetId }) => targetId);
   assert(
@@ -223,6 +223,7 @@ export async function syncDelta(
     updated: 0,
     unchanged: 0,
     wouldUpdate: 0,
+    reconciled: 0,
     skipped: 0,
     conflicts: 0,
   };
@@ -235,6 +236,7 @@ export async function syncDelta(
   let examined = 0;
   let paused = false;
   let complete = false;
+  let unconfirmed: Difference | undefined;
   try {
     for await (const value of notion.paginate(
       '/data_sources/' + config.dataSourceId + '/query',
@@ -341,6 +343,7 @@ export async function syncDelta(
         continue;
       }
       const actual = projectRecord(current, keys);
+      if (isDeepStrictEqual(actual, state.pending)) totals.reconciled++;
       if (isDeepStrictEqual(next, actual)) {
         recordSaved(actual);
         totals.unchanged++;
@@ -363,14 +366,21 @@ export async function syncDelta(
         continue;
       }
       putMeta(db, stateKey, { base: actual, pending: next } satisfies RowState);
+      unconfirmed = {
+        code: 'record-write-unconfirmed',
+        source: { id: sourceId },
+        destination: { id: row.id },
+      };
       if (
         !(await client.updateRecord(row.id, config.databaseId, actual, next))
       ) {
+        unconfirmed = undefined;
         note('destination-record-changed');
         totals.conflicts++;
         continue;
       }
       const saved = await client.record(row.id);
+      unconfirmed = undefined;
       if (
         !saved ||
         saved.id !== row.id ||
@@ -387,7 +397,7 @@ export async function syncDelta(
     complete = !paused && totals.conflicts === 0;
     if (complete && !dryRun) putMeta(db, 'delta-cursor', through);
   } catch (error) {
-    differences.push({ code: 'sync-interrupted' });
+    differences.push(unconfirmed ?? { code: 'sync-interrupted' });
     throw error;
   } finally {
     await writeMigrationReport(output, {
@@ -407,6 +417,7 @@ export async function syncDelta(
         ...totals,
         dryRun,
         paused,
+        columns: bindings,
         since,
         through,
         cursor: complete && !dryRun ? through : cursor,

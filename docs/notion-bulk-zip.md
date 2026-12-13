@@ -180,7 +180,9 @@ be rendered into a ZIP text field. It leaves document bodies, attachments,
 views, People, and schema changes for a separate migration step.
 
 Read `migration-report.sync.json` for the count of updated rows and the rows
-that need review. Rows without an unambiguous ZIP ID, new Notion rows, and
+that need review. `sync.columns` lists the mapped fields. A
+`record-write-unconfirmed` entry identifies a row awaiting read-back.
+Rows without an unambiguous ZIP ID, new Notion rows, and
 archived rows can appear as differences. A change on the Tsuzunowa side in a
 mapped value is a conflict and keeps the last completed watermark in
 place. A paused or interrupted batch resumes with the same configuration.
