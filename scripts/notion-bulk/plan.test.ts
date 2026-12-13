@@ -14,7 +14,7 @@ import {
   withCheckpoint,
   type PlannedNode,
 } from './checkpoint';
-import { buildPlan } from './plan';
+import { buildPlan, type NotionParent } from './plan';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
 const page = (body: string) => '<div class="page-body">' + body + '</div>';
@@ -26,7 +26,8 @@ async function planZipRows(
     fetch: (path: string) => PlannedNode | undefined,
     body: (node: PlannedNode) => string
   ) => void,
-  reverseEntries = false
+  reverseEntries = false,
+  notionParents?: ReadonlyMap<string, NotionParent>
 ) {
   const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-notion-rows-'));
   try {
@@ -50,7 +51,9 @@ async function planZipRows(
           reverseEntries ? new Map([...archive].reverse()) : archive,
           'workspaceid',
           'parentid',
-          'Migration'
+          'Migration',
+          undefined,
+          notionParents
         );
         const fetch = (path: string) =>
           db.prepare('SELECT * FROM nodes WHERE path=?').get(path) as
@@ -1165,6 +1168,63 @@ test('matches exported line breaks without collapsing distinct strings', async (
         fetch(rowFile('Single', rows[1]!.id))!.parent_id,
         summary.rootId
       );
+    }
+  );
+});
+
+test('a harvested Notion parent places what the archive could not', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const file = (name: string, digit: string) => `${name} ${id(digit)}.html`;
+  await planZipRows(
+    {
+      // Three pages in one folder each. Nothing links them, so the archive
+      // can only put them under the import root.
+      [`A/${file('Top', '1')}`]: page('top'),
+      [`B/${file('Middle', '2')}`]: page('middle'),
+      [`C/${file('Leaf', '3')}`]: page('leaf'),
+    },
+    (summary, fetch) => {
+      const top = fetch(`A/${file('Top', '1')}`)!;
+      const leaf = fetch(`C/${file('Leaf', '3')}`)!;
+      const middle = fetch(`B/${file('Middle', '2')}`)!;
+      assert.equal(middle.parent_id, top.id);
+      // The chain Leaf -> missing -> Middle skips the container Notion
+      // reported but the export does not hold.
+      assert.equal(leaf.parent_id, middle.id);
+      assert.equal(top.parent_id, summary.rootId);
+      assert.equal(summary.notionApiParents, 2);
+    },
+    false,
+    new Map<string, NotionParent>([
+      [id('2'), { parent: id('1'), kind: 'page' }],
+      [id('3'), { parent: id('9'), kind: 'page' }],
+      [id('9'), { parent: id('2'), kind: 'page' }],
+    ])
+  );
+});
+
+test('a page with Notion properties is a row, so no link adopts it', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const file = (name: string, digit: string) => `${name} ${id(digit)}.html`;
+  const rowPage = (title: string) =>
+    `<header><h1 class=\"page-title\">${title}</h1>` +
+    '<table class=\"properties\"><tr class=\"property-row property-row-text\">' +
+    '<th>Name</th><td>value</td></tr></table></header>' +
+    page('row body');
+  await planZipRows(
+    {
+      [`Notes/${file('Note', '1')}`]: page(
+        `<figure class=\"link-to-page\" id=\"${id('2')}\"><a href=\"${encodeURIComponent(
+          `Notes/${file('Row', '2')}`
+        )}\">Row</a></figure>`
+      ),
+      [`Notes/${file('Row', '2')}`]: rowPage('Row'),
+    },
+    (summary, fetch) => {
+      const row = fetch(`Notes/${file('Row', '2')}`)!;
+      // Without the properties table the link above would adopt it.
+      assert.equal(row.parent_id, summary.rootId);
+      assert.equal(summary.unclaimedRowPages, 1);
     }
   );
 });
