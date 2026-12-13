@@ -1,11 +1,17 @@
 import { fireEvent, render, screen } from '@testing-library/react';
+import { Editor } from '@tiptap/core';
+import TiptapDocument from '@tiptap/extension-document';
+import TiptapParagraph from '@tiptap/extension-paragraph';
+import TiptapText from '@tiptap/extension-text';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { LinkMark } from '@colanode/ui/editor/extensions/link';
 import { useFollowBlockLink } from '@colanode/ui/hooks/use-follow-block-link';
 
 const state = vi.hoisted(() => ({
   location: { pathname: '/workspace/viewerus/shared/pagepg', hash: '' },
   navigate: vi.fn(),
+  openInNewTab: false,
 }));
 vi.mock('@tanstack/react-router', () => ({
   useRouter: () => ({
@@ -15,6 +21,9 @@ vi.mock('@tanstack/react-router', () => ({
 }));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ workspaceId: 'testwc', userId: 'viewerus' }),
+}));
+vi.mock('@colanode/ui/contexts/page-link-preference', () => ({
+  usePageLinkPreference: () => ({ openInNewTab: state.openInNewTab }),
 }));
 
 const Document = ({ href }: { href: string }) => {
@@ -34,6 +43,7 @@ const Document = ({ href }: { href: string }) => {
 
 beforeEach(() => {
   state.navigate.mockClear();
+  state.openInNewTab = false;
   state.location = { pathname: '/workspace/viewerus/shared/pagepg', hash: '' };
   HTMLElement.prototype.scrollIntoView = vi.fn();
 });
@@ -67,20 +77,31 @@ describe('in-tab block navigation', () => {
     expect(HTMLElement.prototype.scrollIntoView).toHaveBeenCalledOnce();
   });
 
-  it('lets the browser handle modifier-clicks and external links', () => {
-    const { rerender } = render(
-      <Document href="/testwc/pagepg#block=targetbl" />
-    );
-    expect(fireEvent.click(screen.getByText('Jump'), { ctrlKey: true })).toBe(
-      true
-    );
-    rerender(
+  it('leaves external links to the browser', () => {
+    render(
       <Document href="https://example.com/testwc/pagepg#block=targetbl" />
     );
     expect(fireEvent.click(screen.getByText('Jump'))).toBe(true);
     expect(state.navigate).not.toHaveBeenCalled();
   });
 
+  it('opens a new tab when a modifier requests one', () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      render(<Document href="/testwc/pagepg#block=targetbl" />);
+      expect(fireEvent.click(screen.getByText('Jump'), { ctrlKey: true })).toBe(
+        false
+      );
+      expect(open).toHaveBeenCalledWith(
+        new URL('/testwc/pagepg#block=targetbl', window.location.href).href,
+        '_blank',
+        'noopener,noreferrer'
+      );
+      expect(state.navigate).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+    }
+  });
   it('opens a pasted page reference in the current tab', () => {
     render(<Document href="/testwc/shared/otherpg" />);
     expect(fireEvent.click(screen.getByText('Jump'))).toBe(false);
@@ -91,5 +112,58 @@ describe('in-tab block navigation', () => {
         resetScroll: true,
       })
     );
+  });
+
+  it('navigates a plain pasted page URL in the current tab', () => {
+    render(<Document href="/testwc/otherpg" />);
+    expect(fireEvent.click(screen.getByText('Jump'))).toBe(false);
+    expect(state.navigate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        to: '/workspace/$userId/$nodeId',
+        params: { userId: 'viewerus', nodeId: 'otherpg' },
+      })
+    );
+  });
+
+  it('handles the editor mouseup without invoking the link mark popup handler', () => {
+    const root = document.createElement('div');
+    document.body.append(root);
+    const editor = new Editor({
+      element: root,
+      extensions: [TiptapDocument, TiptapParagraph, TiptapText, LinkMark],
+      content: '<p><a href="/testwc/otherpg" target="_blank">Jump</a></p>',
+    });
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      const link = root.querySelector('a')!;
+      const event = new MouseEvent('mouseup', { button: 0 });
+      Object.defineProperty(event, 'target', { value: link });
+      const handled = editor.view.someProp('handleClick', (handler) =>
+        handler(editor.view, 1, event)
+      );
+      expect(handled).toBe(true);
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+      editor.destroy();
+      root.remove();
+    }
+  });
+
+  it('opens a page URL in a new tab when opted in', () => {
+    state.openInNewTab = true;
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    try {
+      render(<Document href="/otherwc/otherpg" />);
+      expect(fireEvent.click(screen.getByText('Jump'))).toBe(false);
+      expect(open).toHaveBeenCalledWith(
+        new URL('/otherwc/otherpg', window.location.href).href,
+        '_blank',
+        'noopener,noreferrer'
+      );
+      expect(state.navigate).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+    }
   });
 });

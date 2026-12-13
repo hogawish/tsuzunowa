@@ -2,6 +2,7 @@ import { Link } from '@tiptap/extension-link';
 import { Plugin, PluginKey } from '@tiptap/pm/state';
 
 import { defaultClasses } from '@colanode/ui/editor/classes';
+import { readLocalDocumentLink } from '@colanode/ui/lib/block-links';
 
 export const LinkMark = Link.extend({
   inclusive: false,
@@ -50,13 +51,14 @@ export const LinkMark = Link.extend({
                 return false;
               }
 
-              const isDataRouterLink = link.dataset.routerLink === 'true';
-
-              if (isDataRouterLink) {
-                return true;
-              }
-
-              return false;
+              // The editor also handles clicks on mouseup. Leave navigation
+              // for internal links to the DOM click handler.
+              return (
+                link.dataset.routerLink === 'true' ||
+                (link.hasAttribute('href') &&
+                  readLocalDocumentLink(link.href, window.location.href) !==
+                    null)
+              );
             },
           },
         }),

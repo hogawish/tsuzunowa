@@ -5,6 +5,7 @@ import { ServerProvider } from '@colanode/ui/components/servers/server-provider'
 import { WorkspaceLayout } from '@colanode/ui/components/workspaces/workspace-layout';
 import { WorkspaceLocationTracker } from '@colanode/ui/components/workspaces/workspace-location-tracker';
 import { WorkspaceNotFound } from '@colanode/ui/components/workspaces/workspace-not-found';
+import { PageLinkPreferenceProvider } from '@colanode/ui/contexts/page-link-preference';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
 import { useGroupRoles } from '@colanode/ui/hooks/use-group-roles';
 import { useQuery } from '@colanode/ui/hooks/use-query';
@@ -74,7 +75,9 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
         }}
       >
         {!readOnDemand && <WorkspaceLocationTracker />}
-        <WorkspaceLayout />
+        <PageLinkPreferenceProvider>
+          <WorkspaceLayout />
+        </PageLinkPreferenceProvider>
       </WorkspaceContext.Provider>
     </ServerProvider>
   );

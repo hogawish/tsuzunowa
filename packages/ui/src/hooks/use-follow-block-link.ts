@@ -1,6 +1,7 @@
 import { useRouter } from '@tanstack/react-router';
 import type { MouseEvent } from 'react';
 
+import { usePageLinkPreference } from '@colanode/ui/contexts/page-link-preference';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
   highlightBlock,
@@ -12,13 +13,12 @@ import {
 export const useFollowBlockLink = () => {
   const router = useRouter();
   const workspace = useWorkspace();
+  const { openInNewTab } = usePageLinkPreference();
   return (event: MouseEvent<HTMLElement>) => {
     if (
       event.defaultPrevented ||
       event.button !== 0 ||
       event.altKey ||
-      event.ctrlKey ||
-      event.metaKey ||
       event.shiftKey ||
       !(event.target instanceof Element)
     ) {
@@ -38,7 +38,11 @@ export const useFollowBlockLink = () => {
 
     event.preventDefault();
     event.stopPropagation();
-    const { workspaceId, documentId, hash } = link;
+    if (openInNewTab || event.ctrlKey || event.metaKey) {
+      window.open(anchor.href, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    const { workspaceId, documentId, hash, search } = link;
     const { userId } = workspace;
     const inWorkspace = workspaceId === workspace.workspaceId;
     const shared =
@@ -52,6 +56,7 @@ export const useFollowBlockLink = () => {
     );
     if (
       inWorkspace &&
+      !search &&
       currentBlock &&
       currentBlock === readBlockHash(hash) &&
       current.pathname ===
@@ -67,7 +72,15 @@ export const useFollowBlockLink = () => {
       }
       return;
     }
-    const options = { hash, resetScroll: !hash, hashScrollIntoView: false };
+    const searchOptions = search
+      ? { search: router.options.parseSearch(search) }
+      : {};
+    const options = {
+      ...searchOptions,
+      hash,
+      resetScroll: !hash,
+      hashScrollIntoView: false,
+    };
 
     if (shared) {
       const to = '/$workspaceId/shared/$pageId';
@@ -78,7 +91,7 @@ export const useFollowBlockLink = () => {
               ...options,
               to: '/workspace/$userId/shared/$pageId',
               params: { userId, pageId: documentId },
-              mask: { to, params, hash },
+              mask: { to, params, hash, ...searchOptions },
             }
           : { ...options, to, params }
       );
@@ -91,7 +104,7 @@ export const useFollowBlockLink = () => {
               ...options,
               to: '/workspace/$userId/$nodeId',
               params: { userId, nodeId: documentId },
-              mask: { to, params, hash },
+              mask: { to, params, hash, ...searchOptions },
             }
           : { ...options, to, params }
       );

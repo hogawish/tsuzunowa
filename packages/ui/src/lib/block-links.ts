@@ -2,6 +2,8 @@
 import type { Editor } from '@tiptap/core';
 import { flushSync } from 'react-dom';
 
+import { IdType, isIdOfType } from '@colanode/core';
+
 export const buildBlockLink = (
   origin: string,
   workspaceId: string,
@@ -34,13 +36,19 @@ export const readLocalDocumentLink = (href: string, base: string) => {
     const path = /^\/([a-z0-9]+wc)\/(?:(shared)\/)?([a-z0-9]+)\/?$/.exec(
       url.pathname
     );
-    if (!path || (url.hash ? !readBlockHash(url.hash) : path[2] !== 'shared'))
+    if (
+      !path ||
+      (url.hash
+        ? !readBlockHash(url.hash)
+        : path[2] !== 'shared' && !isIdOfType(path[3]!, IdType.Page))
+    )
       return null;
     return {
       workspaceId: path[1]!,
       documentId: path[3]!,
       shared: path[2] === 'shared',
       hash: url.hash.slice(1),
+      search: url.search,
     };
   } catch {
     return null;
