@@ -20,6 +20,7 @@ export abstract class BaseSynchronizer<T extends SynchronizerInput> {
   }
 
   public abstract fetchData(): Promise<SynchronizerOutputMessage<T> | null>;
+  public abstract acceptsEvent(event: Event): boolean;
   public abstract fetchDataFromEvent(
     event: Event
   ): Promise<SynchronizerOutputMessage<T> | null>;

@@ -1,0 +1,206 @@
+import { EventEmitter } from 'node:events';
+
+import { expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
+
+import type { Message, SynchronizerInputMessage } from '@colanode/core';
+import { database } from '@colanode/server/data/database';
+import { createDocument } from '@colanode/server/lib/documents';
+import { eventBus } from '@colanode/server/lib/event-bus';
+import { SocketConnection } from '@colanode/server/services/socket-connection';
+import { socketService } from '@colanode/server/services/socket-service';
+import { DocumentUpdateSynchronizer } from '@colanode/server/synchronizers/document-updates';
+import { NodeUpdatesSynchronizer } from '@colanode/server/synchronizers/node-updates';
+
+import {
+  createAccount,
+  createDevice,
+  createPageNode,
+  createSpaceNode,
+  createUser,
+  createWorkspace,
+} from '../helpers/seed';
+
+const client = {
+  ip: '127.0.0.1',
+  platform: 'test',
+  version: 'test',
+  type: 'web',
+} as const;
+
+class TestSocket extends EventEmitter {
+  public readonly messages: Message[] = [];
+  public readonly readyState = WebSocket.OPEN;
+  public readonly pause = vi.fn();
+  public readonly resume = vi.fn();
+  public readonly close = vi.fn();
+
+  public send(data: string) {
+    this.messages.push(JSON.parse(data));
+  }
+}
+
+it('keeps the replacement connection registered when the previous socket closes late', async () => {
+  const account = await createAccount();
+  const { device } = await createDevice({ accountId: account.id });
+  const previous = new TestSocket();
+  const current = new TestSocket();
+  const add = async (socket: TestSocket) => {
+    const id = await socketService.initSocket(
+      { id: account.id, deviceId: device.id },
+      client
+    );
+    return socketService.addConnection(id, socket as unknown as WebSocket);
+  };
+  const event = { type: 'account.updated', accountId: account.id } as const;
+  try {
+    expect(await add(previous)).toBe(true);
+    expect(await add(current)).toBe(true);
+    expect(previous.close).toHaveBeenCalledOnce();
+    previous.emit('close');
+    eventBus.publish(event);
+    expect(current.messages).toEqual([event]);
+
+    eventBus.publish({
+      type: 'device.deleted',
+      accountId: account.id,
+      deviceId: device.id,
+    });
+    expect(current.close).toHaveBeenCalledOnce();
+  } finally {
+    previous.emit('close');
+    current.emit('close');
+  }
+});
+
+it.each(['document.updates', 'node.updates'] as const)(
+  'coalesces repeated %s and remembers relevant updates during an empty lookup',
+  async (type) => {
+    const account = await createAccount();
+    const { device } = await createDevice({ accountId: account.id });
+    const workspace = await createWorkspace({ createdBy: account.id });
+    const user = await createUser({
+      workspaceId: workspace.id,
+      account,
+      role: 'owner',
+    });
+    const scope = { workspaceId: workspace.id, userId: user.id };
+    const rootId = await createSpaceNode(scope);
+    const page = await createPageNode({
+      ...scope,
+      parentId: rootId,
+      rootId,
+    });
+    const cursor =
+      type === 'document.updates'
+        ? '0'
+        : (
+            await database
+              .selectFrom('node_updates')
+              .select('revision')
+              .where('root_id', '=', rootId)
+              .orderBy('revision', 'desc')
+              .executeTakeFirstOrThrow()
+          ).revision;
+    const emitter = new TestSocket();
+    const socket = new SocketConnection(
+      {
+        id: 'pending-test',
+        accountId: account.id,
+        deviceId: device.id,
+        client,
+      },
+      emitter as unknown as WebSocket,
+      () => {}
+    );
+    const input = {
+      type: 'synchronizer.input',
+      id: 'pending-test',
+      userId: user.id,
+      cursor,
+      input: { type, rootId },
+    } satisfies SynchronizerInputMessage;
+    const send = () =>
+      (
+        socket as unknown as {
+          handleSynchronizerInput: (
+            message: SynchronizerInputMessage
+          ) => Promise<void>;
+        }
+      ).handleSynchronizerInput(input);
+    const { promise: queried, resolve: queryReturned } =
+      Promise.withResolvers<void>();
+    const { promise: resume, resolve: release } = Promise.withResolvers<void>();
+    const prototype =
+      type === 'document.updates'
+        ? DocumentUpdateSynchronizer.prototype
+        : NodeUpdatesSynchronizer.prototype;
+    const fetch = vi
+      .spyOn(prototype, 'fetchData')
+      .mockImplementationOnce(async () => {
+        queryReturned();
+        await resume;
+        return null;
+      });
+    const first = send();
+    try {
+      await queried;
+      await Promise.all(Array.from({ length: 20 }, send));
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(emitter.messages).toEqual([]);
+
+      const expectedId =
+        type === 'document.updates'
+          ? page
+          : await createPageNode({ ...scope, parentId: rootId, rootId });
+      if (type === 'document.updates') {
+        expect(
+          await createDocument({
+            ...scope,
+            nodeId: page,
+            content: { type: 'rich_text', blocks: {} },
+          })
+        ).toBeTruthy();
+        await socket.handleEvent({
+          type: 'document.update.created',
+          documentId: page,
+          rootId,
+          workspaceId: workspace.id,
+        });
+      } else {
+        await socket.handleEvent({
+          type: 'node.created',
+          nodeId: expectedId,
+          rootId,
+          workspaceId: workspace.id,
+        });
+        await socket.handleEvent({
+          type: 'node.created',
+          nodeId: 'elsewhere',
+          rootId: 'elsewhere',
+          workspaceId: workspace.id,
+        });
+      }
+
+      release();
+      await first;
+      expect(emitter.messages).toHaveLength(1);
+      expect(emitter.messages[0]).toMatchObject({
+        type: 'synchronizer.output',
+        items: [
+          {
+            data: {
+              [type === 'document.updates' ? 'documentId' : 'nodeId']:
+                expectedId,
+            },
+          },
+        ],
+      });
+    } finally {
+      release();
+      await first;
+      emitter.emit('close');
+      fetch.mockRestore();
+    }
+  }
+);
