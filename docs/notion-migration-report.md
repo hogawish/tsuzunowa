@@ -26,6 +26,9 @@ For ZIP row bodies, `row-body-owner-unconfirmed` identifies a body with
 unclear ownership. `row-body-csv-row-unconfirmed` identifies a known owning
 database whose CSV row still needs review. In that case `setting` contains
 the database's archive-relative path.
+For ZIP hierarchy, `folder-parent-ambiguous` means more than one archive
+item could own the folder. The affected item is listed by path and remains
+at the import root for review.
 
 Read the summary first, then filter the details by the code you want to
 investigate.

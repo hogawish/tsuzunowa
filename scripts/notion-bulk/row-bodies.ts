@@ -156,7 +156,8 @@ function indexCsvRows(rows: CollectionRow[]) {
     )
       return;
     const title = visible.indexOf(columns[0]);
-    if (title < 0) return;
+    const evidence = row.evidence;
+    if (title < 0 || !evidence) return;
     const name = normalized(row.values[title]);
     if (!name) return;
     const fields = visible.flatMap((column, i) => {
@@ -165,7 +166,7 @@ function indexCsvRows(rows: CollectionRow[]) {
       return [
         {
           index,
-          cell: row.evidence?.[i] ?? { text: normalized(row.values[i]) },
+          cell: evidence[i]!,
         },
       ];
     });
@@ -175,34 +176,51 @@ function indexCsvRows(rows: CollectionRow[]) {
         !folderRow ||
         candidates?.length !== 1 ||
         candidates[0] !== folderRow ||
-        !row.evidence?.[title]?.href ||
-        !linkedBody?.(row.evidence[title]!.href!)
+        !evidence[title]?.href ||
+        !linkedBody?.(evidence[title]!.href!)
       )
         return;
     }
     let match: CollectionRow | undefined;
     for (const candidate of named.get(name) ?? []) {
       if (
-        !fields.every(({ index, cell }) =>
-          matchesCell(normalized(candidate.values[index]), cell)
+        !fields.every(
+          ({ index, cell }) =>
+            candidate.values[index] === undefined ||
+            matchesCell(normalized(candidate.values[index]), cell)
         )
       )
         continue;
-      if (match) return;
+      // A shorter CSV row might also match. Its missing cells cannot break a tie.
+      if (
+        match ||
+        fields.some(({ index }) => candidate.values[index] === undefined)
+      )
+        return;
       match = candidate;
     }
     return match;
   };
 }
 
-export function folderIndex<T extends Item>(items: ReadonlyMap<string, T>) {
-  const owners = new Map<string, T | null>();
+type FolderIndex<T extends Item> = {
+  exact: ReadonlyMap<string, T | null>;
+  shortened: ReadonlyMap<string, T | null>;
+};
+
+export function folderIndex<T extends Item>(
+  items: ReadonlyMap<string, T>
+): FolderIndex<T> {
+  const exact = new Map<string, T | null>();
+  const shortened = new Map<string, T | null>();
   for (const item of items.values()) {
     const full = stem(item.path);
-    for (const key of new Set([full, shortStem(item.path)]))
-      owners.set(key, owners.has(key) ? null : item);
+    exact.set(full, exact.has(full) ? null : item);
+    const short = shortStem(item.path);
+    if (short !== full)
+      shortened.set(short, shortened.has(short) ? null : item);
   }
-  return owners;
+  return { exact, shortened };
 }
 function shortStem(path: string) {
   const base = stem(path);
@@ -216,7 +234,7 @@ export function selectRowBodies<T extends Item>(
   csvTables: CsvTable<T>[],
   childPaths: ReadonlyMap<string, readonly string[]>,
   resolve: (source: string, reference: string) => T | null | undefined,
-  folders: ReadonlyMap<string, T | null>
+  folders: FolderIndex<T>
 ) {
   const linked = new Set<string>();
   for (const targets of childPaths.values())
@@ -257,7 +275,7 @@ export function selectRowBodies<T extends Item>(
       ...new Set(
         [
           pageFor(source, row.evidence?.[titleColumn]?.href),
-          pageFor(source, row.values[explicit]),
+          pageFor(source, row.evidence?.[explicit] && row.values[explicit]),
           pageFor(source, row.notionId),
         ].filter((item): item is T => !!item)
       ),
@@ -311,7 +329,8 @@ export function selectRowBodies<T extends Item>(
         name &&
         names.get(name) === 1 &&
         short !== stem(path) &&
-        folders.get(short) === database
+        !folders.exact.has(short) &&
+        folders.shortened.get(short) === database
       ) {
         const group = folderBodies.get(short + '/\0' + name);
         const body = group?.length === 1 ? group[0] : undefined;
@@ -333,7 +352,7 @@ export function selectRowBodies<T extends Item>(
         continue;
       }
       const matched = reference ?? folderBody;
-      if (!explicit && reference && companion && companionRow) {
+      if (!explicit && reference && companion && companionRow?.evidence) {
         const visible = (companion.rows[0]?.values ?? []).map(normalized);
         const disagrees = columns.some((column, index) => {
           const name = normalized(column);
@@ -342,18 +361,21 @@ export function selectRowBodies<T extends Item>(
             name !== 'Body page' &&
             position >= 0 &&
             position === visible.lastIndexOf(name) &&
-            !matchesCell(
-              normalized(row.values[index]),
-              companionRow.evidence?.[position] ?? {
-                text: normalized(companionRow.values[position]),
-              }
-            )
+            (row.values[index] === undefined ||
+              !matchesCell(
+                normalized(row.values[index]),
+                companionRow.evidence![position]!
+              ))
           );
         });
         if (disagrees) {
           group(mismatched, reference, table);
           continue;
         }
+      }
+      if (!explicit && reference && !companionRow?.evidence && !folderBody) {
+        group(mismatched, reference, table);
+        continue;
       }
       if (matched) group(candidates, matched, { table, row });
     }
@@ -574,14 +596,16 @@ export function cyclicPaths(
 
 export function exactFolderParent<T extends Item>(
   path: string,
-  folders: ReadonlyMap<string, T | null>
+  folders: FolderIndex<T>
 ) {
   for (let prefix = dir(path); prefix; prefix = dir(prefix.slice(0, -1))) {
     const key = prefix.slice(0, -1);
     // A closer ambiguous or ID-less folder must not be skipped for a distant ancestor.
-    if (!folders.has(key)) continue;
-    const owner = folders.get(key);
-    if (owner && owner.path !== path && stem(owner.path) === key) return owner;
-    break;
+    if (folders.exact.has(key)) {
+      const owner = folders.exact.get(key);
+      return owner?.path === path ? undefined : owner;
+    }
+    if (folders.shortened.has(key))
+      return folders.shortened.get(key) === null ? null : undefined;
   }
 }

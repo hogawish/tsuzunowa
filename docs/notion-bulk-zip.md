@@ -216,7 +216,11 @@ once, and repeated rows keep their values and order with a link to that record.
 
 If a Notion export omits trailing IDs from directory names, the planner
 checks the immediate directory against unambiguous sibling filenames.
-Explicit links and existing assignments take priority. A CSV folder can
+An exact folder path takes priority over a name inferred by stripping a
+Notion ID. Conflicts between candidates at the same priority are held for
+review and listed by path as `folder-parent-ambiguous` if still unresolved.
+Explicit links and existing assignments take priority over the ID-less
+fallback. A CSV folder can
 supply a missing association only when both the row name and the body are
 unique in that directory. Review these inferred matches before importing.
 
@@ -227,6 +231,9 @@ have a matching row ID, a direct title link and an independent match in
 the ID-less CSV folder. A conflicting visible value still prevents this
 match. The planner compares line breaks, checkbox states, selected
 labels and local relation IDs without changing exported field values.
+An explicitly empty cell can help identify a row. Omitted cells and
+unresolved merged-cell layouts provide no positional evidence. Rows with
+the same title and incomplete CSV values still block ambiguous matches.
 Hidden columns cannot break ties. A link in a related column is not the
 title link of a reordered owning view. These checks run locally without
 Notion credentials.

@@ -641,6 +641,119 @@ const exported = (name: string, digit: string, ext = 'html') =>
 const childBlock = (href: string, digit: string) =>
   `<figure class="link-to-page" id="${digit.repeat(32)}"><a href="${encodeURI(href)}">Child</a></figure>`;
 
+test('keeps an exact folder parent ahead of an ID-less name collision', async () => {
+  const exact = 'Parent.html';
+  const alias = exported('Parent', 'a');
+  const child = 'Parent/Child.html';
+  for (const reverse of [false, true]) {
+    await planZipRows(
+      {
+        [exact]: page('Exact parent'),
+        [alias]: page('Other page'),
+        [child]: page('Child'),
+      },
+      (_summary, fetch) => {
+        assert.equal(fetch(child)!.parent_id, fetch(exact)!.id);
+      },
+      reverse
+    );
+  }
+});
+
+test('compares a present empty cell without guessing values for malformed HTML rows', async () => {
+  const owner = 'a'.repeat(32);
+  const id = 'b'.repeat(32);
+  const csv = csvFile('Jobs', owner);
+  const bodyPath = rowFile('Task', id);
+  const title = '<td>' + rowLink(bodyPath, 'Task') + '</td>';
+  const cells = '<td>Open</td><td></td>';
+  const cases = [
+    { label: 'present empty cell', row: title + cells, attaches: true },
+    {
+      label: 'nested table stays inside its cell',
+      row: title + '<td><table><tr><td>Open</td></tr></table></td><td></td>',
+      attaches: true,
+    },
+    { label: 'absent cell', row: title + '<td>Open</td>', attaches: false },
+    { label: 'omitted middle cell', row: title + '<td></td>', attaches: false },
+    {
+      label: 'spanning cell',
+      row: title + '<td>Open</td><td colspan="2"></td>',
+      attaches: false,
+    },
+    {
+      label: 'prior row spans into this row',
+      row: title + cells,
+      prefix: '<tr><td rowspan="2">Previous row</td><td></td><td></td></tr>',
+      attaches: false,
+    },
+    {
+      label: 'missing CSV field',
+      row: title + '<td>Open</td><td>Alice</td>',
+      csvRows: 'Task,Open,Alice,First\nTask,Open',
+      attaches: false,
+    },
+  ];
+  for (const { label, row, prefix, csvRows, attaches } of cases) {
+    const html =
+      '<p>View</p><div id="' +
+      owner +
+      '"><table class="collection-content">' +
+      '<tr><th>Name</th><th>Status</th><th>Owner</th></tr>' +
+      (prefix ?? '') +
+      '<tr id="' +
+      id +
+      '">' +
+      row +
+      '</tr></table></div>';
+    await planZipRows(
+      {
+        'View.html': page(html),
+        [csv]:
+          'Name,Status,Owner,Hidden\n' +
+          (csvRows ?? 'Task,Open,,First\nTask,Open,Alice,Second'),
+        [bodyPath]: page('Keep this body associated only when confirmed'),
+      },
+      (summary, fetch, body) => {
+        const item = fetch(bodyPath)!;
+        assert.equal(
+          attributes(item).type,
+          attaches ? 'record' : 'page',
+          label
+        );
+        assert(
+          body(item).includes('Keep this body associated only when confirmed'),
+          label
+        );
+        assert.equal(fetch(csv + '#row-0') === undefined, attaches, label);
+        assert(fetch(csv + '#row-1'), label);
+        if (attaches) {
+          const displayed = attributes(fetch('View.html#inline-db-0#row-0')!);
+          assert(displayed.type === 'record');
+          assert.deepEqual(
+            Object.values(displayed.fields).map(({ value }) => value),
+            ['Open', ''],
+            label
+          );
+        }
+        assert.deepEqual(
+          summary.rowBodyDifferences,
+          attaches
+            ? []
+            : [
+                {
+                  code: 'row-body-csv-row-unconfirmed',
+                  path: bodyPath,
+                  databasePath: csv,
+                },
+              ],
+          label
+        );
+      }
+    );
+  }
+});
+
 test('restores ID-less folders, CSV bodies and children linked from records', async () => {
   const top = exported('Export/Top', '1');
   const db = exported('Export/Top/Tasks', '2', 'csv');
@@ -696,6 +809,7 @@ test('keeps ambiguous folders, duplicate rows and conflicting links unresolved',
         assert.equal(fetch(path)!.parent_id, summary.rootId);
       assert(fetch(db + '#row-0'));
       assert(fetch(db + '#row-1'));
+      assert.deepEqual(summary.ambiguousFolderParents, [ambiguous]);
       assert(summary.warnings.some((w) => w.includes('conflicting parent')));
     }
   );
