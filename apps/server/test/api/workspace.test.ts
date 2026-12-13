@@ -1,13 +1,25 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 
 import {
+  AccountStatus,
   ApiErrorCode,
   IdType,
   UserStatus,
   WorkspaceStatus,
   generateId,
+  usersCreateOutputSchema,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { jobService } from '@colanode/server/services/job-service';
+
 import { buildTestApp } from '../helpers/app';
 import {
   buildAuthHeader,
@@ -109,6 +121,71 @@ describe('workspace readonly guard', () => {
 });
 
 describe('workspace user invites', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('lets a mixed-case invitee register into the invited workspace', async () => {
+    vi.spyOn(jobService, 'addJob').mockResolvedValue(undefined);
+    const owner = await createAccount({
+      email: 'case-invite-owner@example.com',
+    });
+    const workspace = await createWorkspace({ createdBy: owner.id });
+    await createUser({
+      workspaceId: workspace.id,
+      account: owner,
+      role: 'owner',
+    });
+    const { token } = await createDevice({ accountId: owner.id });
+    const address = 'Mixed.Case@Example.com';
+
+    const invite = await app.inject({
+      method: 'POST',
+      url: `/client/v1/workspaces/${workspace.id}/users`,
+      headers: buildAuthHeader(token),
+      payload: { users: [{ email: address, role: 'collaborator' }] },
+    });
+    expect(invite.statusCode).toBe(200);
+    const { users, errors } = usersCreateOutputSchema.parse(invite.json());
+    expect(errors).toEqual([]);
+    expect(users).toHaveLength(1);
+    const membership = await database
+      .selectFrom('users')
+      .select('account_id')
+      .where('id', '=', users[0]!.id)
+      .executeTakeFirstOrThrow();
+
+    const register = await app.inject({
+      method: 'POST',
+      url: '/client/v1/auth/email/register',
+      payload: { email: address, name: 'Mixed Case', password: 'Password123!' },
+    });
+    expect(register.statusCode).toBe(200);
+    expect(register.json()).toMatchObject({
+      type: 'success',
+      account: { id: membership.account_id, email: 'mixed.case@example.com' },
+      workspaces: [
+        {
+          id: workspace.id,
+          user: { id: users[0]!.id, role: 'collaborator' },
+        },
+      ],
+    });
+
+    const accounts = await database
+      .selectFrom('accounts')
+      .select(['id', 'email', 'status'])
+      .where('email', 'in', [address, 'mixed.case@example.com'])
+      .execute();
+    expect(accounts).toEqual([
+      {
+        id: membership.account_id,
+        email: 'mixed.case@example.com',
+        status: AccountStatus.Active,
+      },
+    ]);
+  });
+
   it('rejects invites from non-admin roles', async () => {
     const account = await createAccount({
       email: 'invite@example.com',
