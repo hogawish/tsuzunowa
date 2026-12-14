@@ -22,16 +22,25 @@ export const AppProvider = ({ type }: AppProviderProps) => {
   useEffect(() => {
     console.log(`Tsuzunowa | Version: ${build.version} | SHA: ${build.sha}`);
 
+    window.colanode.markRenderStage?.('provider-mounted');
     let active = true;
     const timer = setTimeout(() => {
-      if (active) setInitOutput('error');
+      if (active) {
+        window.colanode.markRenderStage?.('provider-timeout');
+        setInitOutput('error');
+      }
     }, 20_000);
     const initialize = async () => {
       try {
         const output = await window.colanode.init();
-        if (output === 'success') await collections.preload();
+        if (output === 'success') {
+          window.colanode.markRenderStage?.('preload-start');
+          await collections.preload();
+          window.colanode.markRenderStage?.('preload-end');
+        }
         if (active) setInitOutput(output);
       } catch (error) {
+        window.colanode.markRenderStage?.('provider-error');
         console.error('Tsuzunowa | Error opening workspace', error);
         if (active) setInitOutput('error');
       } finally {
