@@ -12,6 +12,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
 
 export const strongestRole = (
@@ -115,6 +116,9 @@ export const canSyncRoot = async (
     .selectAll()
     .where('id', '=', rootId)
     .where('workspace_id', '=', workspaceId)
+    .where(
+      chatPolicyAllowsNode(sql.ref('nodes.id'), sql.ref('nodes.workspace_id'))
+    )
     .executeTakeFirst();
   if (!root) return false;
   if (root.type === 'space') {
@@ -203,6 +207,7 @@ const findDocumentSyncReaders = (
     )
     .where('document.id', '=', documentId)
     .where('document.workspace_id', '=', workspaceId)
+    .where(chatPolicyAllowsNode(sql.ref('document.id'), workspaceId))
     .where('root.id', '=', rootId)
     .where('user.id', 'in', userIds)
     .where('user.status', '=', UserStatus.Active)

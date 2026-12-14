@@ -5,6 +5,8 @@ import { Kysely, SqliteDialect } from 'kysely';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
+import { WorkspaceBrowseQueryHandler } from '@colanode/client/handlers/queries/workspaces/workspace-browse';
+import type { AppService } from '@colanode/client/services/app-service';
 import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
 import { FileService } from '@colanode/client/services/workspaces/file-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -160,6 +162,75 @@ it('preserves pins and evicts the least recently opened body at the byte limit',
   } finally {
     clock.mockRestore();
   }
+});
+
+it('keeps verified Space pages offline and withholds previously cached conversation titles and bodies', async () => {
+  const database = buildTestDatabase(new DatabaseSync(':memory:'));
+  const cache = new BrowseCache(database);
+  await cache.init();
+  const body = {
+    kind: 'page' as const,
+    mode: 'crdt' as const,
+    revision: '1',
+    content: { type: 'rich_text' as const, blocks: {} },
+  };
+  await cache.remember({ ...body, id: 'legacy' }, 'Old conversation title');
+  expect(await cache.setPinned('legacy', true)).toBe(true);
+  expect((await cache.getBody('legacy'))?.pinned).toBe(true);
+  await cache.remember(
+    { ...body, id: 'ordinary', offlineAllowed: true },
+    'Ordinary page'
+  );
+  expect(await cache.setPinned('ordinary', true, true)).toBe(true);
+  expect(await cache.setPinned('legacy', true, true)).toBe(false);
+
+  const workspace = {
+    readOnDemand: true,
+    requiresVerifiedOfflineBody: true,
+    browseCache: cache,
+    account: { client: {} },
+  };
+  const handler = new WorkspaceBrowseQueryHandler({
+    getWorkspace: () => workspace,
+  } as unknown as AppService);
+  const read = {
+    type: 'workspace.browse',
+    userId: 'member',
+    offline: true,
+  } as const;
+  expect(await handler.handleQuery({ ...read, operation: 'list' })).toEqual({
+    kind: 'list',
+    list: {
+      items: [{ id: 'ordinary', name: 'Ordinary page', kind: 'page' }],
+      nextCursor: null,
+    },
+  });
+  expect(
+    await handler.handleQuery({ ...read, operation: 'node', nodeId: 'legacy' })
+  ).toEqual({ kind: 'unavailable' });
+  expect(
+    await handler.handleQuery({
+      ...read,
+      operation: 'body',
+      nodeId: 'legacy',
+      title: 'Old conversation title',
+    })
+  ).toEqual({ kind: 'unavailable' });
+  expect(
+    await handler.handleQuery({
+      ...read,
+      operation: 'body',
+      nodeId: 'ordinary',
+      title: 'Ordinary page',
+    })
+  ).toMatchObject({ kind: 'body', pinned: true, body: { id: 'ordinary' } });
+
+  await cache.remember(
+    { ...body, id: 'legacy', offlineAllowed: false },
+    'Old conversation title'
+  );
+  expect(await cache.getBody('legacy')).toBeUndefined();
+  expect((await cache.getBody('ordinary', true))?.pinned).toBe(true);
 });
 
 describe('native image cache lifecycle', () => {

@@ -13,6 +13,11 @@ export class DocumentGetQueryHandler
     input: DocumentGetQueryInput
   ): Promise<Document | null> {
     const workspace = this.getWorkspace(input.userId);
+    if (
+      workspace.chatEnabled === false &&
+      !(await workspace.canReadCachedNode(input.documentId))
+    )
+      return null;
     const document = await workspace.database
       .selectFrom('documents')
       .selectAll()
@@ -48,7 +53,11 @@ export class DocumentGetQueryHandler
     ) {
       return {
         hasChanges: true,
-        result: event.document,
+        result: (await this.getWorkspace(input.userId).canReadCachedNode(
+          input.documentId
+        ))
+          ? event.document
+          : null,
       };
     }
 

@@ -10,6 +10,7 @@ import {
   WorkspaceStatus,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
 
 export const userRoleUpdateRoute: FastifyPluginCallbackZod = (
@@ -99,7 +100,12 @@ export const userRoleUpdateRoute: FastifyPluginCallbackZod = (
       const status =
         input.role === 'none' ? UserStatus.Removed : UserStatus.Active;
 
-      const updatedUser = await database
+      const appliesInvitationPolicy =
+        status === UserStatus.Active &&
+        !allowsWorkspaceInvitations(workspace.kind);
+      // A role change may retain an active member, but must not reactivate a
+      // removed membership, including a removal committed during this request.
+      let update = database
         .updateTable('users')
         .returningAll()
         .set({
@@ -109,9 +115,19 @@ export const userRoleUpdateRoute: FastifyPluginCallbackZod = (
           updated_by: request.account.id,
         })
         .where('id', '=', userToUpdate.id)
-        .where('workspace_id', '=', workspace.id)
-        .executeTakeFirst();
+        .where('workspace_id', '=', workspace.id);
+      if (appliesInvitationPolicy)
+        update = update
+          .where('status', '=', UserStatus.Active)
+          .where('role', '!=', 'none');
+      const updatedUser = await update.executeTakeFirst();
 
+      if (!updatedUser && appliesInvitationPolicy) {
+        return reply.code(403).send({
+          code: ApiErrorCode.UserInviteNoAccess,
+          message: 'This server disables invitations to personal workspaces.',
+        });
+      }
       if (!updatedUser) {
         return reply.code(400).send({
           code: ApiErrorCode.UserNotFound,

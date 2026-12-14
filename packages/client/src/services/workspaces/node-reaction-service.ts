@@ -248,6 +248,7 @@ export class NodeReactionService {
         .where('node_id', '=', nodeReaction.nodeId)
         .where('collaborator_id', '=', nodeReaction.collaboratorId)
         .where('reaction', '=', nodeReaction.reaction)
+        .where('revision', '<', nodeReaction.revision)
         .executeTakeFirst();
 
       if (deletedNodeReaction) {
@@ -277,7 +278,9 @@ export class NodeReactionService {
       .executeTakeFirst();
 
     if (existingNodeReaction) {
-      if (existingNodeReaction.revision === nodeReaction.revision) {
+      if (
+        BigInt(existingNodeReaction.revision) >= BigInt(nodeReaction.revision)
+      ) {
         debug(
           `Server node reaction for node ${nodeReaction.nodeId} is already synced`
         );
@@ -293,6 +296,7 @@ export class NodeReactionService {
         .where('node_id', '=', nodeReaction.nodeId)
         .where('collaborator_id', '=', nodeReaction.collaboratorId)
         .where('reaction', '=', nodeReaction.reaction)
+        .where('revision', '<', nodeReaction.revision)
         .executeTakeFirst();
 
       if (!updatedNodeReaction) {
@@ -317,9 +321,10 @@ export class NodeReactionService {
         revision: nodeReaction.revision,
       })
       .onConflict((b) =>
-        b.columns(['node_id', 'collaborator_id', 'reaction']).doUpdateSet({
-          revision: nodeReaction.revision,
-        })
+        b
+          .columns(['node_id', 'collaborator_id', 'reaction'])
+          .doUpdateSet({ revision: nodeReaction.revision })
+          .where('node_reactions.revision', '<', nodeReaction.revision)
       )
       .executeTakeFirst();
 

@@ -3,8 +3,10 @@ import { FastifyPluginCallback } from 'fastify';
 import { accountAuthenticator } from '@colanode/server/api/client/plugins/account-auth';
 import { workspaceAuthenticator } from '@colanode/server/api/client/plugins/workspace-auth';
 import { browseRoutes } from '@colanode/server/api/client/routes/workspaces/browse';
+import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 
 import { bodyRoutes } from './bodies';
+import { cachedNodeAccessRoute } from './cached-node-access';
 import { contentReviewsRoutes } from './content-reviews';
 import { fileRoutes } from './files';
 import { groupRoutes } from './groups';
@@ -13,6 +15,7 @@ import { notionEnrichmentRoutes } from './notion-enrichment';
 import { pageInvitationAcceptRoute } from './page-invitation-accept';
 import { pageSharesRoutes } from './page-shares';
 import { recordRoutes } from './records';
+import { spaceCreationPolicyRoutes } from './space-creation-policy';
 import { userRoutes } from './users';
 import { workspaceCreateRoute } from './workspace-create';
 import { workspaceDeleteRoute } from './workspace-delete';
@@ -29,11 +32,17 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
     (subInstance) => {
       subInstance.register(workspaceAuthenticator);
 
+      subInstance.get('/creation-capabilities', async (request, reply) => {
+        reply.header('Cache-Control', 'private, no-store');
+        return { createSpace: await canCreateSpace(request.workspace) };
+      });
+      subInstance.register(spaceCreationPolicyRoutes);
       subInstance.register(workspaceDeleteRoute);
       subInstance.register(workspaceGetRoute);
       subInstance.register(workspaceUpdateRoute);
 
       subInstance.register(bodyRoutes, { prefix: '/bodies' });
+      subInstance.register(cachedNodeAccessRoute);
       subInstance.register(groupRoutes, { prefix: '/groups' });
       subInstance.register(contentReviewsRoutes, {
         prefix: '/content-reviews',

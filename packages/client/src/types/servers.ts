@@ -16,6 +16,7 @@ export type ServerAttributes = {
   bodySearch?: boolean;
   workspaceBrowse?: boolean;
   scopedDocumentSync?: boolean;
+  chatEnabled?: boolean;
 };
 
 export type ServerState = {

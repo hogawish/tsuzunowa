@@ -6,6 +6,7 @@ import {
   isSidebarNode,
   SidebarItem,
 } from '@colanode/ui/components/layouts/sidebars/sidebar-item';
+import { useChatEnabled } from '@colanode/ui/contexts/server';
 
 const PAGE_SIZE = 40;
 const buttonClass =
@@ -22,7 +23,16 @@ export const SidebarChildList = ({
   siblings = nodes,
   footer,
 }: SidebarChildListProps) => {
-  const items = useMemo(() => nodes.filter(isSidebarNode), [nodes]);
+  const chatEnabled = useChatEnabled();
+  const items = useMemo(
+    () =>
+      nodes.filter(
+        (node) =>
+          isSidebarNode(node) &&
+          (chatEnabled || (node.type !== 'channel' && node.type !== 'chat'))
+      ),
+    [chatEnabled, nodes]
+  );
   const [requestedPage, setPage] = useState(0);
   const lastPage = Math.max(0, Math.ceil(items.length / PAGE_SIZE) - 1);
   const page = Math.min(requestedPage, lastPage);

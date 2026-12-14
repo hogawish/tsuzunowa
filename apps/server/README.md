@@ -42,6 +42,127 @@ The server reads configuration from a JSON file, or falls back to schema default
 - Values can reference `env://VAR_NAME` or `file://path/to/secret` for secrets.
 - `postgres.url` is required and defaults to `env://POSTGRES_URL`.
 
+Workspace creation defaults to `workspace.creation: "all"`. Set it to
+`"allowlist"` and set `workspace.allowedCreatorAccountIds` to an array of
+account IDs from this server. In allowlist mode, an empty array disables
+Workspace creation for everyone. Use the exact `account.id` values, which end
+in `ac`.
+
+The policy applies to the Workspace create API and to personal Workspaces
+normally provisioned on sign-in. Accounts outside the list can sign in, use
+their existing memberships, and accept invitations. A successful sign-in
+can return an empty Workspace list while the account has no memberships.
+
+### Manage Workspace creation from the app
+
+For a server whose operators grant access as part of onboarding, set
+`workspace.creation` to `"managed"` and add the operators' existing account
+IDs to `administration.operatorAccountIds` in the server configuration.
+Find an account's ID in the authenticated `POST /client/v1/accounts/sync`
+response under `account.id`. Apply the configuration to every API instance
+that serves the same database.
+
+An active operator can open **Workspace creation access** in their account's
+**General** settings or on the invitation waiting screen. Enter an existing
+account's email, select **Find account**, then grant or revoke access.
+**Current Workspace creation grants** lists the accounts with a grant.
+Choose **Revoke access** and confirm the account, or open **View history**
+to see that account's changes with the operator and time. Use **Find account**
+to open the history of an account whose grant has already been revoked.
+Operators start with the same creation restriction as other accounts and can
+manage permissions even when they have no Workspace.
+
+Grants take effect on the server as soon as they are saved. Users can reopen
+the Workspace creation screen to refresh its availability. Revoking access
+blocks new Workspaces, including automatic creation on sign-in. Existing
+memberships keep their current access. The server records the target, operator,
+result and time for each change in `workspace_creation_audit`. The `all` and
+`allowlist` modes continue to use their configured policies.
+
+### Limit personal Workspaces
+
+Add `workspace.personal` to give each active account a separate personal
+Workspace allowance. For example:
+
+```json
+{
+  "workspace": {
+    "creation": "managed",
+    "personal": { "maxPerAccount": 1, "invitations": false }
+  }
+}
+```
+
+With this setting, team Workspaces still need a creation grant. The same
+personal allowance applies to the Workspace created during first sign-in
+and to manual personal creation. Set `maxPerAccount` to `0` to disable
+personal creation. A reduced allowance applies to future creation. Inactive
+and read-only personal Workspaces count until deleted. Workspaces created
+before the kind field was added remain unclassified and keep their existing
+access.
+
+Setting `invitations` to `false` stops new members joining personal
+Workspaces through direct invitations, page invitation links, or
+reactivation of removed memberships. Current members keep access. The default is `true`. Apply the same
+configuration on every API instance serving the database.
+
+A personal Workspace can limit attachments using `workspace.personal.maxFileSize`
+and `workspace.personal.maxStorageBytes`. Both are optional byte counts written
+as decimal strings. The lower of the Workspace-wide file limit and the personal
+file limit applies to each new file. The storage limit applies per personal
+Workspace and counts saved attachments and the full declared size of unfinished
+uploads. Page text, records, and account avatars are outside this attachment
+budget.
+
+Personal uploads use a fixed TUS length and reserve space before writing the
+file. An existing reservation can resume with TUS HEAD and PATCH. A lower
+limit applies to new reservations. Existing downloads and deletions continue
+to work. Cancelling an unfinished upload or deleting an attachment makes that
+space available after storage cleanup succeeds. The cleanup job can reclaim
+abandoned reservations using the existing seven-day rule. Personal uploads
+and file cleanup can use up to four additional PostgreSQL connections per
+API process for per-file locks.
+
+Configure Space creation independently with `workspace.spaceCreation`.
+
+| Value               | Who can create a Space                                                                                            |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `members` (default) | Workspace collaborators, admins, and owners                                                                       |
+| `admins`            | Workspace admins and owners                                                                                       |
+| `allowlist`         | Workspace collaborators, admins, and owners whose membership ID appears in `workspace.allowedSpaceCreatorUserIds` |
+
+Use membership IDs ending in `us` for the Space allowlist. A membership ID
+belongs to one Workspace. The policy governs new Spaces. An allowed new
+Workspace still includes its initial Home Space and Welcome page. Existing
+Spaces continue to use their own viewing and editing permissions.
+
+Workspace owners and administrators can further restrict creation to
+administrators under **Workspace settings → General → Space creation**.
+Turning off this Workspace restriction restores the server's current
+policy. The server always applies both policies when processing new Spaces.
+
+### Turn off chat
+
+Chat is enabled by default. Set `"chat": { "enabled": false }` on every API
+instance serving the database and restart those instances to apply the setting.
+The server stops chat activity and access to conversations, including through
+sync, search, and attachment downloads. Conversation history stays in storage.
+Set `enabled` back to `true` to restore access for users who still have permission.
+
+Update the Web app and integrations before enabling this restriction. The
+matching Web app hides cached conversations when it learns that chat is off
+and rechecks access before displaying them after chat returns. Offline
+clients learn the setting when they next connect. Older clients and Bridge
+builds can retain previously downloaded copies. Clients that predate the
+chat policy cannot keep the relevant content streams up to date while chat is
+off. For Bridge, use a build with chat-policy-aware sync that rechecks
+`cached-node-access` for cached pages and attachments, including MCP reads.
+Limit organization access through integrations that lack this check before
+enabling the policy.
+
+To restore the default behavior, change the policy on the current API version.
+Older server versions may ignore the restrictions.
+
 ## Code map
 
 - `apps/server/src/api`: HTTP + WebSocket routes and plugins.

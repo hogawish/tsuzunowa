@@ -84,6 +84,7 @@ export const buildLoginSuccessOutput = async (
 
       workspaceOutputs.push({
         id: workspace.id,
+        kind: workspace.kind ?? undefined,
         name: workspace.name,
         avatar: workspace.avatar,
         description: workspace.description,
@@ -99,7 +100,7 @@ export const buildLoginSuccessOutput = async (
 
   if (workspaceOutputs.length === 0) {
     const workspace = await createDefaultWorkspace(account);
-    workspaceOutputs.push(workspace);
+    if (workspace) workspaceOutputs.push(workspace);
   }
 
   const deviceId = generateId(IdType.Device);

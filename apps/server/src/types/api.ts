@@ -1,4 +1,8 @@
-import { WorkspaceRole, WorkspaceStatus } from '@colanode/core';
+import {
+  type WorkspaceKind,
+  WorkspaceRole,
+  WorkspaceStatus,
+} from '@colanode/core';
 
 export type AccountContext = {
   id: string;
@@ -8,6 +12,7 @@ export type AccountContext = {
 export type WorkspaceContext = {
   id: string;
   maxFileSize?: string | null;
+  kind?: WorkspaceKind | null;
   status: WorkspaceStatus;
   user: {
     id: string;

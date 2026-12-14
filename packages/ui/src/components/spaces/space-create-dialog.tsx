@@ -30,6 +30,16 @@ export const SpaceCreateDialog = ({
 
   const { mutate } = useMutation({
     mutationFn: async (values: SpaceFormValues) => {
+      const canCreate = await window.colanode.executeQuery({
+        type: 'creation.capability',
+        accountId: workspace.accountId,
+        userId: workspace.userId,
+      });
+      if (canCreate !== true) {
+        throw new Error(
+          'You do not have permission to create Spaces in this workspace.'
+        );
+      }
       const nodes = workspace.collections.nodes;
 
       const spaceId = generateId(IdType.Space);

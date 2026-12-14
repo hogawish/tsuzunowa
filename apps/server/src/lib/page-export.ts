@@ -8,6 +8,7 @@ import {
   type PageExportSnapshot,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import {
@@ -59,6 +60,7 @@ export const readPageExport = async (
   nodeId: string,
   offset: number
 ): Promise<PageExportSnapshot | null> => {
+  if (!(await canReadChatNode(workspaceId, nodeId))) return null;
   const rows = await fetchNodeTree(nodeId);
   if (
     rows.at(-1)?.id !== nodeId ||

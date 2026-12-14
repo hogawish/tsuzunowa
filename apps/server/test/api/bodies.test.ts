@@ -265,6 +265,7 @@ it('returns a revision and mergeable Yjs state for a readable page or record', a
     content: null,
     revision: null,
     state: null,
+    offlineAllowed: true,
   });
 });
 
@@ -285,6 +286,7 @@ it('applies live share boundaries before returning bodies, snippets or cursors',
       kind: 'page',
       mode: 'shared',
       state: null,
+      offlineAllowed: true,
       revision: fixture.revision,
       content: body(page, 'An ORBIT appears in this body'),
     });

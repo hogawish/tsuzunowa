@@ -89,10 +89,13 @@ export const Register = () => {
       },
       onSuccess(output: LoginOutput) {
         if (output.type === 'success') {
-          navigate({
-            to: '/workspace/$userId',
-            params: { userId: output.workspaces[0]!.user.id },
-          });
+          const workspace = output.workspaces[0];
+          if (workspace)
+            navigate({
+              to: '/workspace/$userId',
+              params: { userId: workspace.user.id },
+            });
+          else navigate({ to: '/create' });
         } else if (output.type === 'verify') {
           setState({
             type: 'verify',

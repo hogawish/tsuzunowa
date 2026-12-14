@@ -17,7 +17,13 @@ export class BrowsePinMutationHandler implements MutationHandler<BrowsePinMutati
         'Offline storage is unavailable.'
       );
     }
-    if (!(await workspace.browseCache.setPinned(input.nodeId, input.pinned))) {
+    if (
+      !(await workspace.browseCache.setPinned(
+        input.nodeId,
+        input.pinned,
+        workspace.requiresVerifiedOfflineBody
+      ))
+    ) {
       throw new MutationError(
         MutationErrorCode.Unknown,
         'The item is unavailable offline or the pin limit has been reached.'

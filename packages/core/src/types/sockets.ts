@@ -7,6 +7,7 @@ import {
 
 export const socketInitOutputSchema = z.object({
   id: z.string(),
+  chatEnabled: z.boolean().optional(),
 });
 
 export type SocketInitOutput = z.infer<typeof socketInitOutputSchema>;
@@ -17,7 +18,13 @@ export type SynchronizerInputMessage = {
   userId: string;
   input: SynchronizerInput;
   cursor: string;
+  chatEnabled?: boolean;
 };
+
+// These feeds omit conversation rows when chat is disabled. The users feed
+// and deletion markers keep the same meaning under both policies.
+export const isChatScopedSync = ({ type }: SynchronizerInput): boolean =>
+  type !== 'users' && type !== 'node.tombstones';
 
 export type SynchronizerOutputMessage<TInput extends SynchronizerInput> = {
   type: 'synchronizer.output';
