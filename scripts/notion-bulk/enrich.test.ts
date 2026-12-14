@@ -1,0 +1,389 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+
+import {
+  type NodeAttributes,
+  type Mutation,
+  type DatabaseViewAttributes,
+} from '@colanode/core';
+import { YDoc } from '@colanode/crdt';
+import Zip from 'adm-zip';
+
+import { createNotionApi } from '../../.claude/notion-connected-migration/notion-api.mjs';
+import { withArchive } from './archive';
+import {
+  attributes,
+  bodyMutations,
+  putMeta,
+  withCheckpoint,
+  type PlannedNode,
+} from './checkpoint';
+import { enrichDatabase } from './enrich';
+import { buildPlan } from './plan';
+import type { EnrichmentDatabase, RecordMetadata } from './transfer';
+
+const parent = 'Parent 11111111111111111111111111111111';
+const dbPath = 'Tasks 22222222222222222222222222222222';
+const rowPath = 'Build 33333333333333333333333333333333.html';
+const dbId = '22222222222222222222222222222222';
+const rowId = '33333333333333333333333333333333';
+const sourceId = '44444444444444444444444444444444';
+const tableId = '55555555555555555555555555555555';
+const boardId = '66666666666666666666666666666666';
+const galleryId = '77777777777777777777777777777777';
+const member = '88888888888888888888888888us';
+const target = {
+  workspaceId: 'workspaceid',
+  parentId: 'parentid',
+  userId: 'userid',
+  apiUrl: 'http://localhost:4000',
+};
+const children = (id: string, href: string, label: string) =>
+  '<figure class="link-to-page" id="' +
+  id +
+  '"><a href="' +
+  href.replaceAll(' ', '%20') +
+  '">' +
+  label +
+  '</a></figure>';
+const list = (results: unknown[]) => ({ has_more: false, results });
+const page = (html: string) => '<div class="page-body">' + html + '</div>';
+
+test('typed ZIP and API enrichment preserve the row body and hierarchy and converge on retry', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tsuzunowa-zip-enrich-'));
+  try {
+    const zip = new Zip();
+    const files = {
+      [parent + '.html']: page(children(dbId, dbPath + '.html', 'Tasks')),
+      [dbPath + '.csv']: 'Name,Labels,Owner,Notes\nBuild,"A, B",Fixture,keep',
+      [dbPath + '.html']: page(
+        '<table class="collection-content"><tr><th>Name</th><th>Labels</th><th>Owner</th><th>Notes</th></tr>' +
+          '<tr><td><a href="' +
+          rowPath.replaceAll(' ', '%20') +
+          '">Build</a></td>' +
+          '<td><span class="selected-value">A</span><span class="selected-value">B</span></td><td>Fixture</td><td>keep</td></tr></table>'
+      ),
+      [rowPath]:
+        '<table class="properties"><tr class="property-row-multi_select"><th>Labels</th><td>' +
+        '<span class="selected-value select-value-color-red">A</span><span class="selected-value select-value-color-blue">B</span></td></tr>' +
+        '<tr class="property-row-people"><th>Owner</th><td>Fixture</td></tr></table>' +
+        page('<p>Keep the original row body.</p>'),
+    };
+    for (const [path, value] of Object.entries(files))
+      zip.addFile(path, Buffer.from(value));
+    const zipPath = join(dir, 'fixture.zip');
+    zip.writeZip(zipPath);
+
+    await withCheckpoint(dir, async (checkpoint) => {
+      const planned = await withArchive(
+        zipPath,
+        dir,
+        { maxEntries: 50, maxExpandedBytes: 1e6 },
+        (archive) =>
+          buildPlan(
+            checkpoint,
+            archive,
+            target.workspaceId,
+            target.parentId,
+            'Test'
+          )
+      );
+      assert.equal(planned.records, 1);
+      const node = (path: string) =>
+        checkpoint
+          .prepare('SELECT * FROM nodes WHERE path=?')
+          .get(path) as PlannedNode;
+      const databaseRow = node(dbPath + '.html');
+      const recordRow = node(rowPath);
+      const db = attributes(databaseRow);
+      const record = attributes(recordRow);
+      assert(db.type === 'database' && record.type === 'record');
+      assert.equal(db.parentId, node(parent + '.html').id);
+      assert.equal(record.parentId, databaseRow.id);
+      const labels = Object.values(db.fields).find(
+        ({ name }) => name === 'Labels'
+      )!;
+      assert.equal(labels.type, 'multi_select');
+      if (labels.type !== 'multi_select') throw Error('Missing typed field');
+      const selected = record.fields[labels.id];
+      assert(selected?.type === 'string_array');
+      assert.deepEqual(
+        selected.value.map((id) => labels.options?.[id]?.name),
+        ['A', 'B']
+      );
+      assert.deepEqual(
+        selected.value.map((id) => labels.options?.[id]?.color),
+        ['red', 'blue']
+      );
+      const savedBody = new YDoc(
+        [...bodyMutations(checkpoint, recordRow.id)].map(
+          ({ data }) => data.data
+        )
+      ).getObject();
+      assert.match(JSON.stringify(savedBody), /Keep the original row body/);
+
+      const destination: EnrichmentDatabase = {
+        id: databaseRow.id,
+        parentId: db.parentId,
+        fields: structuredClone(db.fields),
+        views: [
+          {
+            id: 'initial-table',
+            attributes: {
+              type: 'database_view',
+              layout: 'table',
+              parentId: databaseRow.id,
+              name: 'Imported table',
+              index: 'a0',
+            },
+          },
+        ],
+      };
+      const storedRecord: RecordMetadata = {
+        id: recordRow.id,
+        databaseId: databaseRow.id,
+        name: record.name,
+        fields: structuredClone(record.fields),
+      };
+      let writes = 0;
+      let loseViewReply = true;
+      const client = {
+        enrichmentDatabase: async () => structuredClone(destination),
+        enrichmentMembers: async (_id: string, emails: string[]) => {
+          assert.equal(_id, databaseRow.id);
+          assert.deepEqual(emails, [
+            'fixture@example.invalid',
+            'unknown@example.invalid',
+          ]);
+          return { ids: [member, null] };
+        },
+        record: async (id: string) =>
+          id === recordRow.id ? structuredClone(storedRecord) : null,
+        putEnrichment: async (id: string, path: string, payload: object) => {
+          assert.equal(id, databaseRow.id);
+          const fieldId = path.split('/').at(-1)!;
+          writes++;
+          if (path.startsWith('/fields/')) {
+            assert(!destination.fields[fieldId]);
+            const { name } = payload as { name: string };
+            destination.fields[fieldId] = {
+              id: fieldId,
+              name,
+              type: 'collaborator',
+              index: 'a9',
+            };
+          } else {
+            assert(path.startsWith('/records/' + recordRow.id + '/fields/'));
+            assert(!storedRecord.fields[fieldId]);
+            storedRecord.fields[fieldId] = {
+              type: 'string_array',
+              value: (payload as { ids: string[] }).ids,
+            };
+          }
+          return true;
+        },
+        mutate: async (mutations: Mutation[]) => {
+          const change = mutations[0];
+          assert(change?.type === 'node.create');
+          assert(!destination.views.some(({ id }) => id === change.id));
+          const view = new YDoc([change.data.data]).getObject<NodeAttributes>();
+          assert(view.type === 'database_view');
+          destination.views.push({ id: change.id, attributes: view });
+          writes++;
+          if (loseViewReply) {
+            loseViewReply = false;
+            throw new Error('fixture lost view response after commit');
+          }
+          return [{ id: change.id, status: 1 }];
+        },
+      };
+      const apiProps = {
+        Name: { id: 'title', name: 'Name', type: 'title' },
+        Labels: {
+          id: 'tags',
+          name: 'Labels',
+          type: 'multi_select',
+          multi_select: {
+            options: [
+              { id: 'source-a', name: 'A' },
+              { id: 'source-b', name: 'B' },
+            ],
+          },
+        },
+        Owner: { id: 'owner', name: 'Owner', type: 'people' },
+        Notes: { id: 'notes', name: 'Notes', type: 'rich_text' },
+      };
+      const notion = createNotionApi('fixture', {
+        request: async (input: string, init: RequestInit) => {
+          const url = new URL(input);
+          assert.equal(url.origin, 'https://api.notion.com');
+          const path = url.pathname.replace('/v1', '');
+          if (path === '/data_sources/' + sourceId)
+            return Response.json({
+              object: 'data_source',
+              id: sourceId,
+              parent: { database_id: dbId },
+              properties: apiProps,
+            });
+          if (path.endsWith('/query')) {
+            assert.equal(path, '/data_sources/' + sourceId + '/query');
+            assert.equal(init.method, 'POST');
+            return Response.json(
+              list([
+                {
+                  object: 'page',
+                  id: rowId,
+                  parent: { data_source_id: sourceId },
+                  properties: {
+                    Owner: {
+                      id: 'owner',
+                      type: 'people',
+                      people: [
+                        {
+                          type: 'person',
+                          person: { email: 'Fixture@EXAMPLE.invalid' },
+                        },
+                        {
+                          type: 'person',
+                          person: { email: 'unknown@example.invalid' },
+                        },
+                        { type: 'person' },
+                      ],
+                    },
+                  },
+                },
+              ])
+            );
+          }
+          assert.equal(
+            new Headers(init.headers).get('Notion-Version'),
+            '2026-12-01'
+          );
+          if (path === '/views') {
+            assert.equal(url.searchParams.get('database_id'), dbId);
+            return Response.json(
+              list([tableId, boardId, galleryId].map((id) => ({ id })))
+            );
+          }
+          const id = path.split('/').at(-1);
+          assert(id && [tableId, boardId, galleryId].includes(id));
+          const type =
+            id === tableId ? 'table' : id === boardId ? 'board' : 'gallery';
+          return Response.json({
+            object: 'view',
+            id,
+            type,
+            name: type,
+            parent: { database_id: dbId },
+            data_source_id: sourceId,
+            filter: { property: 'tags', multi_select: { contains: 'A' } },
+            sorts: [{ property: 'title', direction: 'ascending' }],
+            configuration: {
+              properties: [{ property_id: 'tags', visible: true }],
+              ...(type === 'board' && {
+                group_by: { property_id: 'tags', type: 'multi_select' },
+              }),
+            },
+          });
+        },
+      });
+      checkpoint.exec('UPDATE nodes SET created=1');
+      putMeta(checkpoint, 'verification', { records: 1 });
+      const config = { databaseId: databaseRow.id, dataSourceId: sourceId };
+      const dryRun = await enrichDatabase(
+        checkpoint,
+        client,
+        target,
+        config,
+        dir,
+        true,
+        notion
+      );
+      assert.equal(writes, 0);
+      assert.equal(dryRun.wouldAdd, 4);
+      await assert.rejects(
+        enrichDatabase(checkpoint, client, target, config, dir, false, notion),
+        /lost view response/
+      );
+      await enrichDatabase(
+        checkpoint,
+        client,
+        target,
+        config,
+        dir,
+        false,
+        notion
+      );
+      const recordedWrites = writes;
+      const replay = await enrichDatabase(
+        checkpoint,
+        client,
+        target,
+        config,
+        dir,
+        false,
+        notion
+      );
+      assert.equal(writes, recordedWrites);
+      assert.deepEqual(
+        [replay.fieldsAdded, replay.assignmentsAdded, replay.viewsAdded],
+        [0, 0, 0]
+      );
+      assert.equal(destination.views.length, 3);
+      const table = destination.views.find(
+        ({ attributes }) => attributes.name === 'table'
+      )!.attributes;
+      const board = destination.views.find(
+        ({ attributes }) => attributes.layout === 'board'
+      )!.attributes as DatabaseViewAttributes;
+      assert.equal(board.groupBy, labels.id);
+      assert.deepEqual(
+        Object.values(table.filters ?? {}).map((filter) => filter.value),
+        [[selected.value[0]]]
+      );
+      assert.deepEqual(
+        Object.values(table.sorts ?? {}).map(({ fieldId, direction }) => [
+          fieldId,
+          direction,
+        ]),
+        [['name', 'asc']]
+      );
+      assert.equal(table.fields?.[labels.id]?.display, true);
+      const people = Object.values(destination.fields).find(
+        ({ type }) => type === 'collaborator'
+      )!;
+      assert.equal(people.name, 'Owner (Notion People)');
+      assert.deepEqual(storedRecord.fields[people.id], {
+        type: 'string_array',
+        value: [member],
+      });
+      for (const [id, value] of Object.entries(record.fields))
+        assert.deepEqual(storedRecord.fields[id], value);
+      assert.deepEqual(
+        new YDoc(
+          [...bodyMutations(checkpoint, recordRow.id)].map(
+            ({ data }) => data.data
+          )
+        ).getObject(),
+        savedBody
+      );
+      const reportText = await readFile(
+        join(dir, 'migration-report.enrich.json'),
+        'utf8'
+      );
+      const report = JSON.parse(reportText);
+      assert.equal(report.status, 'verified');
+      assert.deepEqual(report.differenceCounts, {
+        'people-email-unavailable': 1,
+        'people-email-unmatched': 1,
+        'view-type': 1,
+      });
+      assert(!reportText.includes('@example.invalid'));
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

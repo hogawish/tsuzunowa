@@ -21,6 +21,8 @@ import {
   parseNotionCsv,
   parseNotionDocument,
   readNotionBlocks,
+  readNotionChildPaths,
+  restoreNotionChildParents,
   scanNotionAttachments,
 } from './notion-import-html';
 
@@ -291,6 +293,16 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
         );
     }
   }
+  restoreNotionChildParents(
+    new Map(
+      Array.from(bodies, ([path, body]) => [
+        path,
+        readNotionChildPaths(body, path),
+      ])
+    ),
+    byPath,
+    warnings
+  );
   // Resolve every structural parent before interpreting page links. Backlinks,
   // self-links and repeated links must not become cyclic/duplicate native nodes.
   for (const item of items) {

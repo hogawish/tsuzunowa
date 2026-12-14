@@ -10,6 +10,7 @@ import {
   IdType,
   serverConfigSchema,
   type Mutation,
+  type NodeAttributes,
   type PageExportSnapshot,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
@@ -29,6 +30,27 @@ export type Target = {
   workspaceId: string;
   userId: string;
   parentId: string;
+};
+
+export type RecordValues = {
+  name: string;
+  fields: Record<string, string | null>;
+};
+export type RecordMetadata = {
+  id: string;
+  databaseId: string;
+  name: string;
+  fields: Extract<NodeAttributes, { type: 'record' }>['fields'];
+};
+
+export type EnrichmentDatabase = {
+  id: string;
+  parentId: string;
+  fields: Extract<NodeAttributes, { type: 'database' }>['fields'];
+  views: {
+    id: string;
+    attributes: Extract<NodeAttributes, { type: 'database_view' }>;
+  }[];
 };
 
 async function discoverPathPrefix(origin: string) {
@@ -211,6 +233,67 @@ class Client {
     );
   }
 
+  async record(id: string): Promise<RecordMetadata | null> {
+    const path = this.base + '/records/' + id;
+    const response = await this.request(path);
+    if (response.ok) return response.json() as Promise<RecordMetadata>;
+    await response.body?.cancel();
+    if (response.status === 404) return null;
+    throw new Error('Tsuzunowa record read returned HTTP ' + response.status);
+  }
+
+  async updateRecord(
+    id: string,
+    databaseId: string,
+    expected: RecordValues,
+    next: RecordValues
+  ) {
+    const response = await this.request(this.base + '/records/' + id, {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ databaseId, expected, next }),
+    });
+    await response.body?.cancel();
+    if (response.status === 409) return false;
+    if (response.status !== 204)
+      throw new Error(
+        'Tsuzunowa conditional record update returned HTTP ' + response.status
+      );
+    return true;
+  }
+
+  enrichmentDatabase(id: string) {
+    return this.json<EnrichmentDatabase>(
+      this.base + '/notion-enrichment/' + id
+    );
+  }
+
+  enrichmentMembers(id: string, emails: string[]) {
+    return this.json<{ ids: (string | null)[] }>(
+      this.base + '/notion-enrichment/' + id + '/members',
+      { emails }
+    );
+  }
+
+  async putEnrichment(databaseId: string, path: string, payload: object) {
+    const response = await this.request(
+      this.base + '/notion-enrichment/' + databaseId + path,
+      {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    );
+    await response.body?.cancel();
+    if (response.status === 409) return false;
+    assert.equal(
+      response.status,
+      204,
+      'Tsuzunowa rejected the enrichment write'
+    );
+    return true;
+  }
+
   async download(id: string) {
     const response = await this.request(
       this.base + '/files/' + id,
@@ -383,7 +466,7 @@ async function hashResponse(body: ReadableStream<Uint8Array>) {
   }
 }
 
-function creation(row: PlannedNode): Mutation {
+export function creation(row: PlannedNode): Mutation {
   const attrs = attributes(row);
   const doc = new YDoc();
   doc.update(getNodeModel(attrs.type).attributesSchema, attrs);

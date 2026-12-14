@@ -341,6 +341,13 @@ test('a page plan lists each database with no data sources and continues with it
   }));
   const saved = await readJson(join(output, 'plan.json'));
   assert.deepEqual(saved.unavailableDatabases, expected);
+  const preview = await readJson(join(output, 'migration-report.plan.json'));
+  assert.equal(preview.schemaVersion, 1);
+  assert.equal(preview.mode, 'api');
+  assert.equal(preview.status, 'planned');
+  assert.equal(preview.differenceCounts['database-source-unavailable'], 2);
+  assert.deepEqual(preview.differences.filter(({ code }) => code === 'database-source-unavailable')
+    .map(({ source }) => source.id), unavailableIds);
   assert(!saved.inventory.some(({ id }) => unavailableIds.includes(id)));
   const page = await readJson(join(output, 'pages', rootId + '.json'));
   for (const { sourceUrl } of expected)
@@ -366,6 +373,12 @@ test('a page plan lists each database with no data sources and continues with it
     content.flatMap(({ marks }) => (marks ?? []).filter(({ type }) => type === 'link').map(({ attrs }) => attrs.href)));
   assert.deepEqual(hrefs, unavailableIds.map(notion));
   const ledger = await readJson(join(withoutHealthy.output, 'migration-ledger.json'));
+  const report = await readJson(join(withoutHealthy.output, 'migration-report.verify.json'));
+  assert.equal(report.status, 'verified');
+  assert.equal(report.differenceCounts['database-source-unavailable'], 2);
+  assert.deepEqual(report.differences.filter(({ code }) => code === 'database-source-unavailable')
+    .map(({ source, destination }) => [source.id, destination]),
+    unavailableIds.map((id) => [id, undefined]));
   assert.deepEqual(ledger.filter(({ kind }) => kind === 'database'), expected.map(({ id, title, sourceUrl, reason }) => ({
     kind: 'database', sourceId: id, title, sourceUrl, destinationUrl: null, fidelity: 'differences',
     reasons: ['database-source-unavailable'],
@@ -547,6 +560,12 @@ test('plugin snapshots use the same link and save checks and reject incomplete c
   const args = { output, root, target, bridge: mock.bridge };
   await transfer({ ...args, apply: true });
   assert.equal((await transfer({ ...args, apply: false })).verified, 2);
+  const verified = await readJson(join(output, 'migration-report.verify.json'));
+  assert.equal(verified.schemaVersion, 1);
+  assert.equal(verified.mode, 'plugin');
+  assert.equal(verified.status, 'verified');
+  assert.deepEqual(verified.counts, { pages: 2, databases: 0, records: 0 });
+  assert.deepEqual(verified.differences, []);
   assert.deepEqual(mock.counters(), { creates: 2, patches: 2 });
   const receipt = await readJson(join(output, 'receipt.json'));
   const rootBlocks = Object.values(mock.pages.get(receipt.pages[root].id).document.content.blocks);

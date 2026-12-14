@@ -6,6 +6,23 @@ the original ZIP. The CLI reads ZIP64 and Notion's ZIP-only envelopes, indexes
 the whole tree, and transfers nodes and files in bounded batches. It needs no
 Notion connection and does not send the source to an AI service.
 
+Keep **Create folders for subpages** on when possible. In a flat HTML export,
+the importer can recover a parent when a child-page block identifies the
+exact exported page by its Notion ID. Pages whose ownership cannot be
+established remain under the import root. The plan reports how many items
+will land there when the export has no folder hierarchy.
+
+If the original Notion pages are still reachable, run `harvest` after a first
+`plan` with a read-only `NOTION_TOKEN`. It writes `notion-parents.json` for
+unresolved archive items and `notion-rows.json` for the databases that may
+own their row bodies. Set `parents` and `rows` to those files' absolute
+paths and run `plan` again with a new empty `output`. The API row ID
+identifies the HTML body. The importer then pairs it with a CSV row only if
+the comparable columns identify a unique match in both directions. Check
+`rowBodyAssignments.notionApi` and the unresolved row-body differences. Use
+`pairRowsByTitle: true` only when you have checked that the export needs
+title-based row matching. Review `titlePairedRows` before applying that plan.
+
 The CLI is a preview for self-hosted Tsuzunowa. Start with a private test
 destination and an account that can edit its saved parent page. Confirm who
 can read that destination before applying. The CLI uses normal Tsuzunowa
@@ -52,6 +69,11 @@ supplied as `TSUZUNOWA_MIGRATION_TOKEN`. The CLI does not save these values in
 its checkpoint. Keep the env file out of the checkout and agent context.
 
 ## Plan, apply, and verify
+
+Planning and read-back save the [local migration reports](notion-migration-report.md).
+
+To keep one imported database up to date while moving to Tsuzunowa, see
+[the one-way Notion sync preview](#sync-one-verified-database-from-notion).
 
 ```sh
 npm run notion:bulk -w scripts -- plan /absolute/private/location/run.json
@@ -125,6 +147,60 @@ The CLI pauses when the API returns a rate-limit response. Full verification
 reads every imported document and original attachment, so plan time for a
 large migration and its readback.
 
+## Sync one verified database from Notion
+
+Use a Tsuzunowa API build from the same sync preview branch. Run the initial
+ZIP import and `verify` first. Keep the same ZIP run configuration and
+output directory so the sync can use the original record IDs.
+
+Add a `sync` object to that run configuration.
+
+```json
+{
+  "sync": {
+    "databaseId": "<Tsuzunowa database ID from its URL>",
+    "dataSourceId": "<Notion data source ID>",
+    "since": "2026-12-13T08:00:00+09:00",
+    "fields": { "<Notion property ID>": "Status" },
+    "maxWrites": 100
+  }
+}
+```
+
+Set `since` to the time the ZIP export began, or an earlier confirmed time.
+In Notion, retrieve the source database to find its data source ID. Each
+`fields` key is a Notion property ID, and its value is the exact name of
+a text column created by ZIP import. A title-only sync uses an empty
+`fields` object. Once a sync has started, keep the database IDs, start
+time, and field mapping fixed for this checkpoint.
+
+Use a read-only Notion integration with access to the source database. Set
+`NOTION_MIGRATION_TOKEN` alongside the existing Tsuzunowa migration
+credentials in the private environment file.
+
+```sh
+node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts sync /absolute/private/location/run.json --dry-run
+node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts sync /absolute/private/location/run.json
+```
+
+The sync matches existing records by the Notion ID preserved in the ZIP
+path and checks the source data source against the imported database.
+It updates titles and the mapped text fields. Notion text, numbers,
+checkboxes, select and status labels, URLs, email, and phone values can
+be rendered into a ZIP text field. It leaves document bodies, attachments,
+views, People, and schema changes for a separate migration step.
+
+Read `migration-report.sync.json` for the count of updated rows and the rows
+that need review. `sync.columns` lists the mapped fields. A
+`record-write-unconfirmed` entry identifies a row awaiting read-back.
+Rows without an unambiguous ZIP ID, new Notion rows, and
+archived rows can appear as differences. A change on the Tsuzunowa side in a
+mapped value is a conflict and keeps the last completed watermark in
+place. A paused or interrupted batch resumes with the same configuration.
+If a request committed before its reply was lost, the read-back recognizes
+that value before it considers another write. When a database has moved to
+Tsuzunowa, stop running its Notion sync.
+
 ## Data and view fidelity
 
 The importer keeps page nesting, basic formatting, referenced local media,
@@ -132,20 +208,128 @@ native databases and rows, and relative or identifiable Notion links that
 point to pages included in the export. Missing local references are reported;
 Notion links outside the export keep their original URL when present.
 
-Each exported database gets a native **table** view. It keeps the exported
-column order and row order, and uses pixel column widths when the source HTML
-contains them. CSV properties become text. Gallery, board and calendar
-configurations, filters, and hidden properties require source view metadata;
-they are outside the ZIP migration. To improve fidelity in a connected
-migration, Notion's [List views endpoint](https://developers.notion.com/reference/list-views)
-can supply view metadata for accessible databases.
+### Check page columns before applying a plan
+
+Open a representative page with nested columns and another with three
+columns in a test import. Check that text stays in reading order and that
+links open the right pages from their original columns. The editor uses
+equal widths and stacks columns when their container is 480 px wide or
+narrower. Widen the container before diagnosing a missing layout.
+
+The ZIP planner writes page columns into the document body. If an older
+plan flattened a layout, upgrading the editor or running database
+enrichment cannot restore it. Generate a fresh plan in a separate output
+directory and compare it with the original checkpoint. For pages already
+imported, check for subsequent edits before attempting a repair. Applying
+a fresh import can create duplicate pages.
+
+### Database fields and views
+
+Each database gets a native **table** view with the exported column and row
+order and any supported pixel widths from HTML. Properties with usable evidence
+from a confirmed HTML row can retain types such as multi-select, select, number,
+checkbox and date. Multi-select uses the exported tags and colors where
+available. Ambiguous values stay as text, and any typed-field fallback appears
+in the local report. To recover saved views or People assignments, use the
+optional API step below.
+
+New ZIP plans record `databaseColumnTypes` in both
+`migration-report.plan.json` and `migration-report.verify.json`, together
+with the destination database and field IDs and field type.
+
+- `sourceTypes` records types observed in the ZIP row HTML and the number
+  of matched rows that showed each type. An empty list means there was no
+  usable HTML evidence. Ambiguous headings and rows are marked.
+- `apiTypes` records types and available option labels from `notion-rows.json`.
+  The database's `notionApi` entry gives the source database ID and snapshot
+  timestamp. API types are retained alongside the HTML observations. Field
+  creation still uses the ZIP's evidence and values.
+
+Properties seen only in row HTML or in the API snapshot also appear, with no
+destination field ID when the export lacks that column. Keep the reports and
+harvest files private. Use a new plan to collect this metadata from a
+previously planned ZIP.
+
+### Enrich one verified ZIP database
+
+Run `verify` before enrichment. Use a Tsuzunowa API built from this branch, a
+destination Workspace admin who can edit the imported database, and a read-only
+Notion integration connected to the original database. Use the same ZIP run
+file and checkpoint. Add this top-level setting to the existing run file:
+
+```json
+{
+  "enrichment": {
+    "databaseId": "<imported Tsuzunowa database ID>",
+    "dataSourceId": "<original Notion data source ID>"
+  }
+}
+```
+
+Set `NOTION_MIGRATION_TOKEN` alongside the Tsuzunowa login credentials in the
+local environment. Preview the changes first:
+
+```sh
+node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts enrich /absolute/private/location/run.json --dry-run
+node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts enrich /absolute/private/location/run.json
+```
+
+The API reads only the selected database's metadata, rows and saved views,
+plus user details for People values where needed. The ZIP's Notion row IDs
+anchor assignments to existing records. People are matched to a unique active
+member of the destination Workspace by trimmed, case-insensitive email. The
+original ZIP column stays available as text and a Collaborator column holds
+the matches. The command keeps existing assignments and reports conflicting
+values, missing email, and unresolved matches. It does not invite members.
+
+Supported saved table and board views are added to the existing database using
+its field IDs and option IDs. The command reads back saved assignments and
+views, and reuses their IDs if the run is repeated. The imported table, record
+bodies and assets stay in place. Any unsupported filter, sort, grouping or
+view type is listed in `migration-report.enrich.json`, along with ambiguous
+identities and any write that could not be confirmed. The original ZIP
+`verify` checks the pre-enrichment shape, so perform that verification before
+adding fields or views. Enrichment has its own read-back report.
 
 Check the plan warnings for CSV rows without paired body pages. A body can be
 paired through the database's export folder, a body reference in the row, or a
-matching link in the database's companion HTML table. When an export with
-subpages placed at the archive root contains only a shared title, the importer
-preserves the record fields and the standalone page separately. The plan counts
-such rows together with missing bodies and conflicting matches before any writes.
+matching link in the database's companion HTML table. If the same row appears
+in multiple HTML tables, the planner collects every occurrence first. An exact
+Notion row ID and an HTML table identifier can establish a single owning CSV.
+The planner then looks for an explicit body reference or a unique CSV row with
+matching exported values in the owning view. Confirmed bodies are imported
+once, and repeated rows keep their values and order with a link to that record.
+
+If a Notion export omits trailing IDs from directory names, the planner
+checks the immediate directory against unambiguous sibling filenames.
+An exact folder path takes priority over a name inferred by stripping a
+Notion ID. Conflicts between candidates at the same priority are held for
+review and listed by path as `folder-parent-ambiguous` if still unresolved.
+Explicit links and existing assignments take priority over the ID-less
+fallback. A CSV folder can
+supply a missing association only when both the row name and the body are
+unique in that directory. Review these inferred matches before importing.
+
+An owning view can hide or reorder columns. The planner compares shared
+columns by header and requires a unique CSV row with a matching title.
+When no shared non-title field is populated, a single sighting must also
+have a matching row ID, a direct title link and an independent match in
+the ID-less CSV folder. A conflicting visible value still prevents this
+match. The planner compares line breaks, checkbox states, selected
+labels and local relation IDs without changing exported field values.
+An explicitly empty cell can help identify a row. Omitted cells and
+unresolved merged-cell layouts provide no positional evidence. Rows with
+the same title and incomplete CSV values still block ambiguous matches.
+Hidden columns cannot break ties. A link in a related column is not the
+title link of a reordered owning view. These checks run locally without
+Notion credentials.
+
+Review `row-body-owner-unconfirmed` and `row-body-csv-row-unconfirmed` in
+`migration-report.plan.json`. The first identifies a body with unclear
+ownership. The second includes the owning database path in `setting` so you
+can check the CSV row. Both leave the original body available as a page and
+preserve the separate data rows. Use a fresh `output` directory to test the
+new assignment rules, since a saved plan keeps its original assignments.
 
 Default archive limits are 100,000 entries and 100 GiB of expanded data
 (including wrapper parts). The maximum nesting of ZIP-only envelopes is

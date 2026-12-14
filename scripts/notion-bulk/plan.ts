@@ -12,28 +12,50 @@ import { JSDOM } from 'jsdom';
 
 import { mapContentsToBlocks } from '../../packages/client/src/lib/editor';
 import {
+  buildNotionRecordFields,
+  planNotionFields,
+  type NotionImportRow,
+} from '../../packages/ui/src/lib/notion-import-fields';
+import {
   cleanName,
   dir,
   localPath,
+  notionId,
   parseNotionCsv,
   parseNotionDocument,
   readNotionBlocks,
+  readNotionChildPaths,
+  restoreNotionChildParents,
   scanNotionAttachments,
   stem,
 } from '../../packages/ui/src/lib/notion-import-html';
 import { documentText, type ArchiveFile } from './archive';
+import {
+  archiveDatabaseId,
+  bindRows,
+  type NotionDatabase,
+  type RowsFile,
+} from './notion-rows';
 import { putMeta } from './checkpoint';
 import { MUTATION_LIMIT, planDocument } from './document-updates';
+import {
+  cellEvidence,
+  cyclicPaths,
+  exactFolderParent,
+  folderIndex,
+  selectRowBodies,
+  type Collection,
+  type CollectionRow,
+  type CsvTable,
+  type RowBodyDifference,
+} from './row-bodies';
 
-type Collection = {
-  index: number;
-  standalone: boolean;
-  name: string;
-  rows: { values: string[]; href?: string; titleHref?: string }[];
-  widths: (number | undefined)[];
+export type NotionParent = {
+  parent: string | null;
+  kind: 'page' | 'database';
 };
 
-type Item = {
+type Item = NotionImportRow & {
   id: string;
   path: string;
   name: string;
@@ -45,8 +67,111 @@ type Item = {
   columns?: string[];
   widths?: (number | undefined)[];
   records?: string[];
-  values?: string[];
+  linkedBody?: string;
+  /** The archive marks this page as a row of some database. */
+  row?: boolean;
+  ambiguousPropertyTypes?: Map<string, Set<string>>;
 };
+
+export type DatabaseColumnTypes = {
+  source: { path: string };
+  destination: { id: string };
+  notionApi?: { databaseId: string; fetchedAt: string };
+  columns: {
+    name: string;
+    sourceIndex?: number;
+    ambiguousHeading?: boolean;
+    sourceTypes: { type: string; rows: number }[];
+    apiTypes?: { name: string; type: string; options?: string[] }[];
+    ambiguousRows: number;
+    destination?: { id: string; type: string };
+  }[];
+};
+
+function describeColumns(
+  database: Item,
+  rows: Item[],
+  planned: ReturnType<typeof planNotionFields>,
+  api?: {
+    databaseId: string;
+    fetchedAt: string;
+    fields: NotionDatabase['fields'];
+  }
+): DatabaseColumnTypes {
+  const evidence = new Map<
+    string,
+    { types: Map<string, number>; ambiguousRows: number }
+  >();
+  for (const row of rows) {
+    for (const [name, property] of row.properties ?? []) {
+      const observed = evidence.get(name) ?? {
+        types: new Map<string, number>(),
+        ambiguousRows: 0,
+      };
+      const types = property
+        ? [property.type]
+        : (row.ambiguousPropertyTypes?.get(name) ?? []);
+      if (!property) observed.ambiguousRows++;
+      for (const type of types)
+        observed.types.set(type, (observed.types.get(type) ?? 0) + 1);
+      evidence.set(name, observed);
+    }
+  }
+  const headings = database.columns ?? [];
+  const occurrence = new Map<string, number>();
+  const key = (value: string) => value.trim().normalize('NFC');
+  const apiTypes = new Map<
+    string,
+    { name: string; type: string; options?: string[] }[]
+  >();
+  for (const [name, field] of Object.entries(api?.fields ?? {})) {
+    const canonical = key(name);
+    const sameName = apiTypes.get(canonical) ?? [];
+    sameName.push({ name, ...field });
+    apiTypes.set(canonical, sameName);
+  }
+  for (const heading of headings) {
+    const name = key(heading);
+    occurrence.set(name, (occurrence.get(name) ?? 0) + 1);
+  }
+  const describe = (name: string) => {
+    const observed = evidence.get(key(name));
+    const fromApi = apiTypes.get(key(name));
+    return {
+      sourceTypes: [...(observed?.types ?? [])]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([type, rows]) => ({ type, rows })),
+      ambiguousRows: observed?.ambiguousRows ?? 0,
+      ...(fromApi && { apiTypes: fromApi }),
+    };
+  };
+  const columns: DatabaseColumnTypes['columns'] = headings.map(
+    (name, sourceIndex) => {
+      const field =
+        sourceIndex === 0
+          ? { id: 'name', type: 'name' }
+          : planned[sourceIndex - 1]!.field;
+      return {
+        name,
+        sourceIndex,
+        ...((occurrence.get(key(name)) ?? 0) > 1 && { ambiguousHeading: true }),
+        ...describe(name),
+        destination: { id: field.id, type: field.type },
+      };
+    }
+  );
+  for (const name of new Set([...evidence.keys(), ...apiTypes.keys()])) {
+    if (!occurrence.has(name)) columns.push({ name, ...describe(name) });
+  }
+  return {
+    source: { path: database.path },
+    destination: { id: database.id },
+    ...(api && {
+      notionApi: { databaseId: api.databaseId, fetchedAt: api.fetchedAt },
+    }),
+    columns,
+  };
+}
 
 export type PlanSummary = {
   rootId: string;
@@ -72,9 +197,25 @@ export type PlanSummary = {
   }[];
   blockedDocuments: number;
   warnings: string[];
+  fieldFallbacks: { path: string; name: string }[];
+  rowBodyDifferences: RowBodyDifference[];
+  ambiguousFolderParents: string[];
+  /** Parents taken from the Notion API instead of the archive layout. */
+  notionApiParents: number;
+  /** Items the API placed under a database; the archive decides those. */
+  notionApiDatabaseParents: number;
+  /** Pages the archive marks as rows that no database claimed. */
+  unclaimedRowPages: number;
+  /** Row bodies paired to a row by title alone, when that was allowed. */
+  titlePairedRows: number;
+  /** Row bodies bound to their row by the ID Notion holds for it. */
+  notionBoundRows: number;
 };
 
-function readCollections(fragment: DocumentFragment): Collection[] {
+function readCollections(
+  fragment: DocumentFragment,
+  source: string
+): Collection[] {
   const tables = Array.from(
     fragment.querySelectorAll('table.collection-content')
   );
@@ -89,14 +230,23 @@ function readCollections(fragment: DocumentFragment): Collection[] {
     !remainder.querySelector('img,video,audio,object,embed');
 
   return tables.flatMap((table, index) => {
-    const rows = Array.from(table.querySelectorAll('tr'));
+    const rows = Array.from(table.querySelectorAll('tr')).filter(
+      (row) => row.closest('table') === table
+    );
     if (rows.length === 0) return [];
+    const header = Array.from(rows[0]!.cells);
+    const spans = (cell: HTMLTableCellElement) =>
+      cell.rowSpan !== 1 || cell.colSpan !== 1;
+    const simpleHeader = !header.some(spans);
+    let rowGroup: HTMLElement | null = null;
+    let spanEnd = 0;
     return [
       {
         index,
         standalone,
         name: table.querySelector('caption')?.textContent?.trim() || '',
-        widths: Array.from(rows[0]!.querySelectorAll('th,td')).map((cell) => {
+        ownerId: notionId(table.closest('[id]')?.id ?? ''),
+        widths: header.map((cell) => {
           const value =
             cell
               .getAttribute('style')
@@ -105,37 +255,35 @@ function readCollections(fragment: DocumentFragment): Collection[] {
           const width = Number(value);
           return width >= 60 && width <= 1600 ? width : undefined;
         }),
-        rows: rows.map((row) => {
-          const titleCell = row.cells[0];
-          const titleLinks = titleCell?.querySelectorAll('a[href]');
-          const titleLink =
-            titleLinks?.length === 1 ? titleLinks[0] : undefined;
+        rows: rows.map((row, position) => {
+          if (row.parentElement !== rowGroup) {
+            rowGroup = row.parentElement;
+            spanEnd = 0;
+          }
+          const cells = Array.from(row.cells);
+          const aligned =
+            simpleHeader &&
+            position >= spanEnd &&
+            cells.length === header.length &&
+            !cells.some(spans);
+          for (const cell of cells) {
+            if (cell.rowSpan !== 1)
+              spanEnd = Math.max(
+                spanEnd,
+                cell.rowSpan === 0 ? Infinity : position + cell.rowSpan
+              );
+          }
           return {
-            values: Array.from(
-              row.querySelectorAll('th,td'),
-              (cell) => cell.textContent?.trim() ?? ''
-            ),
-            href:
-              row.querySelector('a[href]')?.getAttribute('href') ?? undefined,
-            titleHref:
-              titleLink &&
-              titleLink.textContent?.trim() === titleCell?.textContent?.trim()
-                ? (titleLink.getAttribute('href') ?? undefined)
-                : undefined,
+            values: cells.map((cell) => cell.textContent?.trim() ?? ''),
+            ...(aligned && {
+              evidence: cells.map((cell) => cellEvidence(cell, source)),
+            }),
+            notionId: notionId(row.id),
           };
         }),
       },
     ];
   });
-}
-
-function notionId(value: string) {
-  return value
-    .match(
-      /(?:^|[- \x2F])([0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i
-    )?.[1]
-    ?.replaceAll('-', '')
-    .toLowerCase();
 }
 
 function linkedNotionId(href: string) {
@@ -188,7 +336,10 @@ export async function buildPlan(
   workspaceId: string,
   parentId: string,
   rootName: string,
-  maxFileBytes?: number
+  maxFileBytes?: number,
+  notionParents?: ReadonlyMap<string, NotionParent>,
+  pairRowsByTitle = false,
+  notionRows?: RowsFile
 ): Promise<PlanSummary> {
   const dom = new JSDOM('');
   try {
@@ -199,7 +350,10 @@ export async function buildPlan(
       workspaceId,
       parentId,
       rootName,
-      maxFileBytes
+      maxFileBytes,
+      notionParents,
+      pairRowsByTitle,
+      notionRows
     );
   } finally {
     dom.window.close();
@@ -213,11 +367,14 @@ async function planWithDocument(
   workspaceId: string,
   parentId: string,
   rootName: string,
-  maxFileBytes?: number
+  maxFileBytes?: number,
+  notionParents?: ReadonlyMap<string, NotionParent>,
+  pairRowsByTitle = false,
+  notionRows?: RowsFile
 ): Promise<PlanSummary> {
   const rootId = generateId(IdType.Page);
   const warnings = new Set([
-    'Database values are text. The imported table uses the exported column and row order. Other views, filters, formulas, relations, permissions and history require separate review.',
+    'Typed fields use evidence from confirmed HTML rows. Other fields retain text. The imported table keeps the exported column and row order.',
   ]);
   const totals: PlanSummary = {
     rootId,
@@ -233,8 +390,17 @@ async function planWithDocument(
     oversizedFiles: [],
     blockedDocuments: 0,
     warnings: [],
+    fieldFallbacks: [],
+    rowBodyDifferences: [],
+    ambiguousFolderParents: [],
+    notionApiParents: 0,
+    notionApiDatabaseParents: 0,
+    unclaimedRowPages: 0,
+    titlePairedRows: 0,
+    notionBoundRows: 0,
   };
   const items = new Map<string, Item>();
+  const childPaths = new Map<string, string[]>();
   const explicitAttachments = new Set<string>();
   const oversizedPaths = new Set<string>();
 
@@ -243,38 +409,35 @@ async function planWithDocument(
     const text = await documentText(entry);
     for (const target of scanNotionAttachments(document, path, text))
       explicitAttachments.add(target);
-    const { title, fragment } = parseNotionDocument(document, path, text);
+    const { title, fragment, row, properties, ambiguousPropertyTypes } =
+      parseNotionDocument(document, path, text);
+    const children = readNotionChildPaths(fragment, path);
+    if (children.length) childPaths.set(path, children);
     items.set(path, {
       id: '',
       path,
       name: title,
       kind: 'page',
       html: path,
-      collections: readCollections(fragment),
+      row,
+      ...(properties.size && { properties }),
+      ...(ambiguousPropertyTypes.size && { ambiguousPropertyTypes }),
+      collections: readCollections(fragment, path),
     });
   }
   for (const path of explicitAttachments) items.delete(path);
 
   const byStem = new Map<string, Item | null>();
-  const rowBodies = new Map<string, Item[]>();
   const bodiesByNotionId = new Map<string, Item | null>();
   for (const item of items.values()) {
     const itemStem = stem(item.path);
     byStem.set(itemStem, byStem.has(itemStem) ? null : item);
-    const key = dir(item.path) + '\0' + cleanName(item.path);
-    const rows = rowBodies.get(key) ?? [];
-    rows.push(item);
-    rowBodies.set(key, rows);
     const id = notionId(itemStem);
     if (id) bodiesByNotionId.set(id, bodiesByNotionId.has(id) ? null : item);
   }
 
   const aliases = new Map<string, Item>();
-  const csvTables: {
-    path: string;
-    database: Item;
-    rows: Collection['rows'];
-  }[] = [];
+  const csvTables: CsvTable<Item>[] = [];
   for (const [path, entry] of archive) {
     if (!/\.csv$/i.test(path) || explicitAttachments.has(path)) continue;
     const main = path.replace(/_all\.csv$/i, '.csv');
@@ -306,78 +469,84 @@ async function planWithDocument(
     return id ? bodiesByNotionId.get(id) : undefined;
   }
 
-  // Resolve CSV claims before changing any page into a record. A title
-  // match alone cannot identify a body in a flat export. Null marks a
-  // contested body that must stay separate.
-  type Row = Collection['rows'][number];
-  const claims = new Map<Item, Row | null>();
-  for (const { path, database, rows } of csvTables) {
-    const columns = rows[0]?.values ?? [];
-    const bodyColumn = columns.indexOf('Body page');
-    const companion = database.collections?.find(
-      (table) =>
-        !!columns[0] &&
-        table.standalone &&
-        table.rows[0]?.values[0] === columns[0]
-    );
-    const companionLinks = new Map<string, string | undefined>();
-    for (const row of companion?.rows.slice(1) ?? []) {
-      const name = row.values[0]?.normalize('NFC') ?? '';
-      companionLinks.set(
-        name,
-        companionLinks.has(name) ? undefined : row.titleHref
-      );
-    }
-    const data = rows.slice(1);
-    const titleCounts = new Map<string, number>();
-    for (const row of data) {
-      const name = row.values[0]?.normalize('NFC') ?? '';
-      titleCounts.set(name, (titleCounts.get(name) ?? 0) + 1);
-    }
-    for (const row of data) {
-      const name = row.values[0]?.normalize('NFC') ?? '';
-      const folder = (rowBodies.get(stem(path) + '/\0' + name) ?? []).filter(
-        (item) => item.kind === 'page'
-      );
-      const folderBody = folder.length === 1 ? folder[0] : undefined;
-      const explicit = row.values[bodyColumn];
-      const companionHref =
-        name && titleCounts.get(name) === 1
-          ? companionLinks.get(name)
-          : undefined;
-      const reference = explicit
-        ? resolveBodyReference(path, explicit)
-        : companionHref && resolveBodyReference(database.path, companionHref);
-      const matched = reference || folderBody;
-      if (matched?.kind === 'page' && folderBody && matched !== folderBody) {
-        claims.set(folderBody, null);
-        claims.set(matched, null);
-        continue;
-      }
-      if (matched?.kind === 'page')
-        claims.set(matched, claims.has(matched) ? null : row);
-    }
+  const csvById = new Map<string, CsvTable<Item> | null>();
+  const idsByPath = new Map<string, string>();
+  for (const table of csvTables) {
+    const id =
+      archiveDatabaseId(table.path) ?? archiveDatabaseId(table.database.path);
+    if (!id) continue;
+    csvById.set(id, csvById.has(id) ? null : table);
+    idsByPath.set(table.database.path, id);
   }
-  const htmlRowBody = (source: string, row: Row, bodyColumn: number) =>
-    items.get(
-      localPath(source, row.href || row.values[bodyColumn] || '') ?? ''
-    );
-  // A separate HTML table can also claim the body. The companion table
-  // for a CSV has already contributed its links and is skipped here.
-  if (claims.size) {
-    for (const item of items.values()) {
-      if (item.kind === 'database') continue;
-      for (const table of item.collections ?? []) {
-        const bodyColumn = table.rows[0]?.values.indexOf('Body page') ?? -1;
-        for (const row of table.rows.slice(1)) {
-          const body = htmlRowBody(item.path, row, bodyColumn);
-          if (body && body !== item && claims.has(body)) claims.set(body, null);
-        }
-      }
+  const boundByDb = new Map<string, Map<string, CollectionRow>>();
+  function resolveApiRow(body: Item, difference: RowBodyDifference) {
+    const id = notionId(stem(body.path));
+    if (!id || bodiesByNotionId.get(id) !== body) return;
+    const parent = notionParents?.get(id);
+    const archiveOwner = difference.databasePath
+      ? idsByPath.get(difference.databasePath)
+      : undefined;
+    if (
+      parent &&
+      (parent.kind !== 'database' ||
+        (archiveOwner && archiveOwner !== parent.parent))
+    )
+      return null;
+    const owner = archiveOwner ?? parent?.parent;
+    if (!owner) return;
+    const source = notionRows?.databases[owner];
+    const table = csvById.get(owner);
+    if (!source) return;
+    if (
+      !table ||
+      (difference.databasePath &&
+        difference.databasePath !== table.database.path)
+    )
+      return null;
+    let bound = boundByDb.get(owner);
+    if (!bound) {
+      bound = bindRows(
+        source.rows,
+        table.rows.slice(1),
+        table.rows[0]?.values ?? []
+      );
+      boundByDb.set(owner, bound);
     }
+    const row = bound.get(id);
+    return row ? { row, table } : null;
   }
-  const csvBodies = new Map<Row, Item>();
-  for (const [body, row] of claims) if (row) csvBodies.set(row, body);
+  // Gather and resolve every body claim before changing any item to a record.
+  const folders = folderIndex(items);
+  const { bodies, references, differences, titled, notionBound } =
+    selectRowBodies(
+      items,
+      csvTables,
+      childPaths,
+      resolveBodyReference,
+      folders,
+      pairRowsByTitle,
+      notionRows && resolveApiRow
+    );
+  totals.rowBodyDifferences = differences;
+  totals.notionBoundRows = notionBound;
+  totals.titlePairedRows = titled;
+  if (titled)
+    warnings.add(
+      `Paired ${titled} row bodies to a row by title alone, as the run allows.`
+    );
+  const heldBodies = new Set(differences.map(({ path }) => path));
+  const unconfirmedOwners = differences.filter(
+    ({ code }) => code === 'row-body-owner-unconfirmed'
+  ).length;
+  const unconfirmedRows = differences.length - unconfirmedOwners;
+  if (unconfirmedOwners)
+    warnings.add(
+      `Retained ${unconfirmedOwners} separate row bodies whose owning database was unclear.`
+    );
+  if (unconfirmedRows)
+    warnings.add(
+      `Retained ${unconfirmedRows} separate row bodies whose exact CSV row was unclear.`
+    );
 
   let unpairedCsvRows = 0;
   function attachRows(
@@ -387,26 +556,20 @@ async function planWithDocument(
   ) {
     database.columns = rows[0]?.values ?? [];
     database.kind = 'database';
-    const bodyColumn = database.columns.indexOf('Body page');
     database.records = [];
     for (const [index, row] of rows.slice(1).entries()) {
-      const matched = csvPath
-        ? csvBodies.get(row)
-        : htmlRowBody(database.html ?? database.path, row, bodyColumn);
-      const item: Item =
-        matched?.kind === 'page' && (csvPath || !claims.has(matched))
-          ? matched
-          : {
-              id: '',
-              path: database.path + '#row-' + index,
-              kind: 'record',
-              name: row.values[0] || 'Untitled',
-            };
-      if (csvPath && matched !== item) unpairedCsvRows++;
-      if (matched && matched !== item)
-        warnings.add(
-          'A row body is linked more than once or is not an ordinary page. Its data row was preserved separately.'
-        );
+      const matched = bodies.get(row);
+      const item: Item = matched ?? {
+        id: '',
+        path: database.path + '#row-' + index,
+        kind: 'record',
+        name:
+          row.values[0] ||
+          items.get(references.get(row) ?? '')?.name ||
+          'Untitled',
+        linkedBody: references.get(row),
+      };
+      if (csvPath && !matched) unpairedCsvRows++;
       item.kind = 'record';
       item.name = row.values[0] || item.name;
       item.parent = database.path;
@@ -427,7 +590,7 @@ async function planWithDocument(
     if (item.kind === 'database') continue;
     for (const table of item.collections ?? []) {
       const database: Item =
-        table.standalone && item.kind === 'page'
+        table.standalone && item.kind === 'page' && !heldBodies.has(item.path)
           ? item
           : {
               id: '',
@@ -448,12 +611,8 @@ async function planWithDocument(
   }
 
   if (!items.size) throw new Error('No documents found in the archive.');
-  const structural = new Map(
-    [...items.values()]
-      .filter((item) => item.html === item.path)
-      .map((item) => [stem(item.path), item])
-  );
   const notionPages = new Map<string, Item>();
+  const ambiguousFolders = new Set<string>();
   for (const item of items.values()) {
     item.id = generateId(
       item.kind === 'page'
@@ -470,22 +629,13 @@ async function planWithDocument(
       notionPages.set(linkId, item);
     }
     if (!item.parent) {
-      for (
-        let prefix = dir(item.path);
-        prefix;
-        prefix = dir(prefix.slice(0, -1))
-      ) {
-        const candidate = structural.get(prefix.slice(0, -1));
-        if (!candidate || candidate === item) continue;
-        if (candidate.kind === 'database' && item.kind === 'page') {
-          warnings.add(
-            'An unmatched DB row body was retained as a separate page.'
-          );
-          continue;
-        }
-        item.parent = candidate.path;
-        break;
-      }
+      const candidate = exactFolderParent(item.path, folders);
+      if (candidate === null) ambiguousFolders.add(item.path);
+      else if (candidate?.kind === 'database')
+        warnings.add(
+          'An unmatched DB row body was retained as a separate page.'
+        );
+      else if (candidate) item.parent = candidate.path;
     }
   }
   for (const item of items.values()) {
@@ -494,7 +644,112 @@ async function planWithDocument(
   }
 
   const byPath = new Map([...items, ...aliases]);
-  const fieldIds = new Map<string, string[]>();
+  restoreNotionChildParents(childPaths, byPath, warnings);
+  // A harvested Notion parent is a statement from the workspace itself, so
+  // it outranks anything inferred from the archive layout. Only items the
+  // archive could not place are looked up, and only a page may adopt them:
+  // joining a database also decides a row's fields, which the archive owns.
+  for (const [notionId, item] of notionParents?.size ? notionPages : []) {
+    if (item.parent) continue;
+    // Walk up until the chain reaches something the archive also holds:
+    // a container may sit between the two without being exported.
+    const seen = new Set([notionId]);
+    let placed = notionParents!.get(notionId);
+    while (
+      placed?.parent &&
+      !seen.has(placed.parent) &&
+      !notionPages.has(placed.parent)
+    ) {
+      seen.add(placed.parent);
+      placed = notionParents!.get(placed.parent);
+    }
+    const owner = placed?.parent ? notionPages.get(placed.parent) : undefined;
+    if (!owner || owner.path === item.path) continue;
+    if (placed!.kind === 'database' || owner.kind !== 'page') {
+      // The row keeps its values in the archive, so the CSV pairing owns it.
+      totals.notionApiDatabaseParents++;
+      continue;
+    }
+    item.parent = owner.path;
+    totals.notionApiParents++;
+  }
+  const linked = new Map<string, Set<string>>();
+  for (const [source, targets] of childPaths) {
+    if (!items.has(source)) continue;
+    for (const path of targets) {
+      const target = byPath.get(path)?.path ?? path;
+      const parents = linked.get(target) ?? new Set<string>();
+      parents.add(source);
+      linked.set(target, parents);
+    }
+  }
+  const proposed = new Map<string, string>();
+  // Only use the immediate folder as a fallback. Never bypass an
+  // unmatched database or override a rejected child link.
+  for (const item of items.values()) {
+    if (item.parent || heldBodies.has(item.path)) continue;
+    const folder = dir(item.path).slice(0, -1);
+    if (!folder || folders.exact.has(folder)) continue;
+    const owner = folders.shortened.get(folder);
+    if (!owner || owner.kind === 'database') continue;
+    // A record may also contain a link-to-page block. Require agreement.
+    const sources = linked.get(item.path);
+    if (sources && (sources.size !== 1 || !sources.has(owner.path))) continue;
+    proposed.set(item.path, owner.path);
+  }
+  const cycles = cyclicPaths(
+    proposed.keys(),
+    (path) => items.get(path)?.parent ?? proposed.get(path)
+  );
+  for (const [child, parent] of proposed) {
+    if (cycles.has(child))
+      warnings.add('Skipped a cyclic Notion folder relationship.');
+    else items.get(child)!.parent = parent;
+  }
+  for (const item of items.values())
+    if (item.row && item.kind === 'page' && !item.parent)
+      totals.unclaimedRowPages++;
+  totals.ambiguousFolderParents = [...ambiguousFolders]
+    .filter((path) => !items.get(path)?.parent)
+    .sort();
+  const recordsById = new Map(
+    [...items.values()]
+      .filter(({ kind }) => kind === 'record')
+      .map((item) => [item.id, item])
+  );
+  const databaseFields = new Map<string, ReturnType<typeof planNotionFields>>();
+  const columnTypes: DatabaseColumnTypes[] = [];
+  for (const item of items.values()) {
+    if (item.kind !== 'database') continue;
+    const rows = (item.records ?? []).map((id) => recordsById.get(id)!);
+    const columns = planNotionFields(
+      item.columns ?? [],
+      rows,
+      warnings,
+      item.name,
+      (name) => totals.fieldFallbacks.push({ path: item.path, name })
+    );
+    databaseFields.set(item.path, columns);
+    const apiId = idsByPath.get(item.path) ?? archiveDatabaseId(item.path);
+    const apiSource =
+      apiId && csvById.get(apiId) !== null
+        ? notionRows?.databases[apiId]
+        : undefined;
+    columnTypes.push(
+      describeColumns(
+        item,
+        rows,
+        columns,
+        apiId && apiSource && notionRows
+          ? {
+              databaseId: apiId,
+              fetchedAt: notionRows.fetchedAt,
+              fields: apiSource.fields,
+            }
+          : undefined
+      )
+    );
+  }
   const visited = new Set<string>();
   const visiting = new Set<string>();
   const insert = db.prepare(
@@ -523,30 +778,15 @@ async function planWithDocument(
     const parentId = parent?.id ?? rootId;
 
     if (item.kind === 'database') {
-      const fields = [
-        'name',
-        ...(item.columns?.slice(1) ?? []).map(() => generateId(IdType.Field)),
-      ];
-      fieldIds.set(item.path, fields);
-      let index: string | null = null;
+      const columns = databaseFields.get(item.path)!;
+      const fields = ['name', ...columns.map(({ field }) => field.id)];
       add(item.id, item.path, {
         type: 'database',
         parentId,
         name: item.name,
         nameField: { name: item.columns?.[0] || 'Name' },
         fields: Object.fromEntries(
-          fields.slice(1).map((id, i) => {
-            index = generateFractionalIndex(index, null);
-            return [
-              id,
-              {
-                id,
-                type: 'text',
-                name: item.columns?.[i + 1] || 'Column ' + (i + 2),
-                index,
-              },
-            ];
-          })
+          columns.map(({ field }) => [field.id, field])
         ),
       });
       const view = viewFor(item, fields);
@@ -554,7 +794,7 @@ async function planWithDocument(
       totals.databases++;
       totals.tableViews++;
     } else {
-      const fields = parent ? (fieldIds.get(parent.path) ?? []) : [];
+      const columns = parent ? (databaseFields.get(parent.path) ?? []) : [];
       const attrs: NodeAttributes =
         item.kind === 'record'
           ? {
@@ -562,14 +802,7 @@ async function planWithDocument(
               name: item.name,
               parentId,
               databaseId: parentId,
-              fields: Object.fromEntries(
-                fields
-                  .slice(1)
-                  .map((id, index) => [
-                    id,
-                    { type: 'text', value: item.values?.[index + 1] ?? '' },
-                  ])
-              ),
+              fields: buildNotionRecordFields(columns, item),
             }
           : { type: 'page', name: item.name, parentId };
       const resolvePage = (base: string, href: string) =>
@@ -603,6 +836,22 @@ async function planWithDocument(
           content = [
             { type: 'paragraph', content: [{ type: 'text', text: value }] },
           ];
+        if (item.linkedBody)
+          content.push({
+            type: 'paragraph',
+            content: [
+              {
+                type: 'text',
+                text: 'Open original record',
+                marks: [
+                  {
+                    type: 'link',
+                    attrs: { href: 'import:' + item.linkedBody },
+                  },
+                ],
+              },
+            ],
+          });
       }
       const plannedFiles: {
         id: string;
@@ -716,6 +965,7 @@ async function planWithDocument(
         'Some document metadata cannot fit in a bounded API update. The plan is complete, and apply is blocked until those documents can be migrated without loss.'
       );
     totals.warnings = [...warnings];
+    putMeta(db, 'database-column-types', columnTypes);
     putMeta(db, 'summary', totals);
     db.exec('COMMIT');
     return totals;

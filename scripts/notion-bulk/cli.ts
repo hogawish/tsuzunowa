@@ -1,12 +1,24 @@
 import assert from 'node:assert/strict';
-import { readFile, realpath, stat } from 'node:fs/promises';
-import { isAbsolute } from 'node:path';
+import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 
 import { z } from 'zod/v4';
 
+import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
+
+import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
+
 import { withArchive, zipHash } from './archive';
 import { meta, putMeta, withCheckpoint } from './checkpoint';
-import { buildPlan, type PlanSummary } from './plan';
+import { deltaSchema, syncDelta } from './delta';
+import { enrichDatabase, enrichmentSchema } from './enrich';
+import {
+  harvestParents,
+  parentsFileSchema,
+  type NotionKind,
+} from './notion-parents';
+import { archiveDatabaseId, harvestRows, rowsFileSchema } from './notion-rows';
+import { buildPlan, type DatabaseColumnTypes, type PlanSummary } from './plan';
 import { applyPlan, progress, verifyPlan, withClient } from './transfer';
 
 const id = z.string().regex(/^[a-z0-9]+$/);
@@ -50,6 +62,12 @@ const configSchema = z.strictObject({
     .positive()
     .default(100 * 1024 ** 3),
   maxFileBytes: z.number().int().positive().optional(),
+  parents: z.string().refine(isAbsolute).optional(),
+  rows: z.string().refine(isAbsolute).optional(),
+  // A title is weak evidence; the run says whether this archive needs it.
+  pairRowsByTitle: z.boolean().default(false),
+  sync: deltaSchema.optional(),
+  enrichment: enrichmentSchema.optional(),
 });
 
 function write(value: unknown) {
@@ -64,8 +82,21 @@ async function main() {
   const deferUploadVerification = flags.includes(deferFlag);
   if (
     !path ||
-    !['plan', 'apply', 'status', 'verify'].includes(action ?? '') ||
+    ![
+      'plan',
+      'apply',
+      'status',
+      'verify',
+      'sync',
+      'harvest',
+      'enrich',
+    ].includes(action ?? '') ||
     (flags.length &&
+      !(
+        ['sync', 'enrich'].includes(action) &&
+        flags.length === 1 &&
+        flags[0] === '--dry-run'
+      ) &&
       !(
         action === 'apply' &&
         new Set(flags).size === flags.length &&
@@ -77,7 +108,7 @@ async function main() {
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification] [--dry-run]'
     );
   }
 
@@ -122,6 +153,10 @@ async function main() {
       ...originalSummary,
       largeDocuments: originalSummary.largeDocuments ?? [],
       oversizedFiles: originalSummary.oversizedFiles ?? [],
+      rowBodyDifferences: originalSummary.rowBodyDifferences ?? [],
+      fieldFallbacks: originalSummary.fieldFallbacks ?? [],
+      notionBoundRows: originalSummary.notionBoundRows ?? 0,
+      ambiguousFolderParents: originalSummary.ambiguousFolderParents ?? [],
       blockedDocuments: originalSummary.blockedDocuments ?? 0,
     };
     const saved = meta<typeof options>(db, 'binding');
@@ -140,14 +175,90 @@ async function main() {
         );
     }
 
+    const report = (
+      plan: PlanSummary,
+      phase: 'plan' | 'verify',
+      sha256: string
+    ) =>
+      writeMigrationReport(output, {
+        phase,
+        status:
+          phase === 'verify'
+            ? 'verified'
+            : plan.blockedDocuments
+              ? 'blocked'
+              : 'planned',
+        mode: 'zip',
+        runner: 'bulk',
+        source: { sha256 },
+        destination: {
+          workspaceId: target.workspaceId,
+          parentId: target.parentId,
+          ...(phase === 'verify' && { rootId: plan.rootId }),
+        },
+        counts: {
+          pages: plan.pages,
+          databases: plan.databases,
+          records: plan.records,
+          attachments: plan.attachments,
+        },
+        databaseColumnTypes: meta<DatabaseColumnTypes[]>(
+          db,
+          'database-column-types'
+        ),
+        rowBodyAssignments: {
+          notionApi: plan.notionBoundRows ?? 0,
+          title: plan.titlePairedRows ?? 0,
+        },
+        differences: [
+          ...plan.ambiguousFolderParents.map((path) => ({
+            code: 'folder-parent-ambiguous',
+            source: { path },
+          })),
+          ...plan.rowBodyDifferences.map(({ code, path, databasePath }) => ({
+            code,
+            source: { path },
+            ...(databasePath && { setting: databasePath }),
+          })),
+          ...plan.fieldFallbacks.map(({ path, name }) => ({
+            code: 'zip-field-kept-as-text',
+            source: { path },
+            setting: name,
+          })),
+          ...plan.oversizedFiles.map(({ path }) => ({
+            code: 'oversized-attachment',
+            source: { path },
+          })),
+          ...plan.largeDocuments
+            .filter(({ status }) => status === 'blocked')
+            .map(({ path }) => ({
+              code: 'blocked-document',
+              source: { path },
+            })),
+          ...plan.warnings.map((message) => ({ code: 'zip-warning', message })),
+        ],
+      });
+
     if (action === 'plan') {
-      if (summary)
+      if (summary) {
+        await report(summary, 'plan', options.sha256);
         return write({
           phase: 'planned',
           zipSha256: options.sha256,
           ...summary,
         });
+      }
       putMeta(db, 'binding', options);
+      // Parents harvested from Notion, when the workspace was still there.
+      const harvested = config.parents
+        ? parentsFileSchema.parse(
+            JSON.parse(await readFile(config.parents, 'utf8'))
+          )
+        : undefined;
+      const notionParents = new Map(Object.entries(harvested?.parents ?? {}));
+      const notionRows = config.rows
+        ? rowsFileSchema.parse(JSON.parse(await readFile(config.rows, 'utf8')))
+        : undefined;
       const result = await withArchive(zip, output, limits, (archive) =>
         buildPlan(
           db,
@@ -155,9 +266,13 @@ async function main() {
           target.workspaceId,
           target.parentId,
           title,
-          maxFileBytes
+          maxFileBytes,
+          notionParents,
+          config.pairRowsByTitle,
+          notionRows
         )
       );
+      await report(result, 'plan', options.sha256);
       return write({ phase: 'planned', zipSha256: options.sha256, ...result });
     }
 
@@ -169,6 +284,103 @@ async function main() {
         verification: meta(db, 'verification') ?? null,
       });
 
+    if (action === 'harvest') {
+      const token = process.env.NOTION_TOKEN;
+      assert(
+        token,
+        'Set NOTION_TOKEN to a Notion integration that can read the exported pages.'
+      );
+      // Only the items the archive could not place are worth asking about.
+      const ambiguous = new Set(summary!.ambiguousFolderParents);
+      const rows = db
+        .prepare('SELECT path, parent_id, attrs FROM nodes')
+        .all() as { path: string; parent_id: string; attrs: string }[];
+      const items = new Map<string, { id: string; kind: NotionKind }>();
+      for (const row of rows) {
+        if (row.parent_id !== summary!.rootId && !ambiguous.has(row.path))
+          continue;
+        const id = notionId(stem(row.path));
+        if (!id || items.has(id)) continue;
+        const kind: NotionKind =
+          (JSON.parse(row.attrs) as { type?: string }).type === 'database'
+            ? 'database'
+            : 'page';
+        items.set(id, { id, kind });
+      }
+      const harvested = await harvestParents({
+        items: [...items.values()],
+        token,
+        onProgress: (done, total) => {
+          if (done % 100 === 0 || done === total)
+            process.stderr.write(`Read ${done}/${total} Notion parents.\n`);
+        },
+      });
+      const file = join(output, 'notion-parents.json');
+      await writeFile(file, JSON.stringify(harvested, null, 2));
+
+      // A row body the archive could not place needs its database's rows:
+      // the row IDs are what tell the bodies apart, and a database answers
+      // for all of its rows at once.
+      const wanted = new Set<string>();
+      for (const difference of summary!.rowBodyDifferences ?? []) {
+        const owner = difference.databasePath
+          ? archiveDatabaseId(difference.databasePath)
+          : notionId(stem(difference.path));
+        if (!owner) continue;
+        const placed = difference.databasePath
+          ? owner
+          : harvested.parents[owner]?.kind === 'database'
+            ? harvested.parents[owner]!.parent
+            : undefined;
+        if (placed) wanted.add(placed);
+      }
+      const harvestedRows = await harvestRows({
+        databases: [...wanted],
+        token,
+        onProgress: (done: number, total: number) => {
+          if (done % 10 === 0 || done === total)
+            process.stderr.write(`Read ${done}/${total} Notion databases.\n`);
+        },
+      });
+      const rowsFile = join(output, 'notion-rows.json');
+      await writeFile(rowsFile, JSON.stringify(harvestedRows, null, 2));
+      return write({
+        phase: 'harvested',
+        file,
+        asked: items.size,
+        resolved: Object.keys(harvested.parents).length,
+        missing: harvested.missing.length,
+        rowsFile,
+        databasesAsked: wanted.size,
+        rowsRead: Object.values(harvestedRows.databases).reduce<number>(
+          (total, database) => total + database.rows.length,
+          0
+        ),
+        databasesMissing: harvestedRows.missing.length,
+      });
+    }
+
+    if (action === 'sync') {
+      const sync = config.sync;
+      assert(sync, 'Set sync in the ZIP run configuration.');
+      const result = await withClient(target, true, (client) =>
+        syncDelta(db, client, target, sync, output, flags.includes('--dry-run'))
+      );
+      if (!result.complete && !result.paused) process.exitCode = 2;
+      return write(result);
+    }
+
+    if (action === 'enrich') {
+      const enrichment = config.enrichment;
+      assert(enrichment, 'Set enrichment in the ZIP run configuration.');
+      const dryRun = flags.includes('--dry-run');
+      return write(
+        await withClient(target, !dryRun, (client) =>
+          enrichDatabase(db, client, target, enrichment, output, dryRun)
+        )
+      );
+    }
+
     assert(
       !summary!.blockedDocuments,
       'Some documents cannot be written within the API limit. Review the largeDocuments report from plan before applying.'
@@ -179,6 +391,7 @@ async function main() {
         verifyPlan(db, client, target, summary!.rootId)
       );
       putMeta(db, 'verification', verified);
+      await report(summary!, 'verify', saved!.sha256);
       return write({ phase: 'verified', rootId: summary!.rootId, ...verified });
     }
 

@@ -15,6 +15,15 @@ export const cleanName = (path: string) =>
 export const stem = (path: string) => path.replace(/\.(html?|md|csv)$/i, '');
 export const dir = (path: string) => path.slice(0, path.lastIndexOf('/') + 1);
 
+export function notionId(value: string) {
+  return value
+    .match(
+      /(?:^|[- \x2F])([0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$/i
+    )?.[1]
+    ?.replaceAll('-', '')
+    .toLowerCase();
+}
+
 // Archive paths never become filesystem paths. Reject aliases before unzip so
 // traversal, duplicate names and oversized entries cannot bypass the preview.
 export const archivePath = (path: string) => {
@@ -81,6 +90,60 @@ export function scanNotionAttachments(
   });
 }
 
+export type NotionRowProperty = {
+  type: string;
+  text: string;
+  tags: { name: string; color?: string }[];
+  date?: string;
+  checked?: boolean;
+};
+
+function readRowProperties(fragment: DocumentFragment) {
+  const properties = new Map<string, NotionRowProperty | null>();
+  const ambiguousPropertyTypes = new Map<string, Set<string>>();
+  for (const row of fragment.querySelectorAll<HTMLTableRowElement>(
+    'tr[class*="property-row-"]'
+  )) {
+    const heading = row.cells[0];
+    const cell = row.cells[1];
+    const name = heading?.textContent?.trim().normalize('NFC');
+    const type = Array.from(row.classList)
+      .find((name) => name.startsWith('property-row-'))
+      ?.slice('property-row-'.length);
+    if (!name || heading?.tagName !== 'TH' || !cell || !type) continue;
+    const previous = properties.get(name);
+    if (previous !== undefined) {
+      const types = ambiguousPropertyTypes.get(name) ?? new Set<string>();
+      if (previous) types.add(previous.type);
+      types.add(type);
+      ambiguousPropertyTypes.set(name, types);
+      properties.set(name, null);
+      continue;
+    }
+    const tags = Array.from(cell.querySelectorAll('.selected-value')).flatMap(
+      (tag) => {
+        const name = tag.textContent?.trim();
+        const color = Array.from(tag.classList)
+          .find((name) => name.startsWith('select-value-color-'))
+          ?.slice('select-value-color-'.length);
+        return name ? [{ name, color }] : [];
+      }
+    );
+    const on = Boolean(cell.querySelector('.checkbox-on'));
+    const off = Boolean(cell.querySelector('.checkbox-off'));
+    properties.set(name, {
+      type,
+      tags,
+      text: cell.textContent?.trim() ?? '',
+      date:
+        cell.querySelector('time[datetime]')?.getAttribute('datetime') ??
+        undefined,
+      checked: on === off ? undefined : on,
+    });
+  }
+  return { properties, ambiguousPropertyTypes };
+}
+
 export function parseNotionDocument(
   document: Document,
   path: string,
@@ -99,6 +162,13 @@ export function parseNotionDocument(
     template.content
       .querySelector('h1.page-title,header h1,title')
       ?.textContent?.trim() || cleanName(path);
+  // Notion writes a properties table only for a page that is a row of a
+  // database. A page outside a database cannot carry properties, so this
+  // marks the page as a row even when the archive loses the owning table.
+  const row = !!template.content.querySelector('table.properties');
+  const { properties, ambiguousPropertyTypes } = readRowProperties(
+    template.content
+  );
   const body =
     template.content.querySelector('.page-body,main,article') ??
     template.content;
@@ -117,14 +187,117 @@ export function parseNotionDocument(
     body.firstElementChild.remove();
   const fragment = document.createDocumentFragment();
   fragment.append(...Array.from(body.childNodes));
-  return { title, fragment };
+  return { title, fragment, row, properties, ambiguousPropertyTypes };
 }
 
 type NotionPageReference = {
   path: string;
   kind: 'page' | 'database' | 'record';
   parent?: string;
+  row?: boolean;
 };
+
+// A child's block ID equals the actual page ID. Ordinary links to pages
+// have their own block ID, including when they use the same figure class.
+export function readNotionChildPaths(body: DocumentFragment, path: string) {
+  const children = new Set<string>();
+  for (const figure of body.querySelectorAll('figure.link-to-page[id]')) {
+    const links = figure.querySelectorAll(':scope > a[href]');
+    if (links.length !== 1) continue;
+    const href = links[0]!.getAttribute('href')!;
+    if (/[?#]/.test(href)) continue;
+    const target = localPath(path, href);
+    if (
+      target &&
+      /\.(?:html?|md|csv)$/i.test(target) &&
+      notionId(stem(target)) === figure.id.replaceAll('-', '').toLowerCase()
+    ) {
+      children.add(target);
+    }
+  }
+  return [...children];
+}
+
+export function restoreNotionChildParents(
+  childPaths: ReadonlyMap<string, readonly string[]>,
+  byPath: ReadonlyMap<string, NotionPageReference>,
+  warnings: Set<string>
+) {
+  const parents = new Map<string, string | null>();
+  for (const [source, targets] of childPaths) {
+    if (byPath.get(source)?.kind !== 'page') continue;
+    for (const path of targets) {
+      const child = byPath.get(path);
+      if (
+        !child ||
+        child.path === source ||
+        child.parent ||
+        child.kind === 'record' ||
+        // A row belongs to its database, never to whoever links to it.
+        child.row
+      )
+        continue;
+      // A link-to-page block is also how Notion exports a plain reference
+      // to a page elsewhere in the workspace. An exported sub-page is
+      // written beside the page that owns it or below that folder, so a
+      // target in another branch of the archive is a reference, not a
+      // child. A flat export keeps every page in one folder and still
+      // relies on these links, so an equal folder stays eligible.
+      if (!dir(child.path).startsWith(dir(source))) continue;
+      const previous = parents.get(child.path);
+      if (previous === undefined || previous === source) {
+        parents.set(child.path, source);
+      } else {
+        parents.set(child.path, null);
+        warnings.add(
+          'A Notion page had conflicting parent links; it was kept at the import root.'
+        );
+      }
+    }
+  }
+
+  const checked = new Set<string>();
+  const parentOf = (path: string) =>
+    byPath.get(path)?.parent ?? parents.get(path);
+  for (const child of parents.keys()) {
+    const path = new Set<string>();
+    let current: string | null | undefined = child;
+    while (current && !checked.has(current) && !path.has(current)) {
+      path.add(current);
+      current = parentOf(current);
+    }
+    if (current && path.has(current)) {
+      // Drop inferred edges in the cycle. The archive's existing hierarchy
+      // and any incoming chain leading to it can still be imported.
+      let cycleNode = current;
+      do {
+        const next = parentOf(cycleNode)!;
+        parents.delete(cycleNode);
+        cycleNode = next;
+      } while (cycleNode !== current);
+      warnings.add('Circular Notion parent links were left as references.');
+    }
+    for (const item of path) checked.add(item);
+  }
+  for (const [child, parent] of parents) {
+    if (parent) byPath.get(child)!.parent = parent;
+  }
+
+  let sourceDirectory: string | undefined;
+  let rootCount = 0;
+  for (const [path, item] of byPath) {
+    if (path !== item.path || item.kind === 'record') continue;
+    const directory = dir(path);
+    if (sourceDirectory !== undefined && sourceDirectory !== directory) return;
+    sourceDirectory = directory;
+    if (!item.parent) rootCount++;
+  }
+  if (rootCount > 1) {
+    warnings.add(
+      `No subpage folders were found. ${rootCount} pages and databases will be placed directly under the import root. If they were nested in Notion, re-export with "Create folders for subpages" enabled.`
+    );
+  }
+}
 
 export function readNotionBlocks({
   document,
