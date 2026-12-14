@@ -221,12 +221,48 @@ export function readNotionChildPaths(body: DocumentFragment, path: string) {
   return [...children];
 }
 
+export const unresolvedNotionParentPage = {
+  path: '#unresolved-parents',
+  name: 'Notion — Parent unresolved',
+};
+
+export function unresolvedNotionParents(
+  items: Iterable<NotionPageReference>,
+  uncertain: ReadonlySet<string>,
+  confirmedRoots: ReadonlySet<string> = new Set()
+) {
+  const entries = Array.from(items);
+  if (entries.length === 0) return [];
+  const firstDirectory = dir(entries[0]!.path);
+  let exportRoot = firstDirectory;
+  let flat = true;
+  const roots: NotionPageReference[] = [];
+  for (const item of entries) {
+    const directory = dir(item.path);
+    if (directory !== firstDirectory) flat = false;
+    while (!directory.startsWith(exportRoot))
+      exportRoot = dir(exportRoot.slice(0, -1));
+    if (!item.parent && item.kind !== 'record') roots.push(item);
+  }
+  return roots
+    .filter(
+      ({ path }) =>
+        !confirmedRoots.has(path) &&
+        (uncertain.has(path) ||
+          dir(path) !== exportRoot ||
+          (flat && roots.length > 1))
+    )
+    .map(({ path }) => path)
+    .sort();
+}
+
 export function restoreNotionChildParents(
   childPaths: ReadonlyMap<string, readonly string[]>,
   byPath: ReadonlyMap<string, NotionPageReference>,
   warnings: Set<string>
 ) {
   const parents = new Map<string, string | null>();
+  const uncertain = new Set<string>();
   for (const [source, targets] of childPaths) {
     if (byPath.get(source)?.kind !== 'page') continue;
     for (const path of targets) {
@@ -252,8 +288,9 @@ export function restoreNotionChildParents(
         parents.set(child.path, source);
       } else {
         parents.set(child.path, null);
+        uncertain.add(child.path);
         warnings.add(
-          'A Notion page had conflicting parent links; it was kept at the import root.'
+          'A Notion page had conflicting parent links.'
         );
       }
     }
@@ -276,6 +313,7 @@ export function restoreNotionChildParents(
       do {
         const next = parentOf(cycleNode)!;
         parents.delete(cycleNode);
+        uncertain.add(cycleNode);
         cycleNode = next;
       } while (cycleNode !== current);
       warnings.add('Circular Notion parent links were left as references.');
@@ -286,20 +324,7 @@ export function restoreNotionChildParents(
     if (parent) byPath.get(child)!.parent = parent;
   }
 
-  let sourceDirectory: string | undefined;
-  let rootCount = 0;
-  for (const [path, item] of byPath) {
-    if (path !== item.path || item.kind === 'record') continue;
-    const directory = dir(path);
-    if (sourceDirectory !== undefined && sourceDirectory !== directory) return;
-    sourceDirectory = directory;
-    if (!item.parent) rootCount++;
-  }
-  if (rootCount > 1) {
-    warnings.add(
-      `No subpage folders were found. ${rootCount} pages and databases will be placed directly under the import root. If they were nested in Notion, re-export with "Create folders for subpages" enabled.`
-    );
-  }
+  return uncertain;
 }
 
 export function readNotionBlocks({

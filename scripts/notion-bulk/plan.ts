@@ -28,6 +28,8 @@ import {
   restoreNotionChildParents,
   scanNotionAttachments,
   stem,
+  unresolvedNotionParentPage,
+  unresolvedNotionParents,
 } from '../../packages/ui/src/lib/notion-import-html';
 import { documentText, type ArchiveFile } from './archive';
 import {
@@ -200,6 +202,7 @@ export type PlanSummary = {
   fieldFallbacks: { path: string; name: string }[];
   rowBodyDifferences: RowBodyDifference[];
   ambiguousFolderParents: string[];
+  unresolvedParents: string[];
   /** Parents taken from the Notion API instead of the archive layout. */
   notionApiParents: number;
   /** Items the API placed under a database; the archive decides those. */
@@ -393,6 +396,7 @@ async function planWithDocument(
     fieldFallbacks: [],
     rowBodyDifferences: [],
     ambiguousFolderParents: [],
+    unresolvedParents: [],
     notionApiParents: 0,
     notionApiDatabaseParents: 0,
     unclaimedRowPages: 0,
@@ -644,11 +648,10 @@ async function planWithDocument(
   }
 
   const byPath = new Map([...items, ...aliases]);
-  restoreNotionChildParents(childPaths, byPath, warnings);
-  // A harvested Notion parent is a statement from the workspace itself, so
-  // it outranks anything inferred from the archive layout. Only items the
-  // archive could not place are looked up, and only a page may adopt them:
-  // joining a database also decides a row's fields, which the archive owns.
+  const uncertain = restoreNotionChildParents(childPaths, byPath, warnings);
+  const harvestedParents = new Map<string, string>();
+  // For items the archive could not place, follow harvested Notion parents.
+  // Joining a database also decides a row's fields, which the archive owns.
   for (const [notionId, item] of notionParents?.size ? notionPages : []) {
     if (item.parent) continue;
     // Walk up until the chain reaches something the archive also holds:
@@ -670,8 +673,20 @@ async function planWithDocument(
       totals.notionApiDatabaseParents++;
       continue;
     }
-    item.parent = owner.path;
-    totals.notionApiParents++;
+    harvestedParents.set(item.path, owner.path);
+  }
+  const harvestedCycles = cyclicPaths(
+    harvestedParents.keys(),
+    (path) => items.get(path)?.parent ?? harvestedParents.get(path)
+  );
+  for (const [child, parent] of harvestedParents) {
+    if (harvestedCycles.has(child)) {
+      uncertain.add(child);
+      warnings.add('Circular Notion API parent relationships were ignored.');
+    } else {
+      items.get(child)!.parent = parent;
+      totals.notionApiParents++;
+    }
   }
   const linked = new Map<string, Set<string>>();
   for (const [source, targets] of childPaths) {
@@ -702,9 +717,10 @@ async function planWithDocument(
     (path) => items.get(path)?.parent ?? proposed.get(path)
   );
   for (const [child, parent] of proposed) {
-    if (cycles.has(child))
+    if (cycles.has(child)) {
+      uncertain.add(child);
       warnings.add('Skipped a cyclic Notion folder relationship.');
-    else items.get(child)!.parent = parent;
+    } else items.get(child)!.parent = parent;
   }
   for (const item of items.values())
     if (item.row && item.kind === 'page' && !item.parent)
@@ -712,6 +728,26 @@ async function planWithDocument(
   totals.ambiguousFolderParents = [...ambiguousFolders]
     .filter((path) => !items.get(path)?.parent)
     .sort();
+  for (const path of ambiguousFolders) uncertain.add(path);
+  for (const path of heldBodies) uncertain.add(path);
+  const confirmedRoots = new Set<string>();
+  for (const item of items.values()) {
+    const id = idsByPath.get(item.path) ?? notionId(stem(item.path));
+    const parent = id ? notionParents?.get(id) : undefined;
+    if (parent?.parent === null) confirmedRoots.add(item.path);
+    else if (item.row || parent?.parent) uncertain.add(item.path);
+  }
+  totals.unresolvedParents = unresolvedNotionParents(
+    items.values(),
+    uncertain,
+    confirmedRoots
+  );
+  const unresolved = new Set(totals.unresolvedParents);
+  const unresolvedId = unresolved.size ? generateId(IdType.Page) : rootId;
+  if (unresolved.size)
+    warnings.add(
+      `Items with unresolved parents go under "${unresolvedNotionParentPage.name}" (${unresolved.size} total).`
+    );
   const recordsById = new Map(
     [...items.values()]
       .filter(({ kind }) => kind === 'record')
@@ -775,7 +811,8 @@ async function planWithDocument(
     visiting.add(item.path);
     const parent = item.parent ? items.get(item.parent) : undefined;
     if (parent) await visit(parent);
-    const parentId = parent?.id ?? rootId;
+    const parentId =
+      parent?.id ?? (unresolved.has(item.path) ? unresolvedId : rootId);
 
     if (item.kind === 'database') {
       const columns = databaseFields.get(item.path)!;
@@ -959,6 +996,12 @@ async function planWithDocument(
   db.exec('BEGIN');
   try {
     add(rootId, '#root', { type: 'page', name: rootName, parentId });
+    if (unresolved.size)
+      add(unresolvedId, unresolvedNotionParentPage.path, {
+        type: 'page',
+        name: unresolvedNotionParentPage.name,
+        parentId: rootId,
+      });
     for (const item of items.values()) await visit(item);
     if (totals.blockedDocuments)
       warnings.add(

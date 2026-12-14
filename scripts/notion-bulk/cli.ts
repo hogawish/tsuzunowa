@@ -157,6 +157,7 @@ async function main() {
       fieldFallbacks: originalSummary.fieldFallbacks ?? [],
       notionBoundRows: originalSummary.notionBoundRows ?? 0,
       ambiguousFolderParents: originalSummary.ambiguousFolderParents ?? [],
+      unresolvedParents: originalSummary.unresolvedParents ?? [],
       blockedDocuments: originalSummary.blockedDocuments ?? 0,
     };
     const saved = meta<typeof options>(db, 'binding');
@@ -211,6 +212,10 @@ async function main() {
           title: plan.titlePairedRows ?? 0,
         },
         differences: [
+          ...plan.unresolvedParents.map((path) => ({
+            code: 'parent-unresolved',
+            source: { path },
+          })),
           ...plan.ambiguousFolderParents.map((path) => ({
             code: 'folder-parent-ambiguous',
             source: { path },
@@ -291,13 +296,16 @@ async function main() {
         'Set NOTION_TOKEN to a Notion integration that can read the exported pages.'
       );
       // Only the items the archive could not place are worth asking about.
-      const ambiguous = new Set(summary!.ambiguousFolderParents);
+      const unresolved = new Set([
+        ...summary!.unresolvedParents,
+        ...summary!.ambiguousFolderParents,
+      ]);
       const rows = db
         .prepare('SELECT path, parent_id, attrs FROM nodes')
         .all() as { path: string; parent_id: string; attrs: string }[];
       const items = new Map<string, { id: string; kind: NotionKind }>();
       for (const row of rows) {
-        if (row.parent_id !== summary!.rootId && !ambiguous.has(row.path))
+        if (row.parent_id !== summary!.rootId && !unresolved.has(row.path))
           continue;
         const id = notionId(stem(row.path));
         if (!id || items.has(id)) continue;

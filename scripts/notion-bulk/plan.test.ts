@@ -346,17 +346,19 @@ test('restores a flat ZIP page tree and leaves ambiguous or circular links as re
       const team = fetch(file('Team', '1'))!;
       const guide = fetch(file('Guide', '2'))!;
       const reference = fetch(file('Reference', '3'))!;
-      assert.equal(home.parent_id, summary.rootId);
+      const unresolved = fetch('#unresolved-parents')!;
+      assert.equal(unresolved.parent_id, summary.rootId);
+      assert.equal(home.parent_id, unresolved.id);
       assert.equal(team.parent_id, home.id);
       assert.equal(guide.parent_id, team.id);
-      assert.equal(reference.parent_id, summary.rootId);
+      assert.equal(reference.parent_id, unresolved.id);
       assert(body(team).includes('/workspaceid/' + reference.id));
       for (const [name, digit] of [
         ['Unclear', '4'],
         ['Loop A', '5'],
         ['Loop B', '6'],
       ] as const)
-        assert.equal(fetch(file(name, digit))!.parent_id, summary.rootId);
+        assert.equal(fetch(file(name, digit))!.parent_id, unresolved.id);
       assert(
         summary.warnings.some((warning) =>
           warning.includes('conflicting parent')
@@ -368,7 +370,7 @@ test('restores a flat ZIP page tree and leaves ambiguous or circular links as re
       assert(
         summary.warnings.some((warning) =>
           warning.includes(
-            '5 pages and databases will be placed directly under the import root'
+            'Notion — Parent unresolved" (5 total)'
           )
         )
       );
@@ -402,7 +404,8 @@ test('treats a link to another branch of the archive as a reference', async () =
       const agenda = fetch(`Meetings/${file('Agenda', '3')}`)!;
       const topic = fetch(`Meetings/Agenda/${file('Topic', '4')}`)!;
       // The cross-branch link must not adopt the page it points at.
-      assert.equal(scene.parent_id, summary.rootId);
+      assert.equal(scene.parent_id, fetch('#unresolved-parents')!.id);
+      assert(summary.unresolvedParents.includes(scene.path));
       // A link below the page's own folder still restores the parent.
       assert.equal(topic.parent_id, agenda.id);
     }
@@ -621,7 +624,8 @@ test('retains bodies when the owner or exact CSV row cannot be determined', asyn
       for (const path of [samePage, duplicatePage]) {
         const original = fetch(path)!;
         assert.equal(attributes(original).type, 'page');
-        assert.equal(original.parent_id, summary.rootId);
+        assert.equal(original.parent_id, fetch('#unresolved-parents')!.id);
+        assert(summary.unresolvedParents.includes(original.path));
       }
       assert(body(fetch(samePage)!).includes('Shared notes'));
       assert(body(fetch(duplicatePage)!).includes('Distinct notes'));
@@ -686,7 +690,8 @@ test('keeps related-column links, self links, and mutually nested table claims f
       for (const path of [firstPage, secondPage, selfPage, 'Reference.html']) {
         const original = fetch(path)!;
         assert.equal(attributes(original).type, 'page');
-        assert.equal(original.parent_id, summary.rootId);
+        assert.equal(original.parent_id, fetch('#unresolved-parents')!.id);
+        assert(summary.unresolvedParents.includes(original.path));
       }
       assert(body(fetch('Reference.html')!).includes('Ordinary related page'));
       assert.deepEqual(
@@ -1006,7 +1011,8 @@ test('restores ID-less folders, CSV bodies and children linked from records', as
       assert.equal(fetch(child)!.parent_id, fetch(row)!.id);
       assert.equal(fetch(plain)!.parent_id, fetch(top)!.id);
       assert.equal(fetch(linked)!.parent_id, fetch(top)!.id);
-      assert.equal(fetch(loose)!.parent_id, summary.rootId);
+      assert.equal(fetch(loose)!.parent_id, fetch('#unresolved-parents')!.id);
+      assert(summary.unresolvedParents.includes(loose));
     }
   );
 });
@@ -1032,7 +1038,8 @@ test('keeps ambiguous folders, duplicate rows and conflicting links unresolved',
     },
     (summary, fetch) => {
       for (const path of [child, row, ambiguous])
-        assert.equal(fetch(path)!.parent_id, summary.rootId);
+        assert.equal(fetch(path)!.parent_id, fetch('#unresolved-parents')!.id);
+      assert.deepEqual(summary.unresolvedParents, [child, row, ambiguous].sort());
       assert(fetch(db + '#row-0'));
       assert(fetch(db + '#row-1'));
       assert.deepEqual(summary.ambiguousFolderParents, [ambiguous]);
@@ -1066,7 +1073,7 @@ test('does not close a cycle or replace stronger child and row links', async () 
       assert.equal(fetch(inner)!.parent_id, fetch(top)!.id);
       assert.equal(fetch(child)!.parent_id, fetch(other)!.id);
       assert.equal(fetch(exact)!.parent_id, fetch(db)!.id);
-      assert.equal(fetch(row)!.parent_id, summary.rootId);
+      assert.equal(fetch(row)!.parent_id, fetch('#unresolved-parents')!.id);
       assert(!summary.warnings.some((w) => w.includes('cyclic Notion folder')));
     }
   );
@@ -1164,7 +1171,8 @@ test('defers hidden-column ties, title-only views and conflicting relations', as
       ...Object.fromEntries(paths.map((p) => [p, page('Body')])),
     },
     (summary, fetch) => {
-      for (const p of paths) assert.equal(fetch(p)!.parent_id, summary.rootId);
+      for (const p of paths)
+        assert.equal(fetch(p)!.parent_id, fetch('#unresolved-parents')!.id);
       assert.equal(
         summary.rowBodyDifferences.filter((d) => d.databasePath === csv).length,
         4
@@ -1199,7 +1207,7 @@ test('keeps view ownership ahead of a weaker folder match when the first column 
       (summary, fetch) => {
         assert.equal(fetch(real)!.parent_id, fetch(csv)!.id);
         assert.equal(fetch(other)!.parent_id, summary.rootId);
-        assert.equal(fetch(weak)!.parent_id, summary.rootId);
+        assert.equal(fetch(weak)!.parent_id, fetch('#unresolved-parents')!.id);
         assert.equal(summary.rowBodyDifferences.length, 0);
       },
       reverse
@@ -1237,7 +1245,7 @@ test('does not accept a relation suffix, an empty link, or unrelated external UR
       for (const r of rows)
         assert.equal(
           fetch(rowFile(r.cells[0]!, r.id))!.parent_id,
-          summary.rootId
+          fetch('#unresolved-parents')!.id
         );
       assert.equal(summary.rowBodyDifferences.length, 3);
     }
@@ -1262,7 +1270,7 @@ test('prefers a closer ID-less folder and stops at a database in mixed exports',
     },
     (summary, fetch) => {
       assert.equal(fetch(child)!.parent_id, fetch(inner)!.id);
-      assert.equal(fetch(loose)!.parent_id, summary.rootId);
+      assert.equal(fetch(loose)!.parent_id, fetch('#unresolved-parents')!.id);
       assert.equal(fetch(matched)!.parent_id, fetch(db)!.id);
       assert.equal(fetch(db)!.parent_id, fetch(prefix + '.html')!.id);
     }
@@ -1326,7 +1334,7 @@ test('requires independent folder and link evidence for title-only views', async
       (summary, fetch) => {
         assert.equal(fetch(paths[0]!)!.parent_id, fetch(csv)!.id);
         for (const path of paths.slice(1))
-          assert.equal(fetch(path)!.parent_id, summary.rootId);
+          assert.equal(fetch(path)!.parent_id, fetch('#unresolved-parents')!.id);
       },
       reverse
     );
@@ -1356,7 +1364,7 @@ test('matches exported line breaks without collapsing distinct strings', async (
       );
       assert.equal(
         fetch(rowFile('Single', rows[1]!.id))!.parent_id,
-        summary.rootId
+        fetch('#unresolved-parents')!.id
       );
     }
   );
@@ -1383,12 +1391,47 @@ test('a harvested Notion parent places what the archive could not', async () => 
       assert.equal(leaf.parent_id, middle.id);
       assert.equal(top.parent_id, summary.rootId);
       assert.equal(summary.notionApiParents, 2);
+      assert.deepEqual(summary.unresolvedParents, []);
+      assert.equal(fetch('#unresolved-parents'), undefined);
     },
     false,
     new Map<string, NotionParent>([
+      [id('1'), { parent: null, kind: 'page' }],
       [id('2'), { parent: id('1'), kind: 'page' }],
       [id('3'), { parent: id('9'), kind: 'page' }],
       [id('9'), { parent: id('2'), kind: 'page' }],
+    ])
+  );
+});
+
+test('separates confirmed top-level pages from unresolved parents in a flat ZIP', async () => {
+  const top = exported('Top', '1');
+  const unresolved = exported('Unresolved', '2');
+  const child = exported('Child', '3');
+  const missingParent = exported('Missing parent', '4');
+  await planZipRows(
+    {
+      [top]: page('Top'),
+      [unresolved]: page(childBlock(child, '3')),
+      [child]: page('Keep this child'),
+      [missingParent]: page('Parent was not exported'),
+    },
+    (summary, fetch, body) => {
+      const review = fetch('#unresolved-parents')!;
+      const unplaced = fetch(unresolved)!;
+      assert.equal(review.parent_id, summary.rootId);
+      assert.equal(fetch(top)!.parent_id, summary.rootId);
+      assert.equal(unplaced.parent_id, review.id);
+      assert.equal(fetch(missingParent)!.parent_id, review.id);
+      assert.equal(fetch(child)!.parent_id, unplaced.id);
+      assert(body(fetch(child)!).includes('Keep this child'));
+      assert.deepEqual(summary.unresolvedParents, [missingParent, unresolved]);
+      assert.equal(summary.pages, 4);
+    },
+    false,
+    new Map<string, NotionParent>([
+      ['1'.repeat(32), { parent: null, kind: 'page' }],
+      ['4'.repeat(32), { parent: '5'.repeat(32), kind: 'page' }],
     ])
   );
 });
@@ -1413,7 +1456,8 @@ test('a page with Notion properties is a row, so no link adopts it', async () =>
     (summary, fetch) => {
       const row = fetch(`Notes/${file('Row', '2')}`)!;
       // Without the properties table the link above would adopt it.
-      assert.equal(row.parent_id, summary.rootId);
+      assert.equal(row.parent_id, fetch('#unresolved-parents')!.id);
+      assert(summary.unresolvedParents.includes(row.path));
       assert.equal(summary.unclaimedRowPages, 1);
     }
   );
@@ -1441,7 +1485,7 @@ test('pairing by title fills a unique row and leaves repeats apart', async () =>
   };
   await planZipRows(files, (summary, fetch) => {
     for (const path of paths)
-      assert.equal(fetch(path)!.parent_id, summary.rootId);
+      assert.equal(fetch(path)!.parent_id, fetch('#unresolved-parents')!.id);
     assert.equal(summary.titlePairedRows, 0);
   });
   await planZipRows(
@@ -1449,7 +1493,7 @@ test('pairing by title fills a unique row and leaves repeats apart', async () =>
     (summary, fetch) => {
       assert.equal(fetch(paths[0]!)!.parent_id, fetch(csv)!.id);
       for (const path of paths.slice(1))
-        assert.equal(fetch(path)!.parent_id, summary.rootId);
+        assert.equal(fetch(path)!.parent_id, fetch('#unresolved-parents')!.id);
       assert.equal(summary.titlePairedRows, 1);
     },
     false,

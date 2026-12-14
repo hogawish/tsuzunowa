@@ -8,9 +8,14 @@ Notion connection and does not send the source to an AI service.
 
 Keep **Create folders for subpages** on when possible. In a flat HTML export,
 the importer can recover a parent when a child-page block identifies the
-exact exported page by its Notion ID. Pages whose ownership cannot be
-established remain under the import root. The plan reports how many items
-will land there when the export has no folder hierarchy.
+exact exported page by its Notion ID. Top-level items stay directly under
+the import root when the export layout or the Notion API identifies them
+as top-level. Items with unresolved parents go under the
+**Notion — Parent unresolved** page, with any confirmed children still
+under their original parent. A flat archive with several possible roots
+needs additional evidence to place them. The plan lists the affected paths
+in `unresolvedParents`. Use a new plan in an empty output directory to
+preview this layout for a previously planned ZIP.
 
 If the original Notion pages are still reachable, run `harvest` after a first
 `plan` with a read-only `NOTION_TOKEN`. It writes `notion-parents.json` for
@@ -110,7 +115,8 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
 - **Status** reports completed nodes, documents, and uploads between runs.
   **Verify** signs in again and checks the server's saved hierarchy, document
   blocks and links, database fields and records, attachment references, and
-  original attachment SHA-256 hashes. Its page count includes the import root.
+  original attachment SHA-256 hashes. Its page count includes the import root
+  and the parent review page if one was created.
 
 To pause, press Ctrl+C once and wait for the current operation to finish, or
 run `apply --max-operations=N` with the option after the run configuration to
@@ -304,7 +310,8 @@ If a Notion export omits trailing IDs from directory names, the planner
 checks the immediate directory against unambiguous sibling filenames.
 An exact folder path takes priority over a name inferred by stripping a
 Notion ID. Conflicts between candidates at the same priority are held for
-review and listed by path as `folder-parent-ambiguous` if still unresolved.
+review under **Notion — Parent unresolved** and listed by path as
+`folder-parent-ambiguous` if still unresolved.
 Explicit links and existing assignments take priority over the ID-less
 fallback. A CSV folder can
 supply a missing association only when both the row name and the body are

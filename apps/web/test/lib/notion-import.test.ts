@@ -187,14 +187,37 @@ it('creates native parent IDs from a flat HTML export without moving linked page
     workspaceId: 'ws',
     userId: 'user',
   });
-  expect(nodes.get('Home')?.parentId).toBe(root);
+  const unresolved = nodes.get('Notion — Parent unresolved');
+  expect(unresolved?.parentId).toBe(root);
+  expect(nodes.get('Home')?.parentId).toBe(unresolved?.id);
   expect(nodes.get('Team')?.parentId).toBe(nodes.get('Home')?.id);
   expect(nodes.get('Guide')?.parentId).toBe(nodes.get('Team')?.id);
-  expect(nodes.get('Reference')?.parentId).toBe(root);
+  expect(nodes.get('Reference')?.parentId).toBe(unresolved?.id);
   expect(plan.warnings).toContainEqual(
     expect.stringContaining(
-      '2 pages and databases will be placed directly under the import root'
+      'Notion — Parent unresolved" (2 total)'
     )
+  );
+});
+
+it('keeps an archive root separate from an unresolved subtree', () => {
+  const plan = previewNotionZip(
+    archive({
+      'Home.html': '<p>Top level</p>',
+      'Home/Guide.html': '<p>Known child</p>',
+      'Missing parent/Unplaced.html': '<p>Parent unknown</p>',
+      'Missing parent/Unplaced/Nested.html': '<p>Keep this child</p>',
+    })
+  );
+  const items = new Map(plan.items.map((item) => [item.path, item]));
+
+  expect(items.get('Home.html')?.parent).toBeUndefined();
+  expect(items.get('Home/Guide.html')?.parent).toBe('Home.html');
+  expect(items.get('Missing parent/Unplaced.html')?.parent).toBe(
+    '#unresolved-parents'
+  );
+  expect(items.get('Missing parent/Unplaced/Nested.html')?.parent).toBe(
+    'Missing parent/Unplaced.html'
   );
 });
 

@@ -104,7 +104,9 @@ try {
     const importButton = dialog.getByRole('button', { name: 'Import as new pages' });
     await importButton.or(dialog.getByRole('alert')).first().waitFor();
     if (await dialog.getByRole('alert').count()) throw new Error('The existing importer rejected the ZIP');
-    const countsText = await dialog.locator('p').filter({ hasText: /\d+ pages · \d+ databases/ }).innerText();
+    const overview = dialog.locator('p').filter({ hasText: /\d+ pages · \d+ databases/ });
+    const countsText = await overview.innerText();
+    const hierarchy = JSON.parse((await overview.getAttribute('data-notion-import-hierarchy')) ?? 'null');
     const [, pages, databases, rows, images, other = 0] = countsText.match(
       /(\d+) pages · (\d+) databases · (\d+) rows · (\d+) images(?: · (\d+) attachments)?/
     );
@@ -114,13 +116,14 @@ try {
       warningSample: warnings.slice(0, 2).map((text) => text.slice(0, 160)),
       pageLinks: { expected: prepared.plan.links.length, outsideZip: prepared.plan.unresolved.length } };
     if (action === 'plan') {
-      const plan = { selection, counts, warnings, linkPlan: prepared.plan };
+      const plan = { selection, counts, warnings, linkPlan: prepared.plan, ...(hierarchy && { hierarchy }) };
       await writeJson(planFile, plan);
       await reportZipMigration(plan);
       console.log(JSON.stringify(summary));
     } else {
       assert.deepEqual(counts, priorPlan.counts, 'Import preview differs from the plan');
       assert.deepEqual(warnings, priorPlan.warnings, 'Import warnings differ from the plan');
+      if (priorPlan.hierarchy) assert.deepEqual(hierarchy, priorPlan.hierarchy, 'Import hierarchy differs from the plan');
       // A pending receipt prevents duplicate writes after an ambiguous interruption.
       await writeJson(receiptFile, { selection, state: 'pending' }, { flag: 'wx' });
       await importButton.click();
@@ -172,6 +175,8 @@ async function reportZipMigration(plan, verification) {
     counts: { pages, databases, records: rows, attachments },
     differences: [
       ...plan.warnings.map((message) => ({ code: 'zip-warning', message })),
+      ...(plan.hierarchy ?? []).filter(({ parent }) => parent === '#unresolved-parents')
+        .map(({ file }) => difference('parent-unresolved', file)),
       ...plan.linkPlan.pages.flatMap(({ file, differences }) => differences.map((code) => difference(code, file))),
       ...plan.linkPlan.unresolved.map(({ from }) => difference('outside-zip', from)),
       ...missing.map(({ from }) => difference('missing-link', from)),
@@ -186,7 +191,7 @@ async function verifyImport(page, receipt, appBuild) {
   await page.getByText('Spaces', { exact: true }).first().waitFor();
   const { counts, countsMatch, danglingInternalLinks, internalLinks, details, imagePages } =
     await inspectTree(page, receipt.rootId);
-  const pageLinks = verifyPageLinks(priorPlan.linkPlan, receipt.rootId, details, internalLinks);
+  const pageLinks = verifyPageLinks(priorPlan.linkPlan, receipt.rootId, details, internalLinks, priorPlan.hierarchy);
   const summary = { root: rootUrl, serverReadback: true, counts, countsMatch, internalLinks: internalLinks.length,
     danglingInternalLinks, pageLinks: pageLinks.summary };
   const report = { summary, expectedCounts: priorPlan.counts, details, references: internalLinks,
@@ -231,7 +236,7 @@ async function waitForServer(page, rootId) {
       throw error;
     });
     if (report?.countsMatch && !report.danglingInternalLinks &&
-        !verifyPageLinks(priorPlan.linkPlan, rootId, report.details, report.internalLinks).missing.length) {
+        !verifyPageLinks(priorPlan.linkPlan, rootId, report.details, report.internalLinks, priorPlan.hierarchy).missing.length) {
       return true;
     }
     await new Promise((resolve) => setTimeout(resolve, 2000));
