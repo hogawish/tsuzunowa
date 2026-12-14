@@ -101,9 +101,10 @@ export type NotionRowProperty = {
 function readRowProperties(fragment: DocumentFragment) {
   const properties = new Map<string, NotionRowProperty | null>();
   const ambiguousPropertyTypes = new Map<string, Set<string>>();
-  for (const row of fragment.querySelectorAll<HTMLTableRowElement>(
+  const rows = fragment.querySelectorAll<HTMLTableRowElement>(
     'tr[class*="property-row-"]'
-  )) {
+  );
+  for (const row of Array.from(rows)) {
     const heading = row.cells[0];
     const cell = row.cells[1];
     const name = heading?.textContent?.trim().normalize('NFC');
@@ -201,7 +202,9 @@ type NotionPageReference = {
 // have their own block ID, including when they use the same figure class.
 export function readNotionChildPaths(body: DocumentFragment, path: string) {
   const children = new Set<string>();
-  for (const figure of body.querySelectorAll('figure.link-to-page[id]')) {
+  for (const figure of Array.from(
+    body.querySelectorAll('figure.link-to-page[id]')
+  )) {
     const links = figure.querySelectorAll(':scope > a[href]');
     if (links.length !== 1) continue;
     const href = links[0]!.getAttribute('href')!;
