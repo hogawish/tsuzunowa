@@ -8,6 +8,18 @@ interface SaveDialogOptions {
 }
 
 export interface ColanodeWindowApi {
+  markRenderStage?: (
+    stage:
+      | 'provider-mounted'
+      | 'preload-start'
+      | 'preload-end'
+      | 'provider-timeout'
+      | 'provider-error'
+      | 'document-loading'
+      | 'document-read-error'
+      | 'document-ready'
+      | 'editor-commit'
+  ) => void;
   init: () => Promise<AppInitOutput>;
   reset: () => Promise<void>;
   executeMutation: <T extends MutationInput>(

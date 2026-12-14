@@ -62,6 +62,16 @@ const OpenDocument = ({
     documentStateQuery.isPending ||
     documentUpdatesQuery.isPending ||
     (node.hasDocument && !state && updates.length === 0);
+  useEffect(() => {
+    window.colanode?.markRenderStage?.(
+      readFailed
+        ? 'document-read-error'
+        : loading
+          ? 'document-loading'
+          : 'document-ready'
+    );
+  }, [loading, readFailed]);
+
   const pending = outboxQuery.data === true;
   let status: SyncIndicatorState | null = null;
   if (!online && pending) {

@@ -505,6 +505,10 @@ export const DocumentEditor = ({
   }, [debouncedSave, isWeb]);
 
   useEffect(() => {
+    if (editor) window.colanode?.markRenderStage?.('editor-commit');
+  }, [editor]);
+
+  useEffect(() => {
     if (!editor) {
       return;
     }
