@@ -1458,12 +1458,26 @@ test('pairing by title fills a unique row and leaves repeats apart', async () =>
   );
 });
 
-test('reconstructs both columns from a ZIP checkpoint and keeps a child link in its original column', async () => {
+function checkpointChildren(body: string) {
+  const { blocks } = JSON.parse(body) as {
+    blocks: Record<string, import('@colanode/core').Block>;
+  };
+  return (parentId: string) =>
+    Object.values(blocks)
+      .filter((block) => block.parentId === parentId)
+      .sort((a, b) => (a.index < b.index ? -1 : a.index > b.index ? 1 : 0));
+}
+
+test('keeps nested two-column layouts and a child link in the original column', async () => {
   await planZipRows(
     {
       'Page.html': page(
         '<div class="column-list">' +
-          '<div class="column"><h2>Left heading</h2><p>Left body</p></div>' +
+          '<div class="column"><h2>Left heading</h2>' +
+          '<div class="column-list">' +
+          '<div class="column"><p>Inner left</p></div>' +
+          '<div class="column"><p>Inner right</p></div>' +
+          '</div><p>Left body</p></div>' +
           '<div class="column"><p>Right <a href="Page/Child.html">child</a></p></div>' +
           '</div>'
       ),
@@ -1472,24 +1486,62 @@ test('reconstructs both columns from a ZIP checkpoint and keeps a child link in 
     (_summary, fetch, body) => {
       const source = fetch('Page.html')!;
       const child = fetch('Page/Child.html')!;
-      const { blocks } = JSON.parse(body(source)) as {
-        blocks: Record<string, import('@colanode/core').Block>;
-      };
-      const children = (parentId: string) =>
-        Object.values(blocks)
-          .filter((block) => block.parentId === parentId)
-          .sort((a, b) => (a.index < b.index ? -1 : 1));
+      const children = checkpointChildren(body(source));
       const [layout] = children(source.id);
       assert.equal(layout?.type, 'columnList');
-      const [left, right] = children(layout.id);
-      assert.equal(left?.type, 'column');
-      assert.equal(right?.type, 'column');
+      const outer = children(layout.id);
       assert.deepEqual(
-        children(left.id).map((block) => block.content?.[0]?.text),
-        ['Left heading', 'Left body']
+        outer.map((block) => block.type),
+        ['column', 'column']
       );
-      const link = children(right.id)[0]?.content?.[1]?.marks?.[0];
-      assert.equal(link?.attrs?.href, '/workspaceid/' + child.id);
+      const [heading, nested, tail] = children(outer[0]!.id);
+      assert.equal(heading?.content?.[0]?.text, 'Left heading');
+      assert.equal(nested?.type, 'columnList');
+      assert.equal(tail?.content?.[0]?.text, 'Left body');
+      const inner = children(nested.id);
+      assert.deepEqual(
+        inner.map((block) => block.type),
+        ['column', 'column']
+      );
+      assert.deepEqual(
+        inner.map((column) => children(column.id)[0]?.content?.[0]?.text),
+        ['Inner left', 'Inner right']
+      );
+      const [right] = children(outer[1]!.id);
+      assert.equal(right?.content?.[0]?.text, 'Right ');
+      assert.equal(
+        right.content?.[1]?.marks?.[0]?.attrs?.href,
+        '/workspaceid/' + child.id
+      );
+    }
+  );
+});
+
+test('keeps three columns in source order', async () => {
+  await planZipRows(
+    {
+      'Three.html': page(
+        '<div data-type="column_list">' +
+          '<div data-type="column"><p>First</p></div>' +
+          '<div data-type="column"><p>Second</p></div>' +
+          '<div data-type="column"><p>Third</p></div>' +
+          '</div>'
+      ),
+    },
+    (_summary, fetch, body) => {
+      const source = fetch('Three.html')!;
+      const children = checkpointChildren(body(source));
+      const [layout] = children(source.id);
+      assert.equal(layout?.type, 'columnList');
+      const columns = children(layout.id);
+      assert.deepEqual(
+        columns.map((block) => block.type),
+        ['column', 'column', 'column']
+      );
+      assert.deepEqual(
+        columns.map((column) => children(column.id)[0]?.content?.[0]?.text),
+        ['First', 'Second', 'Third']
+      );
     }
   );
 });

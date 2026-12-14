@@ -208,6 +208,23 @@ native databases and rows, and relative or identifiable Notion links that
 point to pages included in the export. Missing local references are reported;
 Notion links outside the export keep their original URL when present.
 
+### Check page columns before applying a plan
+
+Open a representative page with nested columns and another with three
+columns in a test import. Check that text stays in reading order and that
+links open the right pages from their original columns. The editor uses
+equal widths and stacks columns when their container is 480 px wide or
+narrower. Widen the container before diagnosing a missing layout.
+
+The ZIP planner writes page columns into the document body. If an older
+plan flattened a layout, upgrading the editor or running database
+enrichment cannot restore it. Generate a fresh plan in a separate output
+directory and compare it with the original checkpoint. For pages already
+imported, check for subsequent edits before attempting a repair. Applying
+a fresh import can create duplicate pages.
+
+### Database fields and views
+
 Each database gets a native **table** view with the exported column and row
 order and any supported pixel widths from HTML. Properties with usable evidence
 from a confirmed HTML row can retain types such as multi-select, select, number,
