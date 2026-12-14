@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { installRenderDiagnostics } from '../../src/lib/render-diagnostics';
 
@@ -28,13 +28,20 @@ const deferred = <T>() => {
   return { promise, resolve, reject };
 };
 
+beforeEach(() => {
+  const values = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+  });
+});
+
 afterEach(() => {
   diagnostics?.dispose();
   diagnostics = undefined;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
-  window.localStorage.removeItem(storageKey);
   document.getElementById('root')?.remove();
 });
 
@@ -57,7 +64,7 @@ describe('render diagnostics', () => {
   });
 
   it('keeps diagnostics off when localStorage is unavailable', () => {
-    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+    vi.spyOn(window.localStorage, 'getItem').mockImplementation(() => {
       throw new DOMException('Storage unavailable', 'SecurityError');
     });
 
