@@ -5,6 +5,7 @@ import { hasNodeRole } from '@colanode/core';
 import { ChannelContainer } from '@colanode/ui/components/channels/channel-container';
 import { ChatContainer } from '@colanode/ui/components/chats/chat-container';
 import { DatabaseContainer } from '@colanode/ui/components/databases/database-container';
+import { DocumentHistoryDialog } from '@colanode/ui/components/documents/document-history-dialog';
 import { FileContainer } from '@colanode/ui/components/files/file-container';
 import { FolderContainer } from '@colanode/ui/components/folders/folder-container';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
@@ -54,10 +55,14 @@ const NodeContent = ({ type, onFullscreen }: NodeContentProps) => {
           {(data.node.type === 'page' || data.node.type === 'record') &&
             !data.node.publicationId &&
             hasNodeRole(data.role, 'editor') && (
-              <ContentReviewDialog
-                nodeId={data.node.id}
-                rootId={data.node.rootId}
-              />
+              <ContentReviewDialog nodeId={id} rootId={rootId} />
+            )}
+          {(data.node.type === 'page' || data.node.type === 'record') &&
+            !data.node.publicationId &&
+            (hasNodeRole(data.role, 'editor') ||
+              (data.node.type === 'record' &&
+                data.node.createdBy === userId)) && (
+              <DocumentHistoryDialog key={id} nodeId={id} />
             )}
           <NodeSettings
             node={data.node}

@@ -11,17 +11,17 @@ import { AppService } from '@colanode/client/services/app-service';
 import { AccountListQueryHandler } from './accounts/accounts-list';
 import { CreationCapabilityQueryHandler } from './accounts/creation-capabilities';
 import { WorkspaceCreationGrantsQueryHandler } from './accounts/workspace-creation-grants';
-import { SpaceCreationPolicyQueryHandler } from './workspaces/space-creation-policy';
 import { MetadataListQueryHandler } from './apps/metadata-list';
 import { TabsListQueryHandler } from './apps/tabs-list';
 import { AvatarGetQueryHandler } from './avatars/avatar-get';
+import { BodySearchQueryHandler } from './documents/body-search';
+import { DocumentGetQueryHandler } from './documents/document-get';
+import { DocumentHistoryQueryHandler } from './documents/document-history';
+import { DocumentOutboxGetQueryHandler } from './documents/document-outbox-get';
 import {
   ConnectionQueryHandler,
   DocumentPresenceQueryHandler,
 } from './documents/document-presence';
-import { BodySearchQueryHandler } from './documents/body-search';
-import { DocumentGetQueryHandler } from './documents/document-get';
-import { DocumentOutboxGetQueryHandler } from './documents/document-outbox-get';
 import { DocumentStateGetQueryHandler } from './documents/document-state-get';
 import { DocumentUpdatesListQueryHandler } from './documents/document-update-list';
 import { EmojiCategoryListQueryHandler } from './emojis/emoji-category-list';
@@ -49,11 +49,12 @@ import { RecordSearchQueryHandler } from './records/record-search';
 import { ServerListQueryHandler } from './servers/server-list';
 import { UserListQueryHandler } from './users/user-list';
 import { UserSearchQueryHandler } from './users/user-search';
-import { WorkspaceListQueryHandler } from './workspaces/workspace-list';
+import { SpaceCreationPolicyQueryHandler } from './workspaces/space-creation-policy';
 import {
   WorkspaceBrowseQueryHandler,
   WorkspaceReadModeQueryHandler,
 } from './workspaces/workspace-browse';
+import { WorkspaceListQueryHandler } from './workspaces/workspace-list';
 import { WorkspaceRootHeadersQueryHandler } from './workspaces/workspace-root-headers';
 
 export type QueryHandlerMap = {
@@ -98,6 +99,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'workspace.connection': new ConnectionQueryHandler(app),
     'document.presence': new DocumentPresenceQueryHandler(app),
     'body.search': new BodySearchQueryHandler(app),
+    'document.history': new DocumentHistoryQueryHandler(app),
     'document.state.get': new DocumentStateGetQueryHandler(app),
     'document.outbox.get': new DocumentOutboxGetQueryHandler(app),
     'document.updates.list': new DocumentUpdatesListQueryHandler(app),
