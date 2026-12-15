@@ -50,24 +50,27 @@ const build = () => {
   return { database, post, nodes: new NodeService(workspace) };
 };
 
-const update = (
-  nodeId: string,
-  rootId: string,
-  revision: string,
-  name: string
-) => {
+// One document per node, so a later update is a real continuation of the
+// earlier one rather than a second opinion about the same field.
+const writer = (nodeId: string, rootId: string) => {
   const ydoc = new YDoc();
-  ydoc.update(pageAttributesSchema, { type: 'page', name, parentId: rootId });
-  return {
-    id: generateId(IdType.Update),
-    nodeId,
-    rootId,
-    workspaceId: 'workspace',
-    createdBy: 'author',
-    createdAt: '2026-12-15T00:00:00.000Z',
-    revision,
-    data: encodeState(ydoc.getState()),
-    mergedUpdates: null,
+  return (revision: string, name: string) => {
+    const delta = ydoc.update(pageAttributesSchema, {
+      type: 'page',
+      name,
+      parentId: rootId,
+    });
+    return {
+      id: generateId(IdType.Update),
+      nodeId,
+      rootId,
+      workspaceId: 'workspace',
+      createdBy: 'author',
+      createdAt: '2026-12-15T00:00:00.000Z',
+      revision,
+      data: encodeState(delta!),
+      mergedUpdates: null,
+    };
   };
 };
 
@@ -85,9 +88,10 @@ it('asks only for what this device is missing, and applies it', async () => {
 
   const rootId = generateId(IdType.Space);
   const nodeId = generateId(IdType.Page);
-  await nodes.syncServerNodeUpdate(update(nodeId, rootId, '1', 'first'));
+  const write = writer(nodeId, rootId);
+  await nodes.syncServerNodeUpdate(write('1', 'first'));
 
-  const later = update(nodeId, rootId, '2', 'second');
+  const later = write('2', 'second');
   post.mockReturnValue({ json: async () => ({ updates: [later] }) });
 
   await nodes.catchUpNodes([nodeId]);
@@ -115,7 +119,7 @@ it('asks from the start for a node this device does not hold', async () => {
   const rootId = generateId(IdType.Space);
   const nodeId = generateId(IdType.Page);
   post.mockReturnValue({
-    json: async () => ({ updates: [update(nodeId, rootId, '7', 'arrived')] }),
+    json: async () => ({ updates: [writer(nodeId, rootId)('7', 'arrived')] }),
   });
 
   await nodes.catchUpNodes([nodeId]);
@@ -137,7 +141,7 @@ it('leaves the node to the stream when the server cannot be reached', async () =
 
   const rootId = generateId(IdType.Space);
   const nodeId = generateId(IdType.Page);
-  await nodes.syncServerNodeUpdate(update(nodeId, rootId, '1', 'first'));
+  await nodes.syncServerNodeUpdate(writer(nodeId, rootId)('1', 'first'));
   post.mockImplementation(() => {
     throw new Error('Synthetic network failure');
   });
