@@ -369,9 +369,7 @@ test('restores a flat ZIP page tree and leaves ambiguous or circular links as re
       );
       assert(
         summary.warnings.some((warning) =>
-          warning.includes(
-            'Notion — Parent unresolved" (5 total)'
-          )
+          warning.includes('Notion — Parent unresolved" (5 total)')
         )
       );
     }
@@ -394,9 +392,7 @@ test('treats a link to another branch of the archive as a reference', async () =
       ),
       [`Scenes/${file('Scene', '2')}`]: page('<p>Scene body</p>'),
       // A real sub-page is written below the folder of the page above it.
-      [`Meetings/${file('Agenda', '3')}`]: page(
-        link('Agenda/', 'Topic', '4')
-      ),
+      [`Meetings/${file('Agenda', '3')}`]: page(link('Agenda/', 'Topic', '4')),
       [`Meetings/Agenda/${file('Topic', '4')}`]: page('<p>Topic body</p>'),
     },
     (summary, fetch) => {
@@ -1039,7 +1035,10 @@ test('keeps ambiguous folders, duplicate rows and conflicting links unresolved',
     (summary, fetch) => {
       for (const path of [child, row, ambiguous])
         assert.equal(fetch(path)!.parent_id, fetch('#unresolved-parents')!.id);
-      assert.deepEqual(summary.unresolvedParents, [child, row, ambiguous].sort());
+      assert.deepEqual(
+        summary.unresolvedParents,
+        [child, row, ambiguous].sort()
+      );
       assert(fetch(db + '#row-0'));
       assert(fetch(db + '#row-1'));
       assert.deepEqual(summary.ambiguousFolderParents, [ambiguous]);
@@ -1334,7 +1333,10 @@ test('requires independent folder and link evidence for title-only views', async
       (summary, fetch) => {
         assert.equal(fetch(paths[0]!)!.parent_id, fetch(csv)!.id);
         for (const path of paths.slice(1))
-          assert.equal(fetch(path)!.parent_id, fetch('#unresolved-parents')!.id);
+          assert.equal(
+            fetch(path)!.parent_id,
+            fetch('#unresolved-parents')!.id
+          );
       },
       reverse
     );
@@ -1586,6 +1588,34 @@ test('keeps three columns in source order', async () => {
         columns.map((column) => children(column.id)[0]?.content?.[0]?.text),
         ['First', 'Second', 'Third']
       );
+    }
+  );
+});
+
+test('an inline database keeps the ID the archive marks it with', async () => {
+  const owner = '0d782403-3bcd-4f9a-9771-57a0dcd70205';
+  await planZipRows(
+    {
+      'Notes.html': page(
+        '<p>Why the studio keeps keys</p>' +
+          '<div id="' +
+          owner +
+          '"><table class="collection-content">' +
+          '<tr><th>Name</th><th>Status</th></tr>' +
+          '<tr><td>Front door</td><td>Open</td></tr></table></div>'
+      ),
+    },
+    (_summary, fetch) => {
+      const page = fetch('Notes.html')!;
+      // The page holds prose of its own, so the database is a node beside it
+      // and its path carries no Notion ID.
+      const database = fetch('Notes.html#inline-db-0')!;
+      assert.equal(attributes(database).type, 'database');
+      // Stored the way the rest of the plan spells a Notion ID.
+      assert.equal(database.source_id, owner.replaceAll('-', ''));
+      // The page it sits in is not a database and claims no source of its own.
+      assert.equal(attributes(page).type, 'page');
+      assert.equal(page.source_id, null);
     }
   );
 });

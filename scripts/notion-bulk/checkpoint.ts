@@ -10,6 +10,8 @@ export type PlannedNode = {
   parent_id: string;
   attrs: string;
   created: number;
+  /** The Notion ID the node was planned from, when the path does not carry one. */
+  source_id: string | null;
 };
 
 export type BodyMutation = Extract<Mutation, { type: 'document.update' }>;
@@ -83,6 +85,16 @@ export async function withCheckpoint<T>(
         UPDATE files SET upload_started=1
           WHERE rowid=(SELECT rowid FROM files WHERE hash IS NULL ORDER BY rowid LIMIT 1);
         PRAGMA user_version = 3;
+        COMMIT;
+      `);
+    }
+    if (user_version === 0 || user_version === 2 || user_version === 3) {
+      // An inline database has no ID in its path: keep the one the archive
+      // marked it with, so a later enrichment can find it in Notion.
+      db.exec(`
+        BEGIN;
+        ALTER TABLE nodes ADD COLUMN source_id TEXT;
+        PRAGMA user_version = 4;
         COMMIT;
       `);
     }

@@ -66,6 +66,8 @@ type Item = NotionImportRow & {
   html?: string;
   collections?: Collection[];
   inline?: Map<number, string>;
+  /** The ID the archive marks this database with, for paths that carry none. */
+  sourceId?: string;
   columns?: string[];
   widths?: (number | undefined)[];
   records?: string[];
@@ -606,6 +608,7 @@ async function planWithDocument(
             };
       attachRows(database, table.rows);
       database.widths = table.widths;
+      if (table.ownerId) database.sourceId = table.ownerId;
       if (database !== item) {
         items.set(database.path, database);
         item.inline ??= new Map();
@@ -789,7 +792,7 @@ async function planWithDocument(
   const visited = new Set<string>();
   const visiting = new Set<string>();
   const insert = db.prepare(
-    'INSERT INTO nodes(id, path, parent_id, attrs) VALUES (?, ?, ?, ?)'
+    'INSERT INTO nodes(id, path, parent_id, attrs, source_id) VALUES (?, ?, ?, ?, ?)'
   );
   const insertFile = db.prepare(
     'INSERT INTO files(id, owner, path, size) VALUES (?, ?, ?, ?)'
@@ -798,10 +801,21 @@ async function planWithDocument(
   const insertBody = db.prepare(
     'INSERT INTO body_updates(node_id, position, payload) VALUES (?, ?, ?)'
   );
-  const add = (id: string, path: string, attrs: NodeAttributes) => {
+  const add = (
+    id: string,
+    path: string,
+    attrs: NodeAttributes,
+    sourceId?: string
+  ) => {
     if (!('parentId' in attrs) || !attrs.parentId)
       throw new Error('Invalid planned parent.');
-    insert.run(id, path, attrs.parentId, JSON.stringify(attrs));
+    insert.run(
+      id,
+      path,
+      attrs.parentId,
+      JSON.stringify(attrs),
+      sourceId ?? null
+    );
   };
 
   async function visit(item: Item) {
@@ -817,15 +831,20 @@ async function planWithDocument(
     if (item.kind === 'database') {
       const columns = databaseFields.get(item.path)!;
       const fields = ['name', ...columns.map(({ field }) => field.id)];
-      add(item.id, item.path, {
-        type: 'database',
-        parentId,
-        name: item.name,
-        nameField: { name: item.columns?.[0] || 'Name' },
-        fields: Object.fromEntries(
-          columns.map(({ field }) => [field.id, field])
-        ),
-      });
+      add(
+        item.id,
+        item.path,
+        {
+          type: 'database',
+          parentId,
+          name: item.name,
+          nameField: { name: item.columns?.[0] || 'Name' },
+          fields: Object.fromEntries(
+            columns.map(({ field }) => [field.id, field])
+          ),
+        },
+        item.sourceId
+      );
       const view = viewFor(item, fields);
       add(generateId(IdType.DatabaseView), item.path + '#table-view', view);
       totals.databases++;
