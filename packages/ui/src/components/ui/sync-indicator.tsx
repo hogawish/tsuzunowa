@@ -1,4 +1,12 @@
-import { CircleAlert, Clock3, LoaderCircle, WifiOff } from 'lucide-react';
+import {
+  CircleAlert,
+  CircleCheck,
+  Clock3,
+  HardDrive,
+  LoaderCircle,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
 
 import { cn } from '@colanode/ui/lib/utils';
 
@@ -7,6 +15,9 @@ const icons = {
   pending: Clock3,
   offline: WifiOff,
   failed: CircleAlert,
+  connected: Wifi,
+  confirmed: CircleCheck,
+  local: HardDrive,
 };
 
 export type SyncIndicatorState = {
@@ -18,12 +29,17 @@ export const SyncIndicator = ({
   kind,
   message,
   compact = false,
+  announce = true,
   className,
-}: SyncIndicatorState & { compact?: boolean; className?: string }) => {
+}: SyncIndicatorState & {
+  compact?: boolean;
+  announce?: boolean;
+  className?: string;
+}) => {
   const Icon = icons[kind];
   return (
     <span
-      role="status"
+      role={announce ? 'status' : undefined}
       title={compact ? message : undefined}
       className={cn(
         'inline-flex shrink-0 items-center gap-2 text-sm text-muted-foreground',

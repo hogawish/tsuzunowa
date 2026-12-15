@@ -417,6 +417,8 @@ it('filters conversations before browse and search pagination while preserving P
     app.inject({ method: 'GET', url: prefix + path, headers });
   const snapshot = (id: string, headers = readerHeaders, suffix = '') =>
     get(`/bodies/${id}/snapshot${suffix}`, headers);
+  const presence = (id: string, headers = readerHeaders) =>
+    get(`/bodies/${id}/presence`, headers);
   const search = async (
     headers = readerHeaders,
     limit = 20,
@@ -543,6 +545,9 @@ it('filters conversations before browse and search pagination while preserving P
       const shared = await snapshot(id, readerHeaders, '?view=content');
       expect(shared.statusCode).toBe(200);
       expect(shared.json().offlineAllowed).toBe(false);
+      const metadata = await presence(id, readerHeaders);
+      expect(metadata.statusCode).toBe(200);
+      expect(metadata.json()).toEqual({ revision: shared.json().revision });
       expect((await get(`/browse/${id}`)).statusCode).toBe(200);
     }
 
@@ -581,6 +586,9 @@ it('filters conversations before browse and search pagination while preserving P
       const missing = await snapshot(generateId(IdType.Page), headers);
       expect(missing.statusCode).toBe(404);
       for (const id of [inChat, inChannel, record]) {
+        const deniedPresence = await presence(id, headers);
+        expect(deniedPresence.statusCode).toBe(404);
+        expect(deniedPresence.body).toBe(missing.body);
         for (const suffix of ['', '?view=content']) {
           const denied = await snapshot(id, headers, suffix);
           expect(denied.statusCode).toBe(404);

@@ -1,8 +1,11 @@
 import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
-import { ApiErrorCode } from '@colanode/core';
-import { readBodySnapshot } from '@colanode/server/lib/body-reads';
+import { ApiErrorCode, apiErrorOutputSchema } from '@colanode/core';
+import {
+  readBodyPresence,
+  readBodySnapshot,
+} from '@colanode/server/lib/body-reads';
 import { searchBodies } from '@colanode/server/lib/body-search';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,30}$/);
@@ -48,6 +51,33 @@ export const bodyRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
     }
     throw error;
   });
+
+  instance.get(
+    '/:documentId/presence',
+    {
+      config: { deferWorkspaceGroupRoles: true },
+      schema: {
+        params: workspaceParams.extend({ documentId: id }),
+        response: {
+          200: z.object({ revision: z.string().nullable() }),
+          404: apiErrorOutputSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      const presence = await readBodyPresence(
+        request.workspace,
+        request.params.documentId
+      );
+      if (!presence) {
+        return reply.code(404).send({
+          code: ApiErrorCode.NotFound,
+          message: 'Document is unavailable.',
+        });
+      }
+      return presence;
+    }
+  );
 
   instance.get(
     '/:documentId/snapshot',

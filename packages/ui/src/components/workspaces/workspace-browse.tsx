@@ -3,11 +3,18 @@ import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 
 import { WorkspaceBrowseQueryInput } from '@colanode/client/queries';
+import { IdType, isIdOfType } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { BodySearchDialog } from '@colanode/ui/components/documents/body-search-dialog';
 import { SharedPageDocument } from '@colanode/ui/components/pages/shared-page-document';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Link } from '@colanode/ui/components/ui/link';
+import { WorkspaceSyncStatus } from '@colanode/ui/components/workspaces/workspace-sync-status';
+import {
+  ActivePageSync,
+  usePublishPageSync,
+} from '@colanode/ui/contexts/active-page-sync';
+import { useApp } from '@colanode/ui/contexts/app';
 import { useServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useQuery } from '@colanode/ui/hooks/use-query';
@@ -67,6 +74,7 @@ const useOnline = () => {
 
 export const WorkspaceBrowseHeader = () => {
   const { accountId, userId } = useWorkspace();
+  const isWeb = useApp().type === 'web';
   const navigate = useNavigate();
   const workspaces = useLiveQuery(
     (q) =>
@@ -78,7 +86,7 @@ export const WorkspaceBrowseHeader = () => {
 
   return (
     <nav
-      className="flex min-h-12 items-center gap-3 border-b px-4"
+      className="flex min-h-12 flex-wrap items-center gap-x-3 gap-y-1 border-b px-4 py-2"
       aria-label="Workspace navigation"
     >
       <select
@@ -113,6 +121,7 @@ export const WorkspaceBrowseHeader = () => {
       >
         Settings
       </Link>
+      {isWeb && <WorkspaceSyncStatus />}
     </nav>
   );
 };
@@ -236,6 +245,13 @@ export const WorkspaceBrowseNode = ({ nodeId }: { nodeId: string }) => {
     userId,
     nodeId,
   });
+  const isDocument =
+    isIdOfType(nodeId, IdType.Page) || isIdOfType(nodeId, IdType.Record);
+  const nodeBody =
+    isDocument && (query.isFetching || query.data?.kind !== 'node')
+      ? getBrowseBodyStatus(query, online)
+      : undefined;
+  usePublishBrowseStatus(nodeId, nodeBody, query.refetch);
   return (
     <main className="mx-auto max-w-3xl space-y-5 px-6 py-8">
       {query.isFetching ? (
@@ -293,6 +309,11 @@ const BrowseDocument = ({
     nodeId,
     title,
   });
+  usePublishBrowseStatus(
+    nodeId,
+    getBrowseBodyStatus(query, online),
+    query.refetch
+  );
   useEffect(() => setPinOverride(undefined), [query.data]);
   if (query.isFetching) return <p role="status">Loading document…</p>;
   if (!online && query.data?.kind !== 'body') {
@@ -346,4 +367,37 @@ const BrowseDocument = ({
       <SharedPageDocument pageId={nodeId} content={query.data.body.content} />
     </>
   );
+};
+
+const getBrowseBodyStatus = (
+  query: ReturnType<typeof useBrowseRead>,
+  online: boolean
+): ActivePageSync['body'] => {
+  if (query.isFetching) return 'loading';
+  if (query.data?.kind === 'denied') return 'denied';
+  if (query.data?.kind !== 'body') return online ? 'failed' : 'unavailable';
+  if (!online) return 'local';
+  const { content, revision } = query.data.body;
+  return content === null && revision === null ? 'empty' : 'ready';
+};
+
+const usePublishBrowseStatus = (
+  pageId: string,
+  body: ActivePageSync['body'] | undefined,
+  refetch: ReturnType<typeof useBrowseRead>['refetch']
+) => {
+  const publish = usePublishPageSync();
+  useEffect(() => {
+    if (!publish || !body) return;
+    publish({
+      pageId,
+      body,
+      edits: 'unknown',
+      retry:
+        body === 'failed' || body === 'unavailable' || body === 'loading'
+          ? () => void refetch()
+          : undefined,
+    });
+    return () => publish(null);
+  }, [publish, pageId, body, refetch]);
 };
