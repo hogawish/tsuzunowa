@@ -1,11 +1,13 @@
 import { createRoot } from 'react-dom/client';
 
 import { eventBus } from '@colanode/client/lib';
+import { syncMetricsWorkerName } from '@colanode/client/lib/sync-metrics';
 import { AppLoading } from '@colanode/ui/components/app/app-loading';
 import { AppStartupError } from '@colanode/ui/components/app/app-startup-error';
 import { BrowserNotSupported } from '@colanode/web/components/browser-not-supported';
 import { MobileNotSupported } from '@colanode/web/components/mobile-not-supported';
 import { LocalDatabaseConnection } from '@colanode/web/lib/local-database-connection';
+import { installSyncMetrics } from '@colanode/web/lib/sync-metrics';
 import { isMobileDevice, isOpfsSupported } from '@colanode/web/lib/utils';
 import { Root } from '@colanode/web/root';
 import DedicatedWorker from '@colanode/web/workers/dedicated?worker';
@@ -24,8 +26,14 @@ const initializeApp = async () => {
   }
 
   let mounted = false;
+  const syncMetrics = installSyncMetrics(() =>
+    connection.call((api) => api.readSyncMetrics())
+  );
   const connection = new LocalDatabaseConnection(
-    () => new DedicatedWorker(),
+    () =>
+      new DedicatedWorker(
+        syncMetrics ? { name: syncMetricsWorkerName } : undefined
+      ),
     (event) => eventBus.publish(event),
     (status) => {
       if (!mounted) return;
@@ -63,6 +71,8 @@ const initializeApp = async () => {
   });
 
   window.colanode = {
+    recordNodeVisit: syncMetrics?.visit,
+    recordDocumentRead: syncMetrics?.documentRead,
     init: () => connection.connect(),
     reset: async () => {
       await connection.call((api) => api.reset(), true);

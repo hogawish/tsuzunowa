@@ -1,4 +1,5 @@
 import { Outlet } from '@tanstack/react-router';
+import { useEffect } from 'react';
 
 import { hasNodeRole } from '@colanode/core';
 import { ChannelContainer } from '@colanode/ui/components/channels/channel-container';
@@ -18,6 +19,7 @@ import { ContentReviewDialog } from '@colanode/ui/components/reviews/content-rev
 import { SpaceContainer } from '@colanode/ui/components/spaces/space-container';
 import { ContainerType } from '@colanode/ui/contexts/container';
 import { useNode } from '@colanode/ui/contexts/node';
+import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useNodeRadar } from '@colanode/ui/hooks/use-node-radar';
 
 interface NodeContainerProps {
@@ -32,6 +34,15 @@ interface NodeContentProps {
 
 const NodeContent = ({ type, onFullscreen }: NodeContentProps) => {
   const data = useNode();
+  const { userId } = useWorkspace();
+  const { id, rootId, type: nodeType } = data.node;
+  useEffect(() => {
+    window.colanode?.recordNodeVisit?.({
+      userId,
+      rootId,
+      pageId: nodeType === 'page' ? id : undefined,
+    });
+  }, [id, rootId, nodeType, userId]);
   useNodeRadar(data.node);
 
   return (

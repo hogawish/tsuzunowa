@@ -3,10 +3,12 @@ import { MutationInput, MutationResult } from '@colanode/client/mutations';
 import { QueryInput, QueryMap } from '@colanode/client/queries';
 import { AppInitOutput, Event, TempFile } from '@colanode/client/types';
 import { ColanodeWindowApi } from '@colanode/ui';
+import type { WorkerSnapshot } from '@colanode/web/lib/sync-metrics';
 
 export const workerDeadline = 'LocalDatabaseDeadline';
 
 export interface ColanodeWorkerApi {
+  readSyncMetrics(): Promise<WorkerSnapshot>;
   init: () => Promise<AppInitOutput>;
   getWindowId: () => Promise<string>;
   reset: () => Promise<void>;

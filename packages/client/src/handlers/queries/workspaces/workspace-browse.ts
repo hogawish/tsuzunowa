@@ -1,6 +1,7 @@
 import { HTTPError } from 'ky';
 
 import { WorkspaceQueryHandlerBase } from '@colanode/client/handlers/queries/workspace-query-handler-base';
+import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import { QueryHandler } from '@colanode/client/lib/types';
 import {
   browseBodySchema,
@@ -53,9 +54,11 @@ export class WorkspaceBrowseQueryHandler
         }
         if (input.operation === 'node') {
           const node = await cache.getNode(input.nodeId);
+          syncMetrics?.offlineRead('node', node ? 'hit' : 'miss');
           return node ? { kind: 'node', node } : { kind: 'unavailable' };
         }
         const cached = await cache.getBody(input.nodeId);
+        syncMetrics?.offlineRead('body', cached ? 'hit' : 'miss');
         return cached ? { kind: 'body', ...cached } : { kind: 'unavailable' };
       }
       workspace.account.socket.watchWorkspace(input.userId);
@@ -66,6 +69,7 @@ export class WorkspaceBrowseQueryHandler
         const response = await client
           .get(base + path, {
             ...options,
+            ...syncMetrics?.httpOptions('browseList'),
             searchParams: input.cursor ? { cursor: input.cursor } : undefined,
           })
           .json<unknown>();
@@ -74,13 +78,17 @@ export class WorkspaceBrowseQueryHandler
       const nodeId = encodeURIComponent(input.nodeId);
       if (input.operation === 'node') {
         const response = await client
-          .get(`${base}/browse/${nodeId}`, options)
+          .get(`${base}/browse/${nodeId}`, {
+            ...options,
+            ...syncMetrics?.httpOptions('browseNode'),
+          })
           .json<unknown>();
         return { kind: 'node', node: browseNodeSchema.parse(response) };
       }
       const response = await client
         .get(`${base}/bodies/${nodeId}/snapshot`, {
           ...options,
+          ...syncMetrics?.httpOptions('browseBody'),
           searchParams: { view: 'content' },
         })
         .json<unknown>();
@@ -89,6 +97,9 @@ export class WorkspaceBrowseQueryHandler
       const pinned = await cache.remember(body, input.title).catch(() => false);
       return { kind: 'body', body, pinned };
     } catch (error) {
+      if (input.offline && input.operation !== 'list') {
+        syncMetrics?.offlineRead(input.operation, 'error');
+      }
       if (
         error instanceof HTTPError &&
         [401, 403, 404].includes(error.response.status)

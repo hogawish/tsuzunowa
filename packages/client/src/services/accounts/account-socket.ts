@@ -2,6 +2,7 @@ import WebSocket from 'isomorphic-ws';
 
 import { BackoffCalculator } from '@colanode/client/lib/backoff-calculator';
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { Message, SocketInitOutput, createDebugger } from '@colanode/core';
 
@@ -38,7 +39,7 @@ export class AccountSocket {
     }
 
     const response = await this.account.client
-      .post('v1/sockets')
+      .post('v1/sockets', syncMetrics?.httpOptions('socketSetup'))
       .json<SocketInitOutput>();
 
     this.socket = new WebSocket(
@@ -48,6 +49,9 @@ export class AccountSocket {
     this.socket.onmessage = async (event: WebSocket.MessageEvent) => {
       const data: string = event.data.toString();
       const message: Message = JSON.parse(data);
+      if (typeof event.data === 'string') {
+        syncMetrics?.socket('received', data, message.type);
+      }
 
       debug(
         `Received message of type ${message.type} for account ${this.account.id}`
@@ -107,7 +111,9 @@ export class AccountSocket {
         `Sending message of type ${message.type} for account ${this.account.id}`
       );
 
-      this.socket.send(JSON.stringify(message));
+      const data = JSON.stringify(message);
+      this.socket.send(data);
+      syncMetrics?.socket('sent', data, message.type);
       return true;
     }
 

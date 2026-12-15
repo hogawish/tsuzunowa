@@ -1,4 +1,5 @@
 import { WorkspaceQueryHandlerBase } from '@colanode/client/handlers/queries/workspace-query-handler-base';
+import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import type { QueryHandler } from '@colanode/client/lib/types';
 import type {
   ConnectionInput,
@@ -47,7 +48,12 @@ export class DocumentPresenceQueryHandler
       const workspace = this.getWorkspace(input.userId);
       const response = await workspace.account.client.get(
         `v1/workspaces/${workspace.workspaceId}/bodies/${encodeURIComponent(input.documentId)}/presence`,
-        { timeout: 10000, retry: 0, throwHttpErrors: false }
+        {
+          ...syncMetrics?.httpOptions('presence'),
+          timeout: 10000,
+          retry: 0,
+          throwHttpErrors: false,
+        }
       );
       if (response.status === 403) return 'denied';
       const data = await response.json<{ revision?: unknown; code?: string }>();
