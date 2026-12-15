@@ -504,7 +504,13 @@ export function readNotionBlocks({
         return [
           {
             type: 'database',
-            attrs: { importTarget: inlineDatabase, inline: true },
+            attrs: {
+              importTarget: inlineDatabase,
+              inline: true,
+              ...(node.hasAttribute('data-notion-import-database-view') && {
+                importLinkedView: true,
+              }),
+            },
           },
         ];
       if (node.matches('img,video,audio,object,embed')) {
