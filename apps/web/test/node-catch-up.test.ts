@@ -6,7 +6,9 @@ import { expect, it, vi } from 'vitest';
 
 import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspace/migrations';
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
+import { eventBus } from '@colanode/client/lib/event-bus';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
+import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   fileAttributesSchema,
@@ -14,6 +16,7 @@ import {
   generateId,
   IdType,
   pageAttributesSchema,
+  type SynchronizerInputMessage,
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 
@@ -39,6 +42,7 @@ const build = () => {
     }),
   });
   const post = vi.fn();
+  const send = vi.fn((_message: SynchronizerInputMessage) => true);
   const workspace = {
     database,
     workspaceId: 'workspace',
@@ -48,12 +52,12 @@ const build = () => {
       id: 'account',
       app: {},
       client: { post },
-      socket: { isConnected: () => true, send: () => true },
+      socket: { isConnected: () => true, send },
     },
     workspace: { name: 'Synthetic' },
     nodeCounters: { checkCountersForCreatedNode: async () => {} },
   } as unknown as WorkspaceService;
-  return { database, post, nodes: new NodeService(workspace) };
+  return { database, post, send, workspace, nodes: new NodeService(workspace) };
 };
 
 // One document per node, so a later update is a real continuation of the
@@ -258,8 +262,8 @@ it('brings a file on the open page up to date along with the page', async () => 
   });
 });
 
-it('does not apply again what it has already been handed', async () => {
-  const { database, post, nodes } = build();
+it('keeps the stream cursor and applies updates omitted by catch-up without replaying its prefix', async () => {
+  const { database, post, nodes, send, workspace } = build();
   await migrate(database);
 
   const rootId = generateId(IdType.Space);
@@ -267,27 +271,75 @@ it('does not apply again what it has already been handed', async () => {
   const write = writer(nodeId, rootId);
   await nodes.syncServerNodeUpdate(write('1', 'first'));
 
-  // What a cut answer hands over, and what the stream then re-sends: the
-  // same update, arriving twice.
-  const second = write('2', 'second');
-  post.mockReturnValue({ json: async () => ({ updates: [second] }) });
-  await nodes.catchUpOpenNode(nodeId);
-  await nodes.syncServerNodeUpdate(second);
-
-  // Applying it twice would take the document somewhere the server never
-  // went; the revision it already holds is what stops that.
-  const node = await database
-    .selectFrom('nodes')
-    .selectAll()
-    .where('id', '=', nodeId)
-    .executeTakeFirstOrThrow();
-  expect(JSON.parse(node.attributes)).toMatchObject({ name: 'second' });
-  expect(String(node.server_revision)).toBe('2');
-
-  const updates = await database
-    .selectFrom('node_updates')
-    .selectAll()
-    .where('node_id', '=', nodeId)
+  const prefix = write('2', 'From catch-up');
+  const omitted = write('3', 'First omitted update');
+  const following = write('4', 'After regular sync');
+  post.mockReturnValue({ json: async () => ({ updates: [prefix] }) });
+  await database
+    .insertInto('cursors')
+    .values({
+      key: 'test.node.updates',
+      value: '1',
+      created_at: '2026-12-15T00:00:00.000Z',
+    })
     .execute();
-  expect(updates).toHaveLength(0);
+  const stream = new Synchronizer(
+    workspace,
+    { type: 'node.updates', rootId },
+    'test.node.updates',
+    (data) => nodes.syncServerNodeUpdate(data)
+  );
+  const readNode = () =>
+    database
+      .selectFrom('nodes')
+      .selectAll()
+      .where('id', '=', nodeId)
+      .executeTakeFirstOrThrow();
+  const readCursor = async () =>
+    String(
+      (
+        await database
+          .selectFrom('cursors')
+          .select('value')
+          .where('key', '=', 'test.node.updates')
+          .executeTakeFirstOrThrow()
+      ).value
+    );
+  try {
+    await stream.init();
+    await nodes.catchUpOpenNode(nodeId);
+    const afterCatchUp = await readNode();
+    expect(String(afterCatchUp.server_revision)).toBe('2');
+    expect(await readCursor()).toBe('1');
+    const request = send.mock.lastCall![0];
+    expect(request.cursor).toBe('1');
+
+    eventBus.publish({
+      type: 'account.connection.message.received',
+      accountId: workspace.accountId,
+      message: {
+        type: 'synchronizer.output',
+        id: request.id,
+        userId: workspace.userId,
+        items: [prefix, omitted, following].map((data) => ({
+          cursor: data.revision,
+          data,
+        })),
+      },
+    });
+    await (stream as unknown as { processing: Promise<void> }).processing;
+
+    const afterStream = await readNode();
+    expect(JSON.parse(afterStream.attributes)).toMatchObject({
+      name: 'After regular sync',
+    });
+    expect(
+      BigInt(afterStream.local_revision) - BigInt(afterCatchUp.local_revision)
+    ).toBe(2n);
+    expect(String(afterStream.server_revision)).toBe('4');
+    expect(await readCursor()).toBe('4');
+  } finally {
+    await stream.close();
+    await database.destroy();
+  }
 });

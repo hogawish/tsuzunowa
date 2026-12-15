@@ -3,6 +3,7 @@ import { afterAll, expect, it } from 'vitest';
 import {
   generateId,
   IdType,
+  nodeCatchUpByteLimit,
   UserStatus,
   type GroupAction,
   type NodeAttributes,
@@ -15,6 +16,7 @@ import {
   updateNode,
   type NodeCatchUpLimits,
 } from '@colanode/server/lib/nodes';
+import { NodeUpdatesSynchronizer } from '@colanode/server/synchronizers/node-updates';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 import { buildTestApp } from '../helpers/app';
@@ -70,7 +72,7 @@ const fixture = async () => {
       payload: action,
     });
 
-  const catchUp = async (
+  const catchUpResponse = async (
     nodes: { id: string; after: string }[],
     headers = memberHeaders
   ) => {
@@ -81,10 +83,15 @@ const fixture = async () => {
       payload: { nodes },
     });
     expect(response.statusCode, response.body).toBe(200);
-    return response.json<{
+    return response;
+  };
+  const catchUp = async (
+    nodes: { id: string; after: string }[],
+    headers = memberHeaders
+  ) =>
+    (await catchUpResponse(nodes, headers)).json<{
       updates: { id: string; nodeId: string; revision: string }[];
     }>().updates;
-  };
 
   // The read itself, for the cases that need to hold it to an allowance the
   // route does not offer. It reads as the owner, who is in the space.
@@ -104,6 +111,7 @@ const fixture = async () => {
   return {
     workspace,
     owner,
+    ownerDevice,
     member,
     ownerHeaders,
     memberHeaders,
@@ -111,6 +119,7 @@ const fixture = async () => {
     page,
     manage,
     catchUp,
+    catchUpResponse,
     read,
   };
 };
@@ -288,15 +297,13 @@ it('stops at the allowance it is given, and the rest follows without a gap', asy
 
   const bySize = await held({
     updates: 200,
-    bytes: JSON.stringify(everything[0]).length + 1,
+    bytes: Buffer.byteLength(
+      JSON.stringify({ updates: everything.slice(0, 1) })
+    ),
   });
   expect(bySize.map((update) => update.id)).toEqual([everything[0]!.id]);
 
-  // One update of its own is handed over even when it is larger than the
-  // whole allowance, so the caller is never answered with nothing.
-  expect((await held({ updates: 200, bytes: 1 })).map((u) => u.id)).toEqual([
-    everything[0]!.id,
-  ]);
+  expect(await held({ updates: 200, bytes: 1 })).toEqual([]);
 
   // Picking up from where a cut answer stopped, per node, yields exactly the
   // remainder: nothing is skipped and nothing is handed over twice.
@@ -312,5 +319,64 @@ it('stops at the allowance it is given, and the rest follows without a gap', asy
   );
   expect(remainder.map((update) => update.id)).toEqual(
     everything.slice(3).map((update) => update.id)
+  );
+});
+
+it('leaves an oversized update and all later updates to the regular stream', async () => {
+  const f = await fixture();
+  const [initial] = await f.catchUp(
+    [{ id: f.page, after: '0' }],
+    f.ownerHeaders
+  );
+  expect(initial).toBeDefined();
+  await rename(
+    f.workspace.id,
+    f.owner.id,
+    f.page,
+    'a'.repeat(Math.ceil((nodeCatchUpByteLimit * 3) / 4))
+  );
+  await rename(f.workspace.id, f.owner.id, f.page, 'After the large update');
+
+  const withPrefix = await f.catchUpResponse(
+    [{ id: f.page, after: '0' }],
+    f.ownerHeaders
+  );
+  expect(Buffer.byteLength(withPrefix.body)).toBeLessThanOrEqual(
+    nodeCatchUpByteLimit
+  );
+  expect(withPrefix.json().updates).toEqual([
+    expect.objectContaining({ id: initial!.id }),
+  ]);
+  const fromOversized = await f.catchUpResponse(
+    [{ id: f.page, after: initial!.revision }],
+    f.ownerHeaders
+  );
+  expect(fromOversized.json()).toEqual({ updates: [] });
+
+  const stream = new NodeUpdatesSynchronizer(
+    'ordinary',
+    {
+      workspaceId: f.workspace.id,
+      userId: f.owner.id,
+      accountId: f.ownerDevice.device.account_id,
+      deviceId: f.ownerDevice.device.id,
+    },
+    { type: 'node.updates', rootId: f.space },
+    initial!.revision
+  );
+  const remaining = (await stream.fetchData())?.items ?? [];
+  expect(remaining).toHaveLength(2);
+  expect(remaining.map(({ data }) => data.nodeId)).toEqual([f.page, f.page]);
+  expect(BigInt(remaining[0]!.cursor)).toBeGreaterThan(
+    BigInt(initial!.revision)
+  );
+  expect(BigInt(remaining[1]!.cursor)).toBeGreaterThan(
+    BigInt(remaining[0]!.cursor)
+  );
+  expect(Buffer.byteLength(JSON.stringify(remaining[0]!.data))).toBeGreaterThan(
+    nodeCatchUpByteLimit
+  );
+  expect(Buffer.byteLength(JSON.stringify(remaining[1]!.data))).toBeLessThan(
+    nodeCatchUpByteLimit
   );
 });

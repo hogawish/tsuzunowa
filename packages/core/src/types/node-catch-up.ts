@@ -16,9 +16,8 @@ export const nodeCatchUpPageSize = 50;
 export const nodeCatchUpUpdateLimit = 200;
 
 /**
- * How large one answer may get, in bytes of the updates it carries. An update
- * holds a document's state, so a handful of them can outweigh a great many
- * small ones.
+ * Maximum UTF-8 bytes in the serialized catch-up response, including its
+ * JSON envelope. An update that does not fit waits for regular sync.
  */
 export const nodeCatchUpByteLimit = 2 * 1024 * 1024;
 
@@ -26,8 +25,8 @@ const nodeCatchUpRequestSchema = z.object({
   id: z.string(),
   /**
    * The server revision this device has already applied for the node, or '0'
-   * for a node it does not hold. Everything after it is returned, in order,
-   * so the node is left exactly where the stream would have left it.
+   * for a node it does not hold. A bounded prefix after it can be applied in
+   * order before the regular sync stream catches up.
    */
   after: z.string(),
 });

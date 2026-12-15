@@ -14,13 +14,14 @@ import {
   Node,
   NodeAttributes,
   MutationStatus,
-  UpdateNodeMutationData,
+  NodeState,
   NodeCatchUpRequest,
   NodeCatchUpUpdate,
   nodeCatchUpUpdateLimit,
   nodeCatchUpByteLimit,
+  UpdateNodeMutationData,
 } from '@colanode/core';
-import { decodeState, encodeState, YDoc } from '@colanode/crdt';
+import { decodeState, encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import {
   CreateCollaboration,
@@ -780,27 +781,140 @@ export const deleteNodeFromMutation = async (
 };
 
 /**
+ * Reads the merged CRDT state of the given nodes.
+ *
+ * A client keeps a node's state only while it has a use for it, so it comes
+ * back here when it needs one again. The state is not stored: it is the merge
+ * of the node's update chain, which is what the client would have built had it
+ * kept every update it was sent.
+ *
+ * An id is left out of the answer when the node is gone, belongs to another
+ * workspace, or sits under a root the caller may not sync. The gate is the one
+ * the node update stream uses for a root, so nothing can be read here that the
+ * stream would not have sent.
+ */
+export const readNodeStates = async (
+  workspace: WorkspaceContext,
+  ids: string[]
+): Promise<NodeState[]> => {
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+
+  const nodes = await database
+    .selectFrom('nodes')
+    .select(['id', 'root_id'])
+    .where('id', 'in', uniqueIds)
+    .where('workspace_id', '=', workspace.id)
+    .execute();
+
+  if (nodes.length === 0) {
+    return [];
+  }
+
+  // The gate the sync stream itself puts on a root, rather than a reading of
+  // the collaborations table of this route's own: an active user of an active
+  // workspace whose role has not been taken away, reaching the space in their
+  // own right or through a group, and a root the chat policy allows. It is
+  // asked of the live database on purpose, so a revoked access is gone from
+  // here the moment it is gone from the stream.
+  const rootIds = [...new Set(nodes.map((node) => node.root_id))];
+  const allowedRootIds = new Set<string>();
+  for (const rootId of rootIds) {
+    if (await canSyncRoot(workspace.id, workspace.user.id, rootId)) {
+      allowedRootIds.add(rootId);
+    }
+  }
+
+  const allowedNodes = nodes.filter((node) => allowedRootIds.has(node.root_id));
+  if (allowedNodes.length === 0) {
+    return [];
+  }
+
+  // The revision a state is handed out with has to describe that state, so
+  // both are read from one snapshot. Read apart, a write landing between them
+  // would give the caller a revision it has not been told everything about,
+  // and the next update would be skipped on its own revision check.
+  return database
+    .transaction()
+    .setIsolationLevel('repeatable read')
+    .setAccessMode('read only')
+    .execute(async (trx) => readStatesInSnapshot(trx, workspace, allowedNodes));
+};
+
+const readStatesInSnapshot = async (
+  trx: Transaction<DatabaseSchema>,
+  workspace: WorkspaceContext,
+  allowedNodes: { id: string; root_id: string }[]
+): Promise<NodeState[]> => {
+  const revisions = await trx
+    .selectFrom('nodes')
+    .select(['id', 'revision'])
+    .where(
+      'id',
+      'in',
+      allowedNodes.map((node) => node.id)
+    )
+    .where('workspace_id', '=', workspace.id)
+    .execute();
+
+  const updates = await trx
+    .selectFrom('node_updates')
+    .select(['node_id', 'data'])
+    .where(
+      'node_id',
+      'in',
+      allowedNodes.map((node) => node.id)
+    )
+    // The same check the node update stream applies, so a state cannot be
+    // read through this route that the stream would not have sent.
+    .where(
+      chatPolicyAllowsNode(
+        sql.ref('node_updates.node_id'),
+        sql.ref('node_updates.workspace_id')
+      )
+    )
+    .where('workspace_id', '=', workspace.id)
+    .orderBy('revision', 'asc')
+    .execute();
+
+  const updatesByNode = new Map<string, Uint8Array[]>();
+  for (const update of updates) {
+    const existing = updatesByNode.get(update.node_id);
+    if (existing) {
+      existing.push(update.data);
+    } else {
+      updatesByNode.set(update.node_id, [update.data]);
+    }
+  }
+
+  const states: NodeState[] = [];
+  for (const node of revisions) {
+    const nodeUpdates = updatesByNode.get(node.id);
+    if (!nodeUpdates || nodeUpdates.length === 0) {
+      continue;
+    }
+
+    states.push({
+      id: node.id,
+      revision: node.revision,
+      state: encodeState(mergeUpdates(nodeUpdates)),
+    });
+  }
+
+  return states;
+};
+
+/**
  * The updates a device is missing for the nodes it names. The node update
  * stream hands a space out in revision order, so a node far down that order
  * stays stale for as long as the space takes to read. A reader looking at one
  * of those nodes should not have to wait for its turn, so this hands over the
  * same rows the stream would have, for those nodes alone.
  *
- * Everything after the revision the caller already holds is returned, in
- * order, so applying them leaves the node exactly where the stream would. A
- * node the caller cannot see contributes nothing, and the gate it is held to
- * is the stream's own, so nothing can be read here that the stream would not
- * have sent.
- *
- * The answer is bounded in both the number of updates and the size they come
- * to. What is cut is the end of one revision-ordered list, which leaves every
- * node in the answer with an unbroken run from where the caller stood; the
- * rest arrives on the stream, which starts where this stopped.
- */
-/**
- * What one answer may come to. The numbers are policy and live in core; the
- * read takes them as an argument so a caller can hold it to a smaller
- * allowance and see where it stops.
+ * The response contains a bounded prefix of updates the regular stream
+ * would send. The stream keeps its own cursor and delivers omitted updates.
  */
 export type NodeCatchUpLimits = {
   updates: number;
@@ -904,13 +1018,10 @@ export const readNodeCatchUp = async (
     .limit(limits.updates)
     .execute();
 
-  // Both limits cut the end of one list held in revision order, so what is
-  // handed over is, for every node in it, an unbroken run starting where the
-  // caller stood. The stream carries on from where this stopped without a
-  // gap, and re-sends what was handed over here, which changes nothing: a
-  // device ignores an update whose revision it already holds.
+  // Taking an update after an oversized one could advance that node's
+  // revision before regular sync delivers the missing update.
   const updates: NodeCatchUpUpdate[] = [];
-  let bytes = 0;
+  let bytes = Buffer.byteLength(JSON.stringify({ updates }));
   for (const row of rows) {
     const update: NodeCatchUpUpdate = {
       id: row.id,
@@ -925,10 +1036,9 @@ export const readNodeCatchUp = async (
       mergedUpdates: row.merged_updates,
     };
 
-    const size = JSON.stringify(update).length;
-    // One update larger than the whole allowance is still handed over, on its
-    // own. Refusing it would answer nothing while the caller keeps asking.
-    if (updates.length > 0 && bytes + size > limits.bytes) {
+    const size =
+      Buffer.byteLength(JSON.stringify(update)) + (updates.length ? 1 : 0);
+    if (bytes + size > limits.bytes) {
       break;
     }
 

@@ -2,12 +2,12 @@ import {
   CreateNodeReference,
   SelectNode,
   SelectNodeReference,
+  SelectNodeState,
 } from '@colanode/client/databases/workspace';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import {
   mapDownload,
   mapNode,
-  mapNodeAttributes,
   mapNodeReference,
   mapUpload,
 } from '@colanode/client/lib/mappers';
@@ -35,6 +35,9 @@ import {
   NodeCatchUpOutput,
   NodeCatchUpRequest,
   nodeCatchUpPageSize,
+  NodeStatesInput,
+  NodeStatesOutput,
+  nodeStatesPageSize,
 } from '@colanode/core';
 import { decodeState, encodeState, YDoc } from '@colanode/crdt';
 
@@ -55,11 +58,138 @@ export type UpdateNodeResult =
 
 const debug = createDebugger('desktop:service:node');
 
+/**
+ * What came of looking for a node's state. "absent" and "unreachable" are
+ * kept apart on purpose: the server having no state for a node is an answer,
+ * while not being able to ask is not, and a caller that treats the second as
+ * the first either loses an update or waits forever.
+ */
+export type NodeStateLookup =
+  | { status: 'found'; state: SelectNodeState }
+  | { status: 'absent' }
+  | { status: 'unreachable' };
+
+/** Keeps the sync cursor before an update whose base state is unavailable. */
+export class MissingNodeStateError extends Error {
+  constructor(public readonly nodeId: string) {
+    super(`The state of node ${nodeId} is not available.`);
+    this.name = 'MissingNodeStateError';
+  }
+}
+
 export class NodeService {
   private readonly workspace: WorkspaceService;
 
   constructor(workspaceService: WorkspaceService) {
     this.workspace = workspaceService;
+  }
+
+  /**
+   * Reads a node's CRDT state, asking the server for it when it is not held
+   * here.
+   *
+   * Most nodes carry no state locally: one is kept only once something needs
+   * it. Starting from an empty document instead would make the next update
+   * rewrite every attribute rather than change the one that moved, so a
+   * caller that cannot get a state gives up instead of guessing.
+   */
+  public async readNodeState(nodeId: string): Promise<NodeStateLookup> {
+    const local = await this.workspace.database
+      .selectFrom('node_states')
+      .selectAll()
+      .where('id', '=', nodeId)
+      .executeTakeFirst();
+
+    if (local) {
+      return { status: 'found', state: local };
+    }
+
+    if (!this.workspace.fetchesNodeStates) {
+      // Initial sync can already omit states before the one-time cleanup.
+      // A rollback gives us no answer about this missing state.
+      return { status: 'unreachable' };
+    }
+
+    try {
+      const fetched = await this.fetchNodeStates([nodeId]);
+      const state = fetched.get(nodeId);
+      return state ? { status: 'found', state } : { status: 'absent' };
+    } catch (error) {
+      debug(`Could not ask for the state of node ${nodeId}: ${error}`);
+      return { status: 'unreachable' };
+    }
+  }
+
+  /**
+   * Asks the server for the states of the given nodes and keeps what comes
+   * back. An id the server does not answer for is left out: the node is gone,
+   * or this user may not read it.
+   */
+  public async fetchNodeStates(
+    nodeIds: string[]
+  ): Promise<Map<string, SelectNodeState>> {
+    const result = new Map<string, SelectNodeState>();
+    const ids = [...new Set(nodeIds)];
+
+    for (let index = 0; index < ids.length; index += nodeStatesPageSize) {
+      const batch = ids.slice(index, index + nodeStatesPageSize);
+      const body: NodeStatesInput = { ids: batch };
+      const response = await this.workspace.account.client
+        .post(`v1/workspaces/${this.workspace.workspaceId}/node-states`, {
+          json: body,
+        })
+        .json<NodeStatesOutput>();
+
+      for (const state of response.states) {
+        const row: SelectNodeState = {
+          id: state.id,
+          revision: state.revision,
+          state: decodeState(state.state),
+        };
+
+        await this.workspace.database
+          .insertInto('node_states')
+          .values(row)
+          .onConflict((cb) => cb.doNothing())
+          .execute();
+
+        result.set(row.id, row);
+      }
+    }
+
+    return result;
+  }
+
+  /**
+   * Fetches, in one request, the states a batch of incoming updates is about
+   * to need. Without it each update in the batch would wait for a request of
+   * its own. Best effort: a failure here only means they fetch one at a time.
+   */
+  public async prepareNodeStates(nodeIds: string[]): Promise<void> {
+    if (!this.workspace.fetchesNodeStates) return;
+
+    try {
+      const ids = [...new Set(nodeIds)];
+      if (ids.length === 0) {
+        return;
+      }
+
+      const missing = await this.workspace.database
+        .selectFrom('nodes')
+        .leftJoin('node_states', 'node_states.id', 'nodes.id')
+        .select('nodes.id')
+        .where('nodes.id', 'in', ids)
+        .where('node_states.id', 'is', null)
+        .execute();
+
+      if (missing.length === 0) {
+        return;
+      }
+
+      await this.fetchNodeStates(missing.map((row) => row.id));
+    } catch (error) {
+      debug(`Failed to prepare node states: ${error}`);
+    }
   }
 
   public async createNode(input: CreateNodeInput): Promise<SelectNode> {
@@ -428,9 +558,35 @@ export class NodeService {
       return 'not_found';
     }
 
+    const lookup = await this.readNodeState(nodeId);
+    if (lookup.status !== 'found') {
+      debug(`Cannot update node ${nodeId}: its state could not be read`);
+      return 'failed';
+    }
+    const nodeState = lookup.state;
+
+    const nodeUpdates = await this.workspace.database
+      .selectFrom('node_updates')
+      .where('node_id', '=', nodeId)
+      .selectAll()
+      .execute();
+
+    const ydoc = new YDoc(nodeState.state);
+    for (const update of nodeUpdates) {
+      ydoc.applyUpdate(update.data);
+    }
+
     const updateId = generateId(IdType.Update);
     const updatedAt = new Date().toISOString();
-    const updatedAttributes = updater(mapNodeAttributes(node) as T);
+
+    // The change is written against the state, not against the row. A state
+    // fetched from the server can be newer than the row here, because a change
+    // made elsewhere reached the server before it reached this device. Asking
+    // the caller to change the row's attributes and then writing those over
+    // the state would express that difference as a change of this user's, and
+    // undo it.
+    const currentAttributes = ydoc.getObject<NodeAttributes>();
+    const updatedAttributes = updater(currentAttributes as T);
 
     const canUpdateAttributesContext: CanUpdateAttributesContext = {
       user: {
@@ -448,23 +604,6 @@ export class NodeService {
     const model = getNodeModel(updatedAttributes.type);
     if (!model.canUpdateAttributes(canUpdateAttributesContext)) {
       return 'unauthorized';
-    }
-
-    const nodeState = await this.workspace.database
-      .selectFrom('node_states')
-      .where('id', '=', nodeId)
-      .selectAll()
-      .executeTakeFirst();
-
-    const nodeUpdates = await this.workspace.database
-      .selectFrom('node_updates')
-      .where('node_id', '=', nodeId)
-      .selectAll()
-      .execute();
-
-    const ydoc = new YDoc(nodeState?.state);
-    for (const update of nodeUpdates) {
-      ydoc.applyUpdate(update.data);
     }
 
     const update = ydoc.update(model.attributesSchema, updatedAttributes);
@@ -863,6 +1002,10 @@ export class NodeService {
           }
         }
       } catch (error) {
+        if (error instanceof MissingNodeStateError) {
+          throw error;
+        }
+
         lastError = error;
         debug(`Failed to update node ${update.id}: ${error}`);
       }
@@ -912,15 +1055,19 @@ export class NodeService {
           throw new Error('Failed to create node');
         }
 
-        await trx
-          .insertInto('node_states')
-          .returningAll()
-          .values({
-            id: update.nodeId,
-            revision: update.revision,
-            state: decodeState(update.data),
-          })
-          .executeTakeFirst();
+        if (!this.workspace.fetchesNodeStates) {
+          // This server cannot hand a state back on request, so the only copy
+          // is the one kept here. Keep it, exactly as before this change.
+          await trx
+            .insertInto('node_states')
+            .values({
+              id: update.nodeId,
+              revision: update.revision,
+              state: ydoc.getState(),
+            })
+            .onConflict((cb) => cb.doNothing())
+            .execute();
+        }
 
         if (nodeText) {
           await trx
@@ -986,11 +1133,26 @@ export class NodeService {
     existingNode: SelectNode,
     update: SyncNodeUpdateData
   ): Promise<boolean> {
-    const nodeState = await this.workspace.database
-      .selectFrom('node_states')
-      .where('id', '=', existingNode.id)
-      .selectAll()
-      .executeTakeFirst();
+    const lookup = await this.readNodeState(existingNode.id);
+    if (lookup.status === 'unreachable') {
+      // The change is to a state this device does not hold and could not ask
+      // for. Applying it to an empty document would replace the node with the
+      // change alone, so stop and let the stream try again.
+      throw new MissingNodeStateError(existingNode.id);
+    }
+
+    if (lookup.status === 'absent') {
+      // The server answered and has no state for this node: it has been
+      // deleted, or this user may no longer read it. Either way its tombstone
+      // or its lost collaboration is on the way, and holding the stream here
+      // would stop every other node in the space behind one that is gone.
+      debug(
+        `Skipping update for node ${existingNode.id}: the server has no state for it`
+      );
+      return true;
+    }
+
+    const nodeState = lookup.state;
 
     const nodeUpdates = await this.workspace.database
       .selectFrom('node_updates')
@@ -999,7 +1161,7 @@ export class NodeService {
       .orderBy('id', 'asc')
       .execute();
 
-    const ydoc = new YDoc(nodeState?.state);
+    const ydoc = new YDoc(nodeState.state);
     ydoc.applyUpdate(update.data);
 
     const serverState = ydoc.getState();
@@ -1067,7 +1229,7 @@ export class NodeService {
                 revision: update.revision,
                 state: serverState,
               })
-              .where('revision', '=', nodeState?.revision ?? '0')
+              .where('revision', '=', nodeState.revision)
           )
           .executeTakeFirst();
 
@@ -1347,11 +1509,8 @@ export class NodeService {
       .orderBy('id', 'asc')
       .execute();
 
-    const state = await this.workspace.database
-      .selectFrom('node_states')
-      .selectAll()
-      .where('id', '=', mutation.nodeId)
-      .executeTakeFirst();
+    const lookup = await this.readNodeState(mutation.nodeId);
+    const state = lookup.status === 'found' ? lookup.state : undefined;
 
     const ydoc = new YDoc(state?.state);
     for (const nodeUpdate of nodeUpdates) {
@@ -1471,11 +1630,8 @@ export class NodeService {
       return;
     }
 
-    const state = await this.workspace.database
-      .selectFrom('node_states')
-      .selectAll()
-      .where('id', '=', mutation.nodeId)
-      .executeTakeFirst();
+    const lookup = await this.readNodeState(mutation.nodeId);
+    const state = lookup.status === 'found' ? lookup.state : undefined;
 
     const nodeUpdates = await this.workspace.database
       .selectFrom('node_updates')
