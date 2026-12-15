@@ -1,5 +1,5 @@
 import ky from 'ky';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SyncMetrics, utf8ByteLength } from '@colanode/client/lib/sync-metrics';
 import {
@@ -9,8 +9,16 @@ import {
 
 const storageKey = 'tsuzunowa:sync-metrics';
 
+beforeEach(() => {
+  const values = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+  });
+});
+
 afterEach(() => {
-  window.localStorage.removeItem(storageKey);
+  vi.unstubAllGlobals();
   delete window.__tsuzunowaSyncMetrics;
 });
 
