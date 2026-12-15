@@ -89,8 +89,9 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
   While it runs, apply writes a line to standard error at batch or file
   boundaries, at most once per `progressSeconds` seconds
   (30 by default, 0 to turn it off). Each line names the
-  phase, how many of how many are done, the time spent and an estimate of
-  the time left, and, once the server has imposed any, how many times the run
+  phase, how many operations are done, the time spent and an estimate of
+  the time left in that phase. The document phase counts update rows.
+  Once the server has imposed any rate limits, each line also shows how many times the run
   has been rate limited and how long it has waited in total. The line is read
   from the connection the run already holds, so following a run does not
   require opening its checkpoint, which would block it. The final report adds
