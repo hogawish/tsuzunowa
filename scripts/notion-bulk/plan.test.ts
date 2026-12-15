@@ -1619,3 +1619,94 @@ test('an inline database keeps the ID the archive marks it with', async () => {
     }
   );
 });
+
+test('restores an embedded copy of a database as a view of it', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const solaris = 'c'.repeat(32);
+  const databasePath = 'Books ' + owner + '.html';
+  const dunePage = rowFile('Dune', dune);
+  const solarisPage = rowFile('Solaris', solaris);
+  const rows = [
+    { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+    { id: solaris, cells: [rowLink(solarisPage, 'Solaris'), '1961'] },
+  ];
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]: 'Name,Year\nDune,1965\nSolaris,1961',
+      [databasePath]: page(
+        exportedTable(owner, 'Books', ['Name', 'Year'], rows)
+      ),
+      'Shelf.html': page(
+        '<p>What the studio is reading</p>' +
+          exportedTable('d'.repeat(32), 'Shelf', ['Name', 'Year'], rows)
+      ),
+      [dunePage]: page('<p>Spice</p>'),
+      [solarisPage]: page('<p>Ocean</p>'),
+    },
+    (summary, fetch, body) => {
+      const database = fetch(databasePath)!;
+      assert.equal(summary.linkedDatabaseViews, 1);
+      // The copy on the page is no longer a database of its own, so the two
+      // books are not written a second time.
+      assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+      assert.equal(fetch('Shelf.html#inline-db-0#row-0'), undefined);
+      assert.equal(fetch(dunePage)!.parent_id, database.id);
+      assert.equal(fetch(solarisPage)!.parent_id, database.id);
+      // The page shows that one database instead.
+      const shelf = body(fetch('Shelf.html')!);
+      assert(shelf.includes('"sourceDatabaseId":"' + database.id + '"'));
+      assert(shelf.includes('What the studio is reading'));
+      assert(!shelf.includes('Open original record'));
+      assert(!summary.warnings.some((warning) => warning.includes('embedded')));
+    }
+  );
+});
+
+test('copies an embedded table that shows only part of a database', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const solaris = 'c'.repeat(32);
+  const databasePath = 'Books ' + owner + '.html';
+  const dunePage = rowFile('Dune', dune);
+  const solarisPage = rowFile('Solaris', solaris);
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]: 'Name,Year\nDune,1965\nSolaris,1961',
+      [databasePath]: page(
+        exportedTable(
+          owner,
+          'Books',
+          ['Name', 'Year'],
+          [
+            { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+            { id: solaris, cells: [rowLink(solarisPage, 'Solaris'), '1961'] },
+          ]
+        )
+      ),
+      'Shelf.html': page(
+        '<p>What the studio is reading</p>' +
+          exportedTable(
+            'd'.repeat(32),
+            'Shelf',
+            ['Name', 'Year'],
+            [{ id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] }]
+          )
+      ),
+      [dunePage]: page('<p>Spice</p>'),
+      [solarisPage]: page('<p>Ocean</p>'),
+    },
+    (summary, fetch, body) => {
+      // The archive does not say how the table was narrowed, so a view of the
+      // whole database would put Solaris on a page that never showed it.
+      assert.equal(summary.linkedDatabaseViews, 0);
+      const copy = fetch('Shelf.html#inline-db-0#row-0')!;
+      assert(body(copy).includes('/workspaceid/' + fetch(dunePage)!.id));
+      assert(
+        summary.warnings.some((warning) =>
+          warning.includes('showed part of another database')
+        )
+      );
+    }
+  );
+});

@@ -66,6 +66,7 @@ type Item = NotionImportRow & {
   html?: string;
   collections?: Collection[];
   inline?: Map<number, string>;
+  inlineViews?: Set<number>;
   /** The ID the archive marks this database with, for paths that carry none. */
   sourceId?: string;
   columns?: string[];
@@ -184,6 +185,8 @@ export type PlanSummary = {
   databases: number;
   records: number;
   tableViews: number;
+  /** Embedded tables restored as a view of the database they show. */
+  linkedDatabaseViews: number;
   attachments: number;
   attachmentBytes: number;
   rewrittenLinks: number;
@@ -388,6 +391,7 @@ async function planWithDocument(
     databases: 0,
     records: 0,
     tableViews: 0,
+    linkedDatabaseViews: 0,
     attachments: 0,
     attachmentBytes: 0,
     rewrittenLinks: 0,
@@ -592,20 +596,68 @@ async function planWithDocument(
       `Kept ${unpairedCsvRows} CSV ${unpairedCsvRows === 1 ? 'row' : 'rows'} without paired body pages. These rows lacked a matching body or unambiguous ownership evidence.`
     );
 
+  // Notion exports a linked view of a database as another table of its own
+  // rows. Every row of such a table is a page that already belongs to that
+  // database, so the archive itself says which database the table shows.
+  // Restoring the view keeps one copy of each row instead of a second, empty
+  // row that only links back to the first.
+  let partialViews = 0;
+  let mixedViews = 0;
+  function viewedDatabase(table: Collection): Item | undefined {
+    const rows = table.rows.slice(1);
+    if (!rows.length) return undefined;
+    const owners = new Set<string>();
+    let referenced = 0;
+    for (const row of rows) {
+      const body = references.get(row);
+      const parent = body ? items.get(body)?.parent : undefined;
+      if (!parent) continue;
+      referenced++;
+      owners.add(parent);
+    }
+    if (!referenced) return undefined;
+    if (referenced !== rows.length || owners.size !== 1) {
+      mixedViews++;
+      return undefined;
+    }
+    const source = items.get([...owners][0]!);
+    if (source?.kind !== 'database' || !source.records) return undefined;
+    // A table that shows only some of the rows carries a filter the archive
+    // does not describe. A view of the whole database would put rows on the
+    // page that Notion kept off it, so the table is copied as it is today.
+    if (source.records.length !== rows.length) {
+      partialViews++;
+      return undefined;
+    }
+    return source;
+  }
+
   for (const item of [...items.values()]) {
     if (item.kind === 'database') continue;
     for (const table of item.collections ?? []) {
-      const database: Item =
-        table.standalone && item.kind === 'page' && !heldBodies.has(item.path)
-          ? item
-          : {
-              id: '',
-              path: item.path + '#inline-db-' + table.index,
-              name: table.name || item.name + ' database ' + (table.index + 1),
-              kind: 'database',
-              parent: item.path,
-              html: item.html,
-            };
+      // A page that is nothing but one table is the database's own page, so
+      // it becomes that database rather than a view of another one.
+      const standalone =
+        table.standalone && item.kind === 'page' && !heldBodies.has(item.path);
+      const viewed = standalone ? undefined : viewedDatabase(table);
+      if (viewed) {
+        item.inline ??= new Map();
+        item.inlineViews ??= new Set();
+        item.inline.set(table.index, viewed.path);
+        item.inlineViews.add(table.index);
+        totals.linkedDatabaseViews++;
+        continue;
+      }
+      const database: Item = standalone
+        ? item
+        : {
+            id: '',
+            path: item.path + '#inline-db-' + table.index,
+            name: table.name || item.name + ' database ' + (table.index + 1),
+            kind: 'database',
+            parent: item.path,
+            html: item.html,
+          };
       attachRows(database, table.rows);
       database.widths = table.widths;
       if (table.ownerId) database.sourceId = table.ownerId;
@@ -616,6 +668,14 @@ async function planWithDocument(
       }
     }
   }
+  if (partialViews)
+    warnings.add(
+      `Copied ${partialViews} embedded ${partialViews === 1 ? 'table' : 'tables'} that showed part of another database. The archive does not say how the view was narrowed, so the rows were kept as they are.`
+    );
+  if (mixedViews)
+    warnings.add(
+      `Copied ${mixedViews} embedded ${mixedViews === 1 ? 'table' : 'tables'} whose rows did not all belong to one other database.`
+    );
 
   if (!items.size) throw new Error('No documents found in the archive.');
   const notionPages = new Map<string, Item>();
@@ -882,7 +942,11 @@ async function planWithDocument(
           fragment.querySelectorAll('table.collection-content')
         ).entries()) {
           const path = item.inline?.get(index);
-          if (path) table.setAttribute('data-notion-import-database', path);
+          if (path) {
+            table.setAttribute('data-notion-import-database', path);
+            if (item.inlineViews?.has(index))
+              table.setAttribute('data-notion-import-database-view', '');
+          }
         }
         content = reader.blocks(fragment.childNodes, item.html);
       } else if (item.kind === 'record') {
@@ -967,7 +1031,15 @@ async function planWithDocument(
           } else if (target) {
             const id = byPath.get(target)?.id;
             if (!id) throw new Error('Missing target: ' + target);
-            block.attrs = { id, inline: block.attrs?.inline };
+            block.attrs = block.attrs?.importLinkedView
+              ? {
+                  // The block is the view, so it carries an ID of its own and
+                  // points at the database it shows.
+                  id: generateId(IdType.Block),
+                  inline: true,
+                  sourceDatabaseId: id,
+                }
+              : { id, inline: block.attrs?.inline };
             totals.rewrittenLinks++;
           } else if (block.type !== 'text' && block.type !== 'hardBreak') {
             block.attrs = { ...block.attrs, id: generateId(IdType.Block) };
