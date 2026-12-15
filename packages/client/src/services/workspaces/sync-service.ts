@@ -439,6 +439,15 @@ export class SyncService {
       if (!this.workspace.syncOpenDocuments) return;
       lease.rootId = node.root_id;
       this.prioritizeRoot(node.root_id);
+      // The reader has this page in front of them. Its own row, and the rows
+      // of what it holds — a picture, a file — can be several revisions behind
+      // while the space is still being read, and the stream reaches them in
+      // its own time. Ask for these nodes alone, so the page is whole while it
+      // is on screen. Once the space has been read there is nothing to ask.
+      const synchronizers = this.rootSynchronizers.get(node.root_id);
+      if (!synchronizers || !synchronizers.nodeUpdates.caughtUp) {
+        void this.workspace.nodes.catchUpOpenNode(documentId);
+      }
       // Editing this node needs its state. Fetch it while the page opens, so
       // the edit does not wait for a request, and still works offline.
       void this.workspace.nodes.prepareNodeStates([documentId]);

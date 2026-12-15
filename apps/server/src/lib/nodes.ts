@@ -15,6 +15,10 @@ import {
   NodeAttributes,
   MutationStatus,
   NodeState,
+  NodeCatchUpRequest,
+  NodeCatchUpUpdate,
+  nodeCatchUpUpdateLimit,
+  nodeCatchUpByteLimit,
   UpdateNodeMutationData,
 } from '@colanode/core';
 import { decodeState, encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
@@ -900,4 +904,147 @@ const readStatesInSnapshot = async (
   }
 
   return states;
+};
+
+/**
+ * The updates a device is missing for the nodes it names. The node update
+ * stream hands a space out in revision order, so a node far down that order
+ * stays stale for as long as the space takes to read. A reader looking at one
+ * of those nodes should not have to wait for its turn, so this hands over the
+ * same rows the stream would have, for those nodes alone.
+ *
+ * The response contains a bounded prefix of updates the regular stream
+ * would send. The stream keeps its own cursor and delivers omitted updates.
+ */
+export type NodeCatchUpLimits = {
+  updates: number;
+  bytes: number;
+};
+
+export const readNodeCatchUp = async (
+  workspace: WorkspaceContext,
+  requests: NodeCatchUpRequest[],
+  limits: NodeCatchUpLimits = {
+    updates: nodeCatchUpUpdateLimit,
+    bytes: nodeCatchUpByteLimit,
+  }
+): Promise<NodeCatchUpUpdate[]> => {
+  const after = new Map<string, bigint>();
+  for (const request of requests) {
+    let revision: bigint;
+    try {
+      revision = BigInt(request.after);
+    } catch {
+      revision = 0n;
+    }
+
+    const existing = after.get(request.id);
+    if (existing === undefined || revision < existing) {
+      after.set(request.id, revision);
+    }
+  }
+
+  if (after.size === 0) {
+    return [];
+  }
+
+  const ids = [...after.keys()];
+  const nodes = await database
+    .selectFrom('nodes')
+    .select(['id', 'root_id'])
+    .where('id', 'in', ids)
+    .where('workspace_id', '=', workspace.id)
+    .execute();
+
+  if (nodes.length === 0) {
+    return [];
+  }
+
+  // The gate the sync stream itself puts on a root, rather than a reading of
+  // the collaborations table of this route's own: an active user of an active
+  // workspace whose role has not been taken away, reaching the space in their
+  // own right or through a group, and a root the chat policy allows. It is
+  // asked of the live database on purpose, so a revoked access is gone from
+  // here the moment it is gone from the stream.
+  const rootIds = [...new Set(nodes.map((node) => node.root_id))];
+  const allowedRootIds = new Set<string>();
+  for (const rootId of rootIds) {
+    if (await canSyncRoot(workspace.id, workspace.user.id, rootId)) {
+      allowedRootIds.add(rootId);
+    }
+  }
+
+  const allowedNodes = nodes.filter((node) => allowedRootIds.has(node.root_id));
+  if (allowedNodes.length === 0) {
+    return [];
+  }
+
+  const rows = await database
+    .selectFrom('node_updates')
+    .leftJoin('documents', (join) =>
+      join
+        .onRef('documents.id', '=', 'node_updates.node_id')
+        .onRef('documents.workspace_id', '=', 'node_updates.workspace_id')
+    )
+    .selectAll('node_updates')
+    .select('documents.id as document_id')
+    .where('node_updates.workspace_id', '=', workspace.id)
+    // Each node is asked for from where that node stands, so a node the
+    // caller is nearly current on does not spend the answer's room on
+    // updates it already holds.
+    .where((eb) =>
+      eb.or(
+        allowedNodes.map((node) =>
+          eb.and([
+            eb('node_updates.node_id', '=', node.id),
+            eb(
+              'node_updates.revision',
+              '>',
+              (after.get(node.id) ?? 0n).toString()
+            ),
+          ])
+        )
+      )
+    )
+    // The same check the node update stream applies, so an update cannot be
+    // read through this route that the stream would not have sent.
+    .where(
+      chatPolicyAllowsNode(
+        sql.ref('node_updates.node_id'),
+        sql.ref('node_updates.workspace_id')
+      )
+    )
+    .orderBy('node_updates.revision', 'asc')
+    .limit(limits.updates)
+    .execute();
+
+  // Taking an update after an oversized one could advance that node's
+  // revision before regular sync delivers the missing update.
+  const updates: NodeCatchUpUpdate[] = [];
+  let bytes = Buffer.byteLength(JSON.stringify({ updates }));
+  for (const row of rows) {
+    const update: NodeCatchUpUpdate = {
+      id: row.id,
+      nodeId: row.node_id,
+      rootId: row.root_id,
+      workspaceId: row.workspace_id,
+      revision: row.revision.toString(),
+      hasDocument: row.document_id !== null,
+      data: encodeState(row.data),
+      createdAt: row.created_at.toISOString(),
+      createdBy: row.created_by,
+      mergedUpdates: row.merged_updates,
+    };
+
+    const size =
+      Buffer.byteLength(JSON.stringify(update)) + (updates.length ? 1 : 0);
+    if (bytes + size > limits.bytes) {
+      break;
+    }
+
+    updates.push(update);
+    bytes += size;
+  }
+
+  return updates;
 };
