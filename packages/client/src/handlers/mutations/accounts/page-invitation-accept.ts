@@ -5,33 +5,61 @@ import {
   MutationErrorCode,
   type PageInvitationAcceptInput,
   type PageInvitationAcceptOutput,
+  type SpaceInvitationAcceptInput,
+  type SpaceInvitationAcceptOutput,
 } from '@colanode/client/mutations';
 import type { AppService } from '@colanode/client/services/app-service';
+
+const acceptInvitation = async <T>(
+  app: AppService,
+  input: PageInvitationAcceptInput | SpaceInvitationAcceptInput,
+  path: string
+): Promise<T> => {
+  const account = app.getAccount(input.accountId);
+  if (!account || account.server.domain !== input.server) {
+    throw new MutationError(
+      MutationErrorCode.AccountNotFound,
+      'Sign in to the server that issued the invitation.'
+    );
+  }
+  try {
+    const result = await account.client
+      .post(path, {
+        json: { token: input.token },
+      })
+      .json<T>();
+    await account.sync();
+    return result;
+  } catch (error) {
+    const apiError = await parseApiError(error);
+    throw new MutationError(MutationErrorCode.ApiError, apiError.message);
+  }
+};
 
 export class PageInvitationAcceptHandler implements MutationHandler<PageInvitationAcceptInput> {
   constructor(private readonly app: AppService) {}
 
-  async handleMutation(
+  handleMutation(
     input: PageInvitationAcceptInput
   ): Promise<PageInvitationAcceptOutput> {
-    const account = this.app.getAccount(input.accountId);
-    if (!account || account.server.domain !== input.server) {
-      throw new MutationError(
-        MutationErrorCode.AccountNotFound,
-        'Sign in to the server that issued the invitation.'
-      );
-    }
-    try {
-      const result = await account.client
-        .post('v1/workspaces/page-invitations/accept', {
-          json: { token: input.token },
-        })
-        .json<PageInvitationAcceptOutput>();
-      await account.sync();
-      return result;
-    } catch (error) {
-      const apiError = await parseApiError(error);
-      throw new MutationError(MutationErrorCode.ApiError, apiError.message);
-    }
+    return acceptInvitation(
+      this.app,
+      input,
+      'v1/workspaces/page-invitations/accept'
+    );
+  }
+}
+
+export class SpaceInvitationAcceptHandler implements MutationHandler<SpaceInvitationAcceptInput> {
+  constructor(private readonly app: AppService) {}
+
+  handleMutation(
+    input: SpaceInvitationAcceptInput
+  ): Promise<SpaceInvitationAcceptOutput> {
+    return acceptInvitation(
+      this.app,
+      input,
+      'v1/workspaces/space-invitations/accept'
+    );
   }
 }

@@ -6,7 +6,7 @@ import { collections } from '@colanode/ui/collections';
 import { Button } from '@colanode/ui/components/ui/button';
 import { rootRoute } from '@colanode/ui/routes/root';
 
-const PageInvite = () => {
+const GuestInvite = ({ target }: { target: 'page' | 'space' }) => {
   const invitation = new URLSearchParams(window.location.hash.slice(1));
   const token = invitation.get('token');
   const server = invitation.get('server');
@@ -21,15 +21,27 @@ const PageInvite = () => {
     setBusy(true);
     setError('');
     try {
-      const result = await window.colanode.executeMutation({
-        type: 'page.invitation.accept',
-        accountId,
-        token,
-        server,
-      });
-      if (!result.success) throw new Error(result.error.message);
-      const { workspaceId, pageId } = result.output;
-      window.location.replace(`/${workspaceId}/shared/${pageId}`);
+      if (target === 'space') {
+        const result = await window.colanode.executeMutation({
+          type: 'space.invitation.accept',
+          accountId,
+          token,
+          server,
+        });
+        if (!result.success) throw new Error(result.error.message);
+        const { userId, spaceId } = result.output;
+        window.location.replace(`/workspace/${userId}/${spaceId}`);
+      } else {
+        const result = await window.colanode.executeMutation({
+          type: 'page.invitation.accept',
+          accountId,
+          token,
+          server,
+        });
+        if (!result.success) throw new Error(result.error.message);
+        const { workspaceId, pageId } = result.output;
+        window.location.replace(`/${workspaceId}/shared/${pageId}`);
+      }
     } catch (error) {
       setError(
         error instanceof Error
@@ -42,7 +54,9 @@ const PageInvite = () => {
 
   return (
     <main className="mx-auto max-w-md space-y-4 p-8 pt-16">
-      <h1 className="text-2xl font-semibold">Page invitation</h1>
+      <h1 className="text-2xl font-semibold">
+        {target === 'space' ? 'Space invitation' : 'Page invitation'}
+      </h1>
       {!token || !server ? (
         <p role="alert">This invitation link is incomplete.</p>
       ) : (
@@ -85,5 +99,11 @@ const PageInvite = () => {
 export const pageInviteRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/page-invite',
-  component: PageInvite,
+  component: () => <GuestInvite target="page" />,
+});
+
+export const spaceInviteRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/space-invite',
+  component: () => <GuestInvite target="space" />,
 });

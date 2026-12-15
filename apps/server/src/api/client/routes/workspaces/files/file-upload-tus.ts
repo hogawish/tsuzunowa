@@ -28,6 +28,12 @@ import {
 import { storage } from '@colanode/server/lib/storage';
 import { RedisLocker } from '@colanode/server/lib/storage/tus/redis-locker';
 import { removeUploadWhileLocked } from '@colanode/server/lib/storage/upload-cleanup';
+import {
+  captureTusResponse,
+  getFileTrafficSpace,
+  meterRawTusResponse,
+  setHttpTrafficTarget,
+} from '@colanode/server/lib/usage/traffic';
 
 const tryDeleteFile = async (path: string): Promise<void> => {
   try {
@@ -84,7 +90,8 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      const tree = (await fetchNodeTree(fileId)).map(mapNode);
+      const nodeTree = await fetchNodeTree(fileId);
+      const tree = nodeTree.map(mapNode);
       const role = extractNodeRole(tree, user.id, user.groupRoles);
       const requiredRole =
         tree.at(-2)?.type === 'message' ? 'collaborator' : 'editor';
@@ -140,6 +147,9 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
         created_at: new Date(),
         created_by: user.id,
       };
+      if (request.usageTraffic) {
+        setHttpTrafficTarget(request, getFileTrafficSpace(nodeTree, node.id));
+      }
 
       const serveTus = async () => {
         if (
@@ -342,6 +352,7 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
         });
 
         if (!personal) {
+          meterRawTusResponse(request, reply.raw);
           await tusServer.handle(request.raw, reply.raw);
           return;
         }
@@ -361,7 +372,14 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
               }
             : {}),
         });
-        return tusServer.handleWeb(incoming);
+        const response = await tusServer.handleWeb(incoming);
+        captureTusResponse(
+          request,
+          response.status,
+          response.headers.get('upload-offset'),
+          response.headers.get('content-length')
+        );
+        return response;
       };
 
       if (!personal) return serveTus();

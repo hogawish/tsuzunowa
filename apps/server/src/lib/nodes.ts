@@ -1,4 +1,4 @@
-import type { Kysely } from 'kysely';
+import type { Kysely, Transaction } from 'kysely';
 import { cloneDeep } from 'lodash-es';
 
 import {
@@ -82,9 +82,10 @@ export const fetchNode = async (nodeId: string): Promise<SelectNode | null> => {
 };
 
 export const fetchNodeUpdates = async (
-  nodeId: string
+  nodeId: string,
+  db = database
 ): Promise<SelectNodeUpdate[]> => {
-  const result = await database
+  const result = await db
     .selectFrom('node_updates')
     .selectAll()
     .where('node_id', '=', nodeId)
@@ -279,100 +280,95 @@ export const tryUpdateNode = async (
   }
 
   const attributes = ydoc.getObject<NodeAttributes>();
-  const attributesJson = JSON.stringify(attributes);
-  const date = new Date();
-  const updateId = generateId(IdType.Update);
-
-  const collaboratorChanges = checkCollaboratorChanges(
-    node.attributes,
-    attributes
-  );
-
   try {
-    const { updatedNode, createdCollaborations, updatedCollaborations } =
-      await database.transaction().execute(async (trx) => {
-        const createdNodeUpdate = await trx
-          .insertInto('node_updates')
-          .returningAll()
-          .values({
-            id: updateId,
-            node_id: input.nodeId,
-            root_id: node.root_id,
-            workspace_id: node.workspace_id,
-            data: update,
-            created_at: date,
-            created_by: input.userId,
-          })
-          .executeTakeFirst();
-
-        if (!createdNodeUpdate) {
-          throw new Error('Failed to create node update');
-        }
-
-        const updatedNode = await trx
-          .updateTable('nodes')
-          .returningAll()
-          .set({
-            attributes: attributesJson,
-            updated_at: date,
-            updated_by: input.userId,
-            revision: createdNodeUpdate.revision,
-          })
-          .where('id', '=', input.nodeId)
-          .where('revision', '=', node.revision)
-          .executeTakeFirst();
-
-        if (!updatedNode) {
-          throw new Error('Failed to update node');
-        }
-
-        const { createdCollaborations, updatedCollaborations } =
-          await applyCollaboratorUpdates(
-            trx,
-            input.nodeId,
-            input.userId,
-            input.workspaceId,
-            collaboratorChanges
-          );
-
-        return {
-          updatedNode,
-          createdCollaborations,
-          updatedCollaborations,
-        };
-      });
-
-    eventBus.publish({
-      type: 'node.updated',
-      nodeId: input.nodeId,
-      rootId: node.root_id,
-      workspaceId: input.workspaceId,
-    });
-
-    for (const createdCollaboration of createdCollaborations) {
-      eventBus.publish({
-        type: 'collaboration.created',
-        collaboratorId: createdCollaboration.collaborator_id,
-        nodeId: input.nodeId,
-        workspaceId: input.workspaceId,
-      });
-    }
-
-    for (const updatedCollaboration of updatedCollaborations) {
-      eventBus.publish({
-        type: 'collaboration.updated',
-        collaboratorId: updatedCollaboration.collaborator_id,
-        nodeId: input.nodeId,
-        workspaceId: input.workspaceId,
-      });
-    }
-
-    return {
-      type: 'success',
-      output: updatedNode,
-    };
+    const result = await database
+      .transaction()
+      .execute((trx) =>
+        persistNodeUpdate(trx, node, input.userId, attributes, update)
+      );
+    publishNodeUpdate(result);
+    return { type: 'success', output: result.updatedNode };
   } catch {
     return { type: 'retry' };
+  }
+};
+
+export const persistNodeUpdate = async (
+  trx: Transaction<DatabaseSchema>,
+  node: SelectNode,
+  userId: string,
+  attributes: NodeAttributes,
+  update: Uint8Array
+) => {
+  const date = new Date();
+  const revision = await trx
+    .insertInto('node_updates')
+    .values({
+      id: generateId(IdType.Update),
+      node_id: node.id,
+      root_id: node.root_id,
+      workspace_id: node.workspace_id,
+      data: update,
+      created_at: date,
+      created_by: userId,
+    })
+    .returning('revision')
+    .executeTakeFirstOrThrow();
+
+  const updatedNode = await trx
+    .updateTable('nodes')
+    .set({
+      attributes: JSON.stringify(attributes),
+      updated_at: date,
+      updated_by: userId,
+      revision: revision.revision,
+    })
+    .where('id', '=', node.id)
+    .where('revision', '=', node.revision)
+    .returningAll()
+    .executeTakeFirstOrThrow();
+
+  const collaborations = await applyCollaboratorUpdates(
+    trx,
+    node.id,
+    userId,
+    node.workspace_id,
+    checkCollaboratorChanges(node.attributes, attributes)
+  );
+
+  return { updatedNode, ...collaborations };
+};
+
+export const publishNodeUpdate = ({
+  updatedNode,
+  createdCollaborations,
+  updatedCollaborations,
+}: Awaited<ReturnType<typeof persistNodeUpdate>>) => {
+  const nodeId = updatedNode.id;
+  const workspaceId = updatedNode.workspace_id;
+  eventBus.publish({
+    type: 'node.updated',
+    nodeId,
+    rootId: updatedNode.root_id,
+    workspaceId,
+  });
+
+  for (const collaboration of createdCollaborations) {
+    eventBus.publish({
+      type: 'collaboration.created',
+      collaboratorId: collaboration.collaborator_id,
+      nodeId,
+      workspaceId,
+    });
+  }
+
+  for (const collaboration of updatedCollaborations) {
+    eventBus.publish({
+      type: 'collaboration.updated',
+      collaboratorId: collaboration.collaborator_id,
+      nodeId,
+      workspaceId,
+    });
   }
 };
 

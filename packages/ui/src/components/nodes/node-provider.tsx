@@ -3,9 +3,11 @@ import { ReactNode } from 'react';
 
 import { LocalNode } from '@colanode/client/types';
 import { extractNodeRole, getIdType, IdType } from '@colanode/core';
+import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
 import { NodeContext, NodeContextValue } from '@colanode/ui/contexts/node';
 import { useChatEnabled } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useRootsSyncing } from '@colanode/ui/hooks/use-roots-syncing';
 
 const buildContextValue = (
   node: LocalNode,
@@ -33,6 +35,25 @@ type NodeProviderProps = {
   nodeId: string;
   children: ReactNode;
   fallback?: ReactNode;
+};
+
+const MissingNodeStatus = ({ userId }: { userId: string }) => {
+  const syncing = useRootsSyncing(userId);
+  return (
+    <div className="p-6">
+      {syncing ? (
+        <SyncIndicator
+          kind="loading"
+          message="This content is not on this device. Workspace sync is pending."
+        />
+      ) : (
+        <p role="status" className="text-sm text-muted-foreground">
+          This content is unavailable. Your access may have changed or it may
+          have been deleted.
+        </p>
+      )}
+    </div>
+  );
 };
 
 export const NodeProvider = ({
@@ -73,14 +94,7 @@ export const NodeProvider = ({
   }
 
   if (!node) {
-    return (
-      fallback ?? (
-        <p role="status" className="p-6 text-sm text-muted-foreground">
-          This content is unavailable. Your access may have changed or it may
-          have been deleted.
-        </p>
-      )
-    );
+    return fallback ?? <MissingNodeStatus userId={workspace.userId} />;
   }
 
   const renderNode = (parentContext: NodeContextValue | null) => {

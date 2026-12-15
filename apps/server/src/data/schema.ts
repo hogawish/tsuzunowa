@@ -351,6 +351,10 @@ interface PageInvitationTable {
   expires_at: ColumnType<Date, Date, Date>;
 }
 
+interface SpaceInvitationTable extends Omit<PageInvitationTable, 'page_id'> {
+  space_id: ColumnType<string, string, never>;
+}
+
 interface WorkspaceGroupTable {
   id: string;
   workspace_id: string;
@@ -400,7 +404,33 @@ interface WorkspaceCreationAuditTable {
   changed_at: ColumnType<Date, never, never>;
 }
 
+interface UsageScope {
+  bucket: Date;
+  workspace_id: string;
+  space_id: string;
+}
+
+interface UsageTrafficTable extends UsageScope {
+  minutes: 1 | 5 | 60 | 1440;
+  rx_bytes: string;
+  tx_bytes: string;
+}
+
+interface UsageCapacityTable extends UsageScope {
+  minutes: 60 | 1440;
+  sampled_at: Date;
+  nodes: string;
+  records: string;
+  node_bytes: string;
+  document_bytes: string;
+  files: string;
+  file_bytes: string;
+  history_bytes: string;
+}
+
 export interface DatabaseSchema {
+  usage_traffic: UsageTrafficTable;
+  usage_capacity: UsageCapacityTable;
   workspace_groups: WorkspaceGroupTable;
   workspace_group_members: WorkspaceGroupMemberTable;
   workspace_group_grants: WorkspaceGroupGrantTable;
@@ -419,6 +449,7 @@ export interface DatabaseSchema {
   collaborations: CollaborationTable;
   page_shares: PageShareTable;
   page_invitations: PageInvitationTable;
+  space_invitations: SpaceInvitationTable;
   documents: DocumentTable;
   document_history: DocumentHistoryTable;
   document_updates: DocumentUpdateTable;

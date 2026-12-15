@@ -95,7 +95,7 @@ export const getGroupPageGrants = async (
     .map((grant) => ({ page_id: grant.target_id, role: grant.role }));
 };
 
-export const canSyncRoot = async (
+export const getRootSyncAccess = async (
   workspaceId: string,
   userId: string,
   rootId: string
@@ -122,13 +122,12 @@ export const canSyncRoot = async (
     .executeTakeFirst();
   if (!root) return false;
   if (root.type === 'space') {
-    return (
-      extractNodeRole(
-        { ...root.attributes, id: root.id } as Node,
-        userId,
-        await getUserSpaceGroupRoles(workspaceId, userId)
-      ) !== null
+    const role = extractNodeRole(
+      { ...root.attributes, id: root.id } as Node,
+      userId,
+      await getUserSpaceGroupRoles(workspaceId, userId)
     );
+    return role !== null && root.id;
   }
   const collaboration = await database
     .selectFrom('collaborations')
@@ -140,6 +139,12 @@ export const canSyncRoot = async (
     .executeTakeFirst();
   return !!collaboration;
 };
+
+export const canSyncRoot = async (
+  workspaceId: string,
+  userId: string,
+  rootId: string
+) => !!(await getRootSyncAccess(workspaceId, userId, rootId));
 
 // Check each recipient against the scoped document and its current root in
 // one database snapshot. Return only matching recipient IDs.
@@ -162,7 +167,7 @@ const findDocumentSyncReaders = (
       'workspace.id',
       'document.workspace_id'
     )
-    .select('user.id')
+    .select(['user.id', 'root.id as root_id', 'root.type as root_type'])
     .where((eb) =>
       eb
         .case()
@@ -217,19 +222,19 @@ const findDocumentSyncReaders = (
 
 type DocumentSyncCheck = {
   userId: string;
-  resolve: (allowed: boolean) => void;
+  resolve: (access: boolean | string) => void;
   reject: (error: unknown) => void;
 };
 
 const documentSyncChecks = new Map<string, DocumentSyncCheck[]>();
 const DOCUMENT_SYNC_BATCH_SIZE = 128;
 
-export const canSyncDocument = (
+export const getDocumentSyncAccess = (
   workspaceId: string,
   userId: string,
   rootId: string,
   documentId: string
-): Promise<boolean> => {
+): Promise<boolean | string> => {
   const key = JSON.stringify([workspaceId, rootId, documentId]);
   return new Promise((resolve, reject) => {
     const checks = documentSyncChecks.get(key);
@@ -253,9 +258,14 @@ export const canSyncDocument = (
         const userIds = [...new Set(checks.map((check) => check.userId))];
         void findDocumentSyncReaders(workspaceId, rootId, documentId, userIds)
           .then((readers) => {
-            const allowed = new Set(readers.map((reader) => reader.id));
+            const allowed = new Map(
+              readers.map((reader) => [
+                reader.id,
+                reader.root_type === 'space' ? reader.root_id : true,
+              ])
+            );
             for (const check of checks)
-              check.resolve(allowed.has(check.userId));
+              check.resolve(allowed.get(check.userId) ?? false);
           })
           .catch((error: unknown) => {
             for (const check of checks) check.reject(error);
@@ -264,6 +274,13 @@ export const canSyncDocument = (
     });
   });
 };
+
+export const canSyncDocument = async (
+  workspaceId: string,
+  userId: string,
+  rootId: string,
+  documentId: string
+) => !!(await getDocumentSyncAccess(workspaceId, userId, rootId, documentId));
 
 // Reconcile affected Space roots while the workspace group-management lock is held.
 // Direct grants remain authoritative in node attributes; they are never overwritten.

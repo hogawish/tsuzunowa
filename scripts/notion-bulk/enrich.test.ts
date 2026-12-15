@@ -387,3 +387,77 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('an inline database is enriched through the ID the plan kept', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'tsuzunowa-inline-enrich-'));
+  const inlineId = '99999999999999999999999999999999';
+  const asked: string[] = [];
+  try {
+    await withCheckpoint(dir, async (checkpoint) => {
+      checkpoint
+        .prepare(
+          'INSERT INTO nodes(id, path, parent_id, attrs, created, source_id) VALUES (?, ?, ?, ?, 1, ?)'
+        )
+        .run(
+          'databaseid',
+          // An inline database: its path carries no Notion ID at all.
+          'Notes.html#inline-db-0',
+          'parentid',
+          JSON.stringify({
+            type: 'database',
+            parentId: 'parentid',
+            name: 'Keys',
+            nameField: { name: 'Name' },
+            fields: {},
+          } satisfies NodeAttributes),
+          inlineId
+        );
+      putMeta(checkpoint, 'verification', { records: 0 });
+
+      const client = {
+        enrichmentDatabase: async () => ({
+          id: 'databaseid',
+          parentId: 'parentid',
+          fields: {},
+          views: [],
+          records: new Map<string, RecordMetadata>(),
+        }),
+      } as unknown as Parameters<typeof enrichDatabase>[1];
+
+      const notion = createNotionApi('fixture', {
+        request: async (input: RequestInfo | URL) => {
+          const path = new URL(String(input)).pathname.replace('/v1', '');
+          asked.push(path);
+          if (path === '/data_sources/' + sourceId)
+            return Response.json({
+              object: 'data_source',
+              id: sourceId,
+              // Notion confirms which database owns this data source. A wrong
+              // ID fails here rather than enriching the wrong database.
+              parent: { database_id: inlineId },
+              properties: {
+                Name: { id: 'title', name: 'Name', type: 'title' },
+              },
+            });
+          if (path.endsWith('/query')) return Response.json(list([]));
+          if (path === '/views') return Response.json(list([]));
+          throw new Error('unexpected request ' + path);
+        },
+      });
+
+      const counts = await enrichDatabase(
+        checkpoint,
+        client,
+        target,
+        { databaseId: 'databaseid', dataSourceId: sourceId },
+        dir,
+        true,
+        notion
+      );
+      assert.equal(counts.viewsAdded, 0);
+      assert(asked.includes('/data_sources/' + sourceId));
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
