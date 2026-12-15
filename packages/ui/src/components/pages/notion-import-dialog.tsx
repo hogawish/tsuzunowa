@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
 import { Button } from '@colanode/ui/components/ui/button';
 import {
@@ -13,6 +13,7 @@ import {
   importNotionPlan,
   previewNotionZip,
   type NotionImportPlan,
+  type NotionImportMapping,
 } from '@colanode/ui/lib/notion-import';
 
 export const NotionImportDialog = ({
@@ -29,6 +30,30 @@ export const NotionImportDialog = ({
   const [progress, setProgress] = useState('');
   const [root, setRoot] = useState<string | null>(null);
   const [complete, setComplete] = useState(false);
+  const [mappings, setMappings] = useState<NotionImportMapping[]>([]);
+  const logIds = useRef(new Map<string, string>());
+  const [logsSaved, setLogsSaved] = useState(false);
+  const [logsQueued, setLogsQueued] = useState(false);
+  const saveLogs = async (items: NotionImportMapping[]) => {
+    for (const databaseId of new Set(items.map((item) => item.databaseId))) {
+      const entries = items
+        .filter((item) => item.databaseId === databaseId)
+        .map(({ databaseId: _, ...entry }) => entry);
+      for (let offset = 0; offset < entries.length; offset += 100) {
+        const result = await window.colanode.executeMutation({
+          type: 'notion.migration',
+          userId,
+          action: 'zip-records',
+          databaseId,
+          runId: logIds.current.get(databaseId),
+          entries: entries.slice(offset, offset + 100),
+        });
+        if (!result.success) throw new Error(result.error.message);
+        if (result.output.id) logIds.current.set(databaseId, result.output.id);
+      }
+    }
+    setLogsSaved(true);
+  };
   const hierarchy = useMemo(
     () =>
       plan &&
@@ -157,6 +182,8 @@ export const NotionImportDialog = ({
                       workspaceId,
                       parentId,
                       onRoot: setRoot,
+                      onMappings: setMappings,
+                      onLogsQueued: () => setLogsQueued(true),
                       onProgress: (done, total) =>
                         setProgress(`${done} / ${total}`),
                     });
@@ -197,6 +224,40 @@ export const NotionImportDialog = ({
             </a>
             {complete && ' · Saved locally; syncing to server.'}
           </p>
+        )}
+        {root && mappings.length > 0 && (
+          <div className="space-y-2 text-sm">
+            <p>
+              {logsQueued
+                ? 'Database ID mappings are queued for server sync and retained without expiry. Open database settings → migration records to confirm receipt, inspect or delete them. Pending records resume when this client is reopened.'
+                : logsSaved
+                  ? 'Database ID mappings saved on the server without expiry.'
+                  : 'Save the database ID mappings after the imported databases finish syncing. These records support later Notion API supplementation.'}
+            </p>
+            {!logsSaved && !logsQueued && (
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={async () => {
+                  setBusy(true);
+                  setError(null);
+                  try {
+                    await saveLogs(mappings);
+                  } catch (cause) {
+                    setError(
+                      cause instanceof Error
+                        ? cause.message
+                        : 'Could not save migration records. Wait for sync, then retry.'
+                    );
+                  } finally {
+                    setBusy(false);
+                  }
+                }}
+              >
+                Save migration records to server
+              </Button>
+            )}
+          </div>
         )}
       </DialogContent>
     </Dialog>

@@ -55,6 +55,14 @@ const configSchema = z.object({
   jobs: jobsConfigSchema,
   logging: loggingConfigSchema,
   workspace: workspaceConfigSchema,
+  notionMigration: z
+    .object({
+      encryptionKey: z
+        .string()
+        .optional()
+        .transform(resolveOptionalConfigReference),
+    })
+    .prefault({}),
 });
 
 export type Configuration = z.infer<typeof configSchema>;

@@ -4,9 +4,7 @@ import { isAbsolute, join } from 'node:path';
 
 import { z } from 'zod/v4';
 
-import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
 
-import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
 
 import { withArchive, zipHash } from './archive';
 import { meta, putMeta, withCheckpoint } from './checkpoint';
@@ -19,7 +17,15 @@ import {
 } from './notion-parents';
 import { archiveDatabaseId, harvestRows, rowsFileSchema } from './notion-rows';
 import { buildPlan, type DatabaseColumnTypes, type PlanSummary } from './plan';
-import { applyPlan, progress, verifyPlan, withClient, type ApplyProgress } from './transfer';
+import {
+  applyPlan,
+  progress,
+  verifyPlan,
+  withClient,
+  type ApplyProgress,
+} from './transfer';
+import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
+import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
 
 const id = z.string().regex(/^[a-z0-9]+$/);
 const duration = (ms: number) => {
@@ -104,7 +110,7 @@ async function main() {
     ].includes(action ?? '') ||
     (flags.length &&
       !(
-        ['sync', 'enrich'].includes(action) &&
+        ['sync', 'enrich'].includes(action ?? '') &&
         flags.length === 1 &&
         flags[0] === '--dry-run'
       ) &&

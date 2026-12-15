@@ -12,6 +12,7 @@ import {
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 import { attachmentMime } from '@colanode/ui/lib/notion-attachments';
+
 import {
   archivePath,
   cleanName,
@@ -26,6 +27,7 @@ import {
   scanNotionAttachments,
   unresolvedNotionParentPage,
   unresolvedNotionParents,
+  notionId,
 } from './notion-import-html';
 
 export type NotionImportItem = {
@@ -50,6 +52,14 @@ export type NotionImportPlan = {
     subtype: FileSubtype;
   }[];
   warnings: string[];
+};
+export type NotionImportMapping = {
+  key: string;
+  sourceId: string | null;
+  destinationId: string;
+  sourcePath: string;
+  kind: 'database' | 'record';
+  databaseId: string;
 };
 const LIMIT = 256 * 1024 * 1024;
 export { parseNotionCsv } from './notion-import-html';
@@ -353,6 +363,8 @@ export const importNotionPlan = async (
     workspaceId: string;
     onProgress?: (done: number, total: number) => void;
     onRoot?: (id: string) => void;
+    onMappings?: (mappings: NotionImportMapping[]) => void;
+    onLogsQueued?: () => void;
   }
 ) => {
   const { userId } = options;
@@ -385,6 +397,17 @@ export const importNotionPlan = async (
     ])
   );
   const columns = new Map<string, string[]>();
+  const mappings = plan.items
+    .filter((item) => item.kind === 'database' || item.kind === 'record')
+    .map((item) => ({
+      key: item.path,
+      sourceId: notionId(stem(item.path).replace(/_all$/i, '')) ?? null,
+      destinationId: ids.get(item.path)!,
+      sourcePath: item.path,
+      kind: item.kind as 'database' | 'record',
+      databaseId: ids.get(item.kind === 'database' ? item.path : item.parent!)!,
+    }));
+  options.onMappings?.(mappings);
   const rowOrder = new Map<string, string[]>();
   const orderedRows = plan.items
     .filter((item) => item.kind === 'record' && item.rowIndex !== undefined)
@@ -461,6 +484,24 @@ export const importNotionPlan = async (
     } else await create(nodeId, { type: 'page', name: item.name, parentId });
     created.add(item.path);
   }
+  for (const databaseId of new Set(mappings.map((item) => item.databaseId))) {
+    const runId = generateId(IdType.Job);
+    const entries = mappings
+      .filter((item) => item.databaseId === databaseId)
+      .map(({ databaseId: _, ...entry }) => entry);
+    for (let offset = 0; offset < entries.length; offset += 100) {
+      const queued = await window.colanode.executeMutation({
+        type: 'notion.migration',
+        userId,
+        action: 'zip-log.schedule',
+        databaseId,
+        runId,
+        entries: entries.slice(offset, offset + 100),
+      });
+      if (!queued.success) throw new Error(queued.error.message);
+    }
+  }
+  options.onLogsQueued?.();
   let done = 0;
   for (const item of plan.items) {
     if (item.kind !== 'database') {

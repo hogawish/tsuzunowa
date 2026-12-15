@@ -164,6 +164,12 @@ This is content migration, not continuous synchronization or a complete backup:
 See [the import/export guide](docs/page-export.md) for supported content,
 file limits, setup, and validation evidence.
 
+For an existing imported database, use **Database settings → Supplement from
+Notion / migration records** to preview People, select/status and saved-view
+supplementation through an administrator-registered read-only connection.
+[Browser supplementation and retained migration records](docs/notion-browser-enrichment.md)
+describes permissions, setup, explicit deletion and the initial release scope.
+
 To preview migration of a Notion HTML export into Tsuzunowa with Claude Code, use
 [`/notion-to-tsuzunowa`](.claude/skills/notion-to-tsuzunowa/RUN.md). The guide
 walks through setup, saved link checks, and the optional migration ledger.

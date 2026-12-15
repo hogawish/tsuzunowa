@@ -270,8 +270,10 @@ previously planned ZIP.
 
 ### Enrich one verified ZIP database
 
-Run `verify` before enrichment. Use a Tsuzunowa API built from this branch, a
-destination Workspace admin who can edit the imported database, and a read-only
+For existing browser imports, use the [browser supplementation flow](notion-browser-enrichment.md). It does not require the CLI checkpoint.
+
+Run `verify` before enrichment. Use a Tsuzunowa API built from this branch, an
+account that can edit the imported database, and a read-only
 Notion integration connected to the original database. Use the same ZIP run
 file and checkpoint. Add this top-level setting to the existing run file:
 

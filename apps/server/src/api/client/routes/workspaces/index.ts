@@ -13,6 +13,7 @@ import { fileRoutes } from './files';
 import { groupRoutes } from './groups';
 import { mutationsRoutes } from './mutations';
 import { notionEnrichmentRoutes } from './notion-enrichment';
+import { notionMigrationRoutes } from './notion-migrations';
 import { pageInvitationAcceptRoute } from './page-invitation-accept';
 import { pageSharesRoutes } from './page-shares';
 import { recordRoutes } from './records';
@@ -65,6 +66,9 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(recordRoutes, { prefix: '/records' });
       subInstance.register(notionEnrichmentRoutes, {
         prefix: '/notion-enrichment',
+      });
+      subInstance.register(notionMigrationRoutes, {
+        prefix: '/notion-migrations',
       });
       subInstance.register(userRoutes, { prefix: '/users' });
       subInstance.register(mutationsRoutes, { prefix: '/mutations' });

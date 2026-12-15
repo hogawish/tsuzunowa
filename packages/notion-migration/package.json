@@ -1,0 +1,15 @@
+{
+  "name": "@colanode/notion-migration",
+  "version": "1.0.0",
+  "private": true,
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    "./database": "./src/database.mjs",
+    "./notion-api": "./src/notion-api.mjs"
+  },
+  "dependencies": {
+    "@colanode/core": "*",
+    "fractional-indexing": "3.2.0"
+  }
+}
