@@ -44,6 +44,8 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   // While another root is being read first, this one asks for nothing.
   private deferred = false;
   private drained = false;
+  // Told when this stream starts or stops having something left to read.
+  public onCaughtUpChange: ((caughtUp: boolean) => void) | undefined;
 
   constructor(
     workspace: WorkspaceService,
@@ -161,7 +163,11 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     } finally {
       this.status = 'idle';
     }
-    this.drained = lastCursor === null;
+    const drained = lastCursor === null;
+    if (drained !== this.drained) {
+      this.drained = drained;
+      this.onCaughtUpChange?.(drained);
+    }
     if (this.destroyed) return;
     if (this.cursor !== previousCursor) {
       this.consecutiveFailures = 0;

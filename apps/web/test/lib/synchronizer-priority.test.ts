@@ -79,6 +79,8 @@ it('a deferred stream asks for nothing until it is let go', async () => {
     expect(send).toHaveBeenCalledTimes(1);
 
     // Nothing left to read, so the root counts as caught up.
+    const caughtUpChanges: boolean[] = [];
+    synchronizer.onCaughtUpChange = (value) => caughtUpChanges.push(value);
     expect(synchronizer.caughtUp).toBe(false);
     eventBus.publish({
       type: 'account.connection.message.received',
@@ -92,6 +94,8 @@ it('a deferred stream asks for nothing until it is let go', async () => {
     });
     await (synchronizer as unknown as { processing: Promise<void> }).processing;
     expect(synchronizer.caughtUp).toBe(true);
+    // Reported once, so the reader is told the space is complete.
+    expect(caughtUpChanges).toEqual([true]);
   } finally {
     synchronizer.destroy();
     await database.destroy();

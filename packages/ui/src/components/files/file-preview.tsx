@@ -8,6 +8,7 @@ import { FilePreviewImage } from '@colanode/ui/components/files/previews/file-pr
 import { FilePreviewVideo } from '@colanode/ui/components/files/previews/file-preview-video';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useLiveQuery } from '@colanode/ui/hooks/use-live-query';
+import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 
 interface FilePreviewProps {
   file: LocalFileNode;
@@ -17,6 +18,12 @@ export const FilePreview = ({ file }: FilePreviewProps) => {
   const workspace = useWorkspace();
 
   const isReady = file.status === FileStatus.Ready;
+  // Until this file's space has been read in full, a missing file and one
+  // that simply has not arrived cannot be told apart.
+  const [rootCaughtUp] = useMetadata<boolean>(
+    'sync.root',
+    `${workspace.workspaceId}.${file.rootId}`
+  );
   const localFileQuery = useLiveQuery({
     type: 'local.file.get',
     fileId: file.id,
@@ -31,7 +38,12 @@ export const FilePreview = ({ file }: FilePreviewProps) => {
   const localFile = localFileQuery.data;
   if (!localFile) {
     if (!isReady) {
-      return <FileNotUploaded mimeType={file.mimeType} />;
+      return (
+        <FileNotUploaded
+          mimeType={file.mimeType}
+          loading={rootCaughtUp !== true}
+        />
+      );
     }
 
     return <FileNoPreview mimeType={file.mimeType} />;

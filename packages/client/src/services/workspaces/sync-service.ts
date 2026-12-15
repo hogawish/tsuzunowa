@@ -191,6 +191,24 @@ export class SyncService {
   private static readonly PRIORITY_LIMIT_MS = 60_000;
   private static readonly PRIORITY_CHECK_MS = 2_000;
 
+  // What the reader is shown depends on this: a node that has not arrived
+  // yet must not be reported as a node that does not exist.
+  public static rootSyncKey(workspaceId: string, rootId: string): string {
+    return `${workspaceId}.${rootId}`;
+  }
+
+  private async recordRootSync(rootId: string, caughtUp: boolean) {
+    try {
+      await this.workspace.account.app.metadata.set(
+        'sync.root',
+        SyncService.rootSyncKey(this.workspace.workspaceId, rootId),
+        caughtUp
+      );
+    } catch (error) {
+      debug(`Could not record sync state for root ${rootId}: ${error}`);
+    }
+  }
+
   private prioritizeRoot(rootId: string | undefined): void {
     if (this.activeRootId === rootId) return;
     this.activeRootId = rootId;
@@ -286,6 +304,9 @@ export class SyncService {
         : undefined,
     };
 
+    rootSynchronizers.nodeUpdates.onCaughtUpChange = (caughtUp) =>
+      void this.recordRootSync(rootId, caughtUp);
+    void this.recordRootSync(rootId, false);
     this.rootSynchronizers.set(rootId, rootSynchronizers);
     // A root that appears while a page is being read waits its turn too.
     if (this.priorityWatch !== undefined && this.activeRootId !== rootId)
