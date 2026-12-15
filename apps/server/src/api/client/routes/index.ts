@@ -5,8 +5,10 @@ import { authRoutes } from '@colanode/server/api/client/routes/auth';
 import { avatarRoutes } from '@colanode/server/api/client/routes/avatars';
 import { socketRoutes } from '@colanode/server/api/client/routes/sockets';
 import { workspaceRoutes } from '@colanode/server/api/client/routes/workspaces';
+import { installHttpTraffic } from '@colanode/server/lib/usage/traffic';
 
 export const clientRoutes: FastifyPluginCallback = (instance, _, done) => {
+  installHttpTraffic(instance);
   instance.register(socketRoutes, { prefix: '/sockets' });
   instance.register(accountRoutes, { prefix: '/accounts' });
   instance.register(authRoutes, { prefix: '/auth' });

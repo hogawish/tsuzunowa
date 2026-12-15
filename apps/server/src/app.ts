@@ -11,6 +11,7 @@ import { corsPlugin } from '@colanode/server/api/client/plugins/cors';
 import { errorHandler } from '@colanode/server/api/client/plugins/error-handler';
 import { config } from '@colanode/server/lib/config';
 import { createLogger } from '@colanode/server/lib/logger';
+import { startUsageHistory } from '@colanode/server/lib/usage/service';
 
 const logger = createLogger('server:app');
 
@@ -20,6 +21,10 @@ export const initApp = () => {
     trustProxy: true,
   });
 
+  const stopUsageHistory = startUsageHistory();
+  server.addHook('onClose', async () => {
+    await stopUsageHistory();
+  });
   server.register(errorHandler);
 
   server.setSerializerCompiler(serializerCompiler);

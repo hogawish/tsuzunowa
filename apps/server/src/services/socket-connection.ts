@@ -12,8 +12,16 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
-import { canSyncDocument, canSyncRoot } from '@colanode/server/lib/groups';
+import {
+  getDocumentSyncAccess,
+  getRootSyncAccess,
+} from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
+import {
+  recordTraffic,
+  usageEnabled,
+} from '@colanode/server/lib/usage/collector';
+import { websocketBytes } from '@colanode/server/lib/usage/traffic';
 import { DocumentUpdateRouter } from '@colanode/server/services/document-update-router';
 import { BaseSynchronizer } from '@colanode/server/synchronizers/base';
 import { CollaborationSynchronizer } from '@colanode/server/synchronizers/collaborations';
@@ -55,6 +63,15 @@ type PendingSynchronization = {
   unsubscribe?: () => void;
 };
 
+type ReceivedTraffic = {
+  bytes: number;
+  workspaceId?: string;
+  spaceId?: string;
+};
+
+const syncSpace = (access: boolean | string): string | undefined =>
+  typeof access === 'string' ? access : undefined;
+
 const logger = createLogger('server:service:socket-connection');
 
 export class SocketConnection {
@@ -80,7 +97,10 @@ export class SocketConnection {
 
     this.socket.on('message', (data) => {
       const message = JSON.parse(data.toString()) as Message;
-      this.handleMessage(message);
+      const traffic = usageEnabled()
+        ? { bytes: websocketBytes(data) }
+        : undefined;
+      this.handleMessage(message, traffic);
     });
 
     this.socket.on('close', () => {
@@ -99,8 +119,17 @@ export class SocketConnection {
     return this.context.accountId;
   }
 
-  public sendMessage(message: Message) {
-    if (!this.closed) this.socket.send(JSON.stringify(message));
+  public sendMessage(message: Message, workspaceId?: string, spaceId?: string) {
+    if (this.closed) return;
+    const payload = JSON.stringify(message);
+    if (!usageEnabled()) {
+      this.socket.send(payload);
+      return;
+    }
+    const bytes = Buffer.byteLength(payload);
+    this.socket.send(payload, (error) => {
+      if (!error) recordTraffic('tx', bytes, workspaceId, spaceId);
+    });
   }
 
   public close() {
@@ -116,7 +145,7 @@ export class SocketConnection {
     this.users.clear();
   }
 
-  private async handleMessage(message: Message) {
+  private async handleMessage(message: Message, traffic?: ReceivedTraffic) {
     logger.debug(
       {
         context: this.context,
@@ -125,22 +154,37 @@ export class SocketConnection {
       `New socket message`
     );
 
-    if (message.type === 'synchronizer.input') {
-      this.handleSynchronizerInput(message);
-    } else if (message.type === 'synchronizer.cancel') {
-      const user = await this.getOrCreateUser(message.userId);
-      const input = user?.synchronizers.get(message.id)?.synchronizer.input;
-      if (user && input?.type === 'document.scoped.updates') {
-        this.removePending(user, message.id);
+    try {
+      if (message.type === 'synchronizer.input') {
+        await this.handleSynchronizerInput(message, traffic);
+      } else if (message.type === 'synchronizer.cancel') {
+        const user = await this.getOrCreateUser(message.userId);
+        if (traffic) traffic.workspaceId = user?.user.workspaceId;
+        const input = user?.synchronizers.get(message.id)?.synchronizer.input;
+        if (user && input?.type === 'document.scoped.updates') {
+          this.removePending(user, message.id);
+        }
+      } else if (
+        message.type === 'workspace.watch' &&
+        typeof message.userId === 'string' &&
+        /^[A-Za-z0-9_-]{1,30}$/.test(message.userId)
+      ) {
+        const workspaceId = await this.watchWorkspace(message.userId).catch(
+          (error) => {
+            logger.warn(error, 'Could not watch workspace updates');
+            return undefined;
+          }
+        );
+        if (traffic) traffic.workspaceId = workspaceId;
       }
-    } else if (
-      message.type === 'workspace.watch' &&
-      typeof message.userId === 'string' &&
-      /^[A-Za-z0-9_-]{1,30}$/.test(message.userId)
-    ) {
-      await this.watchWorkspace(message.userId).catch((error) => {
-        logger.warn(error, 'Could not watch workspace updates');
-      });
+    } finally {
+      if (traffic)
+        recordTraffic(
+          'rx',
+          traffic.bytes,
+          traffic.workspaceId,
+          traffic.spaceId
+        );
     }
   }
 
@@ -165,10 +209,10 @@ export class SocketConnection {
           event.collaboratorId &&
         (await this.canNotifyWorkspaceWatcher(event.workspaceId))
       ) {
-        this.sendMessage({
-          type: 'workspace.updated',
-          workspaceId: event.workspaceId,
-        });
+        this.sendMessage(
+          { type: 'workspace.updated', workspaceId: event.workspaceId },
+          event.workspaceId
+        );
       }
     } else if (event.type === 'user.created') {
       this.handleUserCreatedEvent(event);
@@ -196,10 +240,11 @@ export class SocketConnection {
     if (!pending.waitingForEvent || !ownsRequest()) return;
     const output = await synchronizer.fetchDataFromEvent(event);
     if (!output || !ownsRequest()) return;
-    const allowed = await this.canSendSynchronizer(user, synchronizer);
+    const access = await this.getSynchronizerAccess(user, synchronizer);
     if (!ownsRequest()) return;
     this.removePending(user, synchronizer.id);
-    if (allowed) this.sendMessage(output);
+    if (access)
+      this.sendMessage(output, user.user.workspaceId, syncSpace(access));
   }
 
   private async wakePending(
@@ -248,7 +293,10 @@ export class SocketConnection {
     user.synchronizers.delete(id);
   }
 
-  private async handleSynchronizerInput(message: SynchronizerInputMessage) {
+  private async handleSynchronizerInput(
+    message: SynchronizerInputMessage,
+    traffic?: ReceivedTraffic
+  ) {
     if (
       isChatScopedSync(message.input) &&
       (message.chatEnabled ?? true) !== config.chat.enabled
@@ -259,6 +307,7 @@ export class SocketConnection {
     if (this.closed || user === null) {
       return;
     }
+    if (traffic) traffic.workspaceId = user.user.workspaceId;
 
     const synchronizer = this.buildSynchronizer(message, user);
     if (synchronizer === null) {
@@ -284,15 +333,14 @@ export class SocketConnection {
     const input = synchronizer.input;
     if (input.type === 'document.scoped.updates') {
       this.setPending(user, pending);
-      await this.fetchScopedDocument(user, pending);
+      await this.fetchScopedDocument(user, pending, undefined, traffic);
       return;
     }
     this.setPending(user, pending);
     try {
-      if (
-        !(await this.canSendSynchronizer(user, synchronizer)) ||
-        user.synchronizers.get(synchronizer.id) !== pending
-      ) {
+      const access = await this.getSynchronizerAccess(user, synchronizer);
+      if (traffic) traffic.spaceId = syncSpace(access);
+      if (!access || user.synchronizers.get(synchronizer.id) !== pending) {
         return;
       }
       const output = await synchronizer.fetchData();
@@ -304,18 +352,23 @@ export class SocketConnection {
         if (
           input.type === 'node.updates' &&
           message.notifyCaughtUp === true &&
-          user.synchronizers.get(synchronizer.id) === pending &&
-          (await this.canSendSynchronizer(user, synchronizer)) &&
           user.synchronizers.get(synchronizer.id) === pending
         ) {
-          this.sendMessage(synchronizer.caughtUp());
+          const access = await this.getSynchronizerAccess(user, synchronizer);
+          if (access && user.synchronizers.get(synchronizer.id) === pending) {
+            this.sendMessage(
+              synchronizer.caughtUp(),
+              user.user.workspaceId,
+              syncSpace(access)
+            );
+          }
         }
         return;
       }
 
-      const allowed = await this.canSendSynchronizer(user, synchronizer);
-      if (allowed && user.synchronizers.get(synchronizer.id) === pending) {
-        this.sendMessage(output);
+      const sendAccess = await this.getSynchronizerAccess(user, synchronizer);
+      if (sendAccess && user.synchronizers.get(synchronizer.id) === pending) {
+        this.sendMessage(output, user.user.workspaceId, syncSpace(sendAccess));
       }
     } finally {
       if (
@@ -330,7 +383,8 @@ export class SocketConnection {
   private async fetchScopedDocument(
     user: SocketUser,
     pending: PendingSynchronization,
-    eventWindows?: DocumentUpdateWindows
+    eventWindows?: DocumentUpdateWindows,
+    traffic?: ReceivedTraffic
   ) {
     const { synchronizer } = pending;
     if (!(synchronizer instanceof DocumentUpdateSynchronizer)) return;
@@ -343,19 +397,23 @@ export class SocketConnection {
     try {
       do {
         pending.wakeWindows = undefined;
-        if (
-          !ownsRequest() ||
-          !(await this.canSendSynchronizer(user, synchronizer))
-        )
-          return;
+        if (!ownsRequest()) return;
+        const access = await this.getSynchronizerAccess(user, synchronizer);
+        if (traffic) traffic.spaceId = syncSpace(access);
+        if (!access) return;
         const output = await synchronizer.fetchData(eventWindows);
         if (!ownsRequest()) return;
         if (output) {
-          if (
-            (await this.canSendSynchronizer(user, synchronizer)) &&
-            ownsRequest()
-          ) {
-            this.sendMessage(output);
+          const sendAccess = await this.getSynchronizerAccess(
+            user,
+            synchronizer
+          );
+          if (sendAccess && ownsRequest()) {
+            this.sendMessage(
+              output,
+              user.user.workspaceId,
+              syncSpace(sendAccess)
+            );
           }
           return;
         }
@@ -372,13 +430,13 @@ export class SocketConnection {
     }
   }
 
-  private async canSendSynchronizer(
+  private async getSynchronizerAccess(
     user: SocketUser,
     synchronizer: BaseSynchronizer<SynchronizerInput>
   ) {
     const input = synchronizer.input;
     if (input.type === 'document.scoped.updates') {
-      return canSyncDocument(
+      return getDocumentSyncAccess(
         user.user.workspaceId,
         user.user.userId,
         input.rootId,
@@ -386,7 +444,11 @@ export class SocketConnection {
       );
     }
     if ('rootId' in input && typeof input.rootId === 'string') {
-      return canSyncRoot(user.user.workspaceId, user.user.userId, input.rootId);
+      return getRootSyncAccess(
+        user.user.workspaceId,
+        user.user.userId,
+        input.rootId
+      );
     }
     const member = await database
       .selectFrom('users')
@@ -594,10 +656,10 @@ export class SocketConnection {
       return;
     }
 
-    this.sendMessage({
-      type: 'workspace.updated',
-      workspaceId: event.workspaceId,
-    });
+    this.sendMessage(
+      { type: 'workspace.updated', workspaceId: event.workspaceId },
+      event.workspaceId
+    );
   }
 
   private handleWorkspaceDeletedEvent(event: WorkspaceDeletedEvent) {
@@ -614,10 +676,10 @@ export class SocketConnection {
       for (const id of user.synchronizers.keys()) this.removePending(user, id);
       this.users.delete(user.user.userId);
     }
-    this.sendMessage({
-      type: 'workspace.deleted',
-      accountId: this.context.accountId,
-    });
+    this.sendMessage(
+      { type: 'workspace.deleted', accountId: this.context.accountId },
+      event.workspaceId
+    );
   }
 
   private async findWatchableWorkspace(
@@ -636,9 +698,10 @@ export class SocketConnection {
     return member?.workspace_id;
   }
 
-  private async watchWorkspace(userId: string): Promise<void> {
+  private async watchWorkspace(userId: string): Promise<string | undefined> {
     const workspaceId = await this.findWatchableWorkspace(userId);
     if (workspaceId) this.watchedWorkspaces.set(workspaceId, userId);
+    return workspaceId;
   }
 
   private async canNotifyWorkspaceWatcher(
@@ -693,12 +756,15 @@ export class SocketConnection {
       return;
     }
 
-    this.sendMessage({
-      type: 'user.created',
-      accountId: event.accountId,
-      workspaceId: event.workspaceId,
-      userId: event.userId,
-    });
+    this.sendMessage(
+      {
+        type: 'user.created',
+        accountId: event.accountId,
+        workspaceId: event.workspaceId,
+        userId: event.userId,
+      },
+      event.workspaceId
+    );
   }
 
   private handleUserUpdatedEvent(event: UserUpdatedEvent) {
@@ -706,10 +772,13 @@ export class SocketConnection {
       return;
     }
 
-    this.sendMessage({
-      type: 'user.updated',
-      accountId: event.accountId,
-      userId: event.userId,
-    });
+    this.sendMessage(
+      {
+        type: 'user.updated',
+        accountId: event.accountId,
+        userId: event.userId,
+      },
+      event.workspaceId
+    );
   }
 }

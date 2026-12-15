@@ -14,6 +14,10 @@ import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { canReadExportTree } from '@colanode/server/lib/page-export';
 import { isSharedFileBlock } from '@colanode/server/lib/page-shares';
 import { storage } from '@colanode/server/lib/storage';
+import {
+  getFileTrafficSpace,
+  setHttpTrafficTarget,
+} from '@colanode/server/lib/usage/traffic';
 
 export const fileDownloadRoute: FastifyPluginCallbackZod = (
   instance,
@@ -39,7 +43,8 @@ export const fileDownloadRoute: FastifyPluginCallbackZod = (
         });
       }
       const tree = await fetchNodeTree(fileId);
-      if (tree.at(-1)?.workspace_id !== request.workspace.id) {
+      const fileNode = tree.at(-1);
+      if (fileNode?.workspace_id !== request.workspace.id) {
         return reply.code(400).send({
           code: ApiErrorCode.FileNotFound,
           message: 'File not found.',
@@ -114,6 +119,9 @@ export const fileDownloadRoute: FastifyPluginCallbackZod = (
 
       try {
         const { stream, contentType } = await storage.download(upload.path);
+        if (request.usageTraffic) {
+          setHttpTrafficTarget(request, getFileTrafficSpace(tree, fileId));
+        }
 
         if (contentType) {
           reply.header('Content-Type', contentType);
