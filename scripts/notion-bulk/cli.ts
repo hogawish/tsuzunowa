@@ -19,9 +19,19 @@ import {
 } from './notion-parents';
 import { archiveDatabaseId, harvestRows, rowsFileSchema } from './notion-rows';
 import { buildPlan, type DatabaseColumnTypes, type PlanSummary } from './plan';
+import type { ApplyProgress } from './transfer';
 import { applyPlan, progress, verifyPlan, withClient } from './transfer';
 
 const id = z.string().regex(/^[a-z0-9]+$/);
+const duration = (ms: number) => {
+  const total = Math.round(ms / 1000);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  return hours
+    ? hours + 'h' + minutes + 'm'
+    : minutes + 'm' + (total % 60) + 's';
+};
+
 const configSchema = z.strictObject({
   zip: z.string().refine(isAbsolute),
   output: z.string().refine(isAbsolute),
@@ -55,6 +65,8 @@ const configSchema = z.strictObject({
     parentId: id,
   }),
   batchSize: z.number().int().min(1).max(100).default(25),
+  // How often apply says where it is. 0 turns the reports off.
+  progressSeconds: z.number().int().min(0).max(3600).default(30),
   maxEntries: z.number().int().positive().default(100_000),
   maxExpandedBytes: z
     .number()
@@ -403,6 +415,30 @@ async function main() {
       return write({ phase: 'verified', rootId: summary!.rootId, ...verified });
     }
 
+    const started = Date.now();
+    const announce = (state: ApplyProgress) => {
+      const left =
+        state.remainingMs === null ? 'unknown' : duration(state.remainingMs);
+      console.error(
+        state.phase +
+          ' ' +
+          state.done.toLocaleString() +
+          '/' +
+          state.total.toLocaleString() +
+          ' (' +
+          (state.total ? Math.floor((state.done / state.total) * 100) : 100) +
+          '%) elapsed ' +
+          duration(Date.now() - started) +
+          ' remaining ' +
+          left +
+          (state.rateLimitWaits
+            ? ' rate-limited ' +
+              state.rateLimitWaits +
+              ' times, waiting ' +
+              duration(state.rateLimitWaitMs)
+            : '')
+      );
+    };
     let interrupted = false;
     const stop = () => {
       interrupted = true;
@@ -410,8 +446,9 @@ async function main() {
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
     try {
-      const operations = await withClient(target, true, (client) =>
-        withArchive(zip, output, limits, (archive) =>
+      let rateLimit = { waits: 0, waitMs: 0 };
+      const operations = await withClient(target, true, async (client) => {
+        const done = await withArchive(zip, output, limits, (archive) =>
           applyPlan(
             db,
             client,
@@ -419,16 +456,25 @@ async function main() {
             batchSize,
             () => interrupted,
             limit ? Number(limit) : undefined,
-            deferUploadVerification
+            deferUploadVerification,
+            config.progressSeconds ? announce : undefined,
+            config.progressSeconds * 1000
           )
-        )
-      );
+        );
+        rateLimit = {
+          waits: client.rateLimitWaits,
+          waitMs: client.rateLimitWaitMs,
+        };
+        return done;
+      });
       const state = progress(db);
       write({
         phase: state.complete ? 'applied' : 'paused',
         rootId: summary!.rootId,
         operations,
         ...state,
+        rateLimitWaits: rateLimit.waits,
+        rateLimitWaitSeconds: Math.round(rateLimit.waitMs / 1000),
       });
     } finally {
       process.removeListener('SIGINT', stop);

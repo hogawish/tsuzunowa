@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 
 import { withCheckpoint } from './checkpoint';
+import type { ApplyProgress } from './transfer';
 import { applyPlan, withClient } from './transfer';
 
 const target = {
@@ -190,6 +191,106 @@ test('document updates are sent in batches and keep their order', async (t) => {
       .prepare('SELECT count(*) pending FROM body_updates WHERE saved=0')
       .get() as { pending: number };
     assert.equal(pending.pending, 0);
+  });
+});
+
+test('apply says where it is and how long it waited on the server', async (t) => {
+  const env = process.env;
+  process.env = { ...env, TSUZUNOWA_MIGRATION_TOKEN: 'fixture-session' };
+  const temporary = await mkdtemp(
+    join(tmpdir(), 'tsuzunowa-notion-bulk-progress-')
+  );
+  t.after(async () => {
+    process.env = env;
+    await rm(temporary, { recursive: true, force: true });
+  });
+
+  let limited = false;
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (input: URL, options: RequestInit) => {
+      const path = input.pathname;
+      if (path === '/config')
+        return Response.json({ ...config, pathPrefix: null });
+      if (path.endsWith('/workspaces/' + target.workspaceId + '/'))
+        return Response.json({
+          id: target.workspaceId,
+          user: { id: target.userId },
+        });
+      if (path.endsWith('/page-shares/' + target.parentId))
+        return Response.json({ canEdit: true });
+      if (path.endsWith('/mutations/')) {
+        if (!limited) {
+          limited = true;
+          return new Response(null, {
+            status: 429,
+            headers: { 'retry-after': '1' },
+          });
+        }
+        const body = JSON.parse(String(options.body)) as {
+          mutations: { id: string }[];
+        };
+        return Response.json({
+          results: body.mutations.map((mutation) => ({
+            id: mutation.id,
+            status: 200,
+          })),
+        });
+      }
+      return new Response(null, { status: 204 });
+    }
+  );
+
+  await withCheckpoint(temporary, async (db) => {
+    const insert = db.prepare(
+      'INSERT INTO nodes (id,path,parent_id,attrs,created) VALUES (?,?,?,?,0)'
+    );
+    for (let index = 0; index < 6; index++)
+      insert.run(
+        'node' + index,
+        'Page' + index + '.html',
+        target.parentId,
+        JSON.stringify({
+          type: 'page',
+          name: 'Page' + index,
+          parentId: target.parentId,
+        })
+      );
+
+    const reports: ApplyProgress[] = [];
+    const operations = await withClient(target, true, (client) =>
+      applyPlan(
+        db,
+        client,
+        new Map(),
+        2,
+        () => false,
+        undefined,
+        false,
+        (state) => reports.push(state),
+        0
+      )
+    );
+
+    assert.equal(operations, 6);
+    // One report per batch, so the run can be read while it is running.
+    assert.equal(reports.length, 3);
+    assert.deepEqual(
+      reports.map(({ phase, done, total }) => [phase, done, total]),
+      [
+        ['nodes', 2, 6],
+        ['nodes', 4, 6],
+        ['nodes', 6, 6],
+      ]
+    );
+    // The wait the server imposed is counted apart from the work itself.
+    const last = reports.at(-1)!;
+    assert.equal(last.rateLimitWaits, 1);
+    assert.ok(last.rateLimitWaitMs >= 1000);
+    // The first report has nothing to measure a rate from; later ones do.
+    assert.equal(reports[0]!.remainingMs, null);
+    assert.equal(typeof reports[1]!.remainingMs, 'number');
   });
 });
 
