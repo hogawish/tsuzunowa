@@ -1,4 +1,4 @@
-import type { Kysely, Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import { cloneDeep } from 'lodash-es';
 
 import {
@@ -15,8 +15,10 @@ import {
   NodeAttributes,
   MutationStatus,
   UpdateNodeMutationData,
+  NodeCatchUpRequest,
+  NodeCatchUpUpdate,
 } from '@colanode/core';
-import { decodeState, YDoc } from '@colanode/crdt';
+import { decodeState, encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import {
   CreateCollaboration,
@@ -25,7 +27,10 @@ import {
   SelectNode,
   SelectNodeUpdate,
 } from '@colanode/server/data/schema';
-import { canReadChatNode } from '@colanode/server/lib/chat-policy';
+import {
+  canReadChatNode,
+  chatPolicyAllowsNode,
+} from '@colanode/server/lib/chat-policy';
 import {
   applyCollaboratorUpdates,
   checkCollaboratorChanges,
@@ -769,4 +774,115 @@ export const deleteNodeFromMutation = async (
   });
 
   return MutationStatus.OK;
+};
+
+/**
+ * The updates a device is missing for the nodes it names. The node update
+ * stream hands a space out in revision order, so a node far down that order
+ * stays stale for as long as the space takes to read. A reader looking at one
+ * of those nodes should not have to wait for its turn, so this hands over the
+ * same rows the stream would have, for those nodes alone.
+ *
+ * Everything after the revision the caller already holds is returned, in
+ * order, so applying them leaves the node exactly where the stream would. A
+ * node the caller cannot see contributes nothing.
+ */
+export const readNodeCatchUp = async (
+  workspace: WorkspaceContext,
+  requests: NodeCatchUpRequest[]
+): Promise<NodeCatchUpUpdate[]> => {
+  const after = new Map<string, bigint>();
+  for (const request of requests) {
+    let revision: bigint;
+    try {
+      revision = BigInt(request.after);
+    } catch {
+      revision = 0n;
+    }
+
+    const existing = after.get(request.id);
+    if (existing === undefined || revision < existing) {
+      after.set(request.id, revision);
+    }
+  }
+
+  if (after.size === 0) {
+    return [];
+  }
+
+  const ids = [...after.keys()];
+  const nodes = await database
+    .selectFrom('nodes')
+    .select(['id', 'root_id'])
+    .where('id', 'in', ids)
+    .where('workspace_id', '=', workspace.id)
+    .execute();
+
+  if (nodes.length === 0) {
+    return [];
+  }
+
+  const rootIds = [...new Set(nodes.map((node) => node.root_id))];
+  const collaborations = await database
+    .selectFrom('collaborations')
+    .select('node_id')
+    .where('collaborator_id', '=', workspace.user.id)
+    .where('node_id', 'in', rootIds)
+    .where('deleted_at', 'is', null)
+    .execute();
+
+  const allowedRootIds = new Set(collaborations.map((row) => row.node_id));
+  const allowedIds = nodes
+    .filter((node) => allowedRootIds.has(node.root_id))
+    .map((node) => node.id);
+
+  if (allowedIds.length === 0) {
+    return [];
+  }
+
+  // One query covers every node asked about, so it starts from the oldest
+  // revision any of them is behind and the rest are filtered out below.
+  let lowest = after.get(allowedIds[0]!) ?? 0n;
+  for (const id of allowedIds) {
+    const revision = after.get(id) ?? 0n;
+    if (revision < lowest) {
+      lowest = revision;
+    }
+  }
+
+  const rows = await database
+    .selectFrom('node_updates')
+    .leftJoin('documents', (join) =>
+      join
+        .onRef('documents.id', '=', 'node_updates.node_id')
+        .onRef('documents.workspace_id', '=', 'node_updates.workspace_id')
+    )
+    .selectAll('node_updates')
+    .select('documents.id as document_id')
+    .where('node_updates.node_id', 'in', allowedIds)
+    .where('node_updates.workspace_id', '=', workspace.id)
+    .where('node_updates.revision', '>', lowest.toString())
+    .where(
+      chatPolicyAllowsNode(
+        sql.ref('node_updates.node_id'),
+        sql.ref('node_updates.workspace_id')
+      )
+    )
+    .orderBy('node_updates.revision', 'asc')
+    .execute();
+
+  return rows
+    .filter((row) => BigInt(row.revision) > (after.get(row.node_id) ?? 0n))
+    .map((row) => ({
+      id: row.id,
+      nodeId: row.node_id,
+      rootId: row.root_id,
+      workspaceId: row.workspace_id,
+      revision: row.revision.toString(),
+      hasDocument: row.document_id !== null,
+      data: encodeState(row.data),
+      createdAt: row.created_at.toISOString(),
+      createdBy: row.created_by,
+      mergedUpdates: row.merged_updates,
+    }));
 };

@@ -6,6 +6,7 @@ import { WorkspaceService } from '@colanode/client/services/workspaces/workspace
 import { Event } from '@colanode/client/types/events';
 import {
   createDebugger,
+  nodeCatchUpPageSize,
   SyncCollaborationsInput,
   SyncUsersInput,
   SyncNodeUpdatesInput,
@@ -434,6 +435,15 @@ export class SyncService {
       if (!this.workspace.syncOpenDocuments) return;
       lease.rootId = node.root_id;
       this.prioritizeRoot(node.root_id);
+      // The reader has this page in front of them. Its own row, and the rows
+      // of what it holds — a picture, a file — can be several revisions behind
+      // while the space is still being read, and the stream reaches them in
+      // its own time. Ask for these nodes alone, so the page is whole while it
+      // is on screen. Once the space has been read there is nothing to ask.
+      const synchronizers = this.rootSynchronizers.get(node.root_id);
+      if (!synchronizers || !synchronizers.nodeUpdates.caughtUp) {
+        void this.catchUpOpenDocument(documentId);
+      }
       lease.stream = new Synchronizer<SyncOpenDocumentUpdatesInput>(
         this.workspace,
         { type: 'document.scoped.updates', rootId: node.root_id, documentId },
@@ -448,6 +458,24 @@ export class SyncService {
       throw error;
     } finally {
       lease.opening = false;
+    }
+  }
+
+  private async catchUpOpenDocument(documentId: string): Promise<void> {
+    try {
+      const children = await this.workspace.database
+        .selectFrom('nodes')
+        .select('id')
+        .where('parent_id', '=', documentId)
+        .limit(nodeCatchUpPageSize - 1)
+        .execute();
+
+      await this.workspace.nodes.catchUpNodes([
+        documentId,
+        ...children.map((child) => child.id),
+      ]);
+    } catch (error) {
+      debug(`Could not catch up open document ${documentId}: ${error}`);
     }
   }
 

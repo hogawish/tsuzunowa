@@ -42,6 +42,7 @@ export * from './lib/servers';
 export * from './types/auth';
 export * from './types/page-export';
 export * from './types/notion-migration';
+export * from './types/node-catch-up';
 
 export * from './registry/nodes/database-canvas';
 export * from './registry/content-review';

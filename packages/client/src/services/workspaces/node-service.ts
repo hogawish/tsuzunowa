@@ -32,6 +32,9 @@ import {
   CanCreateNodeContext,
   CanUpdateAttributesContext,
   CanDeleteNodeContext,
+  NodeCatchUpOutput,
+  NodeCatchUpRequest,
+  nodeCatchUpPageSize,
 } from '@colanode/core';
 import { decodeState, encodeState, YDoc } from '@colanode/crdt';
 
@@ -751,6 +754,67 @@ export class NodeService {
     }
 
     this.workspace.mutations.scheduleSync();
+  }
+
+  /**
+   * Bring the named nodes up to date now, without waiting for the space's
+   * stream to reach them. The stream hands a space out in revision order, so
+   * a node late in that order stays stale for as long as the space takes to
+   * read, however plainly the reader is looking at it.
+   *
+   * Everything the server has after what this device holds is applied, in
+   * order, through the same path the stream uses, so the node is left exactly
+   * where the stream would have left it and the stream has nothing left to do
+   * when it gets there. Best effort: a failure leaves the node to the stream.
+   */
+  public async catchUpNodes(nodeIds: string[]): Promise<void> {
+    const uniqueIds = [...new Set(nodeIds)].filter((id) => id.length > 0);
+    if (uniqueIds.length === 0) {
+      return;
+    }
+
+    try {
+      for (let i = 0; i < uniqueIds.length; i += nodeCatchUpPageSize) {
+        const batch = uniqueIds.slice(i, i + nodeCatchUpPageSize);
+        const existing = await this.workspace.database
+          .selectFrom('nodes')
+          .select(['id', 'server_revision'])
+          .where('id', 'in', batch)
+          .execute();
+
+        const revisions = new Map(
+          existing.map((node) => [node.id, node.server_revision])
+        );
+
+        const nodes: NodeCatchUpRequest[] = batch.map((id) => ({
+          id,
+          // SQLite hands a big integer column back as a number, and the
+          // server reads a revision as text.
+          after: String(revisions.get(id) ?? '0'),
+        }));
+
+        const { updates } = await this.workspace.account.client
+          .post(`v1/workspaces/${this.workspace.workspaceId}/node-catch-up`, {
+            json: { nodes },
+          })
+          .json<NodeCatchUpOutput>();
+
+        for (const update of updates) {
+          await this.syncServerNodeUpdate({
+            ...update,
+            mergedUpdates: update.mergedUpdates ?? null,
+          });
+        }
+
+        if (updates.length > 0) {
+          debug(
+            `Caught up ${updates.length} update(s) for ${batch.length} node(s)`
+          );
+        }
+      }
+    } catch (error) {
+      debug(`Could not catch up nodes: ${error}`);
+    }
   }
 
   public async syncServerNodeUpdate(update: SyncNodeUpdateData) {
