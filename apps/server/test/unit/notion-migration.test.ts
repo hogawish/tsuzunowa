@@ -39,6 +39,12 @@ vi.mock('@colanode/server/data/database', async () => ({
     }),
   }),
 }));
+// The normal server suite also loads setup-env.ts. This portable fixture owns
+// its own database and never needs the suite's shared Redis connection.
+vi.mock('@colanode/server/data/redis', () => ({
+  initRedis: async () => {},
+  redis: { quit: async () => {} },
+}));
 vi.mock('@colanode/server/lib/config', () => ({
   config: {
     chat: { enabled: true },
