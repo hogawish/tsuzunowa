@@ -78,6 +78,7 @@ it('drains an in-flight processor when revoked and never resumes a destroyed roo
   expect(drained).toBe(false);
   release();
   await deletion;
+  expect(synchronizer.caughtUp).toBe(false);
   expect(process).toHaveBeenCalledTimes(1);
   expect(workspace.database.insertInto).not.toHaveBeenCalled();
   expect(send).toHaveBeenCalledTimes(1);
@@ -159,6 +160,7 @@ it('retries from a durable cursor and pauses on a repeatedly failing item', asyn
 
     await receive(['1', '2']);
     expect(persisted).toBe('0');
+    expect(synchronizer.caughtUp).toBe(false);
     expect(warn).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1000);
     expect(send.mock.lastCall?.[0].cursor).toBe('0');
@@ -170,6 +172,7 @@ it('retries from a durable cursor and pauses on a repeatedly failing item', asyn
     await receive(['1', '2']);
     expect(processor).not.toHaveBeenCalled();
     expect(persisted).toBe('2');
+    expect(synchronizer.caughtUp).toBe(false);
 
     await receive(['2', '3']);
     expect(processor).toHaveBeenCalledExactlyOnceWith({ cursor: '3' });
@@ -184,6 +187,7 @@ it('retries from a durable cursor and pauses on a repeatedly failing item', asyn
       await vi.advanceTimersByTimeAsync(1);
       expect(send.mock.lastCall?.[0].cursor).toBe('4');
       await receive(['5', '6']);
+      expect(synchronizer.caughtUp).toBe(false);
     }
     expect(onSyncState).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ type: 'sync.blocked' })

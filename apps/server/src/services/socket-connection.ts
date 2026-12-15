@@ -293,6 +293,15 @@ export class SocketConnection {
         pending.waitingForEvent = true;
         if (pending.deferredEvent)
           await this.wakePending(user, pending, pending.deferredEvent);
+        if (
+          input.type === 'node.updates' &&
+          message.notifyCaughtUp === true &&
+          user.synchronizers.get(synchronizer.id) === pending &&
+          (await this.canSendSynchronizer(user, synchronizer)) &&
+          user.synchronizers.get(synchronizer.id) === pending
+        ) {
+          this.sendMessage(synchronizer.caughtUp());
+        }
         return;
       }
 

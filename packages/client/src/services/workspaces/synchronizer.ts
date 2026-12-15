@@ -41,6 +41,11 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   private consecutiveFailures = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private blockedNotification = false;
+  // While another root is being read first, this one asks for nothing.
+  private deferred = false;
+  private drained = false;
+  // Told when this stream starts or stops having something left to read.
+  public onCaughtUpChange: ((caughtUp: boolean) => void) | undefined;
 
   constructor(
     workspace: WorkspaceService,
@@ -81,6 +86,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       ) {
         this.clearRetryTimer();
         this.eventLoop.stop();
+        this.setCaughtUp(false);
       }
     });
 
@@ -159,6 +165,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       this.status = 'idle';
     }
     if (this.destroyed) return;
+    this.setCaughtUp(message.items.length === 0);
     if (this.cursor !== previousCursor) {
       this.consecutiveFailures = 0;
       this.clearBlockedNotification();
@@ -166,7 +173,9 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     if (failed) {
       this.scheduleRetry();
     } else if (lastCursor === null) {
-      this.eventLoop.trigger();
+      // An empty batch means the server has nothing left: asking again at once
+      // would be a loop. The minute ping is enough until an event wakes it.
+      if (message.items.length > 0) this.eventLoop.trigger();
     } else {
       this.initConsumer();
     }
@@ -211,8 +220,29 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     eventBus.publish({ type: 'sync.blocked.cleared', streamId: this.id });
   }
 
+  // True once a request came back with nothing left to read.
+  public get caughtUp(): boolean {
+    return this.drained;
+  }
+
+  private setCaughtUp(caughtUp: boolean): void {
+    if (caughtUp === this.drained) return;
+    this.drained = caughtUp;
+    this.onCaughtUpChange?.(caughtUp);
+  }
+
+  public defer(): void {
+    this.deferred = true;
+  }
+
+  public resume(): void {
+    if (!this.deferred) return;
+    this.deferred = false;
+    this.ping();
+  }
+
   private initConsumer() {
-    if (this.destroyed) return;
+    if (this.destroyed || this.deferred) return;
     if (
       this.status === 'processing' ||
       this.status === 'blocked' ||
@@ -233,6 +263,9 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       userId: this.workspace.userId,
       input: this.input,
       cursor: this.cursor.toString(),
+      ...(this.input.type === 'node.updates' && !this.drained
+        ? { notifyCaughtUp: true as const }
+        : {}),
     };
 
     const sent = this.connection.send(message);

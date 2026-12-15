@@ -8,6 +8,7 @@ import { FilePreviewImage } from '@colanode/ui/components/files/previews/file-pr
 import { FilePreviewVideo } from '@colanode/ui/components/files/previews/file-preview-video';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useLiveQuery } from '@colanode/ui/hooks/use-live-query';
+import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 
 interface FilePreviewProps {
   file: LocalFileNode;
@@ -31,7 +32,7 @@ export const FilePreview = ({ file }: FilePreviewProps) => {
   const localFile = localFileQuery.data;
   if (!localFile) {
     if (!isReady) {
-      return <FileNotUploaded mimeType={file.mimeType} />;
+      return <PendingFilePreview file={file} />;
     }
 
     return <FileNoPreview mimeType={file.mimeType} />;
@@ -56,4 +57,15 @@ export const FilePreview = ({ file }: FilePreviewProps) => {
   }
 
   return <FileNoPreview mimeType={file.mimeType} />;
+};
+
+const PendingFilePreview = ({ file }: FilePreviewProps) => {
+  const { userId } = useWorkspace();
+  const [rootCaughtUp] = useMetadata<boolean>(
+    'sync.root',
+    `${userId}.${file.rootId}`
+  );
+  return (
+    <FileNotUploaded mimeType={file.mimeType} loading={rootCaughtUp !== true} />
+  );
 };

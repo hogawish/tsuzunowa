@@ -81,6 +81,10 @@ class Client {
   private authenticated = false;
   private pathPrefix = '';
   readonly base: string;
+  // How long this run has spent waiting out rate limits, so a caller can
+  // tell a slow server apart from a slow migration.
+  rateLimitWaits = 0;
+  rateLimitWaitMs = 0;
 
   constructor(private target: Target) {
     this.base = '/client/v1/workspaces/' + target.workspaceId;
@@ -123,6 +127,8 @@ class Client {
           Math.ceil(waitMs / 1000) +
           ' seconds.'
       );
+      this.rateLimitWaits++;
+      this.rateLimitWaitMs += waitMs;
       await wait(waitMs);
     }
   }
@@ -417,6 +423,24 @@ export async function withClient<T>(
   }
 }
 
+export type ApplyProgress = {
+  phase: 'nodes' | 'attachments' | 'documents';
+  done: number;
+  total: number;
+  elapsedMs: number;
+  // null until the phase has moved far enough to estimate from.
+  remainingMs: number | null;
+  rateLimitWaits: number;
+  rateLimitWaitMs: number;
+};
+
+const PHASE_COUNTS = {
+  nodes: 'SELECT count(*) total, coalesce(sum(created),0) done FROM nodes',
+  attachments: 'SELECT count(*) total, count(hash) done FROM files',
+  documents:
+    'SELECT count(*) total, coalesce(sum(saved),0) done FROM body_updates',
+} as const;
+
 export async function applyPlan(
   db: DatabaseSync,
   client: Client,
@@ -424,9 +448,42 @@ export async function applyPlan(
   batchSize: number,
   stop: () => boolean,
   maxOperations = Infinity,
-  deferUploadVerification = false
+  deferUploadVerification = false,
+  onProgress?: (progress: ApplyProgress) => void,
+  progressIntervalMs = 30_000,
+  now: () => number = Date.now
 ) {
   let operations = 0;
+  // One report per phase per interval, read through the connection that is
+  // already open: a second connection would block the run it is reporting on.
+  let reportedAt = 0;
+  let phaseStart: { phase: string; at: number; done: number } | undefined;
+  const report = (phase: ApplyProgress['phase'], force = false) => {
+    if (!onProgress) return;
+    const at = now();
+    if (!force && at - reportedAt < progressIntervalMs) return;
+    reportedAt = at;
+    const { total, done } = db.prepare(PHASE_COUNTS[phase]).get()! as {
+      total: number;
+      done: number;
+    };
+    if (!phaseStart || phaseStart.phase !== phase)
+      phaseStart = { phase, at, done: Number(done) };
+    const moved = Number(done) - phaseStart.done;
+    const spent = at - phaseStart.at;
+    onProgress({
+      phase,
+      done: Number(done),
+      total: Number(total),
+      elapsedMs: spent,
+      remainingMs:
+        moved > 0 && spent > 0
+          ? Math.round(((Number(total) - Number(done)) * spent) / moved)
+          : null,
+      rateLimitWaits: client.rateLimitWaits,
+      rateLimitWaitMs: client.rateLimitWaitMs,
+    });
+  };
   const shouldStop = () => stop() || operations >= maxOperations;
   const nextNodes = db.prepare(
     'SELECT id,path,parent_id,attrs FROM nodes WHERE created=0 ORDER BY rowid LIMIT ?'
@@ -465,6 +522,8 @@ export async function applyPlan(
         );
       }
     }
+    // After the batch has been recorded, so the count is one a resume agrees with.
+    report('nodes');
   }
 
   const nextFile = db.prepare(
@@ -483,6 +542,7 @@ export async function applyPlan(
       source && source.size === file.size,
       'Attachment changed in ZIP: ' + file.path
     );
+    report('attachments');
     startUpload.run(file.id);
     const { hash, verified } = await client.upload(
       file,
@@ -492,6 +552,7 @@ export async function applyPlan(
     );
     saveHash.run(hash, Number(verified), file.id);
     operations++;
+    report('attachments');
   }
 
   // Updates are batched in rowid order. The server applies a batch in order,
@@ -532,6 +593,7 @@ export async function applyPlan(
         );
       markSaved.run(row.row_id);
       operations++;
+      report('documents');
     }
   }
   return operations;

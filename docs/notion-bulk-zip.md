@@ -30,7 +30,8 @@ uploads storage for the referenced files.
     "userId": "workspaceuserid",
     "parentId": "savedpageid"
   },
-  "batchSize": 25
+  "batchSize": 25,
+  "progressSeconds": 30
 }
 ```
 
@@ -85,6 +86,17 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
   fewer requests against the server's per-device rate limit. The same ID map is reused for every batch, so links
   across batches open the imported target. The recorded IDs and writes allow
   a subsequent run to resume.
+  While it runs, apply writes a line to standard error at batch or file
+  boundaries, at most once per `progressSeconds` seconds
+  (30 by default, 0 to turn it off). Each line names the
+  phase, how many operations are done, the time spent and an estimate of
+  the time left in that phase. The document phase counts update rows.
+  Once the server has imposed any rate limits, each line also shows how many times the run
+  has been rate limited and how long it has waited in total. The line is read
+  from the connection the run already holds, so following a run does not
+  require opening its checkpoint, which would block it. The final report adds
+  `rateLimitWaits` and `rateLimitWaitSeconds`, which separate the time the
+  server made the run wait from the time the migration itself took.
 - **Status** reports completed nodes, documents, and uploads between runs.
   **Verify** signs in again and checks the server's saved hierarchy, document
   blocks and links, database fields and records, attachment references, and
