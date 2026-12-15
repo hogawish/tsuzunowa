@@ -19,6 +19,17 @@ export abstract class BaseSynchronizer<T extends SynchronizerInput> {
     this.cursor = cursor;
   }
 
+  // Sent once a stream has nothing left to read. Without it the client
+  // cannot tell a finished stream from a slow one: both are silence.
+  public caughtUp(): SynchronizerOutputMessage<T> {
+    return {
+      type: 'synchronizer.output',
+      userId: this.user.userId,
+      id: this.id,
+      items: [],
+    };
+  }
+
   public abstract fetchData(): Promise<SynchronizerOutputMessage<T> | null>;
   public abstract acceptsEvent(event: Event): boolean;
   public abstract fetchDataFromEvent(
