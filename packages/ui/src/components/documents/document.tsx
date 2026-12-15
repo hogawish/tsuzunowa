@@ -1,13 +1,18 @@
 import { FocusPosition } from '@tiptap/core';
-import { useEffect } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
+import type { DocumentPresence } from '@colanode/client/queries';
 import { LocalNode } from '@colanode/client/types';
 import { DocumentEditor } from '@colanode/ui/components/documents/document-editor';
 import {
   SyncIndicator,
   SyncIndicatorState,
 } from '@colanode/ui/components/ui/sync-indicator';
-import { usePublishPageSync } from '@colanode/ui/contexts/active-page-sync';
+import { useServerConnection } from '@colanode/ui/hooks/use-server-connection';
+import {
+  usePublishPageSync,
+  type ActivePageSync,
+} from '@colanode/ui/contexts/active-page-sync';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useDocumentSync } from '@colanode/ui/hooks/use-document-sync';
@@ -21,13 +26,79 @@ interface DocumentProps {
 
 export const Document = (props: DocumentProps) => {
   const { userId } = useWorkspace();
+  const Content =
+    useApp().type === 'web' && props.node.type === 'page'
+      ? WebPage
+      : OpenDocument;
   return (
-    <OpenDocument
-      key={`${userId}:${props.node.id}`}
-      userId={userId}
-      {...props}
-    />
+    <Content key={`${userId}:${props.node.id}`} userId={userId} {...props} />
   );
+};
+
+type Connection = ReturnType<typeof useServerConnection>;
+
+const WebPage = (props: DocumentProps & { userId: string }) => {
+  const connection = useServerConnection();
+  return <OpenDocument {...props} connection={connection} />;
+};
+
+const usePagePresence = (
+  connection: Connection | undefined,
+  userId: string,
+  documentId: string,
+  needsCheck: boolean,
+  localNew: boolean
+) => {
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  const [reply, setReply] = useState<{
+    result: DocumentPresence;
+    checkedAt?: number;
+  }>();
+  const request = useRef<Promise<DocumentPresence> | null>(null);
+  const checked = useRef(false);
+  const lastAttempt = useRef(0);
+
+  useEffect(() => {
+    if (connection !== 'connected') {
+      setReply((previous) =>
+        previous?.result === 'denied' ? previous : undefined
+      );
+    }
+    return () => {
+      request.current = null;
+      checked.current = false;
+    };
+  }, [connection]);
+
+  useEffect(() => {
+    if (connection !== 'connected' || localNew) return;
+    const manual = lastAttempt.current !== attempt;
+    lastAttempt.current = attempt;
+    if (request.current || (!manual && (!needsCheck || checked.current)))
+      return;
+    checked.current = true;
+    const pending = window.colanode.executeQuery({
+      type: 'document.presence',
+      userId,
+      documentId,
+    });
+    request.current = pending;
+    const finish = (result: DocumentPresence) => {
+      if (request.current !== pending) return;
+      request.current = null;
+      const checkedAt = typeof result === 'object' ? Date.now() : undefined;
+      setReply((previous) =>
+        previous?.result === 'denied' && result === 'unavailable'
+          ? previous
+          : { result, checkedAt }
+      );
+    };
+    void pending.then(finish, () => finish('unavailable'));
+  }, [connection, userId, documentId, needsCheck, localNew, attempt]);
+  return connection
+    ? { connection, ...reply, retry: localNew ? undefined : retry }
+    : undefined;
 };
 
 const OpenDocument = ({
@@ -35,10 +106,15 @@ const OpenDocument = ({
   canEdit,
   autoFocus,
   userId,
-}: DocumentProps & { userId: string }) => {
+  connection,
+}: DocumentProps & { userId: string; connection?: Connection }) => {
   const isWeb = useApp().type === 'web';
   const publishPageSync = usePublishPageSync();
-  const { online, editFailed, readBlocked } = useDocumentSync(userId, node.id);
+  const {
+    online: deviceOnline,
+    editFailed,
+    readBlocked,
+  } = useDocumentSync(userId, node.id);
   const outboxQuery = useLiveQuery(
     { type: 'document.outbox.get', documentId: node.id, userId },
     { enabled: isWeb, gcTime: 0 }
@@ -58,13 +134,114 @@ const OpenDocument = ({
   const readFailed =
     (documentStateQuery.isError && documentStateQuery.data === undefined) ||
     (documentUpdatesQuery.isError && documentUpdatesQuery.data === undefined);
+  const hasLocal = !!state || updates.length > 0;
+  const waiting =
+    documentStateQuery.isPending || documentUpdatesQuery.isPending;
+  const localNew = node.serverRevision === '0' && !node.hasDocument;
+  const check = usePagePresence(
+    connection,
+    userId,
+    node.id,
+    !hasLocal && !waiting && !readFailed,
+    localNew
+  );
+  const online = check ? check.connection !== 'disconnected' : deviceOnline;
+  const denied = check?.result === 'denied';
+  const remote =
+    check?.connection === 'connected' && typeof check.result === 'object'
+      ? check.result
+      : undefined;
+  const verifiedEmpty =
+    !!remote &&
+    remote.revision === null &&
+    !hasLocal &&
+    !waiting &&
+    !readFailed &&
+    !documentStateQuery.isError &&
+    !documentUpdatesQuery.isError &&
+    !readBlocked &&
+    !editFailed &&
+    !outboxQuery.isError &&
+    !node.hasDocument &&
+    outboxQuery.data === false;
+  // Never tear down a mounted editor just because a background check restarted.
+  const [opened, setOpened] = useState(false);
   const loading =
-    documentStateQuery.isPending ||
-    documentUpdatesQuery.isPending ||
-    (node.hasDocument && !state && updates.length === 0);
+    waiting ||
+    (!hasLocal && (check ? !localNew && !verifiedEmpty : !!node.hasDocument));
+  const showEditor =
+    !denied && ((!loading && !readFailed) || (!!check && opened));
+  useEffect(() => {
+    if (showEditor) setOpened(true);
+    else if (denied) setOpened(false);
+  }, [showEditor, denied]);
+  const atRevision =
+    !!state &&
+    /^\d+$/.test(state.revision) &&
+    remote?.revision != null &&
+    BigInt(state.revision) >= BigInt(remote.revision);
+  const body: ActivePageSync['body'] = denied
+    ? 'denied'
+    : readFailed ||
+        readBlocked ||
+        (check &&
+          !hasLocal &&
+          (outboxQuery.isError ||
+            (remote?.revision === null && node.hasDocument)))
+      ? 'failed'
+      : verifiedEmpty
+        ? 'empty'
+        : hasLocal
+          ? online && (remote?.revision == null || atRevision)
+            ? 'ready'
+            : 'local'
+          : remote?.revision != null
+            ? 'waiting'
+            : localNew
+              ? 'local'
+              : check?.connection === 'disconnected' ||
+                  check?.result === 'unavailable'
+                ? 'unavailable'
+                : 'loading';
   const pending = outboxQuery.data === true;
   let status: SyncIndicatorState | null = null;
-  if (!online && pending) {
+  if (denied) {
+    status = {
+      kind: 'failed',
+      message: 'This page is unavailable or you no longer have access.',
+    };
+  } else if (check && body === 'unavailable' && online) {
+    status = {
+      kind: 'failed',
+      message:
+        'Could not check the server. No body is available on this device.',
+    };
+  } else if (check && !online) {
+    status = {
+      kind: 'offline',
+      message: pending
+        ? 'Disconnected. Changes are waiting on this device.'
+        : hasLocal || localNew
+          ? 'Disconnected. Working locally.'
+          : 'Disconnected. No saved body is available on this device.',
+    };
+  } else if (check && body === 'waiting') {
+    status = {
+      kind: 'loading',
+      message:
+        'The server has a saved body. Waiting for it to arrive on this device…',
+    };
+  } else if (check && body === 'failed') {
+    status = {
+      kind: 'failed',
+      message: 'Could not verify saved content on this device.',
+    };
+  } else if (check && verifiedEmpty) {
+    status = {
+      kind: 'confirmed',
+      message: 'The server confirmed this page has no saved body.',
+    };
+  } else if (!online && pending) {
     status = {
       kind: 'offline',
       message: 'Offline. Changes are on this device and waiting to sync.',
@@ -91,19 +268,44 @@ const OpenDocument = ({
 
   const kind = status?.kind;
   const message = status?.message;
+  const edits: ActivePageSync['edits'] = editFailed
+    ? 'failed'
+    : pending
+      ? 'pending'
+      : outboxQuery.data === false && !outboxQuery.isError
+        ? 'clear'
+        : 'unknown';
+  const checkedAt = check?.checkedAt;
+  const retry = check?.retry;
   const isPage = node.type === 'page';
   useEffect(() => {
     if (!isPage || !publishPageSync) return;
-    publishPageSync(
-      kind && message ? { pageId: node.id, kind, message } : null
-    );
+    publishPageSync({
+      pageId: node.id,
+      kind,
+      message,
+      body,
+      edits,
+      checkedAt,
+      retry,
+    });
     return () => publishPageSync(null);
-  }, [publishPageSync, isPage, node.id, kind, message]);
+  }, [
+    publishPageSync,
+    isPage,
+    node.id,
+    kind,
+    message,
+    body,
+    edits,
+    checkedAt,
+    retry,
+  ]);
 
   return (
     <>
       {status && <SyncIndicator {...status} />}
-      {!loading && !readFailed && (
+      {showEditor && (
         <DocumentEditor
           node={node}
           state={state}

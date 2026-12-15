@@ -192,6 +192,21 @@ const visibleBlocks = (id: string, content: RichTextContent) => {
   return blocks;
 };
 
+export const readBodyPresence = (workspace: WorkspaceContext, id: string) =>
+  withBodyRead(async (trx) => {
+    const readable = await readableBodies(trx, workspace);
+    return readable
+      ?.clearSelect()
+      .leftJoin('documents as d', (join) =>
+        join
+          .onRef('d.id', '=', 'n.id')
+          .onRef('d.workspace_id', '=', 'n.workspace_id')
+      )
+      .select('d.revision')
+      .where('n.id', '=', id)
+      .executeTakeFirst();
+  });
+
 export const readBodySnapshot = (
   workspace: WorkspaceContext,
   id: string,

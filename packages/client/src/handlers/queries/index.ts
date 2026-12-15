@@ -12,6 +12,10 @@ import { AccountListQueryHandler } from './accounts/accounts-list';
 import { MetadataListQueryHandler } from './apps/metadata-list';
 import { TabsListQueryHandler } from './apps/tabs-list';
 import { AvatarGetQueryHandler } from './avatars/avatar-get';
+import {
+  ConnectionQueryHandler,
+  DocumentPresenceQueryHandler,
+} from './documents/document-presence';
 import { BodySearchQueryHandler } from './documents/body-search';
 import { DocumentGetQueryHandler } from './documents/document-get';
 import { DocumentOutboxGetQueryHandler } from './documents/document-outbox-get';
@@ -85,6 +89,8 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'local.file.get': new LocalFileGetQueryHandler(app),
     'file.download.request.get': new FileDownloadRequestGetQueryHandler(app),
     'document.get': new DocumentGetQueryHandler(app),
+    'workspace.connection': new ConnectionQueryHandler(app),
+    'document.presence': new DocumentPresenceQueryHandler(app),
     'body.search': new BodySearchQueryHandler(app),
     'document.state.get': new DocumentStateGetQueryHandler(app),
     'document.outbox.get': new DocumentOutboxGetQueryHandler(app),
