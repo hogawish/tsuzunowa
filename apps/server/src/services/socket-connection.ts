@@ -291,6 +291,7 @@ export class SocketConnection {
       if (user.synchronizers.get(synchronizer.id) !== pending) return;
       if (output === null) {
         pending.waitingForEvent = true;
+        this.sendMessage(synchronizer.caughtUp());
         if (pending.deferredEvent)
           await this.wakePending(user, pending, pending.deferredEvent);
         return;
@@ -345,6 +346,7 @@ export class SocketConnection {
         eventWindows = pending.wakeWindows;
       } while (eventWindows);
       pending.waitingForEvent = true;
+      if (ownsRequest()) this.sendMessage(synchronizer.caughtUp());
     } catch (error) {
       logger.warn(error, 'Could not send a scoped document update');
     } finally {

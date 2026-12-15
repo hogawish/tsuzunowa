@@ -96,6 +96,8 @@ it('a deferred stream asks for nothing until it is let go', async () => {
     expect(synchronizer.caughtUp).toBe(true);
     // Reported once, so the reader is told the space is complete.
     expect(caughtUpChanges).toEqual([true]);
+    // And it does not turn around and ask again: that would be a loop.
+    expect(send).toHaveBeenCalledTimes(1);
   } finally {
     synchronizer.destroy();
     await database.destroy();

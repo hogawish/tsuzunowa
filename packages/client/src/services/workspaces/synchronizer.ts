@@ -176,7 +176,9 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     if (failed) {
       this.scheduleRetry();
     } else if (lastCursor === null) {
-      this.eventLoop.trigger();
+      // An empty batch means the server has nothing left: asking again at once
+      // would be a loop. The minute ping is enough until an event wakes it.
+      if (message.items.length > 0) this.eventLoop.trigger();
     } else {
       this.initConsumer();
     }
