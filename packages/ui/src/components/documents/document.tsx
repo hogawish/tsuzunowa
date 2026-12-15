@@ -1,5 +1,5 @@
 import { FocusPosition } from '@tiptap/core';
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 
 import type { DocumentPresence } from '@colanode/client/queries';
 import { LocalNode } from '@colanode/client/types';
@@ -115,6 +115,17 @@ const OpenDocument = ({
   const waiting =
     documentStateQuery.isPending || documentUpdatesQuery.isPending;
   const localNew = node.serverRevision === '0' && !node.hasDocument;
+  const firstReadRecorded = useRef(false);
+  useEffect(() => {
+    const record = window.colanode?.recordDocumentRead;
+    if (!record || firstReadRecorded.current) return;
+    if (readFailed) record('error');
+    else if (waiting) return;
+    else if (hasLocal) record('hit');
+    else if (!node.hasDocument) record('noLocalEvidence');
+    else record(online ? 'pending' : 'miss');
+    firstReadRecorded.current = true;
+  }, [hasLocal, waiting, node.hasDocument, online, readFailed]);
   const denied = check?.result === 'denied';
   const remote =
     check?.connection === 'connected' && typeof check.result === 'object'

@@ -2,12 +2,14 @@ import { useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { eventBus } from '@colanode/client/lib';
+import { syncMetricsWorkerName } from '@colanode/client/lib/sync-metrics';
 import { AppLoading } from '@colanode/ui/components/app/app-loading';
 import { AppStartupError } from '@colanode/ui/components/app/app-startup-error';
 import { BrowserNotSupported } from '@colanode/web/components/browser-not-supported';
 import { MobileNotSupported } from '@colanode/web/components/mobile-not-supported';
 import { LocalDatabaseConnection } from '@colanode/web/lib/local-database-connection';
 import { installRenderDiagnostics } from '@colanode/web/lib/render-diagnostics';
+import { installSyncMetrics } from '@colanode/web/lib/sync-metrics';
 import { isMobileDevice, isOpfsSupported } from '@colanode/web/lib/utils';
 import { Root } from '@colanode/web/root';
 import DedicatedWorker from '@colanode/web/workers/dedicated?worker';
@@ -22,8 +24,10 @@ function StartupLoading() {
   return <AppLoading />;
 }
 
-function createWorker() {
-  const worker = new DedicatedWorker();
+function createWorker(measureSync: boolean) {
+  const worker = new DedicatedWorker(
+    measureSync ? { name: syncMetricsWorkerName } : undefined
+  );
   if (diagnostics.enabled) {
     diagnostics.mark('worker-created');
     worker.addEventListener('message', ({ data }) => {
@@ -57,8 +61,11 @@ const initializeApp = async () => {
 
   diagnostics.mark('opfs-supported');
   let mounted = false;
+  const syncMetrics = installSyncMetrics(() =>
+    connection.call((api) => api.readSyncMetrics())
+  );
   const connection = new LocalDatabaseConnection(
-    createWorker,
+    () => createWorker(syncMetrics !== undefined),
     (event) => eventBus.publish(event),
     (status) => {
       diagnostics.mark('connection-' + status);
@@ -98,6 +105,8 @@ const initializeApp = async () => {
 
   window.colanode = {
     markRenderStage: diagnostics.enabled ? diagnostics.mark : undefined,
+    recordNodeVisit: syncMetrics?.visit,
+    recordDocumentRead: syncMetrics?.documentRead,
     init: () => connection.connect(),
     reset: async () => {
       await connection.call((api) => api.reset(), true);

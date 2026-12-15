@@ -7,7 +7,12 @@ interface SaveDialogOptions {
   name: string;
 }
 
+export type NodeVisit = { userId: string; pageId?: string; rootId?: string };
+export type DocumentReadOutcome = 'hit' | 'noLocalEvidence' | 'miss' | 'pending' | 'error';
+
 export interface ColanodeWindowApi {
+  recordNodeVisit?: (visit: NodeVisit) => void;
+  recordDocumentRead?: (outcome: DocumentReadOutcome) => void;
   markRenderStage?: (
     stage:
       | 'provider-mounted'

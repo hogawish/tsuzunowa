@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMutation } from '@colanode/client/lib/mappers';
+import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   createDebugger,
@@ -110,6 +111,7 @@ export class MutationService {
 
         const response = await this.workspace.account.client
           .post(`v1/workspaces/${this.workspace.workspaceId}/mutations`, {
+            ...syncMetrics?.httpOptions('mutations'),
             json: body,
           })
           .json<SyncMutationsOutput>()

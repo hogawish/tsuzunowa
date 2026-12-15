@@ -9,6 +9,7 @@ import {
   mapMetadata,
   mapWorkspace,
 } from '@colanode/client/lib/mappers';
+import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import { AccountSocket } from '@colanode/client/services/accounts/account-socket';
 import { AppService } from '@colanode/client/services/app-service';
 import { ServerService } from '@colanode/client/services/server-service';
@@ -186,7 +187,7 @@ export class AccountService {
 
     try {
       const response = await this.client
-        .post('v1/accounts/sync')
+        .post('v1/accounts/sync', syncMetrics?.httpOptions('accountSync'))
         .json<AccountSyncOutput>();
 
       const hasChanges =
