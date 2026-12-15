@@ -11,6 +11,7 @@ COPY ../../scripts scripts
 # Copy all package.json files first
 COPY ../../packages/core/package.json packages/core/package.json
 COPY ../../packages/crdt/package.json packages/crdt/package.json
+COPY ../../packages/notion-migration/package.json packages/notion-migration/package.json
 COPY ../../apps/server/package.json apps/server/package.json
 
 # Install dependencies
@@ -19,6 +20,7 @@ RUN npm ci --workspace=@colanode/server --include-workspace-root
 # Copy source files
 COPY ../../packages/core packages/core
 COPY ../../packages/crdt packages/crdt
+COPY ../../packages/notion-migration packages/notion-migration
 COPY ../../apps/server apps/server
 COPY ../../tsconfig.base.json ./
 
