@@ -30,6 +30,13 @@ For ZIP hierarchy, `parent-unresolved` lists each page or database placed
 under **Notion — Parent unresolved**. The same item also appears as
 `folder-parent-ambiguous` if more than one archive item could own its folder.
 
+The browser ZIP preview offers **Download migration preview report**. Its
+`linkedDatabaseViews` count shows how many embedded tables will reuse a source
+database. A table must show all its source rows exactly once and use the same
+columns in the same order. Other identified views are copied as exported.
+The report locates those tables by page path and table number and records
+`linked-db-row-owners`, `linked-db-row-coverage`, or `linked-db-columns`.
+
 Read the summary first, then filter the details by the code you want to
 investigate.
 

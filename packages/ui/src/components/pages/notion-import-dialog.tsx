@@ -11,6 +11,7 @@ import {
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
   importNotionPlan,
+  notionZipPreviewReport,
   previewNotionZip,
   type NotionImportPlan,
   type NotionImportMapping,
@@ -126,6 +127,8 @@ export const NotionImportDialog = ({
               databases ·{' '}
               {plan.items.filter((item) => item.kind === 'record').length} rows
               · {plan.images.length} images
+              {plan.linkedDatabaseViews > 0 &&
+                ` · ${plan.linkedDatabaseViews} linked database views`}
               {plan.attachments.some((file) => file.subtype !== 'image') && (
                 <>
                   {' '}
@@ -170,6 +173,34 @@ export const NotionImportDialog = ({
                 {warning}
               </p>
             ))}
+            {plan.linkedDatabaseDifferences.length > 0 && (
+              <p className="text-muted-foreground">
+                {plan.linkedDatabaseDifferences.length} embedded tables will be
+                copied. See the report for the affected pages and reasons.
+              </p>
+            )}
+            <Button
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                const report = notionZipPreviewReport(plan, {
+                  workspaceId,
+                  parentId,
+                });
+                const url = URL.createObjectURL(
+                  new Blob([JSON.stringify(report, null, 2) + '\n'], {
+                    type: 'application/json',
+                  })
+                );
+                const link = document.createElement('a');
+                link.href = url;
+                link.download = 'migration-report.plan.json';
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              }}
+            >
+              Download migration preview report
+            </Button>
             {!root && (
               <Button
                 disabled={busy}

@@ -4,7 +4,7 @@ import {
   localPath,
   notionId,
   stem,
-} from '../../packages/ui/src/lib/notion-import-html';
+} from './notion-import-html';
 
 export type CollectionRow = {
   values: string[];
@@ -28,6 +28,52 @@ type Item = {
   collections?: Collection[];
   row?: boolean;
 };
+
+export type LinkedDatabaseDifference =
+  | 'linked-db-row-owners'
+  | 'linked-db-row-coverage'
+  | 'linked-db-columns';
+
+// Reuse the source DB only when doing so preserves the exported selection.
+// References come from confirmed row-body assignments in this archive.
+export function matchLinkedDatabase<
+  T extends Item & { parent?: string; columns?: string[]; records?: string[] },
+>(
+  table: Collection,
+  references: ReadonlyMap<CollectionRow, string>,
+  items: ReadonlyMap<string, T>
+): { database?: T; code?: LinkedDatabaseDifference } | undefined {
+  const rows = table.rows.slice(1);
+  const owners = new Set<string>();
+  const viewed = new Set<string>();
+  let referenced = 0;
+  for (const row of rows) {
+    const body = references.get(row);
+    const parent = body ? items.get(body)?.parent : undefined;
+    if (!body || !parent) continue;
+    referenced++;
+    owners.add(parent);
+    viewed.add(body);
+  }
+  if (!referenced) return;
+  if (referenced !== rows.length || owners.size !== 1)
+    return { code: 'linked-db-row-owners' };
+  const database = items.get([...owners][0]!);
+  if (database?.kind !== 'database' || !database.records) return;
+  if (
+    database.records.length !== rows.length ||
+    viewed.size !== rows.length ||
+    database.records.some((path) => !viewed.has(path))
+  )
+    return { code: 'linked-db-row-coverage' };
+  const columns = table.rows[0]?.values ?? [];
+  if (
+    database.columns?.length !== columns.length ||
+    database.columns.some((name, index) => name !== columns[index])
+  )
+    return { code: 'linked-db-columns' };
+  return { database };
+}
 
 export type CsvTable<T extends Item> = {
   path: string;
@@ -63,9 +109,9 @@ function group<K, V>(index: Map<K, V[]>, key: K, value: V) {
 }
 
 // Keep the exported values intact. These keys are used only for matching.
-export type CellEvidence = { text: string; links?: string[]; href?: string };
+type CellEvidence = { text: string; links?: string[]; href?: string };
 
-export function cellEvidence(cell: Element, source: string): CellEvidence {
+function cellEvidence(cell: Element, source: string): CellEvidence {
   const copy = cell.querySelector('br')
     ? (cell.cloneNode(true) as Element)
     : cell;
@@ -237,13 +283,18 @@ export function selectRowBodies<T extends Item>(
   childPaths: ReadonlyMap<string, readonly string[]>,
   resolve: (source: string, reference: string) => T | null | undefined,
   folders: FolderIndex<T>,
-  // Off by default: a title alone is not evidence. An operator who knows
-  // the archive lost its row identities can turn it on for that migration.
-  pairByTitle = false,
-  resolveApiRow?: (
-    body: T,
-    difference: RowBodyDifference
-  ) => Claim<T> | null | undefined
+  {
+    pairByTitle = false,
+    allowUnmarkedInlineChildren = false,
+    resolveApiRow,
+  }: {
+    pairByTitle?: boolean;
+    allowUnmarkedInlineChildren?: boolean;
+    resolveApiRow?: (
+      body: T,
+      difference: RowBodyDifference
+    ) => Claim<T> | null | undefined;
+  } = {}
 ) {
   const linked = new Set<string>();
   for (const targets of childPaths.values())
@@ -508,7 +559,15 @@ export function selectRowBodies<T extends Item>(
       owners.size === 0 &&
       !contested.has(body) &&
       observed.length === 1 &&
-      (observed[0]!.hasIdentity || observed[0]!.table.standalone) &&
+      (observed[0]!.hasIdentity ||
+        observed[0]!.table.standalone ||
+        // Older browser imports supported a title link to a direct child
+        // without Notion row IDs. It can own that child, but never create a
+        // linked view: references below still require a confirmed row ID.
+        (allowUnmarkedInlineChildren &&
+          !observed[0]!.table.ownerId &&
+          !body.row &&
+          dir(body.path) === stem(observed[0]!.source.path) + '/')) &&
       structuralAgrees(body, observed[0]!.source.path)
     ) {
       const { row, source } = observed[0]!;
@@ -686,5 +745,94 @@ export function exactFolderParent<T extends Item>(
     }
     if (folders.shortened.has(key))
       return folders.shortened.get(key) === null ? null : undefined;
+  }
+}
+
+export function readCollections(
+  fragment: DocumentFragment,
+  source: string
+): Collection[] {
+  const tables = Array.from(
+    fragment.querySelectorAll('table.collection-content')
+  );
+  if (tables.length === 0) return [];
+  const remainder = fragment.cloneNode(true) as DocumentFragment;
+  remainder
+    .querySelectorAll('table.collection-content')
+    .forEach((table) => table.remove());
+  const standalone =
+    tables.length === 1 &&
+    !remainder.textContent?.trim() &&
+    !remainder.querySelector('img,video,audio,object,embed');
+
+  return tables.flatMap((table, index) => {
+    const rows = Array.from(table.querySelectorAll('tr')).filter(
+      (row) => row.closest('table') === table
+    );
+    if (rows.length === 0) return [];
+    const header = Array.from(rows[0]!.cells);
+    const spans = (cell: HTMLTableCellElement) =>
+      cell.rowSpan !== 1 || cell.colSpan !== 1;
+    const simpleHeader = !header.some(spans);
+    let rowGroup: HTMLElement | null = null;
+    let spanEnd = 0;
+    return [
+      {
+        index,
+        standalone,
+        name: table.querySelector('caption')?.textContent?.trim() || '',
+        ownerId: notionId(table.closest('[id]')?.id ?? ''),
+        widths: header.map((cell) => {
+          const value =
+            cell
+              .getAttribute('style')
+              ?.match(/(?:^|;)\s*width\s*:\s*(\d+)px\s*(?:;|$)/i)?.[1] ??
+            cell.getAttribute('width')?.match(/^(\d+)(?:px)?$/i)?.[1];
+          const width = Number(value);
+          return width >= 60 && width <= 1600 ? width : undefined;
+        }),
+        rows: rows.map((row, position) => {
+          if (row.parentElement !== rowGroup) {
+            rowGroup = row.parentElement;
+            spanEnd = 0;
+          }
+          const cells = Array.from(row.cells);
+          const aligned =
+            simpleHeader &&
+            position >= spanEnd &&
+            cells.length === header.length &&
+            !cells.some(spans);
+          for (const cell of cells) {
+            if (cell.rowSpan !== 1)
+              spanEnd = Math.max(
+                spanEnd,
+                cell.rowSpan === 0 ? Infinity : position + cell.rowSpan
+              );
+          }
+          return {
+            values: cells.map((cell) => cell.textContent?.trim() ?? ''),
+            ...(aligned && {
+              evidence: cells.map((cell) => cellEvidence(cell, source)),
+            }),
+            notionId: notionId(row.id),
+          };
+        }),
+      },
+    ];
+  });
+}
+
+export function linkedNotionId(href: string) {
+  try {
+    const url = new URL(href);
+    if (
+      !['https:', 'http:'].includes(url.protocol) ||
+      (url.hostname !== 'app.notion.com' &&
+        !/^(?:.+\.)?notion\.(?:so|site)$/i.test(url.hostname))
+    )
+      return;
+    return notionId(decodeURIComponent(url.pathname).replace(/\/$/, ''));
+  } catch {
+    return undefined;
   }
 }

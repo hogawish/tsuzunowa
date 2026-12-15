@@ -7,6 +7,7 @@ import { generateFractionalIndex, richTextContentSchema } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import {
   importNotionPlan,
+  notionZipPreviewReport,
   parseNotionCsv,
   previewNotionZip,
 } from '@colanode/ui/lib/notion-import';
@@ -194,9 +195,7 @@ it('creates native parent IDs from a flat HTML export without moving linked page
   expect(nodes.get('Guide')?.parentId).toBe(nodes.get('Team')?.id);
   expect(nodes.get('Reference')?.parentId).toBe(unresolved?.id);
   expect(plan.warnings).toContainEqual(
-    expect.stringContaining(
-      'Notion — Parent unresolved" (2 total)'
-    )
+    expect.stringContaining('Notion — Parent unresolved" (2 total)')
   );
 });
 
@@ -247,6 +246,153 @@ it('keeps the surrounding page body when an HTML export contains an inline colle
   expect(row.values).toEqual(['Row', 'Ready']);
   expect(JSON.stringify(row.body)).toContain('Record body');
 });
+
+const booksZip = (
+  view: 'full' | 'subset' | 'repeated' | 'columns' | 'unmatched'
+) => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const solaris = 'c'.repeat(32);
+  const dunePage = `Dune ${dune}.html`;
+  const solarisPage = `Solaris ${solaris}.html`;
+  const rows = [
+    { id: dune, path: dunePage, title: 'Dune', year: '1965' },
+    { id: solaris, path: solarisPage, title: 'Solaris', year: '1961' },
+  ];
+  const table = (id: string, entries: typeof rows, year = true) =>
+    `<div id="${id}"><table class="collection-content"><tr><th>Name</th>${year ? '<th>Year</th>' : ''}</tr>` +
+    entries
+      .map(
+        (row) =>
+          `<tr id="${row.id}"><td><a href="${encodeURIComponent(row.path)}">${row.title}</a></td>${year ? `<td>${row.year}</td>` : ''}</tr>`
+      )
+      .join('') +
+    '</table></div>';
+  const visible =
+    view === 'subset'
+      ? rows.slice(0, 1)
+      : view === 'repeated'
+        ? [rows[0]!, rows[0]!]
+        : view === 'unmatched'
+          ? [
+              rows[0]!,
+              { ...rows[1]!, id: 'e'.repeat(32), path: 'Missing.html' },
+            ]
+          : rows;
+  return archive({
+    'Shelf.html':
+      '<p>Reading list</p>' +
+      table('d'.repeat(32), visible, view !== 'columns'),
+    [`Books ${owner}.csv`]: 'Name,Year\nDune,1965\nSolaris,1961',
+    [`Books ${owner}.html`]: table(owner, rows),
+    [dunePage]: '<p>Dune body</p>',
+    [solarisPage]: '<p>Solaris body</p>',
+  });
+};
+
+it('writes a linked database block pointing to the sole native database without duplicating its rows', async () => {
+  const plan = previewNotionZip(booksZip('full'));
+  expect(plan.linkedDatabaseViews).toBe(1);
+  expect(plan.linkedDatabaseDifferences).toEqual([]);
+  expect(plan.items.filter(({ kind }) => kind === 'record')).toHaveLength(2);
+
+  const executeMutation = vi.fn(async (_input: Record<string, unknown>) => ({
+    success: true,
+    output: {},
+  }));
+  vi.stubGlobal('colanode', { executeMutation });
+  await importNotionPlan(plan, {
+    parentId: 'parent',
+    userId: 'user',
+    workspaceId: 'ws',
+  });
+
+  const calls = executeMutation.mock.calls.map(([input]) => input);
+  const created = calls.filter(({ type }) => type === 'node.create');
+  const attributes = (input: Record<string, unknown>) =>
+    input.attributes as { type: string; name?: string; databaseId?: string };
+  const databases = created.filter(
+    (node) => attributes(node).type === 'database'
+  );
+  expect(databases).toHaveLength(1);
+  const databaseId = databases[0]!.nodeId;
+  const records = created.filter((node) => attributes(node).type === 'record');
+  expect(records.map((row) => attributes(row).databaseId)).toEqual([
+    databaseId,
+    databaseId,
+  ]);
+  expect(records.map((row) => attributes(row).name).sort()).toEqual([
+    'Dune',
+    'Solaris',
+  ]);
+  const shelfId = created.find(
+    (node) => attributes(node).name === 'Shelf'
+  )?.nodeId;
+  const document = calls.find(
+    ({ type, documentId }) =>
+      type === 'document.update' && documentId === shelfId
+  )!;
+  const saved = richTextContentSchema.parse(
+    new YDoc(document.update as string).getObject()
+  );
+  const editor = buildEditorContent(shelfId as string, saved);
+  const view = editor.content?.find(({ type }) => type === 'database');
+  expect(view?.attrs).toMatchObject({
+    inline: true,
+    sourceDatabaseId: databaseId,
+  });
+  expect(view?.attrs?.id).not.toBe(databaseId);
+  expect(JSON.stringify(saved)).not.toMatch(/importTarget|importLinkedView/);
+  const duneId = records.find(
+    (node) => attributes(node).name === 'Dune'
+  )?.nodeId;
+  const dune = calls.find(
+    ({ type, documentId }) =>
+      type === 'document.update' && documentId === duneId
+  )!;
+  expect(JSON.stringify(new YDoc(dune.update as string).getObject())).toContain(
+    'Dune body'
+  );
+});
+
+it.each([
+  ['subset', 'linked-db-row-coverage', 1],
+  ['repeated', 'linked-db-row-coverage', 2],
+  ['columns', 'linked-db-columns', 2],
+  ['unmatched', 'linked-db-row-owners', 2],
+] as const)(
+  'keeps a %s table as exported and reports the reason',
+  (view, code, copiedRows) => {
+    const plan = previewNotionZip(booksZip(view));
+    const copy = plan.items.find(
+      ({ kind, parent }) => kind === 'database' && parent === 'Shelf.html'
+    )!;
+    expect(plan.linkedDatabaseViews).toBe(0);
+    expect(
+      plan.items.filter(
+        ({ kind, parent }) => kind === 'record' && parent === copy.path
+      )
+    ).toHaveLength(copiedRows);
+    expect(plan.items.filter(({ kind }) => kind === 'record')).toHaveLength(
+      2 + copiedRows
+    );
+    const fallback = plan.items.find(
+      ({ kind, parent }) => kind === 'record' && parent === copy.path
+    );
+    expect(JSON.stringify(fallback?.body)).toContain('Open original record');
+    const report = notionZipPreviewReport(plan, {
+      workspaceId: 'ws',
+      parentId: 'parent',
+    });
+    expect(report.differenceCounts[code]).toBe(1);
+    expect(report.differences).toContainEqual({
+      code,
+      source: { path: 'Shelf.html' },
+      setting: 'Embedded table 1',
+      message: expect.stringContaining('Copied the exported table'),
+    });
+  }
+);
 
 it('rejects unsafe paths, duplicates and declared oversized decompression before importing', () => {
   expect(() => previewNotionZip(archive({ '../secret.html': 'bad' }))).toThrow(
@@ -436,14 +582,29 @@ it('keeps the exported ZIP table row order even when record HTML files occur in 
     configurable: true,
     value: { executeMutation },
   });
-  await importNotionPlan(plan, { parentId: 'existing', workspaceId: 'ws', userId: 'user' });
+  await importNotionPlan(plan, {
+    parentId: 'existing',
+    workspaceId: 'ws',
+    userId: 'user',
+  });
   const creates = executeMutation.mock.calls.flatMap(([input]) =>
-    input.type === 'node.create' ?
-      [{ id: input.nodeId, attributes: input.attributes as Record<string, unknown> }] : []
+    input.type === 'node.create'
+      ? [
+          {
+            id: input.nodeId,
+            attributes: input.attributes as Record<string, unknown>,
+          },
+        ]
+      : []
   );
-  const view = creates.find(({ attributes }) => attributes.type === 'database_view')!.attributes;
-  const recordId = (name: string) => creates.find(({ attributes }) =>
-    attributes.type === 'record' && attributes.name === name)!.id;
+  const view = creates.find(
+    ({ attributes }) => attributes.type === 'database_view'
+  )!.attributes;
+  const recordId = (name: string) =>
+    creates.find(
+      ({ attributes }) =>
+        attributes.type === 'record' && attributes.name === name
+    )!.id;
   expect(view.manualSort).toBe(true);
   expect(view.manualRowOrder).toEqual([recordId('Bravo'), recordId('Alpha')]);
 });
