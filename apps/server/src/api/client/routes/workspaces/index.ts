@@ -8,14 +8,15 @@ import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 import { bodyRoutes } from './bodies';
 import { cachedNodeAccessRoute } from './cached-node-access';
 import { contentReviewsRoutes } from './content-reviews';
+import { documentHistoryRoutes } from './document-history';
 import { fileRoutes } from './files';
 import { groupRoutes } from './groups';
 import { mutationsRoutes } from './mutations';
 import { notionEnrichmentRoutes } from './notion-enrichment';
 import { pageInvitationAcceptRoute } from './page-invitation-accept';
 import { pageSharesRoutes } from './page-shares';
-import { workspaceRootHeadersRoute } from './root-headers';
 import { recordRoutes } from './records';
+import { workspaceRootHeadersRoute } from './root-headers';
 import { spaceCreationPolicyRoutes } from './space-creation-policy';
 import { userRoutes } from './users';
 import { workspaceCreateRoute } from './workspace-create';
@@ -43,6 +44,9 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(workspaceUpdateRoute);
 
       subInstance.register(bodyRoutes, { prefix: '/bodies' });
+      subInstance.register(documentHistoryRoutes, {
+        prefix: '/document-history',
+      });
       subInstance.register(cachedNodeAccessRoute);
       subInstance.register(groupRoutes, { prefix: '/groups' });
       subInstance.register(contentReviewsRoutes, {

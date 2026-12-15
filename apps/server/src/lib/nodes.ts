@@ -1,3 +1,4 @@
+import type { Kysely } from 'kysely';
 import { cloneDeep } from 'lodash-es';
 
 import {
@@ -19,6 +20,7 @@ import { decodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import {
   CreateCollaboration,
+  type DatabaseSchema,
   SelectCollaboration,
   SelectNode,
   SelectNodeUpdate,
@@ -92,8 +94,11 @@ export const fetchNodeUpdates = async (
   return result;
 };
 
-export const fetchNodeTree = async (nodeId: string): Promise<SelectNode[]> => {
-  const result = await database
+export const fetchNodeTree = async (
+  nodeId: string,
+  connection: Kysely<DatabaseSchema> = database
+): Promise<SelectNode[]> => {
+  const result = await connection
     .selectFrom('nodes')
     .selectAll()
     .innerJoin('node_paths', 'nodes.id', 'node_paths.ancestor_id')

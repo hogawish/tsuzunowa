@@ -242,6 +242,13 @@ export type SelectDocument = Selectable<DocumentTable>;
 export type CreateDocument = Insertable<DocumentTable>;
 export type UpdateDocument = Updateable<DocumentTable>;
 
+interface DocumentHistoryTable {
+  document_id: string;
+  revision: string;
+  captured_at: Date;
+  content: JSONColumnType<DocumentContent, string, string>;
+}
+
 interface DocumentUpdateTable {
   id: ColumnType<string, string, never>;
   document_id: ColumnType<string, string, never>;
@@ -413,6 +420,7 @@ export interface DatabaseSchema {
   page_shares: PageShareTable;
   page_invitations: PageInvitationTable;
   documents: DocumentTable;
+  document_history: DocumentHistoryTable;
   document_updates: DocumentUpdateTable;
   uploads: UploadTable;
   node_embeddings: NodeEmbeddingTable;
