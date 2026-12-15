@@ -3,6 +3,20 @@
 This fork keeps a page in its original Space. Sharing grants another member
 access to that original, including its current child pages and owned databases.
 
+## Invite to a Space
+
+Workspace owners and administrators who also administer the Space can open
+**Space settings → Collaborators → Invite to Space**. Enter the email address and
+choose **Can view** or **Can edit**.
+
+Existing Workspace members receive Space access immediately. For someone new,
+copy the invitation link and send it to them. They must sign in on the same
+server with the invited email address and accept within seven days. Acceptance
+adds them as a Workspace Guest and grants access to the Space at the chosen role.
+Any separate Space or page permissions still apply. An invitation preserves an
+existing stronger role. Cancel unaccepted invitations in the invite dialog and
+manage accepted access in the Space's Collaborators list.
+
 ## Invite from a page
 
 Open the page menu and choose **Share page**. Select **Can view** or **Can edit**,
