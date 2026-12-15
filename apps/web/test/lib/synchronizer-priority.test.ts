@@ -7,6 +7,7 @@ import { expect, it, vi } from 'vitest';
 import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspace/migrations';
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { SyncService } from '@colanode/client/services/workspaces/sync-service';
 import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import { generateId, IdType } from '@colanode/core';
@@ -49,6 +50,40 @@ const build = () => {
   return { database, send, workspace };
 };
 
+it('releases other roots after one minute on a server that never reports completion', () => {
+  const noop = () => {};
+  const service = new SyncService({
+    users: { syncServerUser: noop },
+    collaborations: { syncServerCollaboration: noop },
+    nodes: { syncServerNodeUpdate: noop, syncServerNodeDelete: noop },
+    nodeInteractions: { syncServerNodeInteraction: noop },
+    nodeReactions: { syncServerNodeReaction: noop },
+    documents: { syncServerDocumentUpdate: noop },
+  } as unknown as WorkspaceService);
+  const subject = service as unknown as {
+    prioritizeRoot: (id: string) => void;
+    rootSynchronizers: Map<string, { nodeUpdates: object }>;
+  };
+  const background = { resume: vi.fn(), defer: vi.fn(), caughtUp: false };
+  subject.rootSynchronizers.set('active', {
+    nodeUpdates: { resume: vi.fn(), caughtUp: false },
+  });
+  subject.rootSynchronizers.set('background', { nodeUpdates: background });
+  vi.useFakeTimers();
+  try {
+    subject.prioritizeRoot('active');
+    expect(background.defer).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(59_999);
+    expect(background.resume).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(background.resume).toHaveBeenCalledOnce();
+  } finally {
+    subject.rootSynchronizers.clear();
+    service.destroy();
+    vi.useRealTimers();
+  }
+});
+
 it('a deferred stream asks for nothing until it is let go', async () => {
   const { database, send, workspace } = build();
   const rootId = generateId(IdType.Space);
@@ -73,6 +108,7 @@ it('a deferred stream asks for nothing until it is let go', async () => {
     // Let go: it picks up by itself, without waiting for the next ping.
     synchronizer.resume();
     expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.lastCall![0]).toMatchObject({ notifyCaughtUp: true });
 
     // Letting go twice does not ask twice.
     synchronizer.resume();

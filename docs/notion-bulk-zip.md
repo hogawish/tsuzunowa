@@ -86,8 +86,9 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
   fewer requests against the server's per-device rate limit. The same ID map is reused for every batch, so links
   across batches open the imported target. The recorded IDs and writes allow
   a subsequent run to resume.
-  While it runs, apply writes a line to standard error every
-  `progressSeconds` seconds (30 by default, 0 to turn it off) naming the
+  While it runs, apply writes a line to standard error at batch or file
+  boundaries, at most once per `progressSeconds` seconds
+  (30 by default, 0 to turn it off). Each line names the
   phase, how many of how many are done, the time spent and an estimate of
   the time left, and, once the server has imposed any, how many times the run
   has been rate limited and how long it has waited in total. The line is read

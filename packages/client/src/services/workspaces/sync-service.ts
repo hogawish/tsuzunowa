@@ -66,8 +66,7 @@ export class SyncService {
   // roots ask for nothing, so a workspace with many nodes shows the page in
   // front of the reader first instead of last.
   private activeRootId: string | undefined;
-  private priorityWatch: ReturnType<typeof setInterval> | undefined;
-  private priorityDeadline = 0;
+  private priorityTimer: ReturnType<typeof setTimeout> | undefined;
 
   private readonly syncHandlers: SyncHandlers;
 
@@ -189,19 +188,14 @@ export class SyncService {
   // No reordering survives a root that never drains, so the others wait at
   // most this long before they are let go again.
   private static readonly PRIORITY_LIMIT_MS = 60_000;
-  private static readonly PRIORITY_CHECK_MS = 2_000;
 
   // What the reader is shown depends on this: a node that has not arrived
   // yet must not be reported as a node that does not exist.
-  public static rootSyncKey(workspaceId: string, rootId: string): string {
-    return `${workspaceId}.${rootId}`;
-  }
-
   private async recordRootSync(rootId: string, caughtUp: boolean) {
     try {
       await this.workspace.account.app.metadata.set(
         'sync.root',
-        SyncService.rootSyncKey(this.workspace.workspaceId, rootId),
+        `${this.workspace.userId}.${rootId}`,
         caughtUp
       );
     } catch (error) {
@@ -212,8 +206,9 @@ export class SyncService {
   private prioritizeRoot(rootId: string | undefined): void {
     if (this.activeRootId === rootId) return;
     this.activeRootId = rootId;
-    if (!rootId) {
-      this.stopPriorityWatch();
+    this.stopPriorityWatch();
+    const active = rootId && this.rootSynchronizers.get(rootId);
+    if (!active || active.nodeUpdates.caughtUp) {
       this.releaseRoots();
       return;
     }
@@ -221,31 +216,15 @@ export class SyncService {
       if (id === rootId) synchronizers.nodeUpdates.resume();
       else synchronizers.nodeUpdates.defer();
     }
-    this.priorityDeadline = Date.now() + SyncService.PRIORITY_LIMIT_MS;
-    this.startPriorityWatch();
-  }
-
-  private startPriorityWatch(): void {
-    if (this.priorityWatch !== undefined) return;
-    this.priorityWatch = setInterval(() => {
-      const active = this.activeRootId
-        ? this.rootSynchronizers.get(this.activeRootId)
-        : undefined;
-      if (
-        !active ||
-        active.nodeUpdates.caughtUp ||
-        Date.now() >= this.priorityDeadline
-      ) {
-        this.stopPriorityWatch();
-        this.releaseRoots();
-      }
-    }, SyncService.PRIORITY_CHECK_MS);
+    this.priorityTimer = setTimeout(() => {
+      this.priorityTimer = undefined;
+      this.releaseRoots();
+    }, SyncService.PRIORITY_LIMIT_MS);
   }
 
   private stopPriorityWatch(): void {
-    if (this.priorityWatch === undefined) return;
-    clearInterval(this.priorityWatch);
-    this.priorityWatch = undefined;
+    clearTimeout(this.priorityTimer);
+    this.priorityTimer = undefined;
   }
 
   private releaseRoots(): void {
@@ -304,12 +283,17 @@ export class SyncService {
         : undefined,
     };
 
-    rootSynchronizers.nodeUpdates.onCaughtUpChange = (caughtUp) =>
+    rootSynchronizers.nodeUpdates.onCaughtUpChange = (caughtUp) => {
       void this.recordRootSync(rootId, caughtUp);
+      if (caughtUp && rootId === this.activeRootId) {
+        this.stopPriorityWatch();
+        this.releaseRoots();
+      }
+    };
     void this.recordRootSync(rootId, false);
     this.rootSynchronizers.set(rootId, rootSynchronizers);
     // A root that appears while a page is being read waits its turn too.
-    if (this.priorityWatch !== undefined && this.activeRootId !== rootId)
+    if (this.priorityTimer !== undefined && this.activeRootId !== rootId)
       rootSynchronizers.nodeUpdates.defer();
     await Promise.all(
       Object.values(rootSynchronizers).map((synchronizer) =>
@@ -481,7 +465,12 @@ export class SyncService {
     } finally {
       if (this.openDocuments.get(documentId) === lease)
         this.openDocuments.delete(documentId);
-      if (this.openDocuments.size === 0) this.prioritizeRoot(undefined);
+      if (lease.rootId === this.activeRootId || this.openDocuments.size === 0) {
+        const next = [...this.openDocuments.values()]
+          .reverse()
+          .find((open) => open.rootId && !open.closing);
+        this.prioritizeRoot(next?.rootId);
+      }
     }
   }
 
@@ -584,6 +573,7 @@ export class SyncService {
     const synchronizers = this.rootSynchronizers.get(rootId);
     if (!synchronizers) return;
     this.rootSynchronizers.delete(rootId);
+    if (this.activeRootId === rootId) this.prioritizeRoot(undefined);
     await Promise.all(
       Object.values(synchronizers).map((synchronizer) => synchronizer?.delete())
     );
@@ -597,5 +587,6 @@ export class SyncService {
 
     this.destroyRootSynchronizers(rootSynchronizers);
     this.rootSynchronizers.delete(rootId);
+    if (this.activeRootId === rootId) this.prioritizeRoot(undefined);
   }
 }

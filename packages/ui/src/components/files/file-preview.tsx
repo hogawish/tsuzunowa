@@ -18,12 +18,6 @@ export const FilePreview = ({ file }: FilePreviewProps) => {
   const workspace = useWorkspace();
 
   const isReady = file.status === FileStatus.Ready;
-  // Until this file's space has been read in full, a missing file and one
-  // that simply has not arrived cannot be told apart.
-  const [rootCaughtUp] = useMetadata<boolean>(
-    'sync.root',
-    `${workspace.workspaceId}.${file.rootId}`
-  );
   const localFileQuery = useLiveQuery({
     type: 'local.file.get',
     fileId: file.id,
@@ -38,12 +32,7 @@ export const FilePreview = ({ file }: FilePreviewProps) => {
   const localFile = localFileQuery.data;
   if (!localFile) {
     if (!isReady) {
-      return (
-        <FileNotUploaded
-          mimeType={file.mimeType}
-          loading={rootCaughtUp !== true}
-        />
-      );
+      return <PendingFilePreview file={file} />;
     }
 
     return <FileNoPreview mimeType={file.mimeType} />;
@@ -68,4 +57,15 @@ export const FilePreview = ({ file }: FilePreviewProps) => {
   }
 
   return <FileNoPreview mimeType={file.mimeType} />;
+};
+
+const PendingFilePreview = ({ file }: FilePreviewProps) => {
+  const { userId } = useWorkspace();
+  const [rootCaughtUp] = useMetadata<boolean>(
+    'sync.root',
+    `${userId}.${file.rootId}`
+  );
+  return (
+    <FileNotUploaded mimeType={file.mimeType} loading={rootCaughtUp !== true} />
+  );
 };

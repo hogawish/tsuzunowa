@@ -86,6 +86,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       ) {
         this.clearRetryTimer();
         this.eventLoop.stop();
+        this.setCaughtUp(false);
       }
     });
 
@@ -163,12 +164,8 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     } finally {
       this.status = 'idle';
     }
-    const drained = lastCursor === null;
-    if (drained !== this.drained) {
-      this.drained = drained;
-      this.onCaughtUpChange?.(drained);
-    }
     if (this.destroyed) return;
+    this.setCaughtUp(message.items.length === 0);
     if (this.cursor !== previousCursor) {
       this.consecutiveFailures = 0;
       this.clearBlockedNotification();
@@ -228,6 +225,12 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     return this.drained;
   }
 
+  private setCaughtUp(caughtUp: boolean): void {
+    if (caughtUp === this.drained) return;
+    this.drained = caughtUp;
+    this.onCaughtUpChange?.(caughtUp);
+  }
+
   public defer(): void {
     this.deferred = true;
   }
@@ -235,7 +238,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   public resume(): void {
     if (!this.deferred) return;
     this.deferred = false;
-    this.initConsumer();
+    this.ping();
   }
 
   private initConsumer() {
@@ -260,6 +263,9 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       userId: this.workspace.userId,
       input: this.input,
       cursor: this.cursor.toString(),
+      ...(this.input.type === 'node.updates' && !this.drained
+        ? { notifyCaughtUp: true as const }
+        : {}),
     };
 
     const sent = this.connection.send(message);

@@ -40,6 +40,67 @@ class TestSocket extends EventEmitter {
   }
 }
 
+it('sends an empty node completion only to a client that requested it', async () => {
+  const account = await createAccount();
+  const { device } = await createDevice({ accountId: account.id });
+  const workspace = await createWorkspace({ createdBy: account.id });
+  const user = await createUser({
+    workspaceId: workspace.id,
+    account,
+    role: 'owner',
+  });
+  const scope = { workspaceId: workspace.id, userId: user.id };
+  const rootId = await createSpaceNode(scope);
+  const { revision: cursor } = await database
+    .selectFrom('node_updates')
+    .select('revision')
+    .where('root_id', '=', rootId)
+    .orderBy('revision', 'desc')
+    .executeTakeFirstOrThrow();
+  const emitter = new TestSocket();
+  const socket = new SocketConnection(
+    { id: 'completion-test', accountId: account.id, deviceId: device.id, client },
+    emitter as unknown as WebSocket,
+    () => {}
+  );
+  const connection = socket as unknown as {
+    handleSynchronizerInput: (message: SynchronizerInputMessage) => Promise<void>;
+  };
+  const input = {
+    type: 'synchronizer.input',
+    id: 'legacy',
+    userId: user.id,
+    cursor,
+    input: { type: 'node.updates', rootId },
+  } satisfies SynchronizerInputMessage;
+  try {
+    await connection.handleSynchronizerInput(input);
+    expect(emitter.messages).toEqual([]);
+    await connection.handleSynchronizerInput({
+      ...input,
+      id: 'current',
+      notifyCaughtUp: true,
+    });
+    expect(emitter.messages).toEqual([
+      { type: 'synchronizer.output', id: 'current', userId: user.id, items: [] },
+    ]);
+
+    const nodeId = await createPageNode({ ...scope, parentId: rootId, rootId });
+    await socket.handleEvent({
+      type: 'node.created',
+      nodeId,
+      rootId,
+      workspaceId: workspace.id,
+    });
+    expect(emitter.messages.slice(1)).toMatchObject([
+      { id: 'legacy', items: [{ data: { nodeId } }] },
+      { id: 'current', items: [{ data: { nodeId } }] },
+    ]);
+  } finally {
+    emitter.emit('close');
+  }
+});
+
 it('keeps the replacement connection registered when the previous socket closes late', async () => {
   const account = await createAccount();
   const { device } = await createDevice({ accountId: account.id });

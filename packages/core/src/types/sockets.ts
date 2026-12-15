@@ -17,6 +17,8 @@ export type SynchronizerInputMessage = {
   userId: string;
   input: SynchronizerInput;
   cursor: string;
+  /** Opt in to empty completion frames for node updates. */
+  notifyCaughtUp?: true;
 };
 
 export type SynchronizerOutputMessage<TInput extends SynchronizerInput> = {
