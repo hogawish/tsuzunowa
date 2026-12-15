@@ -1,4 +1,4 @@
-import ky from 'ky';
+import ky, { type Options } from 'ky';
 import ms from 'ms';
 
 import { SelectServer } from '@colanode/client/databases';
@@ -30,6 +30,7 @@ export class ServerService {
   private version: string;
   private state: ServerState;
   private isOutdated: boolean;
+  private startupNodeStatesCheck?: Promise<boolean>;
 
   public readonly domain: string;
   public readonly configUrl: string;
@@ -174,9 +175,25 @@ export class ServerService {
     return isAvailable;
   }
 
-  public static async fetchServerConfig(configUrl: URL | string) {
+  public confirmNodeStatesAtStartup(): Promise<boolean> {
+    // Multiple workspaces can start on this server. Verify the live config
+    // once before any of them relies on the cached flag to discard states.
+    this.startupNodeStatesCheck ??= ServerService.fetchServerConfig(
+      this.configUrl,
+      { retry: 0, timeout: ms('2 seconds') }
+    ).then((config) => {
+      this.attributes.nodeStates = config?.nodeStates;
+      return config?.nodeStates === true;
+    });
+    return this.startupNodeStatesCheck;
+  }
+
+  public static async fetchServerConfig(
+    configUrl: URL | string,
+    options?: Options
+  ) {
     try {
-      const response = await ky.get(configUrl).json<ServerConfig>();
+      const response = await ky.get(configUrl, options).json<ServerConfig>();
       return response;
     } catch (error) {
       debug(

@@ -5,8 +5,8 @@ import {
   WorkspaceDatabaseSchema,
   workspaceDatabaseMigrations,
 } from '@colanode/client/databases/workspace';
-import { eventBus } from '@colanode/client/lib/event-bus';
 import { cachedNodeOutsideChat } from '@colanode/client/lib/chat-policy';
+import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMetadata } from '@colanode/client/lib/mappers';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
@@ -74,16 +74,6 @@ export class WorkspaceService {
     this.nodeCounters = new NodeCountersService(this);
 
     this.workspaceFilesCleanJobScheduleId = `workspace.files.clean.${this.account.id}.${this.workspace.workspaceId}`;
-  }
-
-  private prunedNodeStates = false;
-
-  /**
-   * Whether this device has ever dropped the states it was keeping. Once it
-   * has, a state that is not here is not evidence that none exists.
-   */
-  public get hasPrunedNodeStates(): boolean {
-    return this.prunedNodeStates;
   }
 
   /**
@@ -217,15 +207,12 @@ export class WorkspaceService {
    */
   private async pruneNodeStates(): Promise<void> {
     const key = `${this.workspace.userId}.node-states`;
-    // Read whatever the server can do, because this outlives a server: a
-    // device that dropped its states keeps having dropped them if the route
-    // they relied on goes away again.
-    this.prunedNodeStates = !!(await this.account.app.metadata.get(
-      'prune',
-      key
-    ));
-
-    if (!this.fetchesNodeStates || this.prunedNodeStates) {
+    if (
+      !this.fetchesNodeStates ||
+      !(await this.account.server.confirmNodeStatesAtStartup()) ||
+      !this.fetchesNodeStates ||
+      (await this.account.app.metadata.get('prune', key))
+    ) {
       return;
     }
 
@@ -238,7 +225,6 @@ export class WorkspaceService {
       // size is the point, so reclaim it once, here.
       await sql`vacuum`.execute(this.database);
       await this.account.app.metadata.set('prune', key, true);
-      this.prunedNodeStates = true;
     } catch (error) {
       debug(`Could not prune node states: ${error}`);
     }

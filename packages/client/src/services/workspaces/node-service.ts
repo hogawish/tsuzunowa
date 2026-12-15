@@ -56,10 +56,6 @@ export type UpdateNodeResult =
 const debug = createDebugger('desktop:service:node');
 
 /**
- * Thrown when a node's state is needed and neither held here nor reachable.
- * The sync stream turns this into a retry instead of skipping the update.
- */
-/**
  * What came of looking for a node's state. "absent" and "unreachable" are
  * kept apart on purpose: the server having no state for a node is an answer,
  * while not being able to ask is not, and a caller that treats the second as
@@ -70,6 +66,7 @@ export type NodeStateLookup =
   | { status: 'absent' }
   | { status: 'unreachable' };
 
+/** Keeps the sync cursor before an update whose base state is unavailable. */
 export class MissingNodeStateError extends Error {
   constructor(public readonly nodeId: string) {
     super(`The state of node ${nodeId} is not available.`);
@@ -105,15 +102,9 @@ export class NodeService {
     }
 
     if (!this.workspace.fetchesNodeStates) {
-      // A server without the route never had this device drop a state, so a
-      // state that is not here is a state that does not exist — unless this
-      // device dropped its states against a server that has since been rolled
-      // back. Then a missing state is one that cannot be asked for, and
-      // calling it absent would skip an update instead of waiting for the
-      // route to come back.
-      return this.workspace.hasPrunedNodeStates
-        ? { status: 'unreachable' }
-        : { status: 'absent' };
+      // Initial sync can already omit states before the one-time cleanup.
+      // A rollback gives us no answer about this missing state.
+      return { status: 'unreachable' };
     }
 
     try {
@@ -172,6 +163,8 @@ export class NodeService {
    * its own. Best effort: a failure here only means they fetch one at a time.
    */
   public async prepareNodeStates(nodeIds: string[]): Promise<void> {
+    if (!this.workspace.fetchesNodeStates) return;
+
     try {
       const ids = [...new Set(nodeIds)];
       if (ids.length === 0) {

@@ -6,10 +6,14 @@ import { expect, it, vi } from 'vitest';
 
 import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspace/migrations';
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
+import { eventBus } from '@colanode/client/lib/event-bus';
+import type { AppService } from '@colanode/client/services/app-service';
+import { ServerService } from '@colanode/client/services/server-service';
 import {
   MissingNodeStateError,
   NodeService,
 } from '@colanode/client/services/workspaces/node-service';
+import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   generateId,
@@ -17,7 +21,10 @@ import {
   pageAttributesSchema,
   spaceAttributesSchema,
 } from '@colanode/core';
-import type { SyncNodeUpdateData } from '@colanode/core';
+import type {
+  SyncNodeUpdateData,
+  SynchronizerInputMessage,
+} from '@colanode/core';
 import { decodeState, encodeState, YDoc } from '@colanode/crdt';
 
 const openDatabase = () => {
@@ -72,8 +79,7 @@ const update = (
 const buildWorkspace = (
   database: Kysely<WorkspaceDatabaseSchema>,
   post: unknown,
-  fetchesNodeStates: boolean,
-  hasPrunedNodeStates = false
+  fetchesNodeStates: boolean
 ) =>
   ({
     database,
@@ -83,7 +89,6 @@ const buildWorkspace = (
     account: { id: 'account', client: { post } },
     workspace: { name: 'Synthetic' },
     fetchesNodeStates,
-    hasPrunedNodeStates,
     role: 'owner',
     collaborations: { getGroupRoles: () => ({}) },
     mutations: { scheduleSync: () => {} },
@@ -369,7 +374,7 @@ it('waits rather than guesses when the route is rolled back under a device that 
   // The device has dropped the states of everything it was only reading, and
   // the server it did that against no longer answers for them.
   const post = vi.fn();
-  const workspace = buildWorkspace(database, post, false, true);
+  const workspace = buildWorkspace(database, post, false);
   const nodes = new NodeService(workspace);
   await migrate(database);
 
@@ -431,4 +436,152 @@ it('waits rather than guesses when the route is rolled back under a device that 
   expect(JSON.parse(node.attributes)).toMatchObject({
     name: 'Changed elsewhere',
   });
+});
+
+it('holds the sync cursor after a rollback before the first cleanup and applies the same updates on reconnect', async () => {
+  const database = openDatabase();
+  const rootId = generateId(IdType.Space);
+  const nodeId = generateId(IdType.Page);
+  const server = new YDoc();
+  server.update(pageAttributesSchema, {
+    type: 'page',
+    name: 'Before rollback',
+    parentId: rootId,
+  });
+  const initial = update(nodeId, rootId, '1', server.getState());
+  const baseState = initial.data;
+  const after = server.update(pageAttributesSchema, {
+    type: 'page',
+    name: 'Changed on the old API',
+    parentId: rootId,
+  })!;
+  const other = new YDoc();
+  other.update(pageAttributesSchema, {
+    type: 'page',
+    name: 'Later update',
+    parentId: rootId,
+  });
+
+  const send = vi.fn((_message: SynchronizerInputMessage) => true);
+  const post = vi.fn(() => ({
+    json: async () => ({
+      states: [{ id: nodeId, revision: '1', state: baseState }],
+    }),
+  }));
+  const workspace = buildWorkspace(database, post, true);
+  let capable = true;
+  Object.defineProperty(workspace, 'fetchesNodeStates', { get: () => capable });
+  Object.assign(workspace.account, {
+    app: {},
+    socket: { isConnected: () => true, send },
+  });
+  const nodes = new NodeService(workspace);
+  const start = () => {
+    const sync = new Synchronizer(
+      workspace,
+      { type: 'node.updates', rootId },
+      'rollback.node.updates',
+      (data) => nodes.syncServerNodeUpdate(data)
+    );
+    sync.onBatch = (items) =>
+      nodes.prepareNodeStates(items.map((item) => item.nodeId));
+    return sync;
+  };
+  let sync = start();
+  const receive = async (...updates: SyncNodeUpdateData[]) => {
+    eventBus.publish({
+      type: 'account.connection.message.received',
+      accountId: workspace.accountId,
+      message: {
+        type: 'synchronizer.output',
+        userId: workspace.userId,
+        id: send.mock.lastCall![0].id,
+        items: updates.map((data) => ({ cursor: data.revision, data })),
+      },
+    });
+    await (sync as unknown as { processing: Promise<void> }).processing;
+  };
+  const cursor = async () =>
+    String(
+      (
+        await database
+          .selectFrom('cursors')
+          .select('value')
+          .executeTakeFirstOrThrow()
+      ).value
+    );
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    await migrate(database);
+    await sync.init();
+    await receive(initial);
+    expect(await cursor()).toBe('1');
+    // The first startup has no saved pruning marker. Initial sync already
+    // omitted the node's state while the capable server was available.
+    expect(
+      await database.selectFrom('node_states').selectAll().execute()
+    ).toEqual([]);
+
+    capable = false;
+    const batch = [
+      update(nodeId, rootId, '2', after),
+      update(generateId(IdType.Page), rootId, '3', other.getState()),
+    ];
+    await receive(...batch);
+    expect(await cursor()).toBe('1');
+    expect(await database.selectFrom('nodes').select('id').execute()).toEqual([
+      { id: nodeId },
+    ]);
+    expect(post).not.toHaveBeenCalled();
+    await sync.close();
+
+    capable = true;
+    sync = start();
+    await sync.init();
+    expect(send.mock.lastCall![0].cursor).toBe('1');
+    await receive(...batch);
+    expect(await cursor()).toBe('3');
+    const rows = await database
+      .selectFrom('nodes')
+      .select('attributes')
+      .orderBy('server_revision')
+      .execute();
+    expect(rows.map(({ attributes }) => JSON.parse(attributes).name)).toEqual([
+      'Changed on the old API',
+      'Later update',
+    ]);
+    expect(post).toHaveBeenCalledOnce();
+  } finally {
+    await sync.close();
+    warn.mockRestore();
+    await database.destroy();
+  }
+});
+
+it('requires fresh server capability before pruning even when the cached flag is enabled', async () => {
+  const server = new ServerService({} as AppService, {
+    domain: 'tsuzunowa.test',
+    name: 'Synthetic',
+    avatar: '',
+    attributes: JSON.stringify({ nodeStates: true }),
+    version: '0.4.7',
+    created_at: '2026-12-15T00:00:00.000Z',
+    synced_at: '2026-12-15T00:00:00.000Z',
+  });
+  const fetchConfig = vi
+    .spyOn(ServerService, 'fetchServerConfig')
+    .mockResolvedValue(null);
+  try {
+    expect(server.server.attributes.nodeStates).toBe(true);
+    expect(
+      await Promise.all([
+        server.confirmNodeStatesAtStartup(),
+        server.confirmNodeStatesAtStartup(),
+      ])
+    ).toEqual([false, false]);
+    expect(fetchConfig).toHaveBeenCalledOnce();
+    expect(server.server.attributes.nodeStates).toBeUndefined();
+  } finally {
+    fetchConfig.mockRestore();
+  }
 });
