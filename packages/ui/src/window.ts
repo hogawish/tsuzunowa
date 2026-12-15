@@ -13,6 +13,18 @@ export type DocumentReadOutcome = 'hit' | 'noLocalEvidence' | 'miss' | 'pending'
 export interface ColanodeWindowApi {
   recordNodeVisit?: (visit: NodeVisit) => void;
   recordDocumentRead?: (outcome: DocumentReadOutcome) => void;
+  markRenderStage?: (
+    stage:
+      | 'provider-mounted'
+      | 'preload-start'
+      | 'preload-end'
+      | 'provider-timeout'
+      | 'provider-error'
+      | 'document-loading'
+      | 'document-read-error'
+      | 'document-ready'
+      | 'editor-commit'
+  ) => void;
   init: () => Promise<AppInitOutput>;
   reset: () => Promise<void>;
   executeMutation: <T extends MutationInput>(

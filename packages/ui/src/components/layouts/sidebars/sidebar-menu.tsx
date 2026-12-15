@@ -6,6 +6,7 @@ import { SidebarMenuFooter } from '@colanode/ui/components/layouts/sidebars/side
 import { SidebarMenuHeader } from '@colanode/ui/components/layouts/sidebars/sidebar-menu-header';
 import { SidebarMenuIcon } from '@colanode/ui/components/layouts/sidebars/sidebar-menu-icon';
 import { useRadar } from '@colanode/ui/contexts/radar';
+import { useChatEnabled } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 interface SidebarMenuProps {
@@ -16,6 +17,7 @@ interface SidebarMenuProps {
 export const SidebarMenu = ({ value, onChange }: SidebarMenuProps) => {
   const workspace = useWorkspace();
   const radar = useRadar();
+  const chatEnabled = useChatEnabled();
 
   const chatsState = radar.getChatsState(workspace.userId);
   const channelsState = radar.getChannelsState(workspace.userId);
@@ -43,19 +45,21 @@ export const SidebarMenu = ({ value, onChange }: SidebarMenuProps) => {
     <div className="flex flex-col h-full w-[65px] min-w-[65px] items-center">
       <SidebarMenuHeader />
       <div className="flex flex-col gap-1 mt-2 w-full p-2 items-center grow">
-        <SidebarMenuIcon
-          label="Show chats navigation"
-          icon={MessageCircle}
-          onClick={() => {
-            onChange('chats');
-          }}
-          isActive={value === 'chats'}
-          unreadBadge={{
-            count: chatsState.unreadCount,
-            unread: chatsState.hasUnread,
-            maxCount: 99,
-          }}
-        />
+        {chatEnabled && (
+          <SidebarMenuIcon
+            label="Show chats navigation"
+            icon={MessageCircle}
+            onClick={() => {
+              onChange('chats');
+            }}
+            isActive={value === 'chats'}
+            unreadBadge={{
+              count: chatsState.unreadCount,
+              unread: chatsState.hasUnread,
+              maxCount: 99,
+            }}
+          />
+        )}
         <SidebarMenuIcon
           label="Show Spaces navigation"
           icon={LayoutGrid}
@@ -63,11 +67,15 @@ export const SidebarMenu = ({ value, onChange }: SidebarMenuProps) => {
             onChange('spaces');
           }}
           isActive={value === 'spaces'}
-          unreadBadge={{
-            count: channelsState.unreadCount,
-            unread: channelsState.hasUnread,
-            maxCount: 99,
-          }}
+          unreadBadge={
+            chatEnabled
+              ? {
+                  count: channelsState.unreadCount,
+                  unread: channelsState.hasUnread,
+                  maxCount: 99,
+                }
+              : undefined
+          }
         />
         <div className="mt-auto" />
         <SidebarMenuIcon

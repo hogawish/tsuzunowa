@@ -10,6 +10,7 @@ import {
   UserStatus,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import {
   getUserGroupGrants,
   publishGroupChanges,
@@ -32,6 +33,7 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
       target?.workspace_id === workspaceId &&
       rows.every((row) => row.workspace_id === workspaceId) &&
       (target.type === 'space' || target.type === 'page') &&
+      (await canReadChatNode(workspaceId, targetId)) &&
       extractNodeRole(rows.map(mapNode), userId) === 'admin'
     );
   };

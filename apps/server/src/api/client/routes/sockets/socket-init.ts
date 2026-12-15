@@ -2,6 +2,7 @@ import { FastifyPluginCallback } from 'fastify';
 
 import { apiErrorOutputSchema, socketInitOutputSchema } from '@colanode/core';
 import { accountAuthenticator } from '@colanode/server/api/client/plugins/account-auth';
+import { config } from '@colanode/server/lib/config';
 import { socketService } from '@colanode/server/services/socket-service';
 
 export const socketInitHandler: FastifyPluginCallback = (instance, _, done) => {
@@ -33,6 +34,7 @@ export const socketInitHandler: FastifyPluginCallback = (instance, _, done) => {
 
       return {
         id,
+        chatEnabled: config.chat.enabled,
       };
     },
   });

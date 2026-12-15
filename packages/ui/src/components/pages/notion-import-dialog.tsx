@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
 import { Button } from '@colanode/ui/components/ui/button';
 import {
@@ -29,6 +29,18 @@ export const NotionImportDialog = ({
   const [progress, setProgress] = useState('');
   const [root, setRoot] = useState<string | null>(null);
   const [complete, setComplete] = useState(false);
+  const hierarchy = useMemo(
+    () =>
+      plan &&
+      JSON.stringify(
+        plan.items.map(({ path, name, parent }) => ({
+          file: path,
+          title: name,
+          parent,
+        }))
+      ),
+    [plan]
+  );
   return (
     <Dialog
       open
@@ -83,7 +95,7 @@ export const NotionImportDialog = ({
         />
         {plan && (
           <div className="space-y-2 text-sm">
-            <p>
+            <p data-notion-import-hierarchy={hierarchy}>
               {plan.items.filter((item) => item.kind === 'page').length} pages ·{' '}
               {plan.items.filter((item) => item.kind === 'database').length}{' '}
               databases ·{' '}

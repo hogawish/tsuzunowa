@@ -16,6 +16,7 @@ import {
 import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import type { WorkspaceContext } from '@colanode/server/types/api';
@@ -36,6 +37,9 @@ export class ReviewError extends Error {
 }
 
 const editorAccess = async (workspace: WorkspaceContext, nodeId: string) => {
+  if (!(await canReadChatNode(workspace.id, nodeId))) {
+    throw new ReviewError('Draft is unavailable or you cannot edit it.', 404);
+  }
   const tree = await fetchNodeTree(nodeId);
   const row = tree.at(-1);
   const role =

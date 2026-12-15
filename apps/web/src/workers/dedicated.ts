@@ -50,6 +50,43 @@ let appInitOutput: AppInitOutput | null = null;
 let leaderId: string | undefined;
 let initialization: Promise<AppInitOutput> | undefined;
 
+const canReportStartup =
+  typeof self !== 'undefined' &&
+  typeof self.addEventListener === 'function' &&
+  typeof self.postMessage === 'function' &&
+  typeof performance !== 'undefined' &&
+  Number.isFinite(performance.timeOrigin) &&
+  typeof performance.now === 'function';
+
+// Retain early ownership events until the parent can opt in.
+const startupStages: Array<{ stage: string; at: number }> = [];
+let startupDiagnosticsEnabled = false;
+
+function recordStartupStage(stage: string) {
+  if (!canReportStartup) return;
+  const at = performance.timeOrigin + performance.now();
+  if (startupDiagnosticsEnabled) {
+    self.postMessage({ type: 'tsuzunowa:diagnostics', stage, at });
+  } else {
+    if (startupStages.length < 48) startupStages.push({ stage, at });
+  }
+}
+
+function enableStartupDiagnostics(event: MessageEvent) {
+  if (
+    startupDiagnosticsEnabled ||
+    event.data?.type !== 'tsuzunowa:diagnostics-enable'
+  ) {
+    return;
+  }
+  startupDiagnosticsEnabled = true;
+  self.removeEventListener?.('message', enableStartupDiagnostics);
+  for (const { stage, at } of startupStages) {
+    self.postMessage({ type: 'tsuzunowa:diagnostics', stage, at });
+  }
+  startupStages.length = 0;
+}
+
 const broadcast = new BroadcastChannel('colanode');
 broadcast.onmessage = (event) => {
   void handleMessage(event.data).catch(() => {
@@ -91,9 +128,12 @@ const initializeOwner = async () => {
         : undefined,
   };
 
+  recordStartupStage('bootstrap-start');
   const bootstrap = await WebBootstrapService.create(path, fs);
+  recordStartupStage('bootstrap-end');
   if (bootstrap.needsFreshInstall) {
     appInitOutput = 'reset';
+    recordStartupStage('reset-required');
     const pending = takePending('init');
     if (pending?.type === 'init') pending.resolve(appInitOutput);
 
@@ -106,10 +146,19 @@ const initializeOwner = async () => {
     return false;
   }
 
-  const candidate = new AppService(appMeta, fs, new WebKyselyService(), path);
+  const candidate = new AppService(
+    appMeta,
+    fs,
+    new WebKyselyService(recordStartupStage),
+    path
+  );
 
+  recordStartupStage('migrate-start');
   await candidate.migrate();
+  recordStartupStage('migrate-end');
+  recordStartupStage('init-start');
   await candidate.init();
+  recordStartupStage('init-end');
   await bootstrap.updateVersion(build.version);
 
   await candidate.metadata.set('app', 'version', build.version);
@@ -124,6 +173,7 @@ const initializeOwner = async () => {
   app = candidate;
   appInitOutput = 'success';
   leaderId = windowId;
+  recordStartupStage('ready');
 
   broadcastMessage({
     type: 'init_result',
@@ -639,9 +689,13 @@ const api: ColanodeWorkerApi = {
   },
 };
 
+if (canReportStartup) {
+  self.addEventListener('message', enableStartupDiagnostics);
+}
 Comlink.expose(api);
 
 function reportStartupFailure() {
+  recordStartupStage('failed');
   app = null;
   appInitOutput = null;
   for (const id of pendingPromises.keys())
@@ -649,8 +703,10 @@ function reportStartupFailure() {
   self.postMessage({ type: 'local_database_worker_failed' });
 }
 
+recordStartupStage('lock-requested');
 void navigator.locks
   .request('colanode', async () => {
+    recordStartupStage('lock-acquired');
     try {
       if (!(await initializeOwner())) return;
     } catch {

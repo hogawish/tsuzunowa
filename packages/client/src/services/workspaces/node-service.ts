@@ -769,6 +769,9 @@ export class NodeService {
             return;
           }
         } else {
+          if (BigInt(existingNode.server_revision) >= BigInt(update.revision)) {
+            return;
+          }
           const result = await this.tryUpdateServerNode(existingNode, update);
           if (result) {
             return;

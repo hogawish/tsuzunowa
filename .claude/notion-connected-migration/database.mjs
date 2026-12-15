@@ -242,6 +242,34 @@ function mapView(view, fields, makeId, note) {
   return attributes;
 }
 
+// A ZIP import already has field and option IDs. Bind compatible Notion
+// properties to those IDs before reusing the saved-view converter.
+export function convertExistingView(databaseId, view, properties, destinationFields) {
+  const details = [];
+  const fields = new Map();
+  for (const source of Object.values(properties)) {
+    const type = source.type === 'people' ? 'collaborator' : fieldTypes.get(source.type);
+    const matches = type === 'name'
+      ? [{ id: 'name', type }]
+      : Object.values(destinationFields).filter((entry) => entry.type === type &&
+        (entry.name === source.name ||
+          (type === 'collaborator' && entry.name === source.name + ' (Notion People)')));
+    if (matches.length !== 1) continue;
+    const target = matches[0];
+    const optionIds = new Map();
+    for (const option of source[source.type]?.options ?? []) {
+      const sameName = Object.values(target.options ?? {}).filter((item) => item.name === option.name);
+      if (sameName.length === 1) optionIds.set(option.id, sameName[0].id);
+    }
+    const field = { id: target.id, type, source, optionIds };
+    fields.set(source.id, field);
+    fields.set(decodedId(source.id), field);
+  }
+  const settings = mapView(view, fields, (...key) => stableId(key[0], databaseId, view.id, ...key.slice(1)),
+    (code, setting) => details.push({ code, setting, view: view.name }));
+  return { settings, details };
+}
+
 // The API reader and MCP capture supply the same property and view metadata.
 export function convertDatabase(id, database) {
   assert(database && Array.isArray(database.views) && database.properties &&

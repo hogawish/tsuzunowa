@@ -21,7 +21,11 @@ import {
   parseNotionCsv,
   parseNotionDocument,
   readNotionBlocks,
+  readNotionChildPaths,
+  restoreNotionChildParents,
   scanNotionAttachments,
+  unresolvedNotionParentPage,
+  unresolvedNotionParents,
 } from './notion-import-html';
 
 export type NotionImportItem = {
@@ -33,6 +37,7 @@ export type NotionImportItem = {
   columns?: string[];
   values?: string[];
   rowIndex?: number;
+  row?: boolean;
 };
 export type NotionImportPlan = {
   items: NotionImportItem[];
@@ -125,13 +130,13 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       continue;
     }
     if (!/\.(html?|md)$/i.test(path)) continue;
-    const { title, fragment } = parseNotionDocument(
+    const { title, fragment, row } = parseNotionDocument(
       document,
       path,
       strFromU8(value)
     );
     bodies.set(path, fragment);
-    items.push({ path, name: title, kind: 'page', body: [] });
+    items.push({ path, name: title, kind: 'page', body: [], row });
   }
   for (const [path, rows] of csvs) {
     // Notion sometimes includes an additional _all CSV beside the main CSV.
@@ -291,6 +296,20 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
         );
     }
   }
+  const uncertain = restoreNotionChildParents(
+    new Map(
+      Array.from(bodies, ([path, body]) => [
+        path,
+        readNotionChildPaths(body, path),
+      ])
+    ),
+    byPath,
+    warnings
+  );
+  for (const item of items) {
+    if (item.row) uncertain.add(item.path);
+  }
+  const unresolved = new Set(unresolvedNotionParents(items, uncertain));
   // Resolve every structural parent before interpreting page links. Backlinks,
   // self-links and repeated links must not become cyclic/duplicate native nodes.
   for (const item of items) {
@@ -308,6 +327,14 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
           },
         ];
     }
+  }
+  if (unresolved.size) {
+    for (const path of unresolved)
+      byPath.get(path)!.parent = unresolvedNotionParentPage.path;
+    items.push({ ...unresolvedNotionParentPage, kind: 'page', body: [] });
+    warnings.add(
+      `Items with unresolved parents go under "${unresolvedNotionParentPage.name}" (${unresolved.size} total).`
+    );
   }
   return {
     items,

@@ -5,7 +5,7 @@ import { JobHandler } from '@colanode/server/jobs';
 import { updateDocument } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { createLogger } from '@colanode/server/lib/logger';
-import { storage } from '@colanode/server/lib/storage';
+import { cleanUpload } from '@colanode/server/lib/storage/upload-cleanup';
 
 const BATCH_SIZE = 100;
 const logger = createLogger('server:job:clean-node-data');
@@ -157,16 +157,7 @@ const cleanNodeFiles = async (nodeIds: string[]) => {
     .where('file_id', 'in', nodeIds)
     .execute();
 
-  if (uploads.length > 0) {
-    for (const upload of uploads) {
-      await storage.delete(upload.path);
-    }
-
-    await database
-      .deleteFrom('uploads')
-      .where('file_id', 'in', nodeIds)
-      .execute();
-  }
+  for (const upload of uploads) await cleanUpload(upload);
 };
 
 const cleanNodeFromDocument = async (input: NodeCleanInput) => {

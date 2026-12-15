@@ -8,6 +8,7 @@ import {
   ApiErrorCode,
   WorkspaceStatus,
 } from '@colanode/core';
+import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { updateDocumentFromMutation } from '@colanode/server/lib/documents';
 import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import {
@@ -88,7 +89,15 @@ const handleMutation = async (
 ): Promise<MutationStatus> => {
   if (mutation.type === 'node.create') {
     return await createNodeFromMutation(workspace, mutation.data);
-  } else if (mutation.type === 'node.update') {
+  }
+  const nodeId =
+    mutation.type === 'document.update'
+      ? mutation.data.documentId
+      : mutation.data.nodeId;
+  if (!(await canReadChatNode(workspace.id, nodeId))) {
+    return MutationStatus.FORBIDDEN;
+  }
+  if (mutation.type === 'node.update') {
     return await updateNodeFromMutation(workspace, mutation.data);
   } else if (mutation.type === 'node.delete') {
     return await deleteNodeFromMutation(workspace, mutation.data);

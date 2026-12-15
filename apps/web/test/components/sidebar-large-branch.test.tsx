@@ -4,7 +4,7 @@ import {
   localOnlyCollectionOptions,
 } from '@tanstack/react-db';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
+import type { ContextType, ReactNode } from 'react';
 import { expect, it, vi } from 'vitest';
 
 import type {
@@ -13,6 +13,13 @@ import type {
   Metadata,
 } from '@colanode/client/types';
 import { SpaceSidebarItem } from '@colanode/ui/components/spaces/space-sidebar-item';
+import { ServerContext } from '@colanode/ui/contexts/server';
+
+vi.mock('@colanode/ui/components/channels/channel-sidebar-item', () => ({
+  ChannelSidebarItem: ({ channel }: { channel: { name: string } }) => (
+    <span>{channel.name}</span>
+  ),
+}));
 
 const fixture = vi.hoisted(() => ({
   nodes: null as unknown,
@@ -137,6 +144,40 @@ const mountedChildren = () =>
   screen
     .getAllByRole('link')
     .filter((link) => link.getAttribute('href')?.startsWith('/row-'));
+
+it('hides a cached channel while keeping an ordinary page in the same Space', async () => {
+  const { nodes, space } = branchFixture(1);
+  nodes.insert({
+    id: 'cached-channel',
+    rootId: space.id,
+    parentId: space.id,
+    name: 'Previously synced channel',
+    type: 'channel',
+    createdAt: space.createdAt,
+    createdBy: space.createdBy,
+    serverRevision: '1',
+    localRevision: '1',
+  } as LocalNode);
+  const tree = (chatEnabled: boolean) => (
+    <ServerContext.Provider
+      value={
+        { attributes: { chatEnabled } } as ContextType<typeof ServerContext>
+      }
+    >
+      <SpaceSidebarItem space={space} />
+    </ServerContext.Provider>
+  );
+  const { rerender } = render(tree(true));
+  expect(
+    await screen.findByText('Previously synced channel')
+  ).toBeInTheDocument();
+  rerender(tree(false));
+  expect(
+    screen.queryByText('Previously synced channel')
+  ).not.toBeInTheDocument();
+  expect(screen.getByRole('link', { name: /Wide page/ })).toBeInTheDocument();
+  expect(nodes.get('cached-channel')).toBeDefined();
+});
 
 it(
   'bounds the mounted rows and live subscriptions when expanding 8,028 siblings',

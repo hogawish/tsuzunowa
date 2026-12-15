@@ -5,6 +5,8 @@ import { AppService } from '@colanode/client/services';
 import { AccountLogoutMutationHandler } from './accounts/account-logout';
 import { AccountUpdateMutationHandler } from './accounts/account-update';
 import { PageInvitationAcceptHandler } from './accounts/page-invitation-accept';
+import { WorkspaceCreationGrantMutationHandler } from './accounts/workspace-creation-grant';
+import { SpaceCreationPolicyMutationHandler } from './workspaces/space-creation-policy';
 import { MetadataDeleteMutationHandler } from './apps/metadata-delete';
 import { MetadataUpdateMutationHandler } from './apps/metadata-update';
 import { TabCreateMutationHandler } from './apps/tab-create';
@@ -100,6 +102,9 @@ export const buildMutationHandlerMap = (
     'space.child.archive': new SpaceChildArchiveMutationHandler(app),
     'space.child.reorder': new SpaceChildReorderMutationHandler(app),
     'account.update': new AccountUpdateMutationHandler(app),
+    'workspace.creation-grant': new WorkspaceCreationGrantMutationHandler(app),
+    'workspace.space-creation-policy.set':
+      new SpaceCreationPolicyMutationHandler(app),
     'document.update': new DocumentUpdateMutationHandler(app),
     'metadata.update': new MetadataUpdateMutationHandler(app),
     'metadata.delete': new MetadataDeleteMutationHandler(app),

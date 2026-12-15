@@ -1,5 +1,6 @@
 import {
   ColumnType,
+  GeneratedAlways,
   Insertable,
   JSONColumnType,
   Selectable,
@@ -12,6 +13,7 @@ import {
   NodeRole,
   NodeType,
   WorkspaceRole,
+  WorkspaceKind,
   UserStatus,
   DocumentType,
   DocumentContent,
@@ -62,6 +64,12 @@ export type UpdateDevice = Updateable<DeviceTable>;
 
 interface WorkspaceTable {
   id: ColumnType<string, string, never>;
+  space_creation_admins_only: ColumnType<boolean, boolean | undefined, boolean>;
+  kind: ColumnType<
+    WorkspaceKind | null,
+    WorkspaceKind | null | undefined,
+    never
+  >;
   name: ColumnType<string, string, string>;
   description: ColumnType<string | null, string | null, string | null>;
   avatar: ColumnType<string | null, string | null, string | null>;
@@ -377,11 +385,20 @@ interface ContentReviewTable {
   published_node_id: string | null;
 }
 
+interface WorkspaceCreationAuditTable {
+  sequence: GeneratedAlways<string>;
+  target_account_id: ColumnType<string, string, never>;
+  allowed: ColumnType<boolean, boolean, never>;
+  changed_by: ColumnType<string, string, never>;
+  changed_at: ColumnType<Date, never, never>;
+}
+
 export interface DatabaseSchema {
   workspace_groups: WorkspaceGroupTable;
   workspace_group_members: WorkspaceGroupMemberTable;
   workspace_group_grants: WorkspaceGroupGrantTable;
   content_reviews: ContentReviewTable;
+  workspace_creation_audit: WorkspaceCreationAuditTable;
   accounts: AccountTable;
   devices: DeviceTable;
   workspaces: WorkspaceTable;

@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 
 import { eventBus } from '@colanode/client/lib';
@@ -7,35 +8,67 @@ import { AppStartupError } from '@colanode/ui/components/app/app-startup-error';
 import { BrowserNotSupported } from '@colanode/web/components/browser-not-supported';
 import { MobileNotSupported } from '@colanode/web/components/mobile-not-supported';
 import { LocalDatabaseConnection } from '@colanode/web/lib/local-database-connection';
+import { installRenderDiagnostics } from '@colanode/web/lib/render-diagnostics';
 import { installSyncMetrics } from '@colanode/web/lib/sync-metrics';
 import { isMobileDevice, isOpfsSupported } from '@colanode/web/lib/utils';
 import { Root } from '@colanode/web/root';
 import DedicatedWorker from '@colanode/web/workers/dedicated?worker';
 
+const diagnostics = installRenderDiagnostics();
+diagnostics.mark('entry');
+
+function StartupLoading() {
+  useLayoutEffect(() => {
+    diagnostics.mark('loading-commit');
+  }, []);
+  return <AppLoading />;
+}
+
+function createWorker(measureSync: boolean) {
+  const worker = new DedicatedWorker(
+    measureSync ? { name: syncMetricsWorkerName } : undefined
+  );
+  if (diagnostics.enabled) {
+    diagnostics.mark('worker-created');
+    worker.addEventListener('message', ({ data }) => {
+      if (data?.type === 'tsuzunowa:diagnostics') {
+        diagnostics.mark('worker-' + data.stage, data.at);
+      } else if (data?.type === 'local_database_worker_failed') {
+        diagnostics.mark('worker-unavailable');
+      }
+    });
+    worker.addEventListener('error', () => diagnostics.mark('worker-error'));
+    worker.addEventListener('messageerror', () =>
+      diagnostics.mark('worker-message-error')
+    );
+    worker.postMessage({ type: 'tsuzunowa:diagnostics-enable' });
+  }
+  return worker;
+}
+
 const root = createRoot(document.getElementById('root') as HTMLElement);
 
 const initializeApp = async () => {
-  root.render(<AppLoading />);
+  root.render(<StartupLoading />);
   if (isMobileDevice()) {
     root.render(<MobileNotSupported />);
     return;
   }
-  if (!(await isOpfsSupported())) {
+  if (!(await diagnostics.track('opfs-check', isOpfsSupported()))) {
     root.render(<BrowserNotSupported />);
     return;
   }
 
+  diagnostics.mark('opfs-supported');
   let mounted = false;
   const syncMetrics = installSyncMetrics(() =>
     connection.call((api) => api.readSyncMetrics())
   );
   const connection = new LocalDatabaseConnection(
-    () =>
-      new DedicatedWorker(
-        syncMetrics ? { name: syncMetricsWorkerName } : undefined
-      ),
+    () => createWorker(syncMetrics !== undefined),
     (event) => eventBus.publish(event),
     (status) => {
+      diagnostics.mark('connection-' + status);
       if (!mounted) return;
 
       root.render(
@@ -73,6 +106,7 @@ const initializeApp = async () => {
   window.colanode = {
     recordNodeVisit: syncMetrics?.visit,
     recordDocumentRead: syncMetrics?.documentRead,
+    markRenderStage: diagnostics.enabled ? diagnostics.mark : undefined,
     init: () => connection.connect(),
     reset: async () => {
       await connection.call((api) => api.reset(), true);
@@ -80,8 +114,19 @@ const initializeApp = async () => {
     },
     executeMutation: (input) =>
       connection.call((api) => api.executeMutation(input), true),
-    executeQuery: (input) => connection.call((api) => api.executeQuery(input)),
-    executeQueryAndSubscribe: (key, input) => connection.subscribe(key, input),
+    executeQuery: (input) =>
+      diagnostics.track(
+        'read',
+        connection.call((api) => api.executeQuery(input))
+      ),
+    executeQueryAndSubscribe: (key, input) =>
+      diagnostics.track(
+        input.type === 'document.state.get' ||
+          input.type === 'document.updates.list'
+          ? input.type
+          : 'subscribe',
+        connection.subscribe(key, input)
+      ),
     saveTempFile: (file) =>
       connection.call((api) => api.saveTempFile(file), true),
     unsubscribeQuery: (key) => connection.unsubscribe(key),
@@ -95,7 +140,8 @@ const initializeApp = async () => {
   };
 
   window.eventBus = eventBus;
-  await connection.connect();
+  await diagnostics.track('connect', connection.connect());
+  diagnostics.mark('root-requested');
   mounted = true;
   root.render(
     <>
@@ -105,5 +151,6 @@ const initializeApp = async () => {
 };
 
 initializeApp().catch(() => {
+  diagnostics.mark('startup-error');
   root.render(<AppStartupError />);
 });

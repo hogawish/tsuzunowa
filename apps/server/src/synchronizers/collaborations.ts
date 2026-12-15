@@ -1,3 +1,5 @@
+import { sql } from 'kysely';
+
 import {
   SynchronizerOutputMessage,
   SyncCollaborationsInput,
@@ -5,6 +7,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { SelectCollaboration } from '@colanode/server/data/schema';
+import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
 import { createLogger } from '@colanode/server/lib/logger';
 import { BaseSynchronizer } from '@colanode/server/synchronizers/base';
 import { Event } from '@colanode/server/types/events';
@@ -47,7 +50,14 @@ export class CollaborationSynchronizer extends BaseSynchronizer<SyncCollaboratio
         .selectFrom('collaborations')
         .selectAll()
         .where('collaborator_id', '=', this.user.userId)
+        .where('workspace_id', '=', this.user.workspaceId)
         .where('revision', '>', this.cursor)
+        .where(
+          chatPolicyAllowsNode(
+            sql.ref('collaborations.node_id'),
+            sql.ref('collaborations.workspace_id')
+          )
+        )
         .orderBy('revision', 'asc')
         .limit(100)
         .execute();

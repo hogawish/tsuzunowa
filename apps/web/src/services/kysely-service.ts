@@ -35,6 +35,12 @@ export class WebKyselyService implements KyselyService {
   private readonly pools: Map<string, SAHPoolUtil> = new Map();
   private sqlite3?: Sqlite3Static;
 
+  constructor(
+    readonly markWorkspaceStage?: (
+      stage: 'pool-start' | 'pool-ready' | 'open-start' | 'open-ready'
+    ) => void
+  ) {}
+
   public build<T>(options: KyselyBuildOptions): Kysely<T> {
     const dialect = new SqliteWasmDialect(this, options);
 
@@ -112,7 +118,12 @@ class SqliteWasmDriver implements Driver {
   }
 
   async init(): Promise<void> {
+    const mark = this.options.path.endsWith('/workspace.db')
+      ? this.kysely.markWorkspaceStage
+      : undefined;
+    mark?.('pool-start');
     const pool = await this.kysely.buildPool(this.options.path);
+    mark?.('pool-ready');
 
     if (this.options.readonly) {
       const databaseExists = await this.fs.exists(this.options.path);
@@ -122,7 +133,9 @@ class SqliteWasmDriver implements Driver {
       }
     }
 
+    mark?.('open-start');
     this.database = new pool.OpfsSAHPoolDb(this.options.path);
+    mark?.('open-ready');
     this.connection = new SqliteConnection(this.database);
   }
 

@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { bindRows, comparable, harvestRows } from './notion-rows';
+
+const id = (digit: string) => digit.repeat(32);
+
+test('reads a database page by page and renders only comparable columns', async () => {
+  const calls: string[] = [];
+  const page = (rowId: string, name: string, status: string) => ({
+    id: rowId,
+    properties: {
+      名前: { type: 'title', title: [{ plain_text: name }] },
+      状態: { type: 'select', select: { name: status } },
+      // Written for display in a CSV, so never compared.
+      実施日: { type: 'date', date: { start: '2026-05-25' } },
+    },
+  });
+  const result = await harvestRows({
+    databases: [id('a')],
+    token: 'secret',
+    spacingMs: 0,
+    fetcher: async (url, init) => {
+      calls.push(url);
+      assert.equal(init.headers['notion-version'], '2022-06-28');
+      if (!/\/query$/.test(url)) {
+        assert.equal(init.method, 'GET');
+        assert.equal(init.body, undefined);
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => null },
+          json: async () => ({
+            properties: {
+              名前: { type: 'title', title: {} },
+              状態: {
+                type: 'select',
+                select: { options: [{ name: 'One' }, { name: 'Two' }] },
+              },
+              実施日: { type: 'date', date: {} },
+            },
+          }),
+        };
+      }
+      assert.equal(init.method, 'POST');
+      const first = calls.length === 2;
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          results: first
+            ? [page(id('1'), 'Twin', 'One')]
+            : [page(id('2'), 'Twin', 'Two')],
+          has_more: first,
+          next_cursor: first ? 'next' : null,
+        }),
+      };
+    },
+  });
+  assert.equal(calls.length, 3);
+  assert.match(calls[0]!, /\/v1\/databases\/aaaaaaaa-aaaa-aaaa-aaaa-/);
+  const database = result.databases[id('a')]!;
+  assert.deepEqual(database.fields, {
+    名前: { type: 'title' },
+    状態: { type: 'select', options: ['One', 'Two'] },
+    実施日: { type: 'date' },
+  });
+  const rows = database.rows;
+  assert.deepEqual(
+    rows.map(({ id: rowId, title, values }) => [rowId, title, values]),
+    [
+      [id('1'), 'Twin', { 名前: 'Twin', 状態: 'One' }],
+      [id('2'), 'Twin', { 名前: 'Twin', 状態: 'Two' }],
+    ]
+  );
+  assert.equal(comparable({ type: 'people', people: [] }), undefined);
+});
+
+test('a database the integration cannot read is recorded as missing', async () => {
+  const result = await harvestRows({
+    databases: [id('a')],
+    token: 'secret',
+    spacingMs: 0,
+    fetcher: async () => ({
+      ok: false,
+      status: 404,
+      headers: { get: () => null },
+      json: async () => ({}),
+    }),
+  });
+  assert.deepEqual(result.missing, [id('a')]);
+  assert.deepEqual(result.databases, {});
+});
+
+test('a row is bound only when the comparable columns single it out', () => {
+  const rows = [
+    { id: id('1'), title: 'Twin', values: { Name: 'Twin', Status: 'One' } },
+    { id: id('2'), title: 'Twin', values: { Name: 'Twin', Status: 'Two' } },
+    { id: id('3'), title: 'Same', values: { Name: 'Same', Status: 'One' } },
+    { id: id('4'), title: 'Same', values: { Name: 'Same', Status: 'One' } },
+  ];
+  const csvRows = [
+    { values: ['Twin', 'One'] },
+    { values: ['Twin', 'Two'] },
+    { values: ['Same', 'One'] },
+    { values: ['Same', 'One'] },
+  ];
+  const bound = bindRows(rows, csvRows, ['Name', 'Status']);
+  assert.equal(bound.get(id('1')), csvRows[0]);
+  assert.equal(bound.get(id('2')), csvRows[1]);
+  // Two rows that read the same on every comparable column stay apart.
+  assert.equal(bound.get(id('3')), undefined);
+  assert.equal(bound.get(id('4')), undefined);
+});
+
+test('requires actual shared columns, one source ID per row, and exact cell boundaries', () => {
+  const one = { id: id('1'), title: 'x', values: { A: 'x', B: 'y\u0001z' } };
+  assert.equal(
+    bindRows([one], [{ values: ['whatever'] }], ['Missing']).size,
+    0
+  );
+  assert.equal(bindRows([one], [{ values: ['x'] }], ['A', 'A']).size, 0);
+  assert.equal(
+    bindRows([one], [{ values: ['x', 'y\u0001z'] }], ['A', 'B']).size,
+    1
+  );
+  assert.equal(
+    bindRows([one], [{ values: ['x\u0001y', 'z'] }], ['A', 'B']).size,
+    0
+  );
+  assert.equal(
+    bindRows(
+      [one, { ...one, values: { A: 'other', B: 'z' } }],
+      [{ values: ['x', 'y\u0001z'] }],
+      ['A', 'B']
+    ).size,
+    0
+  );
+});

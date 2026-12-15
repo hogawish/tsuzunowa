@@ -43,21 +43,22 @@ export class WorkspaceBrowseQueryHandler
 
     try {
       if (input.offline) {
+        const requireVerified = workspace.requiresVerifiedOfflineBody;
         if (input.operation === 'list') {
           return {
             kind: 'list',
             list: {
-              items: input.parentId ? [] : await cache.list(),
+              items: input.parentId ? [] : await cache.list(requireVerified),
               nextCursor: null,
             },
           };
         }
         if (input.operation === 'node') {
-          const node = await cache.getNode(input.nodeId);
+          const node = await cache.getNode(input.nodeId, requireVerified);
           syncMetrics?.offlineRead('node', node ? 'hit' : 'miss');
           return node ? { kind: 'node', node } : { kind: 'unavailable' };
         }
-        const cached = await cache.getBody(input.nodeId);
+        const cached = await cache.getBody(input.nodeId, requireVerified);
         syncMetrics?.offlineRead('body', cached ? 'hit' : 'miss');
         return cached ? { kind: 'body', ...cached } : { kind: 'unavailable' };
       }
@@ -94,7 +95,14 @@ export class WorkspaceBrowseQueryHandler
         .json<unknown>();
       const body = browseBodySchema.parse(response);
       if (body.id !== input.nodeId) return { kind: 'unavailable' };
-      const pinned = await cache.remember(body, input.title).catch(() => false);
+      const pinned =
+        body.offlineAllowed === undefined &&
+        workspace.requiresVerifiedOfflineBody
+          ? false
+          : await cache.remember(body, input.title).catch(() => false);
+      if (workspace.chatEnabled === false && body.offlineAllowed !== true) {
+        return { kind: 'denied' };
+      }
       return { kind: 'body', body, pinned };
     } catch (error) {
       if (input.offline && input.operation !== 'list') {
