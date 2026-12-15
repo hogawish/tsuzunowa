@@ -580,6 +580,10 @@ it('requires fresh server capability before pruning even when the cached flag is
       ])
     ).toEqual([false, false]);
     expect(fetchConfig).toHaveBeenCalledOnce();
+    expect(fetchConfig).toHaveBeenCalledWith(
+      server.configUrl,
+      expect.objectContaining({ cache: 'no-store' })
+    );
     expect(server.server.attributes.nodeStates).toBeUndefined();
   } finally {
     fetchConfig.mockRestore();

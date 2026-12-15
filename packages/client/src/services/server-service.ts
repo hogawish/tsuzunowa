@@ -180,7 +180,7 @@ export class ServerService {
     // once before any of them relies on the cached flag to discard states.
     this.startupNodeStatesCheck ??= ServerService.fetchServerConfig(
       this.configUrl,
-      { retry: 0, timeout: ms('2 seconds') }
+      { cache: 'no-store', retry: 0, timeout: ms('2 seconds') }
     ).then((config) => {
       this.attributes.nodeStates = config?.nodeStates;
       return config?.nodeStates === true;
