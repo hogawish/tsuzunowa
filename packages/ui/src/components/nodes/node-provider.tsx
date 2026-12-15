@@ -37,6 +37,25 @@ type NodeProviderProps = {
   fallback?: ReactNode;
 };
 
+const MissingNodeStatus = ({ userId }: { userId: string }) => {
+  const syncing = useRootsSyncing(userId);
+  return (
+    <div className="p-6">
+      {syncing ? (
+        <SyncIndicator
+          kind="loading"
+          message="This content is not on this device. Workspace sync is pending."
+        />
+      ) : (
+        <p role="status" className="text-sm text-muted-foreground">
+          This content is unavailable. Your access may have changed or it may
+          have been deleted.
+        </p>
+      )}
+    </div>
+  );
+};
+
 export const NodeProvider = ({
   nodeId,
   children,
@@ -44,7 +63,6 @@ export const NodeProvider = ({
 }: NodeProviderProps) => {
   const workspace = useWorkspace();
   const chatEnabled = useChatEnabled();
-  const syncing = useRootsSyncing(workspace.userId);
 
   const nodeQuery = useLiveQuery(
     (q) =>
@@ -76,23 +94,7 @@ export const NodeProvider = ({
   }
 
   if (!node) {
-    // A node still on its way looks exactly like one that was deleted. While
-    // the space is being read, say it has not arrived and keep waiting: the
-    // query above renders it the moment it lands, with no reload.
-    const missing = syncing ? (
-      <div className="p-6">
-        <SyncIndicator
-          kind="loading"
-          message="This content has not arrived on this device yet."
-        />
-      </div>
-    ) : (
-      <p role="status" className="p-6 text-sm text-muted-foreground">
-        This content is unavailable. Your access may have changed or it may have
-        been deleted.
-      </p>
-    );
-    return fallback ?? missing;
+    return fallback ?? <MissingNodeStatus userId={workspace.userId} />;
   }
 
   const renderNode = (parentContext: NodeContextValue | null) => {
