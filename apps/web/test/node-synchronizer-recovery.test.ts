@@ -48,6 +48,8 @@ it('restarts from the last committed node after a failed batch item', async () =
       socket: { isConnected: () => true, send },
     },
     workspace: { name: 'Synthetic' },
+    // A server that hands a node state back on request.
+    fetchesNodeStates: true,
     nodeCounters: { checkCountersForCreatedNode },
   } as unknown as WorkspaceService;
   const nodes = new NodeService(workspace);
@@ -138,11 +140,15 @@ it('restarts from the last committed node after a failed batch item', async () =
       items.map(({ data }) => data.nodeId)
     );
     const recovered = await database
-      .selectFrom('node_states')
+      .selectFrom('nodes')
       .selectAll()
       .where('id', '=', failedId)
       .executeTakeFirstOrThrow();
-    expect(new YDoc(recovered.state).getObject()).toMatchObject({ name: '2' });
+    expect(JSON.parse(recovered.attributes)).toMatchObject({ name: '2' });
+    // A node that arrived from the server keeps no CRDT state here.
+    expect(
+      await database.selectFrom('node_states').selectAll().execute()
+    ).toEqual([]);
     await receive();
     expect(await persistedNodes()).toEqual(
       items.map(({ data }) => data.nodeId)

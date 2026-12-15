@@ -283,6 +283,11 @@ export class SyncService {
         : undefined,
     };
 
+    // An update applies to a state the node may no longer keep here. Ask
+    // for the whole batch's states in one request rather than one each.
+    rootSynchronizers.nodeUpdates.onBatch = (items) =>
+      this.workspace.nodes.prepareNodeStates(items.map((item) => item.nodeId));
+
     rootSynchronizers.nodeUpdates.onCaughtUpChange = (caughtUp) => {
       void this.recordRootSync(rootId, caughtUp);
       if (caughtUp && rootId === this.activeRootId) {
@@ -434,6 +439,9 @@ export class SyncService {
       if (!this.workspace.syncOpenDocuments) return;
       lease.rootId = node.root_id;
       this.prioritizeRoot(node.root_id);
+      // Editing this node needs its state. Fetch it while the page opens, so
+      // the edit does not wait for a request, and still works offline.
+      void this.workspace.nodes.prepareNodeStates([documentId]);
       lease.stream = new Synchronizer<SyncOpenDocumentUpdatesInput>(
         this.workspace,
         { type: 'document.scoped.updates', rootId: node.root_id, documentId },

@@ -276,6 +276,7 @@ export class AppService {
       bodySearch: config.bodySearch,
       workspaceBrowse: config.workspaceBrowse,
       scopedDocumentSync: config.scopedDocumentSync,
+      nodeStates: config.nodeStates,
       chatEnabled: config.chatEnabled,
       integrations: serverIntegrationsConfigSchema.safeParse(
         config.integrations

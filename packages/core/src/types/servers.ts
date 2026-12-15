@@ -53,6 +53,8 @@ export const serverConfigSchema = z.object({
   scopedDocumentSync: z.boolean().optional(),
   chatEnabled: z.boolean().optional(),
   cachedNodeAccess: z.boolean().optional(),
+  /** The server can hand back a node's merged state on request. */
+  nodeStates: z.boolean().optional(),
 });
 
 export type ServerConfig = z.infer<typeof serverConfigSchema>;

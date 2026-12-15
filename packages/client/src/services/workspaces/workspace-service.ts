@@ -1,12 +1,12 @@
-import { Kysely, Migration, Migrator } from 'kysely';
+import { Kysely, Migration, Migrator, sql } from 'kysely';
 import ms from 'ms';
 
 import {
   WorkspaceDatabaseSchema,
   workspaceDatabaseMigrations,
 } from '@colanode/client/databases/workspace';
-import { eventBus } from '@colanode/client/lib/event-bus';
 import { cachedNodeOutsideChat } from '@colanode/client/lib/chat-policy';
+import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMetadata } from '@colanode/client/lib/mappers';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
@@ -76,6 +76,15 @@ export class WorkspaceService {
     this.workspaceFilesCleanJobScheduleId = `workspace.files.clean.${this.account.id}.${this.workspace.workspaceId}`;
   }
 
+  /**
+   * Whether this server hands a node's state back on request. Without it
+   * this device keeps every state, as it did before, because nothing else
+   * can give one back.
+   */
+  public get fetchesNodeStates(): boolean {
+    return this.account.server.server.attributes.nodeStates === true;
+  }
+
   public get syncOpenDocuments(): boolean {
     return (
       this.account.app.meta.type === 'web' &&
@@ -139,6 +148,7 @@ export class WorkspaceService {
 
   public async init() {
     await this.migrate();
+    await this.pruneNodeStates();
     // Account sign-in and workspace settings still use the existing client.
     // Workspace content arrives only through the page and list requests.
     if (this.readOnDemand) {
@@ -181,6 +191,43 @@ export class WorkspaceService {
     });
 
     await migrator.migrateToLatest();
+  }
+
+  /**
+   * Drops the states of nodes nothing is waiting to change, once.
+   *
+   * Every node that arrived from the server used to keep one, and in a
+   * workspace built by an import that was the larger half of the database
+   * while nothing read it: the screen draws from the attributes in `nodes`.
+   *
+   * This runs only against a server that can hand a state back, because the
+   * copy kept here is otherwise the only one. A node with an unsent local
+   * update keeps its state: that update was made against it, and taking the
+   * update back needs it.
+   */
+  private async pruneNodeStates(): Promise<void> {
+    const key = `${this.workspace.userId}.node-states`;
+    if (
+      !this.fetchesNodeStates ||
+      !(await this.account.server.confirmNodeStatesAtStartup()) ||
+      !this.fetchesNodeStates ||
+      (await this.account.app.metadata.get('prune', key))
+    ) {
+      return;
+    }
+
+    try {
+      await sql`
+        delete from node_states
+          where id not in (select node_id from node_updates)
+      `.execute(this.database);
+      // The pages they used are free but still in the file, and the file's
+      // size is the point, so reclaim it once, here.
+      await sql`vacuum`.execute(this.database);
+      await this.account.app.metadata.set('prune', key, true);
+    } catch (error) {
+      debug(`Could not prune node states: ${error}`);
+    }
   }
 
   public async delete(): Promise<void> {
