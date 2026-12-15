@@ -93,11 +93,11 @@ export async function enrichDatabase(
     imported && attributes(imported).type === 'database',
     'Choose a verified ZIP database.'
   );
-  const sourceId = archiveId(imported.path);
-  assert(
-    sourceId,
-    'The ZIP database path does not contain a Notion database ID.'
-  );
+  // An inline database carries no ID in its path; the plan kept the one
+  // the archive marked it with. Notion is asked to confirm it below.
+  const sourceId =
+    archiveId(imported.path) ?? notionId(imported.source_id ?? '');
+  assert(sourceId, 'The ZIP database carries no Notion database ID.');
   const source = await notion.get('/data_sources/' + dataSourceId);
   assert(
     source.object === 'data_source' &&
@@ -467,6 +467,7 @@ export async function enrichDatabase(
               id: viewId,
               path: id,
               parent_id: databaseId,
+              source_id: null,
               attrs: JSON.stringify(next),
               created: 0,
             }),
