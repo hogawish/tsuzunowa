@@ -43,6 +43,7 @@ it.each([
   [200, {}, 'unavailable'],
   [404, { message: 'Route not found' }, 'unavailable'],
   [404, { code: 'not_found' }, 'denied'],
+  [401, {}, 'unavailable'],
   [403, {}, 'denied'],
   [500, { revision: null }, 'unavailable'],
 ] as const)(

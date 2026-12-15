@@ -1,5 +1,5 @@
 import { FocusPosition } from '@tiptap/core';
-import { useEffect, useState, useCallback } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { DocumentPresence } from '@colanode/client/queries';
 import { LocalNode } from '@colanode/client/types';
@@ -35,46 +35,70 @@ export const Document = (props: DocumentProps) => {
   );
 };
 
-type Check = {
-  connection: ReturnType<typeof useServerConnection>;
-  result?: DocumentPresence;
-  checkedAt?: number;
-  retry: () => void;
-};
+type Connection = ReturnType<typeof useServerConnection>;
 
 const WebPage = (props: DocumentProps & { userId: string }) => {
-  const { node, userId } = props;
   const connection = useServerConnection();
+  return <OpenDocument {...props} connection={connection} />;
+};
+
+const usePagePresence = (
+  connection: Connection | undefined,
+  userId: string,
+  documentId: string,
+  needsCheck: boolean,
+  localNew: boolean
+) => {
   const [attempt, setAttempt] = useState(0);
   const retry = useCallback(() => setAttempt((n) => n + 1), []);
   const [reply, setReply] = useState<{
     result: DocumentPresence;
     checkedAt?: number;
   }>();
-  const localNew = node.serverRevision === '0' && !node.hasDocument;
+  const request = useRef<Promise<DocumentPresence> | null>(null);
+  const checked = useRef(false);
+  const lastAttempt = useRef(0);
+
   useEffect(() => {
-    let active = true;
-    setReply((previous) =>
-      previous?.result === 'denied' ? previous : undefined
-    );
-    if (connection !== 'connected' || localNew) return;
-    const finish = (result: DocumentPresence) => {
-      const checkedAt = typeof result === 'object' ? Date.now() : undefined;
-      if (active)
-        setReply((previous) =>
-          previous?.result === 'denied' && result === 'unavailable'
-            ? previous
-            : { result, checkedAt }
-        );
-    };
-    void window.colanode
-      .executeQuery({ type: 'document.presence', userId, documentId: node.id })
-      .then(finish, () => finish('unavailable'));
+    if (connection !== 'connected') {
+      setReply((previous) =>
+        previous?.result === 'denied' ? previous : undefined
+      );
+    }
     return () => {
-      active = false;
+      request.current = null;
+      checked.current = false;
     };
-  }, [node.id, userId, localNew, connection, attempt]);
-  return <OpenDocument {...props} check={{ connection, ...reply, retry }} />;
+  }, [connection]);
+
+  useEffect(() => {
+    if (connection !== 'connected' || localNew) return;
+    const manual = lastAttempt.current !== attempt;
+    lastAttempt.current = attempt;
+    if (request.current || (!manual && (!needsCheck || checked.current)))
+      return;
+    checked.current = true;
+    const pending = window.colanode.executeQuery({
+      type: 'document.presence',
+      userId,
+      documentId,
+    });
+    request.current = pending;
+    const finish = (result: DocumentPresence) => {
+      if (request.current !== pending) return;
+      request.current = null;
+      const checkedAt = typeof result === 'object' ? Date.now() : undefined;
+      setReply((previous) =>
+        previous?.result === 'denied' && result === 'unavailable'
+          ? previous
+          : { result, checkedAt }
+      );
+    };
+    void pending.then(finish, () => finish('unavailable'));
+  }, [connection, userId, documentId, needsCheck, localNew, attempt]);
+  return connection
+    ? { connection, ...reply, retry: localNew ? undefined : retry }
+    : undefined;
 };
 
 const OpenDocument = ({
@@ -82,8 +106,8 @@ const OpenDocument = ({
   canEdit,
   autoFocus,
   userId,
-  check,
-}: DocumentProps & { userId: string; check?: Check }) => {
+  connection,
+}: DocumentProps & { userId: string; connection?: Connection }) => {
   const isWeb = useApp().type === 'web';
   const publishPageSync = usePublishPageSync();
   const {
@@ -110,11 +134,18 @@ const OpenDocument = ({
   const readFailed =
     (documentStateQuery.isError && documentStateQuery.data === undefined) ||
     (documentUpdatesQuery.isError && documentUpdatesQuery.data === undefined);
-  const online = check ? check.connection !== 'disconnected' : deviceOnline;
   const hasLocal = !!state || updates.length > 0;
   const waiting =
     documentStateQuery.isPending || documentUpdatesQuery.isPending;
   const localNew = node.serverRevision === '0' && !node.hasDocument;
+  const check = usePagePresence(
+    connection,
+    userId,
+    node.id,
+    !hasLocal && !waiting && !readFailed,
+    localNew
+  );
+  const online = check ? check.connection !== 'disconnected' : deviceOnline;
   const denied = check?.result === 'denied';
   const remote =
     check?.connection === 'connected' && typeof check.result === 'object'
@@ -161,7 +192,7 @@ const OpenDocument = ({
       : verifiedEmpty
         ? 'empty'
         : hasLocal
-          ? atRevision
+          ? online && (remote?.revision == null || atRevision)
             ? 'ready'
             : 'local'
           : remote?.revision != null

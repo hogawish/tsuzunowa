@@ -16,7 +16,12 @@ export function useServerConnection() {
   const reachable = useSyncExternalStore(subscribe, online);
   const socket = useLiveQuery(
     { type: 'workspace.connection', userId },
-    { enabled: !!userId, gcTime: 0, retry: false, refetchInterval: 30000 }
+    {
+      enabled: !!userId,
+      gcTime: 0,
+      retry: false,
+      staleTime: Infinity,
+    }
   );
   if (!reachable) return 'disconnected';
   if (socket.isError || typeof socket.data !== 'boolean') return 'checking';

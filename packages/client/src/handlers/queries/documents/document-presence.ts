@@ -49,7 +49,7 @@ export class DocumentPresenceQueryHandler
         `v1/workspaces/${workspace.workspaceId}/bodies/${encodeURIComponent(input.documentId)}/presence`,
         { timeout: 10000, retry: 0, throwHttpErrors: false }
       );
-      if (response.status === 403 || response.status === 401) return 'denied';
+      if (response.status === 403) return 'denied';
       const data = await response.json<{ revision?: unknown; code?: string }>();
       if (response.status === 404 && data?.code === 'not_found')
         return 'denied';

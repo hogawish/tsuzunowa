@@ -301,10 +301,19 @@ it('returns only the current revision for a readable body and null for a page wi
 
   expect((await presence(page, {})).statusCode).toBe(401);
   expect((await presence(otherPage, ownerHeaders)).statusCode).toBe(404);
-  const missing = await presence(generateId(IdType.Page), guestHeaders);
+  const missingId = generateId(IdType.Page);
+  const missing = await presence(missingId, guestHeaders);
   expect(missing.statusCode).toBe(404);
-  expect(missing.json()).toMatchObject({ code: ApiErrorCode.NotFound });
-  expect((await presence(page, guestHeaders)).body).toBe(missing.body);
+  expect(missing.json()).toEqual({
+    code: ApiErrorCode.NotFound,
+    message: 'Document is unavailable.',
+  });
+  const missingSnapshot = await snapshot(missingId, guestHeaders);
+  expect(missingSnapshot.statusCode).toBe(404);
+  expect(missing.json()).toEqual(missingSnapshot.json());
+  const privateBody = await presence(page, guestHeaders);
+  expect(privateBody.statusCode).toBe(404);
+  expect(privateBody.json()).toEqual(missing.json());
 
   expect((await grant(true)).statusCode).toBe(200);
   try {
@@ -314,7 +323,9 @@ it('returns only the current revision for a readable body and null for a page wi
   } finally {
     expect((await grant(false)).statusCode).toBe(200);
   }
-  expect((await presence(page, guestHeaders)).body).toBe(missing.body);
+  const revoked = await presence(page, guestHeaders);
+  expect(revoked.statusCode).toBe(404);
+  expect(revoked.json()).toEqual(missing.json());
 });
 
 it('applies live share boundaries before returning bodies, snippets or cursors', async () => {

@@ -10,6 +10,7 @@ const query = vi.hoisted(() => ({
   connected: true,
   revision: '',
   pending: false,
+  localLoading: false,
   error: false,
   execute: vi.fn(),
 }));
@@ -27,7 +28,7 @@ vi.mock('@colanode/ui/hooks/use-live-query', () => ({
           ? query.pending
           : [],
     isError: query.error,
-    isPending: false,
+    isPending: type === 'document.state.get' && query.localLoading,
   }),
 }));
 vi.mock('@colanode/ui/components/documents/document-editor', () => ({
@@ -38,6 +39,7 @@ beforeEach(() => {
     connected: true,
     revision: '',
     pending: false,
+    localLoading: false,
     error: false,
   });
   query.execute.mockReset().mockResolvedValue({ revision: null });
@@ -86,6 +88,23 @@ it('keeps cached pages and new drafts available offline', () => {
   expect(screen.getByText('Editor')).toBeInTheDocument();
   expect(query.execute).not.toHaveBeenCalled();
 });
+it('waits for the local read and skips presence for a cached page even after reconnect', () => {
+  query.localLoading = true;
+  const ui = render(view('cached', '2', true));
+  expect(query.execute).not.toHaveBeenCalled();
+  query.localLoading = false;
+  query.revision = '5';
+  ui.rerender(view('cached', '2', true));
+  expect(screen.getByText('Editor')).toBeInTheDocument();
+  expect(screen.queryByRole('status')).toBeNull();
+  query.connected = false;
+  ui.rerender(view('cached', '2', true));
+  expect(screen.getByText('Editor')).toBeInTheDocument();
+  query.connected = true;
+  ui.rerender(view('cached', '2', true));
+  expect(screen.getByText('Editor')).toBeInTheDocument();
+  expect(query.execute).not.toHaveBeenCalled();
+});
 it('waits for remote content to reach the local store', async () => {
   query.execute.mockResolvedValue({ revision: '4' });
   const ui = render(view());
@@ -104,10 +123,10 @@ it('never uses an unverified response as evidence of emptiness', async () => {
   expect(screen.queryByText('Editor')).toBeNull();
 });
 it('does not reopen denied cached content on disconnect', async () => {
-  query.revision = '5';
   query.execute.mockResolvedValue('denied');
   const ui = render(view());
   await screen.findByText(/no longer have access/);
+  query.revision = '5';
   query.connected = false;
   ui.rerender(view());
   expect(screen.queryByText('Editor')).toBeNull();
