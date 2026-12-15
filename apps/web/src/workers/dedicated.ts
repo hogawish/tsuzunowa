@@ -2,6 +2,11 @@ import * as Comlink from 'comlink';
 
 import { eventBus } from '@colanode/client/lib';
 import {
+  enableSyncMetrics,
+  syncMetrics,
+  syncMetricsWorkerName,
+} from '@colanode/client/lib/sync-metrics';
+import {
   MutationInput,
   MutationResult,
   TempFileCreateMutationInput,
@@ -32,6 +37,7 @@ import { WebKyselyService } from '@colanode/web/services/kysely-service';
 import { WebPathService } from '@colanode/web/services/path-service';
 
 const windowId = generateId(IdType.Window);
+if (self.name === syncMetricsWorkerName) enableSyncMetrics();
 const pendingPromises = new Map<string, PendingPromise>();
 const deadlines = new Map<string, ReturnType<typeof setTimeout>>();
 const subscriptions = new Map<string, QueryInput>();
@@ -424,6 +430,25 @@ const subscribeToQuery: ColanodeWorkerApi['executeQueryAndSubscribe'] = async (
 };
 
 const api: ColanodeWorkerApi = {
+  async readSyncMetrics() {
+    return syncMetrics
+      ? {
+          owner: app !== null,
+          metrics: syncMetrics.snapshot(),
+          activeSyncRoots:
+            app
+              ?.getWorkspaces()
+              .reduce(
+                (total, ws) =>
+                  total +
+                  (ws.readOnDemand
+                    ? 0
+                    : ws.collaborations.getActiveCollaborations().length),
+                0
+              ) ?? null,
+        }
+      : null;
+  },
   async getWindowId() {
     return windowId;
   },

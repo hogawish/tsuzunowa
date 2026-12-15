@@ -146,6 +146,17 @@ const OpenDocument = ({
     localNew
   );
   const online = check ? check.connection !== 'disconnected' : deviceOnline;
+  const firstReadRecorded = useRef(false);
+  useEffect(() => {
+    const record = window.colanode?.recordDocumentRead;
+    if (!record || firstReadRecorded.current) return;
+    if (readFailed) record('error');
+    else if (waiting) return;
+    else if (hasLocal) record('hit');
+    else if (!node.hasDocument) record('noLocalEvidence');
+    else record(online ? 'pending' : 'miss');
+    firstReadRecorded.current = true;
+  }, [hasLocal, waiting, node.hasDocument, online, readFailed]);
   const denied = check?.result === 'denied';
   const remote =
     check?.connection === 'connected' && typeof check.result === 'object'

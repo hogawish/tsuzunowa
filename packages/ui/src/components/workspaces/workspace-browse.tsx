@@ -243,6 +243,11 @@ export const WorkspaceBrowseNode = ({ nodeId }: { nodeId: string }) => {
     userId,
     nodeId,
   });
+  useEffect(() => {
+    if (isIdOfType(nodeId, IdType.Page)) {
+      window.colanode?.recordNodeVisit?.({ userId, pageId: nodeId });
+    }
+  }, [nodeId, userId]);
   const isDocument =
     isIdOfType(nodeId, IdType.Page) || isIdOfType(nodeId, IdType.Record);
   const nodeBody =
