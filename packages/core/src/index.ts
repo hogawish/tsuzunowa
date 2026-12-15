@@ -45,3 +45,4 @@ export * from './types/notion-migration';
 
 export * from './registry/nodes/database-canvas';
 export * from './registry/content-review';
+export * from './registry/document-history';

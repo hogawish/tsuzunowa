@@ -43,7 +43,8 @@ import { addWorkspaceKind } from './00040-add-workspace-kind';
 import { addWorkspaceSpaceCreationPolicy } from './00041-add-workspace-space-creation-policy';
 import { createSpaceInvitations } from './00042-create-space-invitations';
 import { createUsageHistory } from './00043-create-usage-history';
-import { createNotionMigrations } from './00044-create-notion-migrations';
+import { createDocumentHistory } from './00044-create-document-history';
+import { createNotionMigrations } from './00045-create-notion-migrations';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -93,5 +94,6 @@ export const databaseMigrations: Record<string, Migration> = {
   '00041_add_workspace_space_creation_policy': addWorkspaceSpaceCreationPolicy,
   '00042_create_space_invitations': createSpaceInvitations,
   '00043_create_usage_history': createUsageHistory,
-  '00044_create_notion_migrations': createNotionMigrations,
+  '00044_create_document_history': createDocumentHistory,
+  '00045_create_notion_migrations': createNotionMigrations,
 };

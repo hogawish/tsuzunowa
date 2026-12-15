@@ -17,7 +17,7 @@ import {
 import { createNodesTable } from '@colanode/server/data/migrations/00005-create-nodes-table';
 import { createNodeUpdatesTable } from '@colanode/server/data/migrations/00006-create-node-updates-table';
 import { createNodePathsTable } from '@colanode/server/data/migrations/00010-create-node-paths-table';
-import { createNotionMigrations } from '@colanode/server/data/migrations/00044-create-notion-migrations';
+import { createNotionMigrations } from '@colanode/server/data/migrations/00045-create-notion-migrations';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 import { db, pg } from '../helpers/notion-database';
