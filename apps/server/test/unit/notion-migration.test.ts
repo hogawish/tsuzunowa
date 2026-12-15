@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 
 import Fastify from 'fastify';
 import {
@@ -162,7 +162,7 @@ const view = () => ({
 });
 const api = vi.fn(async (url: string | URL | Request) => {
   const path = new URL(String(url)).pathname;
-  let result: unknown;
+  let result: Record<string, unknown>;
   if (path === '/v1/users/me') result = { id: 'bot', type: 'bot' };
   else if (path === '/v1/databases/' + sourceDb)
     result = {
@@ -192,7 +192,7 @@ const api = vi.fn(async (url: string | URL | Request) => {
       });
     result = row();
   } else return new Response('{}', { status: 404 });
-  return new Response(JSON.stringify(result), {
+  return new Response(JSON.stringify({ ...result, request_id: randomUUID() }), {
     headers: { 'content-type': 'application/json' },
   });
 });

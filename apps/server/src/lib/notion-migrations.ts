@@ -40,6 +40,7 @@ import type { WorkspaceContext } from '@colanode/server/types/api';
 import {
   decryptNotionToken,
   digest,
+  notionSnapshotDigest,
   plainId,
   propertyById,
   comparableValue,
@@ -447,8 +448,9 @@ export async function captureNotionMigration(run: Run) {
       id
     );
   }
+  const sourceHash = notionSnapshotDigest(source);
   await saveEntry(run.id, 'metadata', 'metadata', {
-    sourceHash: digest(source),
+    sourceHash,
     sourceDatabaseId: plainId(source.parent.database_id),
     fields,
     bindings,
@@ -804,7 +806,7 @@ export async function captureNotionMigration(run: Run) {
         {
           action: 'view',
           attributes,
-          sourceHash: digest(view),
+          sourceHash: notionSnapshotDigest(view),
         } satisfies Operation,
         plainId(ref.id),
         id
@@ -826,7 +828,7 @@ export async function captureNotionMigration(run: Run) {
       run.connection_id,
       run.config,
       target.parentId,
-      digest(source),
+      sourceHash,
     ])
   );
   for await (const operation of pages(run.id, 'operation'))
@@ -854,10 +856,10 @@ async function apply(run: Run) {
   ).data;
   const input = run.config as unknown as NotionPreviewInput;
   const { notion } = await checkRunning(run);
-  if (
-    digest(await notion.get('/data_sources/' + input.dataSourceId)) !==
-    meta.sourceHash
-  )
+  const source = await notion.get<SourceDatabase>(
+    '/data_sources/' + input.dataSourceId
+  );
+  if (notionSnapshotDigest(source) !== meta.sourceHash)
     throw new Error('source-changed');
   for await (const entry of pages(run.id, 'operation')) {
     const { workspace, notion } = await checkRunning(run);
@@ -1028,10 +1030,11 @@ async function apply(run: Run) {
         );
       }
     } else {
-      const source = await notion.get('/views/' + entry.source_id, {
-        version: '2026-12-01',
-      });
-      if (digest(source) !== operation.sourceHash)
+      const source = await notion.get<Record<string, unknown>>(
+        '/views/' + entry.source_id,
+        { version: '2026-12-01' }
+      );
+      if (notionSnapshotDigest(source) !== operation.sourceHash)
         throw new Error('source-changed');
       await checkRunning(run);
       target = (await editableDatabase(workspace, run.database_id))!;

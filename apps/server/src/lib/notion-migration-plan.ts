@@ -11,6 +11,25 @@ import type { FieldAttributes, FieldValue } from '@colanode/core';
 export const digest = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
+export function notionSnapshotDigest(response: Record<string, unknown>) {
+  // Notion gives each HTTP response a different request ID, even when the
+  // resource is unchanged. Keep every resource field in the comparison.
+  const content = Object.fromEntries(
+    Object.entries(response).filter(([key]) => key !== 'request_id')
+  );
+  const serialized = JSON.stringify(content, (_, value: unknown) => {
+    if (value === null || typeof value !== 'object' || Array.isArray(value))
+      return value;
+    const object = value as Record<string, unknown>;
+    return Object.fromEntries(
+      Object.keys(object)
+        .sort()
+        .map((key) => [key, object[key]])
+    );
+  });
+  return createHash('sha256').update(serialized).digest('hex');
+}
+
 export function encryptNotionToken(
   token: string,
   key: string,
