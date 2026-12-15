@@ -9,6 +9,7 @@ import {
   IdType,
   type Message,
   type NodeAttributes,
+  workspaceRootHeadersSchema,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { browseChildrenQuery } from '@colanode/server/lib/browse';
@@ -39,6 +40,23 @@ const fixture = async () => {
   const prefix = `/client/v1/workspaces/${workspace.id}/browse`;
   const get = (suffix = '') =>
     app.inject({ method: 'GET', url: prefix + suffix, headers });
+  const rootHeadersUrl = `/client/v1/workspaces/${workspace.id}/root-headers`;
+  const getRootHeaders = (suffix = '') =>
+    app.inject({ method: 'GET', url: rootHeadersUrl + suffix, headers });
+  const syncGrant = (nodeIds: string[]) =>
+    database
+      .insertInto('collaborations')
+      .values(
+        nodeIds.map((node_id) => ({
+          node_id,
+          workspace_id: workspace.id,
+          collaborator_id: member.id,
+          role: 'viewer',
+          created_at: new Date(),
+          created_by: member.id,
+        }))
+      )
+      .execute();
   const putNode = async (
     id: string,
     rootId: string,
@@ -69,6 +87,9 @@ const fixture = async () => {
     prefix,
     headers,
     get,
+    rootHeadersUrl,
+    getRootHeaders,
+    syncGrant,
     putNode,
     grant,
     account,
@@ -250,6 +271,7 @@ it('enforces live Space, direct Page and group grants with no ancestor or cross-
       id: groupId,
       workspace_id: f.workspace.id,
       name: 'Internal group label',
+      description: '',
       created_by: f.member.id,
       updated_by: f.member.id,
     })
@@ -280,6 +302,10 @@ it('enforces live Space, direct Page and group grants with no ancestor or cross-
       created_by: f.member.id,
     })
     .execute();
+  expect((await f.getRootHeaders()).json()).toEqual({
+    items: [{ id: groupSpace, kind: 'space', name: 'Group Space' }],
+    nextCursor: null,
+  });
 
   expect((await app.inject({ method: 'GET', url: f.prefix })).statusCode).toBe(
     401
@@ -378,6 +404,10 @@ it('enforces live Space, direct Page and group grants with no ancestor or cross-
   expect((await f.get(`/${groupSpace}`)).statusCode).toBe(404);
   expect((await f.get(`/${groupFolder}/children`)).statusCode).toBe(404);
   expect((await f.get(`/${groupPage}/children`)).statusCode).toBe(404);
+  expect((await f.getRootHeaders()).json()).toEqual({
+    items: [],
+    nextCursor: null,
+  });
   expect((await f.get(`/${page}`)).statusCode).toBe(200);
   await database
     .deleteFrom('page_shares')
@@ -410,6 +440,125 @@ it('enforces live Space, direct Page and group grants with no ancestor or cross-
     .where('id', '=', f.member.id)
     .execute();
   expect((await f.get()).statusCode).toBe(403);
+});
+
+it('returns only live, authorized sync root headers', async () => {
+  const f = await fixture();
+  const foreign = await fixture();
+  const space = generateId(IdType.Space);
+  const privateSpace = generateId(IdType.Space);
+  const revoked = generateId(IdType.Space);
+  const deleted = generateId(IdType.Space);
+  const foreignSpace = generateId(IdType.Space);
+  const chat = generateId(IdType.Chat);
+  const privateChat = generateId(IdType.Chat);
+  const sharedPage = generateId(IdType.Page);
+  const channel = generateId(IdType.Channel);
+  const spaceAttributes = {
+    type: 'space',
+    name: 'Visible Space',
+    description: 'Sensitive description',
+    visibility: 'private',
+    collaborators: { [f.member.id]: 'viewer' },
+  } as const;
+  for (const id of [space, revoked, deleted]) {
+    await f.putNode(id, id, spaceAttributes);
+  }
+  await foreign.putNode(foreignSpace, foreignSpace, spaceAttributes);
+  await f.putNode(privateSpace, privateSpace, {
+    ...spaceAttributes,
+    collaborators: {},
+  });
+  await f.putNode(chat, chat, {
+    type: 'chat',
+    collaborators: { [f.member.id]: 'viewer', [foreign.member.id]: 'viewer' },
+  });
+  await f.putNode(privateChat, privateChat, {
+    type: 'chat',
+    collaborators: { [foreign.member.id]: 'viewer' },
+  });
+  await f.putNode(sharedPage, space, {
+    type: 'page',
+    name: 'Shared Page',
+    parentId: space,
+  });
+  await f.grant(sharedPage);
+  await f.putNode(channel, space, {
+    type: 'channel',
+    name: 'Channel',
+    parentId: space,
+  });
+  await f.syncGrant([
+    space,
+    privateSpace,
+    revoked,
+    deleted,
+    foreignSpace,
+    chat,
+    privateChat,
+    channel,
+  ]);
+  await database.deleteFrom('nodes').where('id', '=', deleted).execute();
+  await database
+    .updateTable('collaborations')
+    .set({ deleted_at: new Date(), deleted_by: f.member.id })
+    .where('node_id', '=', revoked)
+    .execute();
+
+  expect((await app.inject({ url: f.rootHeadersUrl })).statusCode).toBe(401);
+  expect(
+    (await app.inject({ url: foreign.rootHeadersUrl, headers: f.headers }))
+      .statusCode
+  ).toBe(403);
+
+  const headers = await f.getRootHeaders();
+  expect(headers.statusCode).toBe(200);
+  expect(headers.headers['cache-control']).toBe('private, no-store');
+  const spaceHeader = { id: space, kind: 'space', name: 'Visible Space' };
+  expect(headers.json()).toEqual({
+    items: [spaceHeader, { id: chat, kind: 'chat', name: null }].sort(
+      (a, b) => a.id.localeCompare(b.id)
+    ),
+    nextCursor: null,
+  });
+
+  await database
+    .updateTable('users')
+    .set({ role: 'none' })
+    .where('id', '=', f.member.id)
+    .execute();
+  expect((await f.getRootHeaders()).statusCode).toBe(403);
+});
+
+it('pages root headers in immutable ID order', async () => {
+  const f = await fixture();
+  const root = generateId(IdType.Space);
+  const ids = Array.from(
+    { length: 42 },
+    (_, i) => `${root.slice(0, 20)}-${String(i).padStart(2, '0')}`
+  );
+  for (const id of ids) {
+    await f.putNode(id, id, {
+      type: 'space',
+      name: 'Identical name',
+      visibility: 'private',
+      collaborators: { [f.member.id]: 'viewer' },
+    });
+  }
+  await f.syncGrant(ids);
+
+  const first = await f.getRootHeaders();
+  expect(first.statusCode).toBe(200);
+  const firstPage = workspaceRootHeadersSchema.parse(first.json());
+  expect(firstPage.items.map(({ id }) => id)).toEqual(ids.slice(0, 40));
+  expect(firstPage.nextCursor).toBe(ids[39]);
+
+  const next = await f.getRootHeaders(`?cursor=${firstPage.nextCursor}`);
+  expect(next.statusCode).toBe(200);
+  const nextPage = workspaceRootHeadersSchema.parse(next.json());
+  expect(nextPage.items.map(({ id }) => id)).toEqual(ids.slice(40));
+  expect(nextPage.nextCursor).toBeNull();
+  expect((await f.getRootHeaders('?cursor=%25')).statusCode).toBe(400);
 });
 
 it('pages visible roots and database records in immutable ID order', async () => {
