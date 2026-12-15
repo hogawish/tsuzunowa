@@ -10,6 +10,10 @@ import { AppReset } from '@colanode/ui/components/app/app-reset';
 import { AppStartupError } from '@colanode/ui/components/app/app-startup-error';
 import { AppThemeProvider } from '@colanode/ui/components/app/app-theme-provider';
 import { RadarProvider } from '@colanode/ui/components/app/radar-provider';
+import {
+  SyncStatus,
+  SyncStatusBar,
+} from '@colanode/ui/components/ui/sync-status';
 import { AppContext } from '@colanode/ui/contexts/app';
 
 interface AppProviderProps {
@@ -49,6 +53,16 @@ export const AppProvider = ({ type }: AppProviderProps) => {
     <AppContext.Provider value={{ type }}>
       <AppThemeProvider init={initOutput}>
         <AppAssets />
+        {type === 'web' && (initOutput === null || initOutput === 'error') && (
+          <div className="absolute inset-x-0 top-0 z-20">
+            <SyncStatusBar>
+              <SyncStatus
+                connection="checking"
+                workspaceState={initOutput === null ? 'opening' : 'failed'}
+              />
+            </SyncStatusBar>
+          </div>
+        )}
         {initOutput === null && <AppLoading />}
         {initOutput === 'reset' && <AppReset />}
         {initOutput === 'error' && <AppStartupError />}

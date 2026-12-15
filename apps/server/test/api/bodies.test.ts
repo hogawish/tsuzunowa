@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 
 import {
+  ApiErrorCode,
   generateId,
   IdType,
   richTextContentSchema,
@@ -214,6 +215,17 @@ const snapshot = (
     headers,
   });
 
+const presence = (
+  documentId: string,
+  headers: Record<string, string>,
+  workspaceId = fixture.workspace.id
+) =>
+  app.inject({
+    method: 'GET',
+    url: `${fixture.prefix(workspaceId)}/bodies/${documentId}/presence`,
+    headers,
+  });
+
 const search = (
   payload: { q: string; cursor?: string; limit?: number },
   headers: Record<string, string>,
@@ -266,6 +278,43 @@ it('returns a revision and mergeable Yjs state for a readable page or record', a
     revision: null,
     state: null,
   });
+});
+
+it('returns only the current revision for a readable body and null for a page without a document', async () => {
+  const {
+    page,
+    emptyPage,
+    otherPage,
+    ownerHeaders,
+    guestHeaders,
+    revision,
+    grant,
+  } = fixture;
+  const present = await presence(page, ownerHeaders);
+  expect(present.statusCode).toBe(200);
+  expect(present.headers['cache-control']).toBe('private, no-store');
+  expect(present.json()).toEqual({ revision });
+
+  const empty = await presence(emptyPage, ownerHeaders);
+  expect(empty.statusCode).toBe(200);
+  expect(empty.json()).toEqual({ revision: null });
+
+  expect((await presence(page, {})).statusCode).toBe(401);
+  expect((await presence(otherPage, ownerHeaders)).statusCode).toBe(404);
+  const missing = await presence(generateId(IdType.Page), guestHeaders);
+  expect(missing.statusCode).toBe(404);
+  expect(missing.json()).toMatchObject({ code: ApiErrorCode.NotFound });
+  expect((await presence(page, guestHeaders)).body).toBe(missing.body);
+
+  expect((await grant(true)).statusCode).toBe(200);
+  try {
+    const shared = await presence(page, guestHeaders);
+    expect(shared.statusCode).toBe(200);
+    expect(shared.json()).toEqual({ revision });
+  } finally {
+    expect((await grant(false)).statusCode).toBe(200);
+  }
+  expect((await presence(page, guestHeaders)).body).toBe(missing.body);
 });
 
 it('applies live share boundaries before returning bodies, snippets or cursors', async () => {
