@@ -344,6 +344,10 @@ interface PageInvitationTable {
   expires_at: ColumnType<Date, Date, Date>;
 }
 
+interface SpaceInvitationTable extends Omit<PageInvitationTable, 'page_id'> {
+  space_id: ColumnType<string, string, never>;
+}
+
 interface WorkspaceGroupTable {
   id: string;
   workspace_id: string;
@@ -412,6 +416,7 @@ export interface DatabaseSchema {
   collaborations: CollaborationTable;
   page_shares: PageShareTable;
   page_invitations: PageInvitationTable;
+  space_invitations: SpaceInvitationTable;
   documents: DocumentTable;
   document_updates: DocumentUpdateTable;
   uploads: UploadTable;

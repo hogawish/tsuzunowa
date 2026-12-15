@@ -1,11 +1,15 @@
+import { useState } from 'react';
+
 import { LocalSpaceNode } from '@colanode/client/types';
-import { NodeRole, hasNodeRole } from '@colanode/core';
+import { NodeRole, hasNodeRole, hasWorkspaceRole } from '@colanode/core';
 import { NodeCollaborators } from '@colanode/ui/components/collaborators/node-collaborators';
 import { SpaceDelete } from '@colanode/ui/components/spaces/space-delete';
 import {
   SpaceForm,
   SpaceFormValues,
 } from '@colanode/ui/components/spaces/space-form';
+import { SpaceInvitationDialog } from '@colanode/ui/components/spaces/space-invitation-dialog';
+import { Button } from '@colanode/ui/components/ui/button';
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { parseSpaceTags } from '@colanode/ui/lib/spaces';
@@ -17,9 +21,11 @@ interface SpaceContainerProps {
 
 export const SpaceContainer = ({ space, role }: SpaceContainerProps) => {
   const workspace = useWorkspace();
+  const [showInvitations, setShowInvitations] = useState(false);
 
   const canEdit = hasNodeRole(role, 'admin');
   const canDelete = hasNodeRole(role, 'admin');
+  const canInvite = canEdit && hasWorkspaceRole(workspace.role, 'admin');
 
   const handleSubmit = (values: SpaceFormValues) => {
     if (!canEdit) return;
@@ -72,6 +78,17 @@ export const SpaceContainer = ({ space, role }: SpaceContainerProps) => {
           </h2>
           <Separator className="mt-3" />
         </div>
+        {canInvite && (
+          <Button variant="outline" onClick={() => setShowInvitations(true)}>
+            Invite to Space
+          </Button>
+        )}
+        {showInvitations && canInvite && (
+          <SpaceInvitationDialog
+            spaceId={space.id}
+            onClose={() => setShowInvitations(false)}
+          />
+        )}
         <NodeCollaborators node={space} nodes={[space]} role={role} />
       </div>
 

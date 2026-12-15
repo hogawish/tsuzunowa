@@ -17,6 +17,10 @@ import { pageSharesRoutes } from './page-shares';
 import { workspaceRootHeadersRoute } from './root-headers';
 import { recordRoutes } from './records';
 import { spaceCreationPolicyRoutes } from './space-creation-policy';
+import {
+  spaceInvitationAcceptRoute,
+  spaceInvitationRoutes,
+} from './space-invitations';
 import { userRoutes } from './users';
 import { workspaceCreateRoute } from './workspace-create';
 import { workspaceDeleteRoute } from './workspace-delete';
@@ -28,6 +32,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
 
   instance.register(workspaceCreateRoute);
   instance.register(pageInvitationAcceptRoute);
+  instance.register(spaceInvitationAcceptRoute);
 
   instance.register(
     (subInstance) => {
@@ -50,8 +55,13 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       });
       subInstance.register(fileRoutes, { prefix: '/files' });
       subInstance.register(pageSharesRoutes, { prefix: '/page-shares' });
+      subInstance.register(spaceInvitationRoutes, {
+        prefix: '/space-invitations',
+      });
       subInstance.register(recordRoutes, { prefix: '/records' });
-      subInstance.register(notionEnrichmentRoutes, { prefix: '/notion-enrichment' });
+      subInstance.register(notionEnrichmentRoutes, {
+        prefix: '/notion-enrichment',
+      });
       subInstance.register(userRoutes, { prefix: '/users' });
       subInstance.register(mutationsRoutes, { prefix: '/mutations' });
       subInstance.register(browseRoutes, { prefix: '/browse' });

@@ -300,6 +300,12 @@ original ZIP column stays available as text and a Collaborator column holds
 the matches. The command keeps existing assignments and reports conflicting
 values, missing email, and unresolved matches. It does not invite members.
 
+A database written inside a page carries no Notion ID in its archive path.
+The plan records the ID the archive marks it with, so these databases can be
+enriched too; Notion is asked to confirm that the data source belongs to that
+database, and the run stops if it does not. Plans made before this was recorded
+have no such ID: re-plan the archive to enrich one of those databases.
+
 Supported saved table and board views are added to the existing database using
 its field IDs and option IDs. The command reads back saved assignments and
 views, and reuses their IDs if the run is repeated. The imported table, record
