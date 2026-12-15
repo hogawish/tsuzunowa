@@ -27,8 +27,8 @@ export const DocumentHistoryDialog = ({ nodeId }: { nodeId: string }) => {
           <DialogHeader>
             <DialogTitle>Body history</DialogTitle>
             <DialogDescription>
-              Compare saved versions of the body. Titles and database fields are
-              excluded.
+              Compare body versions saved in the last 30 days. Titles and
+              database fields are excluded.
             </DialogDescription>
           </DialogHeader>
           {open && <HistoryBody key={nodeId} nodeId={nodeId} />}

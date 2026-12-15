@@ -7,6 +7,7 @@ import {
 } from '@colanode/core';
 import { withBodyRead } from '@colanode/server/lib/body-reads';
 import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
+import { documentHistoryCutoff } from '@colanode/server/lib/document-history-retention';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
@@ -94,6 +95,7 @@ export const readDocumentHistory = async (
       .selectFrom('document_history')
       .innerJoin('documents', 'documents.id', 'document_history.document_id')
       .where('document_history.document_id', '=', documentId)
+      .where('document_history.captured_at', '>', documentHistoryCutoff)
       .where('documents.workspace_id', '=', workspace.id);
 
     if (options.from && options.to) {

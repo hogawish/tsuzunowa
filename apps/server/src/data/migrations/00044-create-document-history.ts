@@ -10,6 +10,8 @@ export const createDocumentHistory: Migration = {
         content jsonb not null,
         primary key (document_id, revision)
       );
+      create index document_history_captured_at_index
+        on document_history (captured_at);
 
       create function capture_document_history() returns trigger
       language plpgsql as $$
