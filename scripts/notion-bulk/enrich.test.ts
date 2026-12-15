@@ -4,15 +4,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
+import Zip from 'adm-zip';
+
 import {
   type NodeAttributes,
   type Mutation,
   type DatabaseViewAttributes,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
-import Zip from 'adm-zip';
 
-import { createNotionApi } from '../../.claude/notion-connected-migration/notion-api.mjs';
 import { withArchive } from './archive';
 import {
   attributes,
@@ -24,6 +24,7 @@ import {
 import { enrichDatabase } from './enrich';
 import { buildPlan } from './plan';
 import type { EnrichmentDatabase, RecordMetadata } from './transfer';
+import { createNotionApi } from '../../.claude/notion-connected-migration/notion-api.mjs';
 
 const parent = 'Parent 11111111111111111111111111111111';
 const dbPath = 'Tasks 22222222222222222222222222222222';
