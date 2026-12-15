@@ -31,26 +31,28 @@ import {
   unresolvedNotionParentPage,
   unresolvedNotionParents,
 } from '../../packages/ui/src/lib/notion-import-html';
+import {
+  cyclicPaths,
+  exactFolderParent,
+  folderIndex,
+  linkedNotionId,
+  matchLinkedDatabase,
+  readCollections,
+  selectRowBodies,
+  type Collection,
+  type CollectionRow,
+  type CsvTable,
+  type RowBodyDifference,
+} from '../../packages/ui/src/lib/notion-import-rows';
 import { documentText, type ArchiveFile } from './archive';
+import { putMeta } from './checkpoint';
+import { MUTATION_LIMIT, planDocument } from './document-updates';
 import {
   archiveDatabaseId,
   bindRows,
   type NotionDatabase,
   type RowsFile,
 } from './notion-rows';
-import { putMeta } from './checkpoint';
-import { MUTATION_LIMIT, planDocument } from './document-updates';
-import {
-  cellEvidence,
-  cyclicPaths,
-  exactFolderParent,
-  folderIndex,
-  selectRowBodies,
-  type Collection,
-  type CollectionRow,
-  type CsvTable,
-  type RowBodyDifference,
-} from './row-bodies';
 
 export type NotionParent = {
   parent: string | null;
@@ -219,95 +221,6 @@ export type PlanSummary = {
   /** Row bodies bound to their row by the ID Notion holds for it. */
   notionBoundRows: number;
 };
-
-function readCollections(
-  fragment: DocumentFragment,
-  source: string
-): Collection[] {
-  const tables = Array.from(
-    fragment.querySelectorAll('table.collection-content')
-  );
-  if (tables.length === 0) return [];
-  const remainder = fragment.cloneNode(true) as DocumentFragment;
-  remainder
-    .querySelectorAll('table.collection-content')
-    .forEach((table) => table.remove());
-  const standalone =
-    tables.length === 1 &&
-    !remainder.textContent?.trim() &&
-    !remainder.querySelector('img,video,audio,object,embed');
-
-  return tables.flatMap((table, index) => {
-    const rows = Array.from(table.querySelectorAll('tr')).filter(
-      (row) => row.closest('table') === table
-    );
-    if (rows.length === 0) return [];
-    const header = Array.from(rows[0]!.cells);
-    const spans = (cell: HTMLTableCellElement) =>
-      cell.rowSpan !== 1 || cell.colSpan !== 1;
-    const simpleHeader = !header.some(spans);
-    let rowGroup: HTMLElement | null = null;
-    let spanEnd = 0;
-    return [
-      {
-        index,
-        standalone,
-        name: table.querySelector('caption')?.textContent?.trim() || '',
-        ownerId: notionId(table.closest('[id]')?.id ?? ''),
-        widths: header.map((cell) => {
-          const value =
-            cell
-              .getAttribute('style')
-              ?.match(/(?:^|;)\s*width\s*:\s*(\d+)px\s*(?:;|$)/i)?.[1] ??
-            cell.getAttribute('width')?.match(/^(\d+)(?:px)?$/i)?.[1];
-          const width = Number(value);
-          return width >= 60 && width <= 1600 ? width : undefined;
-        }),
-        rows: rows.map((row, position) => {
-          if (row.parentElement !== rowGroup) {
-            rowGroup = row.parentElement;
-            spanEnd = 0;
-          }
-          const cells = Array.from(row.cells);
-          const aligned =
-            simpleHeader &&
-            position >= spanEnd &&
-            cells.length === header.length &&
-            !cells.some(spans);
-          for (const cell of cells) {
-            if (cell.rowSpan !== 1)
-              spanEnd = Math.max(
-                spanEnd,
-                cell.rowSpan === 0 ? Infinity : position + cell.rowSpan
-              );
-          }
-          return {
-            values: cells.map((cell) => cell.textContent?.trim() ?? ''),
-            ...(aligned && {
-              evidence: cells.map((cell) => cellEvidence(cell, source)),
-            }),
-            notionId: notionId(row.id),
-          };
-        }),
-      },
-    ];
-  });
-}
-
-function linkedNotionId(href: string) {
-  try {
-    const url = new URL(href);
-    if (
-      !['https:', 'http:'].includes(url.protocol) ||
-      (url.hostname !== 'app.notion.com' &&
-        !/^(?:.+\.)?notion\.(?:so|site)$/i.test(url.hostname))
-    )
-      return;
-    return notionId(decodeURIComponent(url.pathname).replace(/\/$/, ''));
-  } catch {
-    return undefined;
-  }
-}
 
 function viewFor(database: Item, fields: string[]): DatabaseViewAttributes {
   let index: string | null = null;
@@ -534,8 +447,10 @@ async function planWithDocument(
       childPaths,
       resolveBodyReference,
       folders,
-      pairRowsByTitle,
-      notionRows && resolveApiRow
+      {
+        pairByTitle: pairRowsByTitle,
+        resolveApiRow: notionRows && resolveApiRow,
+      }
     );
   totals.rowBodyDifferences = differences;
   totals.notionBoundRows = notionBound;
@@ -604,51 +519,6 @@ async function planWithDocument(
   let partialViews = 0;
   let mixedViews = 0;
   let differentColumnViews = 0;
-  function viewedDatabase(table: Collection): Item | undefined {
-    const rows = table.rows.slice(1);
-    if (!rows.length) return undefined;
-    const owners = new Set<string>();
-    const viewedRows = new Set<string>();
-    let referenced = 0;
-    for (const row of rows) {
-      const body = references.get(row);
-      const parent = body ? items.get(body)?.parent : undefined;
-      if (!body || !parent) continue;
-      referenced++;
-      owners.add(parent);
-      viewedRows.add(body);
-    }
-    if (!referenced) return undefined;
-    if (referenced !== rows.length || owners.size !== 1) {
-      mixedViews++;
-      return undefined;
-    }
-    const source = items.get([...owners][0]!);
-    if (source?.kind !== 'database' || !source.records) return undefined;
-    // A table that shows only some of the rows carries a filter the archive
-    // does not describe. A view of the whole database would put rows on the
-    // page that Notion kept off it, so the table is copied as it is today.
-    if (
-      source.records.length !== rows.length ||
-      viewedRows.size !== rows.length ||
-      source.records.some((path) => !viewedRows.has(path))
-    ) {
-      partialViews++;
-      return undefined;
-    }
-    // A linked block uses the source columns. Keep the exported table when
-    // those columns would differ from the ones shown here.
-    const columns = table.rows[0]?.values ?? [];
-    if (
-      source.columns?.length !== columns.length ||
-      source.columns.some((name, index) => name !== columns[index])
-    ) {
-      differentColumnViews++;
-      return undefined;
-    }
-    return source;
-  }
-
   for (const item of [...items.values()]) {
     if (item.kind === 'database') continue;
     for (const table of item.collections ?? []) {
@@ -656,7 +526,13 @@ async function planWithDocument(
       // it becomes that database rather than a view of another one.
       const standalone =
         table.standalone && item.kind === 'page' && !heldBodies.has(item.path);
-      const viewed = standalone ? undefined : viewedDatabase(table);
+      const linked = standalone
+        ? undefined
+        : matchLinkedDatabase(table, references, items);
+      if (linked?.code === 'linked-db-row-coverage') partialViews++;
+      if (linked?.code === 'linked-db-row-owners') mixedViews++;
+      if (linked?.code === 'linked-db-columns') differentColumnViews++;
+      const viewed = linked?.database;
       if (viewed) {
         item.inline ??= new Map();
         item.inlineViews ??= new Set();

@@ -2,6 +2,7 @@ import type { JSONContent } from '@tiptap/core';
 import { Marked } from 'marked';
 
 import type { FileSubtype } from '@colanode/core';
+
 import { attachmentMime, attachmentSubtype } from './notion-attachments';
 
 // Editor Markdown extensions must not change the migration file parser.
@@ -181,6 +182,14 @@ export function parseNotionDocument(
   body
     .querySelectorAll('header,.page-title,head,title')
     .forEach((node) => node.remove());
+  body
+    .querySelectorAll(
+      '[data-notion-import-database], [data-notion-import-database-view]'
+    )
+    .forEach((node) => {
+      node.removeAttribute('data-notion-import-database');
+      node.removeAttribute('data-notion-import-database-view');
+    });
   if (
     body.firstElementChild?.tagName === 'H1' &&
     body.firstElementChild.textContent?.trim() === title
@@ -289,9 +298,7 @@ export function restoreNotionChildParents(
       } else {
         parents.set(child.path, null);
         uncertain.add(child.path);
-        warnings.add(
-          'A Notion page had conflicting parent links.'
-        );
+        warnings.add('A Notion page had conflicting parent links.');
       }
     }
   }

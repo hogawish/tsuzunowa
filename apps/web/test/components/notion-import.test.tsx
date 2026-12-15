@@ -25,6 +25,36 @@ it('previews before writing and then links to fresh imported pages', async () =>
   });
   await screen.findByText('1 pages · 0 databases · 0 rows · 0 images');
   expect(executeMutation).not.toHaveBeenCalled();
+  const createObjectURL = vi.fn((_blob: Blob) => 'blob:preview');
+  const revokeObjectURL = vi.fn();
+  const anchorClick = vi
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe('migration-report.plan.json');
+      expect(this.href).toBe('blob:preview');
+    });
+  vi.stubGlobal(
+    'URL',
+    class extends URL {
+      static createObjectURL = createObjectURL;
+      static revokeObjectURL = revokeObjectURL;
+    }
+  );
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Download migration preview report' })
+    );
+    expect(anchorClick).toHaveBeenCalledOnce();
+    expect(createObjectURL.mock.calls[0]?.[0].type).toBe('application/json');
+    expect(executeMutation).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1000);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:preview');
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    anchorClick.mockRestore();
+  }
   fireEvent.click(screen.getByRole('button', { name: 'Import as new pages' }));
   await screen.findByRole('link', { name: 'Open imported pages' });
   await waitFor(() => expect(executeMutation).toHaveBeenCalledTimes(3));

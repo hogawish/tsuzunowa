@@ -16,7 +16,6 @@ import { attachmentMime } from '@colanode/ui/lib/notion-attachments';
 import {
   archivePath,
   cleanName,
-  dir,
   localPath,
   stem,
   parseNotionCsv,
@@ -29,6 +28,16 @@ import {
   unresolvedNotionParents,
   notionId,
 } from './notion-import-html';
+import {
+  folderIndex,
+  linkedNotionId,
+  matchLinkedDatabase,
+  readCollections,
+  selectRowBodies,
+  type Collection,
+  type CsvTable,
+  type LinkedDatabaseDifference,
+} from './notion-import-rows';
 
 export type NotionImportItem = {
   path: string;
@@ -40,6 +49,9 @@ export type NotionImportItem = {
   values?: string[];
   rowIndex?: number;
   row?: boolean;
+  collections?: Collection[];
+  records?: string[];
+  linkedBody?: string;
 };
 export type NotionImportPlan = {
   items: NotionImportItem[];
@@ -52,6 +64,12 @@ export type NotionImportPlan = {
     subtype: FileSubtype;
   }[];
   warnings: string[];
+  linkedDatabaseViews: number;
+  linkedDatabaseDifferences: {
+    code: LinkedDatabaseDifference;
+    path: string;
+    table: number;
+  }[];
 };
 export type NotionImportMapping = {
   key: string;
@@ -62,6 +80,13 @@ export type NotionImportMapping = {
   databaseId: string;
 };
 const LIMIT = 256 * 1024 * 1024;
+const linkedDatabaseMessages: Record<LinkedDatabaseDifference, string> = {
+  'linked-db-row-owners': 'The rows could not all be traced to one database.',
+  'linked-db-row-coverage':
+    'The table did not show the full set of source rows exactly once.',
+  'linked-db-columns':
+    'The columns or their order differed from the source database.',
+};
 export { parseNotionCsv } from './notion-import-html';
 
 export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
@@ -114,11 +139,11 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     normalized[name] = value;
   }
   const warnings = new Set<string>([
-    'CSV properties are imported as text. Views, relations, permissions and history are not imported.',
+    'CSV properties are imported as text. Saved view settings, relations, permissions and history are not imported from ZIP.',
   ]);
   const items: NotionImportItem[] = [];
   const bodies = new Map<string, DocumentFragment>();
-  const csvs = new Map<string, string[][]>();
+  const csvs = new Map<string, CsvTable<NotionImportItem>['rows']>();
   const explicitAttachments = new Set<string>();
   // Download links and media sources disambiguate attachments named *.md or
   // *.csv from actual pages/databases. Merely being in the archive grants no
@@ -136,7 +161,10 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   for (const [path, value] of Object.entries(normalized)) {
     if (explicitAttachments.has(path)) continue;
     if (/\.csv$/i.test(path)) {
-      csvs.set(path, parseNotionCsv(strFromU8(value)));
+      csvs.set(
+        path,
+        parseNotionCsv(strFromU8(value)).map((values) => ({ values }))
+      );
       continue;
     }
     if (!/\.(html?|md)$/i.test(path)) continue;
@@ -146,8 +174,26 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       strFromU8(value)
     );
     bodies.set(path, fragment);
-    items.push({ path, name: title, kind: 'page', body: [], row });
+    items.push({
+      path,
+      name: title,
+      kind: 'page',
+      body: [],
+      row,
+      collections: readCollections(fragment, path),
+    });
   }
+  const byPath = new Map(items.map((item) => [item.path, item]));
+  const byStem = new Map<string, NotionImportItem | null>();
+  const byNotionId = new Map<string, NotionImportItem | null>();
+  for (const item of items) {
+    const key = stem(item.path);
+    byStem.set(key, byStem.has(key) ? null : item);
+    const id = notionId(key);
+    if (id) byNotionId.set(id, byNotionId.has(id) ? null : item);
+  }
+  const aliases = new Map<string, NotionImportItem>();
+  const csvTables: CsvTable<NotionImportItem>[] = [];
   for (const [path, rows] of csvs) {
     // Notion sometimes includes an additional _all CSV beside the main CSV.
     if (
@@ -155,135 +201,135 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       csvs.has(path.replace(/_all\.csv$/i, '.csv'))
     )
       continue;
-    const html = items.find((item) => stem(item.path) === stem(path));
-    const database = html ?? {
+    const database = byStem.get(stem(path)) ?? {
       path,
       name: cleanName(path),
       kind: 'database' as const,
       body: [],
     };
     database.kind = 'database';
-    database.columns = rows[0] ?? [];
-    if (!html) items.push(database);
-    const bodyColumn = database.columns.indexOf('Body page');
-    for (const [index, values] of rows.slice(1).entries()) {
-      const explicitPath =
-        bodyColumn >= 0 ? localPath(path, values[bodyColumn] ?? '') : null;
-      const candidates = items.filter(
-        (item) =>
-          item.kind === 'page' &&
-          dir(item.path) === `${stem(path)}/` &&
-          cleanName(item.path) === values[0]
-      );
-      const record =
-        items.find((item) => item.path === explicitPath) ??
-        (candidates.length === 1 ? candidates[0] : undefined);
-      if (record) {
-        record.kind = 'record';
-        record.name = values[0] || record.name;
-        record.parent = database.path;
-        record.values = values;
-        record.rowIndex = index;
-      } else
-        items.push({
-          path: `${path}#row-${index}`,
-          name: values[0] || 'Untitled',
-          kind: 'record',
-          parent: database.path,
-          values,
-          rowIndex: index,
-          body: [],
-        });
-    }
+    byPath.set(database.path, database);
+    aliases.set(path, database);
+    csvTables.push({ path, database, rows });
   }
-  // HTML-only Notion exports can carry a native collection table rather than
-  // a separate CSV. Convert it to the same preview model as CSV databases.
-  for (const item of [...items]) {
-    const body = bodies.get(item.path);
-    const tables = Array.from(
-      body?.querySelectorAll('table.collection-content') ?? []
-    );
-    if (!body || !tables.length || item.kind === 'database') continue;
-    const remainder = body.cloneNode(true) as DocumentFragment;
-    remainder
-      .querySelectorAll('table.collection-content')
-      .forEach((table) => table.remove());
-    const wholeDatabase =
-      tables.length === 1 &&
-      !remainder.textContent?.trim() &&
-      !remainder.querySelector('img,video,audio,iframe');
-    for (const [tableIndex, table] of tables.entries()) {
-      const sourceRows = Array.from(table.querySelectorAll('tr'));
-      const rows = sourceRows.map((row) =>
-        Array.from(row.querySelectorAll('th,td')).map(
-          (cell) => cell.textContent?.trim() ?? ''
+  const childPaths = new Map(
+    Array.from(bodies, ([path, body]) => [
+      path,
+      readNotionChildPaths(body, path),
+    ])
+  );
+  const {
+    bodies: rowBodies,
+    references: rowReferences,
+    differences,
+  } = selectRowBodies(
+    byPath,
+    csvTables,
+    childPaths,
+    (source, href) => {
+      const path = localPath(source, href);
+      return (
+        (path ? byPath.get(path) : undefined) ??
+        byNotionId.get(
+          (/^(?:[a-f\d]{32}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i.test(
+            href
+          )
+            ? notionId(href)
+            : linkedNotionId(href)) ?? ''
         )
       );
-      if (!rows.length) continue;
+    },
+    folderIndex(byPath),
+    { allowUnmarkedInlineChildren: true }
+  );
+  const heldBodies = new Set(differences.map(({ path }) => path));
+  const attachRows = (database: NotionImportItem, rows: Collection['rows']) => {
+    database.columns = rows[0]?.values ?? [];
+    database.records = [];
+    for (const [index, row] of rows.slice(1).entries()) {
+      const linkedBody = rowReferences.get(row);
+      const record = rowBodies.get(row) ?? {
+        path: `${database.path}#row-${index}`,
+        name: (linkedBody && byPath.get(linkedBody)?.name) || 'Untitled',
+        body: [],
+        linkedBody,
+        kind: 'record' as const,
+      };
+      record.kind = 'record';
+      record.name = row.values[0] || record.name;
+      record.parent = database.path;
+      record.values = row.values;
+      record.rowIndex = index;
+      byPath.set(record.path, record);
+      database.records.push(record.path);
+    }
+  };
+  for (const { database, rows } of csvTables) attachRows(database, rows);
+  let linkedDatabaseViews = 0;
+  const linkedDatabaseDifferences: NotionImportPlan['linkedDatabaseDifferences'] =
+    [];
+  for (const item of [...byPath.values()]) {
+    if (item.kind === 'database' || !item.collections?.length) continue;
+    const elements = bodies
+      .get(item.path)!
+      .querySelectorAll('table.collection-content');
+    for (const table of item.collections) {
+      const element = elements[table.index]!;
+      const wholeDatabase =
+        table.standalone && item.kind === 'page' && !heldBodies.has(item.path);
+      if (!wholeDatabase) {
+        const linked = matchLinkedDatabase(table, rowReferences, byPath);
+        if (linked?.database) {
+          element.setAttribute(
+            'data-notion-import-database',
+            linked.database.path
+          );
+          element.setAttribute('data-notion-import-database-view', '');
+          linkedDatabaseViews++;
+          continue;
+        }
+        if (linked?.code) {
+          linkedDatabaseDifferences.push({
+            code: linked.code,
+            path: item.path,
+            table: table.index + 1,
+          });
+        }
+      }
       const database: NotionImportItem = wholeDatabase
         ? item
         : {
-            path: `${item.path}#inline-db-${tableIndex}`,
-            name:
-              table.querySelector('caption')?.textContent?.trim() ||
-              `${item.name} database ${tableIndex + 1}`,
+            path: `${item.path}#inline-db-${table.index}`,
+            name: table.name || `${item.name} database ${table.index + 1}`,
             kind: 'database',
             parent: item.path,
             body: [],
           };
       database.kind = 'database';
-      database.columns = rows[0];
+      byPath.set(database.path, database);
+      attachRows(database, table.rows);
       if (!wholeDatabase) {
-        items.push(database);
-        table.setAttribute('data-notion-import-database', database.path);
-      }
-      for (const [index, values] of rows.slice(1).entries()) {
-        const link = sourceRows[index + 1]?.querySelector('a');
-        const target = link
-          ? localPath(item.path, link.getAttribute('href') ?? '')
-          : null;
-        const record = items.find((candidate) => candidate.path === target);
-        if (record) {
-          record.kind = 'record';
-          record.name = values[0] || record.name;
-          record.parent = database.path;
-          record.values = values;
-          record.rowIndex = index;
-        } else
-          items.push({
-            path: `${database.path}#row-${index}`,
-            kind: 'record',
-            parent: database.path,
-            name: values[0] || 'Untitled',
-            values,
-            rowIndex: index,
-            body: [],
-          });
+        element.setAttribute('data-notion-import-database', database.path);
       }
     }
   }
-  if (!items.length)
+  const planned = [...byPath.values()];
+  if (!planned.length)
     throw new Error(
       'No HTML, Markdown or CSV documents were found in this ZIP.'
     );
-  if (items.length > 2000)
+  if (planned.length > 2000)
     throw new Error('Import supports up to 2,000 pages and rows at a time.');
-  const byPath = new Map(items.map((item) => [item.path, item]));
-  for (const [path] of csvs) {
-    const paired = items.find(
-      (item) => item.kind === 'database' && stem(item.path) === stem(path)
-    );
-    if (paired) byPath.set(path, paired);
-  }
+  for (const [path, item] of aliases) byPath.set(path, item);
   const { blocks, references, attachments } = readNotionBlocks({
     document,
     byPath,
     hasFile: (path) => Object.hasOwn(normalized, path),
     warnings,
   });
-  for (const item of items) {
+  for (const item of planned) {
     if (!item.parent) {
-      const parents = items
+      const parents = planned
         .filter(
           (candidate) =>
             candidate !== item &&
@@ -295,7 +341,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       item.parent = parents[0]?.path;
       if (
         item.kind === 'page' &&
-        items.some(
+        planned.some(
           (candidate) =>
             candidate.kind === 'database' &&
             item.path.startsWith(`${stem(candidate.path)}/`)
@@ -306,23 +352,14 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
         );
     }
   }
-  const uncertain = restoreNotionChildParents(
-    new Map(
-      Array.from(bodies, ([path, body]) => [
-        path,
-        readNotionChildPaths(body, path),
-      ])
-    ),
-    byPath,
-    warnings
-  );
-  for (const item of items) {
+  const uncertain = restoreNotionChildParents(childPaths, byPath, warnings);
+  for (const item of planned) {
     if (item.row) uncertain.add(item.path);
   }
-  const unresolved = new Set(unresolvedNotionParents(items, uncertain));
+  const unresolved = new Set(unresolvedNotionParents(planned, uncertain));
   // Resolve every structural parent before interpreting page links. Backlinks,
   // self-links and repeated links must not become cyclic/duplicate native nodes.
-  for (const item of items) {
+  for (const item of planned) {
     const body = bodies.get(item.path);
     if (body && item.kind !== 'database')
       item.body = blocks(body.childNodes, item.path);
@@ -336,24 +373,79 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
             content: [{ type: 'text', text: item.values[position]! }],
           },
         ];
+      if (item.linkedBody)
+        item.body.push({
+          type: 'paragraph',
+          content: [
+            {
+              type: 'text',
+              text: 'Open original record',
+              marks: [
+                { type: 'link', attrs: { href: 'import:' + item.linkedBody } },
+              ],
+            },
+          ],
+        });
     }
   }
   if (unresolved.size) {
     for (const path of unresolved)
       byPath.get(path)!.parent = unresolvedNotionParentPage.path;
-    items.push({ ...unresolvedNotionParentPage, kind: 'page', body: [] });
+    planned.push({ ...unresolvedNotionParentPage, kind: 'page', body: [] });
     warnings.add(
       `Items with unresolved parents go under "${unresolvedNotionParentPage.name}" (${unresolved.size} total).`
     );
   }
   return {
-    items,
+    items: planned,
     files: normalized,
     images: [...references],
     attachments: [...attachments.values()],
     warnings: [...warnings],
+    linkedDatabaseViews,
+    linkedDatabaseDifferences,
   };
 };
+
+export function notionZipPreviewReport(
+  plan: NotionImportPlan,
+  destination: { workspaceId: string; parentId: string }
+) {
+  const differences = [
+    ...plan.linkedDatabaseDifferences.map(({ code, path, table }) => ({
+      code,
+      source: { path },
+      setting: `Embedded table ${table}`,
+      message: `Copied the exported table. ${linkedDatabaseMessages[code]}`,
+    })),
+    ...plan.warnings.map((message) => ({ code: 'zip-warning', message })),
+  ];
+  const countsByCode = new Map<string, number>();
+  for (const { code } of differences)
+    countsByCode.set(code, (countsByCode.get(code) ?? 0) + 1);
+
+  return {
+    schemaVersion: 1,
+    mode: 'zip',
+    runner: 'browser',
+    phase: 'plan',
+    status: 'planned',
+    source: {},
+    destination,
+    counts: {
+      pages: plan.items.filter(
+        ({ kind, path }) =>
+          kind === 'page' && path !== unresolvedNotionParentPage.path
+      ).length,
+      databases: plan.items.filter(({ kind }) => kind === 'database').length,
+      records: plan.items.filter(({ kind }) => kind === 'record').length,
+      attachments: plan.attachments.length,
+    },
+    linkedDatabaseViews: plan.linkedDatabaseViews,
+    differenceCounts: Object.fromEntries(countsByCode),
+    differences,
+  };
+}
 
 export const importNotionPlan = async (
   plan: NotionImportPlan,
@@ -535,10 +627,14 @@ export const importNotionPlan = async (
           }
           node.attrs = { id };
         } else if (node.attrs?.importTarget) {
-          node.attrs = {
-            id: ids.get(node.attrs.importTarget),
-            inline: node.attrs.inline,
-          };
+          const id = ids.get(node.attrs.importTarget);
+          node.attrs = node.attrs.importLinkedView
+            ? {
+                id: generateId(IdType.Block),
+                inline: true,
+                sourceDatabaseId: id,
+              }
+            : { id, inline: node.attrs.inline };
         } else if (node.type !== 'text' && node.type !== 'hardBreak')
           node.attrs = { ...node.attrs, id: generateId(IdType.Block) };
         node.marks = node.marks?.map((mark) => {
