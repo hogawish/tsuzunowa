@@ -14,9 +14,10 @@ import {
   Node,
   NodeAttributes,
   MutationStatus,
+  NodeState,
   UpdateNodeMutationData,
 } from '@colanode/core';
-import { decodeState, YDoc } from '@colanode/crdt';
+import { decodeState, encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import {
   CreateCollaboration,
@@ -769,4 +770,90 @@ export const deleteNodeFromMutation = async (
   });
 
   return MutationStatus.OK;
+};
+
+/**
+ * Reads the merged CRDT state of the given nodes.
+ *
+ * A client keeps a node's state only while it has a use for it, so it comes
+ * back here when it needs one again. The state is not stored: it is the merge
+ * of the node's update chain, which is what the client would have built had it
+ * kept every update it was sent.
+ *
+ * An id is left out of the answer when the node is gone, belongs to another
+ * workspace, or sits under a root the caller does not collaborate on. The
+ * gate is the same one the node update stream uses: a live collaboration on
+ * the node's root.
+ */
+export const readNodeStates = async (
+  workspace: WorkspaceContext,
+  ids: string[]
+): Promise<NodeState[]> => {
+  const uniqueIds = [...new Set(ids)];
+  if (uniqueIds.length === 0) {
+    return [];
+  }
+
+  const nodes = await database
+    .selectFrom('nodes')
+    .select(['id', 'root_id', 'revision'])
+    .where('id', 'in', uniqueIds)
+    .where('workspace_id', '=', workspace.id)
+    .execute();
+
+  if (nodes.length === 0) {
+    return [];
+  }
+
+  const rootIds = [...new Set(nodes.map((node) => node.root_id))];
+  const collaborations = await database
+    .selectFrom('collaborations')
+    .select('node_id')
+    .where('collaborator_id', '=', workspace.user.id)
+    .where('node_id', 'in', rootIds)
+    .where('deleted_at', 'is', null)
+    .execute();
+
+  const allowedRootIds = new Set(collaborations.map((row) => row.node_id));
+  const allowedNodes = nodes.filter((node) => allowedRootIds.has(node.root_id));
+  if (allowedNodes.length === 0) {
+    return [];
+  }
+
+  const updates = await database
+    .selectFrom('node_updates')
+    .select(['node_id', 'data'])
+    .where(
+      'node_id',
+      'in',
+      allowedNodes.map((node) => node.id)
+    )
+    .orderBy('revision', 'asc')
+    .execute();
+
+  const updatesByNode = new Map<string, Uint8Array[]>();
+  for (const update of updates) {
+    const existing = updatesByNode.get(update.node_id);
+    if (existing) {
+      existing.push(update.data);
+    } else {
+      updatesByNode.set(update.node_id, [update.data]);
+    }
+  }
+
+  const states: NodeState[] = [];
+  for (const node of allowedNodes) {
+    const nodeUpdates = updatesByNode.get(node.id);
+    if (!nodeUpdates || nodeUpdates.length === 0) {
+      continue;
+    }
+
+    states.push({
+      id: node.id,
+      revision: node.revision,
+      state: encodeState(mergeUpdates(nodeUpdates)),
+    });
+  }
+
+  return states;
 };

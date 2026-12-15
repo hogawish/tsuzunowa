@@ -12,6 +12,7 @@ import { documentHistoryRoutes } from './document-history';
 import { fileRoutes } from './files';
 import { groupRoutes } from './groups';
 import { mutationsRoutes } from './mutations';
+import { nodeStatesRoute } from './node-states';
 import { notionEnrichmentRoutes } from './notion-enrichment';
 import { notionMigrationRoutes } from './notion-migrations';
 import { pageInvitationAcceptRoute } from './page-invitation-accept';
@@ -74,6 +75,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(mutationsRoutes, { prefix: '/mutations' });
       subInstance.register(browseRoutes, { prefix: '/browse' });
       subInstance.register(workspaceRootHeadersRoute);
+      subInstance.register(nodeStatesRoute);
     },
     {
       prefix: '/:workspaceId',

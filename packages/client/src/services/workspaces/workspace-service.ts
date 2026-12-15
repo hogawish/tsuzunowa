@@ -1,4 +1,4 @@
-import { Kysely, Migration, Migrator } from 'kysely';
+import { Kysely, Migration, Migrator, sql } from 'kysely';
 import ms from 'ms';
 
 import {
@@ -180,7 +180,20 @@ export class WorkspaceService {
       },
     });
 
-    await migrator.migrateToLatest();
+    const { results } = await migrator.migrateToLatest();
+
+    // Dropping the node states leaves the pages they used free but still in
+    // the file. The point of dropping them is the file's size, so reclaim it
+    // once, here, rather than on every start.
+    const droppedStates = results?.some(
+      (result) =>
+        result.migrationName === '00024-drop-unused-node-states' &&
+        result.status === 'Success'
+    );
+
+    if (droppedStates) {
+      await sql`vacuum`.execute(this.database);
+    }
   }
 
   public async delete(): Promise<void> {

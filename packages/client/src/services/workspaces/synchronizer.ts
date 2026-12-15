@@ -49,6 +49,11 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   private drained = false;
   // Told when this stream starts or stops having something left to read.
   public onCaughtUpChange: ((caughtUp: boolean) => void) | undefined;
+  // Given a whole batch before it is applied, so a processor that needs to
+  // fetch something per item can fetch it for all of them at once.
+  public onBatch:
+    | ((items: SynchronizerMap[TInput['type']]['data'][]) => Promise<void>)
+    | undefined;
 
   constructor(
     workspace: WorkspaceService,
@@ -143,6 +148,16 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     const scheduler = this.workspace.account.app.syncScheduler;
 
     try {
+      if (this.onBatch && message.items.length > 0) {
+        try {
+          await this.onBatch(message.items.map((item) => item.data));
+        } catch (error) {
+          // A readahead only saves requests. If it fails the items still
+          // apply, each fetching what it needs on its own.
+          debug(`Error preparing batch: ${error}`);
+        }
+      }
+
       for (const item of message.items) {
         if (this.destroyed || this.cursorKey !== this.requestedCursorKey())
           break;

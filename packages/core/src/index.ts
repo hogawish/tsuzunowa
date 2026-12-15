@@ -25,6 +25,7 @@ export * from './types/sockets';
 export * from './types/servers';
 export * from './types/workspaces';
 export * from './types/workspace-root-headers';
+export * from './types/node-states';
 export * from './types/mutations';
 export * from './synchronizers';
 export * from './lib/nodes';
