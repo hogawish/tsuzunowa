@@ -170,7 +170,6 @@ export const readWorkspaceRootHeaders = (
       .where('n.parent_id', 'is', null)
       .whereRef('n.id', '=', 'n.root_id')
       .where('c.node_id', '>', cursor ?? '')
-      .where(chatPolicyAllowsNode(sql.ref('n.id'), access.workspaceId))
       // The live ACL can revoke access while a sync collaboration still exists.
       .where((eb) =>
         eb.or([
