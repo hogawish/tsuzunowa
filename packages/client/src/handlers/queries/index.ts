@@ -50,6 +50,7 @@ import {
   WorkspaceBrowseQueryHandler,
   WorkspaceReadModeQueryHandler,
 } from './workspaces/workspace-browse';
+import { WorkspaceRootHeadersQueryHandler } from './workspaces/workspace-root-headers';
 
 export type QueryHandlerMap = {
   [K in keyof QueryMap]: QueryHandler<QueryMap[K]['input']>;
@@ -73,6 +74,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'record.field.value.count': new RecordFieldValueCountQueryHandler(app),
     'user.search': new UserSearchQueryHandler(app),
     'workspace.list': new WorkspaceListQueryHandler(app),
+    'workspace.root-headers': new WorkspaceRootHeadersQueryHandler(app),
     'workspace.browse': new WorkspaceBrowseQueryHandler(app),
     'workspace.read-mode': new WorkspaceReadModeQueryHandler(app),
     'user.list': new UserListQueryHandler(app),

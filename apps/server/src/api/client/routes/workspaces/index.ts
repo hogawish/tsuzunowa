@@ -15,6 +15,7 @@ import { notionEnrichmentRoutes } from './notion-enrichment';
 import { pageInvitationAcceptRoute } from './page-invitation-accept';
 import { pageSharesRoutes } from './page-shares';
 import { recordRoutes } from './records';
+import { workspaceRootHeadersRoute } from './root-headers';
 import { spaceCreationPolicyRoutes } from './space-creation-policy';
 import { userRoutes } from './users';
 import { workspaceCreateRoute } from './workspace-create';
@@ -54,6 +55,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(userRoutes, { prefix: '/users' });
       subInstance.register(mutationsRoutes, { prefix: '/mutations' });
       subInstance.register(browseRoutes, { prefix: '/browse' });
+      subInstance.register(workspaceRootHeadersRoute);
     },
     {
       prefix: '/:workspaceId',

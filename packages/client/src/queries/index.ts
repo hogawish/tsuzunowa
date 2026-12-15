@@ -27,6 +27,7 @@ export * from './users/user-search';
 export * from './workspaces/workspace-list';
 export * from './workspaces/space-creation-policy';
 export * from './workspaces/workspace-browse';
+export * from './workspaces/workspace-root-headers';
 export * from './avatars/avatar-get';
 export * from './records/record-field-value-count';
 export * from './files/upload-list';

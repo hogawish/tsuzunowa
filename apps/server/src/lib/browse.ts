@@ -5,6 +5,9 @@ import {
   type NodeRole,
   type NodeType,
   UserStatus,
+  workspaceRootHeadersPageSize,
+  type WorkspaceRootHeader,
+  type WorkspaceRootHeaders,
   WorkspaceStatus,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
@@ -21,7 +24,6 @@ export const browseKinds = [
   'record',
 ] as const;
 type BrowseKind = (typeof browseKinds)[number];
-type BrowseItem = { id: string; kind: BrowseKind; name: string };
 type BrowseNode = {
   id: string;
   type: NodeType;
@@ -86,10 +88,23 @@ const withBrowseRead = <T>(
       });
     });
 
-const paginate = (rows: BrowseItem[]) => ({
-  items: rows.slice(0, pageSize),
-  nextCursor: rows.length > pageSize ? rows[pageSize - 1]!.id : null,
+const paginate = <Item extends { id: string }>(
+  rows: Item[],
+  limit = pageSize
+) => ({
+  items: rows.slice(0, limit),
+  nextCursor: rows.length > limit ? rows[limit - 1]!.id : null,
 });
+
+const hasDirectRootGrant = (userId: string) => sql<boolean>`
+  (n.attributes->'collaborators'->>${userId}::text)
+    in ('viewer', 'collaborator', 'editor', 'admin')
+`;
+
+const canReadSpace = (access: BrowseAccess) => sql<boolean>`(
+  ${hasDirectRootGrant(access.userId)}
+  or n.id = any(${[...access.spaceGrants]}::varchar[])
+)`;
 
 export const readBrowseRoots = (workspace: WorkspaceContext, cursor?: string) =>
   withBrowseRead(workspace, async (trx, access) => {
@@ -105,11 +120,7 @@ export const readBrowseRoots = (workspace: WorkspaceContext, cursor?: string) =>
             eb('n.type', '=', 'space'),
             eb('n.parent_id', 'is', null),
             eb('n.id', '=', eb.ref('n.root_id')),
-            sql<boolean>`(
-              (n.attributes->'collaborators'->>${access.userId}::text)
-                in ('viewer', 'collaborator', 'editor', 'admin')
-              or n.id = any(${[...access.spaceGrants]}::varchar[])
-            )`,
+            canReadSpace(access),
           ]),
           eb.and([
             eb('n.type', '=', 'page'),
@@ -132,6 +143,51 @@ export const readBrowseRoots = (workspace: WorkspaceContext, cursor?: string) =>
       .$narrowType<{ kind: 'space' | 'page' }>()
       .execute();
     return paginate(rows);
+  });
+
+export const readWorkspaceRootHeaders = (
+  workspace: WorkspaceContext,
+  cursor?: string
+): Promise<WorkspaceRootHeaders | null> =>
+  withBrowseRead(workspace, async (trx, access) => {
+    const rows = await trx
+      .selectFrom('collaborations as c')
+      .innerJoin('nodes as n', (join) =>
+        join
+          .onRef('n.id', '=', 'c.node_id')
+          .onRef('n.workspace_id', '=', 'c.workspace_id')
+      )
+      .select([
+        'n.id',
+        'n.type as kind',
+        sql<
+          string | null
+        >`case when n.type = 'space' then nullif(n.attributes->>'name', '') end`.as(
+          'name'
+        ),
+      ])
+      .where('c.workspace_id', '=', access.workspaceId)
+      .where('c.collaborator_id', '=', access.userId)
+      .where('c.deleted_at', 'is', null)
+      .where('n.parent_id', 'is', null)
+      .whereRef('n.id', '=', 'n.root_id')
+      .where('c.node_id', '>', cursor ?? '')
+      .where(chatPolicyAllowsNode(sql.ref('n.id'), access.workspaceId))
+      // The live ACL can revoke access while a sync collaboration still exists.
+      .where((eb) =>
+        eb.or([
+          eb.and([eb('n.type', '=', 'space'), canReadSpace(access)]),
+          eb.and([
+            eb('n.type', '=', 'chat'),
+            hasDirectRootGrant(access.userId),
+          ]),
+        ])
+      )
+      .orderBy('c.node_id')
+      .limit(workspaceRootHeadersPageSize + 1)
+      .$narrowType<Pick<WorkspaceRootHeader, 'kind'>>()
+      .execute();
+    return paginate(rows, workspaceRootHeadersPageSize);
   });
 
 const resolveBrowseNode = async (
