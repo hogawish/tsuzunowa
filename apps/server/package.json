@@ -20,6 +20,7 @@
   },
   "description": "",
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@testcontainers/postgresql": "^11.13.0",
     "@testcontainers/redis": "^11.13.0",
     "@types/node": "22.19.16",
@@ -35,6 +36,7 @@
     "@aws-sdk/client-s3": "^3.1023.0",
     "@colanode/core": "*",
     "@colanode/crdt": "*",
+    "@colanode/notion-migration": "*",
     "@fastify/cors": "^11.2.0",
     "@fastify/websocket": "^11.2.0",
     "@google-cloud/storage": "^7.19.0",

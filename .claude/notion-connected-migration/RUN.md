@@ -1,10 +1,10 @@
 # Move a Notion page tree to Tsuzunowa
 
-| Route | Source and body data |
-| --- | --- |
-| `/notion-to-tsuzunowa-api` | Uses a read-only Notion connection to move a page tree or a database, including records and supported view settings. The runner processes content locally and returns counts and difference codes to Claude. |
-| `/notion-to-tsuzunowa-plugin` | Uses your existing Notion connection in Claude Code. Fetched content enters Claude's context. A complete structured database capture can use the same view converter. |
-| [HTML ZIP skill](../skills/notion-to-tsuzunowa/RUN.md) | Moves pages, database rows and attachments from a ZIP. A current Tsuzunowa build keeps the exported table's row and column order. |
+| Route                                                  | Source and body data                                                                                                                                                                                         |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `/notion-to-tsuzunowa-api`                             | Uses a read-only Notion connection to move a page tree or a database, including records and supported view settings. The runner processes content locally and returns counts and difference codes to Claude. |
+| `/notion-to-tsuzunowa-plugin`                          | Uses your existing Notion connection in Claude Code. Fetched content enters Claude's context. A complete structured database capture can use the same view converter.                                        |
+| [HTML ZIP skill](../skills/notion-to-tsuzunowa/RUN.md) | Moves pages, database rows and attachments from a ZIP. A current Tsuzunowa build keeps the exported table's row and column order.                                                                            |
 
 The two connected variants write through Tsuzunowa Bridge. The imported copy uses the destination's Tsuzunowa permissions. Open the destination's sharing settings in Tsuzunowa and review who can read it before applying a migration.
 
@@ -15,7 +15,7 @@ The two connected variants write through Tsuzunowa Bridge. The imported copy use
 3. Put the Bridge key in `TSUZUNOWA_MIGRATION_BRIDGE_KEY` in your shell or a local environment file outside the repository. In Bridge REST, `/v1/health` identifies the Bridge account and `/v1/workspaces` provides the Workspace and user IDs. Use the node ID from the destination link.
 4. Save the run configuration outside the repository. Set `output` to a private directory for this run. It contains page bodies under `pages/` and a receipt with source URLs, destination URLs and difference reasons. The plugin capture also holds page bodies.
 
-When packaging the two connected skills, include their shared report writer
+When packaging the two connected skills, include `packages/notion-migration/src/database-engine.mjs` and `packages/notion-migration/src/notion-api.mjs` at their repository-relative paths. The legacy adapter uses the skill's own installed fractional-indexing dependency. Also include their shared report writer
 at `.claude/skills/notion-to-tsuzunowa/migration-report.mjs`.
 
 ```json
@@ -63,7 +63,9 @@ The skill writes a local snapshot with one entry per fetched page. `children` co
       "url": "https://www.notion.so/Project-0123456789abcdef0123456789abcdef",
       "title": "Project",
       "markdown": "See the [brief](https://www.notion.so/Brief-fedcba9876543210fedcba9876543210).",
-      "children": ["https://www.notion.so/Brief-fedcba9876543210fedcba9876543210"],
+      "children": [
+        "https://www.notion.so/Brief-fedcba9876543210fedcba9876543210"
+      ],
       "differences": []
     },
     {

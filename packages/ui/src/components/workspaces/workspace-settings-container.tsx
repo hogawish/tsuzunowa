@@ -9,6 +9,7 @@ import { WorkspaceCloud } from '@colanode/ui/components/workspaces/workspace-clo
 import { WorkspaceDelete } from '@colanode/ui/components/workspaces/workspace-delete';
 import { WorkspaceForm } from '@colanode/ui/components/workspaces/workspace-form';
 import { WorkspaceNotFound } from '@colanode/ui/components/workspaces/workspace-not-found';
+import { WorkspaceNotionConnections } from '@colanode/ui/components/workspaces/workspace-notion-connections';
 import { WorkspaceSettingsBreadcrumb } from '@colanode/ui/components/workspaces/workspace-settings-breadcrumb';
 import { WorkspaceSpaceCreationPolicy } from '@colanode/ui/components/workspaces/workspace-space-creation-policy';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -88,6 +89,9 @@ export const WorkspaceSettingsContainer = () => {
           <WorkspaceSpaceCreationPolicy key={workspace.userId} />
         )}
         <WorkspaceCloud />
+        {(workspace.role === 'owner' || workspace.role === 'admin') && (
+          <WorkspaceNotionConnections key={workspace.userId} />
+        )}
 
         <div className="space-y-6">
           <div>

@@ -19,7 +19,13 @@ import {
 } from './notion-parents';
 import { archiveDatabaseId, harvestRows, rowsFileSchema } from './notion-rows';
 import { buildPlan, type DatabaseColumnTypes, type PlanSummary } from './plan';
-import { applyPlan, progress, verifyPlan, withClient, type ApplyProgress } from './transfer';
+import {
+  applyPlan,
+  progress,
+  verifyPlan,
+  withClient,
+  type ApplyProgress,
+} from './transfer';
 
 const id = z.string().regex(/^[a-z0-9]+$/);
 const duration = (ms: number) => {
@@ -104,7 +110,7 @@ async function main() {
     ].includes(action ?? '') ||
     (flags.length &&
       !(
-        ['sync', 'enrich'].includes(action) &&
+        ['sync', 'enrich'].includes(action ?? '') &&
         flags.length === 1 &&
         flags[0] === '--dry-run'
       ) &&

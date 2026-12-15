@@ -341,7 +341,9 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
       )!.attributes as DatabaseViewAttributes;
       assert.equal(board.groupBy, labels.id);
       assert.deepEqual(
-        Object.values(table.filters ?? {}).map((filter) => filter.value),
+        Object.values(table.filters ?? {}).map((filter) =>
+          filter.type === 'field' ? filter.value : undefined
+        ),
         [[selected.value[0]]]
       );
       assert.deepEqual(

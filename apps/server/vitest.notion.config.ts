@@ -1,0 +1,24 @@
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { defineConfig } from 'vitest/config';
+const root = path.dirname(fileURLToPath(import.meta.url));
+
+// Portable PostgreSQL integration tests; never load existing host test credentials.
+export default defineConfig({
+  root,
+  resolve: {
+    alias: {
+      '@colanode/server': path.resolve(root, 'src'),
+      '@colanode/core': path.resolve(root, '../../packages/core/src'),
+      '@colanode/crdt': path.resolve(root, '../../packages/crdt/src'),
+    },
+  },
+  test: {
+    globalSetup: [],
+    setupFiles: [],
+    include: ['test/unit/notion-migration.test.ts'],
+    testTimeout: 30000,
+    hookTimeout: 30000,
+  },
+});

@@ -422,6 +422,39 @@ interface UsageCapacityTable extends UsageScope {
 }
 
 export interface DatabaseSchema {
+  notion_migration_tombstones: { id: string; workspace_id: string };
+  notion_connections: {
+    id: string;
+    workspace_id: string;
+    name: string;
+    secret: string;
+    enabled: boolean;
+    updated_at: ColumnType<Date, Date | undefined, Date>;
+  };
+  notion_migration_runs: {
+    id: string;
+    workspace_id: string;
+    database_id: string;
+    connection_id: string | null;
+    actor_id: string;
+    kind: 'zip' | 'enrich';
+    status: string;
+    phase: string;
+    config: JSONColumnType<Record<string, unknown>>;
+    plan_hash: string | null;
+    error: string | null;
+    created_at: ColumnType<Date, Date | undefined, never>;
+    updated_at: ColumnType<Date, Date | undefined, Date>;
+  };
+  notion_migration_entries: {
+    run_id: string;
+    key: string;
+    kind: string;
+    source_id: string | null;
+    destination_id: string | null;
+    state: string;
+    data: JSONColumnType<Record<string, unknown>>;
+  };
   usage_traffic: UsageTrafficTable;
   usage_capacity: UsageCapacityTable;
   workspace_groups: WorkspaceGroupTable;

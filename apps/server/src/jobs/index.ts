@@ -8,9 +8,10 @@ import { emailPasswordResetSendHandler } from '@colanode/server/jobs/email-passw
 import { emailVerifySendHandler } from '@colanode/server/jobs/email-verify-send';
 import { emailWorkspaceInvitationSendHandler } from '@colanode/server/jobs/email-workspace-invitation-send';
 import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
+import { nodeUpdatesMergeHandler } from '@colanode/server/jobs/node-updates-merge';
+import { notionMigrationHandler } from '@colanode/server/jobs/notion-migration';
 // import { nodeEmbedHandler } from '@colanode/server/jobs/node-embed';
 // import { nodeEmbedScanHandler } from '@colanode/server/jobs/node-embed-scan';
-import { nodeUpdatesMergeHandler } from '@colanode/server/jobs/node-updates-merge';
 import { workspaceCleanHandler } from '@colanode/server/jobs/workspace-clean';
 
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -25,6 +26,7 @@ type JobHandlerMap = {
 };
 
 export const jobHandlerMap: JobHandlerMap = {
+  'notion.migration': notionMigrationHandler,
   'body.search.refresh': bodySearchRefreshHandler,
   'email.verify.send': emailVerifySendHandler,
   'email.password.reset.send': emailPasswordResetSendHandler,

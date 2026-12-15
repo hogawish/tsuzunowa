@@ -18,6 +18,7 @@ import { FileDownloadJobHandler } from '@colanode/client/jobs/file-download';
 import { FileUploadJobHandler } from '@colanode/client/jobs/file-upload';
 import { LocalFileDownloadJobHandler } from '@colanode/client/jobs/local-file-download';
 import { MutationsSyncJobHandler } from '@colanode/client/jobs/mutations-sync';
+import { NotionZipLogHandler } from '@colanode/client/jobs/notion-zip-log';
 import { ServerSyncJobHandler } from '@colanode/client/jobs/server-sync';
 import { TempFilesCleanJobHandler } from '@colanode/client/jobs/temp-files-clean';
 import { TokenDeleteJobHandler } from '@colanode/client/jobs/token-delete';
@@ -55,6 +56,7 @@ export class JobService {
       'file.upload': new FileUploadJobHandler(app),
       'file.download': new FileDownloadJobHandler(app),
       'mutations.sync': new MutationsSyncJobHandler(app),
+      'notion.zip-log': new NotionZipLogHandler(app),
       'temp.files.clean': new TempFilesCleanJobHandler(app),
       'workspace.files.clean': new WorkspaceFilesCleanJobHandler(app),
       'avatar.download': new AvatarDownloadJobHandler(app),

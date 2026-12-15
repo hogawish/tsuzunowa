@@ -13,6 +13,7 @@ import { LocalDatabaseNode } from '@colanode/client/types';
 import { NodeRole, hasNodeRole } from '@colanode/core';
 import { NodeCollaboratorAudit } from '@colanode/ui/components/collaborators/node-collaborator-audit';
 import { DatabaseUpdateDialog } from '@colanode/ui/components/databases/database-update-dialog';
+import { NotionEnrichmentDialog } from '@colanode/ui/components/databases/notion-enrichment-dialog';
 import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
 import { PageExportMenuItem } from '@colanode/ui/components/pages/page-export';
 import {
@@ -34,6 +35,7 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
   const workspace = useWorkspace();
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
   const [showDeleteDialog, setShowDeleteModal] = useState(false);
+  const [showNotion, setShowNotion] = useState(false);
 
   const canEdit = hasNodeRole(role, 'editor');
   const canDelete = hasNodeRole(role, 'admin');
@@ -70,6 +72,12 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
         <DropdownMenuContent side="bottom" className="mr-2 w-80">
           <DropdownMenuLabel>{database.name}</DropdownMenuLabel>
           <PageExportMenuItem />
+          <DropdownMenuItem
+            disabled={!canEdit || isLocked}
+            onClick={() => setShowNotion(true)}
+          >
+            Supplement from Notion / migration records
+          </DropdownMenuItem>
           <DropdownMenuSeparator />
           <DropdownMenuItem
             className="flex items-center gap-2 cursor-pointer"
@@ -161,6 +169,12 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
         open={showDeleteDialog}
         onOpenChange={setShowDeleteModal}
       />
+      {showNotion && (
+        <NotionEnrichmentDialog
+          database={database}
+          onClose={() => setShowNotion(false)}
+        />
+      )}
       <DatabaseUpdateDialog
         database={database}
         role={role}

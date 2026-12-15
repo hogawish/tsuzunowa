@@ -9,7 +9,6 @@ import {
   SpaceInvitationAcceptHandler,
 } from './accounts/page-invitation-accept';
 import { WorkspaceCreationGrantMutationHandler } from './accounts/workspace-creation-grant';
-import { SpaceCreationPolicyMutationHandler } from './workspaces/space-creation-policy';
 import { MetadataDeleteMutationHandler } from './apps/metadata-delete';
 import { MetadataUpdateMutationHandler } from './apps/metadata-update';
 import { TabCreateMutationHandler } from './apps/tab-create';
@@ -29,8 +28,8 @@ import { FileDownloadMutationHandler } from './files/file-download';
 import { TempFileCreateMutationHandler } from './files/temp-file-create';
 import { GroupManageMutationHandler } from './groups';
 import { MessageCreateMutationHandler } from './messages/message-create';
-import { CanvasUpdateMutationHandler } from './nodes/canvas-update';
 import { BoardCardReorderMutationHandler } from './nodes/board-card-reorder';
+import { CanvasUpdateMutationHandler } from './nodes/canvas-update';
 import { ContentReviewMutationHandler } from './nodes/content-review';
 import { NodeCollaboratorCreateMutationHandler } from './nodes/node-collaborator-create';
 import { NodeCollaboratorDeleteMutationHandler } from './nodes/node-collaborator-delete';
@@ -54,6 +53,8 @@ import { SpaceInvitationHandler } from './spaces/space-invitation';
 import { UserRoleUpdateMutationHandler } from './users/user-role-update';
 import { UserStorageUpdateMutationHandler } from './users/user-storage-update';
 import { UsersCreateMutationHandler } from './users/users-create';
+import { NotionMigrationHandler } from './workspaces/notion-migration';
+import { SpaceCreationPolicyMutationHandler } from './workspaces/space-creation-policy';
 import { BrowsePinMutationHandler } from './workspaces/workspace-browse-pin';
 import { WorkspaceCreateMutationHandler } from './workspaces/workspace-create';
 import { WorkspaceDeleteMutationHandler } from './workspaces/workspace-delete';
@@ -76,6 +77,7 @@ export const buildMutationHandlerMap = (
     'node.create': new NodeCreateMutationHandler(app),
     'node.update': new NodeUpdateMutationHandler(app),
     'content.review': new ContentReviewMutationHandler(app),
+    'notion.migration': new NotionMigrationHandler(app),
     'page.share': new PageShareMutationHandler(app),
     'page.invitation.accept': new PageInvitationAcceptHandler(app),
     'space.invitation': new SpaceInvitationHandler(app),

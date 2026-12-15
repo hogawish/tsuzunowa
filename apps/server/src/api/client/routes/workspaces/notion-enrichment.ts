@@ -9,7 +9,6 @@ import {
   UserStatus,
   generateFractionalIndex,
   getNodeModel,
-  hasWorkspaceRole,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { fetchNodeTree, mapNode, updateNode } from '@colanode/server/lib/nodes';
@@ -28,11 +27,10 @@ const conflict = {
   message: 'Destination changed or is already in use.',
 };
 
-async function editableDatabase(
+export async function editableDatabase(
   workspace: WorkspaceContext,
   databaseId: string
 ) {
-  if (!hasWorkspaceRole(workspace.user.role, 'admin')) return null;
   const rows = await fetchNodeTree(databaseId);
   if (rows.some((row) => row.workspace_id !== workspace.id)) return null;
   const tree = rows.map(mapNode);

@@ -70,6 +70,41 @@ export const database = new Kysely<DatabaseSchema>({
   dialect,
 });
 
+// Upstream reads can wait for a long time. Stop a migration if the connection
+// holding its database lock is lost before it writes through the normal pool.
+export const withMigrationLock = async <T>(
+  databaseId: string,
+  work: (assertLease: () => Promise<void>) => Promise<T>
+) => {
+  const client = await uploadLockPool.connect();
+  let lost = false;
+  const onError = () => {
+    lost = true;
+  };
+  client.on('error', onError);
+  try {
+    await client.query('begin');
+    const result = await client.query<{ locked: boolean }>(
+      'select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as locked',
+      ['tsuzunowa:notion-migration:' + databaseId]
+    );
+    if (!result.rows[0]?.locked) return null;
+    const assertLease = async () => {
+      if (lost) throw new Error('migration-lock-lost');
+      await client.query('select 1');
+    };
+    return { result: await work(assertLease) };
+  } finally {
+    client.removeListener('error', onError);
+    try {
+      await client.query('rollback');
+      client.release();
+    } catch {
+      client.release(true);
+    }
+  }
+};
+
 export const migrate = async () => {
   const migrator = new Migrator({
     db: database,
