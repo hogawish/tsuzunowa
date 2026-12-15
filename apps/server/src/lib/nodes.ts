@@ -17,6 +17,8 @@ import {
   UpdateNodeMutationData,
   NodeCatchUpRequest,
   NodeCatchUpUpdate,
+  nodeCatchUpUpdateLimit,
+  nodeCatchUpByteLimit,
 } from '@colanode/core';
 import { decodeState, encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
@@ -38,6 +40,7 @@ import {
 import { config } from '@colanode/server/lib/config';
 import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import { canSyncRoot } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import { storage } from '@colanode/server/lib/storage';
 import { jobService } from '@colanode/server/services/job-service';
@@ -785,11 +788,32 @@ export const deleteNodeFromMutation = async (
  *
  * Everything after the revision the caller already holds is returned, in
  * order, so applying them leaves the node exactly where the stream would. A
- * node the caller cannot see contributes nothing.
+ * node the caller cannot see contributes nothing, and the gate it is held to
+ * is the stream's own, so nothing can be read here that the stream would not
+ * have sent.
+ *
+ * The answer is bounded in both the number of updates and the size they come
+ * to. What is cut is the end of one revision-ordered list, which leaves every
+ * node in the answer with an unbroken run from where the caller stood; the
+ * rest arrives on the stream, which starts where this stopped.
  */
+/**
+ * What one answer may come to. The numbers are policy and live in core; the
+ * read takes them as an argument so a caller can hold it to a smaller
+ * allowance and see where it stops.
+ */
+export type NodeCatchUpLimits = {
+  updates: number;
+  bytes: number;
+};
+
 export const readNodeCatchUp = async (
   workspace: WorkspaceContext,
-  requests: NodeCatchUpRequest[]
+  requests: NodeCatchUpRequest[],
+  limits: NodeCatchUpLimits = {
+    updates: nodeCatchUpUpdateLimit,
+    bytes: nodeCatchUpByteLimit,
+  }
 ): Promise<NodeCatchUpUpdate[]> => {
   const after = new Map<string, bigint>();
   for (const request of requests) {
@@ -822,32 +846,23 @@ export const readNodeCatchUp = async (
     return [];
   }
 
+  // The gate the sync stream itself puts on a root, rather than a reading of
+  // the collaborations table of this route's own: an active user of an active
+  // workspace whose role has not been taken away, reaching the space in their
+  // own right or through a group, and a root the chat policy allows. It is
+  // asked of the live database on purpose, so a revoked access is gone from
+  // here the moment it is gone from the stream.
   const rootIds = [...new Set(nodes.map((node) => node.root_id))];
-  const collaborations = await database
-    .selectFrom('collaborations')
-    .select('node_id')
-    .where('collaborator_id', '=', workspace.user.id)
-    .where('node_id', 'in', rootIds)
-    .where('deleted_at', 'is', null)
-    .execute();
-
-  const allowedRootIds = new Set(collaborations.map((row) => row.node_id));
-  const allowedIds = nodes
-    .filter((node) => allowedRootIds.has(node.root_id))
-    .map((node) => node.id);
-
-  if (allowedIds.length === 0) {
-    return [];
+  const allowedRootIds = new Set<string>();
+  for (const rootId of rootIds) {
+    if (await canSyncRoot(workspace.id, workspace.user.id, rootId)) {
+      allowedRootIds.add(rootId);
+    }
   }
 
-  // One query covers every node asked about, so it starts from the oldest
-  // revision any of them is behind and the rest are filtered out below.
-  let lowest = after.get(allowedIds[0]!) ?? 0n;
-  for (const id of allowedIds) {
-    const revision = after.get(id) ?? 0n;
-    if (revision < lowest) {
-      lowest = revision;
-    }
+  const allowedNodes = nodes.filter((node) => allowedRootIds.has(node.root_id));
+  if (allowedNodes.length === 0) {
+    return [];
   }
 
   const rows = await database
@@ -859,9 +874,26 @@ export const readNodeCatchUp = async (
     )
     .selectAll('node_updates')
     .select('documents.id as document_id')
-    .where('node_updates.node_id', 'in', allowedIds)
     .where('node_updates.workspace_id', '=', workspace.id)
-    .where('node_updates.revision', '>', lowest.toString())
+    // Each node is asked for from where that node stands, so a node the
+    // caller is nearly current on does not spend the answer's room on
+    // updates it already holds.
+    .where((eb) =>
+      eb.or(
+        allowedNodes.map((node) =>
+          eb.and([
+            eb('node_updates.node_id', '=', node.id),
+            eb(
+              'node_updates.revision',
+              '>',
+              (after.get(node.id) ?? 0n).toString()
+            ),
+          ])
+        )
+      )
+    )
+    // The same check the node update stream applies, so an update cannot be
+    // read through this route that the stream would not have sent.
     .where(
       chatPolicyAllowsNode(
         sql.ref('node_updates.node_id'),
@@ -869,11 +901,18 @@ export const readNodeCatchUp = async (
       )
     )
     .orderBy('node_updates.revision', 'asc')
+    .limit(limits.updates)
     .execute();
 
-  return rows
-    .filter((row) => BigInt(row.revision) > (after.get(row.node_id) ?? 0n))
-    .map((row) => ({
+  // Both limits cut the end of one list held in revision order, so what is
+  // handed over is, for every node in it, an unbroken run starting where the
+  // caller stood. The stream carries on from where this stopped without a
+  // gap, and re-sends what was handed over here, which changes nothing: a
+  // device ignores an update whose revision it already holds.
+  const updates: NodeCatchUpUpdate[] = [];
+  let bytes = 0;
+  for (const row of rows) {
+    const update: NodeCatchUpUpdate = {
       id: row.id,
       nodeId: row.node_id,
       rootId: row.root_id,
@@ -884,5 +923,18 @@ export const readNodeCatchUp = async (
       createdAt: row.created_at.toISOString(),
       createdBy: row.created_by,
       mergedUpdates: row.merged_updates,
-    }));
+    };
+
+    const size = JSON.stringify(update).length;
+    // One update larger than the whole allowance is still handed over, on its
+    // own. Refusing it would answer nothing while the caller keeps asking.
+    if (updates.length > 0 && bytes + size > limits.bytes) {
+      break;
+    }
+
+    updates.push(update);
+    bytes += size;
+  }
+
+  return updates;
 };

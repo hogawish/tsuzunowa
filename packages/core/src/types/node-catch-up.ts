@@ -7,6 +7,21 @@ import { z } from 'zod/v4';
  */
 export const nodeCatchUpPageSize = 50;
 
+/**
+ * How many updates one answer may carry. The node limit alone does not bound
+ * a response: fifty nodes can have a long history between them. An answer cut
+ * here is not a loss, because the regular stream still has everything after
+ * what was handed over.
+ */
+export const nodeCatchUpUpdateLimit = 200;
+
+/**
+ * How large one answer may get, in bytes of the updates it carries. An update
+ * holds a document's state, so a handful of them can outweigh a great many
+ * small ones.
+ */
+export const nodeCatchUpByteLimit = 2 * 1024 * 1024;
+
 const nodeCatchUpRequestSchema = z.object({
   id: z.string(),
   /**

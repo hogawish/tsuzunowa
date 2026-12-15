@@ -6,7 +6,6 @@ import { WorkspaceService } from '@colanode/client/services/workspaces/workspace
 import { Event } from '@colanode/client/types/events';
 import {
   createDebugger,
-  nodeCatchUpPageSize,
   SyncCollaborationsInput,
   SyncUsersInput,
   SyncNodeUpdatesInput,
@@ -442,7 +441,7 @@ export class SyncService {
       // is on screen. Once the space has been read there is nothing to ask.
       const synchronizers = this.rootSynchronizers.get(node.root_id);
       if (!synchronizers || !synchronizers.nodeUpdates.caughtUp) {
-        void this.catchUpOpenDocument(documentId);
+        void this.workspace.nodes.catchUpOpenNode(documentId);
       }
       lease.stream = new Synchronizer<SyncOpenDocumentUpdatesInput>(
         this.workspace,
@@ -458,24 +457,6 @@ export class SyncService {
       throw error;
     } finally {
       lease.opening = false;
-    }
-  }
-
-  private async catchUpOpenDocument(documentId: string): Promise<void> {
-    try {
-      const children = await this.workspace.database
-        .selectFrom('nodes')
-        .select('id')
-        .where('parent_id', '=', documentId)
-        .limit(nodeCatchUpPageSize - 1)
-        .execute();
-
-      await this.workspace.nodes.catchUpNodes([
-        documentId,
-        ...children.map((child) => child.id),
-      ]);
-    } catch (error) {
-      debug(`Could not catch up open document ${documentId}: ${error}`);
     }
   }
 

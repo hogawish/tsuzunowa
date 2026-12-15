@@ -8,7 +8,13 @@ import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspac
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
-import { generateId, IdType, pageAttributesSchema } from '@colanode/core';
+import {
+  fileAttributesSchema,
+  FileStatus,
+  generateId,
+  IdType,
+  pageAttributesSchema,
+} from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 
 const build = () => {
@@ -162,4 +168,126 @@ it('asks for nothing when there is nothing to ask about', async () => {
   await migrate(database);
   await nodes.catchUpNodes([]);
   expect(post).not.toHaveBeenCalled();
+});
+
+it('brings a file on the open page up to date along with the page', async () => {
+  const { database, post, nodes } = build();
+  await migrate(database);
+
+  const rootId = generateId(IdType.Space);
+  const pageId = generateId(IdType.Page);
+  const fileId = generateId(IdType.File);
+
+  await nodes.syncServerNodeUpdate(writer(pageId, rootId)('4', 'Open page'));
+
+  // The file arrived with the page, pending: its bytes are not there yet, so
+  // the page shows a placeholder where the picture belongs.
+  const file = new YDoc();
+  const pending = file.update(fileAttributesSchema, {
+    type: 'file',
+    subtype: 'image',
+    parentId: pageId,
+    name: 'diagram.png',
+    originalName: 'diagram.png',
+    mimeType: 'image/png',
+    extension: '.png',
+    size: 1024,
+    version: '1',
+    status: FileStatus.Pending,
+  });
+  await nodes.syncServerNodeUpdate({
+    id: generateId(IdType.Update),
+    nodeId: fileId,
+    rootId,
+    workspaceId: 'workspace',
+    createdBy: 'author',
+    createdAt: '2026-12-15T00:00:00.000Z',
+    revision: '5',
+    data: encodeState(pending!),
+    mergedUpdates: null,
+  });
+
+  // The server has it ready, several revisions down the space's order.
+  const ready = file.update(fileAttributesSchema, {
+    type: 'file',
+    subtype: 'image',
+    parentId: pageId,
+    name: 'diagram.png',
+    originalName: 'diagram.png',
+    mimeType: 'image/png',
+    extension: '.png',
+    size: 1024,
+    version: '1',
+    status: FileStatus.Ready,
+  });
+  post.mockReturnValue({
+    json: async () => ({
+      updates: [
+        {
+          id: generateId(IdType.Update),
+          nodeId: fileId,
+          rootId,
+          workspaceId: 'workspace',
+          createdBy: 'author',
+          createdAt: '2026-12-15T00:00:00.000Z',
+          revision: '900',
+          data: encodeState(ready!),
+          mergedUpdates: null,
+        },
+      ],
+    }),
+  });
+
+  await nodes.catchUpOpenNode(pageId);
+
+  // The page is opened, so the page and what hangs on it are both asked for.
+  expect(post.mock.calls[0]![1].json).toEqual({
+    nodes: [
+      { id: pageId, after: '4' },
+      { id: fileId, after: '5' },
+    ],
+  });
+
+  const node = await database
+    .selectFrom('nodes')
+    .selectAll()
+    .where('id', '=', fileId)
+    .executeTakeFirstOrThrow();
+  expect(JSON.parse(node.attributes)).toMatchObject({
+    status: FileStatus.Ready,
+  });
+});
+
+it('does not apply again what it has already been handed', async () => {
+  const { database, post, nodes } = build();
+  await migrate(database);
+
+  const rootId = generateId(IdType.Space);
+  const nodeId = generateId(IdType.Page);
+  const write = writer(nodeId, rootId);
+  await nodes.syncServerNodeUpdate(write('1', 'first'));
+
+  // What a cut answer hands over, and what the stream then re-sends: the
+  // same update, arriving twice.
+  const second = write('2', 'second');
+  post.mockReturnValue({ json: async () => ({ updates: [second] }) });
+  await nodes.catchUpOpenNode(nodeId);
+  await nodes.syncServerNodeUpdate(second);
+
+  // Applying it twice would take the document somewhere the server never
+  // went; the revision it already holds is what stops that.
+  const node = await database
+    .selectFrom('nodes')
+    .selectAll()
+    .where('id', '=', nodeId)
+    .executeTakeFirstOrThrow();
+  expect(JSON.parse(node.attributes)).toMatchObject({ name: 'second' });
+  expect(String(node.server_revision)).toBe('2');
+
+  const updates = await database
+    .selectFrom('node_updates')
+    .selectAll()
+    .where('node_id', '=', nodeId)
+    .execute();
+  expect(updates).toHaveLength(0);
 });

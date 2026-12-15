@@ -767,6 +767,27 @@ export class NodeService {
    * where the stream would have left it and the stream has nothing left to do
    * when it gets there. Best effort: a failure leaves the node to the stream.
    */
+  /**
+   * Bring an open node up to date along with what it holds. The reader has
+   * this page in front of them, and a picture or a file on it is a node of
+   * its own, which the stream reaches in its own time: a page whose file is
+   * still several revisions back is a page with a hole in it. Asking for the
+   * children here is what makes the page whole while it is on screen.
+   */
+  public async catchUpOpenNode(nodeId: string): Promise<void> {
+    try {
+      const children = await this.workspace.database
+        .selectFrom('nodes')
+        .select('id')
+        .where('parent_id', '=', nodeId)
+        .limit(nodeCatchUpPageSize - 1)
+        .execute();
+
+      await this.catchUpNodes([nodeId, ...children.map((child) => child.id)]);
+    } catch (error) {
+      debug(`Could not catch up open node ${nodeId}: ${error}`);
+    }
+  }
   public async catchUpNodes(nodeIds: string[]): Promise<void> {
     const uniqueIds = [...new Set(nodeIds)].filter((id) => id.length > 0);
     if (uniqueIds.length === 0) {
