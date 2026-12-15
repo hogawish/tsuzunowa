@@ -42,6 +42,7 @@ import { createWorkspaceCreationAudit } from './00039-create-workspace-creation-
 import { addWorkspaceKind } from './00040-add-workspace-kind';
 import { addWorkspaceSpaceCreationPolicy } from './00041-add-workspace-space-creation-policy';
 import { createSpaceInvitations } from './00042-create-space-invitations';
+import { createUsageHistory } from './00043-create-usage-history';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -90,4 +91,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00040_add_workspace_kind': addWorkspaceKind,
   '00041_add_workspace_space_creation_policy': addWorkspaceSpaceCreationPolicy,
   '00042_create_space_invitations': createSpaceInvitations,
+  '00043_create_usage_history': createUsageHistory,
 };

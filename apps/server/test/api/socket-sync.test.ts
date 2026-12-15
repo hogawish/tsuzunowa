@@ -59,12 +59,20 @@ it('sends an empty node completion only to a client that requested it', async ()
     .executeTakeFirstOrThrow();
   const emitter = new TestSocket();
   const socket = new SocketConnection(
-    { id: 'completion-test', accountId: account.id, deviceId: device.id, client },
+    {
+      id: 'completion-test',
+      accountId: account.id,
+      deviceId: device.id,
+      client,
+    },
     emitter as unknown as WebSocket,
     () => {}
   );
+  const send = vi.spyOn(socket, 'sendMessage');
   const connection = socket as unknown as {
-    handleSynchronizerInput: (message: SynchronizerInputMessage) => Promise<void>;
+    handleSynchronizerInput: (
+      message: SynchronizerInputMessage
+    ) => Promise<void>;
   };
   const input = {
     type: 'synchronizer.input',
@@ -82,7 +90,12 @@ it('sends an empty node completion only to a client that requested it', async ()
       notifyCaughtUp: true,
     });
     expect(emitter.messages).toEqual([
-      { type: 'synchronizer.output', id: 'current', userId: user.id, items: [] },
+      {
+        type: 'synchronizer.output',
+        id: 'current',
+        userId: user.id,
+        items: [],
+      },
     ]);
 
     const nodeId = await createPageNode({ ...scope, parentId: rootId, rootId });
@@ -96,7 +109,16 @@ it('sends an empty node completion only to a client that requested it', async ()
       { id: 'legacy', items: [{ data: { nodeId } }] },
       { id: 'current', items: [{ data: { nodeId } }] },
     ]);
+    // Completed streams and subsequent updates carry the authorized Space.
+    expect(
+      send.mock.calls.map(([, workspaceId, spaceId]) => [workspaceId, spaceId])
+    ).toEqual([
+      [workspace.id, rootId],
+      [workspace.id, rootId],
+      [workspace.id, rootId],
+    ]);
   } finally {
+    send.mockRestore();
     emitter.emit('close');
   }
 });
