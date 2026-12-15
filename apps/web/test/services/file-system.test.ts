@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer';
+
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 
 import { WebFileSystem } from '@colanode/web/services/file-system';
@@ -138,7 +140,7 @@ describe('services/file-system', () => {
       const result = await fs.readFile('large.bin');
 
       expect(result.length).toBe(largeData.length);
-      expect(result).toEqual(largeData);
+      expect(Buffer.compare(result, largeData)).toBe(0);
     });
   });
 
