@@ -20,7 +20,8 @@ who can work with it.
 > See [FORK.md](FORK.md) for the development history and changes.
 
 [Latest alpha release](https://github.com/hogawish/tsuzunowa/releases/tag/v0.2.0-alpha.3)
-· [Roadmap and discussion](https://github.com/hogawish/tsuzunowa/issues/1)
+· [Roadmap](https://github.com/hogawish/tsuzunowa/issues/1)
+· [Community discussions](https://github.com/hogawish/tsuzunowa/discussions)
 · [Report a problem](https://github.com/hogawish/tsuzunowa/issues)
 · [Apache 2.0](LICENSE)
 
