@@ -603,17 +603,20 @@ async function planWithDocument(
   // row that only links back to the first.
   let partialViews = 0;
   let mixedViews = 0;
+  let differentColumnViews = 0;
   function viewedDatabase(table: Collection): Item | undefined {
     const rows = table.rows.slice(1);
     if (!rows.length) return undefined;
     const owners = new Set<string>();
+    const viewedRows = new Set<string>();
     let referenced = 0;
     for (const row of rows) {
       const body = references.get(row);
       const parent = body ? items.get(body)?.parent : undefined;
-      if (!parent) continue;
+      if (!body || !parent) continue;
       referenced++;
       owners.add(parent);
+      viewedRows.add(body);
     }
     if (!referenced) return undefined;
     if (referenced !== rows.length || owners.size !== 1) {
@@ -625,8 +628,22 @@ async function planWithDocument(
     // A table that shows only some of the rows carries a filter the archive
     // does not describe. A view of the whole database would put rows on the
     // page that Notion kept off it, so the table is copied as it is today.
-    if (source.records.length !== rows.length) {
+    if (
+      source.records.length !== rows.length ||
+      viewedRows.size !== rows.length ||
+      source.records.some((path) => !viewedRows.has(path))
+    ) {
       partialViews++;
+      return undefined;
+    }
+    // A linked block uses the source columns. Keep the exported table when
+    // those columns would differ from the ones shown here.
+    const columns = table.rows[0]?.values ?? [];
+    if (
+      source.columns?.length !== columns.length ||
+      source.columns.some((name, index) => name !== columns[index])
+    ) {
+      differentColumnViews++;
       return undefined;
     }
     return source;
@@ -670,11 +687,15 @@ async function planWithDocument(
   }
   if (partialViews)
     warnings.add(
-      `Copied ${partialViews} embedded ${partialViews === 1 ? 'table' : 'tables'} that showed part of another database. The archive does not say how the view was narrowed, so the rows were kept as they are.`
+      `Copied ${partialViews} embedded ${partialViews === 1 ? 'table' : 'tables'} that did not match the full row set of another database. The exported rows were kept as they are.`
     );
   if (mixedViews)
     warnings.add(
       `Copied ${mixedViews} embedded ${mixedViews === 1 ? 'table' : 'tables'} whose rows did not all belong to one other database.`
+    );
+  if (differentColumnViews)
+    warnings.add(
+      `Copied ${differentColumnViews} embedded ${differentColumnViews === 1 ? 'table' : 'tables'} that showed different columns from the source database.`
     );
 
   if (!items.size) throw new Error('No documents found in the archive.');

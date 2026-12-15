@@ -1663,50 +1663,57 @@ test('restores an embedded copy of a database as a view of it', async () => {
   );
 });
 
-test('copies an embedded table that shows only part of a database', async () => {
-  const owner = 'a'.repeat(32);
-  const dune = 'b'.repeat(32);
-  const solaris = 'c'.repeat(32);
-  const databasePath = 'Books ' + owner + '.html';
-  const dunePage = rowFile('Dune', dune);
-  const solarisPage = rowFile('Solaris', solaris);
-  await planZipRows(
-    {
-      [csvFile('Books', owner)]: 'Name,Year\nDune,1965\nSolaris,1961',
-      [databasePath]: page(
-        exportedTable(
-          owner,
-          'Books',
-          ['Name', 'Year'],
-          [
-            { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
-            { id: solaris, cells: [rowLink(solarisPage, 'Solaris'), '1961'] },
-          ]
-        )
-      ),
-      'Shelf.html': page(
-        '<p>What the studio is reading</p>' +
-          exportedTable(
-            'd'.repeat(32),
-            'Shelf',
-            ['Name', 'Year'],
-            [{ id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] }]
+for (const projection of ['subset', 'repeated row', 'hidden column'] as const) {
+  test(`keeps the exported rows and columns of an embedded table with a ${projection}`, async () => {
+    const owner = 'a'.repeat(32);
+    const dune = 'b'.repeat(32);
+    const solaris = 'c'.repeat(32);
+    const databasePath = 'Books ' + owner + '.html';
+    const dunePage = rowFile('Dune', dune);
+    const solarisPage = rowFile('Solaris', solaris);
+    const columns =
+      projection === 'hidden column' ? ['Name'] : ['Name', 'Year'];
+    const duneRow = { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] };
+    const solarisRow = {
+      id: solaris,
+      cells: [rowLink(solarisPage, 'Solaris'), '1961'],
+    };
+    const projectedRows =
+      projection === 'subset'
+        ? [duneRow]
+        : projection === 'repeated row'
+          ? [duneRow, duneRow]
+          : [duneRow, solarisRow].map((row) => ({
+              ...row,
+              cells: row.cells.slice(0, 1),
+            }));
+    await planZipRows(
+      {
+        [csvFile('Books', owner)]: 'Name,Year\nDune,1965\nSolaris,1961',
+        [databasePath]: page(
+          exportedTable(owner, 'Books', ['Name', 'Year'], [duneRow, solarisRow])
+        ),
+        'Shelf.html': page(
+          '<p>What the studio is reading</p>' +
+            exportedTable('d'.repeat(32), 'Shelf', columns, projectedRows)
+        ),
+        [dunePage]: page('<p>Spice</p>'),
+        [solarisPage]: page('<p>Ocean</p>'),
+      },
+      (summary, fetch, body) => {
+        assert.equal(summary.linkedDatabaseViews, 0);
+        const copy = fetch('Shelf.html#inline-db-0#row-0')!;
+        assert(body(copy).includes('/workspaceid/' + fetch(dunePage)!.id));
+        assert(
+          summary.warnings.some((warning) =>
+            warning.includes(
+              projection === 'hidden column'
+                ? 'different columns'
+            : 'did not match the full row set'
+            )
           )
-      ),
-      [dunePage]: page('<p>Spice</p>'),
-      [solarisPage]: page('<p>Ocean</p>'),
-    },
-    (summary, fetch, body) => {
-      // The archive does not say how the table was narrowed, so a view of the
-      // whole database would put Solaris on a page that never showed it.
-      assert.equal(summary.linkedDatabaseViews, 0);
-      const copy = fetch('Shelf.html#inline-db-0#row-0')!;
-      assert(body(copy).includes('/workspaceid/' + fetch(dunePage)!.id));
-      assert(
-        summary.warnings.some((warning) =>
-          warning.includes('showed part of another database')
-        )
-      );
-    }
-  );
-});
+        );
+      }
+    );
+  });
+}
