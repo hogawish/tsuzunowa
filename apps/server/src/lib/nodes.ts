@@ -1,4 +1,4 @@
-import type { Kysely, Transaction } from 'kysely';
+import { sql, type Kysely, type Transaction } from 'kysely';
 import { cloneDeep } from 'lodash-es';
 
 import {
@@ -26,7 +26,10 @@ import {
   SelectNode,
   SelectNodeUpdate,
 } from '@colanode/server/data/schema';
-import { canReadChatNode } from '@colanode/server/lib/chat-policy';
+import {
+  canReadChatNode,
+  chatPolicyAllowsNode,
+} from '@colanode/server/lib/chat-policy';
 import {
   applyCollaboratorUpdates,
   checkCollaboratorChanges,
@@ -828,6 +831,15 @@ export const readNodeStates = async (
       'in',
       allowedNodes.map((node) => node.id)
     )
+    // The same check the node update stream applies, so a state cannot be
+    // read through this route that the stream would not have sent.
+    .where(
+      chatPolicyAllowsNode(
+        sql.ref('node_updates.node_id'),
+        sql.ref('node_updates.workspace_id')
+      )
+    )
+    .where('workspace_id', '=', workspace.id)
     .orderBy('revision', 'asc')
     .execute();
 

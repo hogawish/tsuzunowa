@@ -76,6 +76,15 @@ export class WorkspaceService {
     this.workspaceFilesCleanJobScheduleId = `workspace.files.clean.${this.account.id}.${this.workspace.workspaceId}`;
   }
 
+  /**
+   * Whether this server hands a node's state back on request. Without it
+   * this device keeps every state, as it did before, because nothing else
+   * can give one back.
+   */
+  public get fetchesNodeStates(): boolean {
+    return this.account.server.server.attributes.nodeStates === true;
+  }
+
   public get syncOpenDocuments(): boolean {
     return (
       this.account.app.meta.type === 'web' &&
@@ -139,6 +148,7 @@ export class WorkspaceService {
 
   public async init() {
     await this.migrate();
+    await this.pruneNodeStates();
     // Account sign-in and workspace settings still use the existing client.
     // Workspace content arrives only through the page and list requests.
     if (this.readOnDemand) {
@@ -180,19 +190,43 @@ export class WorkspaceService {
       },
     });
 
-    const { results } = await migrator.migrateToLatest();
+    await migrator.migrateToLatest();
+  }
 
-    // Dropping the node states leaves the pages they used free but still in
-    // the file. The point of dropping them is the file's size, so reclaim it
-    // once, here, rather than on every start.
-    const droppedStates = results?.some(
-      (result) =>
-        result.migrationName === '00024-drop-unused-node-states' &&
-        result.status === 'Success'
-    );
+  /**
+   * Drops the states of nodes nothing is waiting to change, once.
+   *
+   * Every node that arrived from the server used to keep one, and in a
+   * workspace built by an import that was the larger half of the database
+   * while nothing read it: the screen draws from the attributes in `nodes`.
+   *
+   * This runs only against a server that can hand a state back, because the
+   * copy kept here is otherwise the only one. A node with an unsent local
+   * update keeps its state: that update was made against it, and taking the
+   * update back needs it.
+   */
+  private async pruneNodeStates(): Promise<void> {
+    if (!this.fetchesNodeStates) {
+      return;
+    }
 
-    if (droppedStates) {
+    const key = `${this.workspace.userId}.node-states`;
+    const pruned = await this.account.app.metadata.get('prune', key);
+    if (pruned) {
+      return;
+    }
+
+    try {
+      await sql`
+        delete from node_states
+          where id not in (select node_id from node_updates)
+      `.execute(this.database);
+      // The pages they used are free but still in the file, and the file's
+      // size is the point, so reclaim it once, here.
       await sql`vacuum`.execute(this.database);
+      await this.account.app.metadata.set('prune', key, true);
+    } catch (error) {
+      debug(`Could not prune node states: ${error}`);
     }
   }
 

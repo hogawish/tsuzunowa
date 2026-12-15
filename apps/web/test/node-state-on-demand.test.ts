@@ -70,6 +70,8 @@ it('fetches a node state from the server when an update needs one', async () => 
     accountId: 'account',
     account: { id: 'account', client: { post } },
     workspace: { name: 'Synthetic' },
+    // A server that hands a node state back on request.
+    fetchesNodeStates: true,
     nodeCounters: { checkCountersForCreatedNode: async () => {} },
   } as unknown as WorkspaceService;
 
@@ -157,6 +159,8 @@ it('leaves an update unapplied when the state cannot be read', async () => {
     accountId: 'account',
     account: { id: 'account', client: { post } },
     workspace: { name: 'Synthetic' },
+    // A server that hands a node state back on request.
+    fetchesNodeStates: true,
     nodeCounters: { checkCountersForCreatedNode: async () => {} },
   } as unknown as WorkspaceService;
 

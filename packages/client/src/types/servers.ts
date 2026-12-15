@@ -17,6 +17,8 @@ export type ServerAttributes = {
   workspaceBrowse?: boolean;
   scopedDocumentSync?: boolean;
   chatEnabled?: boolean;
+  /** The server can hand back a node's merged state on request. */
+  nodeStates?: boolean;
 };
 
 export type ServerState = {

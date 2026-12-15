@@ -48,6 +48,8 @@ it('restarts from the last committed node after a failed batch item', async () =
       socket: { isConnected: () => true, send },
     },
     workspace: { name: 'Synthetic' },
+    // A server that hands a node state back on request.
+    fetchesNodeStates: true,
     nodeCounters: { checkCountersForCreatedNode },
   } as unknown as WorkspaceService;
   const nodes = new NodeService(workspace);

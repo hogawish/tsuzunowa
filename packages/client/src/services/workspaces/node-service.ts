@@ -60,6 +60,17 @@ const debug = createDebugger('desktop:service:node');
  * Thrown when a node's state is needed and neither held here nor reachable.
  * The sync stream turns this into a retry instead of skipping the update.
  */
+/**
+ * What came of looking for a node's state. "absent" and "unreachable" are
+ * kept apart on purpose: the server having no state for a node is an answer,
+ * while not being able to ask is not, and a caller that treats the second as
+ * the first either loses an update or waits forever.
+ */
+export type NodeStateLookup =
+  | { status: 'found'; state: SelectNodeState }
+  | { status: 'absent' }
+  | { status: 'unreachable' };
+
 export class MissingNodeStateError extends Error {
   constructor(public readonly nodeId: string) {
     super(`The state of node ${nodeId} is not available.`);
@@ -83,9 +94,7 @@ export class NodeService {
    * rewrite every attribute rather than change the one that moved, so a
    * caller that cannot get a state gives up instead of guessing.
    */
-  public async readNodeState(
-    nodeId: string
-  ): Promise<SelectNodeState | undefined> {
+  public async readNodeState(nodeId: string): Promise<NodeStateLookup> {
     const local = await this.workspace.database
       .selectFrom('node_states')
       .selectAll()
@@ -93,17 +102,22 @@ export class NodeService {
       .executeTakeFirst();
 
     if (local) {
-      return local;
+      return { status: 'found', state: local };
+    }
+
+    // A server without the route never had this device drop a state, so a
+    // state that is not here is a state that does not exist.
+    if (!this.workspace.fetchesNodeStates) {
+      return { status: 'absent' };
     }
 
     try {
       const fetched = await this.fetchNodeStates([nodeId]);
-      return fetched.get(nodeId);
+      const state = fetched.get(nodeId);
+      return state ? { status: 'found', state } : { status: 'absent' };
     } catch (error) {
-      // Unreachable server, or a node this user may no longer read. Either
-      // way there is no state, which is what the caller has to act on.
-      debug(`Failed to read the state of node ${nodeId}: ${error}`);
-      return undefined;
+      debug(`Could not ask for the state of node ${nodeId}: ${error}`);
+      return { status: 'unreachable' };
     }
   }
 
@@ -565,11 +579,12 @@ export class NodeService {
       return 'unauthorized';
     }
 
-    const nodeState = await this.readNodeState(nodeId);
-    if (!nodeState) {
+    const lookup = await this.readNodeState(nodeId);
+    if (lookup.status !== 'found') {
       debug(`Cannot update node ${nodeId}: its state could not be read`);
       return 'failed';
     }
+    const nodeState = lookup.state;
 
     const nodeUpdates = await this.workspace.database
       .selectFrom('node_updates')
@@ -949,6 +964,20 @@ export class NodeService {
           throw new Error('Failed to create node');
         }
 
+        if (!this.workspace.fetchesNodeStates) {
+          // This server cannot hand a state back on request, so the only copy
+          // is the one kept here. Keep it, exactly as before this change.
+          await trx
+            .insertInto('node_states')
+            .values({
+              id: update.nodeId,
+              revision: update.revision,
+              state: ydoc.getState(),
+            })
+            .onConflict((cb) => cb.doNothing())
+            .execute();
+        }
+
         if (nodeText) {
           await trx
             .insertInto('node_texts')
@@ -1013,13 +1042,26 @@ export class NodeService {
     existingNode: SelectNode,
     update: SyncNodeUpdateData
   ): Promise<boolean> {
-    const nodeState = await this.readNodeState(existingNode.id);
-    if (!nodeState) {
-      // The update is a change to a state this client no longer holds and
-      // could not fetch. Applying it to an empty document would replace the
-      // node with the change alone, so stop and let the stream retry.
+    const lookup = await this.readNodeState(existingNode.id);
+    if (lookup.status === 'unreachable') {
+      // The change is to a state this device does not hold and could not ask
+      // for. Applying it to an empty document would replace the node with the
+      // change alone, so stop and let the stream try again.
       throw new MissingNodeStateError(existingNode.id);
     }
+
+    if (lookup.status === 'absent') {
+      // The server answered and has no state for this node: it has been
+      // deleted, or this user may no longer read it. Either way its tombstone
+      // or its lost collaboration is on the way, and holding the stream here
+      // would stop every other node in the space behind one that is gone.
+      debug(
+        `Skipping update for node ${existingNode.id}: the server has no state for it`
+      );
+      return true;
+    }
+
+    const nodeState = lookup.state;
 
     const nodeUpdates = await this.workspace.database
       .selectFrom('node_updates')
@@ -1376,7 +1418,8 @@ export class NodeService {
       .orderBy('id', 'asc')
       .execute();
 
-    const state = await this.readNodeState(mutation.nodeId);
+    const lookup = await this.readNodeState(mutation.nodeId);
+    const state = lookup.status === 'found' ? lookup.state : undefined;
 
     const ydoc = new YDoc(state?.state);
     for (const nodeUpdate of nodeUpdates) {
@@ -1496,7 +1539,8 @@ export class NodeService {
       return;
     }
 
-    const state = await this.readNodeState(mutation.nodeId);
+    const lookup = await this.readNodeState(mutation.nodeId);
+    const state = lookup.status === 'found' ? lookup.state : undefined;
 
     const nodeUpdates = await this.workspace.database
       .selectFrom('node_updates')
