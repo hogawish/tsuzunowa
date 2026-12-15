@@ -8,7 +8,6 @@ import { eventBus } from '@colanode/client/lib/event-bus';
 import {
   mapDownload,
   mapNode,
-  mapNodeAttributes,
   mapNodeReference,
   mapUpload,
 } from '@colanode/client/lib/mappers';
@@ -105,10 +104,16 @@ export class NodeService {
       return { status: 'found', state: local };
     }
 
-    // A server without the route never had this device drop a state, so a
-    // state that is not here is a state that does not exist.
     if (!this.workspace.fetchesNodeStates) {
-      return { status: 'absent' };
+      // A server without the route never had this device drop a state, so a
+      // state that is not here is a state that does not exist — unless this
+      // device dropped its states against a server that has since been rolled
+      // back. Then a missing state is one that cannot be asked for, and
+      // calling it absent would skip an update instead of waiting for the
+      // route to come back.
+      return this.workspace.hasPrunedNodeStates
+        ? { status: 'unreachable' }
+        : { status: 'absent' };
     }
 
     try {
@@ -557,9 +562,35 @@ export class NodeService {
       return 'not_found';
     }
 
+    const lookup = await this.readNodeState(nodeId);
+    if (lookup.status !== 'found') {
+      debug(`Cannot update node ${nodeId}: its state could not be read`);
+      return 'failed';
+    }
+    const nodeState = lookup.state;
+
+    const nodeUpdates = await this.workspace.database
+      .selectFrom('node_updates')
+      .where('node_id', '=', nodeId)
+      .selectAll()
+      .execute();
+
+    const ydoc = new YDoc(nodeState.state);
+    for (const update of nodeUpdates) {
+      ydoc.applyUpdate(update.data);
+    }
+
     const updateId = generateId(IdType.Update);
     const updatedAt = new Date().toISOString();
-    const updatedAttributes = updater(mapNodeAttributes(node) as T);
+
+    // The change is written against the state, not against the row. A state
+    // fetched from the server can be newer than the row here, because a change
+    // made elsewhere reached the server before it reached this device. Asking
+    // the caller to change the row's attributes and then writing those over
+    // the state would express that difference as a change of this user's, and
+    // undo it.
+    const currentAttributes = ydoc.getObject<NodeAttributes>();
+    const updatedAttributes = updater(currentAttributes as T);
 
     const canUpdateAttributesContext: CanUpdateAttributesContext = {
       user: {
@@ -577,24 +608,6 @@ export class NodeService {
     const model = getNodeModel(updatedAttributes.type);
     if (!model.canUpdateAttributes(canUpdateAttributesContext)) {
       return 'unauthorized';
-    }
-
-    const lookup = await this.readNodeState(nodeId);
-    if (lookup.status !== 'found') {
-      debug(`Cannot update node ${nodeId}: its state could not be read`);
-      return 'failed';
-    }
-    const nodeState = lookup.state;
-
-    const nodeUpdates = await this.workspace.database
-      .selectFrom('node_updates')
-      .where('node_id', '=', nodeId)
-      .selectAll()
-      .execute();
-
-    const ydoc = new YDoc(nodeState.state);
-    for (const update of nodeUpdates) {
-      ydoc.applyUpdate(update.data);
     }
 
     const update = ydoc.update(model.attributesSchema, updatedAttributes);

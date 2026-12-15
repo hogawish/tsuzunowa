@@ -6,11 +6,19 @@ import { expect, it, vi } from 'vitest';
 
 import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspace/migrations';
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
-import { NodeService } from '@colanode/client/services/workspaces/node-service';
+import {
+  MissingNodeStateError,
+  NodeService,
+} from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
-import { generateId, IdType, pageAttributesSchema } from '@colanode/core';
+import {
+  generateId,
+  IdType,
+  pageAttributesSchema,
+  spaceAttributesSchema,
+} from '@colanode/core';
 import type { SyncNodeUpdateData } from '@colanode/core';
-import { encodeState, YDoc } from '@colanode/crdt';
+import { decodeState, encodeState, YDoc } from '@colanode/crdt';
 
 const openDatabase = () => {
   const { DatabaseSync } = createRequire(import.meta.url)(
@@ -64,7 +72,8 @@ const update = (
 const buildWorkspace = (
   database: Kysely<WorkspaceDatabaseSchema>,
   post: unknown,
-  fetchesNodeStates: boolean
+  fetchesNodeStates: boolean,
+  hasPrunedNodeStates = false
 ) =>
   ({
     database,
@@ -74,6 +83,10 @@ const buildWorkspace = (
     account: { id: 'account', client: { post } },
     workspace: { name: 'Synthetic' },
     fetchesNodeStates,
+    hasPrunedNodeStates,
+    role: 'owner',
+    collaborations: { getGroupRoles: () => ({}) },
+    mutations: { scheduleSync: () => {} },
     nodeCounters: { checkCountersForCreatedNode: async () => {} },
   }) as unknown as WorkspaceService;
 
@@ -237,4 +250,185 @@ it('keeps every state on a server that cannot hand one back', async () => {
     .where('id', '=', nodeId)
     .executeTakeFirstOrThrow();
   expect(JSON.parse(node.attributes)).toMatchObject({ name: 'second' });
+});
+
+it('does not undo a change it has not seen when it edits a node whose state it fetched', async () => {
+  const database = openDatabase();
+  const spaceId = generateId(IdType.Space);
+  const pageId = generateId(IdType.Page);
+
+  const space = new YDoc();
+  space.update(spaceAttributesSchema, {
+    type: 'space',
+    name: 'Space',
+    visibility: 'private',
+    collaborators: { member: 'admin' },
+  });
+
+  const page = new YDoc();
+  page.update(pageAttributesSchema, {
+    type: 'page',
+    name: 'Page',
+    avatar: 'icon-old',
+    parentId: spaceId,
+  });
+
+  // The server holds the page as it really is. A second device has already
+  // changed the icon there; this device has not been told yet.
+  const server = new YDoc(page.getState());
+  const post = vi.fn((_url: string, options: { json: { ids: string[] } }) => ({
+    json: async () => ({
+      states: options.json.ids
+        .filter((id) => id === pageId)
+        .map((id) => ({
+          id,
+          revision: '2',
+          state: encodeState(server.getState()),
+        })),
+    }),
+  }));
+
+  const nodes = new NodeService(buildWorkspace(database, post, true));
+  await migrate(database);
+
+  await nodes.syncServerNodeUpdate(
+    update(spaceId, spaceId, '1', space.getState())
+  );
+  await nodes.syncServerNodeUpdate(
+    update(pageId, spaceId, '2', page.getState())
+  );
+
+  // Nothing has changed here, so this device keeps no state for the page.
+  expect(
+    await database
+      .selectFrom('node_states')
+      .select('id')
+      .where('id', '=', pageId)
+      .execute()
+  ).toEqual([]);
+
+  server.update(pageAttributesSchema, {
+    type: 'page',
+    name: 'Page',
+    avatar: 'icon-new',
+    parentId: spaceId,
+  });
+
+  // This device changes only the title.
+  const result = await nodes.updateNode(pageId, (attributes) => ({
+    ...attributes,
+    name: 'Renamed',
+  }));
+  expect(result).toEqual('success');
+  expect(post).toHaveBeenCalled();
+
+  const mutations = await database
+    .selectFrom('mutations')
+    .selectAll()
+    .execute();
+  expect(mutations).toHaveLength(1);
+
+  // What the server will make of the change this device sent.
+  const merged = new YDoc(server.getState());
+  merged.applyUpdate(decodeState(JSON.parse(mutations[0]!.data).data));
+
+  expect(merged.getObject()).toMatchObject({
+    name: 'Renamed',
+    avatar: 'icon-new',
+  });
+});
+
+it('waits rather than guesses when the route is rolled back under a device that pruned', async () => {
+  const database = openDatabase();
+  const rootId = generateId(IdType.Space);
+  const keptId = generateId(IdType.Page);
+  const droppedId = generateId(IdType.Page);
+
+  const space = new YDoc();
+  space.update(spaceAttributesSchema, {
+    type: 'space',
+    name: 'Space',
+    visibility: 'private',
+    collaborators: { member: 'admin' },
+  });
+
+  const kept = new YDoc();
+  kept.update(pageAttributesSchema, {
+    type: 'page',
+    name: 'Edited here',
+    parentId: rootId,
+  });
+
+  const dropped = new YDoc();
+  dropped.update(pageAttributesSchema, {
+    type: 'page',
+    name: 'Changed elsewhere',
+    parentId: rootId,
+  });
+
+  // The device has dropped the states of everything it was only reading, and
+  // the server it did that against no longer answers for them.
+  const post = vi.fn();
+  const workspace = buildWorkspace(database, post, false, true);
+  const nodes = new NodeService(workspace);
+  await migrate(database);
+
+  await nodes.syncServerNodeUpdate(
+    update(rootId, rootId, '1', space.getState())
+  );
+  await nodes.syncServerNodeUpdate(
+    update(keptId, rootId, '1', kept.getState())
+  );
+  await nodes.syncServerNodeUpdate(
+    update(droppedId, rootId, '2', dropped.getState())
+  );
+
+  // A node this device has changed keeps its state, so it still edits.
+  expect(
+    await nodes.updateNode(keptId, (attributes) => ({
+      ...attributes,
+      name: 'Edited offline',
+    }))
+  ).toEqual('success');
+  const queued = await database.selectFrom('mutations').selectAll().execute();
+  expect(queued).toHaveLength(1);
+
+  // The states this device dropped are gone, so a change to one of those
+  // nodes cannot be applied. It is held for a retry, not skipped: the route
+  // may come back, and the update must not be lost in the meantime.
+  await database
+    .deleteFrom('node_states')
+    .where('id', '=', droppedId)
+    .execute();
+  const change = dropped.update(pageAttributesSchema, {
+    type: 'page',
+    name: 'Changed again',
+    parentId: rootId,
+  })!;
+  await expect(
+    nodes.syncServerNodeUpdate(update(droppedId, rootId, '3', change))
+  ).rejects.toThrow(MissingNodeStateError);
+
+  // A local edit of such a node fails rather than writing over it.
+  expect(
+    await nodes.updateNode(droppedId, (attributes) => ({
+      ...attributes,
+      name: 'Edited offline too',
+    }))
+  ).toEqual('failed');
+
+  // Nothing was asked of a server that cannot answer, and the change already
+  // queued is still waiting to be sent.
+  expect(post).not.toHaveBeenCalled();
+  expect(await database.selectFrom('mutations').selectAll().execute()).toEqual(
+    queued
+  );
+  const node = await database
+    .selectFrom('nodes')
+    .selectAll()
+    .where('id', '=', droppedId)
+    .executeTakeFirstOrThrow();
+  expect(JSON.parse(node.attributes)).toMatchObject({
+    name: 'Changed elsewhere',
+  });
 });

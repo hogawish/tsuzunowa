@@ -37,6 +37,7 @@ import {
 import { config } from '@colanode/server/lib/config';
 import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import { canSyncRoot } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import { storage } from '@colanode/server/lib/storage';
 import { jobService } from '@colanode/server/services/job-service';
@@ -784,9 +785,9 @@ export const deleteNodeFromMutation = async (
  * kept every update it was sent.
  *
  * An id is left out of the answer when the node is gone, belongs to another
- * workspace, or sits under a root the caller does not collaborate on. The
- * gate is the same one the node update stream uses: a live collaboration on
- * the node's root.
+ * workspace, or sits under a root the caller may not sync. The gate is the one
+ * the node update stream uses for a root, so nothing can be read here that the
+ * stream would not have sent.
  */
 export const readNodeStates = async (
   workspace: WorkspaceContext,
@@ -799,7 +800,7 @@ export const readNodeStates = async (
 
   const nodes = await database
     .selectFrom('nodes')
-    .select(['id', 'root_id', 'revision'])
+    .select(['id', 'root_id'])
     .where('id', 'in', uniqueIds)
     .where('workspace_id', '=', workspace.id)
     .execute();
@@ -808,22 +809,53 @@ export const readNodeStates = async (
     return [];
   }
 
+  // The gate the sync stream itself puts on a root, rather than a reading of
+  // the collaborations table of this route's own: an active user of an active
+  // workspace whose role has not been taken away, reaching the space in their
+  // own right or through a group, and a root the chat policy allows. It is
+  // asked of the live database on purpose, so a revoked access is gone from
+  // here the moment it is gone from the stream.
   const rootIds = [...new Set(nodes.map((node) => node.root_id))];
-  const collaborations = await database
-    .selectFrom('collaborations')
-    .select('node_id')
-    .where('collaborator_id', '=', workspace.user.id)
-    .where('node_id', 'in', rootIds)
-    .where('deleted_at', 'is', null)
-    .execute();
+  const allowedRootIds = new Set<string>();
+  for (const rootId of rootIds) {
+    if (await canSyncRoot(workspace.id, workspace.user.id, rootId)) {
+      allowedRootIds.add(rootId);
+    }
+  }
 
-  const allowedRootIds = new Set(collaborations.map((row) => row.node_id));
   const allowedNodes = nodes.filter((node) => allowedRootIds.has(node.root_id));
   if (allowedNodes.length === 0) {
     return [];
   }
 
-  const updates = await database
+  // The revision a state is handed out with has to describe that state, so
+  // both are read from one snapshot. Read apart, a write landing between them
+  // would give the caller a revision it has not been told everything about,
+  // and the next update would be skipped on its own revision check.
+  return database
+    .transaction()
+    .setIsolationLevel('repeatable read')
+    .setAccessMode('read only')
+    .execute(async (trx) => readStatesInSnapshot(trx, workspace, allowedNodes));
+};
+
+const readStatesInSnapshot = async (
+  trx: Transaction<DatabaseSchema>,
+  workspace: WorkspaceContext,
+  allowedNodes: { id: string; root_id: string }[]
+): Promise<NodeState[]> => {
+  const revisions = await trx
+    .selectFrom('nodes')
+    .select(['id', 'revision'])
+    .where(
+      'id',
+      'in',
+      allowedNodes.map((node) => node.id)
+    )
+    .where('workspace_id', '=', workspace.id)
+    .execute();
+
+  const updates = await trx
     .selectFrom('node_updates')
     .select(['node_id', 'data'])
     .where(
@@ -854,7 +886,7 @@ export const readNodeStates = async (
   }
 
   const states: NodeState[] = [];
-  for (const node of allowedNodes) {
+  for (const node of revisions) {
     const nodeUpdates = updatesByNode.get(node.id);
     if (!nodeUpdates || nodeUpdates.length === 0) {
       continue;

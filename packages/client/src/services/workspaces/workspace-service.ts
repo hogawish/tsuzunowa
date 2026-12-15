@@ -76,6 +76,16 @@ export class WorkspaceService {
     this.workspaceFilesCleanJobScheduleId = `workspace.files.clean.${this.account.id}.${this.workspace.workspaceId}`;
   }
 
+  private prunedNodeStates = false;
+
+  /**
+   * Whether this device has ever dropped the states it was keeping. Once it
+   * has, a state that is not here is not evidence that none exists.
+   */
+  public get hasPrunedNodeStates(): boolean {
+    return this.prunedNodeStates;
+  }
+
   /**
    * Whether this server hands a node's state back on request. Without it
    * this device keeps every state, as it did before, because nothing else
@@ -206,13 +216,16 @@ export class WorkspaceService {
    * update back needs it.
    */
   private async pruneNodeStates(): Promise<void> {
-    if (!this.fetchesNodeStates) {
-      return;
-    }
-
     const key = `${this.workspace.userId}.node-states`;
-    const pruned = await this.account.app.metadata.get('prune', key);
-    if (pruned) {
+    // Read whatever the server can do, because this outlives a server: a
+    // device that dropped its states keeps having dropped them if the route
+    // they relied on goes away again.
+    this.prunedNodeStates = !!(await this.account.app.metadata.get(
+      'prune',
+      key
+    ));
+
+    if (!this.fetchesNodeStates || this.prunedNodeStates) {
       return;
     }
 
@@ -225,6 +238,7 @@ export class WorkspaceService {
       // size is the point, so reclaim it once, here.
       await sql`vacuum`.execute(this.database);
       await this.account.app.metadata.set('prune', key, true);
+      this.prunedNodeStates = true;
     } catch (error) {
       debug(`Could not prune node states: ${error}`);
     }
