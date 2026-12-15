@@ -3,9 +3,11 @@ import { ReactNode } from 'react';
 
 import { LocalNode } from '@colanode/client/types';
 import { extractNodeRole, getIdType, IdType } from '@colanode/core';
+import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
 import { NodeContext, NodeContextValue } from '@colanode/ui/contexts/node';
 import { useChatEnabled } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useRootsSyncing } from '@colanode/ui/hooks/use-roots-syncing';
 
 const buildContextValue = (
   node: LocalNode,
@@ -42,6 +44,7 @@ export const NodeProvider = ({
 }: NodeProviderProps) => {
   const workspace = useWorkspace();
   const chatEnabled = useChatEnabled();
+  const syncing = useRootsSyncing(workspace.userId);
 
   const nodeQuery = useLiveQuery(
     (q) =>
@@ -73,14 +76,23 @@ export const NodeProvider = ({
   }
 
   if (!node) {
-    return (
-      fallback ?? (
-        <p role="status" className="p-6 text-sm text-muted-foreground">
-          This content is unavailable. Your access may have changed or it may
-          have been deleted.
-        </p>
-      )
+    // A node still on its way looks exactly like one that was deleted. While
+    // the space is being read, say it has not arrived and keep waiting: the
+    // query above renders it the moment it lands, with no reload.
+    const missing = syncing ? (
+      <div className="p-6">
+        <SyncIndicator
+          kind="loading"
+          message="This content has not arrived on this device yet."
+        />
+      </div>
+    ) : (
+      <p role="status" className="p-6 text-sm text-muted-foreground">
+        This content is unavailable. Your access may have changed or it may have
+        been deleted.
+      </p>
     );
+    return fallback ?? missing;
   }
 
   const renderNode = (parentContext: NodeContextValue | null) => {
