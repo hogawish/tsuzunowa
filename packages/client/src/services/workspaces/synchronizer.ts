@@ -41,6 +41,9 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   private consecutiveFailures = 0;
   private retryTimer: ReturnType<typeof setTimeout> | undefined;
   private blockedNotification = false;
+  // While another root is being read first, this one asks for nothing.
+  private deferred = false;
+  private drained = false;
 
   constructor(
     workspace: WorkspaceService,
@@ -158,6 +161,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     } finally {
       this.status = 'idle';
     }
+    this.drained = lastCursor === null;
     if (this.destroyed) return;
     if (this.cursor !== previousCursor) {
       this.consecutiveFailures = 0;
@@ -211,8 +215,23 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     eventBus.publish({ type: 'sync.blocked.cleared', streamId: this.id });
   }
 
+  // True once a request came back with nothing left to read.
+  public get caughtUp(): boolean {
+    return this.drained;
+  }
+
+  public defer(): void {
+    this.deferred = true;
+  }
+
+  public resume(): void {
+    if (!this.deferred) return;
+    this.deferred = false;
+    this.initConsumer();
+  }
+
   private initConsumer() {
-    if (this.destroyed) return;
+    if (this.destroyed || this.deferred) return;
     if (
       this.status === 'processing' ||
       this.status === 'blocked' ||
