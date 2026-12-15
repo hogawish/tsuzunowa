@@ -23,7 +23,10 @@ export class NodeInteractionService {
       .executeTakeFirst();
 
     if (existingNodeInteraction) {
-      if (existingNodeInteraction.revision === nodeInteraction.revision) {
+      if (
+        BigInt(existingNodeInteraction.revision) >=
+        BigInt(nodeInteraction.revision)
+      ) {
         debug(
           `Server node interaction for node ${nodeInteraction.nodeId} is already synced`
         );
@@ -45,13 +48,16 @@ export class NodeInteractionService {
         revision: nodeInteraction.revision,
       })
       .onConflict((b) =>
-        b.columns(['node_id', 'collaborator_id']).doUpdateSet({
-          last_seen_at: nodeInteraction.lastSeenAt,
-          first_seen_at: nodeInteraction.firstSeenAt,
-          last_opened_at: nodeInteraction.lastOpenedAt,
-          first_opened_at: nodeInteraction.firstOpenedAt,
-          revision: nodeInteraction.revision,
-        })
+        b
+          .columns(['node_id', 'collaborator_id'])
+          .doUpdateSet({
+            last_seen_at: nodeInteraction.lastSeenAt,
+            first_seen_at: nodeInteraction.firstSeenAt,
+            last_opened_at: nodeInteraction.lastOpenedAt,
+            first_opened_at: nodeInteraction.firstOpenedAt,
+            revision: nodeInteraction.revision,
+          })
+          .where('node_interactions.revision', '<', nodeInteraction.revision)
       )
       .executeTakeFirst();
 

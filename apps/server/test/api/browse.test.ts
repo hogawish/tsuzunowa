@@ -13,6 +13,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { browseChildrenQuery } from '@colanode/server/lib/browse';
+import { config } from '@colanode/server/lib/config';
 import { SocketConnection } from '@colanode/server/services/socket-connection';
 
 import { buildTestApp } from '../helpers/app';
@@ -442,7 +443,7 @@ it('enforces live Space, direct Page and group grants with no ancestor or cross-
   expect((await f.get()).statusCode).toBe(403);
 });
 
-it('returns only live, authorized sync root headers', async () => {
+it('returns only live, authorized sync root headers under the current chat policy', async () => {
   const f = await fixture();
   const foreign = await fixture();
   const space = generateId(IdType.Space);
@@ -511,16 +512,30 @@ it('returns only live, authorized sync root headers', async () => {
       .statusCode
   ).toBe(403);
 
-  const headers = await f.getRootHeaders();
-  expect(headers.statusCode).toBe(200);
-  expect(headers.headers['cache-control']).toBe('private, no-store');
   const spaceHeader = { id: space, kind: 'space', name: 'Visible Space' };
-  expect(headers.json()).toEqual({
+  const active = {
     items: [spaceHeader, { id: chat, kind: 'chat', name: null }].sort(
       (a, b) => a.id.localeCompare(b.id)
     ),
     nextCursor: null,
-  });
+  };
+  const previousChatPolicy = config.chat.enabled;
+  try {
+    config.chat.enabled = true;
+    const headers = await f.getRootHeaders();
+    expect(headers.statusCode).toBe(200);
+    expect(headers.headers['cache-control']).toBe('private, no-store');
+    expect(headers.json()).toEqual(active);
+    config.chat.enabled = false;
+    expect((await f.getRootHeaders()).json()).toEqual({
+      items: [spaceHeader],
+      nextCursor: null,
+    });
+    config.chat.enabled = true;
+    expect((await f.getRootHeaders()).json()).toEqual(active);
+  } finally {
+    config.chat.enabled = previousChatPolicy;
+  }
 
   await database
     .updateTable('users')

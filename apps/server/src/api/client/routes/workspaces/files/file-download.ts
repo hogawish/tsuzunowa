@@ -9,6 +9,7 @@ import {
   richTextContentSchema,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { canReadExportTree } from '@colanode/server/lib/page-export';
 import { isSharedFileBlock } from '@colanode/server/lib/page-shares';
@@ -31,6 +32,12 @@ export const fileDownloadRoute: FastifyPluginCallbackZod = (
     handler: async (request, reply) => {
       const fileId = request.params.fileId;
 
+      if (!(await canReadChatNode(request.workspace.id, fileId))) {
+        return reply.code(404).send({
+          code: ApiErrorCode.FileNotFound,
+          message: 'File not found.',
+        });
+      }
       const tree = await fetchNodeTree(fileId);
       if (tree.at(-1)?.workspace_id !== request.workspace.id) {
         return reply.code(400).send({

@@ -13,6 +13,8 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { canReadChatNode } from '@colanode/server/lib/chat-policy';
+import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import type { PageShareRole } from '@colanode/server/lib/page-shares';
@@ -127,9 +129,10 @@ export const acceptPageInvitation = async (
     const page = tree.at(-1);
     if (page?.type !== 'page' || page.id !== invitation.page_id) return null;
     const workspaceId = page.workspace_id;
+    if (!(await canReadChatNode(workspaceId, page.id))) return null;
     const workspace = await trx
       .selectFrom('workspaces')
-      .select('status')
+      .select(['status', 'kind'])
       .where('id', '=', workspaceId)
       .executeTakeFirst();
     const inviter = await trx
@@ -149,6 +152,7 @@ export const acceptPageInvitation = async (
     let member = await getMembership(trx, workspaceId, accountId);
     let joined = false;
     if (!member) {
+      if (!allowsWorkspaceInvitations(workspace.kind)) return null;
       member = await trx
         .insertInto('users')
         .values({

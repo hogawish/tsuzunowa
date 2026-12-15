@@ -12,6 +12,7 @@ import {
   SynchronizerInput,
   SynchronizerMap,
   createDebugger,
+  isChatScopedSync,
   Message,
 } from '@colanode/core';
 
@@ -21,11 +22,13 @@ const debug = createDebugger('desktop:synchronizer');
 const MAX_CONSECUTIVE_FAILURES = 5;
 
 export class Synchronizer<TInput extends SynchronizerInput> {
-  private readonly id: string;
+  private id: string;
   private readonly input: TInput;
   private readonly workspace: WorkspaceService;
   private readonly connection: AccountSocket;
-  private readonly cursorKey: string;
+  private readonly baseCursorKey: string;
+  private cursorKey: string;
+  private loadingCursor = false;
   private readonly eventLoop: EventLoop;
   private readonly eventSubscriptionId: string;
 
@@ -56,6 +59,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     this.workspace = workspace;
     this.connection = workspace.account.socket;
     this.input = input;
+    this.baseCursorKey = cursorKey;
     this.cursorKey = cursorKey;
     this.id = this.documentId ? crypto.randomUUID() : this.generateId();
     this.processor = processor;
@@ -100,7 +104,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   }
 
   public async init() {
-    this.cursor = await this.fetchCursor();
+    await this.loadCursor(this.requestedCursorKey());
     if (this.destroyed) return;
     this.initialized = true;
     this.initConsumer();
@@ -119,6 +123,8 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     if (
       this.initialized &&
       !this.destroyed &&
+      !this.loadingCursor &&
+      this.cursorKey === this.requestedCursorKey() &&
       this.status !== 'processing' &&
       this.status !== 'blocked' &&
       this.retryTimer === undefined &&
@@ -138,7 +144,8 @@ export class Synchronizer<TInput extends SynchronizerInput> {
 
     try {
       for (const item of message.items) {
-        if (this.destroyed) break;
+        if (this.destroyed || this.cursorKey !== this.requestedCursorKey())
+          break;
         if (BigInt(item.cursor) <= BigInt(lastCursor ?? this.cursor)) continue;
         await this.processor(item.data);
         lastCursor = item.cursor;
@@ -255,6 +262,12 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       return;
     }
 
+    const requestedKey = this.requestedCursorKey();
+    if (this.cursorKey !== requestedKey) {
+      if (!this.loadingCursor) void this.changeCursorScope(requestedKey);
+      return;
+    }
+
     debug(`Initializing consumer for ${this.input.type}`);
 
     const message: SynchronizerInputMessage = {
@@ -266,6 +279,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       ...(this.input.type === 'node.updates' && !this.drained
         ? { notifyCaughtUp: true as const }
         : {}),
+      chatEnabled: this.cursorKey === this.baseCursorKey,
     };
 
     const sent = this.connection.send(message);
@@ -274,7 +288,47 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     }
   }
 
-  private async fetchCursor() {
+  private requestedCursorKey(): string {
+    return isChatScopedSync(this.input) && this.connection.chatEnabled === false
+      ? `${this.baseCursorKey}.chat-disabled`
+      : this.baseCursorKey;
+  }
+
+  private async changeCursorScope(key: string): Promise<void> {
+    this.loadingCursor = true;
+    try {
+      await this.loadCursor(key);
+    } catch (error) {
+      debug(`Error loading cursor for ${this.input.type}: ${error}`);
+      console.warn(
+        `Failed to load ${this.input.type} synchronization progress.`
+      );
+      this.scheduleRetry();
+      return;
+    } finally {
+      this.loadingCursor = false;
+    }
+    this.initConsumer();
+  }
+
+  private async loadCursor(key: string): Promise<void> {
+    let cursor = await this.fetchCursor(key);
+    if (key !== this.baseCursorKey && !this.documentId) {
+      // The full stream already includes every visible item before its cursor.
+      // The reverse is unsafe because the restricted stream skipped chat rows.
+      const fullCursor = await this.fetchCursor(this.baseCursorKey);
+      if (BigInt(fullCursor) > BigInt(cursor)) cursor = fullCursor;
+    }
+    if (this.destroyed) return;
+    this.clearBlockedNotification();
+    this.consecutiveFailures = 0;
+    this.cursor = cursor;
+    if (key !== this.cursorKey) this.setCaughtUp(false);
+    this.cursorKey = key;
+    this.id = this.generateId();
+  }
+
+  private async fetchCursor(key = this.cursorKey) {
     if (this.documentId) {
       const state = await this.workspace.database
         .selectFrom('document_states')
@@ -287,7 +341,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
     const cursor = await this.workspace.database
       .selectFrom('cursors')
       .select(sql<string>`cast(value as text)`.as('value'))
-      .where('key', '=', this.cursorKey)
+      .where('key', '=', key)
       .executeTakeFirst();
 
     return cursor?.value ?? '0';
@@ -337,7 +391,10 @@ export class Synchronizer<TInput extends SynchronizerInput> {
 
     await this.workspace.database
       .deleteFrom('cursors')
-      .where('key', '=', this.cursorKey)
+      .where('key', 'in', [
+        this.baseCursorKey,
+        `${this.baseCursorKey}.chat-disabled`,
+      ])
       .execute();
   }
 
@@ -346,6 +403,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
       JSON.stringify({
         userId: this.workspace.userId,
         input: this.input,
+        cursorKey: this.cursorKey,
       })
     );
   }

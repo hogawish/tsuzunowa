@@ -152,6 +152,75 @@ it('previews hierarchy, quoted multiline CSV, record bodies and exact local imag
   expect(body).not.toContain('fetch(');
   expect(network).not.toHaveBeenCalled();
 });
+it('creates native parent IDs from a flat HTML export without moving linked pages', async () => {
+  const teamId = '11111111111111111111111111111111';
+  const guideId = '22222222222222222222222222222222';
+  const refId = '33333333333333333333333333333333';
+  const plan = previewNotionZip(
+    archive({
+      'Home.html': `<figure id="11111111-1111-1111-1111-111111111111" class="link-to-page"><a href="Team%20${teamId}.html">Team</a></figure>`,
+      [`Team ${teamId}.html`]:
+        `<figure id="${guideId}" class="link-to-page"><a href="Guide%20${guideId}.html">Guide</a></figure>` +
+        `<figure id="${teamId}" class="link-to-page"><a href="Reference%20${refId}.html">Reference</a></figure>`,
+      [`Guide ${guideId}.html`]: '<p>Guidance</p>',
+      [`Reference ${refId}.html`]: '<p>Separate page</p>',
+    })
+  );
+  const nodes = new Map<string, { id: string; parentId: string }>();
+  vi.stubGlobal('colanode', {
+    executeMutation: async (input: {
+      type: string;
+      nodeId: string;
+      attributes: { name: string; parentId: string };
+    }) => {
+      if (input.type === 'node.create') {
+        nodes.set(input.attributes.name, {
+          id: input.nodeId,
+          parentId: input.attributes.parentId,
+        });
+      }
+      return { success: true, output: {} };
+    },
+  });
+  const root = await importNotionPlan(plan, {
+    parentId: 'existing',
+    workspaceId: 'ws',
+    userId: 'user',
+  });
+  const unresolved = nodes.get('Notion — Parent unresolved');
+  expect(unresolved?.parentId).toBe(root);
+  expect(nodes.get('Home')?.parentId).toBe(unresolved?.id);
+  expect(nodes.get('Team')?.parentId).toBe(nodes.get('Home')?.id);
+  expect(nodes.get('Guide')?.parentId).toBe(nodes.get('Team')?.id);
+  expect(nodes.get('Reference')?.parentId).toBe(unresolved?.id);
+  expect(plan.warnings).toContainEqual(
+    expect.stringContaining(
+      'Notion — Parent unresolved" (2 total)'
+    )
+  );
+});
+
+it('keeps an archive root separate from an unresolved subtree', () => {
+  const plan = previewNotionZip(
+    archive({
+      'Home.html': '<p>Top level</p>',
+      'Home/Guide.html': '<p>Known child</p>',
+      'Missing parent/Unplaced.html': '<p>Parent unknown</p>',
+      'Missing parent/Unplaced/Nested.html': '<p>Keep this child</p>',
+    })
+  );
+  const items = new Map(plan.items.map((item) => [item.path, item]));
+
+  expect(items.get('Home.html')?.parent).toBeUndefined();
+  expect(items.get('Home/Guide.html')?.parent).toBe('Home.html');
+  expect(items.get('Missing parent/Unplaced.html')?.parent).toBe(
+    '#unresolved-parents'
+  );
+  expect(items.get('Missing parent/Unplaced/Nested.html')?.parent).toBe(
+    'Missing parent/Unplaced.html'
+  );
+});
+
 it('keeps the surrounding page body when an HTML export contains an inline collection table', () => {
   const plan = previewNotionZip(
     archive({

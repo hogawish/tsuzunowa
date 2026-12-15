@@ -1,6 +1,8 @@
 import { sha256 } from 'js-sha256';
 
 export * from './accounts/account-list';
+export * from './accounts/creation-capabilities';
+export * from './accounts/workspace-creation-grants';
 export * from './apps/metadata-list';
 export * from './documents/document-get';
 export * from './documents/body-search';
@@ -24,6 +26,7 @@ export * from './records/record-search';
 export * from './users/user-list';
 export * from './users/user-search';
 export * from './workspaces/workspace-list';
+export * from './workspaces/space-creation-policy';
 export * from './workspaces/workspace-browse';
 export * from './workspaces/workspace-root-headers';
 export * from './avatars/avatar-get';

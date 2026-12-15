@@ -80,6 +80,7 @@ export const workspaceUpdateRoute: FastifyPluginCallbackZod = (
 
       const output: WorkspaceOutput = {
         id: updatedWorkspace.id,
+        kind: updatedWorkspace.kind ?? undefined,
         name: updatedWorkspace.name,
         description: updatedWorkspace.description,
         avatar: updatedWorkspace.avatar,

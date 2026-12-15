@@ -4,7 +4,7 @@ import ms from 'ms';
 import { database } from '@colanode/server/data/database';
 import { JobHandler } from '@colanode/server/jobs';
 import { createLogger } from '@colanode/server/lib/logger';
-import { storage } from '@colanode/server/lib/storage';
+import { cleanUpload } from '@colanode/server/lib/storage/upload-cleanup';
 
 const logger = createLogger('server:job:cleanup');
 
@@ -126,13 +126,20 @@ const cleanUploads = async () => {
     }
 
     for (const upload of uploads) {
-      await storage.delete(upload.path);
-
-      await database
-        .deleteFrom('uploads')
-        .where('file_id', '=', upload.file_id)
-        .where('upload_id', '=', upload.upload_id)
-        .execute();
+      try {
+        await cleanUpload(upload, async (current) => {
+          if (!current.uploaded_at && current.created_at < sevenDaysAgo)
+            return true;
+          const node = await database
+            .selectFrom('nodes')
+            .select('id')
+            .where('id', '=', current.file_id)
+            .executeTakeFirst();
+          return !node;
+        });
+      } catch (error) {
+        logger.warn(error, 'Could not remove an upload during cleanup');
+      }
     }
 
     logger.debug(`Deleted ${uploads.length.toLocaleString()} uploads`);

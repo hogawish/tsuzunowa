@@ -51,6 +51,8 @@ export const serverConfigSchema = z.object({
   bodySearch: z.boolean().optional(),
   workspaceBrowse: z.boolean().optional(),
   scopedDocumentSync: z.boolean().optional(),
+  chatEnabled: z.boolean().optional(),
+  cachedNodeAccess: z.boolean().optional(),
 });
 
 export type ServerConfig = z.infer<typeof serverConfigSchema>;

@@ -35,6 +35,7 @@ import {
   DropdownMenuTrigger,
 } from '@colanode/ui/components/ui/dropdown-menu';
 import { useApp } from '@colanode/ui/contexts/app';
+import { useChatEnabled } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 interface SpaceSidebarDropdownProps {
@@ -54,6 +55,7 @@ export const SpaceSidebarDropdown = ({
 }: SpaceSidebarDropdownProps) => {
   const navigate = useNavigate({ from: '/workspace/$userId' });
   const app = useApp();
+  const chatEnabled = useChatEnabled();
   const { userId, groupRoles } = useWorkspace();
   const effectiveRole = extractNodeRole(space, userId, groupRoles);
 
@@ -117,14 +119,16 @@ export const SpaceSidebarDropdown = ({
             <StickyNote className="size-4" />
             <span>Add page</span>
           </DropdownMenuItem>
-          <DropdownMenuItem
-            onSelect={() => setOpenCreateChannel(true)}
-            disabled={!['admin', 'editor'].includes(effectiveRole ?? '')}
-            className="flex flex-row items-center gap-2 cursor-pointer"
-          >
-            <MessageCircle className="size-4" />
-            <span>Add channel</span>
-          </DropdownMenuItem>
+          {chatEnabled && (
+            <DropdownMenuItem
+              onSelect={() => setOpenCreateChannel(true)}
+              disabled={!['admin', 'editor'].includes(effectiveRole ?? '')}
+              className="flex flex-row items-center gap-2 cursor-pointer"
+            >
+              <MessageCircle className="size-4" />
+              <span>Add channel</span>
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem
             onSelect={() => setOpenCreateDatabase(true)}
             disabled={!['admin', 'editor'].includes(effectiveRole ?? '')}
@@ -193,7 +197,7 @@ export const SpaceSidebarDropdown = ({
           onClose={() => setOpenVisibility(false)}
         />
       )}
-      {openCreateChannel && (
+      {chatEnabled && openCreateChannel && (
         <ChannelCreateDialog
           spaceId={space.id}
           open={openCreateChannel}

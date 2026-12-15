@@ -1,0 +1,690 @@
+import {
+  cleanName,
+  dir,
+  localPath,
+  notionId,
+  stem,
+} from '../../packages/ui/src/lib/notion-import-html';
+
+export type CollectionRow = {
+  values: string[];
+  evidence?: CellEvidence[];
+  notionId?: string;
+};
+
+export type Collection = {
+  index: number;
+  standalone: boolean;
+  name: string;
+  ownerId?: string;
+  rows: CollectionRow[];
+  widths: (number | undefined)[];
+};
+
+type Item = {
+  path: string;
+  kind: 'page' | 'database' | 'record';
+  name?: string;
+  collections?: Collection[];
+  row?: boolean;
+};
+
+export type CsvTable<T extends Item> = {
+  path: string;
+  database: T;
+  rows: CollectionRow[];
+};
+
+export type RowBodyDifference = {
+  code: 'row-body-owner-unconfirmed' | 'row-body-csv-row-unconfirmed';
+  path: string;
+  databasePath?: string;
+};
+
+type Claim<T extends Item> = {
+  table: CsvTable<T>;
+  row: CollectionRow;
+};
+
+type Sighting<T extends Item> = {
+  source: T;
+  table: Collection;
+  row: CollectionRow;
+  csv?: CsvTable<T>;
+  hasIdentity: boolean;
+};
+
+const normalized = (value?: string) => (value ?? '').trim().normalize('NFC');
+
+function group<K, V>(index: Map<K, V[]>, key: K, value: V) {
+  const existing = index.get(key);
+  if (existing) existing.push(value);
+  else index.set(key, [value]);
+}
+
+// Keep the exported values intact. These keys are used only for matching.
+export type CellEvidence = { text: string; links?: string[]; href?: string };
+
+export function cellEvidence(cell: Element, source: string): CellEvidence {
+  const copy = cell.querySelector('br')
+    ? (cell.cloneNode(true) as Element)
+    : cell;
+  if (copy !== cell)
+    for (const br of copy.querySelectorAll('br')) br.replaceWith('\n');
+  const text = normalized(copy.textContent ?? '');
+  if (cell.querySelector('.checkbox-on')) return { text: 'Yes' };
+  if (cell.querySelector('.checkbox-off')) return { text: 'No' };
+  const children = Array.from(cell.children);
+  if (
+    children.length &&
+    children.every((child) =>
+      child.matches('span.selected-value,span.user,span.person')
+    )
+  )
+    return {
+      text: children
+        .map((child) => normalized(child.textContent ?? ''))
+        .join(', '),
+    };
+  const anchors = Array.from(cell.querySelectorAll('a[href]'));
+  const href =
+    anchors.length === 1 && normalized(anchors[0]!.textContent ?? '') === text
+      ? (anchors[0]!.getAttribute('href') ?? undefined)
+      : undefined;
+  const links = anchors.map((link) => {
+    const href = link.getAttribute('href')!;
+    const path = localPath(source, href);
+    return path && /\.html?$/i.test(path) ? notionId(stem(path)) : undefined;
+  });
+  return links.length && links.every((id): id is string => !!id)
+    ? { text, href, links: links.sort() }
+    : { text, href };
+}
+
+// Compare IDs only within an already identified view. Published exports can
+// use a custom HTTPS host. These URLs are never fetched or used as parents.
+function urlPageId(value: string) {
+  if (!/^https:\/\//i.test(value)) return;
+  try {
+    const url = new URL(value);
+    return notionId(decodeURIComponent(url.pathname).replace(/\/$/, ''));
+  } catch {
+    return;
+  }
+}
+
+function csvLinks(text: string) {
+  const links = text.split(/,\s*/).map((part) => {
+    const href = part.match(/\(([^()]*)\)$/)?.[1] ?? part;
+    if (/^https:/i.test(href)) return urlPageId(href);
+    try {
+      const path = decodeURIComponent(href);
+      if (/\.html?$/i.test(path)) return notionId(stem(path));
+    } catch {
+      return;
+    }
+  });
+  return links.every(Boolean) ? links.sort() : undefined;
+}
+
+function matchesCell(csv: string, cell: CellEvidence) {
+  const links = cell.links && csvLinks(csv);
+  if (links) return JSON.stringify(links) === JSON.stringify(cell.links);
+  if (cell.links && (!csv || /\.html?|https:\/\//i.test(csv))) return false;
+  if (cell.href && /^https?:/i.test(cell.href) && /^https?:/i.test(csv))
+    return cell.href === csv;
+  return cell.text.replace(/\r\n?/g, '\n') === csv.replace(/\r\n?/g, '\n');
+}
+
+// Compare every visible CSV column, even when a view hides or reorders fields.
+// Never break a tie using row order or a title alone.
+function indexCsvRows(rows: CollectionRow[]) {
+  const columns = (rows[0]?.values ?? []).map(normalized);
+  const named = new Map<string, CollectionRow[]>();
+  for (const row of rows.slice(1)) group(named, normalized(row.values[0]), row);
+  return (
+    table: Collection,
+    row: CollectionRow,
+    folderRow?: CollectionRow,
+    linkedBody?: (href: string) => boolean
+  ) => {
+    const visible = (table.rows[0]?.values ?? []).map(normalized);
+    if (
+      columns.some((column) => !column) ||
+      !columns[0] ||
+      columns[0] === 'Body page' ||
+      new Set(columns).size !== columns.length ||
+      new Set(visible).size !== visible.length
+    )
+      return;
+    const title = visible.indexOf(columns[0]);
+    const evidence = row.evidence;
+    if (title < 0 || !evidence) return;
+    const name = normalized(row.values[title]);
+    if (!name) return;
+    const fields = visible.flatMap((column, i) => {
+      const index = columns.indexOf(column);
+      if (index <= 0 || !column || column === 'Body page') return [];
+      return [
+        {
+          index,
+          cell: evidence[i]!,
+        },
+      ];
+    });
+    if (!fields.some(({ cell }) => cell.text || cell.links?.length)) {
+      const candidates = named.get(name);
+      if (
+        !folderRow ||
+        candidates?.length !== 1 ||
+        candidates[0] !== folderRow ||
+        !evidence[title]?.href ||
+        !linkedBody?.(evidence[title]!.href!)
+      )
+        return;
+    }
+    let match: CollectionRow | undefined;
+    for (const candidate of named.get(name) ?? []) {
+      if (
+        !fields.every(
+          ({ index, cell }) =>
+            candidate.values[index] === undefined ||
+            matchesCell(normalized(candidate.values[index]), cell)
+        )
+      )
+        continue;
+      // A shorter CSV row might also match. Its missing cells cannot break a tie.
+      if (
+        match ||
+        fields.some(({ index }) => candidate.values[index] === undefined)
+      )
+        return;
+      match = candidate;
+    }
+    return match;
+  };
+}
+
+type FolderIndex<T extends Item> = {
+  exact: ReadonlyMap<string, T | null>;
+  shortened: ReadonlyMap<string, T | null>;
+};
+
+export function folderIndex<T extends Item>(
+  items: ReadonlyMap<string, T>
+): FolderIndex<T> {
+  const exact = new Map<string, T | null>();
+  const shortened = new Map<string, T | null>();
+  for (const item of items.values()) {
+    const full = stem(item.path);
+    exact.set(full, exact.has(full) ? null : item);
+    const short = shortStem(item.path);
+    if (short !== full)
+      shortened.set(short, shortened.has(short) ? null : item);
+  }
+  return { exact, shortened };
+}
+function shortStem(path: string) {
+  const base = stem(path);
+  return /\.csv$/i.test(path)
+    ? base.replace(/ [a-f\d]{32}(?:_all)?$/i, '')
+    : base.replace(/ [a-f\d]{32}$/i, '');
+}
+
+export function selectRowBodies<T extends Item>(
+  items: ReadonlyMap<string, T>,
+  csvTables: CsvTable<T>[],
+  childPaths: ReadonlyMap<string, readonly string[]>,
+  resolve: (source: string, reference: string) => T | null | undefined,
+  folders: FolderIndex<T>,
+  // Off by default: a title alone is not evidence. An operator who knows
+  // the archive lost its row identities can turn it on for that migration.
+  pairByTitle = false,
+  resolveApiRow?: (
+    body: T,
+    difference: RowBodyDifference
+  ) => Claim<T> | null | undefined
+) {
+  const linked = new Set<string>();
+  for (const targets of childPaths.values())
+    for (const target of targets) linked.add(target);
+  const folderBodies = new Map<string, T[]>();
+  const csvById = new Map<string, CsvTable<T> | null>();
+  const childrenOf = new Map<string, string[]>();
+  for (const item of items.values()) {
+    if (item.kind === 'page')
+      group(folderBodies, dir(item.path) + '\0' + cleanName(item.path), item);
+  }
+  for (const [parent, children] of childPaths) {
+    if (items.get(parent)?.kind !== 'page') continue;
+    for (const child of children)
+      if (child !== parent) group(childrenOf, child, parent);
+  }
+  for (const table of csvTables) {
+    const id = notionId(stem(table.path).replace(/_all$/i, ''));
+    if (id) csvById.set(id, csvById.has(id) ? null : table);
+  }
+
+  const candidates = new Map<T, Claim<T>[]>();
+  const mismatched = new Map<T, CsvTable<T>[]>();
+  const sightings = new Map<T, Sighting<T>[]>();
+  const contested = new Set<T>();
+  const pageFor = (source: string, reference?: string) => {
+    const item = reference ? resolve(source, reference) : undefined;
+    return item?.kind === 'page' ? item : undefined;
+  };
+  const htmlTarget = (
+    source: string,
+    table: Collection,
+    row: CollectionRow,
+    titleColumn = 0
+  ) => {
+    const explicit = table.rows[0]?.values.indexOf('Body page') ?? -1;
+    const options = [
+      ...new Set(
+        [
+          pageFor(source, row.evidence?.[titleColumn]?.href),
+          pageFor(source, row.evidence?.[explicit] && row.values[explicit]),
+          pageFor(source, row.notionId),
+        ].filter((item): item is T => !!item)
+      ),
+    ];
+    if (
+      options.length > 1 ||
+      (options[0] &&
+        row.notionId &&
+        notionId(stem(options[0].path)) !== row.notionId)
+    ) {
+      for (const item of options) contested.add(item);
+      return;
+    }
+    return options[0];
+  };
+
+  const inferred = new Map<T, Claim<T>>();
+  for (const table of csvTables) {
+    const { path, database, rows } = table;
+    const columns = rows[0]?.values ?? [];
+    const bodyColumn = columns.indexOf('Body page');
+    const companion = database.collections?.find(
+      (view) =>
+        view.standalone &&
+        !!columns[0] &&
+        view.rows[0]?.values[0] === columns[0]
+    );
+    const named = new Map<string, CollectionRow[]>();
+    const names = new Map<string, number>();
+    for (const row of companion?.rows.slice(1) ?? [])
+      group(named, normalized(row.values[0]), row);
+    for (const row of rows.slice(1)) {
+      const name = normalized(row.values[0]);
+      names.set(name, (names.get(name) ?? 0) + 1);
+    }
+    for (const row of rows.slice(1)) {
+      const name = normalized(row.values[0]);
+      const inFolder = folderBodies.get(stem(path) + '/\0' + name);
+      const folderBody = inFolder?.length === 1 ? inFolder[0] : undefined;
+      const namedRows = named.get(name);
+      const companionRow =
+        companion && name && names.get(name) === 1 && namedRows?.length === 1
+          ? namedRows[0]
+          : undefined;
+      const explicit = row.values[bodyColumn];
+      const short = shortStem(path);
+      if (
+        !explicit &&
+        !inFolder &&
+        !namedRows &&
+        name &&
+        names.get(name) === 1 &&
+        short !== stem(path) &&
+        !folders.exact.has(short) &&
+        folders.shortened.get(short) === database
+      ) {
+        const group = folderBodies.get(short + '/\0' + name);
+        const body = group?.length === 1 ? group[0] : undefined;
+        if (
+          body &&
+          !linked.has(body.path) &&
+          !body.collections?.some((view) => view.standalone)
+        )
+          inferred.set(body, { table, row });
+      }
+      const reference = explicit
+        ? pageFor(path, explicit)
+        : companion && companionRow
+          ? htmlTarget(database.path, companion, companionRow)
+          : undefined;
+      if (reference && folderBody && reference !== folderBody) {
+        contested.add(reference);
+        contested.add(folderBody);
+        continue;
+      }
+      const matched = reference ?? folderBody;
+      if (!explicit && reference && companion && companionRow?.evidence) {
+        const visible = (companion.rows[0]?.values ?? []).map(normalized);
+        const disagrees = columns.some((column, index) => {
+          const name = normalized(column);
+          const position = visible.indexOf(name);
+          return (
+            name !== 'Body page' &&
+            position >= 0 &&
+            position === visible.lastIndexOf(name) &&
+            (row.values[index] === undefined ||
+              !matchesCell(
+                normalized(row.values[index]),
+                companionRow.evidence![position]!
+              ))
+          );
+        });
+        if (disagrees) {
+          group(mismatched, reference, table);
+          continue;
+        }
+      }
+      if (!explicit && reference && !companionRow?.evidence && !folderBody) {
+        group(mismatched, reference, table);
+        continue;
+      }
+      if (matched) group(candidates, matched, { table, row });
+    }
+  }
+
+  for (const source of items.values()) {
+    if (source.kind !== 'page') continue;
+    for (const table of source.collections ?? []) {
+      const csv = table.ownerId
+        ? (csvById.get(table.ownerId) ?? undefined)
+        : undefined;
+      for (const row of table.rows.slice(1)) {
+        const name = csv?.rows[0]?.values[0];
+        const titleColumn = name
+          ? table.rows[0]!.values.map(normalized).indexOf(normalized(name))
+          : 0;
+        const body = htmlTarget(source.path, table, row, titleColumn);
+        if (!body) continue;
+        if (body === source || source.path.startsWith(stem(body.path) + '/')) {
+          contested.add(body);
+          continue;
+        }
+        if (table.ownerId && csvById.get(table.ownerId) === null)
+          contested.add(body);
+        group(sightings, body, {
+          source,
+          table,
+          row,
+          csv,
+          hasIdentity: !!row.notionId,
+        });
+      }
+    }
+  }
+
+  const csvIndexes = new Map<CsvTable<T>, ReturnType<typeof indexCsvRows>>();
+  const assignments = new Map<
+    T,
+    { row: CollectionRow; parent: string; csv?: CsvTable<T> }
+  >();
+  const held = new Map<string, RowBodyDifference>();
+  const defer = (body: T, csv?: CsvTable<T>) => {
+    held.set(body.path, {
+      code: csv ? 'row-body-csv-row-unconfirmed' : 'row-body-owner-unconfirmed',
+      path: body.path,
+      ...(csv && { databasePath: csv.database.path }),
+    });
+  };
+  const structuralAgrees = (body: T, proposed: string) =>
+    (childrenOf.get(body.path) ?? []).every((parent) => parent === proposed);
+  for (const body of new Set([
+    ...candidates.keys(),
+    ...mismatched.keys(),
+    ...sightings.keys(),
+    ...contested,
+  ])) {
+    const csvClaims = candidates.get(body) ?? [];
+    const observed = sightings.get(body) ?? [];
+    const owners = new Set([
+      ...csvClaims.map(({ table }) => table),
+      ...(mismatched.get(body) ?? []),
+    ]);
+    for (const view of observed)
+      if (view.hasIdentity && view.csv) owners.add(view.csv);
+    if (owners.size === 1) {
+      const owner = [...owners][0]!;
+      if (
+        contested.has(body) ||
+        !structuralAgrees(body, owner.database.path) ||
+        observed.some((view) => !view.hasIdentity)
+      ) {
+        defer(body);
+        continue;
+      }
+      const ownedViews = observed.filter(
+        (view) => view.csv === owner && view.hasIdentity
+      );
+      if (
+        !csvClaims.length &&
+        new Set(ownedViews.map(({ table }) => table)).size > 1
+      ) {
+        defer(body);
+        continue;
+      }
+      if (mismatched.has(body)) {
+        defer(body, owner);
+        continue;
+      }
+      let lookup = csvIndexes.get(owner);
+      if (!lookup) {
+        lookup = indexCsvRows(owner.rows);
+        csvIndexes.set(owner, lookup);
+      }
+      const matched = new Set(csvClaims.map(({ row }) => row));
+      for (const view of ownedViews) {
+        // With no populated supporting field, require the folder claim
+        // and a title link to the same identified body as the row ID.
+        const folder = inferred.get(body);
+        const row = lookup(
+          view.table,
+          view.row,
+          folder?.table === owner &&
+            observed.length === 1 &&
+            view.row.notionId === notionId(stem(body.path))
+            ? folder.row
+            : undefined,
+          (href) => localPath(view.source.path, href) === body.path
+        );
+        if (row) matched.add(row);
+      }
+      if (matched.size !== 1) {
+        defer(body, owner);
+        continue;
+      }
+      assignments.set(body, {
+        row: [...matched][0]!,
+        parent: owner.database.path,
+        csv: owner,
+      });
+    } else if (
+      owners.size === 0 &&
+      !contested.has(body) &&
+      observed.length === 1 &&
+      (observed[0]!.hasIdentity || observed[0]!.table.standalone) &&
+      structuralAgrees(body, observed[0]!.source.path)
+    ) {
+      const { row, source } = observed[0]!;
+      assignments.set(body, { row, parent: source.path });
+    } else {
+      defer(body);
+    }
+  }
+
+  // A shortened folder may only fill an unclaimed row. A weak match
+  // must not cancel an assignment already supported by a view or link.
+  const reserved = new Set([...assignments.values()].map(({ row }) => row));
+  for (const [body, claim] of inferred) {
+    if (
+      reserved.has(claim.row) ||
+      candidates.has(body) ||
+      mismatched.has(body) ||
+      sightings.has(body) ||
+      contested.has(body)
+    )
+      continue;
+    assignments.set(body, {
+      row: claim.row,
+      parent: claim.table.database.path,
+      csv: claim.table,
+    });
+  }
+  for (const body of items.values()) {
+    if (
+      body.kind === 'page' &&
+      body.row &&
+      !assignments.has(body) &&
+      !held.has(body.path)
+    )
+      defer(body);
+  }
+  const claimedRows = new Set([...assignments.values()].map(({ row }) => row));
+  const apiBound: T[] = [];
+  const checkedByApi = new Set<string>();
+  for (const [path, difference] of resolveApiRow ? held : []) {
+    const body = items.get(path);
+    if (!body || !resolveApiRow) continue;
+    const claim = resolveApiRow(body, difference);
+    if (claim !== undefined) checkedByApi.add(path);
+    if (
+      !claim ||
+      claimedRows.has(claim.row) ||
+      !structuralAgrees(body, claim.table.database.path)
+    )
+      continue;
+    assignments.set(body, {
+      row: claim.row,
+      parent: claim.table.database.path,
+      csv: claim.table,
+    });
+    claimedRows.add(claim.row);
+    held.delete(path);
+    apiBound.push(body);
+  }
+  // A title is the weakest evidence there is, so it may only fill a row of
+  // the database the archive already named as this body's owner, and only
+  // when exactly one unclaimed row and one waiting body carry that title.
+  // Anything repeated stays apart: a wrong row would also give the body the
+  // wrong field values, which is worse than leaving the page where it is.
+  const titled: T[] = [];
+  const tableOf = new Map(
+    csvTables.map((table) => [table.database.path, table])
+  );
+  const waiting = new Map<string, T[]>();
+  for (const [path, difference] of pairByTitle ? held : []) {
+    const body = items.get(path);
+    if (checkedByApi.has(path) || !difference.databasePath || !body?.name)
+      continue;
+    if (contested.has(body) || mismatched.has(body)) continue;
+    group(waiting, difference.databasePath + '\0' + body.name, body);
+  }
+  for (const [key, named] of waiting) {
+    const body = named.length === 1 ? named[0]! : undefined;
+    const table = tableOf.get(key.slice(0, key.indexOf('\0')));
+    if (!body || !table) continue;
+    const rows = table.rows
+      .slice(1)
+      .filter((row) => row.values[0] === body.name && !claimedRows.has(row));
+    if (rows.length !== 1) continue;
+    assignments.set(body, {
+      row: rows[0]!,
+      parent: table.database.path,
+      csv: table,
+    });
+    claimedRows.add(rows[0]!);
+    held.delete(body.path);
+    titled.push(body);
+  }
+  const assignedByRow = new Map<CollectionRow, T[]>();
+  for (const [body, { row }] of assignments) group(assignedByRow, row, body);
+  for (const assigned of assignedByRow.values()) {
+    if (assigned.length < 2) continue;
+    for (const body of assigned) {
+      defer(body, assignments.get(body)?.csv);
+      assignments.delete(body);
+    }
+  }
+
+  function parentOf(path: string) {
+    const item = items.get(path);
+    const attached = item && assignments.get(item);
+    if (attached) return attached.parent;
+    const structural = childrenOf.get(path);
+    if (structural?.length === 1) return structural[0];
+    const owner = exactFolderParent(path, folders);
+    if (owner?.kind !== 'database') return owner?.path;
+  }
+  const cyclic = cyclicPaths(
+    Array.from(assignments.keys(), (body) => body.path),
+    parentOf
+  );
+  const bodies = new Map<CollectionRow, T>();
+  const references = new Map<CollectionRow, string>();
+  for (const [body, assignment] of assignments) {
+    if (cyclic.has(body.path)) {
+      defer(body);
+      continue;
+    }
+    bodies.set(assignment.row, body);
+    for (const view of sightings.get(body) ?? []) {
+      if (view.hasIdentity && view.row !== assignment.row)
+        references.set(view.row, body.path);
+    }
+  }
+  return {
+    bodies,
+    references,
+    titled: titled.filter((body) => !cyclic.has(body.path)).length,
+    notionBound: apiBound.filter(
+      (body) => assignments.has(body) && !cyclic.has(body.path)
+    ).length,
+    differences: [...held.values()].sort((a, b) =>
+      a.path.localeCompare(b.path)
+    ),
+  };
+}
+
+export function cyclicPaths(
+  paths: Iterable<string>,
+  parentOf: (path: string) => string | undefined
+) {
+  const checked = new Set<string>();
+  const cyclic = new Set<string>();
+  for (const first of paths) {
+    const chain = new Map<string, number>();
+    let path: string | undefined = first;
+    while (path && !checked.has(path) && !chain.has(path)) {
+      chain.set(path, chain.size);
+      path = parentOf(path);
+    }
+    if (path && chain.has(path)) {
+      const start = chain.get(path)!;
+      for (const [entry, index] of chain) if (index >= start) cyclic.add(entry);
+    }
+    for (const entry of chain.keys()) checked.add(entry);
+  }
+  return cyclic;
+}
+
+export function exactFolderParent<T extends Item>(
+  path: string,
+  folders: FolderIndex<T>
+) {
+  for (let prefix = dir(path); prefix; prefix = dir(prefix.slice(0, -1))) {
+    const key = prefix.slice(0, -1);
+    // A closer ambiguous or ID-less folder must not be skipped for a distant ancestor.
+    if (folders.exact.has(key)) {
+      const owner = folders.exact.get(key);
+      return owner?.path === path ? undefined : owner;
+    }
+    if (folders.shortened.has(key))
+      return folders.shortened.get(key) === null ? null : undefined;
+  }
+}

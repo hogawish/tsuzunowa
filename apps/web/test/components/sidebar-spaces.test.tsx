@@ -51,6 +51,9 @@ vi.mock('@colanode/ui/contexts/workspace', () => ({
 vi.mock('@colanode/ui/contexts/app', () => ({
   useApp: () => ({ type: fixture.appType }),
 }));
+vi.mock('@colanode/ui/hooks/use-query', () => ({
+  useQuery: () => ({ data: false }),
+}));
 vi.mock(
   '@colanode/ui/components/layouts/sidebars/sidebar-shared-pages',
   () => ({

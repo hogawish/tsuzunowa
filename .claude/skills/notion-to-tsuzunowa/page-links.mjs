@@ -200,13 +200,44 @@ function relativeTarget(from, href) {
   }
 }
 
-export function verifyPageLinks(plan, rootId, nodes, references) {
+export function verifyPageLinks(plan, rootId, nodes, references, hierarchy) {
   const mapped = new Map();
-  for (const item of [...plan.pages].sort((a, b) => a.file.split('/').length - b.file.split('/').length)) {
-    const parent = item.parent ? mapped.get(item.parent) : rootId;
-    if (!parent) continue;
-    const matches = nodes.filter((node) => node.parent === parent && node.name === item.title);
-    if (matches.length === 1) mapped.set(item.file, matches[0].id);
+  if (hierarchy) {
+    const paths = new Map(hierarchy.map((item) => [item.file, item]));
+    const stems = new Map();
+    const byParent = new Map();
+    for (const item of hierarchy) {
+      const key = stem(item.file);
+      stems.set(key, stems.has(key) ? null : item.file);
+    }
+    for (const node of nodes) {
+      const siblings = byParent.get(node.parent) ?? new Map();
+      siblings.set(node.name, siblings.has(node.name) ? null : node.id);
+      byParent.set(node.parent, siblings);
+    }
+    const resolved = new Map();
+    const resolve = (file) => {
+      if (resolved.has(file)) return resolved.get(file);
+      const item = paths.get(file);
+      if (!item) return null;
+      resolved.set(file, null);
+      const parent = item.parent ? resolve(item.parent) : rootId;
+      const id = parent ? byParent.get(parent)?.get(item.title) : null;
+      resolved.set(file, id);
+      return id;
+    };
+    for (const { file } of plan.pages) {
+      const actual = paths.has(file) ? file : stems.get(stem(file));
+      const id = actual && resolve(actual);
+      if (id) mapped.set(file, id);
+    }
+  } else {
+    for (const item of [...plan.pages].sort((a, b) => a.file.split('/').length - b.file.split('/').length)) {
+      const parent = item.parent ? mapped.get(item.parent) : rootId;
+      if (!parent) continue;
+      const matches = nodes.filter((node) => node.parent === parent && node.name === item.title);
+      if (matches.length === 1) mapped.set(item.file, matches[0].id);
+    }
   }
   const edges = new Map();
   const key = (from, to) => from + '/' + to;

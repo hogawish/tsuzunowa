@@ -56,14 +56,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function loadWorker() {
+async function loadWorker({ supportsDiagnostics = false } = {}) {
   const messages: Array<Record<string, unknown>> = [];
   const publish = vi.fn();
   let receive!: (message: { data: Record<string, unknown> }) => void;
   let takeOwnership!: () => Promise<void>;
+  let receiveDiagnostics:
+    | ((event: { data: { type: string } }) => void)
+    | undefined;
   vi.stubGlobal('self', {
     location: { hostname: '127.0.0.1' },
     postMessage: publish,
+    ...(supportsDiagnostics && {
+      addEventListener: (
+        _type: string,
+        callback: typeof receiveDiagnostics
+      ) => {
+        receiveDiagnostics = callback;
+      },
+      removeEventListener: () => {
+        receiveDiagnostics = undefined;
+      },
+    }),
   });
   vi.stubGlobal('navigator', {
     userAgent: 'test',
@@ -87,8 +101,58 @@ async function loadWorker() {
   );
   await import('@colanode/web/workers/dedicated');
   const api = mocks.expose.mock.calls[0]![0] as ColanodeWorkerApi;
-  return { api, messages, publish, receive, takeOwnership };
+  return {
+    api,
+    messages,
+    publish,
+    receive,
+    takeOwnership,
+    enableDiagnostics: () => {
+      receiveDiagnostics?.({ data: { type: 'tsuzunowa:diagnostics-enable' } });
+    },
+  };
 }
+
+it('sends the original startup stage times after diagnostics are enabled', async () => {
+  const worker = await loadWorker({ supportsDiagnostics: true });
+  const initialized = worker.api.init();
+  void worker.takeOwnership();
+  await expect(initialized).resolves.toBe('success');
+  const enabledAt = performance.timeOrigin + performance.now();
+  worker.enableDiagnostics();
+  worker.enableDiagnostics();
+
+  const diagnostics = worker.publish.mock.calls.map(([message]) => message);
+  expect(diagnostics).toEqual(
+    [
+      'lock-requested',
+      'lock-acquired',
+      'bootstrap-start',
+      'bootstrap-end',
+      'migrate-start',
+      'migrate-end',
+      'init-start',
+      'init-end',
+      'ready',
+    ].map((stage) => ({
+      type: 'tsuzunowa:diagnostics',
+      stage,
+      at: expect.any(Number),
+    }))
+  );
+  for (const { at } of diagnostics) {
+    expect(at).toBeGreaterThanOrEqual(performance.timeOrigin);
+    expect(at).toBeLessThanOrEqual(enabledAt);
+  }
+});
+
+it('does not publish startup diagnostics without an enable message', async () => {
+  const worker = await loadWorker({ supportsDiagnostics: true });
+  const initialized = worker.api.init();
+  void worker.takeOwnership();
+  await expect(initialized).resolves.toBe('success');
+  expect(worker.publish).not.toHaveBeenCalled();
+});
 
 it('settles startup requests and asks the parent to terminate failed ownership', async () => {
   mocks.initialize.mockRejectedValueOnce(

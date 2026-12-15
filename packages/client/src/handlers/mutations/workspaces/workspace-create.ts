@@ -31,6 +31,7 @@ export class WorkspaceCreateMutationHandler implements MutationHandler<Workspace
 
     try {
       const body: WorkspaceCreateInput = {
+        kind: input.kind,
         name: input.name,
         description: input.description,
         avatar: input.avatar,

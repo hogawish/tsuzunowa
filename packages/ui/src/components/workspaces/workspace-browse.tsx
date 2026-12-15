@@ -15,14 +15,16 @@ import {
   usePublishPageSync,
 } from '@colanode/ui/contexts/active-page-sync';
 import { useApp } from '@colanode/ui/contexts/app';
+import { useServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useQuery } from '@colanode/ui/hooks/use-query';
 
 const useBrowseRead = (input: WorkspaceBrowseQueryInput) => {
   const online = useOnline();
   const { workspaceId, accountId } = useWorkspace();
+  const serverChatEnabled = useServer().attributes?.chatEnabled;
   const query = useQuery(
-    { ...input, offline: !online },
+    { ...input, offline: !online, serverChatEnabled },
     { gcTime: 0, retry: false, refetchOnWindowFocus: true }
   );
   const refetch = query.refetch;
@@ -301,6 +303,7 @@ const BrowseDocument = ({
 }) => {
   const { userId } = useWorkspace();
   const online = useOnline();
+  const managedServer = useServer().attributes?.chatEnabled !== undefined;
   const [pinOverride, setPinOverride] = useState<boolean>();
   const [pinError, setPinError] = useState<string>();
   const [savingPin, setSavingPin] = useState(false);
@@ -331,6 +334,7 @@ const BrowseDocument = ({
       />
     );
   const pinned = pinOverride ?? query.data.pinned;
+  const canPin = query.data.body.offlineAllowed ?? !managedServer;
   const changePin = async () => {
     setSavingPin(true);
     setPinError(undefined);
@@ -351,14 +355,18 @@ const BrowseDocument = ({
   };
   return (
     <>
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={savingPin}
-        onClick={() => void changePin()}
-      >
-        {pinned ? 'Unpin offline copy' : 'Keep offline'}
-      </Button>
+      {canPin ? (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={savingPin}
+          onClick={() => void changePin()}
+        >
+          {pinned ? 'Unpin offline copy' : 'Keep offline'}
+        </Button>
+      ) : (
+        <p role="status">Available while connected.</p>
+      )}
       {!online && <p role="status">Showing the last saved offline copy.</p>}
       {pinError && <p role="status">{pinError}</p>}
       <SharedPageDocument pageId={nodeId} content={query.data.body.content} />

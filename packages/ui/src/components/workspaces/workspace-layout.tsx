@@ -6,12 +6,14 @@ import { WorkspaceBrowseHeader } from '@colanode/ui/components/workspaces/worksp
 import { WorkspaceSyncStatus } from '@colanode/ui/components/workspaces/workspace-sync-status';
 import { ActivePageSyncProvider } from '@colanode/ui/contexts/active-page-sync';
 import { useApp } from '@colanode/ui/contexts/app';
+import { useServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useIsMobile } from '@colanode/ui/hooks/use-is-mobile';
 
 export const WorkspaceLayout = () => {
   const isMobile = useIsMobile();
   const { readOnDemand, userId } = useWorkspace();
+  const chatPolicy = useServer().attributes?.chatEnabled;
   const isWeb = useApp().type === 'web';
 
   if (readOnDemand) {
@@ -19,7 +21,10 @@ export const WorkspaceLayout = () => {
       <ActivePageSyncProvider key={userId}>
         <div className="flex h-full min-h-0 w-full flex-col">
           <WorkspaceBrowseHeader />
-          <section className="min-h-0 flex-1 overflow-y-auto">
+          <section
+            key={String(chatPolicy)}
+            className="min-h-0 flex-1 overflow-y-auto"
+          >
             <Outlet />
           </section>
         </div>

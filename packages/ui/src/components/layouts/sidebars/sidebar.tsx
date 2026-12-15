@@ -6,11 +6,15 @@ import { SidebarMenu } from '@colanode/ui/components/layouts/sidebars/sidebar-me
 import { SidebarSettings } from '@colanode/ui/components/layouts/sidebars/sidebar-settings';
 import { SidebarSpaces } from '@colanode/ui/components/layouts/sidebars/sidebar-spaces';
 import { useApp } from '@colanode/ui/contexts/app';
+import { useChatEnabled } from '@colanode/ui/contexts/server';
 import { cn } from '@colanode/ui/lib/utils';
 
 export const Sidebar = () => {
   const app = useApp();
-  const [menu, setMenu] = useState<SidebarMenuType>('spaces');
+  const chatEnabled = useChatEnabled();
+  const [selectedMenu, setMenu] = useState<SidebarMenuType>('spaces');
+  const menu =
+    !chatEnabled && selectedMenu === 'chats' ? 'spaces' : selectedMenu;
 
   return (
     <div

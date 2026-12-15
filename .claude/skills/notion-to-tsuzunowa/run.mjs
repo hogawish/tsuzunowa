@@ -6,6 +6,7 @@ import path from 'node:path';
 import { chromium } from 'playwright';
 import { preparePageLinks, verifyPageLinks } from './page-links.mjs';
 import { recordMigration } from './ledger.mjs';
+import { writeMigrationReport } from './migration-report.mjs';
 import { comparePages } from './visual.mjs';
 
 const [action, configPath] = process.argv.slice(2);
@@ -103,7 +104,9 @@ try {
     const importButton = dialog.getByRole('button', { name: 'Import as new pages' });
     await importButton.or(dialog.getByRole('alert')).first().waitFor();
     if (await dialog.getByRole('alert').count()) throw new Error('The existing importer rejected the ZIP');
-    const countsText = await dialog.locator('p').filter({ hasText: /\d+ pages · \d+ databases/ }).innerText();
+    const overview = dialog.locator('p').filter({ hasText: /\d+ pages · \d+ databases/ });
+    const countsText = await overview.innerText();
+    const hierarchy = JSON.parse((await overview.getAttribute('data-notion-import-hierarchy')) ?? 'null');
     const [, pages, databases, rows, images, other = 0] = countsText.match(
       /(\d+) pages · (\d+) databases · (\d+) rows · (\d+) images(?: · (\d+) attachments)?/
     );
@@ -113,11 +116,14 @@ try {
       warningSample: warnings.slice(0, 2).map((text) => text.slice(0, 160)),
       pageLinks: { expected: prepared.plan.links.length, outsideZip: prepared.plan.unresolved.length } };
     if (action === 'plan') {
-      await writeJson(planFile, { selection, counts, warnings, linkPlan: prepared.plan });
+      const plan = { selection, counts, warnings, linkPlan: prepared.plan, ...(hierarchy && { hierarchy }) };
+      await writeJson(planFile, plan);
+      await reportZipMigration(plan);
       console.log(JSON.stringify(summary));
     } else {
       assert.deepEqual(counts, priorPlan.counts, 'Import preview differs from the plan');
       assert.deepEqual(warnings, priorPlan.warnings, 'Import warnings differ from the plan');
+      if (priorPlan.hierarchy) assert.deepEqual(hierarchy, priorPlan.hierarchy, 'Import hierarchy differs from the plan');
       // A pending receipt prevents duplicate writes after an ambiguous interruption.
       await writeJson(receiptFile, { selection, state: 'pending' }, { flag: 'wx' });
       await importButton.click();
@@ -141,19 +147,58 @@ try {
   await browser.close();
 }
 
+async function reportZipMigration(plan, verification) {
+  const mapping = verification?.mapping;
+  const sourceUrls = new Map(plan.linkPlan.pages.map(({ file, sourceUrl }) => [file, sourceUrl]));
+  function difference(code, file) {
+    const id = mapping?.get(file);
+    return {
+      code,
+      source: { path: file, url: sourceUrls.get(file) ?? undefined },
+      destination: id ? { id, url: web + '/' + workspaceId + '/' + id } : undefined,
+    };
+  }
+  const summary = verification?.summary;
+  const { pages, databases, rows, attachments } = summary?.counts ?? plan.counts;
+  const missing = verification?.missing ?? [];
+  const checks = [
+    ...(summary?.countsMatch === false ? [{ code: 'incomplete-readback' }] : []),
+    ...(summary?.danglingInternalLinks ? [{ code: 'dangling-link', count: summary.danglingInternalLinks }] : []),
+    ...(summary?.ledger?.unmapped ? [{ code: 'unmapped-ledger-item', count: summary.ledger.unmapped }] : []),
+    ...(summary?.visual?.imagesMatch === false ? [{ code: 'image-mismatch' }] : []),
+  ];
+  await writeMigrationReport(output, {
+    mode: 'zip', runner: 'browser', phase: verification ? 'verify' : 'plan',
+    status: verification ? (checks.length || missing.length ? 'incomplete' : 'verified') : 'planned',
+    source: { sha256 },
+    destination: { workspaceId, parentId, rootId: verification?.rootId, url: summary?.root ?? target },
+    counts: { pages, databases, records: rows, attachments },
+    differences: [
+      ...plan.warnings.map((message) => ({ code: 'zip-warning', message })),
+      ...(plan.hierarchy ?? []).filter(({ parent }) => parent === '#unresolved-parents')
+        .map(({ file }) => difference('parent-unresolved', file)),
+      ...plan.linkPlan.pages.flatMap(({ file, differences }) => differences.map((code) => difference(code, file))),
+      ...plan.linkPlan.unresolved.map(({ from }) => difference('outside-zip', from)),
+      ...missing.map(({ from }) => difference('missing-link', from)),
+      ...checks,
+    ],
+  });
+}
+
 async function verifyImport(page, receipt, appBuild) {
   const rootUrl = web + '/' + workspaceId + '/' + receipt.rootId;
   await page.goto(rootUrl);
+  await page.getByText('Spaces', { exact: true }).first().waitFor();
   const { counts, countsMatch, danglingInternalLinks, internalLinks, details, imagePages } =
     await inspectTree(page, receipt.rootId);
-  const pageLinks = verifyPageLinks(priorPlan.linkPlan, receipt.rootId, details, internalLinks);
+  const pageLinks = verifyPageLinks(priorPlan.linkPlan, receipt.rootId, details, internalLinks, priorPlan.hierarchy);
   const summary = { root: rootUrl, serverReadback: true, counts, countsMatch, internalLinks: internalLinks.length,
     danglingInternalLinks, pageLinks: pageLinks.summary };
   const report = { summary, expectedCounts: priorPlan.counts, details, references: internalLinks,
     missingPageLinks: pageLinks.missing, linksOutsideZip: priorPlan.linkPlan.unresolved };
   if (ledgerParentId) {
     const skillHash = createHash('sha256');
-    for (const file of ['run.mjs', 'page-links.mjs', 'ledger.mjs']) {
+    for (const file of ['run.mjs', 'page-links.mjs', 'ledger.mjs', 'migration-report.mjs']) {
       skillHash.update(await fs.readFile(new URL(file, import.meta.url)));
     }
     const result = await recordMigration({
@@ -179,6 +224,7 @@ async function verifyImport(page, receipt, appBuild) {
     });
   }
   summary.visual = comparison ?? null;
+  await reportZipMigration(priorPlan, { rootId: receipt.rootId, summary, mapping: pageLinks.mapped, missing: pageLinks.missing });
   return report;
 }
 
@@ -190,7 +236,7 @@ async function waitForServer(page, rootId) {
       throw error;
     });
     if (report?.countsMatch && !report.danglingInternalLinks &&
-        !verifyPageLinks(priorPlan.linkPlan, rootId, report.details, report.internalLinks).missing.length) {
+        !verifyPageLinks(priorPlan.linkPlan, rootId, report.details, report.internalLinks, priorPlan.hierarchy).missing.length) {
       return true;
     }
     await new Promise((resolve) => setTimeout(resolve, 2000));

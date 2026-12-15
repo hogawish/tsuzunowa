@@ -8,6 +8,7 @@ import {
   getBodyReadScope,
   withBodyRead,
 } from '@colanode/server/lib/body-reads';
+import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 export type BodySearchResult = {
@@ -84,6 +85,7 @@ export const indexedBodySearchQuery = ({
     select n.id, n.type as kind, nullif(n.attributes->>'name', '') as name
     from public.nodes n
     where n.id = c.id and n.workspace_id = ${workspaceId} and n.type in ('page', 'record')
+      and ${chatPolicyAllowsNode(sql.ref('n.id'), workspaceId)}
       and (n.type = 'page' or exists (
         select 1 from public.nodes parent
         where parent.id = n.parent_id and parent.workspace_id = n.workspace_id

@@ -69,6 +69,10 @@ locally with fresh test data.
 canvas, content review, and Bridge settings. Expect frequent changes to the
 Groups interface and possible changes to permission rules as the preview evolves.
 
+**Organization administration preview:** the [trial guide](docs/organization-administration-trial.md)
+shows how to enable Workspace and Space creation controls, personal Workspace
+limits, and the chat policy in an independent test stack.
+
 **On-demand reading preview:** build the Web image with
 `--build-arg VITE_WORKSPACE_READ_MODE=on-demand` and use the API from the
 same checkout. For a local Web build, set `VITE_WORKSPACE_READ_MODE=on-demand`
@@ -127,6 +131,16 @@ the database and uploaded files. Deploy matching Web and API versions.
 
 Some application, package, and configuration names still use `colanode` while
 the Tsuzunowa naming transition is in progress.
+
+### Restrict Space creation within a workspace
+
+In **Workspace settings → General → Space creation**, workspace administrators
+can limit new Spaces to administrators who are also allowed by the server.
+**Use server policy** restores the server's default for that workspace. The
+server still enforces its configured role or allowlist, and creating or editing
+pages inside an existing Space follows that Space's permissions. Upgrade all
+API replicas before enabling the restriction and keep them on versions that
+enforce it.
 
 ## Import and export
 

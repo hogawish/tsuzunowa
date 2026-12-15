@@ -1,6 +1,7 @@
 export * from './accounts/account-logout';
 export * from './accounts/page-invitation-accept';
 export * from './accounts/account-update';
+export * from './accounts/workspace-creation-grant';
 export * from './auth/email-login';
 export * from './auth/email-password-reset-complete';
 export * from './auth/email-password-reset-init';
@@ -29,6 +30,7 @@ export * from './servers/server-delete';
 export * from './spaces/space-child-archive';
 export * from './spaces/space-child-reorder';
 export * from './workspaces/workspace-create';
+export * from './workspaces/space-creation-policy';
 export * from './workspaces/workspace-browse-pin';
 export * from './workspaces/workspace-delete';
 export * from './workspaces/workspace-update';

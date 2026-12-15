@@ -214,6 +214,16 @@ const OpenDocument = ({
                   check?.result === 'unavailable'
                 ? 'unavailable'
                 : 'loading';
+  useEffect(() => {
+    window.colanode?.markRenderStage?.(
+      readFailed || denied
+        ? 'document-read-error'
+        : loading
+          ? 'document-loading'
+          : 'document-ready'
+    );
+  }, [loading, readFailed, denied]);
+
   const pending = outboxQuery.data === true;
   let status: SyncIndicatorState | null = null;
   if (denied) {

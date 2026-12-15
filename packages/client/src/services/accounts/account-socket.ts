@@ -15,6 +15,7 @@ export class AccountSocket {
   private backoffCalculator: BackoffCalculator;
   private closingCount: number;
   private readonly watchedUsers = new Set<string>();
+  private negotiatedChatEnabled: boolean | undefined;
 
   constructor(account: AccountService) {
     this.account = account;
@@ -42,11 +43,14 @@ export class AccountSocket {
       .post('v1/sockets', syncMetrics?.httpOptions('socketSetup'))
       .json<SocketInitOutput>();
 
-    this.socket = new WebSocket(
+    const socket = new WebSocket(
       `${this.account.server.socketBaseUrl}/v1/sockets/${response.id}`
     );
+    this.socket = socket;
+    this.negotiatedChatEnabled = response.chatEnabled ?? true;
 
-    this.socket.onmessage = async (event: WebSocket.MessageEvent) => {
+    socket.onmessage = async (event: WebSocket.MessageEvent) => {
+      if (this.socket !== socket) return;
       const data: string = event.data.toString();
       const message: Message = JSON.parse(data);
       if (typeof event.data === 'string') {
@@ -64,7 +68,8 @@ export class AccountSocket {
       });
     };
 
-    this.socket.onopen = () => {
+    socket.onopen = () => {
+      if (this.socket !== socket) return;
       debug(`Socket connection for account ${this.account.id} opened`);
 
       this.backoffCalculator.reset();
@@ -75,7 +80,8 @@ export class AccountSocket {
       });
     };
 
-    this.socket.onerror = () => {
+    socket.onerror = () => {
+      if (this.socket !== socket) return;
       debug(`Socket connection for account ${this.account.id} errored`);
       this.backoffCalculator.increaseError();
       eventBus.publish({
@@ -84,7 +90,8 @@ export class AccountSocket {
       });
     };
 
-    this.socket.onclose = () => {
+    socket.onclose = () => {
+      if (this.socket !== socket) return;
       debug(`Socket connection for account ${this.account.id} closed`);
       this.backoffCalculator.increaseError();
       eventBus.publish({
@@ -96,6 +103,13 @@ export class AccountSocket {
 
   public isConnected(): boolean {
     return this.socket !== null && this.socket.readyState === WebSocket.OPEN;
+  }
+
+  public get chatEnabled(): boolean {
+    return (
+      this.negotiatedChatEnabled ??
+      this.account.server.server.attributes.chatEnabled !== false
+    );
   }
 
   public watchWorkspace(userId: string): void {
