@@ -4,7 +4,10 @@ import { AppService } from '@colanode/client/services';
 
 import { AccountLogoutMutationHandler } from './accounts/account-logout';
 import { AccountUpdateMutationHandler } from './accounts/account-update';
-import { PageInvitationAcceptHandler } from './accounts/page-invitation-accept';
+import {
+  PageInvitationAcceptHandler,
+  SpaceInvitationAcceptHandler,
+} from './accounts/page-invitation-accept';
 import { WorkspaceCreationGrantMutationHandler } from './accounts/workspace-creation-grant';
 import { SpaceCreationPolicyMutationHandler } from './workspaces/space-creation-policy';
 import { MetadataDeleteMutationHandler } from './apps/metadata-delete';
@@ -47,6 +50,7 @@ import { ServerDeleteMutationHandler } from './servers/server-delete';
 import { ServerSyncMutationHandler } from './servers/server-sync';
 import { SpaceChildArchiveMutationHandler } from './spaces/space-child-archive';
 import { SpaceChildReorderMutationHandler } from './spaces/space-child-reorder';
+import { SpaceInvitationHandler } from './spaces/space-invitation';
 import { UserRoleUpdateMutationHandler } from './users/user-role-update';
 import { UserStorageUpdateMutationHandler } from './users/user-storage-update';
 import { UsersCreateMutationHandler } from './users/users-create';
@@ -74,6 +78,8 @@ export const buildMutationHandlerMap = (
     'content.review': new ContentReviewMutationHandler(app),
     'page.share': new PageShareMutationHandler(app),
     'page.invitation.accept': new PageInvitationAcceptHandler(app),
+    'space.invitation': new SpaceInvitationHandler(app),
+    'space.invitation.accept': new SpaceInvitationAcceptHandler(app),
     'canvas.update': new CanvasUpdateMutationHandler(app),
     'board.card.reorder': new BoardCardReorderMutationHandler(app),
     'table.order.update': new TableOrderUpdateMutationHandler(app),
