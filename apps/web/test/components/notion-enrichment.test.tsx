@@ -65,6 +65,7 @@ it('requires an explicit connection and row matching before preview, and applies
                         key: 'binding/row',
                         kind: 'binding',
                         state: 'confirmed',
+                        sourceId: 'c'.repeat(32),
                         destinationId: 'record',
                         data: { matchKey: '["KEY-1"]' },
                       },
@@ -94,6 +95,13 @@ it('requires an explicit connection and row matching before preview, and applies
     screen.getByRole('button', { name: 'Create preview (no database writes)' })
   );
   await screen.findByText('Matched ["KEY-1"]');
+  expect(screen.getByRole('link', { name: 'Open source' })).toHaveAttribute(
+    'href',
+    'https://www.notion.so/' + 'c'.repeat(32)
+  );
+  expect(
+    screen.getByRole('link', { name: 'Open destination' })
+  ).toHaveAttribute('href', '/workspace/record');
   expect(
     executeMutation.mock.calls.some(([input]) => input.action === 'apply')
   ).toBe(false);

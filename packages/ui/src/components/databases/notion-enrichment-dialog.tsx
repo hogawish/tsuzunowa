@@ -442,20 +442,39 @@ export const NotionEnrichmentDialog = ({
                     <span>
                       Set {String(entry.data.fieldName ?? 'supplemental value')}{' '}
                       · {String(entry.data.displayValue ?? '')}
+                      {' · '}
+                      {String(entry.data.matchKey ?? 'matched record')}
                     </span>
                   )}
                   {' · '}
                   {entry.state}
-                  {entry.destinationId && entry.kind !== 'operation' && (
+                  {entry.sourceId && /^[a-f0-9]{32}$/i.test(entry.sourceId) && (
                     <a
                       className="underline ml-2"
-                      href={`/${workspaceId}/${entry.destinationId}`}
+                      href={
+                        run.sourceDatabaseId &&
+                        (entry.data.view || entry.data.action === 'view')
+                          ? `https://www.notion.so/${run.sourceDatabaseId}?v=${entry.sourceId}`
+                          : `https://www.notion.so/${entry.sourceId}`
+                      }
                       target="_blank"
                       rel="noreferrer"
                     >
-                      Open destination
+                      Open source
                     </a>
                   )}
+                  {entry.destinationId &&
+                    (entry.kind !== 'operation' ||
+                      entry.data.action === 'record') && (
+                      <a
+                        className="underline ml-2"
+                        href={`/${workspaceId}/${entry.destinationId}`}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        Open destination
+                      </a>
+                    )}
                 </li>
               ))}
             </ul>
