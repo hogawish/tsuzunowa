@@ -116,7 +116,7 @@ function cellEvidence(cell: Element, source: string): CellEvidence {
     ? (cell.cloneNode(true) as Element)
     : cell;
   if (copy !== cell)
-    for (const br of copy.querySelectorAll('br')) br.replaceWith('\n');
+    copy.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
   const text = normalized(copy.textContent ?? '');
   if (cell.querySelector('.checkbox-on')) return { text: 'Yes' };
   if (cell.querySelector('.checkbox-off')) return { text: 'No' };
