@@ -190,7 +190,7 @@ export class ServerService {
 
   public static async fetchServerConfig(
     configUrl: URL | string,
-    options?: Options
+    options?: Options & { cache?: 'no-store' }
   ) {
     try {
       const response = await ky.get(configUrl, options).json<ServerConfig>();
