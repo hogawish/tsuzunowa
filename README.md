@@ -142,6 +142,19 @@ pages inside an existing Space follows that Space's permissions. Upgrade all
 API replicas before enabling the restriction and keep them on versions that
 enforce it.
 
+### Changing your password
+
+Open **Account Settings → Password**. The device you use to change the
+password stays signed in. Other devices are disconnected and must sign in
+again. Edits waiting to sync stay on those devices and resume syncing after
+you sign in with the same account.
+
+When rolling out this feature, update the API and clients together. Reload
+any Web tabs opened before the update and update the desktop app before
+signing in again. An older client can keep showing its cached workspace
+after being disconnected and may provide no sign-in prompt. Keep its local
+data so the updated client can recover any queued edits.
+
 ## Import and export
 
 Open **settings gear → Export page** to export a page, record, database view,

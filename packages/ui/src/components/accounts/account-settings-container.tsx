@@ -1,4 +1,5 @@
 import { AccountDelete } from '@colanode/ui/components/accounts/account-delete';
+import { AccountPasswordChange } from '@colanode/ui/components/accounts/account-password-change';
 import { AccountSettingsBreadcrumb } from '@colanode/ui/components/accounts/account-settings-breadcrumb';
 import { AccountUpdate } from '@colanode/ui/components/accounts/account-update';
 import { WorkspaceCreationManagement } from '@colanode/ui/components/accounts/workspace-creation-management';
@@ -23,6 +24,8 @@ export const AccountSettingsContainer = () => {
           </div>
           <AccountUpdate />
         </div>
+
+        <AccountPasswordChange key={accountId} accountId={accountId} />
 
         {type === 'web' && (
           <div className="space-y-4">

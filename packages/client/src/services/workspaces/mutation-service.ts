@@ -52,6 +52,8 @@ export class MutationService {
   }
 
   public async sync(): Promise<boolean> {
+    if (!this.workspace.account.token) return false;
+
     try {
       let batch = await this.sendMutations();
       while (batch === 'more') batch = await this.sendMutations();
@@ -64,7 +66,10 @@ export class MutationService {
   }
 
   private async sendMutations(): Promise<MutationBatchResult> {
-    if (!this.workspace.account.server.isAvailable) {
+    if (
+      !this.workspace.account.token ||
+      !this.workspace.account.server.isAvailable
+    ) {
       return 'retry';
     }
 

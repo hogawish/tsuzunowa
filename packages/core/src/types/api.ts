@@ -15,6 +15,8 @@ export enum ApiErrorCode {
   AccountOtpTooManyAttempts = 'account_otp_too_many_attempts',
   AccountPendingVerification = 'account_pending_verification',
   EmailOrPasswordIncorrect = 'email_or_password_incorrect',
+  CurrentPasswordIncorrect = 'current_password_incorrect',
+  PasswordNotSet = 'password_not_set',
   GoogleAuthFailed = 'google_auth_failed',
   AccountCreationFailed = 'account_creation_failed',
   EmailAlreadyExists = 'email_already_exists',
@@ -52,6 +54,7 @@ export enum ApiErrorCode {
   UserNotFound = 'user_not_found',
   TokenMissing = 'token_missing',
   TokenInvalid = 'token_invalid',
+  SessionExpired = 'session_expired',
   RootNotFound = 'root_not_found',
 
   ValidationError = 'validation_error',
@@ -62,6 +65,8 @@ export enum ApiErrorCode {
   BadRequest = 'bad_request',
   Unknown = 'unknown',
 }
+
+export const SESSION_EXPIRED_SOCKET_CODE = 4001;
 
 export const apiErrorOutputSchema = z.object({
   message: z.string(),

@@ -106,6 +106,7 @@ it.each([
               workspaceId: workspace.workspace_id,
               status: workspace.status,
               account: service,
+              updateWorkspace: vi.fn(),
             }
           : undefined,
       database: {

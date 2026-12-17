@@ -2,9 +2,16 @@ import WebSocket from 'isomorphic-ws';
 
 import { BackoffCalculator } from '@colanode/client/lib/backoff-calculator';
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { parseApiError } from '@colanode/client/lib/ky';
 import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
-import { Message, SocketInitOutput, createDebugger } from '@colanode/core';
+import {
+  ApiErrorCode,
+  Message,
+  SESSION_EXPIRED_SOCKET_CODE,
+  SocketInitOutput,
+  createDebugger,
+} from '@colanode/core';
 
 const debug = createDebugger('desktop:service:account-socket');
 
@@ -16,6 +23,7 @@ export class AccountSocket {
   private closingCount: number;
   private readonly watchedUsers = new Set<string>();
   private negotiatedChatEnabled: boolean | undefined;
+  private connectingToken: string | null = null;
 
   constructor(account: AccountService) {
     this.account = account;
@@ -25,7 +33,12 @@ export class AccountSocket {
   }
 
   public async init(): Promise<void> {
-    if (!this.account.server.isAvailable) {
+    const token = this.account.token;
+    if (
+      !token ||
+      !this.account.server.isAvailable ||
+      this.connectingToken === token
+    ) {
       return;
     }
 
@@ -39,9 +52,28 @@ export class AccountSocket {
       return;
     }
 
-    const response = await this.account.client
-      .post('v1/sockets', syncMetrics?.httpOptions('socketSetup'))
-      .json<SocketInitOutput>();
+    this.connectingToken = token;
+    let response: SocketInitOutput;
+    try {
+      response = await this.account.client
+        .post('v1/sockets', syncMetrics?.httpOptions('socketSetup'))
+        .json<SocketInitOutput>();
+    } catch (error) {
+      const { code } = await parseApiError(error);
+      if (
+        code === ApiErrorCode.SessionExpired ||
+        code === ApiErrorCode.TokenInvalid
+      ) {
+        await this.account.requireReauthentication(token);
+      } else if (this.account.token === token) {
+        this.backoffCalculator.increaseError();
+        debug('Could not open socket connection', error);
+      }
+      return;
+    } finally {
+      if (this.connectingToken === token) this.connectingToken = null;
+    }
+    if (this.account.token !== token) return;
 
     const socket = new WebSocket(
       `${this.account.server.socketBaseUrl}/v1/sockets/${response.id}`
@@ -90,8 +122,14 @@ export class AccountSocket {
       });
     };
 
-    socket.onclose = () => {
+    socket.onclose = (event) => {
       if (this.socket !== socket) return;
+      if (event.code === SESSION_EXPIRED_SOCKET_CODE) {
+        void this.account
+          .requireReauthentication(token)
+          .catch((error) => debug('Could not record expired session', error));
+        return;
+      }
       debug(`Socket connection for account ${this.account.id} closed`);
       this.backoffCalculator.increaseError();
       eventBus.publish({
@@ -142,6 +180,12 @@ export class AccountSocket {
     }
   }
 
+  public reconnect(): void {
+    this.close();
+    this.backoffCalculator.reset();
+    this.checkConnection();
+  }
+
   public checkConnection(): void {
     try {
       debug(`Checking connection for account ${this.account.id}`);
@@ -154,7 +198,9 @@ export class AccountSocket {
       }
 
       if (this.socket == null || this.socket.readyState === WebSocket.CLOSED) {
-        this.init();
+        void this.init().catch((error) =>
+          debug('Could not initialize socket', error)
+        );
         return;
       }
 

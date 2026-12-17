@@ -1,6 +1,11 @@
 import { WebSocket } from 'ws';
 
-import { generateId, IdType } from '@colanode/core';
+import {
+  generateId,
+  IdType,
+  SESSION_EXPIRED_SOCKET_CODE,
+} from '@colanode/core';
+import { database } from '@colanode/server/data/database';
 import { redis } from '@colanode/server/data/redis';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { createLogger } from '@colanode/server/lib/logger';
@@ -21,8 +26,12 @@ class SocketService {
       if (event.type === 'device.deleted') {
         const connection = this.connections.get(event.deviceId);
         if (connection) {
-          connection.close();
           this.connections.delete(event.deviceId);
+          connection.close(
+            event.reason === 'password-change'
+              ? SESSION_EXPIRED_SOCKET_CODE
+              : undefined
+          );
         }
 
         return;
@@ -30,9 +39,11 @@ class SocketService {
 
       if (event.type === 'document.updated') return;
       if (event.type === 'document.update.created') {
-        this.documentUpdates.publish(event).catch((error) =>
-          logger.warn(error, 'Could not notify document subscribers')
-        );
+        this.documentUpdates
+          .publish(event)
+          .catch((error) =>
+            logger.warn(error, 'Could not notify document subscribers')
+          );
         return;
       }
 
@@ -99,7 +110,34 @@ class SocketService {
       );
       this.connections.set(context.deviceId, connection);
       existingConnection?.close();
-      return true;
+
+      // Register before checking the device so deletion during the query
+      // closes this connection too. Messages stay paused until both checks.
+      try {
+        const device = await database
+          .selectFrom('devices')
+          .where('id', '=', context.deviceId)
+          .where('account_id', '=', context.accountId)
+          .select('id')
+          .executeTakeFirst();
+        if (this.connections.get(context.deviceId) !== connection) return false;
+        if (
+          device &&
+          !setup.signal.aborted &&
+          socket.readyState === WebSocket.OPEN
+        ) {
+          return true;
+        }
+        this.connections.delete(context.deviceId);
+        connection.close(device ? undefined : SESSION_EXPIRED_SOCKET_CODE);
+        return false;
+      } catch (error) {
+        if (this.connections.get(context.deviceId) === connection) {
+          this.connections.delete(context.deviceId);
+        }
+        connection.close();
+        throw error;
+      }
     } catch (error) {
       if (setup.signal.aborted) return false;
       throw error;

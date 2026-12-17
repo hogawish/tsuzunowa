@@ -83,7 +83,17 @@ export const emailLoginRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      const output = await buildLoginSuccessOutput(account, request.client);
+      const output = await buildLoginSuccessOutput(
+        account,
+        request.client,
+        account.password
+      );
+      if (!output) {
+        return reply.code(400).send({
+          code: ApiErrorCode.EmailOrPasswordIncorrect,
+          message: 'Invalid email or password.',
+        });
+      }
       return output;
     },
   });

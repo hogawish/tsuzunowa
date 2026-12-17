@@ -479,11 +479,9 @@ export const DocumentEditor = ({
         hasPendingChanges.current = false;
       }
     }
-    if (!isWeb) return () => debouncedSave.cancel();
-  }, [editor, canEdit, debouncedSave, isWeb]);
+  }, [editor, canEdit, debouncedSave]);
 
   useEffect(() => {
-    if (!isWeb) return;
     const warnIfNotSavedLocally = (event: BeforeUnloadEvent) => {
       if (
         hasPendingChanges.current ||
@@ -494,10 +492,14 @@ export const DocumentEditor = ({
         event.returnValue = true;
       }
     };
-    window.addEventListener('beforeunload', warnIfNotSavedLocally);
+    if (isWeb) window.addEventListener('beforeunload', warnIfNotSavedLocally);
     return () => {
-      window.removeEventListener('beforeunload', warnIfNotSavedLocally);
-      if (editingAllowed.current && !editorRef.current?.view.composing) {
+      if (isWeb)
+        window.removeEventListener('beforeunload', warnIfNotSavedLocally);
+      if (
+        editingAllowed.current &&
+        (!isWeb || !editorRef.current?.view.composing)
+      ) {
         void debouncedSave.flush();
       }
       debouncedSave.cancel();

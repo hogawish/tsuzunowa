@@ -17,7 +17,7 @@ import { Account } from '@colanode/client/types/accounts';
 import {
   AccountSyncOutput,
   ApiErrorCode,
-  ApiErrorOutput,
+  LoginSuccessOutput,
   createDebugger,
   Message,
 } from '@colanode/core';
@@ -27,7 +27,7 @@ const debug = createDebugger('desktop:service:account');
 export class AccountService {
   public readonly account: Account;
   public readonly socket: AccountSocket;
-  public readonly client: KyInstance;
+  private authenticatedClient: KyInstance;
   public readonly app: AppService;
   public readonly server: ServerService;
 
@@ -42,12 +42,7 @@ export class AccountService {
     this.app = app;
 
     this.socket = new AccountSocket(this);
-    this.client = this.app.client.extend({
-      prefixUrl: this.server.httpBaseUrl,
-      headers: {
-        Authorization: `Bearer ${this.account.token}`,
-      },
-    });
+    this.authenticatedClient = this.buildClient(account.token);
 
     this.accountSyncJobScheduleId = `account.sync.${this.account.id}`;
     this.eventSubscriptionId = eventBus.subscribe((event) => {
@@ -74,6 +69,17 @@ export class AccountService {
     return this.account.token;
   }
 
+  public get client(): KyInstance {
+    return this.authenticatedClient;
+  }
+
+  private buildClient(token: string): KyInstance {
+    return this.app.client.extend({
+      prefixUrl: this.server.httpBaseUrl,
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  }
+
   public get deviceId(): string {
     return this.account.deviceId;
   }
@@ -94,13 +100,63 @@ export class AccountService {
       }
     );
 
-    this.socket.init();
+    this.socket.checkConnection();
   }
 
   public updateAccount(account: Account): void {
     this.account.email = account.email;
-    this.account.token = account.token;
+    if (this.account.token !== account.token) {
+      this.authenticatedClient = this.buildClient(account.token);
+      this.account.token = account.token;
+    }
     this.account.deviceId = account.deviceId;
+  }
+
+  public async requireReauthentication(token: string): Promise<void> {
+    if (!token || token !== this.token) return;
+
+    // The empty token records a signed-out session without deleting its
+    // workspace databases or queued edits. It survives an app restart.
+    const updated = await this.app.database
+      .updateTable('accounts')
+      .where('id', '=', this.id)
+      .where('token', '=', token)
+      .set({ token: '' })
+      .returningAll()
+      .executeTakeFirst();
+    if (!updated || token !== this.token) return;
+
+    const account = mapAccount(updated);
+    this.updateAccount(account);
+    this.socket.close();
+    eventBus.publish({ type: 'account.connection.closed', accountId: this.id });
+    eventBus.publish({ type: 'account.updated', account });
+  }
+
+  public async restoreSession(login: LoginSuccessOutput): Promise<void> {
+    if (this.token || login.account.id !== this.id) {
+      throw new Error('Sign in with the original account.');
+    }
+    await this.applySnapshot(login, '', {
+      token: login.token,
+      deviceId: login.deviceId,
+    });
+    this.socket.reconnect();
+    const authorizedUsers = new Set(
+      login.workspaces.map((workspace) => workspace.user.id)
+    );
+    for (const workspace of this.app.getWorkspaces()) {
+      if (
+        workspace.accountId === this.id &&
+        authorizedUsers.has(workspace.userId)
+      ) {
+        await workspace.mutations
+          .schedulePending()
+          .catch((error) =>
+            debug('Could not schedule queued edits after signing in', error)
+          );
+      }
+    }
   }
 
   public async logout(): Promise<void> {
@@ -137,17 +193,19 @@ export class AccountService {
         }
       }
 
-      await this.app.jobs.addJob(
-        {
-          type: 'token.delete',
-          token: this.account.token,
-          server: this.server.domain,
-        },
-        {
-          retries: 10,
-          delay: ms('1 second'),
-        }
-      );
+      if (this.token) {
+        await this.app.jobs.addJob(
+          {
+            type: 'token.delete',
+            token: this.token,
+            server: this.server.domain,
+          },
+          {
+            retries: 10,
+            delay: ms('1 second'),
+          }
+        );
+      }
 
       await this.app.jobs.removeJobSchedule(this.accountSyncJobScheduleId);
 
@@ -176,190 +234,183 @@ export class AccountService {
   }
 
   public async sync(): Promise<void> {
-    debug(`Syncing account ${this.account.id}`);
-
-    if (!this.server.isAvailable) {
-      debug(
-        `Server ${this.server.domain} is not available for syncing account ${this.account.email}`
-      );
-      return;
-    }
+    const token = this.token;
+    if (!token || !this.server.isAvailable) return;
 
     try {
       const response = await this.client
         .post('v1/accounts/sync', syncMetrics?.httpOptions('accountSync'))
         .json<AccountSyncOutput>();
-
-      const hasChanges =
-        response.account.name !== this.account.name ||
-        response.account.avatar !== this.account.avatar;
-
-      // Execute all database operations in a single transaction
-      const result = await this.app.database
-        .transaction()
-        .execute(async (trx) => {
-          // Update account
-          const updatedAccount = await trx
-            .updateTable('accounts')
-            .returningAll()
-            .set({
-              name: response.account.name,
-              avatar: response.account.avatar,
-              updated_at: hasChanges
-                ? new Date().toISOString()
-                : this.account.updatedAt,
-              synced_at: new Date().toISOString(),
-            })
-            .where('id', '=', this.account.id)
-            .executeTakeFirst();
-
-          if (!updatedAccount) {
-            throw new Error(
-              `Failed to update account ${this.account.email} after sync`
-            );
-          }
-
-          const createdWorkspaces: SelectWorkspace[] = [];
-          const updatedWorkspaces: SelectWorkspace[] = [];
-          const deletedWorkspaces: SelectWorkspace[] = [];
-
-          const currentWorkspaces = await trx
-            .selectFrom('workspaces')
-            .select('workspace_id')
-            .where('account_id', '=', this.account.id)
-            .execute();
-
-          const currentWorkspaceIds = new Set(
-            currentWorkspaces.map((w) => w.workspace_id)
-          );
-
-          for (const workspace of response.workspaces) {
-            if (currentWorkspaceIds.has(workspace.id)) {
-              // Update existing workspace
-              const updatedWorkspace = await trx
-                .updateTable('workspaces')
-                .returningAll()
-                .set({
-                  name: workspace.name,
-                  description: workspace.description,
-                  avatar: workspace.avatar,
-                  role: workspace.user.role,
-                })
-                .where('workspace_id', '=', workspace.id)
-                .where('account_id', '=', this.account.id)
-                .executeTakeFirst();
-
-              if (updatedWorkspace) {
-                updatedWorkspaces.push(updatedWorkspace);
-              }
-            } else {
-              // Create new workspace
-              const createdWorkspace = await trx
-                .insertInto('workspaces')
-                .returningAll()
-                .values({
-                  workspace_id: workspace.id,
-                  account_id: this.account.id,
-                  user_id: workspace.user.id,
-                  name: workspace.name,
-                  description: workspace.description,
-                  avatar: workspace.avatar,
-                  role: workspace.user.role,
-                  max_file_size: workspace.maxFileSize ?? undefined,
-                  created_at: new Date().toISOString(),
-                  status: workspace.status,
-                })
-                .executeTakeFirst();
-
-              if (createdWorkspace) {
-                createdWorkspaces.push(createdWorkspace);
-              }
-            }
-          }
-
-          const serverWorkspaceIds = new Set(
-            response.workspaces.map((w) => w.id)
-          );
-
-          const workspacesToDelete = [];
-          for (const workspaceId of currentWorkspaceIds) {
-            if (!serverWorkspaceIds.has(workspaceId)) {
-              workspacesToDelete.push(workspaceId);
-            }
-          }
-
-          if (workspacesToDelete.length > 0) {
-            const deleted = await trx
-              .deleteFrom('workspaces')
-              .returningAll()
-              .where('workspace_id', 'in', workspacesToDelete)
-              .where('account_id', '=', this.account.id)
-              .execute();
-
-            for (const deletedWorkspace of deleted) {
-              deletedWorkspaces.push(deletedWorkspace);
-            }
-          }
-
-          return {
-            updatedAccount,
-            createdWorkspaces,
-            updatedWorkspaces,
-            deletedWorkspaces,
-          };
-        });
-
-      debug(`Updated account ${this.account.email} after sync`);
-      const account = mapAccount(result.updatedAccount);
-      this.updateAccount(account);
+      if (this.token !== token) return;
+      await this.applySnapshot(response, token);
       this.socket.checkConnection();
-
-      eventBus.publish({
-        type: 'account.updated',
-        account,
-      });
-
-      for (const createdWorkspace of result.createdWorkspaces) {
-        await this.app.initWorkspace(createdWorkspace);
-        eventBus.publish({
-          type: 'workspace.created',
-          workspace: mapWorkspace(createdWorkspace),
-        });
-      }
-
-      for (const updatedWorkspace of result.updatedWorkspaces) {
-        // A previous sync may have persisted this workspace before it could initialize.
-        await this.app.initWorkspace(updatedWorkspace);
-        eventBus.publish({
-          type: 'workspace.updated',
-          workspace: mapWorkspace(updatedWorkspace),
-        });
-      }
-
-      for (const deletedWorkspace of result.deletedWorkspaces) {
-        eventBus.publish({
-          type: 'workspace.deleted',
-          workspace: mapWorkspace(deletedWorkspace),
-        });
-      }
     } catch (error) {
-      const parsedError = await parseApiError(error);
-      if (this.isSyncInvalid(parsedError)) {
-        debug(`Account ${this.account.email} is not valid, logging out...`);
-        await this.logout();
-        return;
+      if (this.token !== token) return;
+      const { code } = await parseApiError(error);
+      if (
+        code === ApiErrorCode.SessionExpired ||
+        code === ApiErrorCode.TokenInvalid ||
+        code === ApiErrorCode.TokenMissing ||
+        code === ApiErrorCode.DeviceNotFound
+      ) {
+        await this.requireReauthentication(token);
+      } else if (code === ApiErrorCode.AccountNotFound) {
+        if (this.token === token) await this.logout();
+      } else {
+        debug(`Failed to sync account ${this.account.email}: ${error}`);
       }
-
-      debug(`Failed to sync account ${this.account.email}: ${error}`);
     }
   }
 
-  private isSyncInvalid(error: ApiErrorOutput) {
-    return (
-      error.code === ApiErrorCode.TokenInvalid ||
-      error.code === ApiErrorCode.TokenMissing ||
-      error.code === ApiErrorCode.AccountNotFound ||
-      error.code === ApiErrorCode.DeviceNotFound
-    );
+  private async applySnapshot(
+    response: AccountSyncOutput,
+    expectedToken: string,
+    session?: { token: string; deviceId: string }
+  ): Promise<void> {
+    const hasChanges =
+      response.account.name !== this.account.name ||
+      response.account.avatar !== this.account.avatar;
+
+    // Execute all database operations in a single transaction
+    const result = await this.app.database
+      .transaction()
+      .execute(async (trx) => {
+        // Update account
+        const updatedAccount = await trx
+          .updateTable('accounts')
+          .returningAll()
+          .set({
+            name: response.account.name,
+            avatar: response.account.avatar,
+            ...(session && {
+              token: session.token,
+              device_id: session.deviceId,
+            }),
+            updated_at: hasChanges
+              ? new Date().toISOString()
+              : this.account.updatedAt,
+            synced_at: new Date().toISOString(),
+          })
+          .where('id', '=', this.account.id)
+          .where('token', '=', expectedToken)
+          .executeTakeFirst();
+
+        if (!updatedAccount) {
+          throw new Error('The local session changed. Please try again.');
+        }
+
+        const createdWorkspaces: SelectWorkspace[] = [];
+        const updatedWorkspaces: SelectWorkspace[] = [];
+        const deletedWorkspaces: SelectWorkspace[] = [];
+
+        const currentWorkspaces = await trx
+          .selectFrom('workspaces')
+          .select('user_id')
+          .where('account_id', '=', this.account.id)
+          .execute();
+
+        const currentUserIds = new Set(currentWorkspaces.map((w) => w.user_id));
+
+        for (const workspace of response.workspaces) {
+          if (currentUserIds.has(workspace.user.id)) {
+            // Update existing workspace
+            const updatedWorkspace = await trx
+              .updateTable('workspaces')
+              .returningAll()
+              .set({
+                name: workspace.name,
+                description: workspace.description,
+                avatar: workspace.avatar,
+                role: workspace.user.role,
+              })
+              .where('user_id', '=', workspace.user.id)
+              .where('account_id', '=', this.account.id)
+              .executeTakeFirst();
+
+            if (updatedWorkspace) {
+              updatedWorkspaces.push(updatedWorkspace);
+            }
+          } else {
+            // Create new workspace
+            const createdWorkspace = await trx
+              .insertInto('workspaces')
+              .returningAll()
+              .values({
+                workspace_id: workspace.id,
+                account_id: this.account.id,
+                user_id: workspace.user.id,
+                name: workspace.name,
+                description: workspace.description,
+                avatar: workspace.avatar,
+                role: workspace.user.role,
+                max_file_size: workspace.maxFileSize ?? undefined,
+                created_at: new Date().toISOString(),
+                status: workspace.status,
+              })
+              .executeTakeFirst();
+
+            if (createdWorkspace) {
+              createdWorkspaces.push(createdWorkspace);
+            }
+          }
+        }
+
+        const serverUserIds = new Set(
+          response.workspaces.map((w) => w.user.id)
+        );
+        const usersToDelete = currentWorkspaces
+          .filter((workspace) => !serverUserIds.has(workspace.user_id))
+          .map((workspace) => workspace.user_id);
+
+        if (usersToDelete.length > 0) {
+          const deleted = await trx
+            .deleteFrom('workspaces')
+            .returningAll()
+            .where('user_id', 'in', usersToDelete)
+            .where('account_id', '=', this.account.id)
+            .execute();
+
+          for (const deletedWorkspace of deleted) {
+            deletedWorkspaces.push(deletedWorkspace);
+          }
+        }
+
+        return {
+          updatedAccount,
+          createdWorkspaces,
+          updatedWorkspaces,
+          deletedWorkspaces,
+        };
+      });
+
+    if (this.token !== expectedToken) return;
+    const account = mapAccount(result.updatedAccount);
+    for (const deletedWorkspace of result.deletedWorkspaces) {
+      eventBus.publish({
+        type: 'workspace.deleted',
+        workspace: mapWorkspace(deletedWorkspace),
+      });
+    }
+
+    for (const row of result.updatedWorkspaces) {
+      const workspace = mapWorkspace(row);
+      this.app.getWorkspace(workspace.userId)?.updateWorkspace(workspace);
+    }
+    this.updateAccount(account);
+    eventBus.publish({ type: 'account.updated', account });
+
+    for (const [type, rows] of [
+      ['workspace.created', result.createdWorkspaces],
+      ['workspace.updated', result.updatedWorkspaces],
+    ] as const) {
+      for (const row of rows) {
+        try {
+          await this.app.initWorkspace(row);
+          eventBus.publish({ type, workspace: mapWorkspace(row) });
+        } catch (error) {
+          debug('Workspace initialization will retry on the next sync', error);
+        }
+      }
+    }
   }
 }

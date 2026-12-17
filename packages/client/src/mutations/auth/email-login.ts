@@ -3,6 +3,7 @@ import { LoginOutput } from '@colanode/core';
 export type EmailLoginMutationInput = {
   type: 'email.login';
   server: string;
+  accountId?: string;
   email: string;
   password: string;
 };
