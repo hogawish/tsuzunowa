@@ -120,7 +120,8 @@ following `repairPreview` objects to the original run configuration.
   import destination. The preview includes the old and proposed ancestry
   and the number of items in the subtree. A move is limited to the same
   Space and preserves the inherited access boundary. A cycle, changed
-  parent, or changed access boundary blocks the repair.
+  parent, or changed access boundary blocks the repair. If a child was
+  added after preview, prepare a new preview to review the expanded subtree.
 - **Typed column.** Use
   `{"kind":"column","databasePath":"Tasks.csv","fieldName":"Status","fieldType":"select","recordPaths":["Tasks.csv#row-0"]}`.
   Use the exact database, field name, and record paths from the original

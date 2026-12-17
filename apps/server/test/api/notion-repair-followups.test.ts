@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { sql } from 'kysely';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import {
   generateId,
@@ -15,8 +16,10 @@ import { createDocument } from '@colanode/server/lib/documents';
 import {
   createNode,
   fetchNodeTree,
+  persistNodeCreation,
   updateNode,
 } from '@colanode/server/lib/nodes';
+import * as nodeWrites from '@colanode/server/lib/nodes';
 
 import { buildTestApp } from '../helpers/app';
 import {
@@ -121,6 +124,46 @@ const paragraph = (parentId: string, text: string): Block => ({
   index: 'a0',
   content: [{ type: 'text', text }],
 });
+
+async function waitForHierarchyLock(queryContains: string) {
+  await vi.waitFor(
+    async () => {
+      const { rows } = await sql<{ waiting: boolean }>`
+      select exists (
+        select 1 from pg_stat_activity
+        where datname = current_database() and pid <> pg_backend_pid()
+          and wait_event_type = 'Lock' and strpos(lower(query), ${queryContains}) > 0
+      ) as waiting
+    `.execute(database);
+      expect(rows[0]?.waiting).toBe(true);
+    },
+    { timeout: 5000 }
+  );
+}
+
+async function parentRepairFixture() {
+  const f = await fixture();
+  const parent = (name: string, parentId = f.rootId) =>
+    f.node(IdType.Page, { type: 'page', name, parentId });
+  const oldParent = await parent('Unresolved');
+  const target = await parent('Correct parent');
+  const page = await parent('Moving page', oldParent);
+  const existingChild = await parent('Existing child', page);
+  const candidate = {
+    kind: 'parent',
+    nodeId: page,
+    originalParentId: oldParent,
+    parentId: target,
+  } as const;
+  const newChild = (name: string) => ({
+    workspaceId: f.workspaceId,
+    userId: f.userId,
+    rootId: f.rootId,
+    nodeId: generateId(IdType.Page),
+    attributes: { type: 'page' as const, name, parentId: existingChild },
+  });
+  return { f, oldParent, target, page, existingChild, candidate, newChild };
+}
 
 describe('Notion ZIP follow-up repairs', () => {
   it('keeps both bodies, verifies original attachment links and replays without a duplicate write', async () => {
@@ -369,6 +412,116 @@ describe('Notion ZIP follow-up repairs', () => {
     expect(await f.apply(candidate, plan.approval)).toBe('already-applied');
     expect(await f.saved(page)).toEqual(after);
   });
+
+  it('requires a fresh parent preview when a child commits before a waiting move', async () => {
+    const { f, oldParent, target, page, existingChild, candidate, newChild } =
+      await parentRepairFixture();
+    const plan = await f.preview(candidate);
+    const child = newChild('New child');
+    const inserted = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const creation = database.transaction().execute(async (trx) => {
+      expect(await persistNodeCreation(trx, child)).toBeTruthy();
+      inserted.resolve();
+      await release.promise;
+    });
+    await Promise.race([inserted.promise, creation]);
+    const moving = f.send('apply', { candidate, approval: plan.approval });
+    try {
+      await waitForHierarchyLock('for no key update');
+    } finally {
+      release.resolve();
+      await creation;
+    }
+    const rejected = await moving;
+    expect(rejected.statusCode, rejected.body).toBe(409);
+    expect(rejected.json().message).toMatch(/preview is stale/i);
+    expect((await fetchNodeTree(child.nodeId)).map((node) => node.id)).toEqual([
+      f.rootId,
+      oldParent,
+      page,
+      existingChild,
+      child.nodeId,
+    ]);
+
+    const fresh = await f.preview(candidate);
+    expect(fresh.details.subtreeCount).toBe(3);
+    expect(await f.apply(candidate, fresh.approval)).toBe('applied');
+    expect((await fetchNodeTree(child.nodeId)).map((node) => node.id)).toEqual([
+      f.rootId,
+      target,
+      page,
+      existingChild,
+      child.nodeId,
+    ]);
+  }, 15000);
+
+  it('uses new paths for a child waiting on a move and rejects an older fixed snapshot', async () => {
+    const { f, target, page, existingChild, candidate, newChild } =
+      await parentRepairFixture();
+    const plan = await f.preview(candidate);
+    const moved = Promise.withResolvers<void>();
+    const finishMove = Promise.withResolvers<void>();
+    const snapshotReady = Promise.withResolvers<void>();
+    const startStaleInsert = Promise.withResolvers<void>();
+    const staleChild = newChild('Fixed snapshot child');
+    const stale = database
+      .transaction()
+      .setIsolationLevel('repeatable read')
+      .execute(async (trx) => {
+        await sql`select count(*)::int from nodes`.execute(trx);
+        snapshotReady.resolve();
+        await startStaleInsert.promise;
+        await persistNodeCreation(trx, staleChild);
+      })
+      .then(
+        () => null,
+        (error) => error as { code?: string }
+      );
+
+    await snapshotReady.promise;
+    const realUpdate = nodeWrites.persistNodeUpdate;
+    const pause = vi
+      .spyOn(nodeWrites, 'persistNodeUpdate')
+      .mockImplementationOnce(async (...args) => {
+        const updated = await realUpdate(...args);
+        moved.resolve();
+        await finishMove.promise;
+        return updated;
+      });
+    const moving = f.send('apply', { candidate, approval: plan.approval });
+    const child = newChild('Waiting child');
+    let creating: Promise<boolean>;
+
+    try {
+      const reached = await Promise.race([
+        moved.promise.then(() => true),
+        moving.then(() => false),
+      ]);
+      expect(reached, 'The repair did not reach the move checkpoint.').toBe(
+        true
+      );
+      creating = createNode(child);
+      await waitForHierarchyLock('insert into "nodes"');
+    } finally {
+      startStaleInsert.resolve();
+      finishMove.resolve();
+      pause.mockRestore();
+    }
+    const response = await moving;
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json().status).toBe('applied');
+    expect(await creating).toBe(true);
+    expect((await stale)?.code).toBe('40001');
+    expect(await fetchNodeTree(staleChild.nodeId)).toEqual([]);
+    expect((await fetchNodeTree(child.nodeId)).map((node) => node.id)).toEqual([
+      f.rootId,
+      target,
+      page,
+      existingChild,
+      child.nodeId,
+    ]);
+  }, 15000);
 
   it('adds a typed column in batches and leaves originals, unselected rows and creation time intact', async () => {
     const f = await fixture();

@@ -16,6 +16,7 @@ export async function previewParentRepair(
   ctx: RepairContext,
   candidate: Extract<NotionRepairFollowupInput, { kind: 'parent' }>
 ): Promise<RepairPreview> {
+  if (ctx.lock) await lockHierarchy(ctx, candidate.nodeId);
   const source = await readRepairNode(ctx, candidate.nodeId);
   const target = await readRepairNode(ctx, candidate.parentId);
   if (source.node.type !== 'page' && source.node.type !== 'database')
@@ -62,6 +63,25 @@ export async function previewParentRepair(
     };
   if (source.row.parent_id !== candidate.originalParentId)
     return blocked('parent-changed');
+  if (ctx.lock) {
+    // Share grants and invitations have a foreign key to their node. Lock the
+    // affected ancestor nodes against new grants while checking access.
+    const ancestors = new Map(
+      [...source.tree, ...target.tree].map((row) => [row.id, row.revision])
+    );
+    const locked = await ctx.trx
+      .selectFrom('nodes')
+      .select(['id', 'revision'])
+      .where('id', 'in', [...ancestors.keys()])
+      .orderBy('id')
+      .forUpdate()
+      .execute();
+    if (
+      locked.length !== ancestors.size ||
+      locked.some((row) => ancestors.get(row.id) !== row.revision)
+    )
+      return blocked('ancestry-changed');
+  }
   if (!(await sameRepairAccess(ctx, source.nodes, [...target.nodes, next])))
     return blocked('inherited-access-changes');
 
@@ -99,6 +119,15 @@ export async function previewParentRepair(
     ],
     details: { ...details, access: 'unchanged', subtreeCount: ids.length },
     apply: async () => {
+      // Make transactions with an older, fixed snapshot retry rather than
+      // giving them permission to construct paths from expired ancestry.
+      await ctx.trx
+        .updateTable('node_paths')
+        .set({ level: 0 })
+        .where('workspace_id', '=', ctx.user.workspaceId)
+        .where('ancestor_id', '=', source.row.root_id)
+        .where('descendant_id', '=', source.row.root_id)
+        .executeTakeFirstOrThrow();
       const event = await persistRepairAttributes(ctx, source.row, next);
       // Rebuild paths for the entire subtree in the same transaction as
       // the collaborative move.
@@ -124,6 +153,23 @@ export async function previewParentRepair(
       return [event];
     },
   };
+}
+
+async function lockHierarchy(ctx: RepairContext, id: string) {
+  const source = await readRepairNode({ ...ctx, lock: false }, id);
+  const rootId = source.row.root_id;
+  const fence = await ctx.trx
+    .selectFrom('node_paths')
+    .select('level')
+    .where('workspace_id', '=', ctx.user.workspaceId)
+    .where('ancestor_id', '=', rootId)
+    .where('descendant_id', '=', rootId)
+    .forNoKeyUpdate()
+    .executeTakeFirst();
+  if (fence?.level !== 0)
+    throw repairConflict('The Space ancestry is unavailable.');
+  // The caller uses READ COMMITTED so the tree selected after taking the
+  // fence includes children committed while it was waiting.
 }
 
 function hasConsistentPath(

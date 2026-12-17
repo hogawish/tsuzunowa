@@ -34,7 +34,13 @@ export async function runRepairFollowup(
     try {
       const { result, events } = await database
         .transaction()
-        .setIsolationLevel(lock ? 'serializable' : 'repeatable read')
+        .setIsolationLevel(
+          !lock
+            ? 'repeatable read'
+            : candidate.kind === 'parent'
+              ? 'read committed'
+              : 'serializable'
+        )
         .execute(async (trx) => {
           const user = await readRepairUser(trx, workspaceId, account, lock);
           if (!user) throw repairUnavailable();
