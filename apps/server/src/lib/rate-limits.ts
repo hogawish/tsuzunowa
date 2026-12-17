@@ -34,6 +34,12 @@ export const isAuthEmailRateLimited = async (
   return await isRateLimited(`ae:${emailHash}`, config.rateLimits.authEmail);
 };
 
+export const isPasswordChangeRateLimited = async (
+  accountId: string
+): Promise<boolean> => {
+  return await isRateLimited(`pc:${accountId}`, config.rateLimits.authEmail);
+};
+
 export const isDeviceApiRateLimited = async (
   deviceId: string
 ): Promise<boolean> => {

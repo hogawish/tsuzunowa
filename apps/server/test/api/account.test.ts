@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { ApiHeader, UserStatus } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+
 import { buildTestApp } from '../helpers/app';
 import {
   buildAuthHeader,
@@ -101,5 +102,89 @@ describe('POST /client/v1/accounts/sync', () => {
     expect(updatedDevice?.platform).toBe(CLIENT_PLATFORM);
     expect(updatedDevice?.version).toBe(CLIENT_VERSION);
     expect(updatedDevice?.ip).toBe(CLIENT_IP);
+  });
+});
+
+describe('PATCH /client/v1/accounts/me/password', () => {
+  const url = '/client/v1/accounts/me/password';
+  const currentPassword = 'CurrentPassword123!';
+  const newPassword = 'ChangedPassword123!';
+
+  it('requires sign-in and the current password, then accepts the new password without email', async () => {
+    const account = await createAccount({ password: currentPassword });
+    const { token } = await createDevice({ accountId: account.id });
+    const payload = { currentPassword, newPassword };
+    const change = (headers: Record<string, string>, body = payload) =>
+      app.inject({ method: 'PATCH', url, headers, payload: body });
+    const login = (password: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/client/v1/auth/email/login',
+        payload: { email: account.email, password },
+      });
+
+    expect((await change({})).statusCode).toBe(401);
+    const headers = buildAuthHeader(token);
+    const wrongPassword = await change(headers, {
+      ...payload,
+      currentPassword: 'WrongPassword123!',
+    });
+    expect(wrongPassword.statusCode).toBe(400);
+    expect(wrongPassword.json().code).toBe('current_password_incorrect');
+    expect(
+      (await change(headers, { ...payload, newPassword: 'weak' })).statusCode
+    ).toBe(400);
+    expect((await login(currentPassword)).statusCode).toBe(200);
+
+    const response = await change(headers);
+    expect(response.statusCode).toBe(204);
+    expect(response.body).toBe('');
+    expect((await login(currentPassword)).statusCode).toBe(400);
+    const newLogin = await login(newPassword);
+    expect(newLogin.statusCode).toBe(200);
+    expect(newLogin.json().account.id).toBe(account.id);
+  });
+
+  it('rejects setting a password on a passwordless account', async () => {
+    const account = await createAccount();
+    await database
+      .updateTable('accounts')
+      .set({ password: null })
+      .where('id', '=', account.id)
+      .execute();
+    const { token } = await createDevice({ accountId: account.id });
+
+    const response = await app.inject({
+      method: 'PATCH',
+      url,
+      headers: buildAuthHeader(token),
+      payload: { currentPassword, newPassword },
+    });
+
+    expect(response.statusCode).toBe(403);
+    expect(response.json().code).toBe('password_not_set');
+  });
+
+  it('only accepts one change when two requests use the same current password', async () => {
+    const account = await createAccount({ password: currentPassword });
+    const { token } = await createDevice({ accountId: account.id });
+    const change = (password: string) =>
+      app.inject({
+        method: 'PATCH',
+        url,
+        headers: buildAuthHeader(token),
+        payload: { currentPassword, newPassword: password },
+      });
+
+    const results = await Promise.all([
+      change(newPassword),
+      change('OtherPassword123!'),
+    ]);
+    expect(
+      results.filter((response) => response.statusCode === 204)
+    ).toHaveLength(1);
+    expect(
+      results.filter((response) => [400, 409].includes(response.statusCode))
+    ).toHaveLength(1);
   });
 });

@@ -1,4 +1,5 @@
 export * from './accounts/account-logout';
+export * from './accounts/account-password-change';
 export * from './accounts/page-invitation-accept';
 export * from './accounts/account-update';
 export * from './accounts/workspace-creation-grant';

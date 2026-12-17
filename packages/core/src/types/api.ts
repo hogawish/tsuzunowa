@@ -15,6 +15,8 @@ export enum ApiErrorCode {
   AccountOtpTooManyAttempts = 'account_otp_too_many_attempts',
   AccountPendingVerification = 'account_pending_verification',
   EmailOrPasswordIncorrect = 'email_or_password_incorrect',
+  CurrentPasswordIncorrect = 'current_password_incorrect',
+  PasswordNotSet = 'password_not_set',
   GoogleAuthFailed = 'google_auth_failed',
   AccountCreationFailed = 'account_creation_failed',
   EmailAlreadyExists = 'email_already_exists',
