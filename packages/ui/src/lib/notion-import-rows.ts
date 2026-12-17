@@ -32,17 +32,36 @@ type Item = {
 export type LinkedDatabaseDifference =
   | 'linked-db-row-owners'
   | 'linked-db-row-coverage'
-  | 'linked-db-columns';
+  | 'linked-db-columns'
+  | 'linked-db-row-values';
+
+export type LinkedDatabaseProjection = {
+  recordPaths: string[];
+  columnIndices: number[];
+  restrictRecords: boolean;
+};
 
 // Reuse the source DB only when doing so preserves the exported selection.
 // References come from confirmed row-body assignments in this archive.
 export function matchLinkedDatabase<
-  T extends Item & { parent?: string; columns?: string[]; records?: string[] },
+  T extends Item & {
+    parent?: string;
+    columns?: string[];
+    records?: string[];
+    values?: string[];
+  },
 >(
   table: Collection,
   references: ReadonlyMap<CollectionRow, string>,
-  items: ReadonlyMap<string, T>
-): { database?: T; code?: LinkedDatabaseDifference } | undefined {
+  items: ReadonlyMap<string, T>,
+  preserveProjection = false
+):
+  | {
+      database?: T;
+      projection?: LinkedDatabaseProjection;
+      code?: LinkedDatabaseDifference;
+    }
+  | undefined {
   const rows = table.rows.slice(1);
   const owners = new Set<string>();
   const viewed = new Set<string>();
@@ -60,19 +79,67 @@ export function matchLinkedDatabase<
     return { code: 'linked-db-row-owners' };
   const database = items.get([...owners][0]!);
   if (database?.kind !== 'database' || !database.records) return;
-  if (
-    database.records.length !== rows.length ||
-    viewed.size !== rows.length ||
-    database.records.some((path) => !viewed.has(path))
-  )
-    return { code: 'linked-db-row-coverage' };
+  const records = database.records;
+  const fullCoverage =
+    records.length === rows.length &&
+    viewed.size === rows.length &&
+    records.every((path) => viewed.has(path));
   const columns = table.rows[0]?.values ?? [];
+  const sourceColumns = database.columns ?? [];
+  const sameColumns =
+    sourceColumns.length === columns.length &&
+    sourceColumns.every((name, index) => name === columns[index]);
+  const recordPaths = [...viewed];
+  if (!preserveProjection) {
+    if (!fullCoverage) return { code: 'linked-db-row-coverage' };
+    return sameColumns ? { database } : { code: 'linked-db-columns' };
+  }
+  if (recordPaths.length !== rows.length)
+    return { code: 'linked-db-row-coverage' };
+  const sourceRecords = new Set(records);
+  if (recordPaths.some((path) => !sourceRecords.has(path)))
+    return { code: 'linked-db-row-coverage' };
+
+  const normalizedSource = sourceColumns.map(normalized);
+  const columnIndices = columns.map((name) => {
+    const key = normalized(name);
+    const index = normalizedSource.indexOf(key);
+    return index === normalizedSource.lastIndexOf(key) ? index : -1;
+  });
   if (
-    database.columns?.length !== columns.length ||
-    database.columns.some((name, index) => name !== columns[index])
+    columnIndices[0] !== 0 ||
+    columnIndices.some((index) => index < 0) ||
+    new Set(columnIndices).size !== columnIndices.length
   )
     return { code: 'linked-db-columns' };
-  return { database };
+
+  // A saved view uses live source values. Keep the exported copy if any
+  // projected cell cannot be shown to agree with its source record.
+  const sameValues = rows.every((row, index) => {
+    const source = items.get(recordPaths[index]!)?.values;
+    const cells = row.evidence;
+    return (
+      source &&
+      cells?.length === columnIndices.length &&
+      columnIndices.every(
+        (column, offset) =>
+          source[column] !== undefined &&
+          matchesCell(normalized(source[column]), cells[offset]!)
+      )
+    );
+  });
+  if (!sameValues) return { code: 'linked-db-row-values' };
+  if (
+    fullCoverage &&
+    sameColumns &&
+    recordPaths.every((path, i) => path === records[i])
+  ) {
+    return { database };
+  }
+  return {
+    database,
+    projection: { recordPaths, columnIndices, restrictRecords: !fullCoverage },
+  };
 }
 
 export type CsvTable<T extends Item> = {
@@ -477,6 +544,7 @@ export function selectRowBodies<T extends Item>(
     { row: CollectionRow; parent: string; csv?: CsvTable<T> }
   >();
   const held = new Map<string, RowBodyDifference>();
+  const inlineAssignments: T[] = [];
   const defer = (body: T, csv?: CsvTable<T>) => {
     held.set(body.path, {
       code: csv ? 'row-body-csv-row-unconfirmed' : 'row-body-owner-unconfirmed',
@@ -572,6 +640,7 @@ export function selectRowBodies<T extends Item>(
     ) {
       const { row, source } = observed[0]!;
       assignments.set(body, { row, parent: source.path });
+      inlineAssignments.push(body);
     } else {
       defer(body);
     }
@@ -607,7 +676,14 @@ export function selectRowBodies<T extends Item>(
   const claimedRows = new Set([...assignments.values()].map(({ row }) => row));
   const apiBound: T[] = [];
   const checkedByApi = new Set<string>();
-  for (const [path, difference] of resolveApiRow ? held : []) {
+  const apiCandidates = new Map(resolveApiRow ? held : []);
+  // A lone HTML sighting can own a body provisionally. A harvested row
+  // identity and a unique CSV match can establish the canonical owner.
+  if (resolveApiRow) {
+    for (const { path } of inlineAssignments)
+      apiCandidates.set(path, { path, code: 'row-body-owner-unconfirmed' });
+  }
+  for (const [path, difference] of apiCandidates) {
     const body = items.get(path);
     if (!body || !resolveApiRow) continue;
     const claim = resolveApiRow(body, difference);

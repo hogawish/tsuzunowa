@@ -609,10 +609,16 @@ test('binds a repeated body to the exact owning CSV row regardless of export ord
           fetch(csv + '#row-0')!.id,
           original.id,
         ]);
+        assert.equal(summary.linkedDatabaseViews, 3);
+        const dashboard = body(fetch('Dashboard.html')!);
         for (const index of views.keys()) {
-          const copy = fetch('Dashboard.html#inline-db-' + index + '#row-0')!;
-          assert(body(copy).includes('/workspaceid/' + original.id));
-          assert(!body(copy).includes('Original task body'));
+          const path = 'Dashboard.html#inline-db-' + index;
+          assert.equal(fetch(path), undefined);
+          const linked = fetch(path + '#linked-view')!;
+          assert(dashboard.includes(linked.id));
+          const projection = attributes(linked);
+          assert.equal(projection.type, 'database_view');
+          assert.deepEqual(projection.recordIds, [original.id]);
         }
         assert.deepEqual(summary.rowBodyDifferences, []);
       },
@@ -995,13 +1001,11 @@ test('compares a present empty cell without guessing values for malformed HTML r
         assert.equal(fetch(csv + '#row-0') === undefined, attaches, label);
         assert(fetch(csv + '#row-1'), label);
         if (attaches) {
-          const displayed = attributes(fetch('View.html#inline-db-0#row-0')!);
-          assert(displayed.type === 'record');
-          assert.deepEqual(
-            Object.values(displayed.fields).map(({ value }) => value),
-            ['Open', ''],
-            label
+          const displayed = attributes(
+            fetch('View.html#inline-db-0#linked-view')!
           );
+          assert.equal(displayed.type, 'database_view');
+          assert.deepEqual(displayed.recordIds, [item.id], label);
         }
         assert.deepEqual(
           summary.rowBodyDifferences,
@@ -1660,6 +1664,88 @@ test('an inline database keeps the ID the archive marks it with', async () => {
   );
 });
 
+test('uses harvested ownership before keeping a body in a linked table', async () => {
+  const owner = 'a'.repeat(32);
+  const view = 'b'.repeat(32);
+  const book = 'c'.repeat(32);
+  const bodyPath = rowFile('Dune', book);
+  const csv = csvFile('Books', owner);
+  await planZipRows(
+    {
+      [csv]:
+        'Name,Status,Tags,Year\nDune,In stock,"Sci-fi, Classic",1965\nSolaris,Lent,,1961',
+      [bodyPath]: page(
+        '<table class="properties"><tr class="property-row-multi_select"><th>Tags</th><td>' +
+          '<span class="selected-value">Sci-fi</span><span class="selected-value">Classic</span>' +
+          '</td></tr></table><p>Original details</p>'
+      ),
+      'Shelf.html': page(
+        '<p>Shelf</p>' +
+          exportedTable(
+            view,
+            'Available',
+            ['Name', 'Status', 'Tags'],
+            [
+              {
+                id: book,
+                cells: [
+                  rowLink(bodyPath, 'Dune'),
+                  'In stock',
+                  '<span class="selected-value">Sci-fi</span><span class="selected-value">Classic</span>',
+                ],
+              },
+            ]
+          )
+      ),
+    },
+    (summary, fetch, body) => {
+      const original = fetch(bodyPath)!;
+      const database = fetch(csv)!;
+      assert.equal(summary.notionBoundRows, 1);
+      assert.equal(summary.linkedDatabaseViews, 1);
+      assert.equal(original.parent_id, database.id);
+      assert(body(original).includes('Original details'));
+      const databaseAttrs = attributes(database);
+      assert.equal(databaseAttrs.type, 'database');
+      assert.equal(
+        Object.values(databaseAttrs.fields).find(
+          (field) => field.name === 'Tags'
+        )?.type,
+        'multi_select'
+      );
+      assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+      const view = attributes(fetch('Shelf.html#inline-db-0#linked-view')!);
+      assert.equal(view.type, 'database_view');
+      assert.deepEqual(view.recordIds, [original.id]);
+    },
+    false,
+    undefined,
+    false,
+    {
+      format: 1,
+      fetchedAt: '2026-01-01T00:00:00Z',
+      missing: [],
+      databases: {
+        [owner]: {
+          fields: {},
+          rows: [
+            {
+              id: book,
+              title: 'Dune',
+              values: {
+                Name: 'Dune',
+                Status: 'In stock',
+                Tags: 'Sci-fi, Classic',
+                Year: '1965',
+              },
+            },
+          ],
+        },
+      },
+    }
+  );
+});
+
 test('restores an embedded copy of a database as a view of it', async () => {
   const owner = 'a'.repeat(32);
   const dune = 'b'.repeat(32);
@@ -1703,7 +1789,13 @@ test('restores an embedded copy of a database as a view of it', async () => {
   );
 });
 
-for (const projection of ['subset', 'repeated row', 'hidden column'] as const) {
+for (const projection of [
+  'subset',
+  'repeated row',
+  'hidden column',
+  'reordered rows',
+  'different values',
+] as const) {
   test(`keeps the exported rows and columns of an embedded table with a ${projection}`, async () => {
     const owner = 'a'.repeat(32);
     const dune = 'b'.repeat(32);
@@ -1723,10 +1815,17 @@ for (const projection of ['subset', 'repeated row', 'hidden column'] as const) {
         ? [duneRow]
         : projection === 'repeated row'
           ? [duneRow, duneRow]
-          : [duneRow, solarisRow].map((row) => ({
-              ...row,
-              cells: row.cells.slice(0, 1),
-            }));
+          : projection === 'reordered rows'
+            ? [solarisRow, duneRow]
+            : projection === 'different values'
+              ? [
+                  { ...duneRow, cells: [rowLink(dunePage, 'Dune'), '2000'] },
+                  solarisRow,
+                ]
+              : [duneRow, solarisRow].map((row) => ({
+                  ...row,
+                  cells: row.cells.slice(0, 1),
+                }));
     await planZipRows(
       {
         [csvFile('Books', owner)]: 'Name,Year\nDune,1965\nSolaris,1961',
@@ -1741,18 +1840,59 @@ for (const projection of ['subset', 'repeated row', 'hidden column'] as const) {
         [solarisPage]: page('<p>Ocean</p>'),
       },
       (summary, fetch, body) => {
-        assert.equal(summary.linkedDatabaseViews, 0);
-        const copy = fetch('Shelf.html#inline-db-0#row-0')!;
-        assert(body(copy).includes('/workspaceid/' + fetch(dunePage)!.id));
-        assert(
-          summary.warnings.some((warning) =>
-            warning.includes(
-              projection === 'hidden column'
-                ? 'different columns'
-            : 'did not match the full row set'
-            )
-          )
+        const duneId = fetch(dunePage)!.id;
+        const solarisId = fetch(solarisPage)!.id;
+        if (
+          projection === 'repeated row' ||
+          projection === 'different values'
+        ) {
+          assert.equal(summary.linkedDatabaseViews, 0);
+          const copy = fetch('Shelf.html#inline-db-0#row-0')!;
+          assert(body(copy).includes('/workspaceid/' + duneId));
+          if (projection === 'different values') {
+            const attrs = attributes(copy);
+            assert.equal(attrs.type, 'record');
+            assert(
+              Object.values(attrs.fields).some(({ value }) => value === '2000')
+            );
+          }
+          assert.deepEqual(summary.linkedDatabaseDifferences, [
+            {
+              path: 'Shelf.html#inline-db-0',
+              code:
+                projection === 'different values'
+                  ? 'linked-db-row-values'
+                  : 'linked-db-row-coverage',
+            },
+          ]);
+          return;
+        }
+        assert.equal(summary.linkedDatabaseViews, 1);
+        assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+        const database = fetch(databasePath)!;
+        const viewNode = fetch('Shelf.html#inline-db-0#linked-view')!;
+        const view = attributes(viewNode);
+        assert.equal(view.type, 'database_view');
+        assert.equal(view.parentId, database.id);
+        const ids =
+          projection === 'subset'
+            ? [duneId]
+            : projection === 'reordered rows'
+              ? [solarisId, duneId]
+              : [duneId, solarisId];
+        assert.deepEqual(view.manualRowOrder, ids);
+        assert.deepEqual(
+          view.recordIds,
+          projection === 'subset' ? ids : undefined
         );
+        assert.deepEqual(
+          Object.values(view.fields ?? {}).map((field) => field.display),
+          [true, projection !== 'hidden column']
+        );
+        const shelf = body(fetch('Shelf.html')!);
+        assert(shelf.includes('"sourceDatabaseId":"' + database.id + '"'));
+        assert(shelf.includes('"sourceViewId":"' + viewNode.id + '"'));
+        assert.equal(summary.linkedDatabaseDifferences?.length, 0);
       }
     );
   });

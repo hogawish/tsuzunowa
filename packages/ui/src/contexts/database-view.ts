@@ -20,6 +20,7 @@ interface DatabaseViewContext {
   boardCardOrder?: Record<string, readonly string[]>;
   manualSort?: boolean;
   manualRowOrder?: readonly string[];
+  recordIds?: readonly string[];
   nameWidth: number;
   isSearchBarOpened: boolean;
   isSortsOpened: boolean;

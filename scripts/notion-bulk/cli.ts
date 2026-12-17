@@ -257,6 +257,10 @@ async function main() {
               code: 'blocked-document',
               source: { path },
             })),
+          ...(plan.linkedDatabaseDifferences ?? []).map(({ code, path }) => ({
+            code,
+            source: { path },
+          })),
           ...plan.warnings.map((message) => ({ code: 'zip-warning', message })),
         ],
       });
