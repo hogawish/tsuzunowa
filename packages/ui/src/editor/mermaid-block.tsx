@@ -1,6 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useInView } from 'react-intersection-observer';
 
+import { cn } from '@colanode/ui/lib/utils';
+
+const modes = [
+  { value: 'preview', label: 'Preview' },
+  { value: 'code', label: 'Code' },
+  { value: 'split', label: 'Split' },
+] as const;
+type ViewMode = (typeof modes)[number]['value'];
 type Preview = { source: string; url: string | null };
 
 export const MermaidBlock = ({
@@ -10,26 +18,33 @@ export const MermaidBlock = ({
   source: string;
   children: ReactNode;
 }) => {
-  const [showCode, setShowCode] = useState(false);
+  const [mode, setMode] = useState<ViewMode>('preview');
   const [preview, setPreview] = useState<Preview>();
-  const { ref, inView } = useInView({ triggerOnce: true, fallbackInView: true });
+  const { ref, inView } = useInView({
+    triggerOnce: true,
+    fallbackInView: true,
+  });
+  const showPreview = mode !== 'code' && !!source.trim();
+  const renderedSource = preview?.source;
+  const previewUrl = preview?.url;
+  const failed =
+    showPreview && renderedSource === source && previewUrl === null;
 
   useEffect(() => {
-    if (!inView || showCode || !source.trim()) return;
-    setPreview(undefined);
+    if (!inView || !showPreview || renderedSource === source) return;
 
     let worker: Worker | undefined;
     let stopAfter: number | undefined;
-    let imageUrl: string | undefined;
+    let settled = false;
     const finish = (svg?: string) => {
+      if (settled) return;
+      settled = true;
       window.clearTimeout(stopAfter);
       worker?.terminate();
-      if (svg) {
-        imageUrl = URL.createObjectURL(
-          new Blob([svg], { type: 'image/svg+xml' })
-        );
-      }
-      setPreview({ source, url: imageUrl ?? null });
+      const url = svg
+        ? URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
+        : null;
+      setPreview({ source, url });
     };
     const startAfter = window.setTimeout(() => {
       try {
@@ -47,52 +62,87 @@ export const MermaidBlock = ({
     }, 180);
 
     return () => {
+      settled = true;
       window.clearTimeout(startAfter);
       window.clearTimeout(stopAfter);
       worker?.terminate();
-      if (imageUrl) URL.revokeObjectURL(imageUrl);
     };
-  }, [source, showCode, inView]);
+  }, [source, showPreview, inView, renderedSource]);
 
-  const current = preview?.source === source ? preview : undefined;
-  const showPreview = !showCode && !!source.trim();
+  // Keep the last successful image visible while the next edit is rendered.
+  useEffect(() => {
+    return () => {
+      if (previewUrl) URL.revokeObjectURL(previewUrl);
+    };
+  }, [previewUrl]);
 
   return (
-    <div ref={ref}>
-      <div className="my-2 flex items-center gap-2" contentEditable={false}>
-        <button
-          type="button"
-          className="rounded-sm px-2 py-1 text-xs hover:bg-background focus-visible:outline"
-          onClick={() => {
-            setPreview(undefined);
-            setShowCode(!showCode);
-          }}
+    <div ref={ref} className="@container">
+      <div
+        className="my-2 flex flex-wrap items-center gap-2"
+        contentEditable={false}
+      >
+        <div
+          role="group"
+          aria-label="Mermaid view"
+          className="inline-flex gap-0.5 rounded-md border p-0.5 font-sans"
         >
-          {showCode ? 'Show diagram' : 'Show code'}
-        </button>
-        {showPreview && current?.url === null && (
+          {modes.map(({ value, label }) => (
+            <button
+              key={value}
+              type="button"
+              className="rounded-sm px-2.5 py-1 text-xs text-muted-foreground hover:text-foreground focus-visible:outline aria-pressed:bg-background aria-pressed:text-foreground"
+              aria-pressed={mode === value}
+              onClick={() => {
+                setMode(value);
+                if (previewUrl === null) setPreview(undefined);
+              }}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        {failed && (
           <span className="text-xs text-muted-foreground" role="status">
             Could not render the Mermaid diagram.
           </span>
         )}
       </div>
-      {showPreview && current?.url && (
-        <img
-          src={current.url}
-          alt="Mermaid diagram"
-          className="max-h-[70vh] max-w-full bg-white object-contain"
-          contentEditable={false}
-        />
-      )}
-      {showPreview && !current && (
+      <div
+        className={cn(
+          'grid gap-3',
+          mode === 'split' && showPreview && !failed && '@2xl:grid-cols-2'
+        )}
+      >
         <div
-          className="min-h-12 px-2 py-3 text-xs text-muted-foreground"
-          contentEditable={false}
+          className="min-w-0 overflow-x-auto"
+          hidden={mode === 'preview' && showPreview && !failed}
         >
-          Rendering diagram…
+          {children}
         </div>
-      )}
-      <div hidden={showPreview && current?.url !== null}>{children}</div>
+        {showPreview && !failed && (
+          <div className="min-w-0" contentEditable={false}>
+            {previewUrl ? (
+              <img
+                src={previewUrl}
+                alt="Mermaid diagram"
+                className="max-h-[70vh] max-w-full bg-white object-contain"
+                onError={() =>
+                  setPreview((current) =>
+                    current?.url === previewUrl
+                      ? { ...current, url: null }
+                      : current
+                  )
+                }
+              />
+            ) : (
+              <div className="min-h-12 px-2 py-3 text-xs text-muted-foreground">
+                Rendering diagram…
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   );
 };
