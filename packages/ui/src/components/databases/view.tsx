@@ -77,6 +77,7 @@ export const View = ({ view }: ViewProps) => {
         boardCardOrder: view.boardCardOrder,
         manualSort: view.layout === 'table' && view.manualSort,
         manualRowOrder: view.manualRowOrder,
+        recordIds: view.recordIds,
         nameWidth: view.nameWidth ?? getDefaultNameWidth(),
         isSearchBarOpened: isSearchBarOpened || openedFieldFilters.length > 0,
         isSortsOpened,
@@ -219,6 +220,12 @@ export const View = ({ view }: ViewProps) => {
 
           const nodes = workspace.collections.nodes;
           nodes.insert(record);
+          if (view.recordIds) {
+            nodes.update(view.id, (draft) => {
+              if (draft.type === 'database_view' && draft.recordIds)
+                draft.recordIds = [...draft.recordIds, recordId];
+            });
+          }
 
           navigate({
             from: '/workspace/$userId/$nodeId',

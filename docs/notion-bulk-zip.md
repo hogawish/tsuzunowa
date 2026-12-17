@@ -324,7 +324,14 @@ in multiple HTML tables, the planner collects every occurrence first. An exact
 Notion row ID and an HTML table identifier can establish a single owning CSV.
 The planner then looks for an explicit body reference or a unique CSV row with
 matching exported values in the owning view. Confirmed bodies are imported
-once, and repeated rows keep their values and order with a link to that record.
+once. Where an embedded table's rows and columns can be matched to one
+source database, the importer uses that database's fields and records. A
+projected table gets a saved view with the exported column order and
+visibility, row order, and, for a subset, the exported record selection. The
+selection preserves the rows in the ZIP and does not reconstruct the original
+Notion filter. If a view cannot be reconstructed safely, its rows are kept as
+a separate table and matched rows link to the original records. The plan
+report identifies known fallback reasons against the embedded table paths.
 
 If a Notion export omits trailing IDs from directory names, the planner
 checks the immediate directory against unambiguous sibling filenames.

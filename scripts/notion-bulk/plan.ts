@@ -42,6 +42,8 @@ import {
   type Collection,
   type CollectionRow,
   type CsvTable,
+  type LinkedDatabaseDifference,
+  type LinkedDatabaseProjection,
   type RowBodyDifference,
 } from '../../packages/ui/src/lib/notion-import-rows';
 import { documentText, type ArchiveFile } from './archive';
@@ -189,6 +191,10 @@ export type PlanSummary = {
   tableViews: number;
   /** Embedded tables restored as a view of the database they show. */
   linkedDatabaseViews: number;
+  linkedDatabaseDifferences?: {
+    path: string;
+    code: LinkedDatabaseDifference;
+  }[];
   attachments: number;
   attachmentBytes: number;
   rewrittenLinks: number;
@@ -222,7 +228,10 @@ export type PlanSummary = {
   notionBoundRows: number;
 };
 
-function viewFor(database: Item, fields: string[]): DatabaseViewAttributes {
+function viewFor(
+  database: Pick<Item, 'id' | 'widths' | 'records'>,
+  fields: string[]
+): DatabaseViewAttributes {
   let index: string | null = null;
   const entries = fields.map((id, column) => {
     index = generateFractionalIndex(index, null);
@@ -305,6 +314,7 @@ async function planWithDocument(
     records: 0,
     tableViews: 0,
     linkedDatabaseViews: 0,
+    linkedDatabaseDifferences: [],
     attachments: 0,
     attachmentBytes: 0,
     rewrittenLinks: 0,
@@ -401,6 +411,16 @@ async function planWithDocument(
     csvById.set(id, csvById.has(id) ? null : table);
     idsByPath.set(table.database.path, id);
   }
+  const harvestedOwners = new Map<string, string | null>();
+  for (const [owner, source] of Object.entries(notionRows?.databases ?? {})) {
+    for (const { id } of source.rows) {
+      const existing = harvestedOwners.get(id);
+      harvestedOwners.set(
+        id,
+        existing === undefined || existing === owner ? owner : null
+      );
+    }
+  }
   const boundByDb = new Map<string, Map<string, CollectionRow>>();
   function resolveApiRow(body: Item, difference: RowBodyDifference) {
     const id = notionId(stem(body.path));
@@ -415,7 +435,8 @@ async function planWithDocument(
         (archiveOwner && archiveOwner !== parent.parent))
     )
       return null;
-    const owner = archiveOwner ?? parent?.parent;
+    const owner =
+      archiveOwner ?? (parent ? parent.parent : harvestedOwners.get(id));
     if (!owner) return;
     const source = notionRows?.databases[owner];
     const table = csvById.get(owner);
@@ -514,8 +535,18 @@ async function planWithDocument(
   // Notion exports a linked view of a database as another table of its own
   // rows. Every row of such a table is a page that already belongs to that
   // database, so the archive itself says which database the table shows.
-  // Restoring the view keeps one copy of each row instead of a second, empty
-  // row that only links back to the first.
+  // Restore a saved projection when its rows and columns can be proven to
+  // belong to the same source database.
+  const projectedViews = new Map<
+    string,
+    {
+      id: string;
+      name: string;
+      widths: Collection['widths'];
+      projection: LinkedDatabaseProjection;
+    }
+  >();
+  const viewsByDatabase = new Map<string, string[]>();
   let partialViews = 0;
   let mixedViews = 0;
   let differentColumnViews = 0;
@@ -528,7 +559,13 @@ async function planWithDocument(
         table.standalone && item.kind === 'page' && !heldBodies.has(item.path);
       const linked = standalone
         ? undefined
-        : matchLinkedDatabase(table, references, items);
+        : matchLinkedDatabase(table, references, items, true);
+      const tablePath = item.path + '#inline-db-' + table.index;
+      if (linked?.code)
+        totals.linkedDatabaseDifferences!.push({
+          path: tablePath,
+          code: linked.code,
+        });
       if (linked?.code === 'linked-db-row-coverage') partialViews++;
       if (linked?.code === 'linked-db-row-owners') mixedViews++;
       if (linked?.code === 'linked-db-columns') differentColumnViews++;
@@ -536,7 +573,20 @@ async function planWithDocument(
       if (viewed) {
         item.inline ??= new Map();
         item.inlineViews ??= new Set();
-        item.inline.set(table.index, viewed.path);
+        if (linked.projection) {
+          const path = tablePath + '#linked-view';
+          const views = viewsByDatabase.get(viewed.path) ?? [];
+          projectedViews.set(path, {
+            id: generateId(IdType.DatabaseView),
+            name: table.name || 'Imported view ' + (views.length + 1),
+            widths: table.widths,
+            projection: linked.projection,
+          });
+          views.push(path);
+          viewsByDatabase.set(viewed.path, views);
+          aliases.set(path, viewed);
+          item.inline.set(table.index, path);
+        } else item.inline.set(table.index, viewed.path);
         item.inlineViews.add(table.index);
         totals.linkedDatabaseViews++;
         continue;
@@ -545,7 +595,7 @@ async function planWithDocument(
         ? item
         : {
             id: '',
-            path: item.path + '#inline-db-' + table.index,
+            path: tablePath,
             name: table.name || item.name + ' database ' + (table.index + 1),
             kind: 'database',
             parent: item.path,
@@ -806,6 +856,32 @@ async function planWithDocument(
       add(generateId(IdType.DatabaseView), item.path + '#table-view', view);
       totals.databases++;
       totals.tableViews++;
+      let viewIndex = view.index;
+      for (const path of viewsByDatabase.get(item.path) ?? []) {
+        const projected = projectedViews.get(path)!;
+        const { columnIndices, recordPaths, restrictRecords } =
+          projected.projection;
+        const recordIds = recordPaths.map(
+          (recordPath) => items.get(recordPath)!.id
+        );
+        const visibleFields = columnIndices.map((column) => fields[column]!);
+        const savedView = viewFor(
+          { id: item.id, records: recordIds, widths: projected.widths },
+          visibleFields
+        );
+        for (const fieldId of fields) {
+          if (!savedView.fields![fieldId])
+            savedView.fields![fieldId] = { id: fieldId, display: false };
+        }
+        viewIndex = generateFractionalIndex(viewIndex, null);
+        add(projected.id, path, {
+          ...savedView,
+          index: viewIndex,
+          name: projected.name,
+          ...(restrictRecords && { recordIds }),
+        });
+        totals.tableViews++;
+      }
     } else {
       const columns = parent ? (databaseFields.get(parent.path) ?? []) : [];
       const attrs: NodeAttributes =
@@ -928,6 +1004,7 @@ async function planWithDocument(
           } else if (target) {
             const id = byPath.get(target)?.id;
             if (!id) throw new Error('Missing target: ' + target);
+            const sourceViewId = projectedViews.get(target)?.id;
             block.attrs = block.attrs?.importLinkedView
               ? {
                   // The block is the view, so it carries an ID of its own and
@@ -935,6 +1012,7 @@ async function planWithDocument(
                   id: generateId(IdType.Block),
                   inline: true,
                   sourceDatabaseId: id,
+                  ...(sourceViewId && { sourceViewId }),
                 }
               : { id, inline: block.attrs?.inline };
             totals.rewrittenLinks++;

@@ -85,6 +85,8 @@ export const databaseViewAttributesSchema = z.object({
   groupBy: z.string().nullable().optional(),
   manualSort: z.boolean().optional(),
   manualRowOrder: z.array(z.string()).readonly().optional(),
+  // Imported views can show an exact selection of source records.
+  recordIds: z.array(z.string()).readonly().optional(),
   // Each column order is replaced as a whole by the CRDT. Concurrent edits
   // to a column converge on one sequence instead of merging array positions.
   boardCardOrder: z

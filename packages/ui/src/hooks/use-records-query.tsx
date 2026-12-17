@@ -29,6 +29,7 @@ import {
   isStringArray,
 } from '@colanode/core';
 import { useDatabase } from '@colanode/ui/contexts/database';
+import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 const RECORDS_PER_PAGE = 100;
@@ -75,6 +76,7 @@ export const useRecordsQuery = (
 ) => {
   const workspace = useWorkspace();
   const database = useDatabase();
+  const { recordIds } = useDatabaseView();
 
   const pageSize = count ?? RECORDS_PER_PAGE;
   const fieldsById = useMemo(
@@ -107,6 +109,12 @@ export const useRecordsQuery = (
             ) ?? eq(1, 1)
           );
         });
+      }
+
+      if (recordIds) {
+        query = recordIds.length
+          ? query.where(({ nodes }) => inArray(nodes.id, [...recordIds]))
+          : query.where(({ nodes }) => eq(nodes.id, ''));
       }
 
       if (ids?.mode === 'include') {
@@ -145,6 +153,7 @@ export const useRecordsQuery = (
       sorts,
       ids?.mode,
       ids?.values,
+      recordIds,
     ]
   );
 
