@@ -36,6 +36,23 @@ export class EmailLoginMutationHandler
         })
         .json<LoginOutput>();
 
+      if (input.accountId) {
+        const account = this.app.getAccount(input.accountId);
+        if (
+          response.type !== 'success' ||
+          !account ||
+          account.server.domain !== server.domain ||
+          response.account.id !== account.id
+        ) {
+          throw new MutationError(
+            MutationErrorCode.AccountLoginFailed,
+            'Sign in with the original account.'
+          );
+        }
+        await account.restoreSession(response);
+        return response;
+      }
+
       if (response.type === 'verify') {
         return response;
       }
@@ -44,6 +61,7 @@ export class EmailLoginMutationHandler
 
       return response;
     } catch (error) {
+      if (error instanceof MutationError) throw error;
       const apiError = await parseApiError(error);
       throw new MutationError(MutationErrorCode.ApiError, apiError.message);
     }

@@ -45,12 +45,17 @@ it('keeps edits queued on failure, reports affected documents, and clears pendin
       })),
     }),
   }));
+  const account = {
+    token: '',
+    server: { isAvailable: true },
+    client: { post },
+  };
   const workspace = {
     database,
     userId: 'editor',
     workspaceId: 'workspace',
     syncOpenDocuments: true,
-    account: { server: { isAvailable: true }, client: { post } },
+    account,
   } as unknown as WorkspaceService;
   const service = new MutationService(workspace);
   const status = new DocumentOutboxGetQueryHandler({
@@ -74,6 +79,10 @@ it('keeps edits queued on failure, reports affected documents, and clears pendin
       userId: 'editor',
     };
     expect(await status.handleQuery(input)).toBe(true);
+    expect(await service.sync()).toBe(false);
+    expect(post).not.toHaveBeenCalled();
+    expect(await status.handleQuery(input)).toBe(true);
+    account.token = 'renewed-test-session';
     post.mockImplementationOnce(() => ({
       json: async () => ({
         results: [{ id: '01', status: MutationStatus.INTERNAL_SERVER_ERROR }],

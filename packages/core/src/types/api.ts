@@ -54,6 +54,7 @@ export enum ApiErrorCode {
   UserNotFound = 'user_not_found',
   TokenMissing = 'token_missing',
   TokenInvalid = 'token_invalid',
+  SessionExpired = 'session_expired',
   RootNotFound = 'root_not_found',
 
   ValidationError = 'validation_error',
@@ -64,6 +65,8 @@ export enum ApiErrorCode {
   BadRequest = 'bad_request',
   Unknown = 'unknown',
 }
+
+export const SESSION_EXPIRED_SOCKET_CODE = 4001;
 
 export const apiErrorOutputSchema = z.object({
   message: z.string(),

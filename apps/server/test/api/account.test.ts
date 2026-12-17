@@ -1,7 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { ApiHeader, UserStatus } from '@colanode/core';
+import { ApiErrorCode, ApiHeader, UserStatus } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { eventBus } from '@colanode/server/lib/event-bus';
 
 import { buildTestApp } from '../helpers/app';
 import {
@@ -143,6 +144,48 @@ describe('PATCH /client/v1/accounts/me/password', () => {
     const newLogin = await login(newPassword);
     expect(newLogin.statusCode).toBe(200);
     expect(newLogin.json().account.id).toBe(account.id);
+  });
+
+  it('keeps the current device and expires only other sessions for the same account', async () => {
+    const account = await createAccount({ password: currentPassword });
+    const current = await createDevice({ accountId: account.id });
+    const otherDevice = await createDevice({ accountId: account.id });
+    const unrelatedAccount = await createAccount();
+    const unrelated = await createDevice({ accountId: unrelatedAccount.id });
+    const expiredDevices: string[] = [];
+    const subscription = eventBus.subscribe((event) => {
+      if (
+        event.type === 'device.deleted' &&
+        event.reason === 'password-change'
+      ) {
+        expiredDevices.push(event.deviceId);
+      }
+    });
+    const sync = (token: string) =>
+      app.inject({
+        method: 'POST',
+        url: '/client/v1/accounts/sync',
+        headers: buildAuthHeader(token),
+      });
+
+    try {
+      const response = await app.inject({
+        method: 'PATCH',
+        url,
+        headers: buildAuthHeader(current.token),
+        payload: { currentPassword, newPassword },
+      });
+
+      expect(response.statusCode).toBe(204);
+      expect(expiredDevices).toEqual([otherDevice.device.id]);
+      expect((await sync(current.token)).statusCode).toBe(200);
+      const expired = await sync(otherDevice.token);
+      expect(expired.statusCode).toBe(401);
+      expect(expired.json().code).toBe(ApiErrorCode.SessionExpired);
+      expect((await sync(unrelated.token)).statusCode).toBe(200);
+    } finally {
+      eventBus.unsubscribe(subscription);
+    }
   });
 
   it('rejects setting a password on a passwordless account', async () => {

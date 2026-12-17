@@ -54,10 +54,20 @@ export const verifyPassword = async (
   return await argon2.verify(hash, password);
 };
 
-export const buildLoginSuccessOutput = async (
+export function buildLoginSuccessOutput(
   account: SelectAccount,
   client: ClientContext
-): Promise<LoginSuccessOutput> => {
+): Promise<LoginSuccessOutput>;
+export function buildLoginSuccessOutput(
+  account: SelectAccount,
+  client: ClientContext,
+  expectedPassword: string
+): Promise<LoginSuccessOutput | null>;
+export async function buildLoginSuccessOutput(
+  account: SelectAccount,
+  client: ClientContext,
+  expectedPassword?: string
+): Promise<LoginSuccessOutput | null> {
   const users = await database
     .selectFrom('users')
     .where('account_id', '=', account.id)
@@ -106,22 +116,41 @@ export const buildLoginSuccessOutput = async (
   const deviceId = generateId(IdType.Device);
   const { token, salt, hash } = generateToken(deviceId);
 
-  const device = await database
-    .insertInto('devices')
-    .values({
-      id: deviceId,
-      account_id: account.id,
-      token_hash: hash,
-      token_salt: salt,
-      token_generated_at: new Date(),
-      type: client.type === 'desktop' ? DeviceType.Desktop : DeviceType.Web,
-      ip: client.ip,
-      platform: trimString(client.platform, 255),
-      version: client.version,
-      created_at: new Date(),
-    })
-    .returningAll()
-    .executeTakeFirst();
+  const insertDevice = (db: typeof database) =>
+    db
+      .insertInto('devices')
+      .values({
+        id: deviceId,
+        account_id: account.id,
+        token_hash: hash,
+        token_salt: salt,
+        token_generated_at: new Date(),
+        type: client.type === 'desktop' ? DeviceType.Desktop : DeviceType.Web,
+        ip: client.ip,
+        platform: trimString(client.platform, 255),
+        version: client.version,
+        created_at: new Date(),
+      })
+      .returning('id')
+      .executeTakeFirst();
+
+  // Device issuance using a verified password must serialize with changes.
+  const device =
+    expectedPassword === undefined
+      ? await insertDevice(database)
+      : await database.transaction().execute(async (trx) => {
+          const match = await trx
+            .selectFrom('accounts')
+            .select('id')
+            .where('id', '=', account.id)
+            .where('status', '=', account.status)
+            .where('password', '=', expectedPassword)
+            .forShare()
+            .executeTakeFirst();
+          return match ? await insertDevice(trx) : null;
+        });
+
+  if (device === null) return null;
 
   if (!device) {
     throw new Error('Failed to create device.');
@@ -139,7 +168,7 @@ export const buildLoginSuccessOutput = async (
     deviceId: device.id,
     token,
   };
-};
+}
 
 export const buildLoginVerifyOutput = async (
   account: SelectAccount

@@ -124,6 +124,7 @@ export type DeviceDeletedEvent = {
   type: 'device.deleted';
   accountId: string;
   deviceId: string;
+  reason?: 'password-change';
 };
 
 export type DocumentUpdatedEvent = {

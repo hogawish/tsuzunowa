@@ -30,7 +30,7 @@ it('checks confirmation and sends the current and new passwords for the selected
   fireEvent.change(confirmation, { target: { value: 'ReplacementPass!' } });
   fireEvent.click(submit);
   expect(await screen.findByRole('status')).toHaveTextContent(
-    'Password changed.'
+    'Password changed. Other devices have been signed out.'
   );
   expect(executeMutation).toHaveBeenCalledExactlyOnceWith({
     type: 'account.password.change',

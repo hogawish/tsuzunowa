@@ -1,6 +1,8 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
 
+import { WorkspaceRole } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
+import { ReauthenticateAccount } from '@colanode/ui/components/auth/reauthenticate-account';
 import { ServerProvider } from '@colanode/ui/components/servers/server-provider';
 import {
   SyncStatus,
@@ -20,9 +22,6 @@ interface WorkspaceProps {
 }
 
 export const Workspace = ({ userId }: WorkspaceProps) => {
-  const isWeb = useApp().type === 'web';
-  const groupRoles = useGroupRoles(userId);
-  const readMode = useQuery({ type: 'workspace.read-mode', userId });
   const workspaceQuery = useLiveQuery(
     (q) =>
       q
@@ -46,7 +45,10 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
           eq(accounts.id, workspaceQuery.data?.accountId)
         )
         .select(({ accounts }) => ({
+          id: accounts.id,
+          email: accounts.email,
           server: accounts.server,
+          token: accounts.token,
         }))
         .findOne(),
     [workspaceQuery.data?.accountId]
@@ -55,15 +57,49 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
   const role = workspaceQuery.data?.role;
   const workspaceId = workspaceQuery.data?.workspaceId;
   const accountId = workspaceQuery.data?.accountId;
-  const server = accountQuery.data?.server;
+  const account = accountQuery.data;
 
-  if (!workspaceId || !accountId || !server) {
+  if (!workspaceId || !accountId || !account || !role) {
     return <WorkspaceNotFound />;
   }
-
-  if (!userId || !role) {
-    return <WorkspaceNotFound />;
+  if (!account.token) {
+    return (
+      <ReauthenticateAccount
+        key={account.id}
+        accountId={account.id}
+        email={account.email}
+        server={account.server}
+      />
+    );
   }
+
+  return (
+    <SignedInWorkspace
+      userId={userId}
+      workspaceId={workspaceId}
+      accountId={accountId}
+      role={role}
+      server={account.server}
+    />
+  );
+};
+
+const SignedInWorkspace = ({
+  userId,
+  workspaceId,
+  accountId,
+  role,
+  server,
+}: {
+  userId: string;
+  workspaceId: string;
+  accountId: string;
+  role: WorkspaceRole;
+  server: string;
+}) => {
+  const isWeb = useApp().type === 'web';
+  const groupRoles = useGroupRoles(userId);
+  const readMode = useQuery({ type: 'workspace.read-mode', userId });
   if (readMode.isPending) {
     return isWeb ? (
       <SyncStatusBar>

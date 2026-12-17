@@ -12,6 +12,7 @@ import {
   generatePasswordHash,
   verifyPassword,
 } from '@colanode/server/lib/accounts';
+import { eventBus } from '@colanode/server/lib/event-bus';
 import { isPasswordChangeRateLimited } from '@colanode/server/lib/rate-limits';
 
 export const accountPasswordChangeRoute: FastifyPluginCallbackZod = (
@@ -34,7 +35,7 @@ export const accountPasswordChangeRoute: FastifyPluginCallbackZod = (
       },
     },
     handler: async (request, reply) => {
-      const { id } = request.account;
+      const { id, deviceId } = request.account;
       if (await isPasswordChangeRateLimited(id)) {
         return reply.code(429).send({
           code: ApiErrorCode.TooManyRequests,
@@ -70,15 +71,47 @@ export const accountPasswordChangeRoute: FastifyPluginCallbackZod = (
       }
 
       const password = await generatePasswordHash(newPassword);
-      const updated = await database
-        .updateTable('accounts')
-        .set({ password, updated_at: new Date() })
-        .where('id', '=', id)
-        .where('status', '=', AccountStatus.Active)
-        .where('password', '=', account.password)
-        .returning('id')
-        .executeTakeFirst();
-      if (!updated) {
+      const result = await database.transaction().execute(async (trx) => {
+        const current = await trx
+          .selectFrom('accounts')
+          .where('id', '=', id)
+          .where('status', '=', AccountStatus.Active)
+          .where('password', '=', account.password)
+          .select('id')
+          .forUpdate()
+          .executeTakeFirst();
+        if (!current) return { type: 'conflict' } as const;
+
+        const device = await trx
+          .selectFrom('devices')
+          .where('account_id', '=', id)
+          .where('id', '=', deviceId)
+          .select('id')
+          .forShare()
+          .executeTakeFirst();
+        if (!device) return { type: 'session-expired' } as const;
+
+        await trx
+          .updateTable('accounts')
+          .where('id', '=', id)
+          .set({ password, updated_at: new Date() })
+          .execute();
+        const removedDevices = await trx
+          .deleteFrom('devices')
+          .where('account_id', '=', id)
+          .where('id', '!=', deviceId)
+          .returning('id')
+          .execute();
+        return { type: 'changed', removedDevices } as const;
+      });
+
+      if (result.type === 'session-expired') {
+        return reply.code(401).send({
+          code: ApiErrorCode.SessionExpired,
+          message: 'Your session expired. Sign in again.',
+        });
+      }
+      if (result.type === 'conflict') {
         return reply.code(409).send({
           code: ApiErrorCode.CurrentPasswordIncorrect,
           message:
@@ -86,6 +119,14 @@ export const accountPasswordChangeRoute: FastifyPluginCallbackZod = (
         });
       }
 
+      for (const removed of result.removedDevices) {
+        eventBus.publish({
+          type: 'device.deleted',
+          accountId: id,
+          deviceId: removed.id,
+          reason: 'password-change',
+        });
+      }
       return reply.code(204).send(undefined);
     },
   });

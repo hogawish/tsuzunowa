@@ -132,9 +132,9 @@ export class SocketConnection {
     });
   }
 
-  public close() {
+  public close(code?: number) {
     this.releaseSubscriptions();
-    this.socket.close();
+    this.socket.close(code);
   }
 
   private releaseSubscriptions() {
@@ -146,6 +146,7 @@ export class SocketConnection {
   }
 
   private async handleMessage(message: Message, traffic?: ReceivedTraffic) {
+    if (this.closed) return;
     logger.debug(
       {
         context: this.context,

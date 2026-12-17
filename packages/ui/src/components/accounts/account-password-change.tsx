@@ -19,6 +19,10 @@ export const AccountPasswordChange = ({ accountId }: { accountId: string }) => {
         Password
       </h2>
       <Separator />
+      <p className="max-w-sm text-sm text-muted-foreground">
+        You will stay signed in here. Other devices will need to sign in again.
+        Any edits waiting to sync will stay on those devices.
+      </p>
       <form
         className="max-w-sm space-y-3"
         onSubmit={(event) => {
@@ -103,7 +107,7 @@ export const AccountPasswordChange = ({ accountId }: { accountId: string }) => {
         )}
         {saved && (
           <p role="status" className="text-sm">
-            Password changed.
+            Password changed. Other devices have been signed out.
           </p>
         )}
       </form>
