@@ -4,7 +4,11 @@ import type { DatabaseSync } from 'node:sqlite';
 import { setTimeout as wait } from 'node:timers/promises';
 
 import {
+  ApiErrorCode,
+  apiErrorOutputSchema,
   FILE_UPLOAD_PART_SIZE,
+  notionLinkedRepairResultSchema,
+  type NotionLinkedRepairInput,
   generateId,
   getNodeModel,
   IdType,
@@ -231,6 +235,31 @@ class Client {
       'Unexpected mutation response'
     );
     return result.results;
+  }
+
+  async linkedRepair(candidate: NotionLinkedRepairInput, approval?: string) {
+    const phase = approval ? 'apply' : 'preview';
+    const response = await this.request(
+      this.base + '/notion-repairs/linked-view/' + phase,
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(approval ? { candidate, approval } : candidate),
+      }
+    );
+    if (!response.ok) {
+      const result = apiErrorOutputSchema.safeParse(
+        await response.json().catch(() => null)
+      );
+      if (
+        result.success &&
+        (result.data.code === ApiErrorCode.Forbidden || response.status === 409)
+      ) {
+        throw new Error(result.data.message);
+      }
+      throw new Error('Linked DB repair returned HTTP ' + response.status);
+    }
+    return notionLinkedRepairResultSchema.parse(await response.json());
   }
 
   snapshot(id: string, offset = 0) {

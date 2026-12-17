@@ -1,3 +1,4 @@
+import type { Transaction } from 'kysely';
 import { cloneDeep } from 'lodash-es';
 
 import {
@@ -14,6 +15,7 @@ import {
 } from '@colanode/core';
 import { decodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
+import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
@@ -517,78 +519,21 @@ const tryUpdateDocument = async (
     return { type: 'error', error: 'Updated content is invalid' };
   }
 
-  const date = new Date();
-  const updateId = generateId(IdType.Update);
-
   try {
-    const { updatedDocument, createdDocumentUpdate } = await database
-      .transaction()
-      .execute(async (trx) => {
-        const createdDocumentUpdate = await trx
-          .insertInto('document_updates')
-          .returningAll()
-          .values({
-            id: updateId,
-            document_id: input.documentId,
-            root_id: node.root_id,
-            workspace_id: input.workspaceId,
-            data: update,
-            created_at: date,
-            created_by: input.userId,
-            merged_updates: null,
-          })
-          .executeTakeFirst();
-
-        if (!createdDocumentUpdate) {
-          throw new Error('Failed to create document update');
-        }
-
-        const fields = {
-          content: JSON.stringify(content),
-          updated_at: date,
-          updated_by: input.userId,
-          revision: createdDocumentUpdate.revision,
-        };
-        const updatedDocument =
-          typeof input.expectedRevision === 'string'
-            ? await trx
-                .updateTable('documents')
-                .set(fields)
-                .where('id', '=', input.documentId)
-                .where('revision', '=', input.expectedRevision)
-                .returningAll()
-                .executeTakeFirst()
-            : await trx
-                .insertInto('documents')
-                .returningAll()
-                .values({
-                  id: input.documentId,
-                  workspace_id: input.workspaceId,
-                  content: JSON.stringify(content),
-                  created_at: date,
-                  created_by: input.userId,
-                  revision: createdDocumentUpdate.revision,
-                })
-                .onConflict((cb) =>
-                  input.expectedRevision === null
-                    ? cb.column('id').doNothing()
-                    : cb.column('id').doUpdateSet(fields)
-                )
-                .executeTakeFirst();
-
-        if (!updatedDocument) {
-          throw new Error('Failed to update document');
-        }
-
-        return {
-          updatedDocument,
-          createdDocumentUpdate,
-        };
-      });
-
-    if (!updatedDocument || !createdDocumentUpdate) {
-      throw new Error('Failed to update document');
-    }
+    const { updatedDocument } = await database.transaction().execute((trx) =>
+      persistDocumentUpdate(
+        trx,
+        {
+          documentId: input.documentId,
+          workspaceId: input.workspaceId,
+          userId: input.userId,
+          expectedRevision: input.expectedRevision,
+          rootId: node.root_id,
+        },
+        update,
+        content
+      )
+    );
 
     eventBus.publish({
       type: 'document.updated',
@@ -612,3 +557,78 @@ const tryUpdateDocument = async (
     return { type: 'retry' };
   }
 };
+
+// Callers can commit the CRDT delta and other changes together. A stale
+// expected revision throws so that all writes in the transaction roll back.
+export async function persistDocumentUpdate(
+  trx: Transaction<DatabaseSchema>,
+  input: Pick<
+    UpdateDocumentInput,
+    'documentId' | 'workspaceId' | 'userId' | 'expectedRevision'
+  > & { rootId: string },
+  update: Uint8Array,
+  content: DocumentContent
+) {
+  const date = new Date();
+  const updateId = generateId(IdType.Update);
+  const createdDocumentUpdate = await trx
+    .insertInto('document_updates')
+    .returningAll()
+    .values({
+      id: updateId,
+      document_id: input.documentId,
+      root_id: input.rootId,
+      workspace_id: input.workspaceId,
+      data: update,
+      created_at: date,
+      created_by: input.userId,
+      merged_updates: null,
+    })
+    .executeTakeFirst();
+
+  if (!createdDocumentUpdate) {
+    throw new Error('Failed to create document update');
+  }
+
+  const fields = {
+    content: JSON.stringify(content),
+    updated_at: date,
+    updated_by: input.userId,
+    revision: createdDocumentUpdate.revision,
+  };
+  const updatedDocument =
+    typeof input.expectedRevision === 'string'
+      ? await trx
+          .updateTable('documents')
+          .set(fields)
+          .where('id', '=', input.documentId)
+          .where('revision', '=', input.expectedRevision)
+          .returningAll()
+          .executeTakeFirst()
+      : await trx
+          .insertInto('documents')
+          .returningAll()
+          .values({
+            id: input.documentId,
+            workspace_id: input.workspaceId,
+            content: JSON.stringify(content),
+            created_at: date,
+            created_by: input.userId,
+            revision: createdDocumentUpdate.revision,
+          })
+          .onConflict((cb) =>
+            input.expectedRevision === null
+              ? cb.column('id').doNothing()
+              : cb.column('id').doUpdateSet(fields)
+          )
+          .executeTakeFirst();
+
+  if (!updatedDocument) {
+    throw new Error('Failed to update document');
+  }
+
+  return {
+    updatedDocument,
+    createdDocumentUpdate,
+  };
+}

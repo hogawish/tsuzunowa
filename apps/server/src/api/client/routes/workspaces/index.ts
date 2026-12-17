@@ -16,6 +16,7 @@ import { nodeCatchUpRoute } from './node-catch-up';
 import { nodeStatesRoute } from './node-states';
 import { notionEnrichmentRoutes } from './notion-enrichment';
 import { notionMigrationRoutes } from './notion-migrations';
+import { notionRepairRoutes } from './notion-repairs';
 import { pageInvitationAcceptRoute } from './page-invitation-accept';
 import { pageSharesRoutes } from './page-shares';
 import { recordRoutes } from './records';
@@ -72,6 +73,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(notionMigrationRoutes, {
         prefix: '/notion-migrations',
       });
+      subInstance.register(notionRepairRoutes, { prefix: '/notion-repairs' });
       subInstance.register(userRoutes, { prefix: '/users' });
       subInstance.register(mutationsRoutes, { prefix: '/mutations' });
       subInstance.register(browseRoutes, { prefix: '/browse' });
