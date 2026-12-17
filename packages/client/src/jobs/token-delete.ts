@@ -57,6 +57,7 @@ export class TokenDeleteJobHandler implements JobHandler<TokenDeleteInput> {
     } catch (error) {
       const parsedError = await parseApiError(error);
       if (
+        parsedError.code === ApiErrorCode.SessionExpired ||
         parsedError.code === ApiErrorCode.TokenInvalid ||
         parsedError.code === ApiErrorCode.AccountNotFound ||
         parsedError.code === ApiErrorCode.DeviceNotFound

@@ -123,6 +123,22 @@ it('sends an empty node completion only to a client that requested it', async ()
   }
 });
 
+it('refuses a socket ticket issued before its device was deleted', async () => {
+  const account = await createAccount();
+  const { device } = await createDevice({ accountId: account.id });
+  const socket = new TestSocket();
+  const ticket = await socketService.initSocket(
+    { id: account.id, deviceId: device.id },
+    client
+  );
+  await database.deleteFrom('devices').where('id', '=', device.id).execute();
+
+  expect(
+    await socketService.addConnection(ticket, socket as unknown as WebSocket)
+  ).toBe(false);
+  expect(socket.close).toHaveBeenCalledExactlyOnceWith(4001);
+});
+
 it('keeps the replacement connection registered when the previous socket closes late', async () => {
   const account = await createAccount();
   const { device } = await createDevice({ accountId: account.id });

@@ -23,6 +23,18 @@ export default defineConfig({
   optimizeDeps: {
     exclude: ['@sqlite.org/sqlite-wasm'],
   },
+  worker: {
+    format: 'es',
+    rollupOptions: {
+      output: {
+        entryFileNames: ({ name }) =>
+          name === 'mermaid.worker'
+            ? 'assets/lazy-workers/[name]-[hash].js'
+            : 'assets/[name]-[hash].js',
+        chunkFileNames: 'assets/lazy-workers/[name]-[hash].js',
+      },
+    },
+  },
   plugins: [
     viteReact(),
     VitePWA({
@@ -43,6 +55,8 @@ export default defineConfig({
       injectManifest: {
         minify: false,
         enableWorkboxModulesLogs: true,
+        // Cache the diagram renderer on use, not during app installation.
+        globIgnores: ['assets/lazy-workers/**'],
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024, // 10MB
       },
     }),

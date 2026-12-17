@@ -62,9 +62,9 @@ export const accountSyncRoute: FastifyPluginCallbackZod = (
         .executeTakeFirst();
 
       if (!device) {
-        return reply.code(404).send({
-          code: ApiErrorCode.DeviceNotFound,
-          message: 'Device not found. Check your token.',
+        return reply.code(401).send({
+          code: ApiErrorCode.SessionExpired,
+          message: 'Your session expired. Sign in again.',
         });
       }
 

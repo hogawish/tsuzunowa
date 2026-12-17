@@ -52,6 +52,7 @@ RUN apk add --no-cache --upgrade \
     zlib=1.4-r0
 
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html
+COPY THIRD-PARTY-NOTICES /usr/share/nginx/html/third-party-notices.txt
 
 RUN cat <<'EOF' > /etc/nginx/conf.d/default.conf
 server {

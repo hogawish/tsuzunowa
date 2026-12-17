@@ -85,6 +85,46 @@ async function planZipRows(
   }
 }
 
+test('preserves editable Mermaid source in the ZIP document update', async () => {
+  await planZipRows(
+    {
+      'Diagrams.html': page(
+        '<pre class="code"><code class="language-Mermaid">flowchart LR\n  A[開始] --&gt; B["A &amp; B"]<br>  B --&gt; C[完了]</code></pre>' +
+          '<pre><code class="language-python">print("ordinary code")</code></pre>' +
+          '<pre><code class="language-mermaid"></code></pre>'
+      ),
+    },
+    (summary, fetch, body) => {
+      const content = JSON.parse(body(fetch('Diagrams.html')!));
+      const blocks = Object.values(content.blocks) as Array<{
+        type: string;
+        attrs?: { language?: string };
+        content?: Array<{ type: string; text: string }>;
+      }>;
+      const mermaid = blocks.filter(
+        (block) => block.attrs?.language === 'mermaid'
+      );
+      assert.equal(mermaid.length, 2);
+      assert.equal(mermaid[0]!.type, 'codeBlock');
+      assert.deepEqual(mermaid[0]!.content, [
+        {
+          type: 'text',
+          text: 'flowchart LR\n  A[開始] --> B["A & B"]\n  B --> C[完了]',
+        },
+      ]);
+      assert.match(
+        JSON.stringify(
+          blocks.filter((block) => block.attrs?.language !== 'mermaid')
+        ),
+        /ordinary code/
+      );
+      assert(
+        summary.warnings.includes('Mermaid source was empty in Diagrams.html.')
+      );
+    }
+  );
+});
+
 test('keeps raw column types and destination bindings, including unsupported and ambiguous types', async () => {
   const row = 'Build aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html';
   const properties = [

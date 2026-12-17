@@ -47,6 +47,8 @@ export class MutationsSyncJobHandler implements JobHandler<MutationsSyncInput> {
       };
     }
 
+    if (!account.token) return { type: 'cancel' };
+
     if (!account.server.isAvailable) {
       return {
         type: 'retry',

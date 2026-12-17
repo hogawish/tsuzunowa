@@ -59,6 +59,12 @@ const accountAuthenticatorCallback: FastifyPluginCallback = (
 
     const result = await verifyToken(tokenData);
     if (!result.authenticated) {
+      if (result.deviceMissing) {
+        return reply.code(401).send({
+          code: ApiErrorCode.SessionExpired,
+          message: 'Your session expired. Sign in again.',
+        });
+      }
       return reply.code(401).send({
         code: ApiErrorCode.TokenInvalid,
         message: 'Token is invalid or expired',

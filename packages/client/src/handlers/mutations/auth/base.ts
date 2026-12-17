@@ -16,6 +16,16 @@ export abstract class AuthMutationHandlerBase {
     login: LoginSuccessOutput,
     server: ServerService
   ): Promise<void> {
+    const existing = this.app.getAccount(login.account.id);
+    if (
+      existing &&
+      !existing.token &&
+      existing.server.domain === server.domain
+    ) {
+      await existing.restoreSession(login);
+      return;
+    }
+
     const { createdAccount, createdWorkspaces } = await this.app.database
       .transaction()
       .execute(async (trx) => {

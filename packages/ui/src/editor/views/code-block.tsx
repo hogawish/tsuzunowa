@@ -24,6 +24,7 @@ import {
   ScrollBar,
 } from '@colanode/ui/components/ui/scroll-area';
 import { defaultClasses } from '@colanode/ui/editor/classes';
+import { MermaidBlock } from '@colanode/ui/editor/mermaid-block';
 import { languages } from '@colanode/ui/lib/lowlight';
 import { cn } from '@colanode/ui/lib/utils';
 
@@ -37,11 +38,17 @@ export const CodeBlockNodeView = ({
 
   const [copied, setCopied] = useState(false);
   const [open, setOpen] = useState(false);
+  const isMermaid = language === 'mermaid';
+  const source = (
+    <code>
+      <NodeViewContent />
+    </code>
+  );
 
   return (
     <NodeViewWrapper
       data-id={node.attrs.id}
-      as="pre"
+      as={isMermaid ? 'div' : 'pre'}
       className={defaultClasses.codeBlock}
     >
       <div className={defaultClasses.codeBlockHeader}>
@@ -100,9 +107,13 @@ export const CodeBlockNodeView = ({
           <p>{copied ? 'Copied' : 'Copy code'}</p>
         </div>
       </div>
-      <code>
-        <NodeViewContent />
-      </code>
+      {isMermaid ? (
+        <MermaidBlock source={code}>
+          <pre>{source}</pre>
+        </MermaidBlock>
+      ) : (
+        source
+      )}
     </NodeViewWrapper>
   );
 };

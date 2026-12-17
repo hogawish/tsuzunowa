@@ -29,3 +29,17 @@ export const accountUpdateOutputSchema = z.object({
 });
 
 export type AccountUpdateOutput = z.infer<typeof accountUpdateOutputSchema>;
+
+export const accountPasswordChangeInputSchema = z.object({
+  currentPassword: z.string().min(1, 'Enter your current password.'),
+  newPassword: z
+    .string()
+    .min(8, 'Use at least 8 characters for the new password.')
+    .regex(/[A-Z]/, 'Include an uppercase letter in the new password.')
+    .regex(/[a-z]/, 'Include a lowercase letter in the new password.')
+    .regex(/[^A-Za-z0-9]/, 'Include a special character in the new password.'),
+});
+
+export type AccountPasswordChangeInput = z.infer<
+  typeof accountPasswordChangeInputSchema
+>;

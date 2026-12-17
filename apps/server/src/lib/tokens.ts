@@ -20,6 +20,7 @@ interface TokenData {
 type VerifyTokenResult =
   | {
       authenticated: false;
+      deviceMissing?: boolean;
     }
   | {
       authenticated: true;
@@ -63,9 +64,7 @@ export const verifyToken = async (
     .executeTakeFirst();
 
   if (!device) {
-    return {
-      authenticated: false,
-    };
+    return { authenticated: false, deviceMissing: true };
   }
 
   if (!verifySecret(tokenData.secret, device.token_salt, device.token_hash)) {

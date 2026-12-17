@@ -7,6 +7,7 @@ import {
   readPersonalWorkspaceAllowance,
 } from '@colanode/server/lib/creation-policy';
 
+import { accountPasswordChangeRoute } from './account-password-change';
 import { accountSyncRoute } from './account-sync';
 import { accountUpdateRoute } from './account-update';
 import { workspaceCreationGrantRoutes } from './workspace-creation-grants';
@@ -33,6 +34,7 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     subInstance.register(workspaceCreationGrantRoutes, {
       prefix: '/workspace-creation-grants',
     });
+    subInstance.register(accountPasswordChangeRoute);
     subInstance.register(accountSyncRoute);
     subInstance.register(accountUpdateRoute);
   });
