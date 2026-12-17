@@ -48,7 +48,10 @@ const config: ForgeConfig = {
 
       return true;
     },
-    extraResource: ['assets'],
+    extraResource: [
+      'assets',
+      path.resolve(__dirname, '../../THIRD-PARTY-NOTICES'),
+    ],
     osxSign: {
       type: 'distribution',
       keychain: process.env.KEYCHAIN!,

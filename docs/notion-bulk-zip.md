@@ -6,6 +6,12 @@ the original ZIP. The CLI reads ZIP64 and Notion's ZIP-only envelopes, indexes
 the whole tree, and transfers nodes and files in bounded batches. It needs no
 Notion connection and does not send the source to an AI service.
 
+Mermaid code blocks with a language marker in the export retain the original
+source, including indentation and line breaks. Tsuzunowa shows the diagram in
+the imported page. Use **Code** to edit the source or **Split** to edit while
+viewing the diagram. If the diagram cannot render, the code remains available.
+An explicitly marked block with no source is listed in the plan's ZIP warnings.
+
 Keep **Create folders for subpages** on when possible. In a flat HTML export,
 the importer can recover a parent when a child-page block identifies the
 exact exported page by its Notion ID. Top-level items stay directly under
