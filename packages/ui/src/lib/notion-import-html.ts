@@ -478,6 +478,31 @@ export function readNotionBlocks({
           : [];
       if (!isElement(node)) return [];
       if (node.matches('script,style,iframe,link,meta')) return [];
+      if (node.tagName === 'PRE') {
+        const code = node.querySelector(':scope > code');
+        const isMermaid = [node, code].some(
+          (element) =>
+            element?.getAttribute('data-language')?.toLowerCase() ===
+              'mermaid' ||
+            Array.from(element?.classList ?? []).some(
+              (name) => name.toLowerCase() === 'language-mermaid'
+            )
+        );
+        if (isMermaid) {
+          const source = (code ?? node).cloneNode(true) as Element;
+          source.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+          const text = source.textContent ?? '';
+          if (!text.trim())
+            warnings.add(`Mermaid source was empty in ${base}.`);
+          return [
+            {
+              type: 'codeBlock',
+              attrs: { language: 'mermaid' },
+              content: text ? [{ type: 'text', text }] : [],
+            },
+          ];
+        }
+      }
       if (
         node.matches('figure') &&
         node.querySelector('img,video,audio,object,embed')

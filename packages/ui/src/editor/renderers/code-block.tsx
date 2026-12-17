@@ -3,6 +3,7 @@ import { Clipboard } from 'lucide-react';
 import { useState } from 'react';
 
 import { defaultClasses } from '@colanode/ui/editor/classes';
+import { MermaidBlock } from '@colanode/ui/editor/mermaid-block';
 import { blockBackgroundClass } from '@colanode/ui/lib/block-formatting';
 import { highlightCode, languages } from '@colanode/ui/lib/lowlight';
 
@@ -19,17 +20,21 @@ export const CodeBlockRenderer = ({
 
   const [copied, setCopied] = useState(false);
 
-  const code = node.content?.[0]?.text ?? '';
+  const isMermaid = language === 'mermaid';
+  const code = isMermaid
+    ? (node.content ?? []).map((child) => child.text ?? '').join('')
+    : (node.content?.[0]?.text ?? '');
   if (!code) {
     return null;
   }
 
-  const highlight = highlightCode(code, language);
+  const highlight = isMermaid ? null : highlightCode(code, language);
   const languageItem = languages?.find((item) => item.code === language);
   const languageName = languageItem?.name ?? language ?? ' ';
+  const Block = isMermaid ? 'div' : 'pre';
 
   return (
-    <pre
+    <Block
       data-document-block={node.attrs?.id}
       className={[
         defaultClasses.codeBlock,
@@ -50,7 +55,13 @@ export const CodeBlockRenderer = ({
           <p>{copied ? 'Copied' : 'Copy code'}</p>
         </div>
       </div>
-      {highlight && highlight.language && highlight.nodes?.length > 0 ? (
+      {isMermaid ? (
+        <MermaidBlock source={code}>
+          <pre>
+            <code>{code}</code>
+          </pre>
+        </MermaidBlock>
+      ) : highlight && highlight.language && highlight.nodes?.length > 0 ? (
         <code
           className={
             highlight?.language ? `language-${highlight?.language}` : ''
@@ -68,6 +79,6 @@ export const CodeBlockRenderer = ({
       ) : (
         <code>{code}</code>
       )}
-    </pre>
+    </Block>
   );
 };
