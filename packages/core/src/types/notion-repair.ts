@@ -46,3 +46,59 @@ export type NotionLinkedRepairInput = z.infer<
 export type NotionLinkedRepairResult = z.infer<
   typeof notionLinkedRepairResultSchema
 >;
+
+export const notionRepairFollowupInputSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('row-body'),
+    sourcePageId: id,
+    targetRecordId: id,
+    targetDatabaseId: id,
+    mode: z.enum(['fill-empty', 'append']),
+  }),
+  z.strictObject({
+    kind: z.literal('parent'),
+    nodeId: id,
+    originalParentId: id,
+    parentId: id,
+  }),
+  z
+    .strictObject({
+      kind: z.literal('column'),
+      databaseId: id,
+      sourceFieldId: id,
+      fieldType: z.enum(['select', 'multi_select', 'date']),
+      multiSelectFormat: z.enum(['json', 'comma-separated']).optional(),
+      recordIds: z
+        .array(id)
+        .min(1)
+        .max(200)
+        .refine(
+          (ids) => new Set(ids).size === ids.length,
+          'Select each record once.'
+        ),
+    })
+    .refine(
+      (value) =>
+        value.fieldType === 'multi_select'
+          ? !!value.multiSelectFormat
+          : !value.multiSelectFormat,
+      'Specify the format for a multi-select column.'
+    ),
+]);
+export const notionRepairFollowupApplySchema = z.strictObject({
+  candidate: notionRepairFollowupInputSchema,
+  approval: notionRepairApprovalSchema,
+});
+export const notionRepairFollowupResultSchema = z.strictObject({
+  status: z.enum(['ready', 'applied', 'already-applied', 'blocked']),
+  approval: notionRepairApprovalSchema.optional(),
+  operationId: notionRepairApprovalSchema,
+  candidate: notionRepairFollowupInputSchema,
+  details: z.record(z.string(), z.unknown()),
+});
+export type NotionRepairFollowupInput = z.infer<
+  typeof notionRepairFollowupInputSchema
+>;
+export type NotionRepairFollowupResult = z.infer<
+  typeof notionRepairFollowupResultSchema
+>;

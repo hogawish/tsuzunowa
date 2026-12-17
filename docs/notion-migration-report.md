@@ -96,6 +96,64 @@ After apply the command reads the repair back and saves
 Retry a lost response with the same approval. Once the repair is saved,
 the command reports `already-applied` and returns the same view ID.
 
+## Repair detached row bodies, parent placement, or column types
+
+Keep the original ZIP, target, and output directory. Add one of the
+following `repairPreview` objects to the original run configuration.
+
+- **Detached row body.** Start with
+  `{"kind":"row-body","sourcePath":"Detached row.html"}`.
+  Use a path from `row-body-owner-unconfirmed` or
+  `row-body-csv-row-unconfirmed`. `repair-preview` lists same-title records
+  from the checkpoint to help with review. Check the source identity and
+  set `recordPath` to the chosen record's exact checkpoint path. The runner
+  requires an explicit choice even when there is only one result. If the
+  report identifies the original database, the selected record must belong
+  to it. For a record that already contains text, review both bodies before
+  selecting `"mode":"append"`. The independent source page stays in place.
+  Attachments and embedded nodes appear as links to the original blocks,
+  governed by their existing access rules.
+- **Unresolved parent.** Use
+  `{"kind":"parent","nodePath":"Detached.html","parentPath":"Project.html"}`.
+  Choose the item from the `parent-unresolved` entries and give an exact
+  checkpoint path for the parent. Use `"parentPath":"."` for the original
+  import destination. The preview includes the old and proposed ancestry
+  and the number of items in the subtree. A move is limited to the same
+  Space and preserves the inherited access boundary. A cycle, changed
+  parent, or changed access boundary blocks the repair.
+- **Typed column.** Use
+  `{"kind":"column","databasePath":"Tasks.csv","fieldName":"Status","fieldType":"select","recordPaths":["Tasks.csv#row-0"]}`.
+  Use the exact database, field name, and record paths from the original
+  checkpoint. Omit `recordPaths` and run `repair-preview` to list them.
+  Pass the result's `nextAfterRecordPath` as `afterRecordPath` to continue
+  listing. Select up to 200 records per operation. To repair another batch,
+  select the next set of paths with the same source
+  column and type. The second column retains its identity. For
+  `multi_select`, explicitly specify `multiSelectFormat` as `json` (an array
+  of strings) or `comma-separated` (unquoted labels).
+  `date` accepts ISO dates and date-times with explicit offsets. The native
+  date picker displays the UTC calendar day.
+  Review the proposed values and the reasons for skipped rows. The native
+  companion column leaves the original text and system timestamps intact.
+  An existing, different value in the companion column is preserved.
+
+Use the same three commands as the Linked DB repair:
+
+```sh
+npm run notion:bulk -w scripts -- repair-preview /absolute/path/to/repair.json
+npm run notion:bulk -w scripts -- repair-prepare /absolute/path/to/repair.json
+npm run notion:bulk -w scripts -- repair-apply /absolute/path/to/repair.json --approve=APPROVAL_DIGEST
+```
+
+The first command reads the original checkpoint. The live preview reads the
+current content and returns approval only when the repair is ready. If the
+content or permissions change before apply, prepare a fresh preview. The CLI
+reads back the saved state after apply and records item-level outcomes in
+`migration-report.repair-<operationId>.json`. Retry a lost response with the
+same configuration and digest. A completed repair returns
+`already-applied` without writing again. Keep preview output and reports
+private. They can contain names, column values or full row bodies.
+
 Read the summary first, then filter the details by the code you want to
 investigate.
 

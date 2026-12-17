@@ -1,0 +1,534 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+import {
+  generateId,
+  IdType,
+  notionRepairFollowupResultSchema,
+  richTextContentSchema,
+  type Block,
+  type NodeAttributes,
+  type NotionRepairFollowupInput,
+  type RichTextContent,
+} from '@colanode/core';
+import { database } from '@colanode/server/data/database';
+import { createDocument } from '@colanode/server/lib/documents';
+import {
+  createNode,
+  fetchNodeTree,
+  updateNode,
+} from '@colanode/server/lib/nodes';
+
+import { buildTestApp } from '../helpers/app';
+import {
+  buildAuthHeader,
+  createAccount,
+  createDevice,
+  createFileNode,
+  createSpaceNode,
+  createUser,
+  createWorkspace,
+} from '../helpers/seed';
+
+const app = buildTestApp();
+beforeAll(() => app.ready());
+afterAll(() => app.close());
+
+async function fixture() {
+  const account = await createAccount();
+  const workspace = await createWorkspace({ createdBy: account.id });
+  const user = await createUser({
+    account,
+    workspaceId: workspace.id,
+    role: 'owner',
+  });
+  const { token } = await createDevice({ accountId: account.id });
+  const reader = await createDevice({ accountId: account.id });
+  const scope = { workspaceId: workspace.id, userId: user.id };
+  const rootId = await createSpaceNode(scope);
+  const base = '/client/v1/workspaces/' + workspace.id;
+  const node = async (type: IdType, attributes: NodeAttributes) => {
+    const nodeId = generateId(type);
+    expect(await createNode({ ...scope, nodeId, rootId, attributes })).toBe(
+      true
+    );
+    return nodeId;
+  };
+  const send = (phase: 'preview' | 'apply', payload: object) =>
+    app.inject({
+      method: 'POST',
+      url: base + '/notion-repairs/followup/' + phase,
+      headers: buildAuthHeader(token),
+      payload,
+    });
+  const preview = async (candidate: NotionRepairFollowupInput) => {
+    const res = await send('preview', candidate);
+    expect(res.statusCode, res.body).toBe(200);
+    return notionRepairFollowupResultSchema.parse(res.json());
+  };
+  const apply = async (
+    candidate: NotionRepairFollowupInput,
+    approval?: string
+  ) => {
+    expect(approval).toMatch(/^[a-f0-9]{64}$/);
+    const res = await send('apply', { candidate, approval });
+    expect(res.statusCode, res.body).toBe(200);
+    return notionRepairFollowupResultSchema.parse(res.json()).status;
+  };
+  const document = (id: string) =>
+    database
+      .selectFrom('documents')
+      .selectAll()
+      .where('id', '=', id)
+      .executeTakeFirst();
+  const saved = (id: string) =>
+    database
+      .selectFrom('nodes')
+      .selectAll()
+      .where('id', '=', id)
+      .executeTakeFirstOrThrow();
+  const snapshot = (id: string) =>
+    app.inject({
+      method: 'GET',
+      url: base + '/bodies/' + id + '/snapshot?view=content',
+      headers: buildAuthHeader(reader.token),
+    });
+  const makeBody = async (nodeId: string, blocks: Block[]) => {
+    const content: RichTextContent = {
+      type: 'rich_text',
+      blocks: Object.fromEntries(blocks.map((block) => [block.id, block])),
+    };
+    await createDocument({ ...scope, nodeId, content });
+    return content;
+  };
+  return {
+    ...scope,
+    rootId,
+    node,
+    send,
+    preview,
+    apply,
+    document,
+    saved,
+    snapshot,
+    makeBody,
+  };
+}
+
+const paragraph = (parentId: string, text: string): Block => ({
+  type: 'paragraph',
+  id: generateId(IdType.Block),
+  parentId,
+  index: 'a0',
+  content: [{ type: 'text', text }],
+});
+
+describe('Notion ZIP follow-up repairs', () => {
+  it('keeps both bodies, verifies original attachment links and replays without a duplicate write', async () => {
+    const f = await fixture();
+    const page = await f.node(IdType.Page, {
+      type: 'page',
+      parentId: f.rootId,
+      name: 'Unattached Notion body',
+    });
+    const db = await f.node(IdType.Database, {
+      type: 'database',
+      parentId: f.rootId,
+      name: 'Destination',
+      fields: {},
+    });
+    const row = await f.node(IdType.Record, {
+      type: 'record',
+      parentId: db,
+      databaseId: db,
+      name: 'A',
+      fields: {},
+    });
+    const file = await createFileNode({ ...f, parentId: page, size: 10 });
+    const fileBlock = generateId(IdType.Block);
+    const source = await f.makeBody(page, [
+      paragraph(page, 'Imported paragraph'),
+      {
+        type: 'file',
+        id: fileBlock,
+        parentId: page,
+        index: 'a1',
+        attrs: { id: file },
+      },
+    ]);
+    const existing = paragraph(row, 'Keep current record text');
+    await f.makeBody(row, [existing]);
+    const prior = await f.document(row);
+    const sourcePrior = await f.document(page);
+    const filePrior = await f.saved(file);
+    const candidate = {
+      kind: 'row-body',
+      sourcePageId: page,
+      targetRecordId: row,
+      targetDatabaseId: db,
+      mode: 'fill-empty',
+    } as const;
+    expect(await f.preview(candidate)).toMatchObject({
+      status: 'blocked',
+      details: { reason: 'record-already-has-a-body' },
+    });
+    const append = { ...candidate, mode: 'append' } as const;
+    const plan = await f.preview(append);
+    expect(plan.status).toBe('ready');
+    expect(plan.details.sourceBody).toEqual(source);
+    expect(await f.document(row)).toEqual(prior);
+    expect(await f.apply(append, plan.approval)).toBe('applied');
+
+    const other = await f.snapshot(row);
+    expect(other.statusCode, other.body).toBe(200);
+    const saved = richTextContentSchema.parse(other.json().content);
+    expect(saved.blocks[existing.id]).toEqual(existing);
+    expect(JSON.stringify(saved)).toContain('Imported paragraph');
+    expect(JSON.stringify(saved)).toContain(
+      '/' + f.workspaceId + '/' + page + '#block=' + fileBlock
+    );
+    expect(Object.keys(saved.blocks)).toHaveLength(3);
+    expect(await f.document(page)).toEqual(sourcePrior);
+    expect(await f.saved(file)).toEqual(filePrior);
+    const after = await f.document(row);
+    expect(await f.preview(append)).toMatchObject({
+      status: 'already-applied',
+      operationId: plan.operationId,
+    });
+    expect(await f.apply(append, plan.approval)).toBe('already-applied');
+    expect(await f.document(row)).toEqual(after);
+  });
+
+  it('blocks an unapproved change in target state and a different sharing scope', async () => {
+    const f = await fixture();
+    const page = await f.node(IdType.Page, {
+      type: 'page',
+      parentId: f.rootId,
+      name: 'Independent',
+    });
+    await f.makeBody(page, [paragraph(page, 'Original')]);
+    const db = await f.node(IdType.Database, {
+      type: 'database',
+      parentId: f.rootId,
+      name: 'DB',
+      fields: {},
+    });
+    const row = await f.node(IdType.Record, {
+      type: 'record',
+      parentId: db,
+      databaseId: db,
+      name: 'A',
+      fields: {},
+    });
+    const candidate = {
+      kind: 'row-body',
+      sourcePageId: page,
+      targetRecordId: row,
+      targetDatabaseId: db,
+      mode: 'append',
+    } as const;
+    const plan = await f.preview(candidate);
+    expect(plan.status).toBe('ready');
+    await f.makeBody(row, [paragraph(row, 'Newer text')]);
+    const current = await f.document(row);
+    const stale = await f.send('apply', { candidate, approval: plan.approval });
+    expect(stale.statusCode, stale.body).toBe(409);
+    expect(await f.document(row)).toEqual(current);
+
+    await database
+      .insertInto('page_shares')
+      .values({ page_id: page, viewer_id: f.userId, role: 'viewer' })
+      .execute();
+    expect(await f.preview(candidate)).toMatchObject({
+      status: 'blocked',
+      details: { reason: 'different-access-scope' },
+    });
+  });
+
+  it('checks live write permissions again before committing a prepared repair', async () => {
+    const f = await fixture();
+    const page = await f.node(IdType.Page, {
+      type: 'page',
+      parentId: f.rootId,
+      name: 'Independent',
+    });
+    await f.makeBody(page, [paragraph(page, 'Approved while editor')]);
+    const db = await f.node(IdType.Database, {
+      type: 'database',
+      parentId: f.rootId,
+      name: 'DB',
+      fields: {},
+    });
+    const row = await f.node(IdType.Record, {
+      type: 'record',
+      parentId: db,
+      databaseId: db,
+      name: 'A',
+      fields: {},
+    });
+    const candidate = {
+      kind: 'row-body',
+      sourcePageId: page,
+      targetRecordId: row,
+      targetDatabaseId: db,
+      mode: 'append',
+    } as const;
+    // Collaborators can edit a record they created, so model a lost root grant.
+    const prepared = await f.preview(candidate);
+    expect(prepared.status).toBe('ready');
+    expect(
+      await updateNode({
+        ...f,
+        nodeId: f.rootId,
+        updater: (attrs) =>
+          attrs.type === 'space' ? { ...attrs, collaborators: {} } : attrs,
+      })
+    ).toBe(true);
+    const denied = await f.send('apply', {
+      candidate,
+      approval: prepared.approval,
+    });
+    expect(denied.statusCode, denied.body).toBe(403);
+    expect(await f.document(row)).toBeUndefined();
+  });
+
+  it('moves a selected subtree, keeps its documents and rebuilds descendant paths', async () => {
+    const f = await fixture();
+    const oldParent = await f.node(IdType.Page, {
+      type: 'page',
+      parentId: f.rootId,
+      name: 'Unresolved',
+    });
+    const parent = await f.node(IdType.Page, {
+      type: 'page',
+      parentId: f.rootId,
+      name: 'Correct parent',
+    });
+    const page = await f.node(IdType.Page, {
+      type: 'page',
+      parentId: oldParent,
+      name: 'Recovered',
+    });
+    const child = await f.node(IdType.Page, {
+      type: 'page',
+      parentId: page,
+      name: 'Descendant',
+    });
+    const sibling = await f.node(IdType.Page, {
+      type: 'page',
+      parentId: oldParent,
+      name: 'Keep here',
+    });
+    await f.makeBody(child, [paragraph(child, 'Keep descendant document')]);
+    const before = await f.saved(page);
+    const childBefore = await f.document(child);
+    const siblingBefore = await f.saved(sibling);
+    const candidate = {
+      kind: 'parent',
+      nodeId: page,
+      originalParentId: oldParent,
+      parentId: parent,
+    } as const;
+    const cycle = await f.preview({ ...candidate, parentId: child });
+    expect(cycle).toMatchObject({
+      status: 'blocked',
+      details: { reason: 'cycle' },
+    });
+
+    await database
+      .insertInto('page_shares')
+      .values({ page_id: parent, viewer_id: f.userId, role: 'viewer' })
+      .execute();
+    expect(await f.preview(candidate)).toMatchObject({
+      status: 'blocked',
+      details: { reason: 'inherited-access-changes' },
+    });
+    await database
+      .deleteFrom('page_shares')
+      .where('page_id', '=', parent)
+      .execute();
+    const plan = await f.preview(candidate);
+    expect(plan).toMatchObject({
+      status: 'ready',
+      details: { access: 'unchanged', subtreeCount: 2 },
+    });
+    expect(await f.saved(page)).toEqual(before);
+    expect(await f.apply(candidate, plan.approval)).toBe('applied');
+    expect((await fetchNodeTree(child)).map((node) => node.id)).toEqual([
+      f.rootId,
+      parent,
+      page,
+      child,
+    ]);
+    expect(await f.document(child)).toEqual(childBefore);
+    expect(await f.saved(sibling)).toEqual(siblingBefore);
+    const after = await f.saved(page);
+    expect(after.parent_id).toBe(parent);
+    expect(await f.preview(candidate)).toMatchObject({
+      status: 'already-applied',
+    });
+    expect(await f.apply(candidate, plan.approval)).toBe('already-applied');
+    expect(await f.saved(page)).toEqual(after);
+  });
+
+  it('adds a typed column in batches and leaves originals, unselected rows and creation time intact', async () => {
+    const f = await fixture();
+    const sourceFieldId = generateId(IdType.Field);
+    const databaseId = await f.node(IdType.Database, {
+      type: 'database',
+      parentId: f.rootId,
+      name: 'Original',
+      fields: {
+        [sourceFieldId]: {
+          id: sourceFieldId,
+          type: 'text',
+          name: 'Column',
+          index: 'a0',
+        },
+      },
+    });
+    const record = (name: string, value: string) =>
+      f.node(IdType.Record, {
+        type: 'record',
+        parentId: databaseId,
+        databaseId,
+        name,
+        fields: { [sourceFieldId]: { type: 'text', value } },
+      });
+    const first = await record('First', '["Tag A","Tag B"]');
+    const ambiguous = await record('Unknown', 'Tag A, Tag B');
+    const later = await record('Second', '["Tag B","Tag C"]');
+    const before = await f.saved(first);
+    const ambiguousBefore = await f.saved(ambiguous);
+    const laterBefore = await f.saved(later);
+    const candidate = {
+      kind: 'column',
+      databaseId,
+      sourceFieldId,
+      fieldType: 'multi_select',
+      multiSelectFormat: 'json',
+      recordIds: [first, ambiguous],
+    } as const;
+    const proposed = { ...candidate, recordIds: [...candidate.recordIds] };
+    const plan = await f.preview(proposed);
+    expect(plan).toMatchObject({
+      status: 'ready',
+      details: {
+        rows: [
+          { recordId: first, status: 'convert' },
+          {
+            recordId: ambiguous,
+            status: 'skipped',
+            reason: 'unrecognized-value',
+          },
+        ],
+      },
+    });
+    expect(await f.saved(first)).toEqual(before);
+    expect(await f.apply(proposed, plan.approval)).toBe('applied');
+    const after = await f.saved(first);
+    const attributes = after.attributes;
+    if (attributes.type !== 'record') throw new Error('Expected record');
+    const typedId = (plan.details.typedField as { id: string }).id;
+    expect(attributes.fields[typedId]).toMatchObject({
+      type: 'string_array',
+      value: [expect.any(String), expect.any(String)],
+    });
+    expect(attributes.fields[sourceFieldId]).toEqual({
+      type: 'text',
+      value: '["Tag A","Tag B"]',
+    });
+    expect(after.created_at).toEqual(before.created_at);
+    expect(await f.saved(ambiguous)).toEqual(ambiguousBefore);
+    expect(await f.saved(later)).toEqual(laterBefore);
+    expect(await f.apply(proposed, plan.approval)).toBe('already-applied');
+    expect(await f.saved(first)).toEqual(after);
+
+    const next = { ...candidate, recordIds: [later] };
+    const nextPlan = await f.preview(next);
+    expect(nextPlan.details.typedField).toMatchObject({ id: typedId });
+    expect(await f.apply(next, nextPlan.approval)).toBe('applied');
+    const db = (await f.saved(databaseId)).attributes;
+    if (db.type !== 'database') throw new Error('Expected database');
+    const typed = db.fields[typedId];
+    if (typed?.type !== 'multi_select')
+      throw new Error('Expected typed column');
+    expect(
+      Object.values(typed.options ?? {})
+        .map((option) => option.name)
+        .sort()
+    ).toEqual(['Tag A', 'Tag B', 'Tag C']);
+  });
+
+  it('supports native select and ISO dates, and keeps ambiguous dates and revised columns out of stale applies', async () => {
+    const f = await fixture();
+    const sourceFieldId = generateId(IdType.Field);
+    const databaseId = await f.node(IdType.Database, {
+      type: 'database',
+      parentId: f.rootId,
+      name: 'Dates',
+      fields: {
+        [sourceFieldId]: {
+          id: sourceFieldId,
+          name: 'Input',
+          type: 'text',
+          index: 'a0',
+        },
+      },
+    });
+    const record = (value: string) =>
+      f.node(IdType.Record, {
+        type: 'record',
+        parentId: databaseId,
+        databaseId,
+        name: value,
+        fields: { [sourceFieldId]: { type: 'text', value } },
+      });
+    const valid = await record('2024-02-29');
+    const invalid = await record('2023-02-29');
+    const candidate = {
+      kind: 'column',
+      databaseId,
+      sourceFieldId,
+      fieldType: 'date',
+      recordIds: [valid, invalid],
+    } as const;
+    const request = { ...candidate, recordIds: [...candidate.recordIds] };
+    const stale = await f.preview(request);
+    expect(
+      await updateNode({
+        ...f,
+        nodeId: databaseId,
+        updater: (attrs) =>
+          attrs.type === 'database'
+            ? { ...attrs, name: 'Changed since preview' }
+            : attrs,
+      })
+    ).toBe(true);
+    const denied = await f.send('apply', {
+      candidate: request,
+      approval: stale.approval,
+    });
+    expect(denied.statusCode, denied.body).toBe(409);
+    const fresh = await f.preview(request);
+    expect(fresh.details.rows).toMatchObject([
+      {
+        recordId: valid,
+        status: 'convert',
+        value: { type: 'string', value: '2024-02-29T00:00:00.000Z' },
+      },
+      { recordId: invalid, status: 'skipped', reason: 'unrecognized-value' },
+    ]);
+    expect(await f.apply(request, fresh.approval)).toBe('applied');
+    expect(await f.preview(request)).toMatchObject({
+      status: 'already-applied',
+    });
+    const select = {
+      ...request,
+      fieldType: 'select' as const,
+      recordIds: [valid],
+    };
+    const selectPreview = await f.preview(select);
+    expect(selectPreview.details.typedField).toMatchObject({ type: 'select' });
+    expect(await f.apply(select, selectPreview.approval)).toBe('applied');
+  });
+});

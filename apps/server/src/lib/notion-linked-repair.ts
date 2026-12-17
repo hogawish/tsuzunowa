@@ -1,21 +1,16 @@
-import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 
 import { sql, type Transaction } from 'kysely';
 
 import {
-  AccountStatus,
   generateFractionalIndex,
   getNodeModel,
   IdType,
   richTextContentSchema,
   SpecialId,
-  UserStatus,
-  WorkspaceStatus,
   type DatabaseViewAttributes,
   type NotionLinkedRepairInput,
   type NotionLinkedRepairResult,
-  type WorkspaceRole,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
@@ -23,12 +18,15 @@ import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
 import { persistDocumentUpdate } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
-import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import {
   fetchNodeTree,
   mapNode,
   persistNodeCreation,
 } from '@colanode/server/lib/nodes';
+import {
+  readRepairUser,
+  repairHash as hash,
+} from '@colanode/server/lib/notion-repair-context';
 import type { AccountContext } from '@colanode/server/types/api';
 
 export class LinkedRepairError extends Error {
@@ -46,9 +44,6 @@ const unavailable = () =>
     'The page and source database must both be editable.'
   );
 const conflict = (message: string) => new LinkedRepairError(409, message);
-const hash = (input: unknown) =>
-  createHash('sha256').update(JSON.stringify(input)).digest('hex');
-
 export async function runLinkedRepair(
   workspaceId: string,
   account: AccountContext,
@@ -117,25 +112,8 @@ async function linkedRepair(
   roots?: { source: string; page: string };
 }> {
   const lock = approval !== undefined;
-  const membership = trx
-    .selectFrom('users')
-    .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
-    .innerJoin('accounts', 'accounts.id', 'users.account_id')
-    .innerJoin('devices', 'devices.account_id', 'accounts.id')
-    .select(['users.id', 'users.role'])
-    .where('users.account_id', '=', account.id)
-    .where('devices.id', '=', account.deviceId)
-    .where('users.workspace_id', '=', workspaceId)
-    .where('users.status', '=', UserStatus.Active)
-    .where('users.role', '!=', 'none')
-    .where('workspaces.status', '=', WorkspaceStatus.Active)
-    .where('accounts.status', '=', AccountStatus.Active);
-  const member = await (
-    lock
-      ? membership.forShare(['users', 'workspaces', 'accounts', 'devices'])
-      : membership
-  ).executeTakeFirst();
-  if (!member) throw unavailable();
+  const user = await readRepairUser(trx, workspaceId, account, lock);
+  if (!user) throw unavailable();
 
   const { pageId, blockId, oldCopyId, sourceDatabaseId } = candidate;
   const access = await trx
@@ -159,13 +137,6 @@ async function linkedRepair(
     [...pageTree, ...sourceTree].some((row) => row.workspace_id !== workspaceId)
   )
     throw unavailable();
-  const user = {
-    id: member.id,
-    role: member.role as WorkspaceRole,
-    accountId: account.id,
-    workspaceId,
-    groupRoles: await getUserSpaceGroupRoles(workspaceId, member.id, trx, lock),
-  };
   if (
     !getNodeModel('page').canUpdateDocument({
       user,
@@ -341,7 +312,7 @@ async function linkedRepair(
 
   const expected = hash([
     workspaceId,
-    member.id,
+    user.id,
     document.revision,
     page.revision,
     oldCopyId,
@@ -390,7 +361,7 @@ async function linkedRepair(
     nodeId: viewId,
     rootId: source.root_id,
     workspaceId,
-    userId: member.id,
+    userId: user.id,
     attributes: view,
   });
   if (!made) throw conflict('The repair view could not be saved.');
@@ -400,7 +371,7 @@ async function linkedRepair(
       documentId: pageId,
       rootId: page.root_id,
       workspaceId,
-      userId: member.id,
+      userId: user.id,
       expectedRevision: document.revision,
     },
     delta,
