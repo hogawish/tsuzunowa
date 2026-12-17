@@ -4,8 +4,6 @@ import { isAbsolute, join } from 'node:path';
 
 import { z } from 'zod/v4';
 
-
-
 import { withArchive, zipHash } from './archive';
 import { meta, putMeta, withCheckpoint } from './checkpoint';
 import { deltaSchema, syncDelta } from './delta';
@@ -17,6 +15,7 @@ import {
 } from './notion-parents';
 import { archiveDatabaseId, harvestRows, rowsFileSchema } from './notion-rows';
 import { buildPlan, type DatabaseColumnTypes, type PlanSummary } from './plan';
+import { readLinkedRepairCandidate } from './repair-preview';
 import {
   applyPlan,
   progress,
@@ -85,6 +84,12 @@ const configSchema = z.strictObject({
   pairRowsByTitle: z.boolean().default(false),
   sync: deltaSchema.optional(),
   enrichment: enrichmentSchema.optional(),
+  repairPreview: z
+    .strictObject({
+      proposedOutput: z.string().refine(isAbsolute),
+      tablePath: z.string().min(1).optional(),
+    })
+    .optional(),
 });
 
 function write(value: unknown) {
@@ -107,6 +112,7 @@ async function main() {
       'sync',
       'harvest',
       'enrich',
+      'repair-preview',
     ].includes(action ?? '') ||
     (flags.length &&
       !(
@@ -125,7 +131,7 @@ async function main() {
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification] [--dry-run]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification] [--dry-run]'
     );
   }
 
@@ -150,7 +156,7 @@ async function main() {
     maxFileBytes: maxFileBytes ?? null,
   };
   const options = { selection, sha256: '' };
-  if (action === 'plan' || action === 'apply') {
+  if (action === 'plan' || action === 'apply' || action === 'repair-preview') {
     const source = await realpath(zip);
     const before = await stat(source);
     assert(before.isFile(), 'ZIP must be a regular file.');
@@ -161,6 +167,18 @@ async function main() {
         before.mtimeMs === after.mtimeMs &&
         before.ino === after.ino,
       'The ZIP changed while being read.'
+    );
+  }
+
+  if (action === 'repair-preview') {
+    assert(config.repairPreview, 'Configure repairPreview.proposedOutput.');
+    return write(
+      await readLinkedRepairCandidate(
+        output,
+        config.repairPreview.proposedOutput,
+        config.repairPreview.tablePath,
+        options
+      )
     );
   }
 

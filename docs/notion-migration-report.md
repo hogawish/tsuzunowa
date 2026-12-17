@@ -37,6 +37,39 @@ columns in the same order. Other identified views are copied as exported.
 The report locates those tables by page path and table number and records
 `linked-db-row-owners`, `linked-db-row-coverage`, or `linked-db-columns`.
 
+## Inspect a Linked DB repair candidate
+
+Use the original run configuration and checkpoint. Plan the same ZIP again
+with the current importer in a separate output directory. Copy the original
+configuration, keep its original `output`, and add this setting:
+
+```json
+{
+  "repairPreview": {
+    "proposedOutput": "/absolute/path/to/new-plan",
+    "tablePath": "Project.html#inline-db-0"
+  }
+}
+```
+
+Use the archive-relative page path and zero-based table number. If the
+original report only shows a general ZIP warning, omit `tablePath` to list
+tables that have a copy in the original checkpoint and a projected view in
+the new plan. Set `tablePath` to one entry to inspect the proposed repair.
+
+```sh
+npm run notion:bulk -w scripts -- repair-preview /absolute/path/to/repair.json
+```
+
+The command reads both checkpoints and checks the ZIP fingerprint and target.
+For a projected table it returns a candidate with the original page, block,
+copy and source database IDs, followed by the visible columns and the
+exported row order. The row selection is the ZIP snapshot. The result uses
+the IDs from the original run and leaves the copy intact. If either mapping
+is ambiguous or the original page was left incomplete, the command stops.
+The candidate still requires a live readback and permission check before
+any repair can be approved. There is no apply command for this preview.
+
 Read the summary first, then filter the details by the code you want to
 investigate.
 
