@@ -33,6 +33,7 @@ export * from './lib/texts';
 export * from './lib/permissions';
 export * from './types/groups';
 export * from './types/api';
+export * from './types/notion-repair';
 export * from './lib/debugger';
 export * from './types/crdt';
 export * from './lib/mentions';

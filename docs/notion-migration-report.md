@@ -63,12 +63,38 @@ npm run notion:bulk -w scripts -- repair-preview /absolute/path/to/repair.json
 
 The command reads both checkpoints and checks the ZIP fingerprint and target.
 For a projected table it returns a candidate with the original page, block,
-copy and source database IDs, followed by the visible columns and the
-exported row order. The row selection is the ZIP snapshot. The result uses
-the IDs from the original run and leaves the copy intact. If either mapping
-is ambiguous or the original page was left incomplete, the command stops.
-The candidate still requires a live readback and permission check before
-any repair can be approved. There is no apply command for this preview.
+copy and source database IDs, followed by the visible columns and their order
+and the exported row order. The row selection is the ZIP snapshot. The result
+uses the IDs from the original run. If either mapping is ambiguous or the
+original page was left incomplete, the command stops.
+
+Set the usual bulk migration credentials and use the same configuration
+to preview the selected block against the current Tsuzunowa server:
+
+```sh
+npm run notion:bulk -w scripts -- repair-prepare /absolute/path/to/repair.json
+```
+
+Review the page, block, source database, displayed fields, row order and
+revision. The signed-in account needs edit access to the page and source
+database. The preview returns an `approval` digest for that exact state.
+Copy it into the apply command:
+
+```sh
+npm run notion:bulk -w scripts -- repair-apply /absolute/path/to/repair.json --approve=APPROVAL_DIGEST
+```
+
+At apply time the server checks permissions and the preview state again.
+It saves the reference view and updates the selected page block together.
+The old copy, its rows and attachments, and other blocks are preserved.
+If the page, source fields or selected records changed, prepare another
+preview. The selection stays fixed to the exported row IDs. It does not
+infer a Notion filter. The view uses the source database's current typed fields.
+
+After apply the command reads the repair back and saves
+`migration-report.repair-<viewId>.json` beside the original checkpoint.
+Retry a lost response with the same approval. Once the repair is saved,
+the command reports `already-applied` and returns the same view ID.
 
 Read the summary first, then filter the details by the code you want to
 investigate.

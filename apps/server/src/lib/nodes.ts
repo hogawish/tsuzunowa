@@ -106,17 +106,17 @@ export const fetchNodeUpdates = async (
 
 export const fetchNodeTree = async (
   nodeId: string,
-  connection: Kysely<DatabaseSchema> = database
+  connection: Kysely<DatabaseSchema> = database,
+  lock = false
 ): Promise<SelectNode[]> => {
-  const result = await connection
+  const tree = connection
     .selectFrom('nodes')
     .selectAll()
     .innerJoin('node_paths', 'nodes.id', 'node_paths.ancestor_id')
     .where('node_paths.descendant_id', '=', nodeId)
-    .orderBy('node_paths.level', 'desc')
-    .execute();
+    .orderBy('node_paths.level', 'desc');
 
-  return result;
+  return (lock ? tree.forShare(['nodes', 'node_paths']) : tree).execute();
 };
 
 export const fetchNodeDescendants = async (
@@ -136,83 +136,13 @@ export const createNode = async (input: CreateNodeInput): Promise<boolean> => {
   if (!(await canWriteNodeAttributes(input.workspaceId, input.attributes))) {
     return false;
   }
-  const model = getNodeModel(input.attributes.type);
-  const ydoc = new YDoc();
-  const update = ydoc.update(model.attributesSchema, input.attributes);
-
-  if (!update) {
-    return false;
-  }
-
-  const attributes = ydoc.getObject<NodeAttributes>();
-  const attributesJson = JSON.stringify(attributes);
-  const state = ydoc.getState();
-  const date = new Date();
-  const updateId = generateId(IdType.Update);
-
-  const collaborationsToCreate: CreateCollaboration[] = Object.entries(
-    extractNodeCollaborators(attributes)
-  ).map(([userId, role]) => ({
-    collaborator_id: userId,
-    node_id: input.nodeId,
-    workspace_id: input.workspaceId,
-    role,
-    created_at: new Date(),
-    created_by: input.userId,
-  }));
 
   try {
-    const { createdCollaborations } = await database
+    const result = await database
       .transaction()
-      .execute(async (trx) => {
-        const createdNodeUpdate = await trx
-          .insertInto('node_updates')
-          .returningAll()
-          .values({
-            id: updateId,
-            node_id: input.nodeId,
-            root_id: input.rootId,
-            workspace_id: input.workspaceId,
-            data: state,
-            created_at: date,
-            created_by: input.userId,
-          })
-          .executeTakeFirst();
-
-        if (!createdNodeUpdate) {
-          throw new Error('Failed to create node update');
-        }
-
-        const createdNode = await trx
-          .insertInto('nodes')
-          .returningAll()
-          .values({
-            id: input.nodeId,
-            root_id: input.rootId,
-            workspace_id: input.workspaceId,
-            attributes: attributesJson,
-            created_at: date,
-            created_by: input.userId,
-            revision: createdNodeUpdate.revision,
-          })
-          .executeTakeFirst();
-
-        if (!createdNode) {
-          throw new Error('Failed to create node');
-        }
-
-        let createdCollaborations: SelectCollaboration[] = [];
-
-        if (collaborationsToCreate.length > 0) {
-          createdCollaborations = await trx
-            .insertInto('collaborations')
-            .returningAll()
-            .values(collaborationsToCreate)
-            .execute();
-        }
-
-        return { createdNode, createdCollaborations };
-      });
+      .execute((trx) => persistNodeCreation(trx, input));
+    if (!result) return false;
+    const { createdCollaborations } = result;
 
     eventBus.publish({
       type: 'node.created',
@@ -236,6 +166,84 @@ export const createNode = async (input: CreateNodeInput): Promise<boolean> => {
     return false;
   }
 };
+
+export async function persistNodeCreation(
+  trx: Transaction<DatabaseSchema>,
+  input: CreateNodeInput
+) {
+  const model = getNodeModel(input.attributes.type);
+  const ydoc = new YDoc();
+  const update = ydoc.update(model.attributesSchema, input.attributes);
+
+  if (!update) {
+    return null;
+  }
+
+  const attributes = ydoc.getObject<NodeAttributes>();
+  const attributesJson = JSON.stringify(attributes);
+  const state = ydoc.getState();
+  const date = new Date();
+  const updateId = generateId(IdType.Update);
+
+  const collaborationsToCreate: CreateCollaboration[] = Object.entries(
+    extractNodeCollaborators(attributes)
+  ).map(([userId, role]) => ({
+    collaborator_id: userId,
+    node_id: input.nodeId,
+    workspace_id: input.workspaceId,
+    role,
+    created_at: new Date(),
+    created_by: input.userId,
+  }));
+
+  const createdNodeUpdate = await trx
+    .insertInto('node_updates')
+    .returningAll()
+    .values({
+      id: updateId,
+      node_id: input.nodeId,
+      root_id: input.rootId,
+      workspace_id: input.workspaceId,
+      data: state,
+      created_at: date,
+      created_by: input.userId,
+    })
+    .executeTakeFirst();
+
+  if (!createdNodeUpdate) {
+    throw new Error('Failed to create node update');
+  }
+
+  const createdNode = await trx
+    .insertInto('nodes')
+    .returningAll()
+    .values({
+      id: input.nodeId,
+      root_id: input.rootId,
+      workspace_id: input.workspaceId,
+      attributes: attributesJson,
+      created_at: date,
+      created_by: input.userId,
+      revision: createdNodeUpdate.revision,
+    })
+    .executeTakeFirst();
+
+  if (!createdNode) {
+    throw new Error('Failed to create node');
+  }
+
+  let createdCollaborations: SelectCollaboration[] = [];
+
+  if (collaborationsToCreate.length > 0) {
+    createdCollaborations = await trx
+      .insertInto('collaborations')
+      .returningAll()
+      .values(collaborationsToCreate)
+      .execute();
+  }
+
+  return { createdNode, createdCollaborations };
+}
 
 export const updateNode = async (input: UpdateNodeInput): Promise<boolean> => {
   for (let count = 0; count < UPDATE_RETRIES_LIMIT; count++) {

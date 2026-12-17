@@ -27,9 +27,10 @@ export const strongestRole = (
 export const getUserGroupGrants = async (
   workspaceId: string,
   userId: string,
-  db: Kysely<DatabaseSchema> = database
-) =>
-  db
+  db: Kysely<DatabaseSchema> = database,
+  lock = false
+) => {
+  const grants = db
     .selectFrom('workspace_group_grants as grant')
     .innerJoin('workspace_group_members as member', (join) =>
       join
@@ -63,14 +64,19 @@ export const getUserGroupGrants = async (
     .where('member.user_id', '=', userId)
     .where('user.status', '=', UserStatus.Active)
     .where('user.role', '!=', 'none')
-    .where('workspace.status', '=', WorkspaceStatus.Active)
-    .execute();
+    .where('workspace.status', '=', WorkspaceStatus.Active);
+  return (
+    lock ? grants.forShare(['grant', 'member', 'group']) : grants
+  ).execute();
+};
 
 export const getUserSpaceGroupRoles = async (
   workspaceId: string,
-  userId: string
+  userId: string,
+  db: Kysely<DatabaseSchema> = database,
+  lock = false
 ): Promise<GroupRoles> => {
-  const grants = await getUserGroupGrants(workspaceId, userId);
+  const grants = await getUserGroupGrants(workspaceId, userId, db, lock);
   const roles: GroupRoles = {};
   for (const grant of grants)
     if (grant.type === 'space') {

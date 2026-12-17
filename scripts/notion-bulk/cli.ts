@@ -4,6 +4,8 @@ import { isAbsolute, join } from 'node:path';
 
 import { z } from 'zod/v4';
 
+import { notionLinkedRepairInputSchema } from '@colanode/core';
+
 import { withArchive, zipHash } from './archive';
 import { meta, putMeta, withCheckpoint } from './checkpoint';
 import { deltaSchema, syncDelta } from './delta';
@@ -102,6 +104,12 @@ async function main() {
   const limit = limitFlag?.match(/^--max-operations=([1-9]\d*)$/)?.[1];
   const deferFlag = '--defer-upload-verification';
   const deferUploadVerification = flags.includes(deferFlag);
+  const repairAction = [
+    'repair-preview',
+    'repair-prepare',
+    'repair-apply',
+  ].includes(action ?? '');
+  const approval = flags[0]?.match(/^--approve=([a-f0-9]{64})$/)?.[1];
   if (
     !path ||
     ![
@@ -113,8 +121,12 @@ async function main() {
       'harvest',
       'enrich',
       'repair-preview',
+      'repair-prepare',
+      'repair-apply',
     ].includes(action ?? '') ||
+    (action === 'repair-apply' && (!approval || flags.length !== 1)) ||
     (flags.length &&
+      action !== 'repair-apply' &&
       !(
         ['sync', 'enrich'].includes(action ?? '') &&
         flags.length === 1 &&
@@ -131,7 +143,7 @@ async function main() {
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification] [--dry-run]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification] [--dry-run] [--approve=SHA256]'
     );
   }
 
@@ -156,7 +168,7 @@ async function main() {
     maxFileBytes: maxFileBytes ?? null,
   };
   const options = { selection, sha256: '' };
-  if (action === 'plan' || action === 'apply' || action === 'repair-preview') {
+  if (action === 'plan' || action === 'apply' || repairAction) {
     const source = await realpath(zip);
     const before = await stat(source);
     assert(before.isFile(), 'ZIP must be a regular file.');
@@ -170,16 +182,73 @@ async function main() {
     );
   }
 
-  if (action === 'repair-preview') {
+  if (repairAction) {
     assert(config.repairPreview, 'Configure repairPreview.proposedOutput.');
-    return write(
-      await readLinkedRepairCandidate(
-        output,
-        config.repairPreview.proposedOutput,
-        config.repairPreview.tablePath,
-        options
-      )
+    const found = await readLinkedRepairCandidate(
+      output,
+      config.repairPreview.proposedOutput,
+      config.repairPreview.tablePath,
+      options
     );
+    if (action === 'repair-preview') return write(found);
+    assert(
+      found.status === 'candidate',
+      'Select one table with repairPreview.tablePath.'
+    );
+    const {
+      pageId,
+      blockId,
+      oldCopyId,
+      sourceDatabaseId,
+      name,
+      selection,
+      columns,
+      rows,
+    } = found;
+    const candidate = notionLinkedRepairInputSchema.parse({
+      pageId,
+      blockId,
+      oldCopyId,
+      sourceDatabaseId,
+      name,
+      selection,
+      columns,
+      rows,
+    });
+    const result = await withClient(target, false, async (client) => {
+      const response = await client.linkedRepair(candidate, approval);
+      if (!approval) return response;
+      // Fetch through the normal read-only preview again after commit.
+      const readback = await client.linkedRepair(candidate);
+      assert.equal(
+        readback.status,
+        'already-applied',
+        'Could not verify the saved repair.'
+      );
+      assert.equal(
+        readback.viewId,
+        response.viewId,
+        'The saved repair view differs.'
+      );
+      assert.deepEqual(
+        readback.view,
+        response.view,
+        'The saved view differs from the approved repair.'
+      );
+      return { ...readback, status: response.status, verified: true };
+    });
+    if (approval) {
+      const report = join(
+        output,
+        'migration-report.repair-' + result.viewId + '.json'
+      );
+      await writeFile(
+        report,
+        JSON.stringify({ ...result, source: found.source }, null, 2) + '\n',
+        { mode: 0o600 }
+      );
+    }
+    return write(result);
   }
 
   await withCheckpoint(output, async (db) => {
