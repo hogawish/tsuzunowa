@@ -18,6 +18,7 @@ export default defineConfig((env) => {
     root,
     mode,
     base: './',
+    worker: { format: 'es' },
     build: {
       outDir: `.vite/renderer/${name}`,
     },
