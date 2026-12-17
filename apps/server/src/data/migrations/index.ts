@@ -45,6 +45,7 @@ import { createSpaceInvitations } from './00042-create-space-invitations';
 import { createUsageHistory } from './00043-create-usage-history';
 import { createDocumentHistory } from './00044-create-document-history';
 import { createNotionMigrations } from './00045-create-notion-migrations';
+import { coordinateNodePathWrites } from './00046-coordinate-node-path-writes';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -96,4 +97,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00043_create_usage_history': createUsageHistory,
   '00044_create_document_history': createDocumentHistory,
   '00045_create_notion_migrations': createNotionMigrations,
+  '00046_coordinate_node_path_writes': coordinateNodePathWrites,
 };

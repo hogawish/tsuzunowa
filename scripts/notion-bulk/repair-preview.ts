@@ -3,7 +3,13 @@ import { realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import { richTextContentSchema, SpecialId } from '@colanode/core';
+import { z } from 'zod/v4';
+
+import {
+  notionRepairFollowupInputSchema,
+  richTextContentSchema,
+  SpecialId,
+} from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 
 import {
@@ -12,7 +18,9 @@ import {
   meta,
   type PlannedNode,
 } from './checkpoint';
+import type { PlanSummary } from './plan';
 import type { Target } from './transfer';
+import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
 
 type Binding = { sha256: string; selection: { target: Target } };
 type StoredNode = PlannedNode & { created: number };
@@ -44,23 +52,241 @@ export async function readLinkedRepairCandidate(
   }
 }
 
+const archivePath = z.string().min(1);
+export const followupSelectionSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('row-body'),
+    sourcePath: archivePath,
+    recordPath: archivePath.optional(),
+    mode: z.enum(['fill-empty', 'append']).default('fill-empty'),
+  }),
+  z.strictObject({
+    kind: z.literal('parent'),
+    nodePath: archivePath,
+    parentPath: archivePath,
+  }),
+  z.strictObject({
+    kind: z.literal('column'),
+    databasePath: archivePath,
+    fieldName: archivePath,
+    fieldType: z.enum(['select', 'multi_select', 'date']),
+    multiSelectFormat: z.enum(['json', 'comma-separated']).optional(),
+    recordPaths: z.array(archivePath).min(1).max(200).optional(),
+    afterRecordPath: archivePath.optional(),
+  }),
+]);
+
+export async function readFollowupCandidate(
+  output: string,
+  selection: z.infer<typeof followupSelectionSchema>,
+  binding: Binding
+) {
+  const checkpoint = await realpath(join(output, 'migration.sqlite'));
+  const db = new DatabaseSync(checkpoint, { readOnly: true });
+  try {
+    db.exec('BEGIN');
+    verifyBinding(db, binding);
+    const summary = meta<PlanSummary>(db, 'summary');
+    assert(summary, 'Run plan and apply before preparing repairs.');
+    const byPath = db.prepare('SELECT * FROM nodes WHERE path=?');
+    const applied = (path: string) =>
+      readCreated(byPath.get(path) as StoredNode | undefined, path);
+    const wrap = (input: unknown, evidence: unknown) => ({
+      schemaVersion: 1,
+      status: 'candidate',
+      needsLiveReadback: true,
+      source: { zipSha256: binding.sha256, selection, evidence },
+      candidate: notionRepairFollowupInputSchema.parse(input),
+    });
+
+    switch (selection.kind) {
+      case 'row-body': {
+        const matches = (summary.rowBodyDifferences ?? []).filter(
+          (item) => item.path === selection.sourcePath
+        );
+        assert(
+          matches.length === 1,
+          'Select one independent body from the original row-body differences.'
+        );
+        const warning = matches[0]!;
+        const source = applied(selection.sourcePath);
+        const page = attributes(source);
+        assert(
+          page.type === 'page',
+          'Select an original independent page body.'
+        );
+        const owner = warning.databasePath
+          ? applied(warning.databasePath)
+          : null;
+        assert(
+          !owner || attributes(owner).type === 'database',
+          'The known owning database is unavailable.'
+        );
+        const evidence = {
+          code: warning.code,
+          databasePath: warning.databasePath,
+          notionPageId: source.source_id ?? notionId(stem(source.path)) ?? null,
+        };
+        if (!selection.recordPath) {
+          // The title is a review aid only. Always require an explicit selection,
+          // even when only one row has the title.
+          const query = db.prepare(`
+            SELECT path, id, source_id, parent_id FROM nodes
+            WHERE created=1 AND json_extract(attrs,'$.type')='record'
+              AND json_extract(attrs,'$.name')=? AND (? IS NULL OR parent_id=?)
+            ORDER BY path
+          `);
+          const choices = query.all(
+            page.name,
+            owner?.id ?? null,
+            owner?.id ?? null
+          );
+          return {
+            schemaVersion: 1,
+            status: 'candidate-list',
+            source: { zipSha256: binding.sha256, selection, evidence },
+            choices,
+          } as const;
+        }
+
+        const target = applied(selection.recordPath);
+        const record = attributes(target);
+        assert(record.type === 'record', 'Select an original database record.');
+        assert(
+          !owner ||
+            (owner.id === record.databaseId && owner.id === target.parent_id),
+          'The selected record is outside the known owning database.'
+        );
+        return wrap(
+          {
+            kind: selection.kind,
+            sourcePageId: source.id,
+            targetRecordId: target.id,
+            targetDatabaseId: record.databaseId,
+            mode: selection.mode,
+          },
+          {
+            ...evidence,
+            selectedNotionRowId:
+              target.source_id ?? notionId(stem(target.path)) ?? null,
+          }
+        );
+      }
+      case 'parent': {
+        assert(
+          (summary.unresolvedParents ?? []).includes(selection.nodePath),
+          'Select an item listed as parent-unresolved by the original import.'
+        );
+        const source = applied(selection.nodePath);
+        const parentId =
+          selection.parentPath === '.'
+            ? binding.selection.target.parentId
+            : applied(selection.parentPath).id;
+        const type = attributes(source).type;
+        assert(
+          type === 'page' || type === 'database',
+          'Select an original page or database.'
+        );
+        return wrap(
+          {
+            kind: selection.kind,
+            nodeId: source.id,
+            originalParentId: source.parent_id,
+            parentId,
+          },
+          {
+            code: 'parent-unresolved',
+            notionId: source.source_id ?? notionId(stem(source.path)) ?? null,
+          }
+        );
+      }
+      case 'column': {
+        const database = applied(selection.databasePath);
+        const original = attributes(database);
+        assert(original.type === 'database', 'Select an original database.');
+        const fields = Object.values(original.fields).filter(
+          (field) => field.name === selection.fieldName
+        );
+        assert(
+          fields.length === 1 && fields[0]!.type === 'text',
+          'Select one original text column by its exact name.'
+        );
+        if (!selection.recordPaths) {
+          const entries = db
+            .prepare(
+              `
+            SELECT path, id, source_id, json_extract(attrs,'$.name') AS name FROM nodes
+            WHERE created=1 AND parent_id=? AND path>? AND json_extract(attrs,'$.type')='record'
+            ORDER BY path LIMIT 201
+          `
+            )
+            .all(database.id, selection.afterRecordPath ?? '');
+          const choices = entries.slice(0, 200);
+          return {
+            schemaVersion: 1,
+            status: 'candidate-list',
+            choices,
+            nextAfterRecordPath:
+              entries.length > choices.length
+                ? choices.at(-1)?.path
+                : undefined,
+          } as const;
+        }
+        const recordIds = selection.recordPaths.map((path) => {
+          const saved = applied(path);
+          const attrs = attributes(saved);
+          assert(
+            attrs.type === 'record' &&
+              attrs.databaseId === database.id &&
+              saved.parent_id === database.id,
+            'Every selected record must belong to the original database.'
+          );
+          return saved.id;
+        });
+        return wrap(
+          {
+            kind: selection.kind,
+            databaseId: database.id,
+            sourceFieldId: fields[0]!.id,
+            fieldType: selection.fieldType,
+            multiSelectFormat: selection.multiSelectFormat,
+            recordIds,
+          },
+          {
+            reportedTextFallback: (summary.fieldFallbacks ?? []).some(
+              (field) =>
+                field.path === selection.databasePath &&
+                field.name === selection.fieldName
+            ),
+          }
+        );
+      }
+    }
+  } finally {
+    db.close();
+  }
+}
+
 function verifyBindings(
   original: DatabaseSync,
   proposed: DatabaseSync,
   binding: Binding
 ) {
-  for (const db of [original, proposed]) {
-    const saved = meta<Binding>(db, 'binding');
-    assert(
-      saved?.sha256 && saved.sha256 === binding.sha256,
-      'ZIP fingerprints differ.'
-    );
-    assert.deepEqual(
-      saved.selection.target,
-      binding.selection.target,
-      'Migration destinations differ.'
-    );
-  }
+  verifyBinding(original, binding);
+  verifyBinding(proposed, binding);
+}
+
+function verifyBinding(db: DatabaseSync, binding: Binding) {
+  const saved = meta<Binding>(db, 'binding');
+  assert(
+    saved?.sha256 && saved.sha256 === binding.sha256,
+    'ZIP fingerprints differ.'
+  );
+  assert.deepEqual(
+    saved.selection.target,
+    binding.selection.target,
+    'Migration destinations differ.'
+  );
 }
 
 function listProjectedTables(original: DatabaseSync, proposed: DatabaseSync) {

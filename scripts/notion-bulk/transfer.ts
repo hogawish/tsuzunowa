@@ -9,6 +9,8 @@ import {
   FILE_UPLOAD_PART_SIZE,
   notionLinkedRepairResultSchema,
   type NotionLinkedRepairInput,
+  notionRepairFollowupResultSchema,
+  type NotionRepairFollowupInput,
   generateId,
   getNodeModel,
   IdType,
@@ -20,7 +22,6 @@ import {
 import { YDoc } from '@colanode/crdt';
 
 import { sha256, type ArchiveFile } from './archive';
-import { MUTATION_LIMIT } from './document-updates';
 import {
   attributes,
   bodyMutations,
@@ -28,6 +29,7 @@ import {
   type PlannedFile,
   type PlannedNode,
 } from './checkpoint';
+import { MUTATION_LIMIT } from './document-updates';
 
 export type Target = {
   apiUrl: string;
@@ -238,9 +240,28 @@ class Client {
   }
 
   async linkedRepair(candidate: NotionLinkedRepairInput, approval?: string) {
+    return notionLinkedRepairResultSchema.parse(
+      await this.repair('linked-view', candidate, approval)
+    );
+  }
+
+  async repairFollowup(
+    candidate: NotionRepairFollowupInput,
+    approval?: string
+  ) {
+    return notionRepairFollowupResultSchema.parse(
+      await this.repair('followup', candidate, approval)
+    );
+  }
+
+  private async repair(
+    endpoint: 'linked-view' | 'followup',
+    candidate: NotionLinkedRepairInput | NotionRepairFollowupInput,
+    approval?: string
+  ) {
     const phase = approval ? 'apply' : 'preview';
     const response = await this.request(
-      this.base + '/notion-repairs/linked-view/' + phase,
+      this.base + '/notion-repairs/' + endpoint + '/' + phase,
       {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -257,9 +278,9 @@ class Client {
       ) {
         throw new Error(result.data.message);
       }
-      throw new Error('Linked DB repair returned HTTP ' + response.status);
+      throw new Error('Notion repair returned HTTP ' + response.status);
     }
-    return notionLinkedRepairResultSchema.parse(await response.json());
+    return response.json();
   }
 
   snapshot(id: string, offset = 0) {

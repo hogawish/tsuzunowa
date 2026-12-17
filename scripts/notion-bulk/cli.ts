@@ -17,7 +17,11 @@ import {
 } from './notion-parents';
 import { archiveDatabaseId, harvestRows, rowsFileSchema } from './notion-rows';
 import { buildPlan, type DatabaseColumnTypes, type PlanSummary } from './plan';
-import { readLinkedRepairCandidate } from './repair-preview';
+import {
+  followupSelectionSchema,
+  readFollowupCandidate,
+  readLinkedRepairCandidate,
+} from './repair-preview';
 import {
   applyPlan,
   progress,
@@ -87,10 +91,13 @@ const configSchema = z.strictObject({
   sync: deltaSchema.optional(),
   enrichment: enrichmentSchema.optional(),
   repairPreview: z
-    .strictObject({
-      proposedOutput: z.string().refine(isAbsolute),
-      tablePath: z.string().min(1).optional(),
-    })
+    .union([
+      followupSelectionSchema,
+      z.strictObject({
+        proposedOutput: z.string().refine(isAbsolute),
+        tablePath: z.string().min(1).optional(),
+      }),
+    ])
     .optional(),
 });
 
@@ -183,11 +190,89 @@ async function main() {
   }
 
   if (repairAction) {
-    assert(config.repairPreview, 'Configure repairPreview.proposedOutput.');
+    const repair = config.repairPreview;
+    assert(repair, 'Configure repairPreview.');
+    if ('kind' in repair) {
+      const found = await readFollowupCandidate(output, repair, options);
+      if (action === 'repair-preview') return write(found);
+      assert(
+        'candidate' in found,
+        'Choose the record or batch from the offline preview before preparing a repair.'
+      );
+      const result = await withClient(target, false, async (client) => {
+        const response = await client.repairFollowup(found.candidate, approval);
+        if (!approval) return { ...response, source: found.source };
+        const readback = await client.repairFollowup(found.candidate);
+        assert.equal(
+          readback.status,
+          'already-applied',
+          'Could not verify the saved repair.'
+        );
+        assert.equal(
+          readback.operationId,
+          response.operationId,
+          'The saved repair operation differs.'
+        );
+        if (found.candidate.kind === 'column') {
+          const rowResults = z.array(
+            z.object({
+              recordId: z.string(),
+              status: z.string(),
+              value: z.unknown().optional(),
+            })
+          );
+          const before = rowResults.parse(response.details.rows);
+          const after = new Map(
+            rowResults
+              .parse(readback.details.rows)
+              .map((row) => [row.recordId, row])
+          );
+          for (const proposed of before) {
+            if (proposed.status === 'skipped') continue;
+            const saved = after.get(proposed.recordId);
+            assert.equal(
+              saved?.status,
+              'already-set',
+              'A repaired cell could not be confirmed.'
+            );
+            assert.deepEqual(
+              saved.value,
+              proposed.value,
+              'A repaired cell differs from the approved value.'
+            );
+          }
+        }
+        // Use the post-commit state in the report and omit full body copies.
+        const {
+          sourceBody: _,
+          currentTargetBody: __,
+          proposedBlocks: ___,
+          ...details
+        } = readback.details;
+        return {
+          ...readback,
+          status: response.status,
+          details,
+          verified: true,
+        };
+      });
+      if (approval) {
+        const report = join(
+          output,
+          'migration-report.repair-' + result.operationId + '.json'
+        );
+        await writeFile(
+          report,
+          JSON.stringify({ ...result, source: found.source }, null, 2) + '\n',
+          { mode: 0o600 }
+        );
+      }
+      return write(result);
+    }
     const found = await readLinkedRepairCandidate(
       output,
-      config.repairPreview.proposedOutput,
-      config.repairPreview.tablePath,
+      repair.proposedOutput,
+      repair.tablePath,
       options
     );
     if (action === 'repair-preview') return write(found);
