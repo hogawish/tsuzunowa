@@ -86,6 +86,8 @@ const linkedDatabaseMessages: Record<LinkedDatabaseDifference, string> = {
     'The table did not show the full set of source rows exactly once.',
   'linked-db-columns':
     'The columns or their order differed from the source database.',
+  'linked-db-row-values':
+    'The displayed values differed from the source records.',
 };
 export { parseNotionCsv } from './notion-import-html';
 
