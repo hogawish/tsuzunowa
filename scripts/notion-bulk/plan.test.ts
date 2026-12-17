@@ -1794,6 +1794,7 @@ for (const projection of [
   'repeated row',
   'hidden column',
   'reordered rows',
+  'different values',
 ] as const) {
   test(`keeps the exported rows and columns of an embedded table with a ${projection}`, async () => {
     const owner = 'a'.repeat(32);
@@ -1816,10 +1817,15 @@ for (const projection of [
           ? [duneRow, duneRow]
           : projection === 'reordered rows'
             ? [solarisRow, duneRow]
-            : [duneRow, solarisRow].map((row) => ({
-                ...row,
-                cells: row.cells.slice(0, 1),
-              }));
+            : projection === 'different values'
+              ? [
+                  { ...duneRow, cells: [rowLink(dunePage, 'Dune'), '2000'] },
+                  solarisRow,
+                ]
+              : [duneRow, solarisRow].map((row) => ({
+                  ...row,
+                  cells: row.cells.slice(0, 1),
+                }));
     await planZipRows(
       {
         [csvFile('Books', owner)]: 'Name,Year\nDune,1965\nSolaris,1961',
@@ -1836,12 +1842,28 @@ for (const projection of [
       (summary, fetch, body) => {
         const duneId = fetch(dunePage)!.id;
         const solarisId = fetch(solarisPage)!.id;
-        if (projection === 'repeated row') {
+        if (
+          projection === 'repeated row' ||
+          projection === 'different values'
+        ) {
           assert.equal(summary.linkedDatabaseViews, 0);
           const copy = fetch('Shelf.html#inline-db-0#row-0')!;
           assert(body(copy).includes('/workspaceid/' + duneId));
+          if (projection === 'different values') {
+            const attrs = attributes(copy);
+            assert.equal(attrs.type, 'record');
+            assert(
+              Object.values(attrs.fields).some(({ value }) => value === '2000')
+            );
+          }
           assert.deepEqual(summary.linkedDatabaseDifferences, [
-            { path: 'Shelf.html#inline-db-0', code: 'linked-db-row-coverage' },
+            {
+              path: 'Shelf.html#inline-db-0',
+              code:
+                projection === 'different values'
+                  ? 'linked-db-row-values'
+                  : 'linked-db-row-coverage',
+            },
           ]);
           return;
         }

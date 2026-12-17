@@ -90,16 +90,12 @@ export function matchLinkedDatabase<
     sourceColumns.length === columns.length &&
     sourceColumns.every((name, index) => name === columns[index]);
   const recordPaths = [...viewed];
-  if (
-    fullCoverage &&
-    sameColumns &&
-    (!preserveProjection || recordPaths.every((path, i) => path === records[i]))
-  )
-    return { database };
-
-  const code = fullCoverage ? 'linked-db-columns' : 'linked-db-row-coverage';
-  if (!preserveProjection || recordPaths.length !== rows.length)
-    return { code };
+  if (!preserveProjection) {
+    if (!fullCoverage) return { code: 'linked-db-row-coverage' };
+    return sameColumns ? { database } : { code: 'linked-db-columns' };
+  }
+  if (recordPaths.length !== rows.length)
+    return { code: 'linked-db-row-coverage' };
   const sourceRecords = new Set(records);
   if (recordPaths.some((path) => !sourceRecords.has(path)))
     return { code: 'linked-db-row-coverage' };
@@ -121,20 +117,25 @@ export function matchLinkedDatabase<
   // projected cell cannot be shown to agree with its source record.
   const sameValues = rows.every((row, index) => {
     const source = items.get(recordPaths[index]!)?.values;
+    const cells = row.evidence;
     return (
       source &&
-      row.values.length === columnIndices.length &&
-      columnIndices.every((column, offset) =>
-        matchesCell(
-          normalized(source[column]),
-          row.evidence?.[offset] ?? {
-            text: normalized(row.values[offset]),
-          }
-        )
+      cells?.length === columnIndices.length &&
+      columnIndices.every(
+        (column, offset) =>
+          source[column] !== undefined &&
+          matchesCell(normalized(source[column]), cells[offset]!)
       )
     );
   });
   if (!sameValues) return { code: 'linked-db-row-values' };
+  if (
+    fullCoverage &&
+    sameColumns &&
+    recordPaths.every((path, i) => path === records[i])
+  ) {
+    return { database };
+  }
   return {
     database,
     projection: { recordPaths, columnIndices, restrictRecords: !fullCoverage },
