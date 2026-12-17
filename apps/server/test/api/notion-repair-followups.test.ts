@@ -484,10 +484,9 @@ describe('Notion ZIP follow-up repairs', () => {
     const pause = vi
       .spyOn(nodeWrites, 'persistNodeUpdate')
       .mockImplementationOnce(async (...args) => {
-        const updated = await realUpdate(...args);
         moved.resolve();
         await finishMove.promise;
-        return updated;
+        return realUpdate(...args);
       });
     const moving = f.send('apply', { candidate, approval: plan.approval });
     const child = newChild('Waiting child');
@@ -502,7 +501,7 @@ describe('Notion ZIP follow-up repairs', () => {
         true
       );
       creating = createNode(child);
-      await waitForHierarchyLock('insert into "nodes"');
+      await waitForHierarchyLock('insert into "node_updates"');
     } finally {
       startStaleInsert.resolve();
       finishMove.resolve();
@@ -512,6 +511,9 @@ describe('Notion ZIP follow-up repairs', () => {
     expect(response.statusCode, response.body).toBe(200);
     expect(response.json().status).toBe('applied');
     expect(await creating).toBe(true);
+    expect(BigInt((await f.saved(child.nodeId)).revision)).toBeGreaterThan(
+      BigInt((await f.saved(page)).revision)
+    );
     expect((await stale)?.code).toBe('40001');
     expect(await fetchNodeTree(staleChild.nodeId)).toEqual([]);
     expect((await fetchNodeTree(child.nodeId)).map((node) => node.id)).toEqual([
