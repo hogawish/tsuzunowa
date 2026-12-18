@@ -159,13 +159,22 @@ export async function harvestRows({
         redirect: 'error',
         signal: AbortSignal.timeout(30_000),
       });
-      if (response.status !== 429 || attempt >= 5) return response;
-      const after = Number(response.headers.get('retry-after'));
+      if (attempt >= 5) return response;
+      if (response.status === 429) {
+        const after = Number(response.headers.get('retry-after'));
+        await new Promise((wake) =>
+          setTimeout(
+            wake,
+            Math.min(Number.isFinite(after) ? after : 1, 60) * 1000
+          )
+        );
+        continue;
+      }
+      // 5xx is Notion having a bad moment. Returning it here would file the
+      // whole database as unreadable over one request.
+      if (response.status < 500) return response;
       await new Promise((wake) =>
-        setTimeout(
-          wake,
-          Math.min(Number.isFinite(after) ? after : 1, 60) * 1000
-        )
+        setTimeout(wake, Math.min(2 ** attempt, 32) * 1000)
       );
     }
   };

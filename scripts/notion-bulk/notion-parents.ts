@@ -30,6 +30,9 @@ export const plain = (id: string) => id.replaceAll('-', '').toLowerCase();
 
 export type NotionKind = 'page' | 'database';
 
+/** Waits longer each time, so a bad minute at Notion costs one minute. */
+const backoffMs = (attempt: number) => Math.min(2 ** attempt, 32) * 1000;
+
 type Parent =
   | { type: 'page_id'; page_id: string }
   | { type: 'database_id'; database_id: string }
@@ -66,6 +69,12 @@ export type Fetcher = (
  * archive could not place are worth asking about, so the caller passes those.
  * Notion allows about three requests a second and answers 429 with Retry-After
  * when it disagrees, so requests are spaced and retried rather than batched.
+ *
+ * A large workspace takes hours at that pace, and over hours Notion will
+ * answer one of the requests with 502 or drop the connection. That says
+ * nothing about the item, so it is waited out like a 429 rather than ending
+ * the run. What has already been read is handed to save along the way and
+ * given back as resume on the next run, so an answer is asked for once.
  */
 export async function harvestParents({
   items,
@@ -73,25 +82,54 @@ export async function harvestParents({
   fetcher = globalThis.fetch as unknown as Fetcher,
   spacingMs = 350,
   onProgress,
+  resume,
+  save,
+  saveEvery = 100,
 }: {
   items: readonly { id: string; kind: NotionKind }[];
   token: string;
   fetcher?: Fetcher;
   spacingMs?: number;
   onProgress?: (done: number, total: number) => void;
+  resume?: ParentsFile;
+  save?: (file: ParentsFile) => Promise<void>;
+  saveEvery?: number;
 }): Promise<ParentsFile> {
-  const parents: Record<string, Placed> = {};
-  const missing: string[] = [];
+  const parents: Record<string, Placed> = { ...resume?.parents };
+  const missing = [...(resume?.missing ?? [])];
+  const answered = new Set([...Object.keys(parents), ...missing]);
   const headers = {
     authorization: `Bearer ${token}`,
     'notion-version': '2022-06-28',
   };
+  const file = (): ParentsFile => ({
+    format: 1,
+    fetchedAt: new Date().toISOString(),
+    parents,
+    missing,
+  });
   let done = 0;
+  let unsaved = 0;
   for (const item of items) {
+    if (answered.has(item.id)) {
+      onProgress?.(++done, items.length);
+      continue;
+    }
     const path = item.kind === 'database' ? 'databases' : 'pages';
     const url = `https://api.notion.com/v1/${path}/${dashed(item.id)}`;
     for (let attempt = 0; ; attempt++) {
-      const response = await fetcher(url, { headers });
+      let response;
+      try {
+        response = await fetcher(url, { headers });
+      } catch (cause) {
+        // The connection broke rather than the request failing.
+        if (attempt >= 5)
+          throw new Error(`Notion could not be reached for ${item.id}.`, {
+            cause,
+          });
+        await delay(backoffMs(attempt));
+        continue;
+      }
       if (response.status === 429 && attempt < 5) {
         const after = Number(response.headers.get('retry-after') ?? '1');
         await delay(Math.min(Number.isFinite(after) ? after : 1, 60) * 1000);
@@ -102,6 +140,11 @@ export async function harvestParents({
         missing.push(item.id);
         break;
       }
+      // 5xx is Notion having a bad moment, not an answer about this item.
+      if (response.status >= 500 && attempt < 5) {
+        await delay(backoffMs(attempt));
+        continue;
+      }
       if (response.status >= 400)
         throw new Error(`Notion returned ${response.status} for ${item.id}.`);
       const body = (await response.json()) as { parent?: Parent };
@@ -111,14 +154,14 @@ export async function harvestParents({
       break;
     }
     onProgress?.(++done, items.length);
+    if (save && ++unsaved >= saveEvery) {
+      await save(file());
+      unsaved = 0;
+    }
     if (done < items.length) await delay(spacingMs);
   }
-  return {
-    format: 1,
-    fetchedAt: new Date().toISOString(),
-    parents,
-    missing,
-  };
+  if (save && unsaved) await save(file());
+  return file();
 }
 
 /**

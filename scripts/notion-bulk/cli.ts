@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 
@@ -508,15 +509,21 @@ async function main() {
             : 'page';
         items.set(id, { id, kind });
       }
+      const file = join(output, 'notion-parents.json');
+      // Hours of reading, kept where a second run can pick it up.
+      const earlier = existsSync(file)
+        ? parentsFileSchema.parse(JSON.parse(await readFile(file, 'utf8')))
+        : undefined;
       const harvested = await harvestParents({
         items: [...items.values()],
         token,
+        resume: earlier,
+        save: (progress) => writeFile(file, JSON.stringify(progress, null, 2)),
         onProgress: (done, total) => {
           if (done % 100 === 0 || done === total)
             process.stderr.write(`Read ${done}/${total} Notion parents.\n`);
         },
       });
-      const file = join(output, 'notion-parents.json');
       await writeFile(file, JSON.stringify(harvested, null, 2));
 
       // A row body the archive could not place needs its database's rows:
