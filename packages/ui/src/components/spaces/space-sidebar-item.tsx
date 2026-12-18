@@ -72,9 +72,9 @@ export const SpaceSidebarItem = ({
                 id={space.id}
                 avatar={space.avatar}
                 name={space.name}
-                className="size-4 group-hover/space-row:hidden shrink-0"
+                className="size-4 group-hover/space-row:hidden group-data-[state=closed]/sidebar-space:hidden shrink-0"
               />
-              <ChevronRight className="hidden size-4 transition-transform duration-200 group-hover/space-row:block group-data-[state=open]/sidebar-space:rotate-90 cursor-pointer rounded hover:bg-sidebar-accent/50" />
+              <ChevronRight className="hidden size-4 transition-transform duration-200 group-hover/space-row:block group-data-[state=closed]/sidebar-space:block group-data-[state=open]/sidebar-space:rotate-90 cursor-pointer rounded hover:bg-sidebar-accent/50" />
               <span className="truncate">{space.name}</span>
               {pinned && (
                 <Pin aria-label="Pinned" className="size-3 shrink-0" />
