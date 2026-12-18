@@ -32,6 +32,11 @@ RUN npm run build -w @colanode/core && \
 
 FROM node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS runtime
 
+RUN apk add --no-cache --upgrade \
+    busybox=1.38.0-r13 \
+    busybox-binsh=1.38.0-r13 \
+    ssl_client=1.38.0-r13
+
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/package.json /app/package-lock.json ./
