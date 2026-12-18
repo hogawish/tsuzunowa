@@ -8,10 +8,15 @@ export const ViewCreateButton = () => {
 
   return (
     <Fragment>
-      <Plus
-        className="mb-1 size-4 cursor-pointer text-sm text-muted-foreground hover:text-foreground"
+      <button
+        type="button"
+        aria-label="Create view"
+        title="Create view"
+        className="mb-1 cursor-pointer text-muted-foreground hover:text-foreground"
         onClick={() => setOpen(true)}
-      />
+      >
+        <Plus className="size-4" />
+      </button>
       <ViewCreateDialog open={open} onOpenChange={setOpen} />
     </Fragment>
   );

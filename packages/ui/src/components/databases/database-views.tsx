@@ -2,6 +2,7 @@ import { eq, useLiveQuery } from '@tanstack/react-db';
 
 import { LocalDatabaseViewNode } from '@colanode/client/types';
 import { View } from '@colanode/ui/components/databases/view';
+import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { DatabaseViewsContext } from '@colanode/ui/contexts/database-views';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -56,7 +57,13 @@ export const DatabaseViews = ({
         inline,
       }}
     >
-      {activeView && <View view={activeView} />}
+      {activeView ? (
+        <View view={activeView} />
+      ) : !databaseViewListQuery.isLoading ? (
+        <div className="flex items-center border-b">
+          <ViewTabs />
+        </div>
+      ) : null}
     </DatabaseViewsContext.Provider>
   );
 };

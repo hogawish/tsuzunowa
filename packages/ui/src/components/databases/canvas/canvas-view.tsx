@@ -3,6 +3,7 @@ import { CanvasSurface } from '@colanode/ui/components/databases/canvas/canvas-s
 import { DatabaseRecordLink } from '@colanode/ui/components/databases/database-record-link';
 import { ViewFilterButton } from '@colanode/ui/components/databases/search/view-filter-button';
 import { ViewSearchBar } from '@colanode/ui/components/databases/search/view-search-bar';
+import { ViewSettings } from '@colanode/ui/components/databases/view-settings';
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useDatabase } from '@colanode/ui/contexts/database';
@@ -23,7 +24,10 @@ export const CanvasView = ({
     <>
       <div className="flex flex-row justify-between border-b">
         <ViewTabs />
-        <ViewFilterButton />
+        <div className="flex items-center justify-end">
+          <ViewSettings />
+          <ViewFilterButton />
+        </div>
       </div>
       <ViewSearchBar />
       {result.isError ? (
