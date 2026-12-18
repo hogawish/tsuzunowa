@@ -117,6 +117,63 @@ it('isolates migration Markdown from editor plugins installed on the global mark
     marked.setOptions(previous);
   }
 });
+it('imports toggle headings from HTML and both Notion Markdown formats, preserving children and links', async () => {
+  const plan = previewNotionZip(
+    archive({
+      'HTML.html':
+        '<details><summary><h1><strong>HTML title</strong></h1></summary><p>HTML body</p><details><summary><h2>Nested title</h2></summary><p>Nested body</p></details></details><details><summary>Plain toggle</summary><p>Plain body</p></details>',
+      'Legacy.md':
+        '### Legacy title {toggle="true"}\n\t[Link](HTML.html)\n\t\n\tBody\n\nAfter',
+      'Current.md':
+        '<toggle heading="h2">\n**Current title**\n\nCurrent body\n\n<toggle heading="h3">\nNested title\n\nNested body\n</toggle>\n</toggle>\n\nAfter',
+    })
+  );
+  const html = plan.items.find((item) => item.path === 'HTML.html')!.body;
+  expect(html[0]?.attrs?.headingLevel).toBe(1);
+  expect(html[0]?.content?.[0]?.content?.[0]?.marks?.[0]?.type).toBe('bold');
+  expect(html[0]?.content?.[2]?.attrs?.headingLevel).toBe(2);
+  expect(html[1]?.attrs?.headingLevel).toBeUndefined();
+  const legacy = plan.items.find((item) => item.path === 'Legacy.md')!.body;
+  expect(legacy[0]?.attrs?.headingLevel).toBe(3);
+  expect(JSON.stringify(legacy[0])).toContain('import:HTML.html');
+  expect(legacy[1]?.content?.[0]?.text).toBe('After');
+  const current = plan.items.find((item) => item.path === 'Current.md')!.body;
+  expect(current[0]?.attrs?.headingLevel).toBe(2);
+  expect(current[0]?.content?.[2]?.attrs?.headingLevel).toBe(3);
+  expect(current[1]?.content?.[0]?.text).toBe('After');
+  const inputs: Record<string, unknown>[] = [];
+  Object.defineProperty(window, 'colanode', {
+    configurable: true,
+    value: {
+      executeMutation: vi.fn(async (input: Record<string, unknown>) => {
+        inputs.push(input);
+        return { success: true };
+      }),
+    },
+  });
+  await importNotionPlan(plan, {
+    parentId: 'existing',
+    workspaceId: 'ws',
+    userId: 'user',
+  });
+  const saved = inputs
+    .filter((input) => input.type === 'document.update')
+    .map((input) =>
+      buildEditorContent(
+        input.documentId as string,
+        richTextContentSchema.parse(
+          new YDoc(input.update as string).getObject()
+        )
+      )
+    );
+  expect(saved).toHaveLength(4); // Three imported pages and their wrapper.
+  expect(
+    saved
+      .flatMap((doc) => doc.content ?? [])
+      .filter((node) => node.type === 'toggle')
+      .map((node) => node.attrs?.headingLevel)
+  ).toEqual(expect.arrayContaining([1, 2, 3, undefined]));
+});
 afterEach(() => vi.unstubAllGlobals());
 it('previews hierarchy, quoted multiline CSV, record bodies and exact local images without remote requests', () => {
   const network = vi.fn();

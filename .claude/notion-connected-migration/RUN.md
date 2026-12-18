@@ -15,7 +15,7 @@ The two connected variants write through Tsuzunowa Bridge. The imported copy use
 3. Put the Bridge key in `TSUZUNOWA_MIGRATION_BRIDGE_KEY` in your shell or a local environment file outside the repository. In Bridge REST, `/v1/health` identifies the Bridge account and `/v1/workspaces` provides the Workspace and user IDs. Use the node ID from the destination link.
 4. Save the run configuration outside the repository. Set `output` to a private directory for this run. It contains page bodies under `pages/` and a receipt with source URLs, destination URLs and difference reasons. The plugin capture also holds page bodies.
 
-When packaging the two connected skills, include `packages/notion-migration/src/database-engine.mjs` and `packages/notion-migration/src/notion-api.mjs` at their repository-relative paths. The legacy adapter uses the skill's own installed fractional-indexing dependency. Also include their shared report writer
+When packaging the two connected skills, include `packages/notion-migration/src/database-engine.mjs`, `packages/notion-migration/src/notion-api.mjs`, and `packages/notion-migration/src/toggle-markdown.mjs` at their repository-relative paths. The legacy adapter uses the skill's own installed fractional-indexing dependency. Also include their shared report writer
 at `.claude/skills/notion-to-tsuzunowa/migration-report.mjs`.
 
 ```json

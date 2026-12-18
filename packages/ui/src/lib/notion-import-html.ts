@@ -1,12 +1,36 @@
 import type { JSONContent } from '@tiptap/core';
 import { Marked } from 'marked';
 
-import type { FileSubtype } from '@colanode/core';
+import { getToggleHeadingLevel, type FileSubtype } from '@colanode/core';
 
 import { attachmentMime, attachmentSubtype } from './notion-attachments';
+import {
+  notionToggleMarkdown,
+  type NotionToggleToken,
+} from '../../../notion-migration/src/toggle-markdown.mjs';
 
 // Editor Markdown extensions must not change the migration file parser.
-const notionMarkdown = new Marked();
+const notionMarkdown: Marked = new Marked({
+  extensions: [
+    {
+      ...notionToggleMarkdown,
+      renderer(token): string {
+        const { level, title, body } = token as NotionToggleToken;
+        const heading = level ? 'h' + level : null;
+        const summary = notionMarkdown.parseInline(title, { async: false });
+        return (
+          '<details><summary>' +
+          (heading
+            ? '<' + heading + '>' + summary + '</' + heading + '>'
+            : summary) +
+          '</summary>' +
+          notionMarkdown.parse(body, { async: false }) +
+          '</details>\n'
+        );
+      },
+    },
+  ],
+});
 export const cleanName = (path: string) =>
   path
     .split('/')
@@ -679,9 +703,20 @@ export function readNotionBlocks({
         const summary = Array.from(node.children).find(
           (child) => child.tagName === 'SUMMARY'
         );
+        const heading =
+          summary?.children.length === 1 ? summary.firstElementChild : null;
+        const headingTag = heading?.tagName.match(/^H([1-4])$/);
+        // A heading inside the summary is explicit evidence of a toggle heading.
+        // Keep the actual summary as the original paragraph-shaped block.
+        const headingLevel = getToggleHeadingLevel(
+          Math.min(3, Number(headingTag?.[1]))
+        );
+        if (headingTag?.[1] === '4')
+          warnings.add('Toggle heading level 4 was converted to level 3.');
         return [
           {
             type: 'toggle',
+            ...(headingLevel && { attrs: { headingLevel } }),
             content: [
               {
                 type: 'paragraph',
