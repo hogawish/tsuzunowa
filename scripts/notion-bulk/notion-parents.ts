@@ -1,6 +1,5 @@
-import { setTimeout as delay } from 'node:timers/promises';
-
 import { z } from 'zod/v4';
+import { readNotion } from './notion-read';
 
 const hex = /^[0-9a-f]{32}$/;
 
@@ -54,7 +53,11 @@ const parentOf = (parent: Parent | undefined): Placed | undefined => {
 
 export type Fetcher = (
   url: string,
-  init: { headers: Record<string, string> }
+  init: {
+    headers: Record<string, string>;
+    redirect: 'error';
+    signal: AbortSignal;
+  }
 ) => Promise<{
   status: number;
   headers: { get(name: string): string | null };
@@ -66,6 +69,12 @@ export type Fetcher = (
  * archive could not place are worth asking about, so the caller passes those.
  * Notion allows about three requests a second and answers 429 with Retry-After
  * when it disagrees, so requests are spaced and retried rather than batched.
+ *
+ * A large workspace takes hours at that pace, and over hours Notion will
+ * answer one of the requests with 502 or drop the connection. That says
+ * nothing about the item, so it is waited out like a 429 rather than ending
+ * the run. What has already been read is handed to save along the way and
+ * given back as resume on the next run, so an answer is asked for once.
  */
 export async function harvestParents({
   items,
@@ -73,52 +82,74 @@ export async function harvestParents({
   fetcher = globalThis.fetch as unknown as Fetcher,
   spacingMs = 350,
   onProgress,
+  resume,
+  save,
+  saveEvery = 100,
 }: {
   items: readonly { id: string; kind: NotionKind }[];
   token: string;
   fetcher?: Fetcher;
   spacingMs?: number;
   onProgress?: (done: number, total: number) => void;
+  resume?: ParentsFile;
+  save?: (file: ParentsFile) => Promise<void>;
+  saveEvery?: number;
 }): Promise<ParentsFile> {
-  const parents: Record<string, Placed> = {};
+  const requestedIds = new Set(items.map(({ id }) => id));
+  const parents: Record<string, Placed> = Object.fromEntries(
+    Object.entries(resume?.parents ?? {}).filter(([id]) => requestedIds.has(id))
+  );
   const missing: string[] = [];
+  const answered = new Set(Object.keys(parents));
   const headers = {
     authorization: `Bearer ${token}`,
     'notion-version': '2022-06-28',
   };
-  let done = 0;
-  for (const item of items) {
-    const path = item.kind === 'database' ? 'databases' : 'pages';
-    const url = `https://api.notion.com/v1/${path}/${dashed(item.id)}`;
-    for (let attempt = 0; ; attempt++) {
-      const response = await fetcher(url, { headers });
-      if (response.status === 429 && attempt < 5) {
-        const after = Number(response.headers.get('retry-after') ?? '1');
-        await delay(Math.min(Number.isFinite(after) ? after : 1, 60) * 1000);
-        continue;
-      }
-      if (response.status === 404 || response.status === 403) {
-        // Not shared with this integration, or deleted since the export.
-        missing.push(item.id);
-        break;
-      }
-      if (response.status >= 400)
-        throw new Error(`Notion returned ${response.status} for ${item.id}.`);
-      const body = (await response.json()) as { parent?: Parent };
-      const placed = parentOf(body.parent);
-      if (placed === undefined) missing.push(item.id);
-      else parents[item.id] = placed;
-      break;
-    }
-    onProgress?.(++done, items.length);
-    if (done < items.length) await delay(spacingMs);
-  }
-  return {
+  const file = (): ParentsFile => ({
     format: 1,
     fetchedAt: new Date().toISOString(),
     parents,
     missing,
-  };
+  });
+  let done = 0;
+  let unsaved = 0;
+  for (const item of items) {
+    if (answered.has(item.id)) {
+      onProgress?.(++done, items.length);
+      continue;
+    }
+    const path = item.kind === 'database' ? 'databases' : 'pages';
+    const url = `https://api.notion.com/v1/${path}/${dashed(item.id)}`;
+    let response;
+    try {
+      response = await readNotion(
+        () =>
+          fetcher(url, {
+            headers,
+            redirect: 'error',
+            signal: AbortSignal.timeout(30_000),
+          }),
+        item.id,
+        spacingMs
+      );
+    } catch (error) {
+      if (save && unsaved) await save(file());
+      throw error;
+    }
+    const placed = parentOf(
+      (response.body as { parent?: Parent } | undefined)?.parent
+    );
+    if (placed === undefined) missing.push(item.id);
+    else parents[item.id] = placed;
+    answered.add(item.id);
+    onProgress?.(++done, items.length);
+    if (save && ++unsaved >= saveEvery) {
+      await save(file());
+      unsaved = 0;
+    }
+  }
+  if (save && unsaved) await save(file());
+  return file();
 }
 
 /**
