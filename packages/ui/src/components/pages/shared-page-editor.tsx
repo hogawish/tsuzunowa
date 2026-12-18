@@ -24,6 +24,7 @@ import {
   TableCommand,
   TodoCommand,
   ToggleCommand,
+  ToggleHeadingCommands,
   TwoColumnsCommand,
   ThreeColumnsCommand,
 } from '@colanode/ui/editor/commands';
@@ -160,6 +161,7 @@ export const SharedPageEditor = ({
           DividerCommand,
           TodoCommand,
           ToggleCommand,
+          ...ToggleHeadingCommands,
           TwoColumnsCommand,
           ThreeColumnsCommand,
           createExternalReferenceCommand(setExternalReference),

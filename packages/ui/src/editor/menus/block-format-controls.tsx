@@ -49,11 +49,18 @@ export const BlockFormatControls = ({
           <option value="" disabled>
             Choose block type…
           </option>
-          {blockTypes.map(([value, label]) => (
-            <option value={value} key={value}>
-              {label}
-            </option>
-          ))}
+          {blockTypes
+            .filter(([value]) => {
+              const toggle = value.startsWith('toggle');
+              return target.node.type.name === 'toggle'
+                ? toggle
+                : !toggle || !!editor.schema.nodes.toggle;
+            })
+            .map(([value, label]) => (
+              <option value={value} key={value}>
+                {label}
+              </option>
+            ))}
         </select>
       </label>
       <div className="text-xs font-medium">Format</div>

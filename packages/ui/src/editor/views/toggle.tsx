@@ -3,6 +3,7 @@ import { NodeViewContent, NodeViewWrapper } from '@tiptap/react';
 import { ChevronRight } from 'lucide-react';
 import { useEffect } from 'react';
 
+import { getToggleHeadingLevel } from '@colanode/core';
 import { defaultClasses } from '@colanode/ui/editor/classes';
 import { useToggleOpen } from '@colanode/ui/hooks/use-toggle-open';
 import { cn } from '@colanode/ui/lib/utils';
@@ -11,6 +12,7 @@ export const ToggleNodeView = ({ node, editor }: NodeViewProps) => {
   const hasBody = node.childCount > 1;
   const id: string | null = node.attrs.id ?? null;
   const [open, setOpen] = useToggleOpen(id);
+  const level = getToggleHeadingLevel(node.attrs.headingLevel);
 
   // The editor asks us to open (Enter on the summary, Tab into this toggle).
   useEffect(() => {
@@ -40,6 +42,7 @@ export const ToggleNodeView = ({ node, editor }: NodeViewProps) => {
       data-id={node.attrs.id}
       data-type="toggle"
       data-open={open ? 'true' : 'false'}
+      data-heading-level={level ?? undefined}
       className={defaultClasses.toggle}
     >
       <button
@@ -49,6 +52,8 @@ export const ToggleNodeView = ({ node, editor }: NodeViewProps) => {
         aria-expanded={open}
         className={cn(
           'absolute left-0 top-1 flex size-6 items-center justify-center rounded-sm text-muted-foreground hover:bg-muted',
+          level === 1 && 'top-3',
+          level === 2 && 'top-2',
           !hasBody && 'opacity-40'
         )}
         onMouseDown={(event) => event.preventDefault()}

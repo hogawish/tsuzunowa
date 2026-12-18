@@ -1,6 +1,10 @@
 import { JSONContent } from '@tiptap/core';
 
-import { defaultClasses } from '@colanode/ui/editor/classes';
+import { getToggleHeadingLevel } from '@colanode/core';
+import {
+  defaultClasses,
+  toggleHeadingClasses,
+} from '@colanode/ui/editor/classes';
 import { NodeChildrenRenderer } from '@colanode/ui/editor/renderers/node-children';
 import { useToggleOpen } from '@colanode/ui/hooks/use-toggle-open';
 import { blockBackgroundClass } from '@colanode/ui/lib/block-formatting';
@@ -15,6 +19,12 @@ interface ToggleRendererProps {
 export const ToggleRenderer = ({ node, keyPrefix }: ToggleRendererProps) => {
   const [summary, ...children] = node.content ?? [];
   const [open, setOpen] = useToggleOpen(node.attrs?.id);
+  const level = getToggleHeadingLevel(node.attrs?.headingLevel);
+  const summaryContent = summary?.content?.length ? (
+    <NodeChildrenRenderer node={summary} keyPrefix={`${keyPrefix}-summary`} />
+  ) : (
+    'Details'
+  );
   return (
     <details
       open={open}
@@ -48,13 +58,16 @@ export const ToggleRenderer = ({ node, keyPrefix }: ToggleRendererProps) => {
           setOpen(details.open);
         }}
       >
-        {summary?.content?.length ? (
-          <NodeChildrenRenderer
-            node={summary}
-            keyPrefix={`${keyPrefix}-summary`}
-          />
+        {level ? (
+          <span
+            role="heading"
+            aria-level={level}
+            className={toggleHeadingClasses[level]}
+          >
+            {summaryContent}
+          </span>
         ) : (
-          'Details'
+          summaryContent
         )}
       </summary>
       <div className="pl-4">

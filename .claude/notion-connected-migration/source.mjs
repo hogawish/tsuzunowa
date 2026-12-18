@@ -5,10 +5,11 @@ import { Marked } from 'marked';
 import { createNotionApi } from './notion-api.mjs';
 import { convertDatabase } from './database.mjs';
 import { normalizeMcpDatabase } from './mcp-database.mjs';
+import { notionToggleMarkdown } from '../../packages/notion-migration/src/toggle-markdown.mjs';
 
 const uuid = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 const notionUrlId = /(?:^|[-/])([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i;
-export const API_TREE_VERSION = 2;
+export const API_TREE_VERSION = 3;
 export const UNAVAILABLE_DATABASE = 'database-source-unavailable';
 
 export function notionId(value) {
@@ -208,7 +209,11 @@ export function createNotionReader(token, options) {
           destination.push({ runs: [{ text: 'Linked page', page: target }] });
           continue;
         }
-        const supported = ['paragraph', 'heading_1', 'heading_2', 'heading_3',
+        const heading = /^heading_[1-4]$/.test(block.type) ? Number(block.type.at(-1)) : undefined;
+        const level = heading && Math.min(heading, 3);
+        const toggle = block.type === 'toggle' || (level && data.is_toggleable === true);
+        if (heading === 4) differences.add('block:heading_4');
+        const supported = ['paragraph', 'heading_1', 'heading_2', 'heading_3', 'toggle',
           'bulleted_list_item', 'numbered_list_item', 'to_do', 'quote', 'code'].includes(block.type);
         const prefix = { bulleted_list_item: '• ', numbered_list_item: '1. ',
           to_do: data.checked ? '☑ ' : '☐ ', quote: '> ' }[block.type];
@@ -227,10 +232,14 @@ export function createNotionReader(token, options) {
             return { text: item.plain_text ?? item.text?.content ?? '', href, page: page ?? undefined, marks };
           });
           if (prefix) runs.unshift({ text: prefix });
-          if (runs.some((run) => run.text)) {
-            const level = /^heading_[1-3]$/.test(block.type) ? Number(block.type.at(-1)) : undefined;
-            destination.push({ runs, level });
+          if (toggle) {
+            const children = [];
+            if (block.has_children)
+              await collect(notionId(block.id) ?? assert.fail('Notion returned an invalid toggle ID'), depth + 1, children);
+            destination.push({ runs, level, toggle: children });
+            continue;
           }
+          if (runs.some((run) => run.text)) destination.push({ runs, level });
         }
         // Follow content owned by an original synced block, never its mirrors.
         if (block.has_children && block.type !== 'child_database' &&
@@ -248,7 +257,7 @@ export function createNotionReader(token, options) {
 
 // The connector returns unindented Notion Markdown. Earlier captures used tab indentation.
 const pluginMarkdown = new Marked({
-  extensions: [{
+  extensions: [notionToggleMarkdown, {
     name: 'notionColumns',
     level: 'block',
     start: (src) => /^<columns>[ \t]*$/m.exec(src)?.index,
@@ -417,6 +426,12 @@ export function createPluginReader(snapshot) {
             return contents;
           });
           destination.push({ columns });
+        } else if (token.type === 'notionToggle') {
+          if (token.level > 3) differences.add('markdown:heading-depth');
+          const runs = inline(pluginMarkdown.Lexer.lexInline(token.title));
+          const children = [];
+          blocks(pluginMarkdown.lexer(token.body), children);
+          destination.push({ runs, level: token.level ? Math.min(3, token.level) : undefined, toggle: children });
         } else if (['paragraph', 'heading', 'text'].includes(token.type)) {
           if (token.depth > 3) differences.add('markdown:heading-depth');
           const runs = inline(token.tokens ?? [token]);

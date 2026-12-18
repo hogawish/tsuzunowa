@@ -162,6 +162,63 @@ test('API and plugin migrations read, save and verify Notion columns in order', 
   }
 });
 
+test('API and both connector Markdown formats save and verify toggle headings with nested content and rewritten links', async (t) => {
+  const outer = 'a'.repeat(32);
+  const inner = 'b'.repeat(32);
+  const children = new Map([
+    [root, [
+      { ...block('heading_1', { rich_text: [text('Outer')], is_toggleable: true }, outer), has_children: true },
+      block('paragraph', { rich_text: [text('After')] }),
+    ]],
+    [outer, [
+      block('paragraph', { rich_text: [text('Body', notion(root))] }),
+      { ...block('heading_3', { rich_text: [text('Inner')], is_toggleable: true }, inner), has_children: true },
+    ]],
+    [inner, [block('paragraph', { rich_text: [text('Nested')] })]],
+  ]);
+  const api = createNotionReader('fixture', {
+    async request(input) {
+      const { pathname } = new URL(input);
+      if (pathname === '/v1/pages/' + root)
+        return json({ object: 'page', id: root, url: notion(root), properties: { title: { type: 'title', title: [text('Toggles')] } } });
+      const [, , kind, id, action] = pathname.split('/');
+      assert(kind === 'blocks' && action === 'children' && children.has(id));
+      return json({ results: children.get(id), has_more: false });
+    },
+  });
+  const plugin = (markdown) => createPluginReader({ pages: [{
+    url: notion(root), title: 'Toggles', children: [], differences: [], markdown,
+  }] });
+  const legacy = plugin('# Outer {toggle="true"}\n\t[Body](' + notion(root) + ')\n\t### Inner {toggle="true"}\n\t\tNested\n\nAfter');
+  const current = plugin('<toggle heading="h1">\nOuter\n\n[Body](' + notion(root) + ')\n\n<toggle heading="h3">\nInner\n\nNested\n</toggle>\n</toggle>\n\nAfter');
+  for (const [mode, reader] of [['api', api], ['plugin', legacy], ['plugin', current]]) {
+    const output = await fixtureDirectory(t);
+    const { bridge, pages, counters } = bridgeFixture();
+    const plan = await planMigration({ output, root, target, mode, readPage: reader });
+    assert.deepEqual(plan.differences, {});
+    assert.equal(plan.insideLinks, 1);
+    await transfer({ output, root, target, bridge, apply: true });
+    await transfer({ output, root, target, bridge });
+    const stored = pages.values().next().value;
+    const sorted = (parentId) => Object.values(stored.document.content.blocks)
+      .filter((part) => part.parentId === parentId)
+      .sort((a, b) => a.index < b.index ? -1 : 1);
+    const [heading, after] = sorted(stored.page.id);
+    assert.equal(heading.type, 'toggle');
+    assert.equal(heading.attrs.headingLevel, 1);
+    assert.equal(after.content[0].text, 'After');
+    const [summary, body, nested] = sorted(heading.id);
+    assert.equal(summary.type, 'paragraph');
+    assert.equal(summary.content[0].text, 'Outer');
+    assert.equal(body.content[0].marks[0].attrs.href, target.webUrl + '/' + target.workspaceId + '/' + stored.page.id);
+    assert.equal(nested.attrs.headingLevel, 3);
+    assert.deepEqual(sorted(nested.id).map((block) => block.content[0].text), ['Inner', 'Nested']);
+    const before = counters();
+    await transfer({ output, root, target, bridge, apply: true });
+    assert.deepEqual(counters(), before);
+  }
+});
+
 test('current Notion connector Markdown preserves columns and a native child inside the first column', async (t) => {
   const snapshot = { pages: [
     { url: notion(root), title: 'Root', children: [notion(child)], differences: [],

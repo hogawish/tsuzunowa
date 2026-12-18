@@ -125,6 +125,57 @@ test('preserves editable Mermaid source in the ZIP document update', async () =>
   );
 });
 
+test('stores toggle headings and their nested body in planned CRDT updates for HTML and Markdown', async () => {
+  await planZipRows(
+    {
+      'HTML.html': page(
+        '<details><summary><h1>Large title</h1></summary><p>Outer body</p><details><summary><h2>Nested title</h2></summary><p>Nested body</p></details></details>'
+      ),
+      'Markdown.md':
+        '### Small title {toggle="true"}\n\tMarkdown body\n\nAfter',
+    },
+    (_summary, fetch, body) => {
+      for (const [path, levels, texts] of [
+        [
+          'HTML.html',
+          [1, 2],
+          ['Large title', 'Outer body', 'Nested title', 'Nested body'],
+        ],
+        ['Markdown.md', [3], ['Small title', 'Markdown body', 'After']],
+      ] as const) {
+        const blocks = Object.values(
+          JSON.parse(body(fetch(path)!)).blocks
+        ) as Array<{
+          id: string;
+          type: string;
+          parentId: string;
+          attrs?: { headingLevel?: number };
+          content?: Array<{ text?: string }>;
+        }>;
+        const toggles = blocks.filter((block) => block.type === 'toggle');
+        assert.deepEqual(
+          toggles.map((block) => block.attrs?.headingLevel),
+          levels
+        );
+        assert.deepEqual(
+          blocks
+            .filter((block) => block.content?.length)
+            .map((block) => block.content![0]!.text),
+          texts
+        );
+        for (const toggle of toggles) {
+          assert.equal(
+            blocks.find((block) => block.parentId === toggle.id)?.type,
+            'paragraph'
+          );
+        }
+        if (toggles.length > 1)
+          assert.equal(toggles[1]!.parentId, toggles[0]!.id);
+      }
+    }
+  );
+});
+
 test('keeps raw column types and destination bindings, including unsupported and ambiguous types', async () => {
   const row = 'Build aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html';
   const properties = [
