@@ -95,9 +95,9 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
                     id={page.id}
                     avatar={page.avatar}
                     name={page.name}
-                    className="group-hover/page-row:hidden size-4 shrink-0"
+                    className="group-hover/page-row:hidden group-data-[state=closed]/page-item:hidden size-4 shrink-0"
                   />
-                  <ChevronRight className="hidden transition-transform group-hover/page-row:block group-data-[state=open]/page-item:rotate-90 size-4 shrink-0" />
+                  <ChevronRight className="hidden transition-transform group-hover/page-row:block group-data-[state=closed]/page-item:block group-data-[state=open]/page-item:rotate-90 size-4 shrink-0" />
                 </button>
               </CollapsibleTrigger>
             ) : (
