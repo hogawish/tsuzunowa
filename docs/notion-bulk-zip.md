@@ -111,7 +111,11 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
   updates planned for each. `blockedDocuments` counts bodies with indivisible
   data, such as a link value that is itself too large. Planning still finishes
   and reports totals when such a body is present. Apply requires a plan with
-  zero blocked bodies.
+  zero blocked bodies. Deep HTML documents preserve their hierarchy within the
+  supported limit. The plan reports the deepest observed nesting and retains
+  other plans when a document exceeds that limit or the parser stack. Review
+  `nestingFailures` for the source paths. Apply remains blocked until those
+  documents can be planned without loss.
   When `maxFileBytes` is set, attachments above that size are listed in
   `oversizedFiles` with their archive paths, names and sizes. Planning
   finishes, those attachments are left out of the upload totals, and each
