@@ -94,7 +94,7 @@ export const DatabaseNodeView = ({ node }: NodeViewProps) => {
     );
   }
   return (
-    <NodeProvider nodeId={id}>
+    <NodeProvider nodeId={id} fallback={<UnavailableDatabase id={id} />}>
       <DatabaseNodeViewContent id={id} inline={node.attrs.inline} />
     </NodeProvider>
   );
