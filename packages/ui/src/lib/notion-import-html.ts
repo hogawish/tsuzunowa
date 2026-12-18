@@ -66,15 +66,49 @@ export const localPath = (base: string, href: string): string | null => {
 const safeLink = (value: string) =>
   /^(https?:|mailto:|tel:)/i.test(value) ? value : null;
 
+export class NotionNestingError extends Error {
+  constructor(
+    readonly path: string,
+    readonly depth: number | null,
+    options?: ErrorOptions
+  ) {
+    super(
+      depth === null
+        ? 'Document nesting exceeded the parser stack: ' + path
+        : 'Document nesting exceeds ' + maxNestingDepth + ' levels: ' + path,
+      options
+    );
+  }
+}
+
+export function notionNestingError(error: unknown, path: string) {
+  if (error instanceof NotionNestingError) return error;
+  if (
+    error instanceof RangeError &&
+    /maximum call stack|too much recursion/i.test(error.message)
+  )
+    return new NotionNestingError(path, null, { cause: error });
+  return null;
+}
+
+function notionTemplate(document: Document, path: string, text: string) {
+  const template = document.createElement('template');
+  try {
+    template.innerHTML = /\.md$/i.test(path)
+      ? notionMarkdown.parse(text, { async: false })
+      : text;
+  } catch (error) {
+    throw notionNestingError(error, path) ?? error;
+  }
+  return template;
+}
+
 export function scanNotionAttachments(
   document: Document,
   path: string,
   text: string
 ) {
-  const template = document.createElement('template');
-  template.innerHTML = /\.md$/i.test(path)
-    ? notionMarkdown.parse(text, { async: false })
-    : text;
+  const template = notionTemplate(document, path, text);
   return Array.from(
     template.content.querySelectorAll(
       'img,video,audio,source,object,embed,a[download],figure.file a[href]'
@@ -153,10 +187,7 @@ export function parseNotionDocument(
 ) {
   // Inert template: never insert untrusted HTML into a live document, and
   // never fetch remote images/resources while inspecting an import.
-  const template = document.createElement('template');
-  template.innerHTML = /\.md$/i.test(path)
-    ? notionMarkdown.parse(text, { async: false })
-    : text;
+  const template = notionTemplate(document, path, text);
   template.content
     .querySelectorAll('script,style,iframe,link,meta,nav')
     .forEach((node) => node.remove());
@@ -334,6 +365,19 @@ export function restoreNotionChildParents(
   return uncertain;
 }
 
+/**
+ * How deep the import follows HTML. This bounds the recursion, not the content:
+ * a document deeper than this is refused by name rather than flattened, because
+ * its nesting is part of what was written and cannot be put back afterwards.
+ *
+ * The number is measured, not chosen. A nested list counts two levels for each
+ * one the writer sees, and at 500 of those pairs — this bound — a document still
+ * reads in full. At 1000 the HTML parser overflows its own stack while building
+ * the tree, before any of this runs, so raising the bound past here would only
+ * change which error a document gets.
+ */
+export const maxNestingDepth = 1000;
+
 export function readNotionBlocks({
   document,
   byPath,
@@ -348,6 +392,7 @@ export function readNotionBlocks({
   resolvePage?: (base: string, href: string) => NotionPageReference | undefined;
 }) {
   const isElement = (node: Node): node is Element => node.nodeType === 1;
+  const nesting = { deepest: 0 };
   const references = new Set<string>();
   const placements = new Map<string, Set<string>>();
   const attachments = new Map<
@@ -422,7 +467,8 @@ export function readNotionBlocks({
     base: string,
     depth = 0
   ): JSONContent[] => {
-    if (depth > 30) throw new Error('Document nesting exceeds 30 levels.');
+    if (depth > nesting.deepest) nesting.deepest = depth;
+    if (depth > maxNestingDepth) throw new NotionNestingError(base, depth);
     const grouped: ChildNode[] = [];
     let run: ChildNode[] = [];
     const flush = () => {
@@ -725,7 +771,7 @@ export function readNotionBlocks({
       return blocks(node.childNodes, base, depth + 1);
     });
   };
-  return { blocks, references, attachments };
+  return { blocks, references, attachments, nesting };
 }
 
 export const parseNotionCsv = (text: string): string[][] => {

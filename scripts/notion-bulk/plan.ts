@@ -21,6 +21,7 @@ import {
   dir,
   localPath,
   notionId,
+  notionNestingError,
   parseNotionCsv,
   parseNotionDocument,
   readNotionBlocks,
@@ -210,6 +211,9 @@ export type PlanSummary = {
     name: string;
     size: number;
   }[];
+  /** The deepest HTML nesting any one document held, and where it was. */
+  deepestNesting: { path: string; depth: number } | null;
+  nestingFailures: { path: string; depth: number | null; message: string }[];
   blockedDocuments: number;
   warnings: string[];
   fieldFallbacks: { path: string; name: string }[];
@@ -320,6 +324,8 @@ async function planWithDocument(
     rewrittenLinks: 0,
     largeDocuments: [],
     oversizedFiles: [],
+    deepestNesting: null,
+    nestingFailures: [],
     blockedDocuments: 0,
     warnings: [],
     fieldFallbacks: [],
@@ -337,28 +343,57 @@ async function planWithDocument(
   const explicitAttachments = new Set<string>();
   const oversizedPaths = new Set<string>();
 
+  const nestingFailures = new Map<
+    string,
+    PlanSummary['nestingFailures'][number]
+  >();
+  function recordNestingFailure(error: unknown, path: string) {
+    const failure = notionNestingError(error, path);
+    if (!failure) throw error;
+    nestingFailures.set(path, {
+      path,
+      depth: failure.depth,
+      message: failure.message,
+    });
+  }
+
   for (const [path, entry] of archive) {
     if (!/\.(?:html?|md)$/i.test(path)) continue;
     const text = await documentText(entry);
-    for (const target of scanNotionAttachments(document, path, text))
-      explicitAttachments.add(target);
-    const { title, fragment, row, properties, ambiguousPropertyTypes } =
-      parseNotionDocument(document, path, text);
-    const children = readNotionChildPaths(fragment, path);
-    if (children.length) childPaths.set(path, children);
-    items.set(path, {
-      id: '',
-      path,
-      name: title,
-      kind: 'page',
-      html: path,
-      row,
-      ...(properties.size && { properties }),
-      ...(ambiguousPropertyTypes.size && { ambiguousPropertyTypes }),
-      collections: readCollections(fragment, path),
-    });
+    try {
+      for (const target of scanNotionAttachments(document, path, text))
+        explicitAttachments.add(target);
+      const { title, fragment, row, properties, ambiguousPropertyTypes } =
+        parseNotionDocument(document, path, text);
+      const children = readNotionChildPaths(fragment, path);
+      if (children.length) childPaths.set(path, children);
+      items.set(path, {
+        id: '',
+        path,
+        name: title,
+        kind: 'page',
+        html: path,
+        row,
+        ...(properties.size && { properties }),
+        ...(ambiguousPropertyTypes.size && { ambiguousPropertyTypes }),
+        collections: readCollections(fragment, path),
+      });
+    } catch (error) {
+      recordNestingFailure(error, path);
+      // Keep the source path for links and hierarchy diagnostics.
+      items.set(path, {
+        id: '',
+        path,
+        name: cleanName(path),
+        kind: 'page',
+        html: path,
+      });
+    }
   }
-  for (const path of explicitAttachments) items.delete(path);
+  for (const path of explicitAttachments) {
+    items.delete(path);
+    nestingFailures.delete(path);
+  }
 
   const byStem = new Map<string, Item | null>();
   const bodiesByNotionId = new Map<string, Item | null>();
@@ -906,22 +941,41 @@ async function planWithDocument(
       });
       let content: ReturnType<typeof reader.blocks> = [];
       if (item.html) {
-        const { fragment } = parseNotionDocument(
-          document,
-          item.html,
-          await documentText(archive.get(item.html)!)
-        );
-        for (const [index, table] of Array.from(
-          fragment.querySelectorAll('table.collection-content')
-        ).entries()) {
-          const path = item.inline?.get(index);
-          if (path) {
-            table.setAttribute('data-notion-import-database', path);
-            if (item.inlineViews?.has(index))
-              table.setAttribute('data-notion-import-database-view', '');
+        try {
+          if (!nestingFailures.has(item.html)) {
+            const { fragment } = parseNotionDocument(
+              document,
+              item.html,
+              await documentText(archive.get(item.html)!)
+            );
+            for (const [index, table] of Array.from(
+              fragment.querySelectorAll('table.collection-content')
+            ).entries()) {
+              const path = item.inline?.get(index);
+              if (path) {
+                table.setAttribute('data-notion-import-database', path);
+                if (item.inlineViews?.has(index))
+                  table.setAttribute('data-notion-import-database-view', '');
+              }
+            }
+            content = reader.blocks(fragment.childNodes, item.html);
           }
+        } catch (error) {
+          recordNestingFailure(error, item.html);
         }
-        content = reader.blocks(fragment.childNodes, item.html);
+        if (reader.nesting.deepest > (totals.deepestNesting?.depth ?? 0))
+          totals.deepestNesting = {
+            path: item.html,
+            depth: reader.nesting.deepest,
+          };
+        if (nestingFailures.has(item.html)) {
+          add(item.id, item.path, attrs);
+          if (item.kind === 'record') totals.records++;
+          else totals.pages++;
+          visiting.delete(item.path);
+          visited.add(item.path);
+          return;
+        }
       } else if (item.kind === 'record') {
         const column = parent?.columns?.indexOf('Body') ?? -1;
         const value = item.values?.[column];
@@ -1072,6 +1126,12 @@ async function planWithDocument(
     if (totals.blockedDocuments)
       warnings.add(
         'Some document metadata cannot fit in a bounded API update. The plan is complete, and apply is blocked until those documents can be migrated without loss.'
+      );
+    totals.nestingFailures = [...nestingFailures.values()];
+    totals.blockedDocuments += totals.nestingFailures.length;
+    if (totals.nestingFailures.length)
+      warnings.add(
+        'Some document bodies exceed the nesting or parser limit. Their source paths are listed in nestingFailures. Apply is blocked, and the other document plans have been retained.'
       );
     totals.warnings = [...warnings];
     putMeta(db, 'database-column-types', columnTypes);
