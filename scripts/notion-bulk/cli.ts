@@ -8,7 +8,7 @@ import { z } from 'zod/v4';
 import { notionLinkedRepairInputSchema } from '@colanode/core';
 
 import { withArchive, zipHash } from './archive';
-import { meta, putMeta, withCheckpoint } from './checkpoint';
+import { meta, putMeta, saveHarvestCheckpoint, withCheckpoint } from './checkpoint';
 import { deltaSchema, syncDelta } from './delta';
 import { enrichDatabase, enrichmentSchema } from './enrich';
 import {
@@ -518,13 +518,13 @@ async function main() {
         items: [...items.values()],
         token,
         resume: earlier,
-        save: (progress) => writeFile(file, JSON.stringify(progress, null, 2)),
+        save: (progress) => saveHarvestCheckpoint(file, progress),
         onProgress: (done, total) => {
           if (done % 100 === 0 || done === total)
             process.stderr.write(`Read ${done}/${total} Notion parents.\n`);
         },
       });
-      await writeFile(file, JSON.stringify(harvested, null, 2));
+      await saveHarvestCheckpoint(file, harvested);
 
       // A row body the archive could not place needs its database's rows:
       // the row IDs are what tell the bodies apart, and a database answers
@@ -542,16 +542,21 @@ async function main() {
             : undefined;
         if (placed) wanted.add(placed);
       }
+      const rowsFile = join(output, 'notion-rows.json');
+      const earlierRows = existsSync(rowsFile)
+        ? rowsFileSchema.parse(JSON.parse(await readFile(rowsFile, 'utf8')))
+        : undefined;
       const harvestedRows = await harvestRows({
         databases: [...wanted],
         token,
+        resume: earlierRows,
+        save: (progress) => saveHarvestCheckpoint(rowsFile, progress),
         onProgress: (done: number, total: number) => {
           if (done % 10 === 0 || done === total)
             process.stderr.write(`Read ${done}/${total} Notion databases.\n`);
         },
       });
-      const rowsFile = join(output, 'notion-rows.json');
-      await writeFile(rowsFile, JSON.stringify(harvestedRows, null, 2));
+      await saveHarvestCheckpoint(rowsFile, harvestedRows);
       return write({
         phase: 'harvested',
         file,

@@ -1,4 +1,5 @@
-import { mkdir, open, unlink } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, open, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -25,6 +26,27 @@ export type PlannedFile = {
   hash: string | null;
   upload_started: number;
 };
+
+/** Replace a harvested JSON checkpoint only after the new file is complete. */
+export async function saveHarvestCheckpoint(path: string, value: unknown) {
+  const data = JSON.stringify(value, null, 2);
+  if (data === undefined) throw new Error('Invalid harvest checkpoint.');
+  const temporary = path + '.' + randomUUID() + '.tmp';
+  const file = await open(temporary, 'wx', 0o600);
+  try {
+    try {
+      await file.writeFile(data);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(temporary, path);
+  } finally {
+    await unlink(temporary).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+  }
+}
 
 export async function withCheckpoint<T>(
   directory: string,

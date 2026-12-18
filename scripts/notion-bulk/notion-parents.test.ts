@@ -1,5 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { saveHarvestCheckpoint } from './checkpoint';
 
 import { harvestParents, resolveParents, type Fetcher } from './notion-parents';
 
@@ -96,7 +100,7 @@ test('waits out a bad moment at Notion instead of ending the run', async () => {
   assert.equal(asked.length, 4);
 });
 
-test('asks only for what an interrupted run had not reached', async () => {
+test('reuses successful results and rechecks previously missing parents', async () => {
   const asked: string[] = [];
   const fetcher: Fetcher = async (url) => {
     asked.push(url);
@@ -123,12 +127,61 @@ test('asks only for what an interrupted run had not reached', async () => {
       missing: [id('2')],
     },
   });
-  // The two already answered are kept as they were; only the third is asked.
-  assert.equal(asked.length, 1);
-  assert.ok(asked[0]?.includes(id('3').slice(0, 8)));
+  // A newly shared page may be reachable now. The successful read is reused.
+  assert.equal(asked.length, 2);
+  assert.ok(asked[0]?.includes(id('2').slice(0, 8)));
+  assert.ok(asked[1]?.includes(id('3').slice(0, 8)));
   assert.deepEqual(result.parents[id('1')], { parent: id('9'), kind: 'page' });
-  assert.deepEqual(result.missing, [id('2')]);
+  assert.deepEqual(result.missing, []);
+  assert.deepEqual(result.parents[id('2')], { parent: null, kind: 'page' });
   assert.deepEqual(result.parents[id('3')], { parent: null, kind: 'page' });
   // What it had was written down before the run ended.
-  assert.deepEqual(saved, [3]);
+  assert.deepEqual(saved, [2, 3]);
+});
+
+test('retries a failed JSON body and saves recent successes on terminal failure', async () => {
+  let attempts = 0;
+  const saved: string[][] = [];
+  await assert.rejects(
+    harvestParents({
+      items: [
+        { id: id('1'), kind: 'page' },
+        { id: id('2'), kind: 'page' },
+      ],
+      token: 'secret',
+      spacingMs: 0,
+      save: async (file) => {
+        saved.push(Object.keys(file.parents));
+      },
+      fetcher: async (url) => {
+        if (url.includes(id('2').slice(0, 8))) return reply(401, {});
+        if (++attempts === 1)
+          return {
+            ...reply(200, {}),
+            json: async () => {
+              throw new Error('response terminated');
+            },
+          };
+        return reply(200, { parent: { type: 'workspace', workspace: true } });
+      },
+    }),
+    /Notion returned 401/
+  );
+  assert.equal(attempts, 2);
+  assert.deepEqual(saved, [[id('1')]]);
+});
+
+test('harvest checkpoint replacement keeps the previous valid file on failure', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'tsuzunowa-harvest-'));
+  const path = join(directory, 'notion-parents.json');
+  try {
+    await saveHarvestCheckpoint(path, { progress: 1 });
+    await assert.rejects(saveHarvestCheckpoint(path, undefined));
+    assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), { progress: 1 });
+    await saveHarvestCheckpoint(path, { progress: 2 });
+    assert.deepEqual(JSON.parse(await readFile(path, 'utf8')), { progress: 2 });
+    assert.deepEqual(await readdir(directory), ['notion-parents.json']);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

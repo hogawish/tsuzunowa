@@ -1,6 +1,5 @@
-import { setTimeout as delay } from 'node:timers/promises';
-
 import { z } from 'zod/v4';
+import { readNotion } from './notion-read';
 
 const hex = /^[0-9a-f]{32}$/;
 
@@ -30,9 +29,6 @@ export const plain = (id: string) => id.replaceAll('-', '').toLowerCase();
 
 export type NotionKind = 'page' | 'database';
 
-/** Waits longer each time, so a bad minute at Notion costs one minute. */
-const backoffMs = (attempt: number) => Math.min(2 ** attempt, 32) * 1000;
-
 type Parent =
   | { type: 'page_id'; page_id: string }
   | { type: 'database_id'; database_id: string }
@@ -57,7 +53,11 @@ const parentOf = (parent: Parent | undefined): Placed | undefined => {
 
 export type Fetcher = (
   url: string,
-  init: { headers: Record<string, string> }
+  init: {
+    headers: Record<string, string>;
+    redirect: 'error';
+    signal: AbortSignal;
+  }
 ) => Promise<{
   status: number;
   headers: { get(name: string): string | null };
@@ -95,9 +95,12 @@ export async function harvestParents({
   save?: (file: ParentsFile) => Promise<void>;
   saveEvery?: number;
 }): Promise<ParentsFile> {
-  const parents: Record<string, Placed> = { ...resume?.parents };
-  const missing = [...(resume?.missing ?? [])];
-  const answered = new Set([...Object.keys(parents), ...missing]);
+  const requestedIds = new Set(items.map(({ id }) => id));
+  const parents: Record<string, Placed> = Object.fromEntries(
+    Object.entries(resume?.parents ?? {}).filter(([id]) => requestedIds.has(id))
+  );
+  const missing: string[] = [];
+  const answered = new Set(Object.keys(parents));
   const headers = {
     authorization: `Bearer ${token}`,
     'notion-version': '2022-06-28',
@@ -117,48 +120,33 @@ export async function harvestParents({
     }
     const path = item.kind === 'database' ? 'databases' : 'pages';
     const url = `https://api.notion.com/v1/${path}/${dashed(item.id)}`;
-    for (let attempt = 0; ; attempt++) {
-      let response;
-      try {
-        response = await fetcher(url, { headers });
-      } catch (cause) {
-        // The connection broke rather than the request failing.
-        if (attempt >= 5)
-          throw new Error(`Notion could not be reached for ${item.id}.`, {
-            cause,
-          });
-        await delay(backoffMs(attempt));
-        continue;
-      }
-      if (response.status === 429 && attempt < 5) {
-        const after = Number(response.headers.get('retry-after') ?? '1');
-        await delay(Math.min(Number.isFinite(after) ? after : 1, 60) * 1000);
-        continue;
-      }
-      if (response.status === 404 || response.status === 403) {
-        // Not shared with this integration, or deleted since the export.
-        missing.push(item.id);
-        break;
-      }
-      // 5xx is Notion having a bad moment, not an answer about this item.
-      if (response.status >= 500 && attempt < 5) {
-        await delay(backoffMs(attempt));
-        continue;
-      }
-      if (response.status >= 400)
-        throw new Error(`Notion returned ${response.status} for ${item.id}.`);
-      const body = (await response.json()) as { parent?: Parent };
-      const placed = parentOf(body.parent);
-      if (placed === undefined) missing.push(item.id);
-      else parents[item.id] = placed;
-      break;
+    let response;
+    try {
+      response = await readNotion(
+        () =>
+          fetcher(url, {
+            headers,
+            redirect: 'error',
+            signal: AbortSignal.timeout(30_000),
+          }),
+        item.id,
+        spacingMs
+      );
+    } catch (error) {
+      if (save && unsaved) await save(file());
+      throw error;
     }
+    const placed = parentOf(
+      (response.body as { parent?: Parent } | undefined)?.parent
+    );
+    if (placed === undefined) missing.push(item.id);
+    else parents[item.id] = placed;
+    answered.add(item.id);
     onProgress?.(++done, items.length);
     if (save && ++unsaved >= saveEvery) {
       await save(file());
       unsaved = 0;
     }
-    if (done < items.length) await delay(spacingMs);
   }
   if (save && unsaved) await save(file());
   return file();

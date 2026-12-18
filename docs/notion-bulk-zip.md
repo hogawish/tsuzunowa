@@ -27,7 +27,15 @@ If the original Notion pages are still reachable, run `harvest` after a first
 `plan` with a read-only `NOTION_TOKEN`. It writes `notion-parents.json` for
 unresolved archive items and `notion-rows.json` for the databases that may
 own their row bodies. Set `parents` and `rows` to those files' absolute
-paths and run `plan` again with a new empty `output`. The API row ID
+paths and run `plan` again with a new empty `output`.
+Harvest retries timeouts, transient HTTP failures and rate limits.
+Harvest writes complete parents periodically and complete databases as
+local JSON checkpoints. Rerun the same harvest to resume after an
+interruption. Previously unreadable items are checked again. To refresh
+successful results after the source has changed, run a new plan and harvest
+in a new empty output directory.
+
+The API row ID
 identifies the HTML body. The importer then pairs it with a CSV row only if
 the comparable columns identify a unique match in both directions. Check
 `rowBodyAssignments.notionApi` and the unresolved row-body differences. Use

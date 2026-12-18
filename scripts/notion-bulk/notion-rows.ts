@@ -12,6 +12,7 @@ import { z } from 'zod/v4';
 
 import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
 import { dashed, plain } from './notion-parents';
+import { readNotion } from './notion-read';
 
 const hex = /^[0-9a-f]{32}$/;
 
@@ -132,54 +133,51 @@ export async function harvestRows({
   fetcher = fetch,
   spacingMs = 350,
   onProgress,
+  resume,
+  save,
 }: {
   databases: readonly string[];
   token: string;
   fetcher?: RowFetcher;
   spacingMs?: number;
   onProgress?: (done: number, total: number) => void;
+  resume?: RowsFile;
+  save?: (file: RowsFile) => Promise<void>;
 }): Promise<RowsFile> {
+  const requestedIds = new Set(databases);
   const result: RowsFile = {
     format: 1,
     fetchedAt: new Date().toISOString(),
-    databases: {},
+    databases: Object.fromEntries(
+      Object.entries(resume?.databases ?? {}).filter(([id]) =>
+        requestedIds.has(id)
+      )
+    ),
     missing: [],
   };
-  const ask = async (url: string, body?: unknown) => {
-    for (let attempt = 1; ; attempt++) {
-      if (spacingMs) await new Promise((wake) => setTimeout(wake, spacingMs));
-      const response = await fetcher(url, {
-        method: body ? 'POST' : 'GET',
-        headers: {
-          authorization: `Bearer ${token}`,
-          'notion-version': '2022-06-28',
-          'content-type': 'application/json',
-        },
-        ...(body !== undefined && { body: JSON.stringify(body) }),
-        redirect: 'error',
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (attempt >= 5) return response;
-      if (response.status === 429) {
-        const after = Number(response.headers.get('retry-after'));
-        await new Promise((wake) =>
-          setTimeout(
-            wake,
-            Math.min(Number.isFinite(after) ? after : 1, 60) * 1000
-          )
-        );
-        continue;
-      }
-      // 5xx is Notion having a bad moment. Returning it here would file the
-      // whole database as unreadable over one request.
-      if (response.status < 500) return response;
-      await new Promise((wake) =>
-        setTimeout(wake, Math.min(2 ** attempt, 32) * 1000)
-      );
-    }
-  };
+  const ask = (url: string, body?: unknown) =>
+    readNotion(
+      () =>
+        fetcher(url, {
+          method: body ? 'POST' : 'GET',
+          headers: {
+            authorization: `Bearer ${token}`,
+            'notion-version': '2022-06-28',
+            'content-type': 'application/json',
+          },
+          ...(body !== undefined && { body: JSON.stringify(body) }),
+          redirect: 'error',
+          signal: AbortSignal.timeout(30_000),
+        }),
+      url,
+      spacingMs
+    );
   let done = 0;
   for (const database of databases) {
+    if (result.databases[database]) {
+      onProgress?.(++done, databases.length);
+      continue;
+    }
     const rows: NotionRow[] = [];
     const fields: NotionDatabase['fields'] = Object.create(null);
     let readable = true;
@@ -189,8 +187,8 @@ export async function harvestRows({
     const described = await ask(
       `https://api.notion.com/v1/databases/${dashed(database)}`
     );
-    if (described.ok) {
-      const body = (await described.json()) as {
+    if (described.status >= 200 && described.status < 300) {
+      const body = described.body as {
         properties?: Record<string, { type?: string; [key: string]: unknown }>;
       };
       for (const [name, property] of Object.entries(body.properties ?? {})) {
@@ -214,11 +212,11 @@ export async function harvestRows({
         `https://api.notion.com/v1/databases/${dashed(database)}/query`,
         { page_size: 100, ...(cursor && { start_cursor: cursor }) }
       );
-      if (!response.ok) {
+      if (response.status === 403 || response.status === 404) {
         readable = false;
         break;
       }
-      const body = (await response.json()) as {
+      const body = response.body as {
         results?: { id?: string; properties?: Record<string, unknown> }[];
         next_cursor?: string | null;
         has_more?: boolean;
@@ -255,6 +253,10 @@ export async function harvestRows({
     }
     if (readable) result.databases[database] = { fields: { ...fields }, rows };
     else result.missing.push(database);
+    // Publish only complete databases. An interrupted pagination is fetched
+    // again from its first page without replacing already completed results.
+    result.fetchedAt = new Date().toISOString();
+    if (save) await save(result);
     onProgress?.(++done, databases.length);
   }
   return result;
