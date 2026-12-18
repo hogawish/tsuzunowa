@@ -1,0 +1,105 @@
+import { Lock, LockOpen, Trash2 } from 'lucide-react';
+import { Fragment, type ReactNode, useState } from 'react';
+
+import { ViewAvatarInput } from '@colanode/ui/components/databases/view-avatar-input';
+import { ViewRenameInput } from '@colanode/ui/components/databases/view-rename-input';
+import { ViewSettingsButton } from '@colanode/ui/components/databases/view-settings-button';
+import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@colanode/ui/components/ui/popover';
+import { Separator } from '@colanode/ui/components/ui/separator';
+import { useDatabase } from '@colanode/ui/contexts/database';
+import { useDatabaseView } from '@colanode/ui/contexts/database-view';
+import { cn } from '@colanode/ui/lib/utils';
+
+interface ViewSettingsProps {
+  children?: ReactNode;
+  className?: string;
+}
+
+export const ViewSettings = ({ children, className }: ViewSettingsProps) => {
+  const database = useDatabase();
+  const view = useDatabaseView();
+  const [open, setOpen] = useState(false);
+  const [openDelete, setOpenDelete] = useState(false);
+  const readOnly = !database.canEdit || database.isLocked;
+
+  return (
+    <Fragment>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger aria-label="View settings" title="View settings">
+          <ViewSettingsButton />
+        </PopoverTrigger>
+        <PopoverContent
+          className={cn('mr-4 flex w-90 flex-col gap-1.5 p-2', className)}
+        >
+          <div className="flex flex-row items-center gap-2">
+            <ViewAvatarInput
+              id={view.id}
+              name={view.name}
+              avatar={view.avatar}
+              layout={view.layout}
+              readOnly={readOnly}
+            />
+            <ViewRenameInput
+              id={view.id}
+              name={view.name}
+              readOnly={readOnly}
+            />
+          </div>
+          {children && (
+            <>
+              <Separator />
+              {children}
+            </>
+          )}
+          {database.canEdit && (
+            <>
+              <Separator />
+              <div className="flex flex-col gap-2 text-sm">
+                <p className="my-1 font-semibold">Settings</p>
+                <button
+                  type="button"
+                  className="flex cursor-pointer items-center gap-1 rounded-md p-0.5 text-left hover:bg-accent"
+                  onClick={database.toggleLock}
+                >
+                  {database.isLocked ? (
+                    <LockOpen className="size-4" />
+                  ) : (
+                    <Lock className="size-4" />
+                  )}
+                  {database.isLocked ? 'Unlock database' : 'Lock database'}
+                </button>
+                {!database.isLocked && (
+                  <button
+                    type="button"
+                    className="flex cursor-pointer items-center gap-1 rounded-md p-0.5 text-left hover:bg-accent"
+                    onClick={() => {
+                      setOpenDelete(true);
+                      setOpen(false);
+                    }}
+                  >
+                    <Trash2 className="size-4" />
+                    Delete view
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </PopoverContent>
+      </Popover>
+      {openDelete && (
+        <NodeDeleteDialog
+          title="Delete this view?"
+          description="This permanently deletes this view and its settings. The database records are kept."
+          id={view.id}
+          open={openDelete}
+          onOpenChange={setOpenDelete}
+        />
+      )}
+    </Fragment>
+  );
+};
