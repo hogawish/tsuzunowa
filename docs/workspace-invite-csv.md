@@ -69,6 +69,26 @@ and a space is visible only to the people recorded against it. **Decide who
 sees what separately from who may sign in** — inviting a hundred people does
 not show them anything that has not been shared with them.
 
+## Letting them see something
+
+Inviting shows nobody anything. To open a space to everybody in the CSV, name
+the space and the group the grant should belong to:
+
+```bash
+node --env-file=.env.invite --import tsx scripts/invite/cli.ts <workspaceId> people.csv \
+  --space <spaceId> --group "Everyone" --space-role editor --execute
+```
+
+The group is made if it is not there yet, everybody in the CSV joins it, and
+the group is given `viewer` or `editor` on that space. `--space-role` defaults
+to `viewer`.
+
+**The grant hangs on the group, not on each person.** Taking the space back is
+then one action instead of one per member, and somebody who leaves the group
+loses every space the group reaches — there is nothing to unpick space by space.
+
+The dry run says who would gain access to what before anything is granted.
+
 ## Invitation email
 
 Inviting queues an invitation email. It is sent only when the server has email
