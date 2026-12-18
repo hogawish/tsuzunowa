@@ -210,6 +210,8 @@ export type PlanSummary = {
     name: string;
     size: number;
   }[];
+  /** The deepest HTML nesting any one document held, and where it was. */
+  deepestNesting: { path: string; depth: number } | null;
   blockedDocuments: number;
   warnings: string[];
   fieldFallbacks: { path: string; name: string }[];
@@ -320,6 +322,7 @@ async function planWithDocument(
     rewrittenLinks: 0,
     largeDocuments: [],
     oversizedFiles: [],
+    deepestNesting: null,
     blockedDocuments: 0,
     warnings: [],
     fieldFallbacks: [],
@@ -922,6 +925,11 @@ async function planWithDocument(
           }
         }
         content = reader.blocks(fragment.childNodes, item.html);
+        if (reader.nesting.deepest > (totals.deepestNesting?.depth ?? 0))
+          totals.deepestNesting = {
+            path: item.path,
+            depth: reader.nesting.deepest,
+          };
       } else if (item.kind === 'record') {
         const column = parent?.columns?.indexOf('Body') ?? -1;
         const value = item.values?.[column];

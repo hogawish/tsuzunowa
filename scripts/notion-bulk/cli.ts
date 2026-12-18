@@ -342,6 +342,7 @@ async function main() {
       ...originalSummary,
       largeDocuments: originalSummary.largeDocuments ?? [],
       oversizedFiles: originalSummary.oversizedFiles ?? [],
+      deepestNesting: originalSummary.deepestNesting ?? null,
       rowBodyDifferences: originalSummary.rowBodyDifferences ?? [],
       fieldFallbacks: originalSummary.fieldFallbacks ?? [],
       notionBoundRows: originalSummary.notionBoundRows ?? 0,

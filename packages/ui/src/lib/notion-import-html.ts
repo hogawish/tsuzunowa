@@ -334,6 +334,19 @@ export function restoreNotionChildParents(
   return uncertain;
 }
 
+/**
+ * How deep the import follows HTML. This bounds the recursion, not the content:
+ * a document deeper than this is refused by name rather than flattened, because
+ * its nesting is part of what was written and cannot be put back afterwards.
+ *
+ * The number is measured, not chosen. A nested list counts two levels for each
+ * one the writer sees, and at 500 of those pairs — this bound — a document still
+ * reads in full. At 1000 the HTML parser overflows its own stack while building
+ * the tree, before any of this runs, so raising the bound past here would only
+ * change which error a document gets.
+ */
+export const maxNestingDepth = 1000;
+
 export function readNotionBlocks({
   document,
   byPath,
@@ -348,6 +361,7 @@ export function readNotionBlocks({
   resolvePage?: (base: string, href: string) => NotionPageReference | undefined;
 }) {
   const isElement = (node: Node): node is Element => node.nodeType === 1;
+  const nesting = { deepest: 0 };
   const references = new Set<string>();
   const placements = new Map<string, Set<string>>();
   const attachments = new Map<
@@ -422,7 +436,11 @@ export function readNotionBlocks({
     base: string,
     depth = 0
   ): JSONContent[] => {
-    if (depth > 30) throw new Error('Document nesting exceeds 30 levels.');
+    if (depth > nesting.deepest) nesting.deepest = depth;
+    if (depth > maxNestingDepth)
+      throw new Error(
+        'Document nesting exceeds ' + maxNestingDepth + ' levels: ' + base
+      );
     const grouped: ChildNode[] = [];
     let run: ChildNode[] = [];
     const flush = () => {
@@ -725,7 +743,7 @@ export function readNotionBlocks({
       return blocks(node.childNodes, base, depth + 1);
     });
   };
-  return { blocks, references, attachments };
+  return { blocks, references, attachments, nesting };
 }
 
 export const parseNotionCsv = (text: string): string[][] => {

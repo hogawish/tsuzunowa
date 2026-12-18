@@ -1897,3 +1897,39 @@ for (const projection of [
     );
   });
 }
+
+test('keeps the structure of a document nested far past the old limit', async () => {
+  // Notion writes several HTML levels for each level the writer sees, so a
+  // page a person would call deeply indented arrives much deeper than that.
+  const depth = 120;
+  let nested = '<p>bottom</p>';
+  for (let level = 0; level < depth; level++)
+    nested = '<ul><li>level ' + (depth - level) + nested + '</li></ul>';
+
+  await planZipRows({ 'Deep.html': page(nested) }, (summary, fetch, body) => {
+    const content = JSON.parse(body(fetch('Deep.html')!));
+    const blocks = Object.values(content.blocks) as Array<{
+      type: string;
+      parentId?: string;
+      id?: string;
+    }>;
+
+    // Every level is still a list, not a run of flattened paragraphs.
+    assert.equal(
+      blocks.filter((block) => block.type === 'bulletList').length,
+      depth
+    );
+    assert.equal(
+      blocks.filter((block) => block.type === 'listItem').length,
+      depth
+    );
+
+    // And the innermost text is still there, at the bottom of the chain.
+    assert.match(body(fetch('Deep.html')!), /bottom/);
+
+    // The plan says how deep it had to go, so the bound can be judged.
+    assert(summary.deepestNesting);
+    assert.equal(summary.deepestNesting.path, 'Deep.html');
+    assert(summary.deepestNesting.depth >= depth);
+  });
+});
