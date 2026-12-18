@@ -1933,3 +1933,26 @@ test('keeps the structure of a document nested far past the old limit', async ()
     assert(summary.deepestNesting.depth >= depth);
   });
 });
+
+test('retains other document plans when nesting exceeds the supported limit', async () => {
+  const depth = 501;
+  const nested =
+    '<ul><li>level'.repeat(depth) + '<p>bottom</p>' + '</li></ul>'.repeat(depth);
+  await planZipRows(
+    {
+      'Before.html': page('<p>before</p>'),
+      'Deep.html': page(nested),
+      'After.html': page('<p>after</p>'),
+    },
+    (summary, fetch, body) => {
+      assert.equal(summary.pages, 3);
+      assert.equal(summary.blockedDocuments, 1);
+      assert.equal(summary.nestingFailures.length, 1);
+      assert.equal(summary.nestingFailures[0]?.path, 'Deep.html');
+      assert.match(summary.nestingFailures[0]!.message, /Deep\.html/);
+      assert.match(body(fetch('Before.html')!), /before/);
+      assert.match(body(fetch('After.html')!), /after/);
+      assert.doesNotMatch(body(fetch('Deep.html')!), /bottom/);
+    }
+  );
+});

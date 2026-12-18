@@ -343,6 +343,7 @@ async function main() {
       largeDocuments: originalSummary.largeDocuments ?? [],
       oversizedFiles: originalSummary.oversizedFiles ?? [],
       deepestNesting: originalSummary.deepestNesting ?? null,
+      nestingFailures: originalSummary.nestingFailures ?? [],
       rowBodyDifferences: originalSummary.rowBodyDifferences ?? [],
       fieldFallbacks: originalSummary.fieldFallbacks ?? [],
       notionBoundRows: originalSummary.notionBoundRows ?? 0,
@@ -430,6 +431,11 @@ async function main() {
               code: 'blocked-document',
               source: { path },
             })),
+          ...plan.nestingFailures.map(({ path, message }) => ({
+            code: 'blocked-document-nesting',
+            source: { path },
+            message,
+          })),
           ...(plan.linkedDatabaseDifferences ?? []).map(({ code, path }) => ({
             code,
             source: { path },
@@ -585,7 +591,7 @@ async function main() {
 
     assert(
       !summary!.blockedDocuments,
-      'Some documents cannot be written within the API limit. Review the largeDocuments report from plan before applying.'
+      'Some documents cannot be migrated without loss. Review largeDocuments and nestingFailures in the plan before applying.'
     );
 
     if (action === 'verify') {

@@ -66,15 +66,49 @@ export const localPath = (base: string, href: string): string | null => {
 const safeLink = (value: string) =>
   /^(https?:|mailto:|tel:)/i.test(value) ? value : null;
 
+export class NotionNestingError extends Error {
+  constructor(
+    readonly path: string,
+    readonly depth: number | null,
+    options?: ErrorOptions
+  ) {
+    super(
+      depth === null
+        ? 'Document nesting exceeded the parser stack: ' + path
+        : 'Document nesting exceeds ' + maxNestingDepth + ' levels: ' + path,
+      options
+    );
+  }
+}
+
+export function notionNestingError(error: unknown, path: string) {
+  if (error instanceof NotionNestingError) return error;
+  if (
+    error instanceof RangeError &&
+    /maximum call stack|too much recursion/i.test(error.message)
+  )
+    return new NotionNestingError(path, null, { cause: error });
+  return null;
+}
+
+function notionTemplate(document: Document, path: string, text: string) {
+  const template = document.createElement('template');
+  try {
+    template.innerHTML = /\.md$/i.test(path)
+      ? notionMarkdown.parse(text, { async: false })
+      : text;
+  } catch (error) {
+    throw notionNestingError(error, path) ?? error;
+  }
+  return template;
+}
+
 export function scanNotionAttachments(
   document: Document,
   path: string,
   text: string
 ) {
-  const template = document.createElement('template');
-  template.innerHTML = /\.md$/i.test(path)
-    ? notionMarkdown.parse(text, { async: false })
-    : text;
+  const template = notionTemplate(document, path, text);
   return Array.from(
     template.content.querySelectorAll(
       'img,video,audio,source,object,embed,a[download],figure.file a[href]'
@@ -153,10 +187,7 @@ export function parseNotionDocument(
 ) {
   // Inert template: never insert untrusted HTML into a live document, and
   // never fetch remote images/resources while inspecting an import.
-  const template = document.createElement('template');
-  template.innerHTML = /\.md$/i.test(path)
-    ? notionMarkdown.parse(text, { async: false })
-    : text;
+  const template = notionTemplate(document, path, text);
   template.content
     .querySelectorAll('script,style,iframe,link,meta,nav')
     .forEach((node) => node.remove());
@@ -437,10 +468,7 @@ export function readNotionBlocks({
     depth = 0
   ): JSONContent[] => {
     if (depth > nesting.deepest) nesting.deepest = depth;
-    if (depth > maxNestingDepth)
-      throw new Error(
-        'Document nesting exceeds ' + maxNestingDepth + ' levels: ' + base
-      );
+    if (depth > maxNestingDepth) throw new NotionNestingError(base, depth);
     const grouped: ChildNode[] = [];
     let run: ChildNode[] = [];
     const flush = () => {
