@@ -38,6 +38,7 @@ import {
   folderIndex,
   linkedNotionId,
   matchLinkedDatabase,
+  notionCsvFolderStem,
   readCollections,
   selectRowBodies,
   type Collection,
@@ -411,7 +412,11 @@ async function planWithDocument(
     const main = path.replace(/_all\.csv$/i, '.csv');
     if (main !== path && archive.has(main) && !explicitAttachments.has(main))
       continue;
-    const database: Item = byStem.get(stem(path)) ?? {
+    const full = stem(path);
+    const companion = byStem.has(full)
+      ? byStem.get(full)
+      : byStem.get(notionCsvFolderStem(path));
+    const database: Item = companion ?? {
       id: '',
       path,
       name: cleanName(path),

@@ -7,10 +7,16 @@ import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
 
 const query = vi.hoisted(() => ({
   state: null as { id: string; revision: string; state: string } | null,
+  pending: false,
 }));
 vi.mock('@colanode/ui/hooks/use-live-query', () => ({
   useLiveQuery: (input: { type: string }) => ({
-    data: input.type === 'document.state.get' ? query.state : [],
+    data:
+      input.type === 'document.state.get'
+        ? query.state
+        : input.type === 'document.outbox.get'
+          ? query.pending
+          : [],
     isPending: false,
   }),
 }));
@@ -43,4 +49,27 @@ it('allows creating a genuinely empty document without waiting for a nonexistent
   render(view({ id: 'empty', type: 'page', hasDocument: false } as LocalNode));
   expect(screen.getByText('Ready editor')).toBeInTheDocument();
   expect(document.querySelector('[contenteditable="true"]')).not.toBeNull();
+});
+
+it('reserves the same status row while autosave starts and finishes', () => {
+  query.state = { id: 'page', revision: '1', state: 'stored' };
+  query.pending = false;
+  const node = { id: 'page', type: 'page', hasDocument: true } as LocalNode;
+  const rendered = render(view(node));
+  const editor = screen.getByText('Ready editor');
+  const slot = editor.previousElementSibling!;
+  expect(slot).toHaveClass('min-h-5');
+  expect(screen.queryByRole('status')).toBeNull();
+  query.pending = true;
+  rendered.rerender(view(node));
+  const status = screen.getByRole('status');
+  expect(status).toHaveTextContent('Changes are on this device');
+  expect(status.parentElement).toBe(slot);
+  expect(status).toHaveClass('h-5');
+  expect(screen.getByText('Ready editor')).toBe(editor);
+  query.pending = false;
+  rendered.rerender(view(node));
+  expect(screen.queryByRole('status')).toBeNull();
+  expect(editor.previousElementSibling).toBe(slot);
+  expect(slot).toHaveClass('min-h-5');
 });

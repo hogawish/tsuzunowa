@@ -1956,3 +1956,27 @@ test('retains other document plans when nesting exceeds the supported limit', as
     }
   );
 });
+
+test('keeps record bodies in ID-bearing folders beside an _all CSV', async () => {
+  const database = 'Tasks aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const csv = database + '_all.csv';
+  const html = database + '/Alpha bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html';
+  const markdown = database + '/Beta cccccccccccccccccccccccccccccccc.md';
+  await planZipRows(
+    {
+      [csv]: 'Name,Status\nAlpha,Ready\nBeta,Done\n',
+      [html]: page('<p>HTML record body</p>'),
+      [markdown]: '# Beta\n\nMarkdown record body',
+    },
+    (summary, fetch, body) => {
+      assert.equal(summary.records, 2);
+      assert.equal(JSON.parse(fetch(html)!.attrs).type, 'record');
+      assert.equal(JSON.parse(fetch(markdown)!.attrs).type, 'record');
+      assert.equal(fetch(html)!.parent_id, fetch(csv)!.id);
+      assert.equal(fetch(markdown)!.parent_id, fetch(csv)!.id);
+      assert.match(body(fetch(html)!), /HTML record body/);
+      assert.match(body(fetch(markdown)!), /Markdown record body/);
+      assert.equal(summary.rowBodyDifferences.length, 0);
+    }
+  );
+});

@@ -325,7 +325,21 @@ const OpenDocument = ({
 
   return (
     <>
-      {status && <SyncIndicator {...status} />}
+      <div
+        className={showEditor ? 'flex min-h-5 items-start' : undefined}
+        title={status?.kind === 'pending' ? status.message : undefined}
+      >
+        {status && (
+          <SyncIndicator
+            {...status}
+            className={
+              status.kind === 'pending' && showEditor
+                ? 'h-5 max-w-full min-w-0 [&>svg]:shrink-0 [&>span]:truncate'
+                : undefined
+            }
+          />
+        )}
+      </div>
       {showEditor && (
         <DocumentEditor
           node={node}
