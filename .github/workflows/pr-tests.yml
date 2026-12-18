@@ -41,6 +41,9 @@ jobs:
       - name: Test bulk Notion ZIP migration
         run: npm run test:notion-bulk -w @colanode/scripts
 
+      - name: Test workspace invites
+        run: npm run test:invite -w @colanode/scripts
+
       # Turbo compares this PR against main and runs test tasks only for affected packages.
       # `--watch false` prevents web Vitest from staying in interactive watch mode.
       - name: Run affected tests with Turbo
