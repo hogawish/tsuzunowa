@@ -53,3 +53,34 @@ jobs:
       - name: Test Notion migration skills
         working-directory: .claude/notion-connected-migration
         run: npm test
+
+      # Use the release Dockerfiles and platform in the existing required job.
+      # A compile or runtime-image build failure must block the merge.
+      - name: Resolve source timestamp
+        id: source
+        run: echo "epoch=$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build production API container
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: apps/server/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: tsuzunowa-pr-server:ci-${{ github.sha }}
+          build-args: SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+          cache-from: type=gha,scope=server
+
+      - name: Build production Web container
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: apps/web/Dockerfile
+          platforms: linux/amd64
+          load: true
+          tags: tsuzunowa-pr-web:ci-${{ github.sha }}
+          build-args: SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+          cache-from: type=gha,scope=web
