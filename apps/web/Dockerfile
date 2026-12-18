@@ -43,12 +43,12 @@ FROM nginx/nginx-unprivileged:stable-alpine@sha256:637c35e46af7bc0dd3d3bcf7162e0
 
 USER 0
 RUN apk add --no-cache --upgrade \
-    busybox=1.37.0-r32 \
-    busybox-binsh=1.37.0-r32 \
+    busybox=1.37.0-r35 \
+    busybox-binsh=1.37.0-r35 \
     libcrypto3=3.5.10-r0 \
     libssl3=3.5.10-r0 \
     libxml2=2.13.9-r5 \
-    ssl_client=1.37.0-r32 \
+    ssl_client=1.37.0-r35 \
     zlib=1.4-r0
 
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html
