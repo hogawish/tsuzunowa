@@ -608,3 +608,91 @@ it('keeps the exported ZIP table row order even when record HTML files occur in 
   expect(view.manualSort).toBe(true);
   expect(view.manualRowOrder).toEqual([recordId('Bravo'), recordId('Alpha')]);
 });
+
+it.each(['html', 'md'])(
+  'matches _all CSV rows to the ID-bearing subpage folder (%s)',
+  async (extension) => {
+    const database = 'Tasks aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const csv = database + '_all.csv';
+    const row = database + '/Alpha bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.' + extension;
+    const plan = previewNotionZip(
+      archive({
+        [csv]: 'Name,Status\nAlpha,Ready\n',
+        [row]:
+          extension === 'html'
+            ? '<div class="page-body"><p>Saved row body</p></div>'
+            : '# Alpha\n\nSaved row body',
+      })
+    );
+    const records = plan.items.filter((item) => item.kind === 'record');
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ path: row, parent: csv });
+    expect(JSON.stringify(records[0]?.body)).toContain('Saved row body');
+    expect(plan.items.filter((item) => item.path === row)).toHaveLength(1);
+
+    const executeMutation = vi.fn(async (_: Record<string, unknown>) => ({
+      success: true,
+      output: {},
+    }));
+    Object.defineProperty(window, 'colanode', {
+      configurable: true,
+      value: { executeMutation },
+    });
+    await importNotionPlan(plan, {
+      parentId: 'existing',
+      workspaceId: 'ws',
+      userId: 'user',
+    });
+    const record = executeMutation.mock.calls
+      .map(([mutation]) => mutation)
+      .find((mutation) =>
+        mutation.type === 'node.create' &&
+        (mutation.attributes as { type: string }).type === 'record'
+      );
+    expect(record).toBeDefined();
+    const update = executeMutation.mock.calls
+      .map(([mutation]) => mutation)
+      .find((mutation) =>
+        mutation.type === 'document.update' &&
+        mutation.documentId === record?.nodeId
+      );
+    expect(update).toBeDefined();
+    expect(JSON.stringify(new YDoc(update!.update as string).getObject()))
+      .toContain('Saved row body');
+  }
+);
+
+it('keeps both candidate bodies when the _all and ID-bearing folders conflict', () => {
+  const database = 'Tasks aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const plan = previewNotionZip(
+    archive({
+      [database + '_all.csv']: 'Name,Status\nAlpha,Ready\n',
+      [database + '/Alpha bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html']:
+        '<p>Original body A</p>',
+      [database + '_all/Alpha cccccccccccccccccccccccccccccccc.html']:
+        '<p>Original body B</p>',
+    })
+  );
+  const record = plan.items.find((item) => item.kind === 'record');
+  expect(record?.body).toEqual([]);
+  expect(plan.items.filter((item) => item.kind === 'page' &&
+    JSON.stringify(item.body).includes('Original body'))).toHaveLength(2);
+});
+
+it('uses a database HTML companion and _all CSV as one database', () => {
+  const database = 'Tasks aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const row = database + '/Alpha bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html';
+  const plan = previewNotionZip(
+    archive({
+      [database + '.html']:
+        '<table class="collection-content"><tr><th>Name</th><th>Status</th></tr>' +
+        '<tr><td>Alpha</td><td>Ready</td></tr></table>',
+      [database + '_all.csv']: 'Name,Status\nAlpha,Ready\n',
+      [row]: '<p>Companion body</p>',
+    })
+  );
+  expect(plan.items.filter((item) => item.kind === 'database')).toHaveLength(1);
+  const record = plan.items.find((item) => item.kind === 'record');
+  expect(record).toMatchObject({ path: row, parent: database + '.html' });
+  expect(JSON.stringify(record?.body)).toContain('Companion body');
+});

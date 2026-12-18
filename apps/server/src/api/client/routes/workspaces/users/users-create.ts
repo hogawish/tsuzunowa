@@ -88,49 +88,45 @@ export const usersCreateRoute: FastifyPluginCallbackZod = (
           continue;
         }
 
-        const existingUser = await database
-          .selectFrom('users')
-          .selectAll()
-          .where('account_id', '=', account.id)
-          .where('workspace_id', '=', workspaceId)
-          .executeTakeFirst();
-
-        if (existingUser) {
-          output.users.push({
-            id: existingUser.id,
-            email: existingUser.email,
-            name: existingUser.name,
-            avatar: existingUser.avatar,
-            role: existingUser.role,
-            customName: existingUser.custom_name,
-            customAvatar: existingUser.custom_avatar,
-            createdAt: existingUser.created_at.toISOString(),
-            updatedAt: existingUser.updated_at?.toISOString() ?? null,
-            revision: existingUser.revision,
-            status: existingUser.status,
-          });
-          continue;
-        }
-
-        const userId = generateId(IdType.User);
-        const newUser = await database
-          .insertInto('users')
-          .returningAll()
-          .values({
-            id: userId,
-            account_id: account.id,
-            workspace_id: workspaceId,
-            role: user.role,
-            name: account.name,
-            email: account.email,
-            avatar: account.avatar,
-            created_at: new Date(),
-            created_by: request.account.id,
-            status: UserStatus.Active,
-            max_file_size: '0',
-            storage_limit: '0',
-          })
-          .executeTakeFirst();
+        const { member: newUser, created } = await database.transaction().execute(
+          async (tx) => {
+            // Registration and profile updates lock this same account row.
+            // Read its current name while inserting the membership.
+            const current = await tx
+              .selectFrom('accounts')
+              .selectAll()
+              .where('id', '=', account.id)
+              .forUpdate()
+              .executeTakeFirst();
+            if (!current) return { member: undefined, created: false };
+            const existing = await tx
+              .selectFrom('users')
+              .selectAll()
+              .where('account_id', '=', current.id)
+              .where('workspace_id', '=', workspaceId)
+              .executeTakeFirst();
+            if (existing) return { member: existing, created: false };
+            const member = await tx
+              .insertInto('users')
+              .returningAll()
+              .values({
+                id: generateId(IdType.User),
+                account_id: current.id,
+                workspace_id: workspaceId,
+                role: user.role,
+                name: current.name,
+                email: current.email,
+                avatar: current.avatar,
+                created_at: new Date(),
+                created_by: request.account.id,
+                status: UserStatus.Active,
+                max_file_size: '0',
+                storage_limit: '0',
+              })
+              .executeTakeFirst();
+            return { member, created: !!member };
+          }
+        );
 
         if (!newUser) {
           output.errors.push({
@@ -140,17 +136,19 @@ export const usersCreateRoute: FastifyPluginCallbackZod = (
           continue;
         }
 
-        eventBus.publish({
-          type: 'user.created',
-          accountId: account.id,
-          userId: userId,
-          workspaceId: workspaceId,
-        });
+        if (created) {
+          eventBus.publish({
+            type: 'user.created',
+            accountId: account.id,
+            userId: newUser.id,
+            workspaceId: workspaceId,
+          });
 
-        await jobService.addJob({
-          type: 'email.workspace.invitation.send',
-          userId: userId,
-        });
+          await jobService.addJob({
+            type: 'email.workspace.invitation.send',
+            userId: newUser.id,
+          });
+        }
 
         output.users.push({
           id: newUser.id,
@@ -201,7 +199,12 @@ const getOrCreateAccount = async (
       created_at: new Date(),
       updated_at: null,
     })
+    .onConflict((oc) => oc.column('email').doNothing())
     .executeTakeFirst();
 
-  return createdAccount;
+  return createdAccount ?? database
+    .selectFrom('accounts')
+    .selectAll()
+    .where('email', '=', email)
+    .executeTakeFirst();
 };

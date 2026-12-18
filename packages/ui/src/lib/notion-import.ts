@@ -32,6 +32,7 @@ import {
   folderIndex,
   linkedNotionId,
   matchLinkedDatabase,
+  notionCsvFolderStem,
   readCollections,
   selectRowBodies,
   type Collection,
@@ -203,7 +204,11 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       csvs.has(path.replace(/_all\.csv$/i, '.csv'))
     )
       continue;
-    const database = byStem.get(stem(path)) ?? {
+    const full = stem(path);
+    const companion = byStem.has(full)
+      ? byStem.get(full)
+      : byStem.get(notionCsvFolderStem(path));
+    const database = companion ?? {
       path,
       name: cleanName(path),
       kind: 'database' as const,
