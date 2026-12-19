@@ -361,7 +361,10 @@ class Client {
     if (response.ok && response.body) return response.body;
     await response.body?.cancel();
     if (response.status === 400 || response.status === 404) return null;
-    throw new Error('Attachment read returned HTTP ' + response.status);
+    throw new HttpError(
+      'Attachment read returned HTTP ' + response.status,
+      response.status
+    );
   }
 
   async upload(
@@ -451,7 +454,7 @@ class Client {
         hash.update(source);
         const skip = Math.min(source.length, Math.max(0, offset - bytes));
         bytes += source.length;
-        for (let start = skip; start < source.length;) {
+        for (let start = skip; start < source.length; ) {
           const copied = source.copy(
             chunk,
             filled,
@@ -601,8 +604,10 @@ export class HttpError extends Error {
  * because repeating it would only waste the wait.
  */
 export function transient(error: unknown): boolean {
+  // request() already handles 429 and honours Retry-After. Once that policy
+  // is exhausted, a short outer retry must not override the server's wait.
   if (error instanceof HttpError)
-    return error.status >= 500 || error.status === 408 || error.status === 429;
+    return error.status >= 500 || error.status === 408;
   if (!(error instanceof Error)) return false;
   if (error.name === 'TimeoutError' || error.name === 'AbortError') return true;
   // fetch wraps what the socket said; undici puts the code on the cause.
@@ -612,12 +617,12 @@ export function transient(error: unknown): boolean {
       ? String((cause as { code: unknown }).code)
       : undefined;
   return (
-    error.name === 'TypeError' ||
     code === 'ECONNRESET' ||
     code === 'ECONNREFUSED' ||
     code === 'EPIPE' ||
     code === 'ETIMEDOUT' ||
     code === 'ENOTFOUND' ||
+    code === 'EAI_AGAIN' ||
     code === 'UND_ERR_SOCKET' ||
     code === 'UND_ERR_CONNECT_TIMEOUT' ||
     code === 'UND_ERR_HEADERS_TIMEOUT' ||
@@ -642,14 +647,15 @@ export const RETRY_DELAYS = [2_000, 8_000, 30_000, 120_000];
 export async function attempt<T>(
   what: string,
   delays: readonly number[],
-  work: () => Promise<T>
+  work: () => Promise<T>,
+  stop: () => boolean = () => false
 ): Promise<T> {
   for (let tries = 0; ; tries++) {
     try {
       return await work();
     } catch (error) {
       const delay = delays[tries];
-      if (delay === undefined || !transient(error)) throw error;
+      if (delay === undefined || !transient(error) || stop()) throw error;
       console.error(
         'Tsuzunowa did not answer for ' +
           what +
@@ -659,7 +665,10 @@ export async function attempt<T>(
           Math.ceil(delay / 1000) +
           ' seconds.'
       );
-      await wait(delay);
+      for (let remaining = delay; remaining > 0; remaining -= 1000) {
+        await wait(Math.min(remaining, 1000));
+        if (stop()) throw error;
+      }
     }
   }
 }
@@ -732,8 +741,11 @@ export async function applyPlan(
       mutations.push(mutation);
       bytes += size;
     }
-    const results = await attempt('a batch of nodes', retryDelays, () =>
-      client.mutate(mutations)
+    const results = await attempt(
+      'a batch of nodes',
+      retryDelays,
+      () => client.mutate(mutations),
+      stop
     );
     const refused = results.findIndex(
       (result) => result.status !== 200 && result.status !== 201
@@ -787,7 +799,8 @@ export async function applyPlan(
           (location) => saveLocation.run(location, file.id),
           deferUploadVerification
         );
-      }
+      },
+      stop
     );
     saveHash.run(hash, Number(verified), id);
     operations++;
@@ -862,7 +875,8 @@ export async function applyPlan(
     const results = await attempt(
       'a batch of document updates',
       retryDelays,
-      () => client.mutate(mutations)
+      () => client.mutate(mutations),
+      stop
     );
     const refused = results.findIndex(
       (result) => result.status !== 200 && result.status !== 201

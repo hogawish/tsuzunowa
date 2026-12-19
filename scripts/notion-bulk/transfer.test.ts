@@ -8,7 +8,13 @@ import test from 'node:test';
 
 import { withCheckpoint } from './checkpoint';
 import type { ApplyProgress } from './transfer';
-import { applyPlan, withClient } from './transfer';
+import {
+  applyPlan,
+  attempt,
+  HttpError,
+  transient,
+  withClient,
+} from './transfer';
 
 const target = {
   apiUrl: 'http://127.0.0.1:9876',
@@ -108,7 +114,7 @@ test('config discovery works before login on direct and prefixed servers', async
   }
 });
 
-test('document updates are sent in batches and keep their order', async (t) => {
+test('document updates are batched and retry the same ordered updates', async (t) => {
   const env = process.env;
   process.env = { ...env, TSUZUNOWA_MIGRATION_TOKEN: 'fixture-session' };
   const temporary = await mkdtemp(
@@ -140,6 +146,7 @@ test('document updates are sent in batches and keep their order', async (t) => {
           mutations: { id: string; data: { updateId: string } }[];
         };
         batches.push(body.mutations.map((mutation) => mutation.data.updateId));
+        if (batches.length === 2) return new Response(null, { status: 503 });
         return Response.json({
           results: body.mutations.map((mutation) => ({
             id: mutation.id,
@@ -177,13 +184,27 @@ test('document updates are sent in batches and keep their order', async (t) => {
     }
 
     const operations = await withClient(target, true, (client) =>
-      applyPlan(db, client, new Map(), 3, () => false)
+      applyPlan(
+        db,
+        client,
+        new Map(),
+        3,
+        () => false,
+        Infinity,
+        false,
+        4,
+        undefined,
+        30_000,
+        Date.now,
+        [0]
+      )
     );
 
     assert.equal(operations, 7);
-    // Three requests instead of seven, with every position still in sequence.
+    // Three distinct batches, replaying the second without advancing its cursor.
     assert.deepEqual(batches, [
       ['update0', 'update1', 'update2'],
+      ['update3', 'update4', 'update5'],
       ['update3', 'update4', 'update5'],
       ['update6'],
     ]);
@@ -628,7 +649,7 @@ const attachmentFixture = (
         return Response.json({ canEdit: true });
       const id = /\/files\/([^/]+)/.exec(path)?.[1];
       if (id === undefined) return new Response(null, { status: 204 });
-      if (refused.has(id)) return new Response(null, { status: 500 });
+      if (refused.has(id)) return new Response(null, { status: 403 });
       if (method === 'POST') {
         await hold(id);
         return new Response(null, {
@@ -747,9 +768,10 @@ test('parallel attachments reserve the operation budget and resume the remaining
   });
   await withCheckpoint(temporary, async (db) => {
     const archive = fixture.plant(db);
-    const apply = (limit: number) => withClient(target, true, (client) =>
-      applyPlan(db, client, archive, 25, () => false, limit, false, 4)
-    );
+    const apply = (limit: number) =>
+      withClient(target, true, (client) =>
+        applyPlan(db, client, archive, 25, () => false, limit, false, 4)
+      );
     assert.equal(await apply(1), 1);
     assert.equal(uploads, 1);
     assert.equal(await apply(2), 2);
@@ -803,13 +825,18 @@ const serveOpening = (
 test('a batch the server could not answer is sent again', async (t) => {
   const temporary = await withTemporary(t);
   let batches = 0;
+  let firstPayload: string | undefined;
   t.mock.method(globalThis, 'fetch', async (input: URL, options: RequestInit) =>
     serveOpening(input.pathname, () => {
       if (!input.pathname.endsWith('/mutations/'))
         return new Response(null, { status: 204 });
       batches++;
       // The first answer is the server being unavailable, not a refusal.
-      if (batches === 1) return new Response(null, { status: 503 });
+      if (batches === 1) {
+        firstPayload = String(options.body);
+        return new Response(null, { status: 503 });
+      }
+      assert.equal(String(options.body), firstPayload);
       const body = JSON.parse(String(options.body)) as {
         mutations: { id: string }[];
       };
@@ -861,60 +888,113 @@ test('a batch the server could not answer is sent again', async (t) => {
   });
 });
 
-test('a batch the server refused for a reason is not sent again', async (t) => {
-  const temporary = await withTemporary(t);
-  let batches = 0;
-  t.mock.method(globalThis, 'fetch', async (input: URL) =>
-    serveOpening(input.pathname, () => {
-      if (!input.pathname.endsWith('/mutations/'))
-        return new Response(null, { status: 204 });
-      batches++;
-      return new Response(null, { status: 400 });
-    })
+for (const status of [400, 429]) {
+  test(
+    'a batch refused with HTTP ' + status + ' is not sent again',
+    async (t) => {
+      const temporary = await withTemporary(t);
+      let batches = 0;
+      t.mock.method(globalThis, 'fetch', async (input: URL) =>
+        serveOpening(input.pathname, () => {
+          if (!input.pathname.endsWith('/mutations/'))
+            return new Response(null, { status: 204 });
+          batches++;
+          return new Response(null, {
+            status,
+            headers: { 'retry-after': '3600' },
+          });
+        })
+      );
+
+      await withCheckpoint(temporary, async (db) => {
+        db.prepare(
+          'INSERT INTO nodes (id,path,parent_id,attrs) VALUES (?,?,?,?)'
+        ).run(
+          'only',
+          'only.html',
+          target.parentId,
+          JSON.stringify({
+            type: 'page',
+            name: 'only',
+            parentId: target.parentId,
+          })
+        );
+
+        await assert.rejects(
+          withClient(target, true, (client) =>
+            applyPlan(
+              db,
+              client,
+              new Map(),
+              25,
+              () => false,
+              Infinity,
+              false,
+              4,
+              undefined,
+              30_000,
+              Date.now,
+              [0, 0]
+            )
+          ),
+          new RegExp('HTTP ' + status)
+        );
+        // Waiting and asking again would not change the answer.
+        assert.equal(batches, 1);
+      });
+    }
   );
+}
 
-  await withCheckpoint(temporary, async (db) => {
-    db.prepare(
-      'INSERT INTO nodes (id,path,parent_id,attrs) VALUES (?,?,?,?)'
-    ).run(
-      'only',
-      'only.html',
-      target.parentId,
-      JSON.stringify({ type: 'page', name: 'only', parentId: target.parentId })
-    );
-
-    await assert.rejects(
-      withClient(target, true, (client) =>
-        applyPlan(
-          db,
-          client,
-          new Map(),
-          25,
-          () => false,
-          Infinity,
-          false,
-          4,
-          undefined,
-          30_000,
-          Date.now,
-          [0, 0]
-        )
-      ),
-      /HTTP 400/
-    );
-    // Waiting and asking again would not change the answer.
-    assert.equal(batches, 1);
+test('retries known transport failures without treating arbitrary type errors as transient', async () => {
+  assert.equal(transient(new TypeError('Invalid local input')), false);
+  assert.equal(transient(new HttpError('Rate limited', 429)), false);
+  let attempts = 0;
+  const result = await attempt('a test request', [0], async () => {
+    if (++attempts === 1)
+      throw new TypeError('fetch failed', {
+        cause: Object.assign(new Error('socket closed'), {
+          code: 'ECONNRESET',
+        }),
+      });
+    return 'ok';
   });
+  assert.equal(result, 'ok');
+  assert.equal(attempts, 2);
+  attempts = 0;
+  await assert.rejects(
+    attempt(
+      'a stopped request',
+      [0],
+      async () => {
+        attempts++;
+        throw new HttpError('Unavailable', 503);
+      },
+      () => true
+    ),
+    /Unavailable/
+  );
+  assert.equal(attempts, 1);
+  attempts = 0;
+  await assert.rejects(
+    attempt('an unavailable request', [0, 0], async () => {
+      attempts++;
+      throw new HttpError('Unavailable', 503);
+    }),
+    /Unavailable/
+  );
+  assert.equal(attempts, 3);
 });
 
 test('an attachment cut off mid-flight is resumed, not started over', async (t) => {
   const temporary = await withTemporary(t);
   const workspace = '/client/v1/workspaces/' + target.workspaceId;
-  const content = Buffer.from('x');
+  const content = Buffer.from('xyz');
   let posts = 0;
   let patches = 0;
   let heads = 0;
-  let stored = false;
+  let stored = Buffer.alloc(0);
+  let reads = 0;
 
   t.mock.method(globalThis, 'fetch', async (input: URL, options: RequestInit) =>
     serveOpening(input.pathname, () => {
@@ -928,33 +1008,52 @@ test('an attachment cut off mid-flight is resumed, not started over', async (t) 
       }
       if (method === 'PATCH') {
         patches++;
-        // The connection dies after the upload has been created.
-        if (patches === 1) return new Response(null, { status: 502 });
-        stored = true;
+        assert.equal(
+          new Headers(options.headers).get('upload-offset'),
+          String(stored.length)
+        );
+        assert(options.body instanceof Uint8Array);
+        assert.deepEqual(
+          Buffer.from(options.body),
+          content.subarray(stored.length)
+        );
+        if (patches === 1) {
+          stored = content.subarray(0, 1);
+          return new Response(null, { status: 502 });
+        }
+        stored = Buffer.concat([stored, options.body]);
         return new Response(null, {
           status: 204,
-          headers: { 'upload-offset': '1' },
+          headers: { 'upload-offset': String(stored.length) },
         });
       }
       if (method === 'HEAD') {
         heads++;
         return new Response(null, {
           status: 200,
-          headers: { 'upload-offset': '0', 'tus-resumable': '1.0.0' },
+          headers: {
+            'upload-offset': String(stored.length),
+            'tus-resumable': '1.0.0',
+          },
         });
       }
-      return stored
-        ? new Response(content)
-        : new Response(null, { status: 404 });
+      reads++;
+      if (stored.length !== content.length)
+        return new Response(null, { status: 404 });
+      if (reads === 2) return new Response(null, { status: 503 });
+      return new Response(stored);
     })
   );
 
   await withCheckpoint(temporary, async (db) => {
     db.prepare(
       'INSERT INTO files (id,owner,path,size,location,hash) VALUES (?,?,?,?,NULL,NULL)'
-    ).run('one', 'ownerid', 'one.png', 1);
+    ).run('one', 'ownerid', 'one.png', content.length);
     const archive = new Map([
-      ['one.png', { size: 1, stream: async () => Readable.from([content]) }],
+      [
+        'one.png',
+        { size: content.length, stream: async () => Readable.from([content]) },
+      ],
     ]);
 
     await withClient(target, true, (client) =>
@@ -983,6 +1082,8 @@ test('an attachment cut off mid-flight is resumed, not started over', async (t) 
     const row = db.prepare('SELECT hash FROM files WHERE id=?').get('one') as {
       hash: string | null;
     };
-    assert.ok(row.hash, 'the attachment should be recorded as sent');
+    assert.equal(row.hash, createHash('sha256').update(content).digest('hex'));
+    assert.deepEqual(stored, content);
+    assert.equal(reads, 3);
   });
 });
