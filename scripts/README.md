@@ -8,6 +8,8 @@ This folder contains a collection of one-time or utility scripts that support th
 
 - **Icons Generator (`/src/icons`)** - Generates icon files and metadata used in Colanode app.
 
+- **Workspace Invites (`/invite`)** - Adds everybody listed in a CSV to a workspace, after printing what it would do. See [docs/workspace-invite-csv.md](../docs/workspace-invite-csv.md).
+
 - **Seed Script (`/src/seed`)** - Automatically creates dummy data for testing or local development. This includes:
   - Creating user accounts
   - Generating sample workspaces
