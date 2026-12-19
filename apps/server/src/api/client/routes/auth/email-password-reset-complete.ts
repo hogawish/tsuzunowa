@@ -13,7 +13,7 @@ import {
   generatePasswordHash,
   verifyOtpCode,
 } from '@colanode/server/lib/accounts';
-import { config } from '@colanode/server/lib/config';
+import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 
 export const emailPasswordResetCompleteRoute: FastifyPluginCallbackZod = (
   instance,
@@ -43,32 +43,23 @@ export const emailPasswordResetCompleteRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      const account = await database
-        .selectFrom('accounts')
-        .selectAll()
-        .where('id', '=', accountId)
-        .executeTakeFirst();
-
-      const manual = config.account.verificationType === 'manual';
-      if (!account || (manual && account.status === AccountStatus.Pending)) {
-        return reply.code(400).send({
-          code: ApiErrorCode.AccountOtpInvalid,
-          message: 'Invalid or expired code. Please request a new code.',
-        });
-      }
-
       const password = await generatePasswordHash(input.password);
       const updatedAccount = await database
-        .updateTable('accounts')
-        .returningAll()
-        .set({
-          password,
-          ...(manual ? {} : { status: AccountStatus.Active }),
-          updated_at: new Date(),
-        })
-        .where('id', '=', accountId)
-        .$if(manual, (q) => q.where('status', '!=', AccountStatus.Pending))
-        .executeTakeFirst();
+        .transaction()
+        .execute(async (tx) => {
+          const manual = (await readAccountVerificationMode(tx)) === 'manual';
+          return tx
+            .updateTable('accounts')
+            .returningAll()
+            .set({
+              password,
+              ...(manual ? {} : { status: AccountStatus.Active }),
+              updated_at: new Date(),
+            })
+            .where('id', '=', accountId)
+            .$if(manual, (q) => q.where('status', '!=', AccountStatus.Pending))
+            .executeTakeFirst();
+        });
 
       if (!updatedAccount) {
         return reply.code(400).send({

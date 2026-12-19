@@ -60,7 +60,7 @@ export type EnrichmentDatabase = {
   }[];
 };
 
-async function discoverPathPrefix(origin: string) {
+export async function discoverPathPrefix(origin: string) {
   for (const path of ['/config', '/api/config']) {
     const response = await fetch(new URL(path, origin), {
       headers: { accept: 'application/json' },

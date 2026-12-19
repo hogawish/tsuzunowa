@@ -10,7 +10,7 @@ import {
   syncAccountMemberNames,
 } from '@colanode/server/lib/accounts';
 import { canDelegateManagement } from '@colanode/server/lib/agent-management';
-import { config } from '@colanode/server/lib/config';
+import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 import { accountIdSchema } from '@colanode/server/lib/config/administration';
 import { eventBus } from '@colanode/server/lib/event-bus';
 
@@ -60,9 +60,9 @@ export const accountApprovalRoutes: FastifyPluginCallbackZod = (
     { schema: { querystring: cursor } },
     async (request, reply) => {
       const result = await database.transaction().execute(async (tx) => {
+        const enabled = (await readAccountVerificationMode(tx)) === 'manual';
         if (!(await canDelegateManagement(tx, request.account.id, null)))
           return null;
-        const enabled = config.account.verificationType === 'manual';
         if (!enabled) return { enabled, count: 0, items: [], nextCursor: null };
         const query = awaitingApproval(tx);
         const total = await query
@@ -168,10 +168,10 @@ export const accountApprovalRoutes: FastifyPluginCallbackZod = (
       const actor = request.account.id;
       const accountId = request.params.accountId;
       const outcome = await database.transaction().execute(async (tx) => {
+        const mode = await readAccountVerificationMode(tx);
         if (!(await canDelegateManagement(tx, actor, null)))
           return { type: 'denied' } as const;
-        if (config.account.verificationType !== 'manual')
-          return { type: 'unavailable' } as const;
+        if (mode !== 'manual') return { type: 'unavailable' } as const;
         const target = await tx
           .selectFrom('accounts')
           .selectAll()

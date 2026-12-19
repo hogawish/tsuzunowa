@@ -10,7 +10,9 @@
     "generate:icons": "tsx src/icons/index.ts",
     "seed": "tsx src/seed/index.ts",
     "notion:bulk": "tsx notion-bulk/cli.ts",
-    "test:notion-bulk": "tsx --test \"notion-bulk/*.test.ts\""
+    "test:notion-bulk": "tsx --test \"notion-bulk/*.test.ts\"",
+    "invite": "tsx invite/cli.ts",
+    "test:invite": "tsx --test \"invite/*.test.ts\""
   },
   "devDependencies": {
     "@colanode/core": "*",

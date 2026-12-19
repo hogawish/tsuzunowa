@@ -144,17 +144,16 @@ export async function harvestRows({
   resume?: RowsFile;
   save?: (file: RowsFile) => Promise<void>;
 }): Promise<RowsFile> {
-  const requestedIds = new Set(databases);
+  // Every database already read is kept, not just the ones this run asks
+  // about. Each run asks about a different set, and dropping the rest would
+  // throw away the reading the earlier runs paid for.
   const result: RowsFile = {
     format: 1,
     fetchedAt: new Date().toISOString(),
-    databases: Object.fromEntries(
-      Object.entries(resume?.databases ?? {}).filter(([id]) =>
-        requestedIds.has(id)
-      )
-    ),
-    missing: [],
+    databases: { ...(resume?.databases ?? {}) },
+    missing: [...(resume?.missing ?? [])].sort(),
   };
+  const unreadable = new Set(result.missing);
   const ask = (url: string, body?: unknown) =>
     readNotion(
       () =>
@@ -256,8 +255,11 @@ export async function harvestRows({
       if (!cursor) break;
       cursors.add(cursor);
     }
-    if (readable) result.databases[database] = { fields: { ...fields }, rows };
-    else result.missing.push(database);
+    if (readable) {
+      result.databases[database] = { fields: { ...fields }, rows };
+      unreadable.delete(database);
+    } else unreadable.add(database);
+    result.missing = [...unreadable].sort();
     // Publish only complete databases. An interrupted pagination is fetched
     // again from its first page without replacing already completed results.
     result.fetchedAt = new Date().toISOString();

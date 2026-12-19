@@ -30,6 +30,9 @@ jobs:
       - name: Ensure main ref is available
         run: git fetch origin main --depth=1
 
+      - name: Test paired backup and restore with synthetic Docker data
+        run: python3 hosting/backup/test_backup.py
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -41,6 +44,9 @@ jobs:
 
       - name: Test bulk Notion ZIP migration
         run: npm run test:notion-bulk -w @colanode/scripts
+
+      - name: Test workspace invites
+        run: npm run test:invite -w @colanode/scripts
 
       # Turbo compares this PR against main and runs test tasks only for affected packages.
       # `--watch false` prevents web Vitest from staying in interactive watch mode.

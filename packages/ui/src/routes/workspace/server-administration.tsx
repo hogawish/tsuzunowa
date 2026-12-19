@@ -1,5 +1,6 @@
 import { createRoute, redirect } from '@tanstack/react-router';
 
+import { AccountVerificationSettings } from '@colanode/ui/components/accounts/account-verification-settings';
 import { AccountApprovals } from '@colanode/ui/components/accounts/account-approvals';
 import {
   ServerAgentKeys,
@@ -47,6 +48,7 @@ const ServerAdministration = () => {
         <h2 className="text-2xl font-semibold">Server administration</h2>
         {allowed ? (
           <>
+            <AccountVerificationSettings accountId={accountId} />
             <AccountApprovals accountId={accountId} />
             <ServerAgentKeys accountId={accountId} />
             <AdminManagementKeys

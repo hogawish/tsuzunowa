@@ -12,7 +12,7 @@ import {
   buildLoginSuccessOutput,
   verifyOtpCode,
 } from '@colanode/server/lib/accounts';
-import { config } from '@colanode/server/lib/config';
+import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 
 export const emailVerifyRoute: FastifyPluginCallbackZod = (
   instance,
@@ -32,7 +32,7 @@ export const emailVerifyRoute: FastifyPluginCallbackZod = (
       },
     },
     handler: async (request, reply) => {
-      if (config.account.verificationType === 'manual') {
+      if ((await readAccountVerificationMode()) === 'manual') {
         return reply.code(400).send({
           code: ApiErrorCode.AccountPendingVerification,
           message: 'Manual account approval is required.',
@@ -49,15 +49,23 @@ export const emailVerifyRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      const account = await database
-        .updateTable('accounts')
-        .returningAll()
-        .set({
-          status: AccountStatus.Active,
-        })
-        .where('id', '=', accountId)
-        .executeTakeFirst();
-
+      const result = await database.transaction().execute(async (tx) => {
+        if ((await readAccountVerificationMode(tx)) === 'manual')
+          return { manual: true } as const;
+        const account = await tx
+          .updateTable('accounts')
+          .returningAll()
+          .set({ status: AccountStatus.Active })
+          .where('id', '=', accountId)
+          .executeTakeFirst();
+        return { manual: false, account } as const;
+      });
+      if (result.manual)
+        return reply.code(400).send({
+          code: ApiErrorCode.AccountPendingVerification,
+          message: 'Manual account approval is required.',
+        });
+      const account = result.account;
       if (!account) {
         return reply.code(404).send({
           code: ApiErrorCode.AccountNotFound,
