@@ -47,6 +47,7 @@ export * from './apps/tab-delete';
 export * from './nodes/node-delete';
 export * from './nodes/node-create';
 export * from './nodes/node-update';
+export * from './nodes/node-move';
 export * from './nodes/page-share';
 export * from './nodes/record-field-set';
 

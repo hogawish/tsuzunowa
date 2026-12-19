@@ -1,16 +1,88 @@
 import { sql } from 'kysely';
 
-import { getNodeModel, type NotionRepairFollowupInput } from '@colanode/core';
+import {
+  extractNodeName,
+  getNodeModel,
+  type NotionRepairFollowupInput,
+} from '@colanode/core';
+import { database } from '@colanode/server/data/database';
+import type { AccountContext } from '@colanode/server/types/api';
 
 import {
   persistRepairAttributes,
   readRepairNode,
+  readRepairUser,
   repairConflict,
   repairUnavailable,
   sameRepairAccess,
   type RepairContext,
   type RepairPreview,
 } from './notion-repair-context';
+
+export async function listMoveDestinations(
+  workspaceId: string,
+  account: AccountContext,
+  nodeId: string,
+  parentId: string,
+  cursor?: string
+) {
+  return database
+    .transaction()
+    .setIsolationLevel('repeatable read')
+    .setAccessMode('read only')
+    .execute(async (trx) => {
+      const user = await readRepairUser(trx, workspaceId, account, false);
+      if (!user) throw repairUnavailable();
+      const ctx = { trx, user, lock: false };
+      const source = await readRepairNode(ctx, nodeId);
+      const target = await readRepairNode(ctx, parentId);
+      if (
+        (source.node.type !== 'page' && source.node.type !== 'database') ||
+        !['space', 'page', 'folder'].includes(target.node.type) ||
+        !hasConsistentPath(source.tree) ||
+        !hasConsistentPath(target.tree) ||
+        source.row.root_id !== target.row.root_id ||
+        target.tree.some((node) => node.id === nodeId)
+      )
+        throw repairUnavailable();
+      const model = getNodeModel(source.node.type);
+      const next = { ...source.node, parentId };
+      if (
+        !model.canUpdateAttributes({
+          user,
+          tree: source.nodes,
+          node: source.node,
+          attributes: next,
+        }) ||
+        !model.canCreate({ user, tree: target.nodes, attributes: next })
+      )
+        throw repairUnavailable();
+      // Page and folder children inherit the checked parent's editing grant.
+      // Exclude published nodes and the moving branch before pagination.
+      const pageSize = 40;
+      const rows = await trx
+        .selectFrom('nodes')
+        .select(['id', 'type', 'attributes'])
+        .where('workspace_id', '=', workspaceId)
+        .where('root_id', '=', source.row.root_id)
+        .where('parent_id', '=', parentId)
+        .where('type', 'in', ['page', 'folder'])
+        .where('id', '!=', nodeId)
+        .where('id', '>', cursor ?? '')
+        .where(sql<boolean>`coalesce(attributes->>'publicationId', '') = ''`)
+        .orderBy('id')
+        .limit(pageSize + 1)
+        .execute();
+      return {
+        items: rows.slice(0, pageSize).map((row) => ({
+          id: row.id,
+          kind: row.type === 'page' ? ('page' as const) : ('folder' as const),
+          name: extractNodeName(row.attributes),
+        })),
+        nextCursor: rows.length > pageSize ? rows[pageSize - 1]!.id : null,
+      };
+    });
+}
 
 export async function previewParentRepair(
   ctx: RepairContext,

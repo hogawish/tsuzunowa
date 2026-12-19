@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowUp,
   EyeOff,
+  FolderInput,
   GripVertical,
   Pencil,
   Trash2,
@@ -15,6 +16,7 @@ import type { LocalNode } from '@colanode/client/types';
 import { extractNodeRole, hasNodeRole } from '@colanode/core';
 import { useSidebarSpace } from '@colanode/ui/components/layouts/sidebars/use-sidebar-space';
 import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
 import { PageUpdateDialog } from '@colanode/ui/components/pages/page-update-dialog';
 import {
   ContextMenu,
@@ -42,6 +44,7 @@ export const SidebarNodeActions = ({
   const name = 'name' in node ? node.name : 'item';
   const [over, setOver] = useState<'before' | 'after' | null>(null);
   const [rename, setRename] = useState(false);
+  const [move, setMove] = useState(false);
   const [remove, setRemove] = useState(false);
   const [busy, setBusy] = useState(false);
   const space = useSidebarSpace(node.rootId);
@@ -183,6 +186,15 @@ export const SidebarNodeActions = ({
             <ArrowDown className="size-4" />
             Move down
           </ContextMenuItem>
+          {(node.type === 'page' || node.type === 'database') &&
+            !node.publicationId && (
+              <ContextMenuItem
+                disabled={!canEdit || busy}
+                onSelect={() => setMove(true)}
+              >
+                <FolderInput className="size-4" /> Move to…
+              </ContextMenuItem>
+            )}
           {visibility && (
             <>
               <ContextMenuSeparator />
@@ -225,6 +237,9 @@ export const SidebarNodeActions = ({
           )}
         </ContextMenuContent>
       </ContextMenu>
+      {move && (node.type === 'page' || node.type === 'database') && (
+        <NodeMoveDialog node={node} onClose={() => setMove(false)} />
+      )}
       {node.type === 'page' && role && (
         <PageUpdateDialog
           page={node}

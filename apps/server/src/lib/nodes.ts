@@ -579,6 +579,12 @@ const tryUpdateNodeFromMutation = async (
   if (!(await canWriteNodeAttributes(workspace.id, attributes))) {
     return { type: 'success', output: MutationStatus.FORBIDDEN };
   }
+  // Parent changes must use the authorized subtree move transaction.
+  if (
+    ('parentId' in attributes ? attributes.parentId : null) !== node.parent_id
+  ) {
+    return { type: 'success', output: MutationStatus.FORBIDDEN };
+  }
   const attributesJson = JSON.stringify(attributes);
 
   const canUpdateNodeContext: CanUpdateAttributesContext = {

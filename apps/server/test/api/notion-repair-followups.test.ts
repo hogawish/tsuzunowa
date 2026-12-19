@@ -4,6 +4,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   generateId,
   IdType,
+  MutationStatus,
+  getNodeModel,
   notionRepairFollowupResultSchema,
   richTextContentSchema,
   type Block,
@@ -11,11 +13,13 @@ import {
   type NotionRepairFollowupInput,
   type RichTextContent,
 } from '@colanode/core';
+import { encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { createDocument } from '@colanode/server/lib/documents';
 import {
   createNode,
   fetchNodeTree,
+  fetchNodeUpdates,
   persistNodeCreation,
   updateNode,
 } from '@colanode/server/lib/nodes';
@@ -114,6 +118,8 @@ async function fixture() {
     saved,
     snapshot,
     makeBody,
+    base,
+    token,
   };
 }
 
@@ -411,6 +417,194 @@ describe('Notion ZIP follow-up repairs', () => {
     });
     expect(await f.apply(candidate, plan.approval)).toBe('already-applied');
     expect(await f.saved(page)).toEqual(after);
+  });
+
+  it('moves a database to its Space without changing its rows, view, relation or attachment', async () => {
+    const f = await fixture();
+    const wrapper = await f.node(IdType.Page, {
+      type: 'page',
+      parentId: f.rootId,
+      name: 'Notion import',
+    });
+    const related = await f.node(IdType.Database, {
+      type: 'database',
+      parentId: f.rootId,
+      name: 'Related',
+      fields: {},
+    });
+    const fieldId = generateId(IdType.Field);
+    const db = await f.node(IdType.Database, {
+      type: 'database',
+      parentId: wrapper,
+      name: 'Tasks',
+      fields: {
+        [fieldId]: {
+          id: fieldId,
+          type: 'relation',
+          name: 'Related',
+          index: 'a0',
+          databaseId: related,
+        },
+      },
+    });
+    const row = await f.node(IdType.Record, {
+      type: 'record',
+      parentId: db,
+      databaseId: db,
+      name: 'Row',
+      fields: {},
+    });
+    const view = await f.node(IdType.DatabaseView, {
+      type: 'database_view',
+      parentId: db,
+      layout: 'table',
+      name: 'Default',
+      index: 'a0',
+      recordIds: [row],
+    });
+    const referencePage = await f.node(IdType.Page, {
+      type: 'page',
+      parentId: f.rootId,
+      name: 'Linked tasks',
+    });
+    await f.makeBody(referencePage, [
+      {
+        type: 'database',
+        id: generateId(IdType.Block),
+        parentId: referencePage,
+        index: 'a0',
+        attrs: {
+          id: db,
+          inline: true,
+          sourceDatabaseId: db,
+          sourceViewId: view,
+        },
+      },
+    ]);
+    const file = await createFileNode({ ...f, parentId: row, size: 10 });
+    await f.makeBody(row, [
+      paragraph(row, 'Retained record body'),
+      {
+        type: 'file',
+        id: generateId(IdType.Block),
+        parentId: row,
+        index: 'a1',
+        attrs: { id: file },
+      },
+    ]);
+    const before = await f.saved(db);
+    const childrenBefore = await Promise.all(
+      [row, view, file, related, wrapper].map(f.saved)
+    );
+    const bodyBefore = await f.document(row);
+    const referenceBefore = await f.document(referencePage);
+    const candidate = {
+      kind: 'parent',
+      nodeId: db,
+      originalParentId: wrapper,
+      parentId: f.rootId,
+    } as const;
+
+    // An old or crafted generic update cannot bypass the move authorization
+    // and leave descendant paths pointing to the old wrapper.
+    const ydoc = new YDoc();
+    for (const update of await fetchNodeUpdates(db))
+      ydoc.applyUpdate(update.data);
+    const delta = ydoc.update(getNodeModel('database').attributesSchema, {
+      ...before.attributes,
+      parentId: f.rootId,
+    });
+    expect(delta).not.toBeNull();
+    const createdAt = new Date().toISOString();
+    const rejected = await app.inject({
+      method: 'POST',
+      url: f.base + '/mutations',
+      headers: buildAuthHeader(f.token),
+      payload: {
+        mutations: [
+          {
+            type: 'node.update',
+            id: generateId(IdType.Mutation),
+            createdAt,
+            data: {
+              nodeId: db,
+              updateId: generateId(IdType.Update),
+              createdAt,
+              data: encodeState(delta!),
+            },
+          },
+        ],
+      },
+    });
+    expect(rejected.statusCode).toBe(200);
+    expect(rejected.json().results[0].status).toBe(MutationStatus.FORBIDDEN);
+    expect(await f.saved(db)).toEqual(before);
+
+    const preview = await f.preview(candidate);
+    expect(preview.status).toBe('ready');
+    expect(await f.apply(candidate, preview.approval)).toBe('applied');
+    expect((await f.saved(db)).parent_id).toBe(f.rootId);
+    expect((await f.saved(db)).attributes).toEqual({
+      ...before.attributes,
+      parentId: f.rootId,
+    });
+    expect(
+      await Promise.all([row, view, file, related, wrapper].map(f.saved))
+    ).toEqual(childrenBefore);
+    expect(await f.document(row)).toEqual(bodyBefore);
+    expect(await f.document(referencePage)).toEqual(referenceBefore);
+    expect((await fetchNodeTree(file)).map((n) => n.id)).toEqual([
+      f.rootId,
+      db,
+      row,
+      file,
+    ]);
+    expect(await f.apply(candidate, preview.approval)).toBe('already-applied');
+    expect((await f.snapshot(row)).statusCode).toBe(200);
+  });
+
+  it('lists eligible same-Space destinations and rejects stale move approvals after a return move', async () => {
+    const { f, oldParent, target, page, existingChild, candidate } =
+      await parentRepairFixture();
+    const list = (parentId: string) =>
+      app.inject({
+        method: 'GET',
+        url: f.base + '/notion-repairs/followup/move-destinations',
+        query: { nodeId: page, parentId },
+        headers: buildAuthHeader(f.token),
+      });
+    const root = await list(f.rootId);
+    expect(root.statusCode, root.body).toBe(200);
+    expect(root.json().items.map((item: { id: string }) => item.id)).toEqual(
+      expect.arrayContaining([oldParent, target])
+    );
+    const original = await list(oldParent);
+    expect(original.statusCode, original.body).toBe(200);
+    expect(original.json().items).toEqual([]);
+    expect((await list(page)).statusCode).toBe(403);
+    expect((await list(existingChild)).statusCode).toBe(403);
+    const otherRoot = await createSpaceNode(f);
+    expect((await list(otherRoot)).statusCode).toBe(403);
+
+    const first = await f.preview(candidate);
+    expect(await f.apply(candidate, first.approval)).toBe('applied');
+    const back = {
+      ...candidate,
+      originalParentId: target,
+      parentId: oldParent,
+    };
+    const reverse = await f.preview(back);
+    expect(await f.apply(back, reverse.approval)).toBe('applied');
+    const before = await f.saved(page);
+    const stale = await f.send('apply', {
+      candidate,
+      approval: first.approval,
+    });
+    expect(stale.statusCode).toBe(409);
+    expect(await f.saved(page)).toEqual(before);
+    expect((await fetchNodeTree(existingChild)).map((node) => node.id)).toEqual(
+      [f.rootId, oldParent, page, existingChild]
+    );
   });
 
   it('requires a fresh parent preview when a child commits before a waiting move', async () => {
