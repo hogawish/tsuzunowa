@@ -49,6 +49,24 @@ export function notionId(value: string) {
     .toLowerCase();
 }
 
+/**
+ * The Notion ids folded into an exported name, outermost first, without the
+ * trailing one notionId returns.
+ *
+ * Notion writes a sub page beside the page that owns it. When the resulting
+ * path would be too long it stops nesting and folds the owners into the
+ * file's own name instead, as "Owner <id>_Child <id>.csv". An owner named
+ * that way has no file of its own, so anything reading only the trailing id
+ * cannot see that it exists - and a walk up the parents stops dead at it,
+ * taking every descendant with it.
+ */
+export function notionFoldedIds(value: string) {
+  const ids = [
+    ...value.matchAll(/(?:^|[-\s\x2F_])([0-9a-f]{32})(?=_|$)/gi),
+  ].map((match) => match[1]!.toLowerCase());
+  return ids.slice(0, -1);
+}
+
 // Archive paths never become filesystem paths. Reject aliases before unzip so
 // traversal, duplicate names and oversized entries cannot bypass the preview.
 export const archivePath = (path: string) => {

@@ -27,7 +27,7 @@ export const dashed = (id: string) =>
 
 export const plain = (id: string) => id.replaceAll('-', '').toLowerCase();
 
-export type NotionKind = 'page' | 'database';
+export type NotionKind = 'page' | 'database' | 'unknown';
 
 type Parent =
   | { type: 'page_id'; page_id: string }
@@ -118,27 +118,39 @@ export async function harvestParents({
       onProgress?.(++done, items.length);
       continue;
     }
-    const path = item.kind === 'database' ? 'databases' : 'pages';
-    const url = `https://api.notion.com/v1/${path}/${dashed(item.id)}`;
-    let response;
-    try {
-      response = await readNotion(
-        () =>
-          fetcher(url, {
-            headers,
-            redirect: 'error',
-            signal: AbortSignal.timeout(30_000),
-          }),
-        item.id,
-        spacingMs
+    // An id folded into another item's name has no file, so nothing says
+    // whether it is a page or a database. Ask as a page, and if Notion has
+    // no such page, ask again as a database before giving up on it.
+    const routes =
+      item.kind === 'unknown'
+        ? (['pages', 'databases'] as const)
+        : item.kind === 'database'
+          ? (['databases'] as const)
+          : (['pages'] as const);
+    let placed;
+    for (const path of routes) {
+      const url = `https://api.notion.com/v1/${path}/${dashed(item.id)}`;
+      let response;
+      try {
+        response = await readNotion(
+          () =>
+            fetcher(url, {
+              headers,
+              redirect: 'error',
+              signal: AbortSignal.timeout(30_000),
+            }),
+          item.id,
+          spacingMs
+        );
+      } catch (error) {
+        if (save && unsaved) await save(file());
+        throw error;
+      }
+      placed = parentOf(
+        (response.body as { parent?: Parent } | undefined)?.parent
       );
-    } catch (error) {
-      if (save && unsaved) await save(file());
-      throw error;
+      if (placed !== undefined) break;
     }
-    const placed = parentOf(
-      (response.body as { parent?: Parent } | undefined)?.parent
-    );
     if (placed === undefined) missing.push(item.id);
     else parents[item.id] = placed;
     answered.add(item.id);

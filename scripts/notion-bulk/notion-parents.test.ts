@@ -5,6 +5,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { saveHarvestCheckpoint } from './checkpoint';
 
+import {
+  notionFoldedIds,
+  notionId,
+} from '../../packages/ui/src/lib/notion-import-html';
+
 import { harvestParents, resolveParents, type Fetcher } from './notion-parents';
 
 const id = (digit: string) => digit.repeat(32);
@@ -184,4 +189,77 @@ test('harvest checkpoint replacement keeps the previous valid file on failure', 
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+test('an owner folded into another name is asked about, as a page then a database', async () => {
+  // Notion folds owners into a child's file name when the path grows long:
+  // "Owner <id>_Child <id>.csv". The owner has no file, so only the name
+  // says it exists.
+  const owner = 'a'.repeat(32);
+  const child = 'b'.repeat(32);
+  const stemmed = `Untitled ${owner}_CutList ${child}`;
+  assert.deepEqual(notionFoldedIds(stemmed), [owner]);
+  assert.equal(notionId(stemmed), child);
+
+  const asked: string[] = [];
+  const harvested = await harvestParents({
+    items: [{ id: owner, kind: 'unknown' }],
+    token: 'token',
+    spacingMs: 0,
+    fetcher: (async (url: string) => {
+      asked.push(new URL(url).pathname);
+      // Notion has no page by that id; it is a database.
+      if (url.includes('/pages/'))
+        return {
+          status: 404,
+          headers: { get: () => null },
+          json: async () => ({}),
+        };
+      return {
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({
+          parent: { type: 'page_id', page_id: 'c'.repeat(32) },
+        }),
+      };
+    }) as never,
+  });
+
+  assert.deepEqual(
+    asked.map((path) => path.split('/')[2]),
+    ['pages', 'databases'],
+    'the page is tried first, the database only when there is no page'
+  );
+  assert.deepEqual(harvested.parents[owner], {
+    parent: 'c'.repeat(32),
+    kind: 'page',
+  });
+  assert.deepEqual(harvested.missing, []);
+});
+
+test('an item whose kind is known is asked about once', async () => {
+  const asked: string[] = [];
+  await harvestParents({
+    items: [{ id: 'd'.repeat(32), kind: 'page' }],
+    token: 'token',
+    spacingMs: 0,
+    fetcher: (async (url: string) => {
+      asked.push(url);
+      return {
+        status: 404,
+        headers: { get: () => null },
+        json: async () => ({}),
+      };
+    }) as never,
+  });
+  assert.equal(
+    asked.length,
+    1,
+    'a known page is not also looked up as a database'
+  );
+});
+
+test('a name with one id folds nothing', () => {
+  assert.deepEqual(notionFoldedIds(`Page ${'e'.repeat(32)}`), []);
+  assert.deepEqual(notionFoldedIds('No id at all'), []);
 });

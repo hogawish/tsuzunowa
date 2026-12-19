@@ -36,7 +36,11 @@ import {
   type ApplyProgress,
 } from './transfer';
 import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
-import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
+import {
+  notionFoldedIds,
+  notionId,
+  stem,
+} from '../../packages/ui/src/lib/notion-import-html';
 
 const id = z.string().regex(/^[a-z0-9]+$/);
 const duration = (ms: number) => {
@@ -515,6 +519,11 @@ async function main() {
       for (const row of rows) {
         if (row.parent_id !== summary!.rootId && !unresolved.has(row.path))
           continue;
+        // The owners folded into this name have no row of their own, and
+        // without them a walk up the parents ends at the first one.
+        for (const owner of notionFoldedIds(stem(row.path)))
+          if (!items.has(owner))
+            items.set(owner, { id: owner, kind: 'unknown' });
         const id = notionId(stem(row.path));
         if (!id || items.has(id)) continue;
         const kind: NotionKind =
