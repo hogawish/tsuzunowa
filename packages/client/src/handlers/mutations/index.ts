@@ -5,6 +5,7 @@ import { AppService } from '@colanode/client/services';
 import { AccountLogoutMutationHandler } from './accounts/account-logout';
 import { AccountPasswordChangeMutationHandler } from './accounts/account-password-change';
 import { AccountUpdateMutationHandler } from './accounts/account-update';
+import { AgentKeyMutationHandler } from './accounts/agent-key';
 import {
   PageInvitationAcceptHandler,
   SpaceInvitationAcceptHandler,
@@ -112,6 +113,7 @@ export const buildMutationHandlerMap = (
     'space.child.reorder': new SpaceChildReorderMutationHandler(app),
     'account.update': new AccountUpdateMutationHandler(app),
     'account.password.change': new AccountPasswordChangeMutationHandler(app),
+    'agent.key': new AgentKeyMutationHandler(app),
     'workspace.creation-grant': new WorkspaceCreationGrantMutationHandler(app),
     'workspace.space-creation-policy.set':
       new SpaceCreationPolicyMutationHandler(app),
