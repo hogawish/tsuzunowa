@@ -39,7 +39,7 @@ export const agentMembershipDelegationRoutes: FastifyPluginCallbackZod = (
           sql<boolean>`d.enabled AND d.membership_version=coalesce(e.version,0)`.as(
             'enabled'
           ),
-          'd.private_space_ids',
+          'd.managed_space_ids',
           'd.changed_by',
           'd.changed_at',
           'a.name as account_name',
@@ -51,7 +51,7 @@ export const agentMembershipDelegationRoutes: FastifyPluginCallbackZod = (
     return result ?? reply.code(403).send(denied);
   });
   instance.get(
-    '/private-spaces/:workspaceId',
+    '/managed-spaces/:workspaceId',
     { schema: { params: z.object({ workspaceId: agentId }) } },
     async (request, reply) => {
       const result = await database.transaction().execute(async (tx) => {
@@ -66,8 +66,7 @@ export const agentMembershipDelegationRoutes: FastifyPluginCallbackZod = (
           .orderBy('id')
           .execute();
         return rows.flatMap((row) =>
-          row.attributes.type === 'space' &&
-          row.attributes.visibility !== 'public'
+          row.attributes.type === 'space'
             ? [{ id: row.id, name: row.attributes.name }]
             : []
         );
@@ -113,12 +112,12 @@ export const agentMembershipDelegationRoutes: FastifyPluginCallbackZod = (
           accountId: agentId,
           workspaceId: agentId,
           enabled: z.boolean(),
-          privateSpaceIds: z.array(agentId).max(100).optional(),
+          managedSpaceIds: z.array(agentId).max(100).optional(),
         }),
       },
     },
     async (request, reply) => {
-      const { accountId, workspaceId, enabled, privateSpaceIds } = request.body;
+      const { accountId, workspaceId, enabled, managedSpaceIds } = request.body;
       const result = await database.transaction().execute(async (tx) => {
         if (!(await canDelegateManagement(tx, request.account.id, null)))
           return null;
@@ -140,9 +139,9 @@ export const agentMembershipDelegationRoutes: FastifyPluginCallbackZod = (
           member?.membership_version ?? previous?.membership_version ?? 0;
         const ids = enabled
           ? [
-              ...new Set(privateSpaceIds ?? previous?.private_space_ids ?? []),
+              ...new Set(managedSpaceIds ?? previous?.managed_space_ids ?? []),
             ].sort()
-          : (previous?.private_space_ids ?? []);
+          : (previous?.managed_space_ids ?? []);
         if (enabled && ids.length) {
           const spaces = await tx
             .selectFrom('nodes')
@@ -155,18 +154,14 @@ export const agentMembershipDelegationRoutes: FastifyPluginCallbackZod = (
             .execute();
           if (
             spaces.length !== ids.length ||
-            spaces.some(
-              (space) =>
-                space.attributes.type !== 'space' ||
-                space.attributes.visibility === 'public'
-            )
+            spaces.some((space) => space.attributes.type !== 'space')
           )
             return null;
         }
         if (
           previous?.enabled === enabled &&
           previous.membership_version === version &&
-          JSON.stringify(previous.private_space_ids) === JSON.stringify(ids)
+          JSON.stringify(previous.managed_space_ids) === JSON.stringify(ids)
         )
           return previous;
         const change = {
@@ -175,7 +170,7 @@ export const agentMembershipDelegationRoutes: FastifyPluginCallbackZod = (
           enabled,
           grant_id: randomUUID(),
           membership_version: version,
-          private_space_ids: ids,
+          managed_space_ids: ids,
           changed_by: request.account.id,
           changed_at: new Date(),
         };
@@ -194,7 +189,7 @@ export const agentMembershipDelegationRoutes: FastifyPluginCallbackZod = (
                     '!=',
                     version
                   ),
-                  sql<boolean>`agent_membership_delegations.private_space_ids IS DISTINCT FROM excluded.private_space_ids`,
+                  sql<boolean>`agent_membership_delegations.managed_space_ids IS DISTINCT FROM excluded.managed_space_ids`,
                 ])
               )
           )

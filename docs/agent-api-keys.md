@@ -68,8 +68,8 @@ member metadata and supported Workspace and direct Space role administration
 within that Workspace. It does not grant server account approval, access-key
 administration, or content operations. Self, owner and Workspace administrator
 role protections apply, and direct Space changes preserve an administrator.
-Private Space ACLs and their membership metadata require either the manager's
-current direct Space-admin authority or an explicit private-Space selection by
+All Space ACLs and their membership metadata require either the manager's
+current direct Space-admin authority or an explicit Space selection by
 the server operator in the delegation form. This independent selection grants
 membership administration only. It does not grant the manager content access.
 It also limits restoration of a removed membership where retained direct,

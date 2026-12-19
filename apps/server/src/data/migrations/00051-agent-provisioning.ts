@@ -38,7 +38,7 @@ export const agentProvisioning: Migration = {
       .addColumn('enabled', 'boolean', (c) => c.notNull())
       .addColumn('grant_id', 'uuid', (c) => c.notNull())
       .addColumn('membership_version', 'integer', (c) => c.notNull())
-      .addColumn('private_space_ids', sql`text[]`, (c) =>
+      .addColumn('managed_space_ids', sql`text[]`, (c) =>
         c.notNull().defaultTo(sql`ARRAY[]::text[]`)
       )
       .addColumn('changed_by', 'varchar(30)', (c) => c.notNull())

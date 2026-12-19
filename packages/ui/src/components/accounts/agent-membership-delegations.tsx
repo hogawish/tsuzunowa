@@ -12,7 +12,7 @@ export const AgentMembershipDelegations = ({
   const [email, setEmail] = useState('');
   const [search, setSearch] = useState('');
   const [workspaceId, setWorkspaceId] = useState('');
-  const [privateIds, setPrivateIds] = useState<string[]>([]);
+  const [managedIds, setManagedIds] = useState<string[]>([]);
   const [message, setMessage] = useState<string>();
   const [error, setError] = useState<string>();
   const { mutate, isPending } = useMutation();
@@ -40,24 +40,24 @@ export const AgentMembershipDelegations = ({
   const selected = memberships.find(
     (member) => member.workspace_id === workspaceId
   );
-  const privateQuery = useQuery(
+  const managedQuery = useQuery(
     {
       type: 'agent.keys',
-      operation: 'membership-private-spaces',
+      operation: 'membership-managed-spaces',
       accountId,
       workspaceId,
     },
     { enabled: !!selected, retry: false }
   );
-  const privateSpaces =
-    privateQuery.data?.operation === 'membership-private-spaces'
-      ? privateQuery.data.spaces
+  const managedSpaces =
+    managedQuery.data?.operation === 'membership-managed-spaces'
+      ? managedQuery.data.spaces
       : [];
   const change = (
     target: string,
     workspace: string,
     enabled: boolean,
-    privateSpaceIds?: string[]
+    managedSpaceIds?: string[]
   ) => {
     setMessage(undefined);
     setError(undefined);
@@ -69,7 +69,7 @@ export const AgentMembershipDelegations = ({
         targetAccountId: target,
         workspaceId: workspace,
         enabled,
-        privateSpaceIds,
+        managedSpaceIds,
       },
       onSuccess: () => {
         setMessage(
@@ -95,7 +95,7 @@ export const AgentMembershipDelegations = ({
         onSubmit={(event) => {
           event.preventDefault();
           setWorkspaceId('');
-          setPrivateIds([]);
+          setManagedIds([]);
           setSearch(email.trim());
         }}
       >
@@ -109,7 +109,7 @@ export const AgentMembershipDelegations = ({
               setEmail(event.target.value);
               setSearch('');
               setWorkspaceId('');
-              setPrivateIds([]);
+              setManagedIds([]);
             }}
           />
         </label>
@@ -133,12 +133,12 @@ export const AgentMembershipDelegations = ({
               onChange={(event) => {
                 const id = event.target.value;
                 setWorkspaceId(id);
-                setPrivateIds(
+                setManagedIds(
                   grants.find(
                     (grant) =>
                       grant.account_id === memberships[0]?.account_id &&
                       grant.workspace_id === id
-                  )?.private_space_ids ?? []
+                  )?.managed_space_ids ?? []
                 );
               }}
               className="block rounded border bg-background p-2 text-sm"
@@ -154,32 +154,32 @@ export const AgentMembershipDelegations = ({
           {selected && (
             <fieldset className="space-y-2 rounded border p-3">
               <legend className="text-sm font-medium">
-                Private Space management
+                Space membership management
               </legend>
               <p className="text-xs text-muted-foreground">
-                The manager can administer a private Space only with direct
-                Space admin rights or an explicit selection here. Selected
-                Spaces do not grant content access to the manager.
+                The manager can administer a Space only with direct Space admin
+                rights or an explicit selection here. Selected Spaces do not
+                grant content access to the manager.
               </p>
-              {privateQuery.isFetching && (
-                <p className="text-sm">Loading private Spaces…</p>
+              {managedQuery.isFetching && (
+                <p className="text-sm">Loading Spaces…</p>
               )}
-              {privateQuery.isError && (
-                <p role="alert">Could not load private Spaces.</p>
+              {managedQuery.isError && (
+                <p role="alert">Could not load Spaces.</p>
               )}
-              {privateQuery.isSuccess && privateSpaces.length === 0 && (
-                <p className="text-sm">No private Spaces.</p>
+              {managedQuery.isSuccess && managedSpaces.length === 0 && (
+                <p className="text-sm">No Spaces.</p>
               )}
-              {privateSpaces.map((space) => (
+              {managedSpaces.map((space) => (
                 <label
                   className="flex gap-2 items-center text-sm"
                   key={space.id}
                 >
                   <input
                     type="checkbox"
-                    checked={privateIds.includes(space.id)}
+                    checked={managedIds.includes(space.id)}
                     onChange={(event) =>
-                      setPrivateIds((ids) =>
+                      setManagedIds((ids) =>
                         event.target.checked
                           ? [...ids, space.id]
                           : ids.filter((id) => id !== space.id)
@@ -192,7 +192,7 @@ export const AgentMembershipDelegations = ({
             </fieldset>
           )}
           <Button
-            disabled={isPending || !selected || !privateQuery.isSuccess}
+            disabled={isPending || !selected || !managedQuery.isSuccess}
             type="button"
             onClick={() =>
               selected &&
@@ -200,8 +200,8 @@ export const AgentMembershipDelegations = ({
                 selected.account_id,
                 selected.workspace_id,
                 true,
-                privateSpaces
-                  .filter((space) => privateIds.includes(space.id))
+                managedSpaces
+                  .filter((space) => managedIds.includes(space.id))
                   .map((space) => space.id)
               )
             }
@@ -233,7 +233,7 @@ export const AgentMembershipDelegations = ({
             </p>
             <p>{grant.enabled ? 'Enabled' : 'Revoked'}</p>
             <p className="text-xs text-muted-foreground">
-              Explicit private Space grants: {grant.private_space_ids.length}
+              Explicit Space grants: {grant.managed_space_ids.length}
             </p>
             <p className="text-xs text-muted-foreground">
               Changed {new Date(grant.changed_at).toLocaleString()} by{' '}

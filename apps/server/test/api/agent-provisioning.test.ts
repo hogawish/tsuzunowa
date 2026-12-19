@@ -5,6 +5,7 @@ import { AccountStatus, generateId, IdType } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { agentProvisioning } from '@colanode/server/data/migrations/00051-agent-provisioning';
 import { config } from '@colanode/server/lib/config';
+import { createNode } from '@colanode/server/lib/nodes';
 import { jobService } from '@colanode/server/services/job-service';
 import { buildTestApp } from '../helpers/app';
 import {
@@ -445,6 +446,21 @@ it('delegates invitation and member management without content, key issuance, or
     workspaceId: ws.id,
     userId: targetUser.id,
   });
+  const publicSpace = generateId(IdType.Space);
+  expect(
+    await createNode({
+      nodeId: publicSpace,
+      rootId: publicSpace,
+      workspaceId: ws.id,
+      userId: ownerUser.id,
+      attributes: {
+        type: 'space',
+        name: 'Public Space fixture',
+        visibility: 'public',
+        collaborators: { [ownerUser.id]: 'admin' },
+      },
+    })
+  ).toBe(true);
   const mgr = await auth(manager.id),
     own = await auth(owner.id),
     op = await auth(operator.id);
@@ -455,7 +471,7 @@ it('delegates invitation and member management without content, key issuance, or
     accountId: manager.id,
     workspaceId: ws.id,
     enabled: true,
-    privateSpaceIds: [space, targetSpace],
+    managedSpaceIds: [space, targetSpace, publicSpace],
   };
   const issue = () =>
     request(mgr, 'POST', management, {
@@ -471,7 +487,7 @@ it('delegates invitation and member management without content, key issuance, or
     expect((await request(own, 'PUT', grants, grant)).statusCode).toBe(403);
     expect((await issue()).statusCode).toBe(403);
     expect(
-      (await request(op, 'PUT', grants, { ...grant, privateSpaceIds: [] }))
+      (await request(op, 'PUT', grants, { ...grant, managedSpaceIds: [] }))
         .statusCode
     ).toBe(200);
     const initialKey = buildAuthHeader((await issue()).json().token);
@@ -479,6 +495,16 @@ it('delegates invitation and member management without content, key issuance, or
     expect((await request(initialKey, 'GET', base + '/spaces')).json()).toEqual(
       []
     );
+    expect(
+      (
+        await request(
+          initialKey,
+          'PATCH',
+          base + '/spaces/' + publicSpace + '/members/' + targetUser.id,
+          { role: 'admin' }
+        )
+      ).statusCode
+    ).toBe(403);
     expect(
       (
         await request(
@@ -498,8 +524,37 @@ it('delegates invitation and member management without content, key issuance, or
     const key = buildAuthHeader(issued.json().token);
     const listed = (await request(key, 'GET', base + '/spaces')).json();
     expect(listed.map((row: { id: string }) => row.id).sort()).toEqual(
-      [space, targetSpace].sort()
+      [space, targetSpace, publicSpace].sort()
     );
+    expect(
+      (
+        await request(
+          key,
+          'PATCH',
+          base + '/spaces/' + publicSpace + '/members/' + targetUser.id,
+          { role: 'editor' }
+        )
+      ).statusCode
+    ).toBe(204);
+    const ownedByManager = await createSpaceNode({
+      workspaceId: ws.id,
+      userId: managerUser.id,
+    });
+    expect(
+      (await request(key, 'GET', base + '/spaces'))
+        .json()
+        .some((row: { id: string }) => row.id === ownedByManager)
+    ).toBe(true);
+    expect(
+      (
+        await request(
+          key,
+          'PATCH',
+          base + '/spaces/' + ownedByManager + '/members/' + targetUser.id,
+          { role: 'viewer' }
+        )
+      ).statusCode
+    ).toBe(204);
     expect(
       (
         await request(
@@ -605,7 +660,9 @@ it('delegates invitation and member management without content, key issuance, or
         .statusCode
     ).toBe(204);
     expect(
-      (await request(key, 'GET', base + '/spaces')).json()[0].collaborators[
+      (await request(key, 'GET', base + '/spaces'))
+        .json()
+        .find((row: { id: string }) => row.id === space).collaborators[
         targetUser.id
       ]
     ).toBe('editor');

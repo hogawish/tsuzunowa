@@ -478,7 +478,7 @@ export interface DatabaseSchema {
     enabled: boolean;
     grant_id: string;
     membership_version: number;
-    private_space_ids: Generated<string[]>;
+    managed_space_ids: Generated<string[]>;
     changed_by: string;
     changed_at: Date;
   };

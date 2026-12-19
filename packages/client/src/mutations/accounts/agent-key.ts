@@ -16,7 +16,7 @@ export type AgentKeyMutationInput = { type: 'agent.key'; accountId: string } & (
       targetAccountId: string;
       workspaceId: string;
       enabled: boolean;
-      privateSpaceIds?: string[];
+      managedSpaceIds?: string[];
     }
   | { action: 'policy'; workspaceId: string; enabled: boolean }
   | { action: 'claim'; keyId: string }

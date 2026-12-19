@@ -61,7 +61,7 @@ export async function membershipGrant(
   if (!member) return null;
   const grant = await tx
     .selectFrom('agent_membership_delegations')
-    .select(['enabled', 'grant_id', 'membership_version', 'private_space_ids'])
+    .select(['enabled', 'grant_id', 'membership_version', 'managed_space_ids'])
     .where('account_id', '=', accountId)
     .where('workspace_id', '=', workspaceId)
     .forShare()
@@ -77,7 +77,7 @@ export type ManagementActor = {
   account_id: string;
   workspace_id: string | null;
   purpose: 'access' | 'membership';
-  privateSpaceIds: string[];
+  managedSpaceIds: string[];
   membershipUserId: string | null;
 };
 
@@ -87,10 +87,9 @@ export function canManageMembershipSpace(
   attributes: SpaceAttributes
 ) {
   return (
-    attributes.visibility === 'public' ||
     (manager.membershipUserId !== null &&
       attributes.collaborators[manager.membershipUserId] === 'admin') ||
-    manager.privateSpaceIds.includes(spaceId)
+    manager.managedSpaceIds.includes(spaceId)
   );
 }
 
@@ -217,7 +216,7 @@ export async function withManagementKey<T>(
     }
     const result = await work(tx, {
       ...key,
-      privateSpaceIds: grant?.private_space_ids ?? [],
+      managedSpaceIds: grant?.managed_space_ids ?? [],
       membershipUserId: grant?.userId ?? null,
     });
     await recordAgentEvent(
