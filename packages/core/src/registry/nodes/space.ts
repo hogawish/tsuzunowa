@@ -3,6 +3,7 @@ import { z } from 'zod/v4';
 import { extractNodeRole } from '@colanode/core/lib/nodes';
 import { hasNodeRole, hasWorkspaceRole } from '@colanode/core/lib/permissions';
 import { NodeModel, nodeRoleEnum } from '@colanode/core/registry/nodes/core';
+import { nodeMetadataSchema } from '@colanode/core/registry/nodes/metadata';
 
 export const spaceChildAttributesSchema = z.object({
   id: z.string(),
@@ -14,6 +15,7 @@ export type SpaceChildAttributes = z.infer<typeof spaceChildAttributesSchema>;
 
 export const spaceAttributesSchema = z.object({
   type: z.literal('space'),
+  metadata: nodeMetadataSchema.optional(),
   name: z.string(),
   description: z.string().nullable().optional(),
   tags: z.array(z.string()).optional(),
