@@ -176,9 +176,30 @@ class Client {
           }
     );
     if (!response.ok) {
-      await response.body?.cancel();
+      // The server says why it refused, and the reason is the whole
+      // difference between a wrong password and an account that is not
+      // allowed in yet. Carrying only the status throws that away.
+      const reason = await response
+        .text()
+        .then((body) => {
+          const parsed: unknown = JSON.parse(body);
+          if (typeof parsed !== 'object' || parsed === null) return '';
+          const { code, message } = parsed as {
+            code?: unknown;
+            message?: unknown;
+          };
+          return [code, message]
+            .filter((part): part is string => typeof part === 'string')
+            .join(': ');
+        })
+        .catch(() => '');
       throw new HttpError(
-        'Tsuzunowa HTTP ' + response.status + ' at ' + this.pathPrefix + path,
+        'Tsuzunowa HTTP ' +
+          response.status +
+          ' at ' +
+          this.pathPrefix +
+          path +
+          (reason ? ' - ' + reason : ''),
         response.status
       );
     }
@@ -464,7 +485,7 @@ class Client {
         hash.update(source);
         const skip = Math.min(source.length, Math.max(0, offset - bytes));
         bytes += source.length;
-        for (let start = skip; start < source.length; ) {
+        for (let start = skip; start < source.length;) {
           const copied = source.copy(
             chunk,
             filled,

@@ -15,6 +15,7 @@ import { NodeCollaboratorAudit } from '@colanode/ui/components/collaborators/nod
 import { DatabaseUpdateDialog } from '@colanode/ui/components/databases/database-update-dialog';
 import { NotionEnrichmentDialog } from '@colanode/ui/components/databases/notion-enrichment-dialog';
 import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
 import { PageExportMenuItem } from '@colanode/ui/components/pages/page-export';
 import {
   DropdownMenu,
@@ -36,6 +37,7 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
   const [showDeleteDialog, setShowDeleteModal] = useState(false);
   const [showNotion, setShowNotion] = useState(false);
+  const [showMove, setShowMove] = useState(false);
 
   const canEdit = hasNodeRole(role, 'editor');
   const canDelete = hasNodeRole(role, 'admin');
@@ -79,6 +81,11 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
             Supplement from Notion / migration records
           </DropdownMenuItem>
           <DropdownMenuSeparator />
+          {canEdit && !database.publicationId && (
+            <DropdownMenuItem onSelect={() => setShowMove(true)}>
+              Move to…
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem
             className="flex items-center gap-2 cursor-pointer"
             onClick={() => {
@@ -174,6 +181,9 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
           database={database}
           onClose={() => setShowNotion(false)}
         />
+      )}
+      {showMove && (
+        <NodeMoveDialog node={database} onClose={() => setShowMove(false)} />
       )}
       <DatabaseUpdateDialog
         database={database}

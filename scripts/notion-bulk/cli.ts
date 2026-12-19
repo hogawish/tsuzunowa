@@ -192,6 +192,10 @@ async function main() {
     const source = await realpath(zip);
     const before = await stat(source);
     assert(before.isFile(), 'ZIP must be a regular file.');
+    // Reading the archive end to end takes a quarter of an hour on a large
+    // export. A destination that will not let us in should be found out
+    // before that wait, not after it.
+    if (action === 'apply') await withClient(target, true, async () => {});
     options.sha256 = await zipHash(source);
     const after = await stat(source);
     assert(
