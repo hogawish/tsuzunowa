@@ -9,6 +9,7 @@ import {
 import { database } from '@colanode/server/data/database';
 import type { CreateUpload, SelectUpload } from '@colanode/server/data/schema';
 import { config } from '@colanode/server/lib/config';
+import { effectiveWorkspaceFileSizeLimit } from '@colanode/server/lib/config/workspace';
 import { storage } from '@colanode/server/lib/storage';
 
 export const tusError = (
@@ -108,10 +109,11 @@ export const reservePersonalUpload = async (
   }
 
   const { maxFileSize, maxStorageBytes } = config.workspace.personal ?? {};
-  const maximums = [workspaceMaxFileSize, maxFileSize].flatMap((limit) =>
-    limit == null ? [] : [BigInt(limit)]
+  const limit = effectiveWorkspaceFileSizeLimit(
+    workspaceMaxFileSize,
+    maxFileSize
   );
-  if (maximums.some((limit) => BigInt(size) > limit))
+  if (limit !== undefined && BigInt(size) > BigInt(limit))
     throw tusError(
       413,
       ApiErrorCode.WorkspaceMaxFileSizeExceeded,

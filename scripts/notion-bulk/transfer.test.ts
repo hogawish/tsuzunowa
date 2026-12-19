@@ -1099,6 +1099,11 @@ test('the attachments a workspace is too small to hold are found before any are 
     insert.run('exact', 'ownerid', 'exact.png', 500 * 1024 * 1024);
     insert.run('over', 'ownerid', 'over.psd', 900 * 1024 * 1024);
     insert.run('huge', 'ownerid', 'huge.7z', 4_254_719_055);
+    insert.run('complete', 'ownerid', 'finished.7z', 5_000_000_000);
+    db.prepare('UPDATE files SET hash=? WHERE id=?').run(
+      'already-uploaded',
+      'complete'
+    );
 
     // A workspace that caps one file at 500 MiB.
     const refused = oversizedAttachments(db, BigInt(500 * 1024 * 1024));
@@ -1110,5 +1115,6 @@ test('the attachments a workspace is too small to hold are found before any are 
 
     // A workspace that caps nothing refuses nothing, however large the file.
     assert.deepEqual(oversizedAttachments(db, undefined), []);
+    assert.equal(oversizedAttachments(db, 0n).length, 4);
   });
 });

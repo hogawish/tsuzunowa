@@ -657,13 +657,13 @@ async function main() {
       let rateLimit = { waits: 0, waitMs: 0 };
       const operations = await withClient(target, true, async (client) => {
         const refused = oversizedAttachments(db, client.maxFileSize);
-        if (refused.length) {
-          const listing = join(output, 'oversized-attachments.json');
+        const listing = join(output, 'oversized-attachments.json');
+        if (refused.length || existsSync(listing)) {
           await writeFile(
             listing,
             JSON.stringify(
               {
-                maxFileSize: String(client.maxFileSize),
+                maxFileSize: client.maxFileSize?.toString() ?? null,
                 count: refused.length,
                 bytes: refused.reduce((sum, row) => sum + row.size, 0),
                 files: refused,
@@ -672,6 +672,8 @@ async function main() {
               2
             )
           );
+        }
+        if (refused.length) {
           throw new Error(
             refused.length +
               ' attachments are larger than this workspace accepts (' +
@@ -680,7 +682,7 @@ async function main() {
               refused[0]!.size +
               '. The server refuses each of them, and no retry changes that, so the run would stop once it reached the first. They are listed in ' +
               listing +
-              '. Raise the limit on the workspace, or decide deliberately to leave these out.'
+              '. Raise the authorised workspace limit and resume this checkpoint, or review a new plan with maxFileBytes before importing.'
           );
         }
         const done = await withArchive(zip, output, limits, (archive) =>

@@ -110,10 +110,10 @@ class Client {
   private authenticated = false;
   private pathPrefix = '';
   readonly base: string;
-  // How long this run has spent waiting out rate limits, so a caller can
-  // tell a slow server apart from a slow migration.
   /** The largest single file this workspace accepts, when it caps one. */
   maxFileSize?: bigint;
+  // How long this run has spent waiting out rate limits, so a caller can
+  // tell a slow server apart from a slow migration.
   rateLimitWaits = 0;
   rateLimitWaitMs = 0;
 
@@ -1077,9 +1077,9 @@ export function oversizedAttachments(
   if (maxFileSize === undefined) return [];
   return db
     .prepare(
-      'SELECT path, size, owner FROM files WHERE size > ? ORDER BY size DESC, path'
+      'SELECT path, size, owner FROM files WHERE hash IS NULL AND size > ? ORDER BY size DESC, path'
     )
-    .all(Number(maxFileSize)) as {
+    .all(maxFileSize) as {
     path: string;
     size: number;
     owner: string;
