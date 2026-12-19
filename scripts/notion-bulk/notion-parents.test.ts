@@ -52,8 +52,9 @@ test('reads parents, retries a rate limit and records what it cannot see', async
   assert.deepEqual(result.parents[id('1')], { parent: null, kind: 'page' });
   assert.deepEqual(result.parents[id('2')], { parent: id('9'), kind: 'page' });
   assert.deepEqual(result.missing, [id('3')]);
-  // The rate-limited page is asked twice, the others once.
-  assert.equal(calls.length, 4);
+  // The rate-limited page is asked twice. The one Notion has no page
+  // for is asked again as a block, which has no answer for it either.
+  assert.equal(calls.length, 5);
 });
 
 test('a chain is followed only to something the archive holds', () => {
@@ -191,10 +192,10 @@ test('harvest checkpoint replacement keeps the previous valid file on failure', 
   }
 });
 
-test('an owner folded into another name is asked about, as a page then a database', async () => {
+test('an owner folded into another name is asked about as a block', async () => {
   // Notion folds owners into a child's file name when the path grows long:
-  // "Owner <id>_Child <id>.csv". The owner has no file, so only the name
-  // says it exists.
+  // `Owner <id>_Child <id>.csv`. The owner has no file, so nothing says
+  // whether it is a page or a database - but everything is also a block.
   const owner = 'a'.repeat(32);
   const child = 'b'.repeat(32);
   const stemmed = `Untitled ${owner}_CutList ${child}`;
@@ -207,14 +208,7 @@ test('an owner folded into another name is asked about, as a page then a databas
     token: 'token',
     spacingMs: 0,
     fetcher: (async (url: string) => {
-      asked.push(new URL(url).pathname);
-      // Notion has no page by that id; it is a database.
-      if (url.includes('/pages/'))
-        return {
-          status: 404,
-          headers: { get: () => null },
-          json: async () => ({}),
-        };
+      asked.push(new URL(url).pathname.split('/')[2]!);
       return {
         status: 200,
         headers: { get: () => null },
@@ -225,11 +219,7 @@ test('an owner folded into another name is asked about, as a page then a databas
     }) as never,
   });
 
-  assert.deepEqual(
-    asked.map((path) => path.split('/')[2]),
-    ['pages', 'databases'],
-    'the page is tried first, the database only when there is no page'
-  );
+  assert.deepEqual(asked, ['blocks'], 'one request answers for anything');
   assert.deepEqual(harvested.parents[owner], {
     parent: 'c'.repeat(32),
     kind: 'page',
@@ -237,26 +227,60 @@ test('an owner folded into another name is asked about, as a page then a databas
   assert.deepEqual(harvested.missing, []);
 });
 
-test('an item whose kind is known is asked about once', async () => {
+test('a database this API version refuses is still placed, as a block', async () => {
+  // A database with more than one data source is refused with a 400 however
+  // it is asked for. Its parent is still readable through the block.
+  const id = 'd'.repeat(32);
   const asked: string[] = [];
-  await harvestParents({
-    items: [{ id: 'd'.repeat(32), kind: 'page' }],
+  const harvested = await harvestParents({
+    items: [{ id, kind: 'database' }],
     token: 'token',
     spacingMs: 0,
     fetcher: (async (url: string) => {
-      asked.push(url);
+      const route = new URL(url).pathname.split('/')[2]!;
+      asked.push(route);
+      if (route === 'databases')
+        return {
+          status: 400,
+          headers: { get: () => null },
+          json: async () => ({}),
+        };
       return {
-        status: 404,
+        status: 200,
         headers: { get: () => null },
-        json: async () => ({}),
+        json: async () => ({
+          parent: { type: 'page_id', page_id: 'e'.repeat(32) },
+        }),
       };
     }) as never,
   });
-  assert.equal(
-    asked.length,
-    1,
-    'a known page is not also looked up as a database'
+  assert.deepEqual(
+    asked,
+    ['databases', 'blocks'],
+    'the typed route is tried first'
   );
+  assert.deepEqual(harvested.parents[id], {
+    parent: 'e'.repeat(32),
+    kind: 'page',
+  });
+});
+
+test('a route that answers is the only one taken', async () => {
+  const asked: string[] = [];
+  await harvestParents({
+    items: [{ id: '7'.repeat(32), kind: 'page' }],
+    token: 'token',
+    spacingMs: 0,
+    fetcher: (async (url: string) => {
+      asked.push(new URL(url).pathname.split('/')[2]!);
+      return {
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({ parent: { type: 'workspace', workspace: true } }),
+      };
+    }) as never,
+  });
+  assert.deepEqual(asked, ['pages'], 'blocks is a fallback, not a second call');
 });
 
 test('a name with one id folds nothing', () => {

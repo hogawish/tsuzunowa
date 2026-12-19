@@ -118,15 +118,22 @@ export async function harvestParents({
       onProgress?.(++done, items.length);
       continue;
     }
-    // An id folded into another item's name has no file, so nothing says
-    // whether it is a page or a database. Ask as a page, and if Notion has
-    // no such page, ask again as a database before giving up on it.
+    // Every route ends at blocks, because a block is what everything in
+    // Notion also is, and asking for one returns the parent whatever the
+    // thing turns out to be. The typed routes are tried first because they
+    // are the ones whose answers say page or database, which decides
+    // whether a row's placement belongs to the CSV pairing instead.
+    //
+    // They are not enough on their own. An id folded into another item's
+    // name has no file, so nothing says what it is; and a database with
+    // more than one data source is refused outright by this API version,
+    // whatever is asked. Both are answered by blocks.
     const routes =
       item.kind === 'unknown'
-        ? (['pages', 'databases'] as const)
+        ? (['blocks'] as const)
         : item.kind === 'database'
-          ? (['databases'] as const)
-          : (['pages'] as const);
+          ? (['databases', 'blocks'] as const)
+          : (['pages', 'blocks'] as const);
     let placed;
     for (const path of routes) {
       const url = `https://api.notion.com/v1/${path}/${dashed(item.id)}`;

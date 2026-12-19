@@ -170,7 +170,12 @@ export async function harvestRows({
           signal: AbortSignal.timeout(30_000),
         }),
       url,
-      spacingMs
+      spacingMs,
+      // A database with more than one data source is refused with a 400 by
+      // this API version. That database simply cannot be read here, which
+      // the unreadable list already says; it is no reason to throw away
+      // every database read before it.
+      [400, 403, 404]
     );
   let done = 0;
   for (const database of databases) {
