@@ -200,7 +200,12 @@ export async function previewParentRepair(
         .where('ancestor_id', '=', source.row.root_id)
         .where('descendant_id', '=', source.row.root_id)
         .executeTakeFirstOrThrow();
-      const event = await persistRepairAttributes(ctx, source.row, next);
+      // Keep the stored attributes intact except for the parent. The mapped
+      // node also contains database metadata that must not enter the CRDT.
+      const event = await persistRepairAttributes(ctx, source.row, {
+        ...source.row.attributes,
+        parentId: target.row.id,
+      });
       // Rebuild paths for the entire subtree in the same transaction as
       // the collaborative move.
       await ctx.trx

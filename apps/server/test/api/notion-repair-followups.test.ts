@@ -510,6 +510,7 @@ describe('Notion ZIP follow-up repairs', () => {
     const ydoc = new YDoc();
     for (const update of await fetchNodeUpdates(db))
       ydoc.applyUpdate(update.data);
+    const staleClient = new YDoc(ydoc.getState());
     const delta = ydoc.update(getNodeModel('database').attributesSchema, {
       ...before.attributes,
       parentId: f.rootId,
@@ -561,6 +562,44 @@ describe('Notion ZIP follow-up repairs', () => {
     ]);
     expect(await f.apply(candidate, preview.approval)).toBe('already-applied');
     expect((await f.snapshot(row)).statusCode).toBe(200);
+
+    // A client which has not yet received the move can still rename the
+    // database. Its name-only CRDT update must keep the authoritative parent.
+    const rename = staleClient.update(
+      getNodeModel('database').attributesSchema,
+      {
+        ...before.attributes,
+        name: 'Renamed while offline',
+      }
+    );
+    expect(rename).not.toBeNull();
+    const changed = await app.inject({
+      method: 'POST',
+      url: f.base + '/mutations',
+      headers: buildAuthHeader(f.token),
+      payload: {
+        mutations: [
+          {
+            type: 'node.update',
+            id: generateId(IdType.Mutation),
+            createdAt,
+            data: {
+              nodeId: db,
+              updateId: generateId(IdType.Update),
+              createdAt,
+              data: encodeState(rename!),
+            },
+          },
+        ],
+      },
+    });
+    expect(changed.statusCode, changed.body).toBe(200);
+    expect(changed.json().results[0].status).toBe(MutationStatus.OK);
+    expect((await f.saved(db)).attributes).toEqual({
+      ...before.attributes,
+      parentId: f.rootId,
+      name: 'Renamed while offline',
+    });
   });
 
   it('lists eligible same-Space destinations and rejects stale move approvals after a return move', async () => {
