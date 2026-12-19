@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, rename, unlink } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -48,21 +48,48 @@ export async function saveHarvestCheckpoint(path: string, value: unknown) {
   }
 }
 
+/** Whether a process is still there. Running but out of reach counts. */
+function running(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'EPERM';
+  }
+}
+
 export async function withCheckpoint<T>(
   directory: string,
   run: (db: DatabaseSync) => Promise<T>
 ) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const lockPath = join(directory, 'migration.lock');
-  const lock = await open(lockPath, 'wx', 0o600).catch(
-    (error: NodeJS.ErrnoException) => {
-      if (error.code === 'EEXIST')
-        throw new Error(
-          'This run is locked. Verify the prior process has exited before removing migration.lock.'
-        );
-      throw error;
-    }
-  );
+  const claim = () => open(lockPath, 'wx', 0o600);
+  // A run that is stopped leaves its lock behind, and every run after it is
+  // refused until somebody clears the file by hand. The lock names the
+  // process that took it: once that process is gone, so is the reason to
+  // refuse. A lock that names no process is left for a person to judge.
+  const lock = await claim().catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EEXIST') throw error;
+    const held = (await readFile(lockPath, 'utf8').catch(() => '')).trim();
+    const pid = Number(held);
+    if (!Number.isInteger(pid) || pid <= 0)
+      throw new Error(
+        'This run is locked, and migration.lock does not say by which process. Verify no other run is going before removing it.'
+      );
+    if (running(pid))
+      throw new Error(
+        'This run is locked by process ' + pid + ', which is still running.'
+      );
+    await unlink(lockPath).catch((removal: NodeJS.ErrnoException) => {
+      if (removal.code !== 'ENOENT') throw removal;
+    });
+    return claim().catch((again: NodeJS.ErrnoException) => {
+      if (again.code === 'EEXIST')
+        throw new Error('Another run took this checkpoint. Try again.');
+      throw again;
+    });
+  });
   let db: DatabaseSync | undefined;
   try {
     await lock.writeFile(String(process.pid) + '\n');

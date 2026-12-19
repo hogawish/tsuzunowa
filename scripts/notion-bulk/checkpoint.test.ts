@@ -1,12 +1,14 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import { commit, withCheckpoint } from './checkpoint';
 
-const temporaryCheckpoint = async (t: { after: (f: () => Promise<void>) => void }) => {
+const temporaryCheckpoint = async (t: {
+  after: (f: () => Promise<void>) => void;
+}) => {
   const directory = await mkdtemp(join(tmpdir(), 'tsuzunowa-checkpoint-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
@@ -79,4 +81,43 @@ test('a batch that throws leaves the checkpoint as it was', async (t) => {
       .get() as { sent: number };
     assert.equal(after.sent, 1);
   });
+});
+
+/** The id of a process that has run and exited, so nothing holds it. */
+const departed = async () => {
+  const { spawn } = await import('node:child_process');
+  const child = spawn(process.execPath, ['-e', '']);
+  await new Promise((resolve) => child.once('exit', resolve));
+  assert.ok(child.pid, 'the fixture process should have an id');
+  return child.pid;
+};
+
+test('a lock left by a run that is gone does not hold the next one up', async (t) => {
+  const directory = await temporaryCheckpoint(t);
+  await writeFile(join(directory, 'migration.lock'), String(await departed()));
+  // Stopping a transfer used to mean clearing this file by hand before the
+  // next one could start, which is a person woken up for nothing.
+  await withCheckpoint(directory, async (db) => {
+    assert.ok(db.prepare('PRAGMA user_version').get());
+  });
+});
+
+test('a lock a running process holds is respected', async (t) => {
+  const directory = await temporaryCheckpoint(t);
+  await writeFile(join(directory, 'migration.lock'), String(process.pid));
+  await assert.rejects(
+    withCheckpoint(directory, async () => {}),
+    (error: Error) => error.message.includes('still running')
+  );
+});
+
+test('a lock that names no process is left for a person to judge', async (t) => {
+  const directory = await temporaryCheckpoint(t);
+  // An interrupted run can leave the file created but empty. Nothing here
+  // can tell that apart from a run that started a moment ago.
+  await writeFile(join(directory, 'migration.lock'), '');
+  await assert.rejects(
+    withCheckpoint(directory, async () => {}),
+    (error: Error) => error.message.includes('does not say by which process')
+  );
 });
