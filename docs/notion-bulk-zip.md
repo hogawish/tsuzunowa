@@ -180,9 +180,19 @@ To pause, press Ctrl+C once and wait for the current operations to finish, or
 run `apply --max-operations=N` with the option after the run configuration to
 limit a maintenance window. To resume, run `apply` with the same ZIP,
 configuration, and run directory. The CLI verifies the ZIP hash and the
-destination binding and reuses the checkpoint. If a forced stop left a
-`migration.lock`, verify the previous process has exited before removing
-that lock file. Extracted nested ZIP parts are kept in
+destination binding and reuses the checkpoint. Concurrent runs against the
+same local output directory are excluded by a SQLite lock held for the
+entire run. The `migration.guard.sqlite` file remains in the output directory;
+the operating system releases its lock automatically when a process exits.
+Do not remove the guard file. The CLI also maintains `migration.lock` for
+compatibility with earlier versions. On the same host and in the same PID
+namespace, a subsequent run can reclaim a PID lock only when the recorded
+process is confirmed to have exited. A live, unidentifiable or uncertain owner
+still blocks recovery. If necessary, verify that no runner is active before
+manually removing an unidentifiable `migration.lock`. Keep the run directory
+on local storage and use a single host and PID namespace for all resumes.
+Stop all older runners before upgrading the CLI for an existing run.
+Extracted nested ZIP parts are kept in
 `zip-parts/<source-sha256>/` inside the private run directory. On resume, the
 CLI checks each cached part against the original ZIP entry's size and CRC-32;
 missing, incomplete or corrupt parts are extracted again. Parts from a
