@@ -738,6 +738,28 @@ test('one at a time is still available, and still means one', async (t) => {
   });
 });
 
+test('parallel attachments reserve the operation budget and resume the remaining files', async (t) => {
+  const temporary = await withTemporary(t);
+  let uploads = 0;
+  const fixture = attachmentFixture(t, 5, async () => {
+    uploads++;
+    await new Promise((go) => setImmediate(go));
+  });
+  await withCheckpoint(temporary, async (db) => {
+    const archive = fixture.plant(db);
+    const apply = (limit: number) => withClient(target, true, (client) =>
+      applyPlan(db, client, archive, 25, () => false, limit, false, 4)
+    );
+    assert.equal(await apply(1), 1);
+    assert.equal(uploads, 1);
+    assert.equal(await apply(2), 2);
+    assert.equal(uploads, 3);
+    assert.equal(await apply(10), 2);
+    assert.equal(await apply(10), 0);
+    assert.equal(uploads, 5);
+  });
+});
+
 test('one refused attachment lets the rest finish before it is raised', async (t) => {
   const temporary = await withTemporary(t);
   const fixture = attachmentFixture(t, 4);
