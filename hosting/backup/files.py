@@ -77,6 +77,9 @@ if __name__ == '__main__':
         (root / 'COMPLETE').write_text(json.dumps(hashes, sort_keys=True))
     elif operation == 'verify':
         verify(paths[0])
+    elif operation == 'compare':
+        if inventory(paths[0]) != inventory(paths[1]):
+            raise ValueError('restored attachment file set/checksum mismatch')
     elif operation == 'retain':
         root = paths[0]
         current = (root / 'LAST_SUCCESS').read_text().strip()

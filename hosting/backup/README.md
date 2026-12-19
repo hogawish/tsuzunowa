@@ -23,8 +23,8 @@ legacy `docker-compose.yaml`: that describes a different stack.
 ```sh
 # From the repository root; inspect these identities before the first run.
 docker compose -p tsuzunowa -f hosting/docker/release.yaml ps -a
-docker inspect tsuzunowa-postgres-1 tsuzunowa-server-1
-docker volume inspect tsuzunowa_uploads
+docker inspect -f '{{.Name}} {{.Id}} project={{index .Config.Labels "com.docker.compose.project"}} service={{index .Config.Labels "com.docker.compose.service"}} running={{.State.Running}} {{range .Mounts}}volume={{.Name}} target={{.Destination}} {{end}}' tsuzunowa-postgres-1 tsuzunowa-server-1
+docker volume inspect -f '{{.Name}} project={{index .Labels "com.docker.compose.project"}}' tsuzunowa_uploads
 
 docker compose -p tsuzunowa -f hosting/docker/release.yaml stop server web
 # Also stop any external writers, scheduled jobs and extra replicas.
@@ -52,7 +52,7 @@ prove that no external DB connection or host process will write later.
 | `BACKUP_HELPER_IMAGE` | `python:3.13-alpine` | Python 3.11+ helper, may be pinned to a local image digest |
 
 `generations/GENERATION/` holds `database.pgc`, frozen table counts, source
-container ID, image, role/database names, volume names, attachment trees and a
+container ID, immutable image ID and original image reference, role/database names, volume names, attachment trees and a
 SHA256 `COMPLETE` manifest. A private pending directory is renamed into place
 only after every copy and verification succeeds. `LAST_SUCCESS` is atomically
 replaced with that generation's name. A failed dump/copy leaves both the
@@ -90,7 +90,8 @@ or published ports. It never queries the live deployment. `pg_restore` errors,
 SQL errors, no application tables, missing/extra tables and any frozen row-count
 difference fail the command. Legitimately empty tables are allowed when the
 backup recorded zero rows. All temporary Docker resources are removed on exit.
-The recorded source image must be available; `RESTORE_IMAGE` can select a
+The recorded immutable source image ID must be locally available (retain/export
+the image with the backup for disaster recovery); `RESTORE_IMAGE` can select a
 compatible image with the same required extensions (the release uses pgvector).
 Counts plus file checksums are a smoke test; application-level reference checks
 and operational recovery rehearsals remain useful.
@@ -111,9 +112,16 @@ The restoration writes to a new uploads volume and a newly created database;
 the previous database is renamed for rollback.
 
 ```sh
+(
+set -eu
+umask 077
 ROOT=/var/backups/tsuzunowa
 GEN="$ROOT/generations/REPLACE_WITH_FIXED_GENERATION"
 sh hosting/backup/restore-test.sh "$GEN"
+[ "$(cat "$GEN/role")" = colanode ]
+[ "$(cat "$GEN/database")" = colanode ]
+[ "$(cat "$GEN/volumes.list")" = tsuzunowa_uploads ]
+[ ! -e hosting/docker/restore.override.yaml ]
 # Hold the same lock while reading this generation so retention cannot remove it.
 mkdir "$ROOT/.lock" || exit 1
 trap 'rmdir "$ROOT/.lock"' EXIT
@@ -125,18 +133,29 @@ STAMP=$(date -u +%Y%m%d%H%M%S)
 OLD_DB="colanode_before_restore_$STAMP"
 RESTORED_UPLOADS="tsuzunowa_restored_uploads_$STAMP"
 docker volume inspect tsuzunowa_uploads >/dev/null || exit 1
+if docker volume inspect "$RESTORED_UPLOADS" >/dev/null 2>&1; then
+  echo 'restore target volume already exists; choose a new name' >&2
+  exit 1
+fi
 docker volume create --label com.docker.compose.project=tsuzunowa "$RESTORED_UPLOADS"
+SCRIPTS="$(pwd)/hosting/backup"
 docker run --rm --network none \
   --mount "type=bind,src=$GEN/volumes/tsuzunowa_uploads,dst=/src,readonly" \
   --mount "type=volume,src=$RESTORED_UPLOADS,dst=/dst" \
-  python:3.13-alpine sh -ec 'cp -a /src/. /dst/; chown -R 1000:1000 /dst' || exit 1
+  --mount "type=bind,src=$SCRIPTS,dst=/scripts,readonly" \
+  python:3.13-alpine sh -ec 'cp -a /src/. /dst/; chown -R 1000:1000 /dst; python /scripts/files.py compare /src /dst'
 # The release server runs as node (UID/GID 1000); adapt ownership if customized.
+# Reconfirm the exact release identities and stopped writer before DB changes.
+[ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{.State.Running}}' tsuzunowa-postgres-1)" = 'tsuzunowa postgres true' ]
+[ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{.State.Running}}' tsuzunowa-server-1)" = 'tsuzunowa server false' ]
 # Confirm no active DB clients remain before renaming; failure must stop recovery.
 docker exec tsuzunowa-postgres-1 psql -X -v ON_ERROR_STOP=1 -U colanode -d postgres \
   -c "ALTER DATABASE colanode RENAME TO $OLD_DB" || exit 1
 docker exec tsuzunowa-postgres-1 createdb -U colanode -O colanode colanode || exit 1
 docker exec -i tsuzunowa-postgres-1 pg_restore --exit-on-error --no-owner --no-acl \
   -U colanode -d colanode < "$GEN/database.pgc" || exit 1
+# Refuse to replace an existing override, even if another operator created it.
+set -C
 cat > hosting/docker/restore.override.yaml <<EOF
 volumes:
   uploads:
@@ -145,6 +164,7 @@ volumes:
 EOF
 docker compose -p tsuzunowa -f hosting/docker/release.yaml \
   -f hosting/docker/restore.override.yaml up -d server web
+)
 ```
 
 Check restored records and download attachments before accepting recovery. A

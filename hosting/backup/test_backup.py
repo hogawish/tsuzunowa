@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -66,6 +67,8 @@ def restore(path, success=True):
 
 try:
     run('python3', str(HERE / 'test_files.py'))
+    for block in re.findall(r'```sh\n(.*?)```', (HERE / 'README.md').read_text(), re.S):
+        run('sh', '-n', input=block)
     for image in [PG_IMAGE, HELPER]:
         docker('pull', image)
     for volume in volumes:
@@ -83,7 +86,7 @@ try:
            '--mount', f'type=volume,src={volumes[1]},dst=/b', HELPER, 'sleep', '3600')
     owned_containers.append(writer)
     for _ in range(90):
-        if docker('exec', pg, 'pg_isready', '-U', 'synthetic', ok=False).returncode == 0:
+        if docker('exec', pg, 'sh', '-ec', 'test "$(head -n 1 "$PGDATA/postmaster.pid")" = 1; pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"', ok=False).returncode == 0:
             break
         time.sleep(1)
     sql("CREATE TABLE records(id int PRIMARY KEY, attachment text); INSERT INTO records VALUES (1, 'original'); CREATE TABLE empty_table(id int)")
@@ -110,6 +113,16 @@ try:
     actual_sha = docker('run', '--rm', '--network', 'none', '--mount', f'type=volume,src={restored_volume},dst=/data,readonly',
                         HELPER, 'sha256sum', '/data/file').stdout.split()[0]
     assert actual_sha == hashlib.sha256(b'original').hexdigest()
+    def compare_restored(success=True):
+        result = docker('run', '--rm', '--network', 'none',
+                        '--mount', f'type=bind,src={first}/volumes/{volumes[0]},dst=/src,readonly',
+                        '--mount', f'type=volume,src={restored_volume},dst=/dst,readonly',
+                        '--mount', f'type=bind,src={HERE},dst=/scripts,readonly',
+                        HELPER, 'python', '/scripts/files.py', 'compare', '/src', '/dst', ok=success)
+        assert (result.returncode == 0) == success
+    compare_restored()
+    volume_write(restored_volume, 'printf corrupt > /data/file')
+    compare_restored(False)
     sql('DROP DATABASE verification')
     # Live changes must not affect frozen restore verification.
     sql("UPDATE records SET attachment='modified'; INSERT INTO records VALUES (2, 'new')")

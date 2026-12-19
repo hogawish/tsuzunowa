@@ -32,7 +32,9 @@ NAME=$(docker create --network none \
   --mount "type=bind,src=$GEN,dst=/generation,readonly" "$IMAGE")
 docker start "$NAME" >/dev/null
 i=0
-until docker exec "$NAME" pg_isready -U "$ROLE" -d "$DB" >/dev/null 2>&1; do
+# The official entrypoint briefly starts a temporary server during initdb.
+# Wait for the final PID-1 server, not that temporary pg_isready success.
+until docker exec "$NAME" sh -ec 'test "$(head -n 1 "$PGDATA/postmaster.pid")" = 1; pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"' >/dev/null 2>&1; do
   i=$((i + 1))
   [ "$i" -lt 90 ] || die 'throwaway Postgres did not become ready'
   sleep 1
