@@ -263,3 +263,38 @@ test('a name with one id folds nothing', () => {
   assert.deepEqual(notionFoldedIds(`Page ${'e'.repeat(32)}`), []);
   assert.deepEqual(notionFoldedIds('No id at all'), []);
 });
+
+test('a 400 about one id does not throw away the whole harvest', async () => {
+  // Notion answers 400 when an id names something other than what was
+  // asked for. Losing an hour of reading to one such id is not acceptable.
+  const bad = 'f'.repeat(32);
+  const good = '9'.repeat(32);
+  const harvested = await harvestParents({
+    items: [
+      { id: bad, kind: 'page' },
+      { id: good, kind: 'page' },
+    ],
+    token: 'token',
+    spacingMs: 0,
+    fetcher: (async (url: string) => {
+      // The URL carries the dashed form of the id.
+      if (url.includes('ffffffff'))
+        return {
+          status: 400,
+          headers: { get: () => null },
+          json: async () => ({}),
+        };
+      return {
+        status: 200,
+        headers: { get: () => null },
+        json: async () => ({ parent: { type: 'workspace', workspace: true } }),
+      };
+    }) as never,
+  });
+  assert.deepEqual(harvested.missing, [bad], 'the refused id is recorded');
+  assert.deepEqual(
+    harvested.parents[good],
+    { parent: null, kind: 'page' },
+    'the reading carries on past it'
+  );
+});

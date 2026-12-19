@@ -10,7 +10,12 @@ type ReadResponse = {
 export async function readNotion(
   request: () => Promise<ReadResponse>,
   description: string,
-  spacingMs: number
+  spacingMs: number,
+  /**
+   * Statuses that are an answer about the thing asked for, not a fault in
+   * the asking. They come back for the caller to read instead of throwing.
+   */
+  tolerate: readonly number[] = [403, 404]
 ): Promise<{ status: number; body?: unknown }> {
   for (let attempt = 0; ; attempt++) {
     if (spacingMs) await delay(spacingMs);
@@ -26,7 +31,7 @@ export async function readNotion(
       await delay(2 ** attempt * 1000);
       continue;
     }
-    if (response.status === 403 || response.status === 404)
+    if (tolerate.includes(response.status))
       return { status: response.status };
     if (attempt >= 5 || (response.status !== 429 && response.status < 500))
       throw new Error(

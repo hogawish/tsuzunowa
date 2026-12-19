@@ -139,8 +139,12 @@ export async function harvestParents({
               redirect: 'error',
               signal: AbortSignal.timeout(30_000),
             }),
-          item.id,
-          spacingMs
+          item.id + ' as a ' + path.slice(0, -1),
+          spacingMs,
+          // Asking for a page by the id of something else is answered with
+          // a 400. That is Notion saying what the thing is not, and losing
+          // an hour of reading over it would be absurd.
+          [400, 403, 404]
         );
       } catch (error) {
         if (save && unsaved) await save(file());
