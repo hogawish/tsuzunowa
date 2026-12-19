@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdtemp, rmdir, unlink } from 'node:fs/promises';
+import { mkdir, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import type { Readable } from 'node:stream';
@@ -90,14 +90,23 @@ export async function withArchive<T>(
       entries.size > 0 &&
       [...entries.keys()].every((name) => /\.zip$/i.test(name))
     ) {
-      scratch ??= await mkdtemp(join(workDirectory, 'zip-parts-'));
+      // Writing out the wrapped parts of a large export takes the better
+      // part of an hour, and the run that resumes a transfer needs exactly
+      // the same bytes. They are kept, under a name the next run can find,
+      // and written again only where one is missing or the wrong length.
+      if (scratch === undefined) {
+        scratch = join(workDirectory, 'zip-parts');
+        await mkdir(scratch, { recursive: true });
+      }
       for (const entry of entries.values()) {
         const part = join(scratch, String(parts.length) + '.zip');
         parts.push(part);
-        await pipeline(
-          await zip.openReadStreamPromise(entry),
-          createWriteStream(part, { flags: 'wx', mode: 0o600 })
-        );
+        const kept = await stat(part).catch(() => undefined);
+        if (kept?.size !== entry.uncompressedSize)
+          await pipeline(
+            await zip.openReadStreamPromise(entry),
+            createWriteStream(part, { mode: 0o600 })
+          );
         await visit(part, depth + 1);
       }
       return;
@@ -128,8 +137,6 @@ export async function withArchive<T>(
           })
       )
     );
-    for (const part of parts) await unlink(part);
-    if (scratch) await rmdir(scratch);
   }
 }
 
