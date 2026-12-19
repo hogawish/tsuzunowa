@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { isIP } from 'node:net';
 
 /** Return one canonical origin, before discovery or credentials can be sent. */
 export function normalizeApiOrigin(
@@ -21,7 +22,7 @@ export function normalizeApiOrigin(
   const loopback =
     parsed.hostname === 'localhost' ||
     parsed.hostname === '[::1]' ||
-    /^127(?:\.[0-9]{1,3}){3}$/.test(parsed.hostname);
+    (isIP(parsed.hostname) === 4 && parsed.hostname.startsWith('127.'));
   assert(
     parsed.protocol === 'https:' || loopback || allowInsecureHttp,
     'Non-loopback HTTP requires explicit --allow-insecure-http; credentials would be sent without TLS.'

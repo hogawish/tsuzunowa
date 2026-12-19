@@ -18,6 +18,10 @@ test('canonicalizes origins and allows HTTPS and loopback HTTP', () => {
 test('nonloopback HTTP requires explicit opt-in and never relaxes other URL checks', () => {
   assert.throws(() => normalizeApiOrigin('http://intranet.example.test'));
   assert.throws(() => normalizeApiOrigin('http://127.example.test'));
+  assert.equal(
+    normalizeApiOrigin('http://127.example.test', true),
+    'http://127.example.test'
+  );
   assert.throws(() => normalizeApiOrigin('http://localhost.example.test'));
   assert.equal(
     normalizeApiOrigin('http://intranet.example.test/', true),
