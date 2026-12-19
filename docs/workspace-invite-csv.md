@@ -74,7 +74,7 @@ not show them anything that has not been shared with them.
 ## Letting them see something
 
 Inviting shows nobody anything. To open a space to everybody in the CSV, name
-the space and the group the grant should belong to:
+the target and the group the grant should belong to. Despite the flag name, `--space` accepts a Space or page ID; the server applies the same target-management permission checks, and grants apply to that target subtree:
 
 ```bash
 node --env-file=.env.invite --import tsx scripts/invite/cli.ts <workspaceId> people.csv \
@@ -88,13 +88,13 @@ to `viewer`.
 then one action instead of one per member, and somebody who leaves the group
 loses every space the group reaches — there is nothing to unpick space by space.
 
-Group mode requires an active team workspace administrator and target access-management permission. After login, read-only group and target checks run before creating a group or inviting anyone; the plan prints the workspace ID, target ID, requested role and recipients. The server checks target workspace and permission using its existing target-management API (spaces or pages).
+Group mode requires an active workspace administrator and target access-management permission. After login, read-only group and target checks run before creating a group or inviting anyone; the plan prints the workspace ID, target ID, requested role and recipients. The server checks target workspace and permission using its existing target-management API (spaces or pages).
 
 An existing group name, including multiple matches, stops execution before invitations. Existing IDs are never reused, members are never added to existing groups, and existing grants are never changed or downgraded. The current API cannot enumerate all grants of an existing group, so safely limiting the effect of reuse is not possible here. Use a new batch name.
 
-The newly created group ID is printed before invitations. Group-mode reruns refuse that existing name without writes, including after partial failure; they do not automatically resume it. Inspect that ID, membership and target grant in the app before recovery. Do not blindly choose another name after an unknown outcome. A failed run may leave an empty group, invited workspace users, or some memberships. Transport/server errors may have committed writes; an unknown outcome is not a confirmed failure. Per-recipient errors and membership failures are reported separately. Successful recipients may still receive the requested grant when other recipients fail.
+The group is created only after confirmed invitations, so the server can enforce its invitation policy before group creation. Its new ID is printed before membership changes. Group-mode reruns refuse that existing name without writes, including after partial failure; they do not automatically resume it. Inspect that ID, membership and target grant in the app before recovery. Do not blindly choose another name after an unknown outcome. A failed run may leave an empty group, invited workspace users, or some memberships. Transport/server errors may have committed writes; an unknown outcome is not a confirmed failure. Per-recipient errors and membership failures are reported separately. Successful recipients may still receive the requested grant when other invitations fail. Before any grant, the CLI reads back the new group by ID and requires exact equality with the confirmed CSV recipient IDs. Any extra or missing member, unavailable group, or failed/uncertain membership write withholds the grant and reports the group ID and reason.
 
-This CLI is not an atomic transaction across invitations and group operations. Avoid concurrent administration of the new batch group during a run; the API offers no conditional grant or membership update. Never use an old group ID to recover through this tool. Personal workspaces use invitation-only mode, where the server enforces its invitation policy.
+This CLI is not an atomic transaction across invitations and group operations. Avoid concurrent administration of the new batch group during a run; the API offers no conditional grant or membership update. Never use an old group ID to recover through this tool. Personal workspaces follow the same server invitation policy as invitation-only mode; allowed invitations may use group mode.
 
 ## Invitation email
 

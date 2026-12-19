@@ -11,6 +11,7 @@ import {
 import {
   addMembers,
   createGroup,
+  listGroups,
   preflightGroup,
   grant,
   GROUP_ROLES,
@@ -173,10 +174,6 @@ async function main() {
       ['owner', 'admin'].includes(info.user?.role),
     'Active workspace administrator access required.'
   );
-  assert(
-    !spaceId || info.kind !== 'personal',
-    'Group invitation mode requires a team workspace.'
-  );
   let groupId: string | undefined;
   if (spaceId && groupName) {
     const plan = await preflightGroup(workspace, groupName, spaceId);
@@ -187,17 +184,6 @@ async function main() {
         role: spaceRole,
         recipients: rows.map((row) => row.email),
       })
-    );
-    const rechecked = await preflightGroup(workspace, groupName, spaceId);
-    groupId = await createGroup(workspace, groupName);
-    assert(
-      !rechecked.existingGroupIds.includes(groupId),
-      'Expected a fresh group ID; stopping before invitations.'
-    );
-    console.log(
-      'Created group ID ' +
-        groupId +
-        '. On interruption inspect this ID; reruns refuse an existing name.'
     );
   }
 
@@ -284,10 +270,17 @@ async function main() {
   };
 
   if (spaceId && groupName) {
-    assert(groupId, 'Missing newly created group ID.');
+    assert(invited.length, 'No confirmed invitees; no group or grant created.');
+    const rechecked = await preflightGroup(workspace, groupName, spaceId);
+    groupId = await createGroup(workspace, groupName);
     assert(
-      invited.length,
-      'No confirmed invitees; group left empty without a grant.'
+      !rechecked.existingGroupIds.includes(groupId),
+      'Expected a fresh group ID; stopping before membership changes.'
+    );
+    console.log(
+      'Created group ID ' +
+        groupId +
+        '. On interruption inspect this ID; reruns refuse an existing name.'
     );
     const already = new Set<string>();
     const missing = invited
@@ -312,6 +305,33 @@ async function main() {
           console.log('  members ' + done + '/' + all);
       }
     );
+    const actual = (await listGroups(workspace)).filter(
+      (group) => group.id === groupId
+    );
+    const expected = new Set(missing);
+    const actualIds = new Set(
+      actual[0]?.members.map((member) => member.userId)
+    );
+    const verified =
+      members.failed.length === 0 &&
+      actual.length === 1 &&
+      actual[0]!.name === groupName &&
+      actualIds.size === expected.size &&
+      [...actualIds].every((id) => expected.has(id));
+    if (!verified) {
+      console.error(
+        JSON.stringify({
+          groupId,
+          grant: 'withheld',
+          reason:
+            'Membership read-back mismatch or unconfirmed membership writes',
+          expectedUserIds: [...expected],
+          actualUserIds: [...actualIds],
+          failures: members.failed,
+        })
+      );
+      return 1;
+    }
     await grant(workspace, groupId, spaceId, spaceRole);
     console.log('granted ' + spaceRole + ' on ' + spaceId);
     summary.group = {

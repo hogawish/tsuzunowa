@@ -21,7 +21,11 @@ async function fixture() {
   let failInvite = false,
     failMember = false,
     failGrant = false,
-    badReply = false;
+    badReply = false,
+    denyInvite = false,
+    injectMember = false,
+    omitMember = false,
+    applyThenFailMember = false;
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -41,11 +45,15 @@ async function fixture() {
     if (path === '/client/v1/workspaces/ws/')
       return send({ id: 'ws', kind, status, user: { role } });
     if (path.endsWith('/groups/')) return send({ groups });
-    if (path.endsWith('/groups/targets/space'))
+    if (
+      path.endsWith('/groups/targets/space') ||
+      path.endsWith('/groups/targets/page')
+    )
       return denyTarget
         ? send({}, 404)
         : send({ groups, grants: [{ groupId: 'unrelated', role: 'editor' }] });
     if (path.endsWith('/users/')) {
+      if (denyInvite) return send({ code: 'UserInviteNoAccess' }, 403);
       if (failInvite) return send({}, 500);
       const returned = body.users.map((u: any) => {
         if (!users.has(u.email))
@@ -69,7 +77,9 @@ async function fixture() {
         if (failMember) return send({}, 500);
         const members = groups.at(-1)!.members;
         assert(!members.some((m) => m.userId === body.targetUserId));
-        members.push({ userId: body.targetUserId });
+        if (!omitMember) members.push({ userId: body.targetUserId });
+        if (injectMember) members.push({ userId: 'outside-csv' });
+        if (applyThenFailMember) return send({}, 500);
       }
       if (body.action === 'grant.set' && failGrant) return send({}, 500);
       return send({ groupId: 'new' });
@@ -125,6 +135,10 @@ async function fixture() {
       failMember = o.failMember ?? failMember;
       failGrant = o.failGrant ?? failGrant;
       badReply = o.badReply ?? badReply;
+      denyInvite = o.denyInvite ?? denyInvite;
+      injectMember = o.injectMember ?? injectMember;
+      omitMember = o.omitMember ?? omitMember;
+      applyThenFailMember = o.applyThenFailMember ?? applyThenFailMember;
     },
     close: async () => {
       await new Promise<void>((resolve) => server.close(() => resolve()));
@@ -174,14 +188,14 @@ test('preflight precedes invitations; new group contains only confirmed CSV reci
     );
     assert.deepEqual(
       writes.map((c) => c.body.action ?? 'invite'),
-      ['create', 'invite', 'member.add', 'grant.set']
+      ['invite', 'create', 'member.add', 'grant.set']
     );
     const invite = f.calls.findIndex((c) => c.path.endsWith('/users/'));
     assert(
       f.calls.findIndex((c) => c.path.endsWith('/groups/targets/space')) <
         invite
     );
-    assert.deepEqual(writes[1]!.body.users, [
+    assert.deepEqual(writes[0]!.body.users, [
       { email: 'alice@example.test', role: 'guest' },
     ]);
     const count = writes.length;
@@ -199,7 +213,7 @@ test('preflight precedes invitations; new group contains only confirmed CSV reci
 for (const configuration of [
   { role: 'guest' },
   { status: 3 },
-  { kind: 'personal' },
+
   { denyTarget: true },
 ]) {
   test(
@@ -243,12 +257,7 @@ test('one or multiple same-name existing groups with other members/grants are ne
   }
 });
 
-for (const configuration of [
-  { failInvite: true },
-  { failMember: true },
-  { failGrant: true },
-  { badReply: true },
-]) {
+for (const configuration of [{ failMember: true }, { failGrant: true }]) {
   test(
     'partial failures are reported and rerun cannot duplicate the group or invitations: ' +
       JSON.stringify(configuration),
@@ -258,7 +267,7 @@ for (const configuration of [
         f.configure(configuration);
         const result = await f.run(csv, grouped);
         assert.notEqual(result.code, 0, result.output);
-        assert.match(result.output, /unknown|failed|partial/);
+        assert.match(result.output, /unknown|failed|partial|withheld/);
         const before = f.calls.filter(
           (c) => c.method === 'POST' && !c.path.includes('/auth/')
         ).length;
@@ -289,6 +298,83 @@ test('invitation-only rerun preserves existing membership and role', async () =>
     );
     assert.equal(f.users.size, 1);
     assert.equal(f.users.get('a@example.test').role, 'guest');
+  } finally {
+    await f.close();
+  }
+});
+
+for (const configuration of [
+  { injectMember: true },
+  { omitMember: true },
+  { applyThenFailMember: true },
+]) {
+  test(
+    'membership must match exactly with no uncertain writes before grant: ' +
+      JSON.stringify(configuration),
+    async () => {
+      const f = await fixture();
+      try {
+        f.configure(configuration);
+        const result = await f.run(csv, grouped);
+        assert.equal(result.code, 1, result.output);
+        assert.match(result.output, /withheld/);
+        assert(!f.calls.some((c) => c.body?.action === 'grant.set'));
+        assert.equal(f.groups.length, 1);
+      } finally {
+        await f.close();
+      }
+    }
+  );
+}
+
+test('allowed personal workspace invitations can create a verified group', async () => {
+  const f = await fixture();
+  try {
+    f.configure({ kind: 'personal' });
+    const result = await f.run(csv, grouped);
+    assert.equal(result.code, 0, result.output);
+    assert.equal(f.groups.length, 1);
+  } finally {
+    await f.close();
+  }
+});
+
+for (const configuration of [
+  { kind: 'personal', denyInvite: true },
+  { failInvite: true },
+  { badReply: true },
+]) {
+  test(
+    'denied or uncertain invitations create no group/grant: ' +
+      JSON.stringify(configuration),
+    async () => {
+      const f = await fixture();
+      try {
+        f.configure(configuration);
+        const result = await f.run(csv, grouped);
+        assert.notEqual(result.code, 0, result.output);
+        assert.equal(f.groups.length, 0);
+        assert(!f.calls.some((c) => c.path.endsWith('/groups/manage')));
+      } finally {
+        await f.close();
+      }
+    }
+  );
+}
+
+test('--space accepts a page target with the same server access-management checks', async () => {
+  const f = await fixture();
+  try {
+    const result = await f.run(
+      csv,
+      grouped.map((value) => (value === 'space' ? 'page' : value))
+    );
+    assert.equal(result.code, 0, result.output);
+    assert(f.calls.some((c) => c.path.endsWith('/groups/targets/page')));
+    assert.equal(
+      f.calls.find((c) => c.body?.action === 'grant.set')?.body.targetId,
+      'page'
+    );
   } finally {
     await f.close();
   }
