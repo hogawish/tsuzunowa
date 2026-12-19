@@ -451,7 +451,7 @@ class Client {
         hash.update(source);
         const skip = Math.min(source.length, Math.max(0, offset - bytes));
         bytes += source.length;
-        for (let start = skip; start < source.length;) {
+        for (let start = skip; start < source.length; ) {
           const copied = source.copy(
             chunk,
             filled,
@@ -801,30 +801,40 @@ export async function applyPlan(
   // The statements above are synchronous, so the rows these record cannot
   // interleave; only the waiting overlaps.
   const sending = new Map<string, Promise<void>>();
+  let failed = false;
   let refusal: unknown;
-  while (refusal === undefined) {
-    while (sending.size < uploadConcurrency && !shouldStop()) {
-      const file = (nextFiles.all(sending.size + 1) as PlannedFile[]).find(
-        (row) => !sending.has(row.id)
-      );
-      if (!file) break;
-      report('attachments');
-      sending.set(
-        file.id,
-        send(file.id)
-          .catch((error: unknown) => {
-            refusal ??= error;
-          })
-          .finally(() => void sending.delete(file.id))
-      );
+  try {
+    while (!failed) {
+      while (
+        sending.size < uploadConcurrency &&
+        operations + sending.size < maxOperations &&
+        !shouldStop()
+      ) {
+        const file = (nextFiles.all(sending.size + 1) as PlannedFile[]).find(
+          (row) => !sending.has(row.id)
+        );
+        if (!file) break;
+        report('attachments');
+        sending.set(
+          file.id,
+          send(file.id)
+            .catch((error: unknown) => {
+              if (!failed) {
+                failed = true;
+                refusal = error;
+              }
+            })
+            .finally(() => void sending.delete(file.id))
+        );
+      }
+      if (!sending.size) break;
+      await Promise.race(sending.values());
     }
-    if (!sending.size) break;
-    await Promise.race(sending.values());
+  } finally {
+    // Drain uploads before the checkpoint or archive can be closed.
+    await Promise.all(sending.values());
   }
-  // Let the ones already in the air finish and write themselves down, so a
-  // resume carries on after them instead of sending them a second time.
-  await Promise.all(sending.values());
-  if (refusal !== undefined) throw refusal;
+  if (failed) throw refusal;
 
   // Updates are batched in rowid order. The server applies a batch in order,
   // so the positions of one document stay in sequence.

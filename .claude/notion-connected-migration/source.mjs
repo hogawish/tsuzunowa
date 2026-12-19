@@ -371,20 +371,31 @@ export function createPluginReader(snapshot) {
       return child;
     });
     const tagUrl = (tag) => tag.match(/\surl="([^"]+)"/)?.[1];
+    const inlineTagMarks = { b: 'bold', i: 'italic', s: 'strike', u: 'underline' };
     function inline(tokens, marks = [], href) {
       let mention;
-      return tokens.flatMap((token) => {
+      const htmlMarks = [];
+      const runs = tokens.flatMap((token) => {
         const link = mention ?? href;
+        const activeMarks = [...new Set([...marks, ...htmlMarks])];
         switch (token.type) {
-          case 'strong': return inline(token.tokens, [...marks, 'bold'], link);
-          case 'em': return inline(token.tokens, [...marks, 'italic'], link);
-          case 'del': return inline(token.tokens, [...marks, 'strike'], link);
+          case 'strong': return inline(token.tokens, [...activeMarks, 'bold'], link);
+          case 'em': return inline(token.tokens, [...activeMarks, 'italic'], link);
+          case 'del': return inline(token.tokens, [...activeMarks, 'strike'], link);
           case 'link': {
             const target = safeLink(token.href);
             if (!target) differences.add('unusable-link');
-            return inline(token.tokens, marks, target);
+            return inline(token.tokens, activeMarks, target);
           }
           case 'html': {
+            const tag = /^<(\/?)(b|i|s|u)>$/i.exec(token.raw);
+            if (tag) {
+              const mark = inlineTagMarks[tag[2].toLowerCase()];
+              if (!tag[1]) htmlMarks.push(mark);
+              else if (htmlMarks.at(-1) === mark) htmlMarks.pop();
+              else differences.add('markdown:html');
+              return [];
+            }
             if (/^<\/mention\s*>$/i.test(token.raw)) {
               mention = undefined;
               return [];
@@ -397,22 +408,24 @@ export function createPluginReader(snapshot) {
                 return [];
               }
               const source = safeLink(url);
-              if (/\/\s*>$/.test(token.raw)) return [{ text: 'Linked page', page: target, href: source, marks }];
+              if (/\/\s*>$/.test(token.raw)) return [{ text: 'Linked page', page: target, href: source, marks: activeMarks }];
               mention = source;
               return [];
             }
             differences.add('markdown:html');
             return [];
           }
-          case 'codespan': return [{ text: token.text, marks: [...marks, 'code'], href: link }];
+          case 'codespan': return [{ text: token.text, marks: [...activeMarks, 'code'], href: link }];
           case 'br': return [{ text: '\n' }];
           case 'text':
-          case 'escape': return token.tokens ? inline(token.tokens, marks, link) : [{ text: token.text, marks, href: link }];
+          case 'escape': return token.tokens ? inline(token.tokens, activeMarks, link) : [{ text: token.text, marks: activeMarks, href: link }];
           default:
             differences.add('markdown:' + token.type);
             return [];
         }
       });
+      if (htmlMarks.length) differences.add('markdown:html');
+      return runs;
     }
     function blocks(tokens, destination = body) {
       for (const token of tokens) {
