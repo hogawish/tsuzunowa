@@ -122,6 +122,15 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
   reference becomes the attachment's name as text in the imported body. Set
   `maxFileBytes` to your destination's per-file limit to see the list before
   applying.
+- Before **apply** issues migration writes, it reads the effective single-file
+  limit advertised by the workspace. If pending attachments exceed it, apply
+  stops and writes `oversized-attachments.json` with their paths, sizes and
+  owner IDs. Previously checkpointed uploads are excluded. A file exactly at
+  the limit is accepted. Resume the same checkpoint after an administrator
+  adjusts the limit, or deliberately review a fresh plan with `maxFileBytes`
+  in a new output directory. A fresh import allocates new IDs, so use a
+  separate destination if the previous import already created nodes.
+  Older APIs may omit the limit, and total storage limits still apply.
 - **Apply** creates a new root, then creates nodes with IDs allocated during
   planning, uploads the referenced attachments with TUS, and writes the
   page and record bodies. A large body is saved as a series of bounded

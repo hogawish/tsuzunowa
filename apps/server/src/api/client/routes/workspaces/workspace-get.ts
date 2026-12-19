@@ -10,6 +10,8 @@ import {
   workspaceOutputSchema,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { config } from '@colanode/server/lib/config';
+import { effectiveWorkspaceFileSizeLimit } from '@colanode/server/lib/config/workspace';
 
 export const workspaceGetRoute: FastifyPluginCallbackZod = (
   instance,
@@ -67,6 +69,12 @@ export const workspaceGetRoute: FastifyPluginCallbackZod = (
         description: workspace.description,
         avatar: workspace.avatar,
         status: workspace.status,
+        maxFileSize: effectiveWorkspaceFileSizeLimit(
+          workspace.max_file_size,
+          workspace.kind === 'personal'
+            ? config.workspace.personal?.maxFileSize
+            : undefined
+        ),
         user: {
           id: user.id,
           accountId: user.account_id,

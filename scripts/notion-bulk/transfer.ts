@@ -110,6 +110,8 @@ class Client {
   private authenticated = false;
   private pathPrefix = '';
   readonly base: string;
+  /** The largest single file this workspace accepts, when it caps one. */
+  maxFileSize?: bigint;
   // How long this run has spent waiting out rate limits, so a caller can
   // tell a slow server apart from a slow migration.
   rateLimitWaits = 0;
@@ -203,15 +205,23 @@ class Client {
       this.token = login.token;
       this.authenticated = true;
     }
-    const workspace = await this.json<{ id: string; user: { id: string } }>(
-      this.base + '/'
-    );
+    const workspace = await this.json<{
+      id: string;
+      user: { id: string };
+      maxFileSize?: string | null;
+    }>(this.base + '/');
     assert.equal(workspace.id, this.target.workspaceId, 'Workspace mismatch');
     assert.equal(
       workspace.user.id,
       this.target.userId,
       'Workspace user mismatch'
     );
+    this.maxFileSize =
+      workspace.maxFileSize === undefined ||
+      workspace.maxFileSize === null ||
+      workspace.maxFileSize === ''
+        ? undefined
+        : BigInt(workspace.maxFileSize);
     const parent = await this.json<{ canEdit: boolean }>(
       this.base + '/page-shares/' + this.target.parentId
     );
@@ -1046,4 +1056,32 @@ export async function verifyPlan(
   }
   db.exec('UPDATE files SET verified=1');
   return counts;
+}
+
+/**
+ * The attachments this workspace is too small to hold.
+ *
+ * A workspace can cap one file's size, and the server answers a larger
+ * upload with a 400 that no amount of waiting turns into a yes. The plan
+ * cannot know the cap - it never speaks to the server - so without this the
+ * first anyone hears of it is a run that stops partway, after everything
+ * cheaper has already been done.
+ *
+ * Largest first, because the question a reader has is how far over the cap
+ * the worst one is.
+ */
+export function oversizedAttachments(
+  db: DatabaseSync,
+  maxFileSize: bigint | undefined
+) {
+  if (maxFileSize === undefined) return [];
+  return db
+    .prepare(
+      'SELECT path, size, owner FROM files WHERE hash IS NULL AND size > ? ORDER BY size DESC, path'
+    )
+    .all(maxFileSize) as {
+    path: string;
+    size: number;
+    owner: string;
+  }[];
 }
