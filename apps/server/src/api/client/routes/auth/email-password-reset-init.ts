@@ -12,6 +12,7 @@ import {
   emailPasswordResetInitInputSchema,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 import { config } from '@colanode/server/lib/config';
 import { generateOtpCode, saveOtp } from '@colanode/server/lib/otps';
 import { isAuthEmailRateLimited } from '@colanode/server/lib/rate-limits';
@@ -63,7 +64,7 @@ export const emailPasswordResetInitRoute: FastifyPluginCallbackZod = (
 
       if (
         !account ||
-        (config.account.verificationType === 'manual' &&
+        ((await readAccountVerificationMode()) === 'manual' &&
           account.status === AccountStatus.Pending)
       ) {
         const output: EmailPasswordResetInitOutput = {

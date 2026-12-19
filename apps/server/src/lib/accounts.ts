@@ -19,6 +19,7 @@ import type {
   SelectAccount,
 } from '@colanode/server/data/schema';
 import { config } from '@colanode/server/lib/config';
+import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import {
   deleteOtp,
@@ -102,7 +103,7 @@ export async function buildLoginSuccessOutput(
   client: ClientContext,
   expectedPassword?: string
 ): Promise<LoginSuccessOutput | null> {
-  const manual = config.account.verificationType === 'manual';
+  const manual = (await readAccountVerificationMode()) === 'manual';
   if (manual && account.status !== AccountStatus.Active) return null;
   const users = await database
     .selectFrom('users')
@@ -190,26 +191,26 @@ export async function buildLoginSuccessOutput(
       .executeTakeFirst();
 
   // Device issuance using a verified password must serialize with changes.
-  const device =
-    expectedPassword === undefined && !manual
-      ? await insertDevice(database)
-      : await database.transaction().execute(async (trx) => {
-          const match = await trx
-            .selectFrom('accounts')
-            .select('id')
-            .where('id', '=', account.id)
-            .where(
-              'status',
-              '=',
-              manual ? AccountStatus.Active : account.status
-            )
-            .$if(expectedPassword !== undefined, (q) =>
-              q.where('password', '=', expectedPassword!)
-            )
-            .forShare()
-            .executeTakeFirst();
-          return match ? await insertDevice(trx) : null;
-        });
+  const device = await database.transaction().execute(async (trx) => {
+    const currentManual = (await readAccountVerificationMode(trx)) === 'manual';
+    if (expectedPassword === undefined && !currentManual)
+      return insertDevice(trx);
+    const match = await trx
+      .selectFrom('accounts')
+      .select('id')
+      .where('id', '=', account.id)
+      .where(
+        'status',
+        '=',
+        currentManual ? AccountStatus.Active : account.status
+      )
+      .$if(expectedPassword !== undefined, (q) =>
+        q.where('password', '=', expectedPassword!)
+      )
+      .forShare()
+      .executeTakeFirst();
+    return match ? await insertDevice(trx) : null;
+  });
 
   if (device === null) return null;
 

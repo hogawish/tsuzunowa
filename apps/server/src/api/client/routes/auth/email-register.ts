@@ -17,7 +17,7 @@ import {
   publishMemberNameUpdates,
   syncAccountMemberNames,
 } from '@colanode/server/lib/accounts';
-import { config } from '@colanode/server/lib/config';
+import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { isAuthEmailRateLimited } from '@colanode/server/lib/rate-limits';
 
@@ -50,12 +50,12 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
       }
 
       const password = await generatePasswordHash(input.password);
-      const status =
-        config.account.verificationType === 'automatic'
-          ? AccountStatus.Active
-          : AccountStatus.Unverified;
-
       const result = await database.transaction().execute(async (tx) => {
+        const mode = await readAccountVerificationMode(tx);
+        const status =
+          mode === 'automatic'
+            ? AccountStatus.Active
+            : AccountStatus.Unverified;
         const created = await tx
           .insertInto('accounts')
           .values({
@@ -69,7 +69,8 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
           .onConflict((oc) => oc.column('email').doNothing())
           .returningAll()
           .executeTakeFirst();
-        if (created) return { account: created, users: [], claimed: false };
+        if (created)
+          return { account: created, users: [], claimed: false, mode };
 
         const claimed = await tx
           .updateTable('accounts')
@@ -88,7 +89,7 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
           claimed.status === AccountStatus.Active
             ? await syncAccountMemberNames(tx, claimed)
             : [];
-        return { account: claimed, users, claimed: true };
+        return { account: claimed, users, claimed: true, mode };
       });
       if (!result) {
         return reply.code(400).send({
@@ -103,7 +104,7 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
       }
 
       if (account.status === AccountStatus.Unverified) {
-        if (config.account.verificationType === 'email') {
+        if (result.mode === 'email') {
           const output = await buildLoginVerifyOutput(account);
           return output;
         }

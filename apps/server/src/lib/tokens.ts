@@ -2,7 +2,7 @@ import { sha256 } from 'js-sha256';
 
 import { AccountStatus } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
-import { config } from '@colanode/server/lib/config';
+import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 import { uuid } from '@colanode/server/lib/utils';
 import { AccountContext } from '@colanode/server/types/api';
 
@@ -63,7 +63,7 @@ export const verifyToken = async (
     .selectFrom('devices')
     .selectAll()
     .where('id', '=', tokenData.deviceId)
-    .$if(config.account.verificationType === 'manual', (query) =>
+    .$if((await readAccountVerificationMode()) === 'manual', (query) =>
       query.where((eb) =>
         eb.exists(
           eb
