@@ -194,11 +194,7 @@ export const agentMembershipDelegationRoutes: FastifyPluginCallbackZod = (
                     '!=',
                     version
                   ),
-                  eb(
-                    'agent_membership_delegations.private_space_ids',
-                    '!=',
-                    ids
-                  ),
+                  sql<boolean>`agent_membership_delegations.private_space_ids IS DISTINCT FROM excluded.private_space_ids`,
                 ])
               )
           )
