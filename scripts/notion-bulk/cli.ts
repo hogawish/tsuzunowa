@@ -517,13 +517,15 @@ async function main() {
         .all() as { path: string; parent_id: string; attrs: string }[];
       const items = new Map<string, { id: string; kind: NotionKind }>();
       for (const row of rows) {
-        if (row.parent_id !== summary!.rootId && !unresolved.has(row.path))
-          continue;
-        // The owners folded into this name have no row of their own, and
-        // without them a walk up the parents ends at the first one.
+        // The owners folded into this name have no row of their own, so no
+        // row is ever unresolved on their behalf. Collect them from every
+        // path, before the filter, or the walk up the parents still ends at
+        // the first one.
         for (const owner of notionFoldedIds(stem(row.path)))
           if (!items.has(owner))
             items.set(owner, { id: owner, kind: 'unknown' });
+        if (row.parent_id !== summary!.rootId && !unresolved.has(row.path))
+          continue;
         const id = notionId(stem(row.path));
         if (!id || items.has(id)) continue;
         const kind: NotionKind =
