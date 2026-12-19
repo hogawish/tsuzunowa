@@ -14,6 +14,9 @@ export const parentsFileSchema = z.strictObject({
     z.strictObject({
       parent: z.string().regex(hex).nullable(),
       kind: z.enum(['page', 'database']),
+      // What Notion calls it. An ancestor the export left out is only
+      // worth standing in for when there is a name to put on the stand-in.
+      title: z.string().optional(),
     })
   ),
   // Ids the workspace did not return. They keep the archive's own guess.
@@ -36,7 +39,36 @@ type Parent =
   | { type: 'block_id'; block_id: string }
   | { type: 'workspace'; workspace: true };
 
-type Placed = { parent: string | null; kind: 'page' | 'database' };
+type Placed = {
+  parent: string | null;
+  kind: 'page' | 'database';
+  title?: string;
+};
+
+/**
+ * The name Notion shows for the thing asked about. Each route words it
+ * differently, and a block is whichever of the two it holds.
+ */
+const titleOf = (body: unknown): string | undefined => {
+  const node = body as
+    | {
+        title?: { plain_text?: string }[];
+        child_page?: { title?: string };
+        child_database?: { title?: string };
+        properties?: Record<string, { type?: string; title?: { plain_text?: string }[] }>;
+      }
+    | undefined;
+  if (!node) return undefined;
+  const text =
+    node.child_page?.title ??
+    node.child_database?.title ??
+    node.title?.map((part) => part.plain_text ?? '').join('') ??
+    Object.values(node.properties ?? {})
+      .find((property) => property.type === 'title')
+      ?.title?.map((part) => part.plain_text ?? '')
+      .join('');
+  return text?.trim() || undefined;
+};
 
 const parentOf = (parent: Parent | undefined): Placed | undefined => {
   if (!parent) return undefined;
@@ -95,11 +127,12 @@ export async function harvestParents({
   save?: (file: ParentsFile) => Promise<void>;
   saveEvery?: number;
 }): Promise<ParentsFile> {
-  const requestedIds = new Set(items.map(({ id }) => id));
-  const parents: Record<string, Placed> = Object.fromEntries(
-    Object.entries(resume?.parents ?? {}).filter(([id]) => requestedIds.has(id))
-  );
-  const missing: string[] = [];
+  // Every answer is kept, not just the ones this run asks for. Reaching an
+  // ancestor takes several runs, each asking about a different set of ids,
+  // and dropping the answers outside the current set would throw away the
+  // reading the earlier runs paid for.
+  const parents: Record<string, Placed> = { ...(resume?.parents ?? {}) };
+  const unanswered = new Set(resume?.missing ?? []);
   const answered = new Set(Object.keys(parents));
   const headers = {
     authorization: `Bearer ${token}`,
@@ -109,7 +142,7 @@ export async function harvestParents({
     format: 1,
     fetchedAt: new Date().toISOString(),
     parents,
-    missing,
+    missing: [...unanswered].sort(),
   });
   let done = 0;
   let unsaved = 0;
@@ -160,10 +193,17 @@ export async function harvestParents({
       placed = parentOf(
         (response.body as { parent?: Parent } | undefined)?.parent
       );
-      if (placed !== undefined) break;
+      if (placed !== undefined) {
+        const title = titleOf(response.body);
+        if (title) placed.title = title;
+        break;
+      }
     }
-    if (placed === undefined) missing.push(item.id);
-    else parents[item.id] = placed;
+    if (placed === undefined) unanswered.add(item.id);
+    else {
+      parents[item.id] = placed;
+      unanswered.delete(item.id);
+    }
     answered.add(item.id);
     onProgress?.(++done, items.length);
     if (save && ++unsaved >= saveEvery) {

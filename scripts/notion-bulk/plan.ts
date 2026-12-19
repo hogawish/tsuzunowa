@@ -81,6 +81,11 @@ type Item = NotionImportRow & {
   linkedBody?: string;
   /** The archive marks this page as a row of some database. */
   row?: boolean;
+  /**
+   * No file of its own: a page standing in for an ancestor Notion names but
+   * the export left out, so the items below it keep their nesting.
+   */
+  standIn?: { notionId: string };
   ambiguousPropertyTypes?: Map<string, Set<string>>;
 };
 
@@ -224,7 +229,9 @@ export type PlanSummary = {
   /** Parents taken from the Notion API instead of the archive layout. */
   notionApiParents: number;
   /** Items the API placed under a database; the archive decides those. */
-  notionApiDatabaseParents: number;
+  notionApiHiddenParents: number;
+  /** Pages made for ancestors Notion names that the export left out. */
+  notionStandInParents: number;
   /** Pages the archive marks as rows that no database claimed. */
   unclaimedRowPages: number;
   /** Row bodies paired to a row by title alone, when that was allowed. */
@@ -334,7 +341,8 @@ async function planWithDocument(
     ambiguousFolderParents: [],
     unresolvedParents: [],
     notionApiParents: 0,
-    notionApiDatabaseParents: 0,
+    notionApiHiddenParents: 0,
+    notionStandInParents: 0,
     unclaimedRowPages: 0,
     titlePairedRows: 0,
     notionBoundRows: 0,
@@ -700,6 +708,29 @@ async function planWithDocument(
   const byPath = new Map([...items, ...aliases]);
   const uncertain = restoreNotionChildParents(childPaths, byPath, warnings);
   const harvestedParents = new Map<string, string>();
+  const standIns = new Map<string, Item>();
+  /**
+   * The page that stands in for an ancestor the export left out. One per
+   * Notion id, because the same ancestor is usually above many items, and
+   * the chain above it is the same whichever item got there first.
+   */
+  const standInFor = (ancestor: string, name: string, parent: string) => {
+    const path = '#notion-absent-parent/' + ancestor;
+    if (!standIns.has(path)) {
+      const stand: Item = {
+        id: generateId(IdType.Page),
+        path,
+        name,
+        kind: 'page',
+        parent,
+        standIn: { notionId: ancestor },
+      };
+      standIns.set(path, stand);
+      items.set(path, stand);
+      totals.notionStandInParents++;
+    }
+    return path;
+  };
   // For items the archive could not place, follow harvested Notion parents.
   // Joining a database also decides a row's fields, which the archive owns.
   for (const [notionId, item] of notionParents?.size ? notionPages : []) {
@@ -707,23 +738,47 @@ async function planWithDocument(
     // Walk up until the chain reaches something the archive also holds:
     // a container may sit between the two without being exported.
     const seen = new Set([notionId]);
+    // Ancestors Notion reports that the export has no file for, innermost
+    // first. Hoisting the item over them would flatten a real part of the
+    // tree, so each one that Notion gives a name for gets a page of its own.
+    const absent: string[] = [];
     let placed = notionParents!.get(notionId);
-    while (
-      placed?.parent &&
-      !seen.has(placed.parent) &&
-      !notionPages.has(placed.parent)
-    ) {
-      seen.add(placed.parent);
-      placed = notionParents!.get(placed.parent);
+    let owner;
+    for (;;) {
+      while (
+        placed?.parent &&
+        !seen.has(placed.parent) &&
+        !notionPages.has(placed.parent)
+      ) {
+        absent.push(placed.parent);
+        seen.add(placed.parent);
+        placed = notionParents!.get(placed.parent);
+      }
+      const found = placed?.parent ? notionPages.get(placed.parent) : undefined;
+      if (!found) break;
+      if (placed!.kind !== 'database' && found.kind === 'page') {
+        owner = found;
+        break;
+      }
+      // A database lists its own rows and views and nothing else, and a
+      // record shows only its own document, so an item placed under either
+      // is in the tree but on no screen. Carry on to the nearest ancestor
+      // that can show it, which keeps the shape without hiding the item.
+      totals.notionApiHiddenParents++;
+      if (seen.has(placed!.parent!)) break;
+      seen.add(placed!.parent!);
+      placed = notionParents!.get(placed!.parent!);
     }
-    const owner = placed?.parent ? notionPages.get(placed.parent) : undefined;
     if (!owner || owner.path === item.path) continue;
-    if (placed!.kind === 'database' || owner.kind !== 'page') {
-      // The row keeps its values in the archive, so the CSV pairing owns it.
-      totals.notionApiDatabaseParents++;
-      continue;
+    let under = owner.path;
+    for (let step = absent.length - 1; step >= 0; step--) {
+      const ancestor = absent[step]!;
+      const title = notionParents!.get(ancestor)?.title;
+      // Without a name there is nothing to put on the page, and an untitled
+      // stand-in would say less than the item's own place in the list.
+      if (title) under = standInFor(ancestor, title, under);
     }
-    harvestedParents.set(item.path, owner.path);
+    harvestedParents.set(item.path, under);
   }
   const harvestedCycles = cyclicPaths(
     harvestedParents.keys(),
@@ -782,6 +837,9 @@ async function planWithDocument(
   for (const path of heldBodies) uncertain.add(path);
   const confirmedRoots = new Set<string>();
   for (const item of items.values()) {
+    // A stand-in is only ever made with a parent, and its path carries a
+    // Notion id that is not its own, so neither lookup below applies to it.
+    if (item.standIn) continue;
     const id = idsByPath.get(item.path) ?? notionId(stem(item.path));
     const parent = id ? notionParents?.get(id) : undefined;
     if (parent?.parent === null) confirmedRoots.add(item.path);
@@ -981,6 +1039,30 @@ async function planWithDocument(
           visited.add(item.path);
           return;
         }
+      } else if (item.standIn) {
+        const href =
+          'https://www.notion.so/' + item.standIn.notionId.replace(/-/g, '');
+        content = [
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'text',
+                text: 'このページは移行時に作られたものです。Notionにある元のページは書き出しに含まれていなかったため、下にぶら下がるページの並びを保つために名前だけを置いています。',
+              },
+            ],
+          },
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'text',
+                text: href,
+                marks: [{ type: 'link', attrs: { href } }],
+              },
+            ],
+          },
+        ];
       } else if (item.kind === 'record') {
         const column = parent?.columns?.indexOf('Body') ?? -1;
         const value = item.values?.[column];

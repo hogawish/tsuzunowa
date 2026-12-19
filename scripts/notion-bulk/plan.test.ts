@@ -1501,6 +1501,64 @@ test('a harvested Notion parent places what the archive could not', async () => 
   );
 });
 
+test('an ancestor the export left out gets a page to stand in for it', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const leaf = `Leaf ${id('3')}.html`;
+  const absent = '#notion-absent-parent/' + id('2');
+  await planZipRows(
+    {
+      [`Owner ${id('1')}.html`]: page('owner'),
+      [leaf]: page('leaf'),
+    },
+    (summary, fetch, body) => {
+      const owner = fetch(`Owner ${id('1')}.html`)!;
+      const stand = fetch(absent)!;
+      // Notion puts the leaf two levels down. Hoisting it straight to the
+      // owner would lose a level the tree really has, so the level is made.
+      assert.equal(stand.parent_id, owner.id);
+      assert.equal(fetch(leaf)!.parent_id, stand.id);
+      assert.equal(summary.notionStandInParents, 1);
+      assert.match(JSON.stringify(stand.attrs), /Missing middle/);
+      assert.match(body(stand), /notion\.so/);
+      assert.deepEqual(summary.unresolvedParents, []);
+    },
+    false,
+    new Map<string, NotionParent>([
+      [id('1'), { parent: null, kind: 'page' }],
+      [id('2'), { parent: id('1'), kind: 'page', title: 'Missing middle' }],
+      [id('3'), { parent: id('2'), kind: 'page' }],
+    ])
+  );
+});
+
+test('a page Notion puts in a database lands where it can be seen', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const board = `Board ${id('2')}.html`;
+  const stray = `Stray ${id('3')}.html`;
+  await planZipRows(
+    {
+      [`Owner ${id('1')}.html`]: page('owner'),
+      [board]: page('board'),
+      [stray]: page('stray'),
+    },
+    (summary, fetch) => {
+      const owner = fetch(`Owner ${id('1')}.html`)!;
+      // Notion says the page belongs to the database, but a database shows
+      // only its own rows and views, so the page would be on no screen
+      // there. It goes to the nearest ancestor that can show it instead.
+      assert.equal(fetch(stray)!.parent_id, owner.id);
+      assert.equal(summary.notionApiHiddenParents, 1);
+      assert.deepEqual(summary.unresolvedParents, []);
+    },
+    false,
+    new Map<string, NotionParent>([
+      [id('1'), { parent: null, kind: 'page' }],
+      [id('2'), { parent: id('1'), kind: 'page' }],
+      [id('3'), { parent: id('2'), kind: 'database' }],
+    ])
+  );
+});
+
 test('separates confirmed top-level pages from unresolved parents in a flat ZIP', async () => {
   const top = exported('Top', '1');
   const unresolved = exported('Unresolved', '2');

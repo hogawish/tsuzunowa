@@ -516,7 +516,20 @@ async function main() {
         .prepare('SELECT path, parent_id, attrs FROM nodes')
         .all() as { path: string; parent_id: string; attrs: string }[];
       const items = new Map<string, { id: string; kind: NotionKind }>();
+      // Where the walk is allowed to stop: an archive page, which is the
+      // one kind of node that lists whatever is under it. A database shows
+      // its rows and views, a record shows its own document, and neither
+      // puts a child on any screen, so an ancestor that is one of those is
+      // passed over and the asking carries on above it. Notion calls a
+      // database row a page, so its word is not enough here; the archive's
+      // own reading of the file is what the plan will go by.
+      const placeable = new Set<string>();
       for (const row of rows) {
+        const own = row.path.endsWith('.html')
+          ? notionId(stem(row.path))
+          : undefined;
+        if (own && (JSON.parse(row.attrs) as { type?: string }).type === 'page')
+          placeable.add(own);
         // The owners folded into this name have no row of their own, so no
         // row is ever unresolved on their behalf. Collect them from every
         // path, before the filter, or the walk up the parents still ends at
@@ -534,21 +547,65 @@ async function main() {
             : 'page';
         items.set(id, { id, kind });
       }
+      const asked = new Set(items.keys());
       const file = join(output, 'notion-parents.json');
       // Hours of reading, kept where a second run can pick it up.
       const earlier = existsSync(file)
         ? parentsFileSchema.parse(JSON.parse(await readFile(file, 'utf8')))
         : undefined;
-      const harvested = await harvestParents({
-        items: [...items.values()],
-        token,
-        resume: earlier,
-        save: (progress) => saveHarvestCheckpoint(file, progress),
-        onProgress: (done, total) => {
-          if (done % 100 === 0 || done === total)
-            process.stderr.write(`Read ${done}/${total} Notion parents.\n`);
-        },
-      });
+      const ask = (
+        round: { id: string; kind: NotionKind }[],
+        resume: typeof earlier
+      ) =>
+        harvestParents({
+          items: round,
+          token,
+          resume,
+          save: (progress) => saveHarvestCheckpoint(file, progress),
+          onProgress: (done, total) => {
+            if (done % 100 === 0 || done === total)
+              process.stderr.write(`Read ${done}/${total} Notion parents.\n`);
+          },
+        });
+      let harvested = await ask([...items.values()], earlier);
+      // An answer can name an ancestor the archive has no file for, or one it
+      // holds as a database, which shows only its own rows and views. Nothing
+      // placed under either can be reached, so a usable owner is further up.
+      // One round of asking only ever climbs one level, so keep going until
+      // the answers stop naming an ancestor that has not been asked about.
+      for (let round = 2; round <= 20; round++) {
+        const next: { id: string; kind: NotionKind }[] = [];
+        for (const placed of Object.values(harvested.parents)) {
+          const parent = placed.parent;
+          if (!parent || asked.has(parent)) continue;
+          if (placeable.has(parent)) continue;
+          asked.add(parent);
+          // Nothing in the archive says what an unexported ancestor is, so
+          // it is asked about as a block, which answers for either.
+          next.push({ id: parent, kind: 'unknown' });
+        }
+        if (!next.length) break;
+        process.stderr.write(
+          `Following ${next.length} more Notion ancestors (round ${round}).\n`
+        );
+        harvested = await ask(next, harvested);
+      }
+      // An ancestor the export left out stands in for itself as an empty
+      // page, and that page carries the name Notion shows for it. A run
+      // from before the name was kept leaves those blank, so ask again for
+      // the ones still missing it; an exported ancestor needs no name.
+      const unnamed = Object.entries(harvested.parents)
+        .filter(([id, placed]) => !placeable.has(id) && !placed.title)
+        .map(([id]) => ({ id, kind: 'unknown' as NotionKind }));
+      if (unnamed.length) {
+        process.stderr.write(`Naming ${unnamed.length} Notion ancestors.\n`);
+        const withoutNames = { ...harvested.parents };
+        for (const item of unnamed) delete withoutNames[item.id];
+        harvested = await ask(unnamed, {
+          ...harvested,
+          parents: withoutNames,
+        });
+      }
       await saveHarvestCheckpoint(file, harvested);
 
       // A row body the archive could not place needs its database's rows:
