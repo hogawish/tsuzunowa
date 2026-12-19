@@ -42,6 +42,7 @@ import { NodeCreateMutationHandler } from './nodes/node-create';
 import { NodeDeleteMutationHandler } from './nodes/node-delete';
 import { NodeInteractionOpenedMutationHandler } from './nodes/node-interaction-opened';
 import { NodeInteractionSeenMutationHandler } from './nodes/node-interaction-seen';
+import { NodeMoveMutationHandler } from './nodes/node-move';
 import { NodeReactionCreateMutationHandler } from './nodes/node-reaction-create';
 import { NodeReactionDeleteMutationHandler } from './nodes/node-reaction-delete';
 import { NodeUpdateMutationHandler } from './nodes/node-update';
@@ -80,6 +81,7 @@ export const buildMutationHandlerMap = (
     'node.delete': new NodeDeleteMutationHandler(app),
     'node.create': new NodeCreateMutationHandler(app),
     'node.update': new NodeUpdateMutationHandler(app),
+    'node.move': new NodeMoveMutationHandler(app),
     'content.review': new ContentReviewMutationHandler(app),
     'notion.migration': new NotionMigrationHandler(app),
     'page.share': new PageShareMutationHandler(app),
