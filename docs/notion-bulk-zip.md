@@ -153,6 +153,12 @@ By default, up to four attachments are transferred concurrently. Set
 choose a value from 1 to 16 to suit the destination's capacity. The
 operation limit includes uploads already in progress.
 
+During apply, a transient connection failure or HTTP 408/5xx response can
+retry the same mutation batch or resume an attachment from its recorded
+upload intent and server offset. Rate-limit responses retain the existing
+Retry-After handling. After the bounded retry attempts are exhausted, resume
+using the same checkpoint. Definitive server refusals stop the run.
+
 To pause, press Ctrl+C once and wait for the current operations to finish, or
 run `apply --max-operations=N` with the option after the run configuration to
 limit a maintenance window. To resume, run `apply` with the same ZIP,
