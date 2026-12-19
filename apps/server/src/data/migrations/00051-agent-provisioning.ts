@@ -13,6 +13,7 @@ export const agentProvisioning: Migration = {
       .addColumn('created_workspace_scopes', 'jsonb', (col) =>
         col.notNull().defaultTo(sql`'{}'::jsonb`)
       )
+      .addColumn('primary_scope_revoked_at', 'timestamptz')
       .execute();
     await db.schema
       .alterTable('agent_management_keys')
@@ -57,6 +58,7 @@ export const agentProvisioning: Migration = {
     await db.schema
       .alterTable('agent_keys')
       .dropColumn('created_workspace_scopes')
+      .dropColumn('primary_scope_revoked_at')
       .dropColumn('allow_space_creation')
       .dropColumn('allow_workspace_creation')
       .execute();

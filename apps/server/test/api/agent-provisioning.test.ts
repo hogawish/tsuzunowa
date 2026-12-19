@@ -62,6 +62,23 @@ it('honors explicit creation capabilities, live membership and policy, and persi
     write = await issue(true, true);
   const ro = buildAuthHeader(read.token),
     rw = buildAuthHeader(write.token);
+  const managerAccount = await createAccount();
+  await createUser({
+    workspaceId: ws.id,
+    account: managerAccount,
+    role: 'admin',
+  });
+  const managerDevice = await auth(managerAccount.id);
+  const managerIssued = await request(
+    managerDevice,
+    'POST',
+    '/client/v1/accounts/agent-management-keys',
+    { workspaceId: ws.id, name: 'Workspace manager', expiresAt: expiry() }
+  );
+  expect(managerIssued.statusCode).toBe(201);
+  const manager = buildAuthHeader(managerIssued.json().token);
+  const managedKeyPath =
+    '/agent/v1/administration/workspaces/' + ws.id + '/keys/' + write.id;
   const create = (
     headers: Record<string, string>,
     workspaceId: string,
@@ -215,6 +232,88 @@ it('honors explicit creation capabilities, live membership and policy, and persi
       ).body
     ).toContain('text field value');
     expect((await request(ro, 'GET', nodePath)).statusCode).toBe(404);
+    const keyEdit = {
+      name: write.name,
+      scopes: { [space]: 'write' },
+      expiresAt: write.expires_at,
+    };
+    const localEdit = await request(manager, 'PATCH', managedKeyPath, keyEdit);
+    expect(localEdit.statusCode, localEdit.body).toBe(200);
+    expect(localEdit.body).not.toContain(newWs);
+    expect(localEdit.body).not.toContain(root);
+    expect(localEdit.json().allow_workspace_creation).toBe(false);
+    expect(localEdit.json().created_workspace_scopes).toEqual({});
+    expect(
+      (
+        await request(manager, 'PATCH', managedKeyPath, {
+          ...keyEdit,
+          expiresAt: new Date(
+            Date.parse(write.expires_at) + 3600000
+          ).toISOString(),
+        })
+      ).statusCode
+    ).toBe(403);
+    expect(
+      (
+        await request(manager, 'PATCH', managedKeyPath, {
+          ...keyEdit,
+          name: 'global rename',
+        })
+      ).statusCode
+    ).toBe(403);
+    expect(
+      (
+        await request(manager, 'PATCH', managedKeyPath, {
+          ...keyEdit,
+          allowSpaceCreation: false,
+        })
+      ).statusCode
+    ).toBe(403);
+    const second = await request(rw, 'POST', workspaces, {
+      name: 'Second generated Workspace',
+      kind: 'team',
+    });
+    expect(second.statusCode).toBe(201);
+    const secondId = second.json().id;
+    expect(
+      (
+        await request(
+          client,
+          'DELETE',
+          `/client/v1/workspaces/${secondId}/agent-keys/${write.id}`
+        )
+      ).statusCode
+    ).toBe(204);
+    expect(
+      (await request(rw, 'GET', `${workspaces}/${secondId}/spaces`)).statusCode
+    ).toBe(403);
+    expect(
+      (await request(rw, 'GET', `${workspaces}/${ws.id}/spaces`)).statusCode
+    ).toBe(200);
+    expect((await request(manager, 'DELETE', managedKeyPath)).statusCode).toBe(
+      204
+    );
+    expect(
+      (await request(rw, 'GET', `${workspaces}/${ws.id}/spaces`)).statusCode
+    ).toBe(403);
+    expect((await request(rw, 'GET', nodePath)).statusCode).toBe(200);
+    expect(
+      (await request(rw, 'GET', workspaces))
+        .json()
+        .workspaces.map((w: { id: string }) => w.id)
+    ).toEqual([newWs]);
+    expect(
+      (await request(client, 'PATCH', keyPath + '/' + write.id, keyEdit))
+        .statusCode
+    ).toBe(403);
+    const localList = await request(
+      managerDevice,
+      'GET',
+      `/client/v1/workspaces/${ws.id}/agent-keys`
+    );
+    expect(
+      localList.json().find((k: { id: string }) => k.id === write.id).revoked_at
+    ).not.toBeNull();
     const related = `/client/v1/workspaces/${newWs}/agent-keys`;
     expect((await request(client, 'GET', related)).json()[0].workspace_id).toBe(
       newWs
@@ -225,7 +324,7 @@ it('honors explicit creation capabilities, live membership and policy, and persi
     expect((await request(rw, 'GET', nodePath)).statusCode).toBe(404);
     expect(
       (await request(rw, 'GET', `${workspaces}/${ws.id}/spaces`)).statusCode
-    ).toBe(200);
+    ).toBe(403);
     expect(
       (await request(client, 'DELETE', keyPath + '/' + write.id)).statusCode
     ).toBe(204);
@@ -395,6 +494,16 @@ it('delegates invitation and member management without content, key issuance, or
       workspaceId: ws.id,
       userId: targetUser.id,
     });
+    expect(
+      (
+        await request(
+          key,
+          'PATCH',
+          base + '/users/' + targetUser.id + '/role',
+          { role: 'none' }
+        )
+      ).statusCode
+    ).toBe(403);
     expect(
       (
         await request(

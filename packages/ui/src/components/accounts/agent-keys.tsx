@@ -354,6 +354,11 @@ const AgentKeyList = ({
               <p className="text-xs">
                 Workspace {key.workspace_id} · Account {key.account_id}
               </p>
+              {key.primary_scope_revoked_at && !key.revoked_at && (
+                <p className="text-sm text-muted-foreground">
+                  Initial Workspace access revoked.
+                </p>
+              )}
               <p className="text-xs">
                 Last used{' '}
                 {key.last_used_at
@@ -373,12 +378,15 @@ const AgentKeyList = ({
               </ul>
             </div>
             <div className="flex flex-col gap-2">
-              {onClaim && !key.claimed_at && !inactive(key) && (
-                <Button type="button" onClick={() => onClaim(key)}>
-                  Claim key
-                </Button>
-              )}
-              {onEdit && !inactive(key) && (
+              {onClaim &&
+                !key.claimed_at &&
+                !key.primary_scope_revoked_at &&
+                !inactive(key) && (
+                  <Button type="button" onClick={() => onClaim(key)}>
+                    Claim key
+                  </Button>
+                )}
+              {onEdit && !key.primary_scope_revoked_at && !inactive(key) && (
                 <Button
                   type="button"
                   variant="outline"
@@ -436,7 +444,11 @@ const AgentKeyList = ({
           )}
           {confirm === key.id && (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-sm">Revoke this key permanently?</span>
+              <span className="text-sm">
+                {audience.audience === 'workspace'
+                  ? 'Revoke access to this Workspace?'
+                  : 'Revoke this key permanently?'}
+              </span>
               <Button
                 type="button"
                 variant="destructive"

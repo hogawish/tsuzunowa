@@ -91,6 +91,7 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
         key.workspace_id,
         ...Object.keys(key.created_workspace_scopes),
       ]) {
+        if (id === key.workspace_id && key.primary_scope_revoked_at) continue;
         const context = await agentContext(tx, key.account_id, id);
         if (!context) continue;
         const row = await tx

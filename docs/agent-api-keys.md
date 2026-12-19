@@ -19,8 +19,14 @@ Home are committed together with the key's generated Workspace grant. New
 Spaces automatically receive read/write scope on the creating key. Existing
 other Workspaces and Spaces require explicit grants. An account's other keys do
 not acquire those scopes, and the key owner and relevant Workspace administrator
-can remove a generated Workspace grant independently. Revoking the original key
-revokes all its grants.
+can remove a generated Workspace grant independently. A Workspace-scoped
+administrator only revokes its own Workspace's grant, including the key's initial
+Workspace if the key has global creation authority or other generated Workspaces.
+Local revocation of the initial grant cannot be reversed on that key; issue a
+new key for that Workspace when appropriate. Key owners and server operators can
+revoke the entire key. Workspace-only managers cannot change global creation
+flags, name or expiry of a key that also has global authority. Workspace key
+metadata and update responses show only the affected Workspace's scopes.
 
 Keys use a 256-bit randomly generated bearer secret. The server stores a
 SHA-256 digest and compares it with a constant-time comparison. The issuing
@@ -59,6 +65,8 @@ member metadata and supported Workspace and direct Space role administration
 within that Workspace. It does not grant server account approval, access-key
 administration, or content operations. Self, owner and Workspace administrator
 role protections apply, and direct Space changes preserve an administrator.
+The membership-purpose route also refuses removal of a member from the Workspace
+when that member is the last active direct administrator of a Space.
 Revoke the grant in Server administration to disable all keys issued under it.
 A subsequent grant requires issuing a new membership-purpose key. To delegate
 membership management in a newly created Workspace, first establish the

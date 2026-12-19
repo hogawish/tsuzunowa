@@ -460,6 +460,7 @@ export interface DatabaseSchema {
     scopes: JSONColumnType<Record<string, 'read' | 'write'>>;
     allow_workspace_creation: Generated<boolean>;
     allow_space_creation: Generated<boolean>;
+    primary_scope_revoked_at: Date | null;
     created_workspace_scopes: ColumnType<
       Record<string, Record<string, 'read' | 'write'>>,
       string | undefined,

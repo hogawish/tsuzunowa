@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { sql, type Transaction } from 'kysely';
 
 import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
@@ -20,7 +21,11 @@ import {
   validAgentScopes,
   activeMember,
   workspaceKeyMetadata,
+  hasGlobalAgentAuthority,
+  projectWorkspaceKeyMetadata,
+  revokeWorkspaceAgentGrant,
 } from '@colanode/server/lib/agent-keys';
+import type { DatabaseSchema } from '@colanode/server/data/schema';
 import {
   managementMetadata,
   withManagementKey,
@@ -47,6 +52,29 @@ const keyInput = z.object({
     .refine((value) => value > new Date()),
 });
 const denied = { message: 'Management key or target unavailable.' };
+
+async function hasOtherActiveSpaceAdmin(
+  tx: Transaction<DatabaseSchema>,
+  workspaceId: string,
+  collaborators: SpaceAttributes['collaborators'],
+  userId: string
+) {
+  const others = Object.entries(collaborators)
+    .filter(([id, role]) => id !== userId && role === 'admin')
+    .map(([id]) => id);
+  if (!others.length) return false;
+  return !!(await tx
+    .selectFrom('users')
+    .innerJoin('accounts', 'accounts.id', 'users.account_id')
+    .select('users.id')
+    .where('users.id', 'in', others)
+    .where('users.workspace_id', '=', workspaceId)
+    .where('users.status', '=', UserStatus.Active)
+    .where('users.role', '!=', 'none')
+    .where('accounts.status', '=', AccountStatus.Active)
+    .forShare()
+    .executeTakeFirst());
+}
 
 export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
   instance,
@@ -239,14 +267,20 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             .where('workspace_id', '=', workspaceId)
             .forUpdate()
             .executeTakeFirst();
-          if (!key || key.revoked_at || key.expires_at <= new Date())
+          if (
+            !key ||
+            key.revoked_at ||
+            key.primary_scope_revoked_at ||
+            key.expires_at <= new Date()
+          )
             return null;
           if (
             manager.workspace_id !== null &&
             (allowWorkspaceCreation !== undefined ||
-              (allowSpaceCreation !== undefined &&
-                (key.allow_workspace_creation ||
-                  Object.keys(key.created_workspace_scopes).length > 0)))
+              (hasGlobalAgentAuthority(key) &&
+                (allowSpaceCreation !== undefined ||
+                  name !== key.name ||
+                  expiresAt.getTime() !== key.expires_at.getTime())))
           )
             return null;
           const target = await agentContext(tx, key.account_id, workspaceId);
@@ -275,7 +309,9 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             manager.account_id,
             'delegated.updated'
           );
-          return saved;
+          return manager.workspace_id === null
+            ? saved
+            : projectWorkspaceKeyMetadata(saved, workspaceId);
         }
       );
       return result ?? reply.code(403).send(denied);
@@ -293,29 +329,18 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
         async (tx, manager) => {
           const key = await tx
             .selectFrom('agent_keys')
-            .select(['revoked_at', 'workspace_id', 'created_workspace_scopes'])
+            .select(keyMetadata)
             .where('id', '=', keyId)
             .forUpdate()
             .executeTakeFirst();
           if (!key) return false;
-          if (key.workspace_id !== workspaceId) {
-            if (!key.created_workspace_scopes[workspaceId]) return false;
-            const scopes = { ...key.created_workspace_scopes };
-            delete scopes[workspaceId];
-            await tx
-              .updateTable('agent_keys')
-              .set({ created_workspace_scopes: JSON.stringify(scopes) })
-              .where('id', '=', keyId)
-              .execute();
-            await recordAgentEvent(
+          if (manager.workspace_id !== null || key.workspace_id !== workspaceId)
+            return revokeWorkspaceAgentGrant(
               tx,
-              keyId,
+              key,
               workspaceId,
-              manager.account_id,
-              'workspace.scope.revoked'
+              manager.account_id
             );
-            return true;
-          }
           if (!key.revoked_at) {
             await tx
               .updateTable('agent_keys')
@@ -447,6 +472,34 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             !allowsWorkspaceInvitations(target.kind)
           )
             return null;
+          if (manager.purpose === 'membership' && role === 'none') {
+            // Removing a Workspace member also removes its active Space authority.
+            // Keep the same last-active-admin protection used for direct ACL edits.
+            const spaces = await tx
+              .selectFrom('nodes')
+              .select(['id', 'attributes'])
+              .where('workspace_id', '=', workspaceId)
+              .where('type', '=', 'space')
+              .where('parent_id', 'is', null)
+              .where(
+                sql<boolean>`attributes->'collaborators'->>${userId} = 'admin'`
+              )
+              .orderBy('id')
+              .forUpdate()
+              .execute();
+            for (const space of spaces) {
+              if (
+                space.attributes.type === 'space' &&
+                !(await hasOtherActiveSpaceAdmin(
+                  tx,
+                  workspaceId,
+                  space.attributes.collaborators,
+                  userId
+                ))
+              )
+                return null;
+            }
+          }
           const saved = await tx
             .updateTable('users')
             .set({
@@ -553,25 +606,15 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
           if (
             manager.purpose === 'membership' &&
             collaborators[userId] === 'admin' &&
-            role !== 'admin'
-          ) {
-            const others = Object.entries(collaborators)
-              .filter(([id, value]) => id !== userId && value === 'admin')
-              .map(([id]) => id);
-            if (!others.length) return null;
-            const administrator = await tx
-              .selectFrom('users')
-              .innerJoin('accounts', 'accounts.id', 'users.account_id')
-              .select('users.id')
-              .where('users.id', 'in', others)
-              .where('users.workspace_id', '=', workspaceId)
-              .where('users.status', '=', UserStatus.Active)
-              .where('users.role', '!=', 'none')
-              .where('accounts.status', '=', AccountStatus.Active)
-              .forShare()
-              .executeTakeFirst();
-            if (!administrator) return null;
-          }
+            role !== 'admin' &&
+            !(await hasOtherActiveSpaceAdmin(
+              tx,
+              workspaceId,
+              collaborators,
+              userId
+            ))
+          )
+            return null;
           if (role === null) delete collaborators[userId];
           else collaborators[userId] = role;
           const update = ydoc.update(spaceAttributesSchema, {

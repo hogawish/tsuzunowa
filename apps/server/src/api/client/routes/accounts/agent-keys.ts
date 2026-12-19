@@ -15,6 +15,7 @@ import {
   recordAgentEvent,
   validAgentScopes,
   workspaceKeyMetadata,
+  revokeWorkspaceAgentGrant,
 } from '@colanode/server/lib/agent-keys';
 import { config } from '@colanode/server/lib/config';
 
@@ -150,6 +151,7 @@ export const ownAgentKeyRoutes: FastifyPluginCallbackZod = (
         if (
           !key ||
           key.revoked_at ||
+          key.primary_scope_revoked_at ||
           key.claimed_at ||
           key.expires_at <= new Date()
         )
@@ -196,12 +198,23 @@ export const ownAgentKeyRoutes: FastifyPluginCallbackZod = (
       const result = await database.transaction().execute(async (tx) => {
         const key = await tx
           .selectFrom('agent_keys')
-          .select(['workspace_id', 'revoked_at', 'expires_at'])
+          .select([
+            'workspace_id',
+            'revoked_at',
+            'expires_at',
+            'primary_scope_revoked_at',
+          ])
           .where('id', '=', keyId)
           .where('account_id', '=', accountId)
           .forUpdate()
           .executeTakeFirst();
-        if (!key || key.revoked_at || key.expires_at <= new Date()) return null;
+        if (
+          !key ||
+          key.revoked_at ||
+          key.primary_scope_revoked_at ||
+          key.expires_at <= new Date()
+        )
+          return null;
         const workspace = await agentContext(tx, accountId, key.workspace_id);
         if (!workspace || !(await validAgentScopes(tx, workspace, scopes)))
           return null;
@@ -296,12 +309,7 @@ async function revokeKey(
   return database.transaction().execute(async (tx) => {
     const key = await tx
       .selectFrom('agent_keys')
-      .select([
-        'account_id',
-        'workspace_id',
-        'revoked_at',
-        'created_workspace_scopes',
-      ])
+      .select(keyMetadata)
       .where('id', '=', keyId)
       .forUpdate()
       .executeTakeFirst();
@@ -311,24 +319,7 @@ async function revokeKey(
       if (!workspaceId) return false;
       const member = await activeMember(tx, actor, workspaceId);
       if (!member || !hasWorkspaceRole(member.role, 'admin')) return false;
-      if (key.workspace_id !== workspaceId) {
-        if (!key.created_workspace_scopes[workspaceId]) return false;
-        const scopes = { ...key.created_workspace_scopes };
-        delete scopes[workspaceId];
-        await tx
-          .updateTable('agent_keys')
-          .set({ created_workspace_scopes: JSON.stringify(scopes) })
-          .where('id', '=', keyId)
-          .execute();
-        await recordAgentEvent(
-          tx,
-          keyId,
-          workspaceId,
-          actor,
-          'workspace.scope.revoked'
-        );
-        return true;
-      }
+      return revokeWorkspaceAgentGrant(tx, key, workspaceId, actor);
     }
     if (authority === 'operator') {
       const operator = await tx

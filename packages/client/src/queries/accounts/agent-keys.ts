@@ -10,6 +10,7 @@ export const agentKeySchema = z.object({
   allow_workspace_creation: z.boolean().default(false),
   allow_space_creation: z.boolean().default(false),
   created_workspace_scopes: z.record(z.string(), agentScopeSchema).default({}),
+  primary_scope_revoked_at: z.iso.datetime().nullable().default(null),
   claimed_at: z.iso.datetime().nullable(),
   created_at: z.iso.datetime(),
   expires_at: z.iso.datetime(),
@@ -23,6 +24,7 @@ export const managementKeySchema = agentKeySchema
     allow_workspace_creation: true,
     allow_space_creation: true,
     created_workspace_scopes: true,
+    primary_scope_revoked_at: true,
   })
   .extend({
     workspace_id: z.string().nullable(),
