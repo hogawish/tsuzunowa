@@ -19,6 +19,8 @@ import {
   type Workspace,
 } from './groups';
 
+import { normalizeApiOrigin, validateInvitedUserId } from './safety';
+
 // How many to put in one request. The server applies them one at a time, so
 // this only decides how much a single failure costs.
 const CHUNK = 20;
@@ -28,7 +30,7 @@ type InviteError = { email: string; error: string };
 
 const usage = [
   'Usage: node --env-file=<credentials> --import tsx scripts/invite/cli.ts \\',
-  '         <workspaceId> <csv> [--execute]',
+  '         <workspaceId> <csv> [--execute] [--allow-insecure-http]',
   '         [--space <id> --group <name> [--space-role viewer|editor]]',
 ].join('\n');
 
@@ -36,8 +38,13 @@ const [workspaceId, csvPath, ...rest] = process.argv.slice(2);
 
 const options = new Map<string, string>();
 let execute = false;
+let allowInsecureHttp = false;
 for (let index = 0; index < rest.length; index++) {
   const flag = rest[index]!;
+  if (flag === '--allow-insecure-http') {
+    allowInsecureHttp = true;
+    continue;
+  }
   if (flag === '--execute') {
     execute = true;
     continue;
@@ -51,10 +58,13 @@ for (let index = 0; index < rest.length; index++) {
 const spaceId = options.get('--space');
 const groupName = options.get('--group');
 const spaceRole = (options.get('--space-role') ?? 'viewer') as GroupRole;
-const origin = process.env.TSUZUNOWA_API_URL ?? 'http://localhost:3000';
 
 async function main() {
   assert(workspaceId && csvPath, usage);
+  const origin = normalizeApiOrigin(
+    process.env.TSUZUNOWA_API_URL ?? 'http://localhost:3000',
+    allowInsecureHttp
+  );
   for (const flag of options.keys())
     assert(
       ['--space', '--group', '--space-role'].includes(flag),
@@ -188,6 +198,7 @@ async function main() {
   }
 
   const invited: InvitedUser[] = [];
+  const seenUserIds = new Set<string>();
   const failed: InviteError[] = [];
   for (let start = 0; start < rows.length; start += CHUNK) {
     const chunk = rows.slice(start, start + CHUNK);
@@ -236,6 +247,7 @@ async function main() {
           typeof user.id === 'string',
         'Unexpected invitation response; stopping before group assignment.'
       );
+      validateInvitedUserId(user.id, seenUserIds);
       returned.add(user.email);
     }
     for (const error of body.errors) {

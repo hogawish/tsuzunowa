@@ -25,7 +25,9 @@ async function fixture() {
     denyInvite = false,
     injectMember = false,
     omitMember = false,
-    applyThenFailMember = false;
+    applyThenFailMember = false,
+    invalidId = false,
+    duplicateId = false;
   const server = createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -57,9 +59,17 @@ async function fixture() {
       if (failInvite) return send({}, 500);
       const returned = body.users.map((u: any) => {
         if (!users.has(u.email))
-          users.set(u.email, { ...u, id: 'u' + users.size });
+          users.set(u.email, {
+            ...u,
+            id: String(users.size).padStart(26, '0') + 'us',
+          });
         return users.get(u.email);
       });
+      if (invalidId) returned[0] = { ...returned[0], id: '' };
+      if (duplicateId && returned.length === 1)
+        returned.forEach(
+          (user: any) => (user.id = '00000000000000000000000000us')
+        );
       return send({
         users: badReply
           ? [{ id: 'outsider', email: 'outside@example.test' }]
@@ -135,6 +145,8 @@ async function fixture() {
       failMember = o.failMember ?? failMember;
       failGrant = o.failGrant ?? failGrant;
       badReply = o.badReply ?? badReply;
+      invalidId = o.invalidId ?? invalidId;
+      duplicateId = o.duplicateId ?? duplicateId;
       denyInvite = o.denyInvite ?? denyInvite;
       injectMember = o.injectMember ?? injectMember;
       omitMember = o.omitMember ?? omitMember;
@@ -379,3 +391,27 @@ test('--space accepts a page target with the same server access-management check
     await f.close();
   }
 });
+
+for (const configuration of [{ invalidId: true }, { duplicateId: true }]) {
+  test(
+    'invalid or duplicate IDs across invitation chunks never reach group operations: ' +
+      JSON.stringify(configuration),
+    async () => {
+      const f = await fixture();
+      try {
+        f.configure(configuration);
+        const many =
+          'email,role\n' +
+          Array.from(
+            { length: 21 },
+            (_, i) => 'person' + i + '@example.test,guest'
+          ).join('\n');
+        const result = await f.run(many, grouped);
+        assert.equal(result.code, 2, result.output);
+        assert.equal(f.groups.length, 0);
+      } finally {
+        await f.close();
+      }
+    }
+  );
+}
