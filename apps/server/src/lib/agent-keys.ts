@@ -64,6 +64,28 @@ export function hasGlobalAgentAuthority(
   );
 }
 
+export function agentWorkspaceIds(
+  key: Pick<
+    KeyMetadata,
+    | 'workspace_id'
+    | 'primary_scope_revoked_at'
+    | 'scopes'
+    | 'created_workspace_scopes'
+  >
+) {
+  return [
+    ...(!key.primary_scope_revoked_at &&
+    agentScopes.safeParse(key.scopes).success
+      ? [key.workspace_id]
+      : []),
+    ...Object.keys(key.created_workspace_scopes)
+      .filter(
+        (id) => agentScopes.safeParse(key.created_workspace_scopes[id]).success
+      )
+      .sort(),
+  ];
+}
+
 export function projectWorkspaceKeyMetadata(
   key: KeyMetadata,
   workspaceId: string

@@ -14,6 +14,7 @@ import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import {
   agentContext,
+  agentWorkspaceIds,
   agentId,
   agentScopes,
   authorizedAgentTree,
@@ -87,11 +88,7 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
         .executeTakeFirst();
       if (!account) return null;
       const workspaces = [];
-      for (const id of [
-        key.workspace_id,
-        ...Object.keys(key.created_workspace_scopes),
-      ]) {
-        if (id === key.workspace_id && key.primary_scope_revoked_at) continue;
+      for (const id of agentWorkspaceIds(key)) {
         const context = await agentContext(tx, key.account_id, id);
         if (!context) continue;
         const row = await tx

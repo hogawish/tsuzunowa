@@ -1,6 +1,9 @@
 import { afterAll, expect, it, vi } from 'vitest';
+import { randomUUID } from 'node:crypto';
+import { sql } from 'kysely';
 import { AccountStatus, generateId, IdType } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { agentProvisioning } from '@colanode/server/data/migrations/00051-agent-provisioning';
 import { config } from '@colanode/server/lib/config';
 import { jobService } from '@colanode/server/services/job-service';
 import { buildTestApp } from '../helpers/app';
@@ -297,6 +300,13 @@ it('honors explicit creation capabilities, live membership and policy, and persi
       (await request(rw, 'GET', `${workspaces}/${ws.id}/spaces`)).statusCode
     ).toBe(403);
     expect((await request(rw, 'GET', nodePath)).statusCode).toBe(200);
+    const fallback = await request(rw, 'GET', '/agent/v1/session');
+    expect(fallback.json()).toEqual({
+      keyId: write.id,
+      workspaceId: newWs,
+      accountId: account.id,
+      userId: created.json().user.id,
+    });
     expect(
       (await request(rw, 'GET', workspaces))
         .json()
@@ -322,6 +332,13 @@ it('honors explicit creation capabilities, live membership and policy, and persi
       (await request(client, 'DELETE', related + '/' + write.id)).statusCode
     ).toBe(204);
     expect((await request(rw, 'GET', nodePath)).statusCode).toBe(404);
+    const creationSession = await request(rw, 'GET', '/agent/v1/session');
+    expect(creationSession.json()).toEqual({
+      keyId: write.id,
+      workspaceId: null,
+      accountId: account.id,
+      userId: null,
+    });
     expect(
       (await request(rw, 'GET', `${workspaces}/${ws.id}/spaces`)).statusCode
     ).toBe(403);
@@ -335,6 +352,49 @@ it('honors explicit creation capabilities, live membership and policy, and persi
     config.workspace.creation = before;
     config.workspace.allowedCreatorAccountIds = allowlist;
   }
+});
+
+it('revokes locally restricted credentials during a rollback to a schema without scope markers', async () => {
+  const schema = 'agent_rollback_' + randomUUID().replaceAll('-', '');
+  await database.transaction().execute(async (tx) => {
+    await tx.schema.createSchema(schema).execute();
+    await sql`SET LOCAL search_path TO ${sql.id(schema)}`.execute(tx);
+    await sql`CREATE TABLE agent_keys (id uuid PRIMARY KEY, revoked_at timestamptz)`.execute(
+      tx
+    );
+    await sql`CREATE TABLE agent_management_keys (id uuid PRIMARY KEY, workspace_id varchar(30), revoked_at timestamptz)`.execute(
+      tx
+    );
+    const restricted = randomUUID(),
+      unrelated = randomUUID(),
+      memberKey = randomUUID(),
+      accessKey = randomUUID();
+    await sql`INSERT INTO agent_keys (id) VALUES (${restricted}),(${unrelated})`.execute(
+      tx
+    );
+    await sql`INSERT INTO agent_management_keys (id,workspace_id) VALUES (${memberKey},'workspace'),(${accessKey},'workspace')`.execute(
+      tx
+    );
+    await agentProvisioning.up(tx);
+    await sql`UPDATE agent_keys SET primary_scope_revoked_at=now() WHERE id=${restricted}`.execute(
+      tx
+    );
+    await sql`UPDATE agent_management_keys SET purpose='membership',membership_grant_id=${randomUUID()} WHERE id=${memberKey}`.execute(
+      tx
+    );
+    await agentProvisioning.down!(tx);
+    const oldContent = await sql<{
+      id: string;
+    }>`SELECT id FROM agent_keys WHERE revoked_at IS NULL`.execute(tx);
+    const oldManagement = await sql<{
+      id: string;
+    }>`SELECT id FROM agent_management_keys WHERE revoked_at IS NULL`.execute(
+      tx
+    );
+    expect(oldContent.rows.map((row) => row.id)).toEqual([unrelated]);
+    expect(oldManagement.rows.map((row) => row.id)).toEqual([accessKey]);
+    await tx.schema.dropSchema(schema).cascade().execute();
+  });
 });
 
 it('delegates invitation and member management without content, key issuance, or server approval authority', async () => {

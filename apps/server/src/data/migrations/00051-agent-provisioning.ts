@@ -45,6 +45,10 @@ export const agentProvisioning: Migration = {
     await sql`UPDATE agent_management_keys SET revoked_at = coalesce(revoked_at, now()) WHERE purpose = 'membership'`.execute(
       db
     );
+    // Old schemas cannot represent a revoked initial grant on a live multi-Workspace key.
+    await sql`UPDATE agent_keys SET revoked_at = coalesce(revoked_at, now()) WHERE primary_scope_revoked_at IS NOT NULL`.execute(
+      db
+    );
     await db.schema.dropTable('agent_membership_delegations').execute();
     await db.schema
       .alterTable('agent_management_keys')

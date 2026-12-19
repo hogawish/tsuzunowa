@@ -472,7 +472,12 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             !allowsWorkspaceInvitations(target.kind)
           )
             return null;
-          if (manager.purpose === 'membership' && role === 'none') {
+          if (
+            manager.purpose === 'membership' &&
+            role === 'none' &&
+            target.status === UserStatus.Active &&
+            target.role !== 'none'
+          ) {
             // Removing a Workspace member also removes its active Space authority.
             // Keep the same last-active-admin protection used for direct ACL edits.
             const spaces = await tx

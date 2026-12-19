@@ -27,6 +27,9 @@ new key for that Workspace when appropriate. Key owners and server operators can
 revoke the entire key. Workspace-only managers cannot change global creation
 flags, name or expiry of a key that also has global authority. Workspace key
 metadata and update responses show only the affected Workspace's scopes.
+On rollback to an older schema, keys with a revoked initial grant are revoked in
+full, as the old API cannot represent that restriction. Unrelated keys retain
+their prior state.
 
 Keys use a 256-bit randomly generated bearer secret. The server stores a
 SHA-256 digest and compares it with a constant-time comparison. The issuing
@@ -89,6 +92,11 @@ and server administration routes.
   The document and record writers use the
   observed revision as a precondition and the existing CRDT persistence and
   event publication. A conflict requires reread before retry.
+- Session resolution returns the original Workspace and user when its current
+  grant is usable, otherwise the first currently permitted generated Workspace
+  in ID order. For an active Workspace-creation key with no live Workspace scope,
+  it returns the verified account and key IDs with null Workspace and user IDs.
+  Use the Workspace list and explicit Workspace IDs for scoped content requests.
 - Management: Workspace list (server-level), membership and key metadata,
   issue pending keys, update/revoke key scopes, update existing members,
   direct Space member role changes, and revoke management keys. A membership-purpose
