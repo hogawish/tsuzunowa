@@ -91,7 +91,8 @@ export async function previewParentRepair(
   if (ctx.lock) await lockHierarchy(ctx, candidate.nodeId);
   const source = await readRepairNode(ctx, candidate.nodeId);
   const target = await readRepairNode(ctx, candidate.parentId);
-  if (source.node.type !== 'page' && source.node.type !== 'database')
+  const sourceAttributes = source.row.attributes;
+  if (sourceAttributes.type !== 'page' && sourceAttributes.type !== 'database')
     throw repairUnavailable();
   const next = { ...source.node, parentId: target.node.id };
   const model = getNodeModel(source.node.type);
@@ -110,7 +111,7 @@ export async function previewParentRepair(
     currentPath: source.tree.map((node) => node.id),
     proposedPath: [...target.tree.map((node) => node.id), source.row.id],
     previousParentId: source.row.parent_id,
-    nodeName: source.node.name,
+    nodeName: sourceAttributes.name,
     parentId: target.row.id,
     parentName: 'name' in target.node ? target.node.name : null,
   };
@@ -203,7 +204,7 @@ export async function previewParentRepair(
       // Keep the stored attributes intact except for the parent. The mapped
       // node also contains database metadata that must not enter the CRDT.
       const event = await persistRepairAttributes(ctx, source.row, {
-        ...source.row.attributes,
+        ...sourceAttributes,
         parentId: target.row.id,
       });
       // Rebuild paths for the entire subtree in the same transaction as
