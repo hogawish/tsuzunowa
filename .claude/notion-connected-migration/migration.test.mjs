@@ -483,6 +483,58 @@ test('actual Notion MCP state uses property names and retains board rules', asyn
   assert.throws(() => createPluginReader(snapshot), /complete row list/);
 });
 
+test('current MCP status groups, text fields, JSON tags and inline marks survive planning', async (t) => {
+  const output = await fixtureDirectory(t);
+  const sourceUrl = 'collection://' + 'b'.repeat(32);
+  const snapshot = { pages: [{
+    url: notion(root), title: 'Parent', children: [], differences: [],
+    markdown: 'A <b>bold <i>nested</i></b> and <u>underlined</u> phrase.',
+    databases: [{ url: notion(databaseId), title: 'Tasks', mcp: {
+      dataSource: { url: sourceUrl, schema: {
+        Task: { type: 'title' }, Notes: { type: 'text' },
+        Status: { type: 'status', groups: {
+          complete: [{ name: 'Done', color: 'green' }],
+          to_do: [{ name: 'Ready', color: 'gray' }],
+          in_progress: [{ name: 'Working', color: 'blue' }],
+        } },
+        Tags: { type: 'multi_select', options: [{ name: 'A', color: 'red' }, { name: 'B', color: 'blue' }] },
+      } },
+      views: [{ url: 'view://' + 'e'.repeat(32), state: {
+        name: 'Board', type: 'board', dataSourceUrl: sourceUrl, displayProperties: ['Task', 'Status', 'Notes', 'Tags'],
+        groupBy: { property: 'Status', propertyType: 'status', groupBy: 'option', sort: { type: 'manual' } },
+        advancedFilter: { type: 'property', property: 'Status', propertyType: 'status',
+          operator: 'status_is', value: { type: 'is_option', value: 'Done' } },
+      } }],
+      rows: { has_more: false, results: [{
+        url: notion(outside), Task: 'Example', Status: 'Done', Notes: 'Plain text', Tags: '["A","B"]',
+      }] },
+      recordMarkdown: { [notion(outside)]: 'Example body' },
+    } }],
+  }] };
+  const args = { output, root, target, mode: 'plugin' };
+  const plan = await planMigration({ ...args, readPage: createPluginReader(snapshot) });
+  assert.deepEqual(plan.differences, {});
+  const parent = await readJson(join(output, 'pages', root + '.json'));
+  const nested = parent.body[0].runs.find(({ text }) => text === 'nested');
+  assert.deepEqual(nested.marks, ['bold', 'italic']);
+  assert.deepEqual(parent.body[0].runs.find(({ text }) => text === 'underlined').marks, ['underline']);
+  const database = await readJson(join(output, 'pages', databaseId + '.json'));
+  const fields = Object.fromEntries(Object.values(database.database.settings.fields).map((field) => [field.name, field]));
+  assert.deepEqual(Object.values(fields.Status.options).map(({ name }) => name), ['Ready', 'Working', 'Done']);
+  const done = Object.values(fields.Status.options).find(({ name }) => name === 'Done');
+  const settings = database.database.views[0].settings;
+  assert.equal(settings.groupBy, fields.Status.id);
+  assert.deepEqual(settings.filters[fields.Status.id].value, [done.id]);
+  const row = await readJson(join(output, 'pages', outside + '.json'));
+  assert.equal(row.record[fields.Status.id].value, done.id);
+  assert.equal(row.record[fields.Notes.id].value, 'Plain text');
+  assert.deepEqual(row.record[fields.Tags.id].value, Object.values(fields.Tags.options).map(({ id }) => id));
+
+  snapshot.pages[0].databases[0].mcp.rows.results[0].Tags = '["A",null]';
+  const invalid = await planMigration({ ...args, output: await fixtureDirectory(t), readPage: createPluginReader(snapshot) });
+  assert.equal(invalid.differences['record-field-value'], 1);
+});
+
 test('a different active workspace blocks writes and a definite rejection can be resumed', async (t) => {
   const output = await fixtureDirectory(t);
   const base = { output, root, target };

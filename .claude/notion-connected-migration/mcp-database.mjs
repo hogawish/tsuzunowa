@@ -10,7 +10,10 @@ const opNames = new Map(Object.entries({
   number_greater_than_or_equal_to: 'greater_than_or_equal_to',
   number_less_than_or_equal_to: 'less_than_or_equal_to',
   is_empty: 'is_empty', is_not_empty: 'is_not_empty',
+  status_is: 'equals', status_is_not: 'does_not_equal',
 }));
+
+const apiType = (type) => type === 'text' ? 'rich_text' : type;
 
 function convertFilter(rule) {
   if (!rule) return null;
@@ -20,14 +23,16 @@ function convertFilter(rule) {
   const operator = opNames.get(rule.operator);
   if (rule.type !== 'property' || !operator) return { property };
   const isEmpty = ['is_empty', 'is_not_empty'].includes(operator);
-  if (!isEmpty && rule.value?.type !== 'exact') return { property };
-  return { property, [rule.propertyType]: { [operator]: isEmpty ? true : rule.value.value } };
+  if (!isEmpty && rule.value?.type !== 'exact' &&
+      !(rule.propertyType === 'status' && rule.value?.type === 'is_option')) return { property };
+  return { property, [apiType(rule.propertyType)]: { [operator]: isEmpty ? true : rule.value.value } };
 }
 
 function convertGroup(group) {
   if (!group) return null;
   return { type: group.propertyType, property_id: group.property, sort: group.sort,
-    hide_empty_groups: group.hideEmptyGroups, group_by: group.groupBy?.type };
+    hide_empty_groups: group.hideEmptyGroups,
+    group_by: typeof group.groupBy === 'string' ? group.groupBy : group.groupBy?.type };
 }
 
 function convertView({ url, state }, schema, sourceUrl) {
@@ -71,13 +76,43 @@ function recordProperty(value, property) {
       mapped = { id: value };
       break;
     case 'multi_select':
-      mapped = Array.isArray(value) ? value.map((id) => ({ id })) : value;
+      // The connector also returns multi-select values as JSON-encoded arrays.
+      // Malformed or unknown values must still reach the difference reporter.
+      if (typeof value === 'string') {
+        try {
+          value = JSON.parse(value);
+        } catch {
+          return { id, type, [type]: value };
+        }
+      }
+      mapped = Array.isArray(value) && value.every((option) => typeof option === 'string')
+        ? value.map((id) => ({ id })) : { invalid: true };
       break;
     case 'date':
       mapped = typeof value === 'string' ? { start: value } : value;
       break;
   }
   return { id, type, [type]: mapped };
+}
+
+function propertyDefinition(name, definition) {
+  const type = apiType(definition.type);
+  let options = definition.options;
+  // Current connector responses describe statuses by their group. Preserve
+  // the option order within each standard group and retain older flat captures.
+  if (type === 'status' && !options && definition.groups &&
+      ['to_do', 'in_progress', 'complete'].every((group) =>
+        definition.groups[group] === undefined || Array.isArray(definition.groups[group]))) {
+    options = ['to_do', 'in_progress', 'complete'].flatMap((group) => definition.groups[group] ?? []);
+  }
+  if (options) {
+    assert(Array.isArray(options) && options.every((option) => typeof option?.name === 'string') &&
+      new Set(options.map((option) => option.name)).size === options.length, 'Ambiguous Notion MCP option names');
+  }
+  return {
+    id: name, name, type,
+    [type]: options ? { options: options.map(({ name, color }) => ({ id: name, name, color })) } : {},
+  };
 }
 
 // Accept the actual state and rows returned by Notion MCP before converting
@@ -94,8 +129,7 @@ export function normalizeMcpDatabase(database) {
   const title = entries.find(([, definition]) => definition.type === 'title')?.[0];
   assert(title, 'Notion MCP did not return the database title property');
   const properties = Object.fromEntries(entries.map(([name, definition]) => [
-    name, { id: name, name, type: definition.type, [definition.type]:
-      definition.options ? { options: definition.options.map(({ name, color }) => ({ id: name, name, color })) } : {} },
+    name, propertyDefinition(name, definition),
   ]));
   const records = rows.results.map((row) => {
     const markdown = Object.hasOwn(mcp.recordMarkdown ?? {}, row.url) ? mcp.recordMarkdown[row.url] : undefined;
