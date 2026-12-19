@@ -1,125 +1,88 @@
 #!/bin/sh
-# Back up a Docker stack that keeps its state in a Postgres database and one or
-# more volumes. Defaults suit a Tsuzunowa deployment; nothing here is specific
-# to one.
-#
-#   ./backup.sh
-#
-# Everything is read through Docker, so this needs no password of its own and
-# no access to the stack's .env: the database role and name are read inside the
-# Postgres container.
-#
-# Settings, all optional:
-#   BACKUP_DIR           where backups are written (default /var/backups/tsuzunowa)
-#   BACKUP_KEEP          how many database dumps to keep (default 7)
-#   BACKUP_POSTGRES      the database container (default tsuzunowa-postgres-1)
-#   BACKUP_VOLUMES       volumes to copy, space separated (default tsuzunowa_uploads)
-#                        empty means the database only
-#   BACKUP_HELPER_IMAGE  small image used to read volumes (default alpine)
+# Local Docker daemon only; see README.md for the quiescence contract.
 set -eu
-
+umask 077
+HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+. "$HERE/common.sh"
+[ "${BACKUP_MODE:-}" = quiesced ] || die 'set BACKUP_MODE=quiesced after stopping all application/external writers'
 DEST=${BACKUP_DIR:-/var/backups/tsuzunowa}
 KEEP=${BACKUP_KEEP:-7}
+case "$KEEP" in ''|*[!0-9]*|0|0*) die 'BACKUP_KEEP must be a positive integer' ;; esac
 PG=${BACKUP_POSTGRES:-tsuzunowa-postgres-1}
+PROJECT=${BACKUP_PROJECT:-tsuzunowa}
+WRITERS=${BACKUP_WRITERS:-tsuzunowa-server-1}
 VOLUMES=${BACKUP_VOLUMES-tsuzunowa_uploads}
-HELPER=${BACKUP_HELPER_IMAGE:-alpine}
-
-STAMP=$(date +%Y%m%d-%H%M)
-LOG="$DEST/backup.log"
-OWNER="$(id -u):$(id -g)"
-
-mkdir -p "$DEST/db" "$DEST/volumes"
-
-note() { echo "$(date -Is) $*" | tee -a "$LOG"; }
-fail() { note "FAILED: $*"; exit 1; }
-
-# Only one run at a time. mkdir fails if the directory is already there, which
-# makes it a lock that needs no extra tooling.
-if ! mkdir "$DEST/.lock" 2>/dev/null; then
-  echo "another backup is running (remove $DEST/.lock if it is stale)" >&2
-  exit 1
+mkdir -p "$DEST"
+DEST=$(CDPATH='' cd -- "$DEST" && pwd)
+chmod 700 "$DEST"
+mkdir "$DEST/.lock" || die 'backup/restore lock exists; inspect before removing a stale lock'
+STAGE=''
+cleanup() {
+  [ -z "$STAGE" ] || rm -rf -- "$STAGE"
+  rmdir "$DEST/.lock"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+mkdir -p "$DEST/generations"
+check_source() {
+  [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$PG")" = "$PROJECT" ] || die 'Postgres project mismatch'
+  [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.service"}}' "$PG")" = postgres ] || die 'Postgres service mismatch'
+  [ "$(docker inspect -f '{{.State.Running}}' "$PG")" = true ] || die 'Postgres is not running'
+  for writer in $WRITERS; do
+    [ "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$writer")" = "$PROJECT" ] || die 'writer project mismatch'
+    [ "$(docker inspect -f '{{.State.Running}}' "$writer")" = false ] || die "writer $writer must already be stopped"
+  done
+  for volume in $VOLUMES; do
+    case "$volume" in ''|*[!a-zA-Z0-9_.-]*) die 'invalid volume name' ;; esac
+    [ "$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' "$volume")" = "$PROJECT" ] || die "volume $volume project mismatch"
+    [ -z "$(docker ps -q --filter "volume=$volume")" ] || die "volume $volume has a running consumer"
+    found=false
+    for writer in $WRITERS; do
+      mounts=$(docker inspect -f '{{range .Mounts}}{{println .Name}}{{end}}' "$writer")
+      for mount in $mounts; do [ "$mount" != "$volume" ] || found=true; done
+    done
+    [ "$found" = true ] || die "volume $volume is not mounted by an identified writer"
+  done
+}
+check_source
+STAGE=$(mktemp -d "$DEST/.pending.XXXXXXXX")
+GEN="$(date -u +%Y%m%dT%H%M%SZ)-${STAGE##*.pending.}"
+printf '%s\n' "$GEN" > "$STAGE/generation"
+docker inspect -f '{{.Id}}' "$PG" > "$STAGE/postgres-id"
+docker inspect -f '{{.Config.Image}}' "$PG" > "$STAGE/image"
+docker exec "$PG" printenv POSTGRES_USER > "$STAGE/role"
+docker exec "$PG" printenv POSTGRES_DB > "$STAGE/database"
+docker exec "$PG" sh -ec 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$STAGE/database.pgc"
+docker exec -i "$PG" sh -ec 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$HERE/counts.sql" > "$STAGE/counts"
+[ -s "$STAGE/counts" ] || die 'database has no application tables'
+printf '%s\n' $VOLUMES > "$STAGE/volumes.list"
+PREVIOUS=''
+if [ -f "$DEST/LAST_SUCCESS" ]; then
+  read -r PREVIOUS < "$DEST/LAST_SUCCESS"
+  case "$PREVIOUS" in *[!a-zA-Z0-9_-]*|'') die 'invalid LAST_SUCCESS' ;; esac
 fi
-trap 'rmdir "$DEST/.lock" 2>/dev/null || true' EXIT
-
-note "start $STAMP"
-
-# --- 1. The database, first ---
-#
-# The database is dumped before the volumes are copied, and the order matters.
-# A dump taken afterwards can name files the copy does not contain, and a
-# backup that refers to data it does not hold is not a backup. This way round
-# the copy may hold a few files the dump has not heard of, and a file nobody
-# refers to costs nothing.
-#
-# -Fc is a compressed archive: pg_restore can replay all of it or part of it.
-# The role and database names are read inside the container, so no credential
-# passes through this script.
-#
-# The dump is written under a .part name and renamed once complete, so a run
-# that dies halfway cannot leave something that looks like a good backup.
-note "dumping database from $PG"
-docker exec "$PG" sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' \
-  > "$DEST/db/db-$STAMP.pgc.part" || fail "pg_dump"
-mv "$DEST/db/db-$STAMP.pgc.part" "$DEST/db/db-$STAMP.pgc"
-note "database done: $(du -h "$DEST/db/db-$STAMP.pgc" | cut -f1)"
-
-# --- 2. The volumes, second ---
-#
-# A file is copied when the backup has no copy of it, or when the original is
-# newer than the copy. Everything else is left alone, which is what makes a
-# daily run cheap: the first run moves everything and later runs move only what
-# changed. Both tests are shell built-ins, so an unchanged file costs no
-# process at all.
-#
-# The one case this misses is a file rewritten without its timestamp moving.
-# Applications do not normally do that, but a tool that restores an archive in
-# place can. After anything like that, copy the volume afresh.
-#
-# Files deleted in the live system stay in the backup. A copy that forgets
-# whatever the original forgot cannot bring anything back.
-#
-# Note what is deliberately not used here: cp -n and cp -u. Their behaviour
-# differs between implementations, and some of them quietly do nothing at all
-# when the destination directory already exists, which produces a backup that
-# reports success every night and never changes.
+mkdir -p "$STAGE/volumes"
 for volume in $VOLUMES; do
-  note "copying volume $volume"
-  mkdir -p "$DEST/volumes/$volume"
-  docker run --rm \
-    -v "$volume":/src:ro \
-    -v "$DEST/volumes/$volume":/dst \
-    "$HELPER" sh -c '
-set -eu
-cd /src
-find . -type f | while IFS= read -r f; do
-  if [ ! -e "/dst/$f" ] || [ "$f" -nt "/dst/$f" ]; then
-    mkdir -p "/dst/$(dirname "$f")"
-    cp -a "$f" "/dst/$f"
-    echo x
-  fi
-done | wc -l
-' > "$DEST/.copied" || fail "copying $volume"
-
-  # The helper runs as root, so whatever it wrote belongs to root. Hand it
-  # back, or the account that runs the backup cannot manage its own files.
-  docker run --rm -v "$DEST/volumes/$volume":/dst "$HELPER" \
-    chown -R "$OWNER" /dst || fail "chown after $volume"
-
-  note "$volume done: $(du -sh "$DEST/volumes/$volume" | cut -f1) (copied this run: $(cat "$DEST/.copied"))"
+  mkdir "$STAGE/volumes/$volume"
+  docker run --rm --network none --user "$(id -u):$(id -g)" \
+    --mount "type=volume,src=$volume,dst=/src,readonly" \
+    --mount "type=bind,src=$DEST,dst=/backup" \
+    --mount "type=bind,src=$HERE,dst=/scripts,readonly" \
+    "$HELPER" python /scripts/files.py snapshot /src "/backup/${STAGE##*/}/volumes/$volume" "/backup/generations/$PREVIOUS/volumes/$volume"
 done
-
-# --- 3. Drop old generations ---
-#
-# Only the database dumps have generations. A volume copy is one growing
-# directory, because every version of a file that ever existed is still in it.
-ls -1t "$DEST"/db/db-*.pgc 2>/dev/null | tail -n +$((KEEP + 1)) | while read -r old; do
-  note "removing old dump: $old"
-  rm -f "$old"
-done
-
-note "finished $STAMP"
-
-# When this runs from cron there is nobody watching. One file carries the
-# answer to the only question that matters between runs: how long has it been
-# since a backup last worked?
-date -Is > "$DEST/LAST_SUCCESS"
+check_source
+[ "$(docker inspect -f '{{.Id}}' "$PG")" = "$(cat "$STAGE/postgres-id")" ] || die 'source Postgres was replaced during backup'
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$STAGE,dst=/generation" \
+  --mount "type=bind,src=$HERE,dst=/scripts,readonly" \
+  "$HELPER" python /scripts/files.py seal /generation
+# Only a complete pair becomes visible. Never modify an old generation.
+mv "$STAGE" "$DEST/generations/$GEN"
+STAGE=''
+printf '%s\n' "$GEN" > "$DEST/.last-success.part"
+mv "$DEST/.last-success.part" "$DEST/LAST_SUCCESS"
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$DEST,dst=/backup" \
+  --mount "type=bind,src=$HERE,dst=/scripts,readonly" \
+  "$HELPER" python /scripts/files.py retain /backup "$KEEP"
+echo "Completed $GEN"

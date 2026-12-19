@@ -30,6 +30,9 @@ jobs:
       - name: Ensure main ref is available
         run: git fetch origin main --depth=1
 
+      - name: Test paired backup and restore with synthetic Docker data
+        run: python3 hosting/backup/test_backup.py
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:

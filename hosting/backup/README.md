@@ -1,129 +1,169 @@
-# Backing up a deployment
+# Backing up the release deployment
 
-A Tsuzunowa server keeps what matters in two places: a Postgres database and a
-volume of attachment files. Lose either one and the other is of little use, so
-both are copied here, in an order chosen so that a backup is never internally
-inconsistent.
+A recoverable generation contains the PostgreSQL dump **and the attachments
+from the same stopped-write window**. Dumping first while uploads are being
+deleted or replaced is not sufficient. These scripts never stop an application.
+They require the operator to stop every application, worker and external DB or
+file writer, keep them stopped throughout the backup, and explicitly set
+`BACKUP_MODE=quiesced`. Maintenance must be exclusive: do not restart writers
+or run a second deployment against these resources during the window.
 
-Nothing in these scripts is particular to Tsuzunowa. They back up any Docker
-stack that keeps its state in a Postgres container and some volumes; the
-defaults are simply the names this project's compose file uses. They are plain
-`sh` and need nothing installed but Docker, and they read everything through
-the containers, so they never need the stack's `.env` or a password of their
-own.
+Use a local Linux Docker daemon, a local filesystem with hardlink and atomic
+rename support, `sh` and Docker. Run as an account able to read all source files
+(often root). The helper image is `python:3.13-alpine`; it needs no network at
+runtime. S3/GCS/Azure storage and external/bind-mounted attachment stores require
+their own coordinated snapshot procedure and are outside this script's scope.
 
-## Taking a backup
+## Take a paired backup
+
+The supplied distribution is `hosting/docker/release.yaml`, project `tsuzunowa`.
+Pin the original project name for existing deployments. Do not substitute the
+legacy `docker-compose.yaml`: that describes a different stack.
 
 ```sh
-hosting/backup/backup.sh
+# From the repository root; inspect these identities before the first run.
+docker compose -p tsuzunowa -f hosting/docker/release.yaml ps -a
+docker inspect tsuzunowa-postgres-1 tsuzunowa-server-1
+docker volume inspect tsuzunowa_uploads
+
+docker compose -p tsuzunowa -f hosting/docker/release.yaml stop server web
+# Also stop any external writers, scheduled jobs and extra replicas.
+BACKUP_MODE=quiesced sh hosting/backup/backup.sh
+# Resume only after inspecting the backup exit status.
+docker compose -p tsuzunowa -f hosting/docker/release.yaml start server web
 ```
 
-That writes to `/var/backups/tsuzunowa` by default. On a deployment holding
-roughly 75,000 pages and 22 GB of attachments, the first run takes under three
-minutes and later runs about twenty seconds.
+The script checks Compose project/service identity, a running PostgreSQL,
+stopped identified writers, existing volume project labels and writer mounts,
+and absence of running volume consumers before and after copying. Volume names
+are inspected before mounting, so a typo cannot create an empty successful copy.
+These checks supplement the operator's quiescence assertion; Docker cannot
+prove that no external DB connection or host process will write later.
 
-| Setting | Default | What it is |
+| Setting | Default | Meaning |
 | --- | --- | --- |
-| `BACKUP_DIR` | `/var/backups/tsuzunowa` | Where backups are written |
-| `BACKUP_KEEP` | `7` | How many database dumps to keep |
-| `BACKUP_POSTGRES` | `tsuzunowa-postgres-1` | The database container |
-| `BACKUP_VOLUMES` | `tsuzunowa_uploads` | Volumes to copy, space separated; empty means the database only |
-| `BACKUP_HELPER_IMAGE` | `alpine` | Small image used to read volumes |
+| `BACKUP_MODE` | required: `quiesced` | Operator confirms the stopped-write window |
+| `BACKUP_DIR` | `/var/backups/tsuzunowa` | Private backup root |
+| `BACKUP_KEEP` | `7` | Positive number of complete DB/attachment pairs to retain |
+| `BACKUP_PROJECT` | `tsuzunowa` | Expected Compose project label |
+| `BACKUP_POSTGRES` | `tsuzunowa-postgres-1` | Identified source container |
+| `BACKUP_WRITERS` | `tsuzunowa-server-1` | All application/worker container names, space separated |
+| `BACKUP_VOLUMES` | `tsuzunowa_uploads` | Existing named attachment volumes, space separated; empty is DB-only |
+| `BACKUP_HELPER_IMAGE` | `python:3.13-alpine` | Python 3.11+ helper, may be pinned to a local image digest |
 
-Backing up a different stack is a matter of naming it:
+`generations/GENERATION/` holds `database.pgc`, frozen table counts, source
+container ID, image, role/database names, volume names, attachment trees and a
+SHA256 `COMPLETE` manifest. A private pending directory is renamed into place
+only after every copy and verification succeeds. `LAST_SUCCESS` is atomically
+replaced with that generation's name. A failed dump/copy leaves both the
+completed generations and `LAST_SUCCESS` unchanged. Retries use unique names.
+A lock serializes backups and restore tests. After interruption, inspect any
+stale lock or pending directory before removing it; never remove an active lock.
 
-```sh
-BACKUP_DIR=/var/backups/wiki \
-BACKUP_POSTGRES=wiki-postgres-1 \
-BACKUP_VOLUMES='wiki_files wiki_search' \
-  hosting/backup/backup.sh
-```
+Unchanged attachments are verified by content and hardlinked into a new tree.
+Changed files get new inodes; deleted files disappear only from the new tree.
+Older pairs retain their contents until retention removes the entire pair.
+All files are read to verify content, so disk reads scale with the full dataset;
+copying and storage scale with changed files. No deployment speed claim is made.
+Do not edit a completed generation: hardlinked files are shared between backups.
+Protect the backup directory from other users; new directories/files are private.
+SHA256 detects accidental corruption, not an attacker who can rewrite manifests.
+Retention is post-publication maintenance; a retention failure reports nonzero
+but the newly completed backup remains the successful generation.
 
-## Three decisions worth knowing about
+For scheduling, put the explicit maintenance window in a reviewed wrapper with
+failure handling and a resume trap. Monitor the exit status and the age of the
+`LAST_SUCCESS` generation. Copy complete pairs to independent storage as well;
+encrypt sensitive backups before uploading them.
 
-**The database is dumped before the volumes are copied.** A dump taken
-afterwards can name files the copy does not contain, and a backup that refers
-to data it does not hold is not a backup. In this order the copy may hold a few
-files the dump has not heard of, and a file nobody refers to costs nothing.
-
-**A file is copied when the backup has no copy of it, or when the original is
-newer.** Both tests are shell built-ins, so a file that has not changed costs
-no process at all, which is what keeps a daily run to seconds rather than
-minutes. The one case this misses is a file rewritten without its timestamp
-moving — applications do not normally do that, but a tool that restores an
-archive in place can, and after anything like that the volume should be copied
-afresh.
-
-**Deleted files stay in the backup.** A copy that forgets whatever the original
-forgot cannot bring anything back. Volume copies therefore only ever grow; the
-database dumps are what carry generations.
-
-## Running it every day
-
-```cron
-PATH=/usr/bin:/bin
-BACKUP_DIR=/var/backups/tsuzunowa
-30 3 * * * /path/to/hosting/backup/backup.sh >> /var/backups/tsuzunowa/cron.log 2>&1
-```
-
-Nobody is watching at half past three, so each successful run writes the time
-into `LAST_SUCCESS` in the backup directory. If that file is more than a day
-old, something has been failing quietly:
+## Verify a fixed generation
 
 ```sh
-cat /var/backups/tsuzunowa/LAST_SUCCESS
+ROOT=/var/backups/tsuzunowa
+GEN="$ROOT/generations/$(cat "$ROOT/LAST_SUCCESS")"
+sh hosting/backup/restore-test.sh "$GEN"
 ```
 
-Until the deployment can send mail, that file is the only alarm there is. Once
-`email` is configured, have the cron entry mail you on a non-zero exit.
+This validates every recorded SHA256 and the complete file set, then restores
+into an isolated, uniquely allocated PostgreSQL container/volume with no network
+or published ports. It never queries the live deployment. `pg_restore` errors,
+SQL errors, no application tables, missing/extra tables and any frozen row-count
+difference fail the command. Legitimately empty tables are allowed when the
+backup recorded zero rows. All temporary Docker resources are removed on exit.
+The recorded source image must be available; `RESTORE_IMAGE` can select a
+compatible image with the same required extensions (the release uses pgvector).
+Counts plus file checksums are a smoke test; application-level reference checks
+and operational recovery rehearsals remain useful.
 
-## What this does and does not protect
+## Recover the release deployment
 
-Backups written to the same machine answer the common accident: something was
-deleted or corrupted and needs to come back. They do not answer the loss of the
-machine or its disk, because they go with it.
+First run the restore test. Choose one fixed `GEN` and keep it throughout the
+recovery; do not follow a moving `LAST_SUCCESS`. Take and separately preserve a
+paired backup of the current state for rollback. Preserve the Compose files,
+configuration and any externally managed keys as well: the data backup does
+not include them. Keep all writers stopped and retain the old database and old
+uploads volume until the recovery has been accepted.
 
-**Copy the backup directory somewhere else as well.** If that somewhere is a
-storage service, encrypt the copy before it leaves: a backup is one object that
-contains everything, and a single wrong share setting is enough.
-
-## Restoring
-
-Stop the stack first, so nothing writes while the data underneath it changes.
+The following example is for the **unmodified release defaults** (`colanode`
+role/database). Verify the live container's labels and configuration first.
+Use the same Compose project/files and any existing overrides for every command.
+The restoration writes to a new uploads volume and a newly created database;
+the previous database is renamed for rollback.
 
 ```sh
-docker compose -f hosting/docker/docker-compose.yaml stop server web
+ROOT=/var/backups/tsuzunowa
+GEN="$ROOT/generations/REPLACE_WITH_FIXED_GENERATION"
+sh hosting/backup/restore-test.sh "$GEN"
+# Hold the same lock while reading this generation so retention cannot remove it.
+mkdir "$ROOT/.lock" || exit 1
+trap 'rmdir "$ROOT/.lock"' EXIT
 
-# the database
-docker exec -i tsuzunowa-postgres-1 \
-  sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists' \
-  < /var/backups/tsuzunowa/db/db-YYYYMMDD-HHMM.pgc
-
-# a volume
-docker run --rm \
-  -v /var/backups/tsuzunowa/volumes/tsuzunowa_uploads:/src:ro \
-  -v tsuzunowa_uploads:/dst \
-  alpine cp -a /src/. /dst/
-
-docker compose -f hosting/docker/docker-compose.yaml start server web
+docker compose -p tsuzunowa -f hosting/docker/release.yaml stop server web
+# Stop every external writer, too. Take/preserve a current paired backup BEFORE
+# acquiring this lock; do not proceed if that rollback backup was unsuccessful.
+STAMP=$(date -u +%Y%m%d%H%M%S)
+OLD_DB="colanode_before_restore_$STAMP"
+RESTORED_UPLOADS="tsuzunowa_restored_uploads_$STAMP"
+docker volume inspect tsuzunowa_uploads >/dev/null || exit 1
+docker volume create --label com.docker.compose.project=tsuzunowa "$RESTORED_UPLOADS"
+docker run --rm --network none \
+  --mount "type=bind,src=$GEN/volumes/tsuzunowa_uploads,dst=/src,readonly" \
+  --mount "type=volume,src=$RESTORED_UPLOADS,dst=/dst" \
+  python:3.13-alpine sh -ec 'cp -a /src/. /dst/; chown -R 1000:1000 /dst' || exit 1
+# The release server runs as node (UID/GID 1000); adapt ownership if customized.
+# Confirm no active DB clients remain before renaming; failure must stop recovery.
+docker exec tsuzunowa-postgres-1 psql -X -v ON_ERROR_STOP=1 -U colanode -d postgres \
+  -c "ALTER DATABASE colanode RENAME TO $OLD_DB" || exit 1
+docker exec tsuzunowa-postgres-1 createdb -U colanode -O colanode colanode || exit 1
+docker exec -i tsuzunowa-postgres-1 pg_restore --exit-on-error --no-owner --no-acl \
+  -U colanode -d colanode < "$GEN/database.pgc" || exit 1
+cat > hosting/docker/restore.override.yaml <<EOF
+volumes:
+  uploads:
+    external: true
+    name: $RESTORED_UPLOADS
+EOF
+docker compose -p tsuzunowa -f hosting/docker/release.yaml \
+  -f hosting/docker/restore.override.yaml up -d server web
 ```
 
-## Proving the backup is real
+Check restored records and download attachments before accepting recovery. A
+failed step leaves writers stopped: diagnose and either retry the new target or
+switch back to the preserved old database and old volume as a pair. Keep using
+`restore.override.yaml` for subsequent Compose commands and set `BACKUP_VOLUMES`
+to the new volume name for future backups. Do not delete the preserved state
+until you have validated recovery and another independent backup. For customized
+storage paths, permissions, database roles or project names, adapt and rehearse
+this procedure with synthetic data first.
+
+## Regression test
 
 ```sh
-hosting/backup/restore-test.sh /var/backups/tsuzunowa/db/db-YYYYMMDD-HHMM.pgc
+python3 hosting/backup/test_backup.py
 ```
 
-This starts a throwaway Postgres beside the live one, running the same image so
-that the restore is not attempted by an older `pg_restore` than wrote the dump,
-restores the dump into it, and compares every table's row count with the live
-database. The live stack is only asked to count rows. The throwaway container
-and its volume are removed afterwards, however the script exits.
-
-On the deployment described above, restoring a 62 MB dump takes under a minute
-and every table matches. Tables that record activity gain rows between the dump
-and the comparison, so a small excess on the live side is expected; a live
-count *lower* than the restored one would be the real warning sign.
-
-Run it after changing anything here, and on a schedule besides. A backup nobody
-has restored is not a backup, it is a belief.
+The test allocates its own containers/volumes, publishes no ports and uses only
+synthetic data. It covers complete paired restore, changed/deleted attachments,
+shared-inode isolation, a later-volume copy failure, nonexistent volume, wrong
+stack/running writer, corrupt dump, missing/empty/mismatched table counts,
+retry and retention. It does not touch an installed Tsuzunowa stack.
