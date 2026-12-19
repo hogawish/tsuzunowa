@@ -175,8 +175,9 @@ class Client {
     );
     if (!response.ok) {
       await response.body?.cancel();
-      throw new Error(
-        'Tsuzunowa HTTP ' + response.status + ' at ' + this.pathPrefix + path
+      throw new HttpError(
+        'Tsuzunowa HTTP ' + response.status + ' at ' + this.pathPrefix + path,
+        response.status
       );
     }
     return response.json() as Promise<T>;
@@ -385,7 +386,10 @@ class Client {
       const header = response.headers.get('location');
       await response.body?.cancel();
       if (!response.ok || !header)
-        throw new Error('TUS creation returned HTTP ' + response.status);
+        throw new HttpError(
+          'TUS creation returned HTTP ' + response.status,
+          response.status
+        );
       const url = new URL(header, this.target.apiUrl);
       // Reverse proxies may advertise a different host. Use only the expected route on the pinned API origin.
       const prefixedTus = this.pathPrefix + tus;
@@ -429,7 +433,10 @@ class Client {
       } else if (head.status === 404 || head.status === 410) {
         await create();
       } else {
-        throw new Error('TUS offset request returned HTTP ' + head.status);
+        throw new HttpError(
+          'TUS offset request returned HTTP ' + head.status,
+          head.status
+        );
       }
     }
 
@@ -444,7 +451,7 @@ class Client {
         hash.update(source);
         const skip = Math.min(source.length, Math.max(0, offset - bytes));
         bytes += source.length;
-        for (let start = skip; start < source.length; ) {
+        for (let start = skip; start < source.length;) {
           const copied = source.copy(
             chunk,
             filled,
@@ -475,8 +482,9 @@ class Client {
       const offsetHeader = response.headers.get('upload-offset');
       await response.body?.cancel();
       if (!response.ok)
-        throw new Error(
-          'TUS write returned HTTP ' + response.status + ' at offset ' + offset
+        throw new HttpError(
+          'TUS write returned HTTP ' + response.status + ' at offset ' + offset,
+          response.status
         );
       assert(
         (offsetHeader !== null && Number(offsetHeader) === next) ||
@@ -575,6 +583,87 @@ const PHASE_COUNTS = {
     'SELECT count(*) total, coalesce(sum(saved),0) done FROM body_updates',
 } as const;
 
+/** An answer the server gave, carrying its status so a caller can judge it. */
+export class HttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Whether an error says "not now" rather than "not ever": a request that
+ * never reached the server or died on the way back, and the statuses the
+ * server uses for being busy or broken. A refusal with a reason - a bad
+ * request, a missing node, anything the archive got wrong - is not here,
+ * because repeating it would only waste the wait.
+ */
+export function transient(error: unknown): boolean {
+  if (error instanceof HttpError)
+    return error.status >= 500 || error.status === 408 || error.status === 429;
+  if (!(error instanceof Error)) return false;
+  if (error.name === 'TimeoutError' || error.name === 'AbortError') return true;
+  // fetch wraps what the socket said; undici puts the code on the cause.
+  const cause = (error as { cause?: unknown }).cause;
+  const code =
+    cause && typeof cause === 'object' && 'code' in cause
+      ? String((cause as { code: unknown }).code)
+      : undefined;
+  return (
+    error.name === 'TypeError' ||
+    code === 'ECONNRESET' ||
+    code === 'ECONNREFUSED' ||
+    code === 'EPIPE' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ENOTFOUND' ||
+    code === 'UND_ERR_SOCKET' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    code === 'UND_ERR_HEADERS_TIMEOUT' ||
+    code === 'UND_ERR_BODY_TIMEOUT'
+  );
+}
+
+/**
+ * A run of this size takes hours, and one lost connection used to end it.
+ * The checkpoint made that recoverable but not automatic: somebody had to
+ * notice and start it again, and starting again reads the whole archive to
+ * hash it first. So wait and try the same piece of work once more.
+ *
+ * Only whole pieces of work are repeated, never single requests, and only
+ * ones the server treats as repeatable: it answers a node it already has,
+ * and an update it has already applied, with success, and an interrupted
+ * attachment is resumed from the offset the server reports rather than sent
+ * again from the start.
+ */
+export const RETRY_DELAYS = [2_000, 8_000, 30_000, 120_000];
+
+export async function attempt<T>(
+  what: string,
+  delays: readonly number[],
+  work: () => Promise<T>
+): Promise<T> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await work();
+    } catch (error) {
+      const delay = delays[tries];
+      if (delay === undefined || !transient(error)) throw error;
+      console.error(
+        'Tsuzunowa did not answer for ' +
+          what +
+          ' (' +
+          (error instanceof Error ? error.message : String(error)) +
+          '). Trying again in ' +
+          Math.ceil(delay / 1000) +
+          ' seconds.'
+      );
+      await wait(delay);
+    }
+  }
+}
+
 export async function applyPlan(
   db: DatabaseSync,
   client: Client,
@@ -586,7 +675,8 @@ export async function applyPlan(
   uploadConcurrency = 4,
   onProgress?: (progress: ApplyProgress) => void,
   progressIntervalMs = 30_000,
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  retryDelays: readonly number[] = RETRY_DELAYS
 ) {
   let operations = 0;
   // One report per phase per interval, read through the connection that is
@@ -642,7 +732,9 @@ export async function applyPlan(
       mutations.push(mutation);
       bytes += size;
     }
-    const results = await client.mutate(mutations);
+    const results = await attempt('a batch of nodes', retryDelays, () =>
+      client.mutate(mutations)
+    );
     const refused = results.findIndex(
       (result) => result.status !== 200 && result.status !== 201
     );
@@ -672,20 +764,32 @@ export async function applyPlan(
   const saveHash = db.prepare('UPDATE files SET hash=?, verified=? WHERE id=?');
   const saveLocation = db.prepare('UPDATE files SET location=? WHERE id=?');
 
-  const send = async (file: PlannedFile) => {
-    const source = archive.get(file.path);
-    assert(
-      source && source.size === file.size,
-      'Attachment changed in ZIP: ' + file.path
+  const readFile = db.prepare('SELECT * FROM files WHERE id=?');
+
+  const send = async (id: string) => {
+    // Read the row again on every try. The last one may have written down
+    // where the server put the upload, and that is what lets this one carry
+    // on from the offset instead of sending the file from the start.
+    const { hash, verified } = await attempt(
+      'an attachment',
+      retryDelays,
+      async () => {
+        const file = readFile.get(id) as PlannedFile;
+        const source = archive.get(file.path);
+        assert(
+          source && source.size === file.size,
+          'Attachment changed in ZIP: ' + file.path
+        );
+        startUpload.run(file.id);
+        return client.upload(
+          file,
+          source,
+          (location) => saveLocation.run(location, file.id),
+          deferUploadVerification
+        );
+      }
     );
-    startUpload.run(file.id);
-    const { hash, verified } = await client.upload(
-      file,
-      source,
-      (location) => saveLocation.run(location, file.id),
-      deferUploadVerification
-    );
-    saveHash.run(hash, Number(verified), file.id);
+    saveHash.run(hash, Number(verified), id);
     operations++;
     report('attachments');
   };
@@ -707,7 +811,7 @@ export async function applyPlan(
       report('attachments');
       sending.set(
         file.id,
-        send(file)
+        send(file.id)
           .catch((error: unknown) => {
             refusal ??= error;
           })
@@ -745,7 +849,11 @@ export async function applyPlan(
       mutations.push(JSON.parse(row.payload) as BodyMutation);
       bytes += size;
     }
-    const results = await client.mutate(mutations);
+    const results = await attempt(
+      'a batch of document updates',
+      retryDelays,
+      () => client.mutate(mutations)
+    );
     const refused = results.findIndex(
       (result) => result.status !== 200 && result.status !== 201
     );

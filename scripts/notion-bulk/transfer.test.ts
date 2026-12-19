@@ -761,3 +761,206 @@ test('one refused attachment lets the rest finish before it is raised', async (t
     );
   });
 });
+
+/** Answers the calls that come before any work, then defers to `rest`. */
+const serveOpening = (
+  path: string,
+  rest: () => Response | Promise<Response>
+) => {
+  if (path === '/config') return Response.json({ ...config, pathPrefix: null });
+  if (path.endsWith('/workspaces/' + target.workspaceId + '/'))
+    return Response.json({
+      id: target.workspaceId,
+      user: { id: target.userId },
+    });
+  if (path.endsWith('/page-shares/' + target.parentId))
+    return Response.json({ canEdit: true });
+  return rest();
+};
+
+test('a batch the server could not answer is sent again', async (t) => {
+  const temporary = await withTemporary(t);
+  let batches = 0;
+  t.mock.method(globalThis, 'fetch', async (input: URL, options: RequestInit) =>
+    serveOpening(input.pathname, () => {
+      if (!input.pathname.endsWith('/mutations/'))
+        return new Response(null, { status: 204 });
+      batches++;
+      // The first answer is the server being unavailable, not a refusal.
+      if (batches === 1) return new Response(null, { status: 503 });
+      const body = JSON.parse(String(options.body)) as {
+        mutations: { id: string }[];
+      };
+      return Response.json({
+        results: body.mutations.map((mutation) => ({
+          id: mutation.id,
+          status: 200,
+        })),
+      });
+    })
+  );
+
+  await withCheckpoint(temporary, async (db) => {
+    const insert = db.prepare(
+      'INSERT INTO nodes (id,path,parent_id,attrs) VALUES (?,?,?,?)'
+    );
+    for (const name of ['first', 'second'])
+      insert.run(
+        name,
+        name + '.html',
+        target.parentId,
+        JSON.stringify({ type: 'page', name, parentId: target.parentId })
+      );
+
+    const done = await withClient(target, true, (client) =>
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+      applyPlan(
+        db,
+        client,
+        new Map(),
+        25,
+        () => false,
+        Infinity,
+        false,
+        4,
+        undefined,
+        30_000,
+        Date.now,
+        [0, 0]
+      )
+    );
+
+    assert.equal(batches, 2, 'the batch should have been sent twice');
+    assert.equal(done, 2);
+    const left = db
+      .prepare('SELECT count(*) pending FROM nodes WHERE created=0')
+      .get() as { pending: number };
+    assert.equal(left.pending, 0);
+  });
+});
+
+test('a batch the server refused for a reason is not sent again', async (t) => {
+  const temporary = await withTemporary(t);
+  let batches = 0;
+  t.mock.method(globalThis, 'fetch', async (input: URL) =>
+    serveOpening(input.pathname, () => {
+      if (!input.pathname.endsWith('/mutations/'))
+        return new Response(null, { status: 204 });
+      batches++;
+      return new Response(null, { status: 400 });
+    })
+  );
+
+  await withCheckpoint(temporary, async (db) => {
+    db.prepare(
+      'INSERT INTO nodes (id,path,parent_id,attrs) VALUES (?,?,?,?)'
+    ).run(
+      'only',
+      'only.html',
+      target.parentId,
+      JSON.stringify({ type: 'page', name: 'only', parentId: target.parentId })
+    );
+
+    await assert.rejects(
+      withClient(target, true, (client) =>
+        applyPlan(
+          db,
+          client,
+          new Map(),
+          25,
+          () => false,
+          Infinity,
+          false,
+          4,
+          undefined,
+          30_000,
+          Date.now,
+          [0, 0]
+        )
+      ),
+      /HTTP 400/
+    );
+    // Waiting and asking again would not change the answer.
+    assert.equal(batches, 1);
+  });
+});
+
+test('an attachment cut off mid-flight is resumed, not started over', async (t) => {
+  const temporary = await withTemporary(t);
+  const workspace = '/client/v1/workspaces/' + target.workspaceId;
+  const content = Buffer.from('x');
+  let posts = 0;
+  let patches = 0;
+  let heads = 0;
+  let stored = false;
+
+  t.mock.method(globalThis, 'fetch', async (input: URL, options: RequestInit) =>
+    serveOpening(input.pathname, () => {
+      const method = options.method ?? 'GET';
+      if (method === 'POST') {
+        posts++;
+        return new Response(null, {
+          status: 201,
+          headers: { location: workspace + '/files/one/tus/upload' },
+        });
+      }
+      if (method === 'PATCH') {
+        patches++;
+        // The connection dies after the upload has been created.
+        if (patches === 1) return new Response(null, { status: 502 });
+        stored = true;
+        return new Response(null, {
+          status: 204,
+          headers: { 'upload-offset': '1' },
+        });
+      }
+      if (method === 'HEAD') {
+        heads++;
+        return new Response(null, {
+          status: 200,
+          headers: { 'upload-offset': '0', 'tus-resumable': '1.0.0' },
+        });
+      }
+      return stored
+        ? new Response(content)
+        : new Response(null, { status: 404 });
+    })
+  );
+
+  await withCheckpoint(temporary, async (db) => {
+    db.prepare(
+      'INSERT INTO files (id,owner,path,size,location,hash) VALUES (?,?,?,?,NULL,NULL)'
+    ).run('one', 'ownerid', 'one.png', 1);
+    const archive = new Map([
+      ['one.png', { size: 1, stream: async () => Readable.from([content]) }],
+    ]);
+
+    await withClient(target, true, (client) =>
+      applyPlan(
+        db,
+        client,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        archive as any,
+        25,
+        () => false,
+        Infinity,
+        false,
+        4,
+        undefined,
+        30_000,
+        Date.now,
+        [0, 0]
+      )
+    );
+
+    // One creation, not two: the second try read the row again, found where
+    // the server had put the upload, and asked it how far it had got.
+    assert.equal(posts, 1);
+    assert.equal(heads, 1);
+    assert.equal(patches, 2);
+    const row = db.prepare('SELECT hash FROM files WHERE id=?').get('one') as {
+      hash: string | null;
+    };
+    assert.ok(row.hash, 'the attachment should be recorded as sent');
+  });
+});
