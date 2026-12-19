@@ -9,6 +9,7 @@ import {
 } from '@colanode/server/lib/agent-keys';
 import {
   canDelegateManagement,
+  membershipGrant,
   managementMetadata,
 } from '@colanode/server/lib/agent-management';
 
@@ -33,6 +34,11 @@ export const ownManagementRoutes: FastifyPluginCallbackZod = (
           request.params.workspaceId
         ),
         server: await canDelegateManagement(tx, request.account.id, null),
+        membership: !!(await membershipGrant(
+          tx,
+          request.account.id,
+          request.params.workspaceId
+        )),
       }))
   );
   instance.get('/', async (request) =>
@@ -49,6 +55,7 @@ export const ownManagementRoutes: FastifyPluginCallbackZod = (
       schema: {
         body: z.object({
           workspaceId: agentId.nullable(),
+          purpose: z.enum(['access', 'membership']).default('access'),
           name: z.string().trim().min(1).max(120),
           expiresAt: z.iso
             .datetime({ offset: true })
@@ -59,9 +66,18 @@ export const ownManagementRoutes: FastifyPluginCallbackZod = (
     },
     async (request, reply) => {
       const actor = request.account.id;
-      const { workspaceId, name, expiresAt } = request.body;
+      const { workspaceId, name, expiresAt, purpose } = request.body;
       const result = await database.transaction().execute(async (tx) => {
-        if (!(await canDelegateManagement(tx, actor, workspaceId))) return null;
+        const grantId =
+          purpose === 'membership'
+            ? await membershipGrant(tx, actor, workspaceId)
+            : null;
+        if (
+          !(await (purpose === 'membership'
+            ? !!grantId
+            : canDelegateManagement(tx, actor, workspaceId)))
+        )
+          return null;
         const credential = newAgentCredential(undefined, 'tzn_manage_');
         const metadata = await tx
           .insertInto('agent_management_keys')
@@ -69,6 +85,8 @@ export const ownManagementRoutes: FastifyPluginCallbackZod = (
             id: credential.id,
             account_id: actor,
             workspace_id: workspaceId,
+            purpose,
+            membership_grant_id: grantId,
             name,
             secret_hash: credential.secretHash,
             created_at: new Date(),

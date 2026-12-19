@@ -8,6 +8,7 @@ import {
 } from '@colanode/server/lib/creation-policy';
 
 import { accountVerificationSettingsRoutes } from './account-verification-settings';
+import { agentMembershipDelegationRoutes } from './agent-membership-delegations';
 import { accountApprovalRoutes } from './account-approvals';
 import { accountPasswordChangeRoute } from './account-password-change';
 import { accountSyncRoute } from './account-sync';
@@ -47,6 +48,9 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     subInstance.register(ownAgentKeyRoutes, { prefix: '/agent-keys' });
     subInstance.register(serverAgentKeyRoutes, {
       prefix: '/server-administration/agent-keys',
+    });
+    subInstance.register(agentMembershipDelegationRoutes, {
+      prefix: '/server-administration/agent-membership-delegations',
     });
     subInstance.register(accountVerificationSettingsRoutes, {
       prefix: '/server-administration/account-verification',

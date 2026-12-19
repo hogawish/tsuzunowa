@@ -2,7 +2,7 @@
 
 ## Responsibilities
 
-A content key is associated with one Tsuzunowa account and one Workspace. It
+A content key is associated with one Tsuzunowa account and an initial Workspace. It
 contains an explicit list of Space grants, each read-only or read/write.
 The server requires active account and Workspace membership, the Workspace
 Agent access policy, a valid unexpired key, its Space grant, and the current
@@ -10,6 +10,17 @@ Space and node permissions for each request. A write also invokes the usual
 node model's document/attribute write rules. The server follows the current
 parent edges to the Space and locks the authorization rows through the
 operation; stored root IDs and references alone cannot confer access.
+
+Two optional capabilities allow Workspace and Space creation. Both default to
+disabled on existing keys. Workspace creation uses the current account creation
+policy and personal Workspace allowance. Space creation requires a permitted
+Workspace and its current Space creation policy. A new Workspace and its initial
+Home are committed together with the key's generated Workspace grant. New
+Spaces automatically receive read/write scope on the creating key. Existing
+other Workspaces and Spaces require explicit grants. An account's other keys do
+not acquire those scopes, and the key owner and relevant Workspace administrator
+can remove a generated Workspace grant independently. Revoking the original key
+revokes all its grants.
 
 Keys use a 256-bit randomly generated bearer secret. The server stores a
 SHA-256 digest and compares it with a constant-time comparison. The issuing
@@ -40,6 +51,19 @@ the manager's own access. Server management keys do not intrinsically grant
 Space access. Management keys have no content or normal device endpoint
 authority and cannot mint further management keys.
 
+Server administration also includes Agent membership administration. An
+operator looks up an active account by email and selects one of its active
+Workspace memberships. A granted member, including a collaborator, can create
+a membership-purpose management key in Account settings. This grants invitation,
+member metadata and supported Workspace and direct Space role administration
+within that Workspace. It does not grant server account approval, access-key
+administration, or content operations. Self, owner and Workspace administrator
+role protections apply, and direct Space changes preserve an administrator.
+Revoke the grant in Server administration to disable all keys issued under it.
+A subsequent grant requires issuing a new membership-purpose key. To delegate
+membership management in a newly created Workspace, first establish the
+manager's normal membership there and explicitly grant the administrative role.
+
 ## API and migration
 
 The new routes are under `/agent/v1` (relative to any configured server
@@ -49,19 +73,25 @@ management routes remain under `/client/v1/accounts/agent-keys`,
 `/client/v1/accounts/agent-management-keys`, and the corresponding Workspace
 and server administration routes.
 
-- Content: session, Spaces, node metadata, immediate children, Page/Record
+- Content: session, Workspace scopes, Spaces, node metadata, immediate children, Page/Record
   bodies, Page/Record body text search, file download, text append, and
-  record name/text-field update. The document and record writers use the
+  record name/text-field update. Provisioning supports Workspace, private Space,
+  Folder, Page, Database (text fields), and Record creation. Node rename and
+  replacement of one existing unformatted text paragraph also use revisions.
+  The document and record writers use the
   observed revision as a precondition and the existing CRDT persistence and
   event publication. A conflict requires reread before retry.
 - Management: Workspace list (server-level), membership and key metadata,
   issue pending keys, update/revoke key scopes, update existing members,
-  direct Space member role changes, and revoke management keys. Metadata and
+  direct Space member role changes, and revoke management keys. A membership-purpose
+  key additionally lists invitation status and Space membership metadata and can
+  invite, resend or cancel outstanding invitations. Account verification continues
+  under the server's configured mode. Metadata and
   recent operations are recorded without key secrets or content.
 - The scoped endpoints are stateless. They neither create device sessions
   nor participate in the ordinary sync protocol or WebSockets. Unsupported
   operations, including collaboration management by a content key, node
-  creation/deletion, generic CRDT mutation and attachment upload, have no
+  deletion, generic CRDT mutation and attachment upload, have no
   scoped route. Keys cannot be used in the normal client API or sync path.
   Scoped body reads omit embedded reference blocks and cached reference metadata.
   Authorized files and child nodes can be fetched by their live server identifiers.
@@ -78,6 +108,13 @@ For existing local installations keep legacy mode during migration and move
 each client to the new scoped endpoint/key when verified. No legacy account
 credential is necessary for scoped requests.
 
+During migration, existing account-wide credentials retain the normal account
+permissions. Issuing a new scoped key does not reduce the authority of an old
+credential. Keep legacy access only for operations that still require it and
+retire the old Agent credential after its permitted workflows are verified.
+For a creation request whose response is lost, list the relevant Workspaces,
+Spaces or children and reconcile before submitting another creation request.
+
 A request admitted before a revoke can finish; the key row lock orders
 revocation/scope changes with content operations. A new request after the
 change is committed checks the new state. An already delivered response or
@@ -91,7 +128,10 @@ cross-Workspace requests, search/children filtering, read-only rejection,
 permitted write and normal device retrieval, revision conflict, scope update,
 revocation, expiry, and membership removal. Tests cover management vs content
 keys, manager scope, pending issuance and target-only claim, role management,
-and server operator revocation. Bridge tests exercise forwarding and the
+and server operator revocation. Provisioning tests cover creation policy and key
+flags, independent generated scope, approved Page/Database/Record persistence,
+revision conflict, membership delegation, and denial after revoke/regrant.
+Bridge tests exercise forwarding and the
 stateless MCP endpoint without sidecar credentials.
 
 The next independent administrative change should reuse the existing
@@ -101,5 +141,6 @@ Workspace limits, user overrides, and aggregate attachment/DB/volume usage.
 That change requires a separate migration and CI acceptance.
 
 Security design references: [OWASP API1 Broken Object Level Authorization](https://api-security.owasp.org/editions/2023/en/0xa1-broken-object-level-authorization/),
+[OWASP API5 Broken Function Level Authorization](https://api-security.owasp.org/editions/2023/en/0xa5-broken-function-level-authorization/),
 [OWASP Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html),
 [OWASP WebSocket Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html).

@@ -14,6 +14,7 @@ import {
   newAgentCredential,
   recordAgentEvent,
   validAgentScopes,
+  workspaceKeyMetadata,
 } from '@colanode/server/lib/agent-keys';
 import { config } from '@colanode/server/lib/config';
 
@@ -21,6 +22,8 @@ const keyParams = z.object({ keyId: z.uuid() });
 const keyInput = z.object({
   name: z.string().trim().min(1).max(120),
   scopes: agentScopes,
+  allowWorkspaceCreation: z.boolean().optional(),
+  allowSpaceCreation: z.boolean().optional(),
   expiresAt: z.iso
     .datetime({ offset: true })
     .transform((value) => new Date(value))
@@ -86,7 +89,14 @@ export const ownAgentKeyRoutes: FastifyPluginCallbackZod = (
     { schema: { body: keyInput.extend({ workspaceId: agentId }) } },
     async (request, reply) => {
       const accountId = request.account.id;
-      const { workspaceId, name, scopes, expiresAt } = request.body;
+      const {
+        workspaceId,
+        name,
+        scopes,
+        expiresAt,
+        allowWorkspaceCreation,
+        allowSpaceCreation,
+      } = request.body;
       const result = await database.transaction().execute(async (tx) => {
         const workspace = await agentContext(tx, accountId, workspaceId);
         if (!workspace || !(await validAgentScopes(tx, workspace, scopes)))
@@ -100,6 +110,8 @@ export const ownAgentKeyRoutes: FastifyPluginCallbackZod = (
             workspace_id: workspaceId,
             name,
             scopes: JSON.stringify(scopes),
+            allow_workspace_creation: allowWorkspaceCreation ?? false,
+            allow_space_creation: allowSpaceCreation ?? false,
             secret_hash: credential.secretHash,
             claimed_at: new Date(),
             created_at: new Date(),
@@ -174,7 +186,13 @@ export const ownAgentKeyRoutes: FastifyPluginCallbackZod = (
     async (request, reply) => {
       const accountId = request.account.id;
       const { keyId } = request.params;
-      const { name, scopes, expiresAt } = request.body;
+      const {
+        name,
+        scopes,
+        expiresAt,
+        allowWorkspaceCreation,
+        allowSpaceCreation,
+      } = request.body;
       const result = await database.transaction().execute(async (tx) => {
         const key = await tx
           .selectFrom('agent_keys')
@@ -189,7 +207,17 @@ export const ownAgentKeyRoutes: FastifyPluginCallbackZod = (
           return null;
         const metadata = await tx
           .updateTable('agent_keys')
-          .set({ name, scopes: JSON.stringify(scopes), expires_at: expiresAt })
+          .set({
+            name,
+            scopes: JSON.stringify(scopes),
+            expires_at: expiresAt,
+            ...(allowWorkspaceCreation !== undefined
+              ? { allow_workspace_creation: allowWorkspaceCreation }
+              : {}),
+            ...(allowSpaceCreation !== undefined
+              ? { allow_space_creation: allowSpaceCreation }
+              : {}),
+          })
           .where('id', '=', keyId)
           .returning(keyMetadata)
           .executeTakeFirstOrThrow();
@@ -197,6 +225,40 @@ export const ownAgentKeyRoutes: FastifyPluginCallbackZod = (
         return metadata;
       });
       return result ?? reply.code(403).send(denied);
+    }
+  );
+  instance.delete(
+    '/:keyId/created-workspaces/:workspaceId',
+    { schema: { params: keyParams.extend({ workspaceId: agentId }) } },
+    async (request, reply) => {
+      const result = await database.transaction().execute(async (tx) => {
+        const key = await tx
+          .selectFrom('agent_keys')
+          .select('created_workspace_scopes')
+          .where('id', '=', request.params.keyId)
+          .where('account_id', '=', request.account.id)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!key) return false;
+        const next = { ...key.created_workspace_scopes };
+        if (next[request.params.workspaceId]) {
+          delete next[request.params.workspaceId];
+          await tx
+            .updateTable('agent_keys')
+            .set({ created_workspace_scopes: JSON.stringify(next) })
+            .where('id', '=', request.params.keyId)
+            .execute();
+          await recordAgentEvent(
+            tx,
+            request.params.keyId,
+            request.params.workspaceId,
+            request.account.id,
+            'workspace.scope.revoked'
+          );
+        }
+        return true;
+      });
+      return reply.code(result ? 204 : 403).send(result ? undefined : denied);
     }
   );
   instance.delete(
@@ -234,16 +296,39 @@ async function revokeKey(
   return database.transaction().execute(async (tx) => {
     const key = await tx
       .selectFrom('agent_keys')
-      .select(['account_id', 'workspace_id', 'revoked_at'])
+      .select([
+        'account_id',
+        'workspace_id',
+        'revoked_at',
+        'created_workspace_scopes',
+      ])
       .where('id', '=', keyId)
       .forUpdate()
       .executeTakeFirst();
     if (!key) return false;
     if (authority === 'owner' && key.account_id !== actor) return false;
     if (authority === 'workspace') {
-      if (key.workspace_id !== workspaceId) return false;
-      const member = await activeMember(tx, actor, key.workspace_id);
+      if (!workspaceId) return false;
+      const member = await activeMember(tx, actor, workspaceId);
       if (!member || !hasWorkspaceRole(member.role, 'admin')) return false;
+      if (key.workspace_id !== workspaceId) {
+        if (!key.created_workspace_scopes[workspaceId]) return false;
+        const scopes = { ...key.created_workspace_scopes };
+        delete scopes[workspaceId];
+        await tx
+          .updateTable('agent_keys')
+          .set({ created_workspace_scopes: JSON.stringify(scopes) })
+          .where('id', '=', keyId)
+          .execute();
+        await recordAgentEvent(
+          tx,
+          keyId,
+          workspaceId,
+          actor,
+          'workspace.scope.revoked'
+        );
+        return true;
+      }
     }
     if (authority === 'operator') {
       const operator = await tx
@@ -334,11 +419,8 @@ export const workspaceAgentKeyRoutes: FastifyPluginCallbackZod = (
   });
   instance.get('/', async (request) =>
     database
-      .selectFrom('agent_keys')
-      .select(keyMetadata)
-      .where('workspace_id', '=', request.workspace.id)
-      .orderBy('created_at', 'desc')
-      .execute()
+      .transaction()
+      .execute((tx) => workspaceKeyMetadata(tx, request.workspace.id))
   );
   instance.get('/policy', async (request) =>
     database

@@ -50,6 +50,7 @@ import { createNodesParentIndex } from './00047-create-nodes-parent-index';
 import { createAgentKeys } from './00048-create-agent-keys';
 import { createAccountApprovalAudit } from './00049-create-account-approval-audit';
 import { createAccountVerificationSettings } from './00050-create-account-verification-settings';
+import { agentProvisioning } from './00051-agent-provisioning';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -107,4 +108,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00049_create_account_approval_audit': createAccountApprovalAudit,
   '00050_create_account_verification_settings':
     createAccountVerificationSettings,
+  '00051_agent_provisioning': agentProvisioning,
 };

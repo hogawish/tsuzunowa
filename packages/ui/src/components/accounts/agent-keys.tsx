@@ -93,6 +93,19 @@ export const OwnAgentKeys = () => {
           })
         }
         onEdit={setEditing}
+        onRemoveCreatedWorkspace={(key, workspaceId) =>
+          void mutate({
+            input: {
+              type: 'agent.key',
+              action: 'revoke-created-workspace',
+              accountId,
+              keyId: key.id,
+              workspaceId,
+            },
+            onSuccess: () => void query.refetch(),
+            onError: ({ message }) => setClaimError(message),
+          })
+        }
         onChanged={() => void query.refetch()}
       />
     </section>
@@ -121,6 +134,12 @@ const AgentKeyForm = ({
   );
   const [scopes, setScopes] = useState<Record<string, 'read' | 'write'>>(
     editing?.scopes ?? {}
+  );
+  const [allowWorkspaceCreation, setAllowWorkspaceCreation] = useState(
+    editing?.allow_workspace_creation ?? false
+  );
+  const [allowSpaceCreation, setAllowSpaceCreation] = useState(
+    editing?.allow_space_creation ?? false
   );
   const [error, setError] = useState<string>();
   const { mutate, isPending } = useMutation();
@@ -153,6 +172,8 @@ const AgentKeyForm = ({
           name,
           scopes: selected,
           expiresAt: new Date(expiry).toISOString(),
+          allowWorkspaceCreation,
+          allowSpaceCreation,
         };
         if (editing) {
           void mutate({
@@ -206,6 +227,30 @@ const AgentKeyForm = ({
           onChange={(e) => setExpiry(e.target.value)}
         />
       </label>
+      <fieldset className="space-y-2">
+        <legend className="text-sm font-medium">Creation permissions</legend>
+        <label className="flex gap-2 items-center text-sm">
+          <input
+            type="checkbox"
+            checked={allowWorkspaceCreation}
+            onChange={(e) => setAllowWorkspaceCreation(e.target.checked)}
+          />{' '}
+          Create Workspaces
+        </label>
+        <label className="flex gap-2 items-center text-sm">
+          <input
+            type="checkbox"
+            checked={allowSpaceCreation}
+            onChange={(e) => setAllowSpaceCreation(e.target.checked)}
+          />{' '}
+          Create Spaces in permitted Workspaces
+        </label>
+        <p className="text-xs text-muted-foreground">
+          The server's account creation policy still applies. A key receives
+          access to the Home and Spaces it creates, not existing unrelated
+          Spaces.
+        </p>
+      </fieldset>
       <fieldset className="space-y-2">
         <legend className="text-sm font-medium">Allowed Spaces</legend>
         {spaces.map((space) => (
@@ -274,6 +319,7 @@ const AgentKeyList = ({
   onEdit,
   onClaim,
   onHistory,
+  onRemoveCreatedWorkspace,
 }: {
   accountId: string;
   audience: AgentKeyAudience;
@@ -282,6 +328,7 @@ const AgentKeyList = ({
   onEdit?: (key: AgentKey) => void;
   onClaim?: (key: AgentKey) => void;
   onHistory?: (key: AgentKey) => void;
+  onRemoveCreatedWorkspace?: (key: AgentKey, workspaceId: string) => void;
 }) => {
   const { mutate, isPending } = useMutation();
   const [error, setError] = useState<string>();
@@ -312,6 +359,10 @@ const AgentKeyList = ({
                 {key.last_used_at
                   ? new Date(key.last_used_at).toLocaleString()
                   : 'Never'}
+              </p>
+              <p className="text-xs">
+                {key.allow_workspace_creation ? 'May create Workspaces. ' : ''}
+                {key.allow_space_creation ? 'May create Spaces.' : ''}
               </p>
               <ul className="text-xs text-muted-foreground">
                 {Object.entries(key.scopes).map(([id, mode]) => (
@@ -357,6 +408,32 @@ const AgentKeyList = ({
               )}
             </div>
           </div>
+          {Object.entries(key.created_workspace_scopes).map(
+            ([workspaceId, scopes]) => (
+              <div
+                key={workspaceId}
+                className="rounded border p-2 text-xs space-y-1"
+              >
+                <p>Created Workspace {workspaceId}</p>
+                <ul>
+                  {Object.entries(scopes).map(([id, mode]) => (
+                    <li key={id}>
+                      {id} · {mode}
+                    </li>
+                  ))}
+                </ul>
+                {onRemoveCreatedWorkspace && !inactive(key) && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => onRemoveCreatedWorkspace(key, workspaceId)}
+                  >
+                    Remove Workspace access
+                  </Button>
+                )}
+              </div>
+            )
+          )}
           {confirm === key.id && (
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-sm">Revoke this key permanently?</span>
@@ -568,7 +645,9 @@ export const OwnManagementKeys = () => {
     { retry: false, gcTime: 0 }
   );
   const { mutate, isPending } = useMutation();
-  const [scope, setScope] = useState<'workspace' | 'server'>('workspace');
+  const [scope, setScope] = useState<'workspace' | 'server' | 'membership'>(
+    'workspace'
+  );
   const [name, setName] = useState('');
   const [expiry, setExpiry] = useState(
     localDateTime(new Date(Date.now() + 7 * 86_400_000).toISOString())
@@ -581,8 +660,18 @@ export const OwnManagementKeys = () => {
       ? capability.data
       : undefined;
   const keys = list.data?.operation === 'management' ? list.data.keys : [];
-  if (!caps?.workspace && !caps?.server && !keys.length) return null;
-  const selectedScope = caps?.workspace ? scope : 'server';
+  if (!caps?.workspace && !caps?.server && !caps?.membership && !keys.length)
+    return null;
+  const selectedScope =
+    (scope === 'membership' && caps?.membership) ||
+    (scope === 'workspace' && caps?.workspace) ||
+    (scope === 'server' && caps?.server)
+      ? scope
+      : caps?.membership
+        ? 'membership'
+        : caps?.workspace
+          ? 'workspace'
+          : 'server';
   return (
     <section className="space-y-3 border-t pt-6">
       <h2 className="text-xl font-semibold">
@@ -593,7 +682,7 @@ export const OwnManagementKeys = () => {
         delegated authority. It cannot read or edit content. A target account
         must claim its own issued content key.
       </p>
-      {caps && (caps.workspace || caps.server) && (
+      {caps && (caps.workspace || caps.server || caps.membership) && (
         <form
           className="space-y-3 rounded-md border p-4"
           onSubmit={(event) => {
@@ -605,6 +694,8 @@ export const OwnManagementKeys = () => {
                 action: 'management-create',
                 accountId,
                 workspaceId: selectedScope === 'server' ? null : workspaceId,
+                purpose:
+                  selectedScope === 'membership' ? 'membership' : 'access',
                 name,
                 expiresAt: new Date(expiry).toISOString(),
               },
@@ -641,12 +732,21 @@ export const OwnManagementKeys = () => {
               value={selectedScope}
               onChange={(event) =>
                 setScope(
-                  event.target.value === 'server' ? 'server' : 'workspace'
+                  event.target.value === 'server'
+                    ? 'server'
+                    : event.target.value === 'membership'
+                      ? 'membership'
+                      : 'workspace'
                 )
               }
             >
               {caps.workspace && (
                 <option value="workspace">Current Workspace</option>
+              )}
+              {caps.membership && (
+                <option value="membership">
+                  Current Workspace invitations and memberships
+                </option>
               )}
               {caps.server && (
                 <option value="server">Server administration</option>
@@ -678,7 +778,8 @@ export const OwnManagementKeys = () => {
       {keys.map((key) => (
         <article key={key.id} className="space-y-2 rounded-md border p-3">
           <p className="font-medium">
-            {key.name} · {key.workspace_id ?? 'Server administration'}
+            {key.name} · {key.workspace_id ?? 'Server administration'} ·{' '}
+            {key.purpose === 'membership' ? 'Membership' : 'Access management'}
           </p>
           <p className="text-xs">
             {key.revoked_at
@@ -756,7 +857,10 @@ export const AdminManagementKeys = ({
       <h3 className="text-lg font-semibold">Delegated management keys</h3>
       {keys.map((key) => (
         <article key={key.id} className="space-y-2 rounded-md border p-3">
-          <p className="font-medium">{key.name}</p>
+          <p className="font-medium">
+            {key.name} ·{' '}
+            {key.purpose === 'membership' ? 'Membership' : 'Access management'}
+          </p>
           <p className="text-xs">
             Account {key.account_id} ·{' '}
             {key.workspace_id ?? 'Server administration'}

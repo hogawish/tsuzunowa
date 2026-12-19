@@ -5,7 +5,7 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 
-import type { Transaction } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { z } from 'zod/v4';
 
 import {
@@ -37,12 +37,39 @@ export const keyMetadata = [
   'account_id',
   'workspace_id',
   'scopes',
+  'allow_workspace_creation',
+  'allow_space_creation',
+  'created_workspace_scopes',
   'claimed_at',
   'created_at',
   'expires_at',
   'revoked_at',
   'last_used_at',
 ] as const;
+
+export async function workspaceKeyMetadata(tx: Tx, workspaceId: string) {
+  const keys = await tx
+    .selectFrom('agent_keys')
+    .select(keyMetadata)
+    .where((eb) =>
+      eb.or([
+        eb('workspace_id', '=', workspaceId),
+        sql<boolean>`created_workspace_scopes ? ${workspaceId}`,
+      ])
+    )
+    .orderBy('created_at', 'desc')
+    .execute();
+  return keys.map((key) => ({
+    ...key,
+    workspace_id: workspaceId,
+    scopes:
+      key.workspace_id === workspaceId
+        ? key.scopes
+        : key.created_workspace_scopes[workspaceId]!,
+    created_workspace_scopes: {},
+    allow_workspace_creation: false,
+  }));
+}
 
 const hash = (secret: string) =>
   createHash('sha256').update(secret).digest('hex');
@@ -188,6 +215,31 @@ export async function validAgentScopes(
   return true;
 }
 
+export async function lockAgentKey(
+  tx: Tx,
+  credential: NonNullable<ReturnType<typeof readAgentCredential>>
+) {
+  const key = await tx
+    .selectFrom('agent_keys')
+    .selectAll()
+    .where('id', '=', credential.id)
+    .forUpdate()
+    .executeTakeFirst();
+  if (
+    !key ||
+    key.revoked_at ||
+    !key.claimed_at ||
+    !key.secret_hash ||
+    key.expires_at <= new Date() ||
+    !timingSafeEqual(
+      Buffer.from(key.secret_hash, 'hex'),
+      Buffer.from(credential.hash, 'hex')
+    )
+  )
+    return null;
+  return key;
+}
+
 export async function withAgentKey<T>(
   authorization: string | undefined,
   workspaceId: string,
@@ -201,28 +253,15 @@ export async function withAgentKey<T>(
   const credential = readAgentCredential(authorization);
   if (!credential) return null;
   return database.transaction().execute(async (tx) => {
-    const key = await tx
-      .selectFrom('agent_keys')
-      .selectAll()
-      .where('id', '=', credential.id)
-      .where('workspace_id', '=', workspaceId)
-      .forUpdate()
-      .executeTakeFirst();
-    if (
-      !key ||
-      key.revoked_at ||
-      !key.claimed_at ||
-      !key.secret_hash ||
-      key.expires_at <= new Date() ||
-      !timingSafeEqual(
-        Buffer.from(key.secret_hash, 'hex'),
-        Buffer.from(credential.hash, 'hex')
-      )
-    )
-      return null;
+    const key = await lockAgentKey(tx, credential);
+    if (!key) return null;
     const workspace = await agentContext(tx, key.account_id, workspaceId);
     if (!workspace) return null;
-    const scopes = agentScopes.safeParse(key.scopes);
+    const effective =
+      workspaceId === key.workspace_id
+        ? key.scopes
+        : key.created_workspace_scopes[workspaceId];
+    const scopes = agentScopes.safeParse(effective);
     if (!scopes.success) return null;
     const result = await work(tx, workspace, scopes.data, key.id);
     await recordAgentEvent(
