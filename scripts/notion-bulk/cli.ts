@@ -8,7 +8,12 @@ import { z } from 'zod/v4';
 import { notionLinkedRepairInputSchema } from '@colanode/core';
 
 import { withArchive, zipHash } from './archive';
-import { meta, putMeta, saveHarvestCheckpoint, withCheckpoint } from './checkpoint';
+import {
+  meta,
+  putMeta,
+  saveHarvestCheckpoint,
+  withCheckpoint,
+} from './checkpoint';
 import { deltaSchema, syncDelta } from './delta';
 import { enrichDatabase, enrichmentSchema } from './enrich';
 import {
@@ -78,6 +83,8 @@ const configSchema = z.strictObject({
   batchSize: z.number().int().min(1).max(100).default(25),
   // How often apply says where it is. 0 turns the reports off.
   progressSeconds: z.number().int().min(0).max(3600).default(30),
+  // How many attachments are in the air at once. One is the old behaviour.
+  uploadConcurrency: z.number().int().min(1).max(16).default(4),
   maxEntries: z.number().int().positive().default(100_000),
   maxExpandedBytes: z
     .number()
@@ -657,6 +664,7 @@ async function main() {
             () => interrupted,
             limit ? Number(limit) : undefined,
             deferUploadVerification,
+            config.uploadConcurrency,
             config.progressSeconds ? announce : undefined,
             config.progressSeconds * 1000
           )

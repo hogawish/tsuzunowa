@@ -67,6 +67,15 @@ export async function withCheckpoint<T>(
   try {
     await lock.writeFile(String(process.pid) + '\n');
     db = new DatabaseSync(join(directory, 'migration.sqlite'));
+    // A run writes a row for every node, body update and attachment it
+    // finishes. Under the default journal each of those rows is its own
+    // disk sync, which for a large archive is hours of waiting on the disk
+    // rather than on the server. The write-ahead log syncs when it is
+    // checkpointed instead. A crash can then lose the last transactions,
+    // which costs the resume a batch the server answers as already done; it
+    // cannot leave the file torn.
+    db.exec('PRAGMA journal_mode = WAL');
+    db.exec('PRAGMA synchronous = NORMAL');
     db.exec(`
       CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS nodes (
@@ -74,6 +83,10 @@ export async function withCheckpoint<T>(
         attrs TEXT NOT NULL, body TEXT, created INTEGER NOT NULL DEFAULT 0, saved INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS child_nodes ON nodes(parent_id);
+      -- Apply asks for the next unsent nodes over and over. Without this the
+      -- ones already sent are read and skipped every time, so the last batch
+      -- of a million-node run reads the whole table to find nothing.
+      CREATE INDEX IF NOT EXISTS pending_nodes ON nodes(created) WHERE created=0;
       CREATE TABLE IF NOT EXISTS body_updates (
         node_id TEXT NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL,
         saved INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (node_id, position)
@@ -84,6 +97,7 @@ export async function withCheckpoint<T>(
         location TEXT, hash TEXT
       );
       CREATE INDEX IF NOT EXISTS node_files ON files(owner);
+      CREATE INDEX IF NOT EXISTS pending_files ON files(hash) WHERE hash IS NULL;
     `);
     // Upgrade successful or interrupted plans from the first preview.
     const { user_version } = db.prepare('PRAGMA user_version').get()!;
@@ -125,6 +139,23 @@ export async function withCheckpoint<T>(
     db?.close();
     await lock.close();
     await unlink(lockPath);
+  }
+}
+
+/**
+ * Writes the rows of one batch under a single commit, so a batch costs one
+ * disk sync instead of one for each row. Never hold this open across an
+ * await: the checkpoint has one connection, and a second writer would sit
+ * inside the first one's transaction.
+ */
+export function commit(db: DatabaseSync, write: () => void) {
+  db.exec('BEGIN');
+  try {
+    write();
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
   }
 }
 
