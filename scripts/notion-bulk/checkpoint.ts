@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, rename, unlink } from 'node:fs/promises';
+import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -48,21 +48,95 @@ export async function saveHarvestCheckpoint(path: string, value: unknown) {
   }
 }
 
+/** Only ESRCH proves that a process no longer exists. */
+function processExited(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ESRCH') return true;
+    if (code === 'EPERM') return false;
+    throw new Error('Could not check whether process ' + pid + ' has exited.', {
+      cause: error,
+    });
+  }
+}
+
 export async function withCheckpoint<T>(
   directory: string,
   run: (db: DatabaseSync) => Promise<T>
 ) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  const lockPath = join(directory, 'migration.lock');
-  const lock = await open(lockPath, 'wx', 0o600).catch(
-    (error: NodeJS.ErrnoException) => {
-      if (error.code === 'EEXIST')
-        throw new Error(
-          'This run is locked. Verify the prior process has exited before removing migration.lock.'
-        );
+  // SQLite holds a process-lifetime write lock on a separate, stable file.
+  // Keep it across recovery, migration and cleanup. A crashed process loses
+  // the OS lock automatically, and competing recovery attempts cannot remove
+  // one another's newly claimed PID file. Never delete the guard database.
+  const guard = new DatabaseSync(join(directory, 'migration.guard.sqlite'), {
+    timeout: 0,
+  });
+  try {
+    try {
+      guard.exec('BEGIN IMMEDIATE');
+    } catch (error) {
+      if (
+        (error as { errcode?: number }).errcode === 5 ||
+        (error as { errcode?: number }).errcode === 6
+      )
+        throw new Error('This run is locked by another migration process.');
       throw error;
     }
-  );
+    return await runCheckpoint(directory, run);
+  } finally {
+    guard.close();
+  }
+}
+
+async function runCheckpoint<T>(
+  directory: string,
+  run: (db: DatabaseSync) => Promise<T>
+) {
+  const lockPath = join(directory, 'migration.lock');
+  const claim = () => open(lockPath, 'wx', 0o600);
+  const retryClaim = () =>
+    claim().catch((again: NodeJS.ErrnoException) => {
+      if (again.code === 'EEXIST')
+        throw new Error('Another run took this checkpoint. Try again.');
+      throw again;
+    });
+  // A run that is stopped leaves its lock behind, and every run after it is
+  // refused until somebody clears the file by hand. The lock names the
+  // process that took it: once that process is gone, so is the reason to
+  // refuse. A lock that names no process is left for a person to judge.
+  const lock = await claim().catch(async (error: NodeJS.ErrnoException) => {
+    if (error.code !== 'EEXIST') throw error;
+    let held: string;
+    try {
+      held = (await readFile(lockPath, 'utf8')).trim();
+    } catch (readError) {
+      // A legacy runner may have released the lock since our first claim.
+      if ((readError as NodeJS.ErrnoException).code === 'ENOENT')
+        return retryClaim();
+      throw readError;
+    }
+    const pid = Number(held);
+    if (
+      !/^[1-9]\d*$/.test(held) ||
+      !Number.isSafeInteger(pid) ||
+      pid > 0x7fffffff
+    )
+      throw new Error(
+        'This run is locked, and migration.lock does not say by which process. Verify no other run is going before removing it.'
+      );
+    if (!processExited(pid))
+      throw new Error(
+        'This run is locked by process ' + pid + ', which is still running.'
+      );
+    await unlink(lockPath).catch((removal: NodeJS.ErrnoException) => {
+      if (removal.code !== 'ENOENT') throw removal;
+    });
+    return retryClaim();
+  });
   let db: DatabaseSync | undefined;
   try {
     await lock.writeFile(String(process.pid) + '\n');
@@ -132,9 +206,15 @@ export async function withCheckpoint<T>(
     }
     return await run(db);
   } finally {
-    db?.close();
-    await lock.close();
-    await unlink(lockPath);
+    try {
+      db?.close();
+    } finally {
+      try {
+        await lock.close();
+      } finally {
+        await unlink(lockPath);
+      }
+    }
   }
 }
 
