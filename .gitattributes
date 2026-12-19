@@ -2,3 +2,7 @@
 assets/branding/*.svg text eol=lf
 assets/branding/*.json text eol=lf
 assets/branding/fonts/*.ttf -text
+
+# Shell scripts run on Linux hosts. A CRLF checkout on Windows makes them
+# unusable there (`bad interpreter: /bin/sh^M`), so pin them to LF.
+*.sh text eol=lf
