@@ -10,6 +10,7 @@ import { withCheckpoint } from './checkpoint';
 import type { ApplyProgress } from './transfer';
 import {
   applyPlan,
+  oversizedAttachments,
   attempt,
   HttpError,
   transient,
@@ -1085,5 +1086,29 @@ test('an attachment cut off mid-flight is resumed, not started over', async (t) 
     assert.equal(row.hash, createHash('sha256').update(content).digest('hex'));
     assert.deepEqual(stored, content);
     assert.equal(reads, 3);
+  });
+});
+
+test('the attachments a workspace is too small to hold are found before any are sent', async (t) => {
+  const temporary = await withTemporary(t);
+  await withCheckpoint(temporary, async (db) => {
+    const insert = db.prepare(
+      'INSERT INTO files (id,owner,path,size,location,hash) VALUES (?,?,?,?,NULL,NULL)'
+    );
+    insert.run('small', 'ownerid', 'small.png', 1_000);
+    insert.run('exact', 'ownerid', 'exact.png', 500 * 1024 * 1024);
+    insert.run('over', 'ownerid', 'over.psd', 900 * 1024 * 1024);
+    insert.run('huge', 'ownerid', 'huge.7z', 4_254_719_055);
+
+    // A workspace that caps one file at 500 MiB.
+    const refused = oversizedAttachments(db, BigInt(500 * 1024 * 1024));
+    assert.deepEqual(
+      refused.map((row) => row.path),
+      ['huge.7z', 'over.psd'],
+      'largest first, and the one exactly at the cap is allowed'
+    );
+
+    // A workspace that caps nothing refuses nothing, however large the file.
+    assert.deepEqual(oversizedAttachments(db, undefined), []);
   });
 });
