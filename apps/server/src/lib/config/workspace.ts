@@ -36,3 +36,14 @@ export const workspaceConfigSchema = z
   .prefault({});
 
 export type WorkspaceConfig = z.infer<typeof workspaceConfigSchema>;
+
+export const effectiveWorkspaceFileSizeLimit = (
+  workspaceLimit?: string | null,
+  personalLimit?: string
+): string | undefined => {
+  if (workspaceLimit == null) return personalLimit;
+  if (personalLimit === undefined) return workspaceLimit;
+  return BigInt(workspaceLimit) <= BigInt(personalLimit)
+    ? workspaceLimit
+    : personalLimit;
+};
