@@ -1118,3 +1118,36 @@ test('the attachments a workspace is too small to hold are found before any are 
     assert.equal(oversizedAttachments(db, 0n).length, 4);
   });
 });
+
+test('a refusal carries the reason the server gave', async (t) => {
+  const env = process.env;
+  process.env = {
+    ...env,
+    TSUZUNOWA_MIGRATION_EMAIL: 'fixture@example.invalid',
+    TSUZUNOWA_MIGRATION_PASSWORD: 'fixture-password',
+  };
+  delete process.env.TSUZUNOWA_MIGRATION_TOKEN;
+  t.after(() => {
+    process.env = env;
+  });
+  t.mock.method(globalThis, 'fetch', async (input: URL) => {
+    if (input.pathname === '/config')
+      return Response.json({ ...config, pathPrefix: null });
+    return Response.json(
+      {
+        code: 'email_or_password_incorrect',
+        message: 'Invalid email or password.',
+      },
+      { status: 400 }
+    );
+  });
+  // A wrong password and an account nobody has let in yet both come back as
+  // 400. Without the server's own words, the two are impossible to tell
+  // apart from here.
+  await assert.rejects(
+    withClient(target, true, async () => {}),
+    (error: Error) =>
+      error.message.includes('email_or_password_incorrect') &&
+      error.message.includes('Invalid email or password.')
+  );
+});
