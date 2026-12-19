@@ -216,7 +216,7 @@ export async function harvestRows({
         `https://api.notion.com/v1/databases/${dashed(database)}/query`,
         { page_size: 100, ...(cursor && { start_cursor: cursor }) }
       );
-      if (response.status === 403 || response.status === 404) {
+      if (response.status < 200 || response.status >= 300) {
         readable = false;
         break;
       }

@@ -51,6 +51,10 @@ import {
   workspaceRedirectRoute,
 } from '@colanode/ui/routes/workspace/redirect';
 import {
+  serverAdministrationRoute,
+  serverAdministrationMaskRoute,
+} from '@colanode/ui/routes/workspace/server-administration';
+import {
   workspaceSettingsMaskRoute,
   workspaceSettingsRoute,
 } from '@colanode/ui/routes/workspace/settings';
@@ -89,6 +93,7 @@ export const routeTree = rootRoute.addChildren([
     workspaceGroupsRoute,
     workspaceSettingsRoute,
     accountSettingsRoute,
+    serverAdministrationRoute,
     logoutRoute,
     infoRoute,
     integrationsRoute,
@@ -106,6 +111,7 @@ export const routeTree = rootRoute.addChildren([
     workspaceUploadsMaskRoute,
     workspaceDownloadsMaskRoute,
     accountSettingsMaskRoute,
+    serverAdministrationMaskRoute,
     logoutMaskRoute,
     infoMaskRoute,
     integrationsMaskRoute,

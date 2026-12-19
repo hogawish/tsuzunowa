@@ -17,6 +17,7 @@ import {
   buildLoginSuccessOutput,
   buildLoginVerifyOutput,
 } from '@colanode/server/lib/accounts';
+import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 import { config } from '@colanode/server/lib/config';
 import { storage } from '@colanode/server/lib/storage';
 import { AccountAttributes } from '@colanode/server/types/accounts';
@@ -167,106 +168,103 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      let existingAccount = await database
-        .selectFrom('accounts')
-        .where('email', '=', googleUser.email)
-        .selectAll()
-        .executeTakeFirst();
+      const result = await database.transaction().execute(async (tx) => {
+        const mode = await readAccountVerificationMode(tx);
+        const manual = mode === 'manual';
+        if (manual && !googleUser.verified_email)
+          return { error: 'unverified' } as const;
+        const email = manual
+          ? googleUser.email.toLowerCase()
+          : googleUser.email;
+        let existingAccount = await tx
+          .selectFrom('accounts')
+          .where('email', '=', email)
+          .selectAll()
+          .forUpdate()
+          .executeTakeFirst();
 
-      if (existingAccount) {
-        const existingGoogleId = existingAccount.attributes?.googleId;
-        if (existingGoogleId && existingGoogleId !== googleUser.id) {
-          return reply.code(400).send({
-            code: ApiErrorCode.GoogleAuthFailed,
-            message: 'Google account already exists.',
-          });
+        if (existingAccount) {
+          const existingGoogleId = existingAccount.attributes?.googleId;
+          if (existingGoogleId && existingGoogleId !== googleUser.id)
+            return { error: 'duplicate' } as const;
+          const updateAccount: UpdateAccount = {};
+          if (existingGoogleId !== googleUser.id) {
+            const newAttributes: AccountAttributes = {
+              ...existingAccount.attributes,
+              googleId: googleUser.id,
+            };
+            updateAccount.attributes = JSON.stringify(newAttributes);
+          }
+          if (
+            !manual &&
+            existingAccount.status !== AccountStatus.Active &&
+            googleUser.verified_email
+          ) {
+            updateAccount.status = AccountStatus.Active;
+          }
+          if (manual && existingAccount.status === AccountStatus.Pending) {
+            updateAccount.status = AccountStatus.Unverified;
+            updateAccount.name = googleUser.name;
+          }
+          if (Object.keys(updateAccount).length > 0) {
+            updateAccount.updated_at = new Date();
+            existingAccount = await tx
+              .updateTable('accounts')
+              .returningAll()
+              .set(updateAccount)
+              .where('id', '=', existingAccount.id)
+              .executeTakeFirstOrThrow();
+          }
+          return { account: existingAccount, mode, created: false } as const;
         }
-
-        const updateAccount: UpdateAccount = {};
-
-        if (existingGoogleId !== googleUser.id) {
-          const newAttributes: AccountAttributes = {
-            ...existingAccount.attributes,
-            googleId: googleUser.id,
-          };
-
-          updateAccount.attributes = JSON.stringify(newAttributes);
-        }
-
-        if (
-          existingAccount.status !== AccountStatus.Active &&
-          googleUser.verified_email
-        ) {
-          updateAccount.status = AccountStatus.Active;
-        }
-
-        if (!existingAccount.avatar && googleUser.picture) {
-          updateAccount.avatar = await uploadGooglePictureAsAvatar(
-            googleUser.picture
-          );
-        }
-
-        if (Object.keys(updateAccount).length > 0) {
-          updateAccount.updated_at = new Date();
-          existingAccount = await database
-            .updateTable('accounts')
-            .returningAll()
-            .set(updateAccount)
-            .where('id', '=', existingAccount.id)
-            .executeTakeFirst();
-        }
-
-        if (!existingAccount) {
-          return reply.code(400).send({
-            code: ApiErrorCode.GoogleAuthFailed,
-            message: 'Google account not found.',
-          });
-        }
-
-        const output = await buildLoginSuccessOutput(
-          existingAccount,
-          request.client
-        );
-
-        return output;
-      }
-
-      let avatar: string | null = null;
-      if (googleUser.picture) {
-        avatar = await uploadGooglePictureAsAvatar(googleUser.picture);
-      }
-
-      let status = AccountStatus.Unverified;
-      if (googleUser.verified_email) {
-        status = AccountStatus.Active;
-      } else if (config.account.verificationType === 'automatic') {
-        status = AccountStatus.Active;
-      }
-
-      const newAccount = await database
-        .insertInto('accounts')
-        .values({
-          id: generateId(IdType.Account),
-          name: googleUser.name,
-          email: googleUser.email,
-          avatar,
-          status,
-          created_at: new Date(),
-          password: null,
-          attributes: JSON.stringify({ googleId: googleUser.id }),
-        })
-        .returningAll()
-        .executeTakeFirst();
-
-      if (!newAccount) {
+        const status =
+          (!manual && googleUser.verified_email) || mode === 'automatic'
+            ? AccountStatus.Active
+            : AccountStatus.Unverified;
+        const account = await tx
+          .insertInto('accounts')
+          .values({
+            id: generateId(IdType.Account),
+            name: googleUser.name,
+            email,
+            avatar: null,
+            status,
+            created_at: new Date(),
+            password: null,
+            attributes: JSON.stringify({ googleId: googleUser.id }),
+          })
+          .returningAll()
+          .executeTakeFirstOrThrow();
+        return { account, mode, created: true } as const;
+      });
+      if ('error' in result)
         return reply.code(400).send({
-          code: ApiErrorCode.AccountCreationFailed,
-          message: 'Failed to create account.',
+          code: ApiErrorCode.GoogleAuthFailed,
+          message:
+            result.error === 'unverified'
+              ? 'A verified Google email is required for manual registration.'
+              : 'Google account already exists.',
         });
+      let newAccount = result.account;
+      if (!newAccount.avatar && googleUser.picture) {
+        const avatar = await uploadGooglePictureAsAvatar(googleUser.picture);
+        if (avatar) {
+          const updated = await database
+            .updateTable('accounts')
+            .set({ avatar, updated_at: new Date() })
+            .where('id', '=', newAccount.id)
+            .where('avatar', 'is', null)
+            .returningAll()
+            .executeTakeFirst();
+          if (updated) newAccount = updated;
+        }
       }
 
-      if (newAccount.status === AccountStatus.Unverified) {
-        if (config.account.verificationType === 'email') {
+      if (
+        (result.created || result.mode === 'manual') &&
+        newAccount.status !== AccountStatus.Active
+      ) {
+        if (result.mode === 'email') {
           const output = await buildLoginVerifyOutput(newAccount);
           return output;
         }
@@ -279,6 +277,12 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
       }
 
       const output = await buildLoginSuccessOutput(newAccount, request.client);
+      if (!output)
+        return reply.code(400).send({
+          code: ApiErrorCode.AccountPendingVerification,
+          message:
+            'Account is not verified yet. Contact your administrator to verify your account.',
+        });
       return output;
     },
   });

@@ -61,9 +61,13 @@ export function notionId(value: string) {
  * taking every descendant with it.
  */
 export function notionFoldedIds(value: string) {
+  const name = value.split('/').at(-1)!.replace(/_all$/i, '');
+  if (!notionId(name)) return [];
   const ids = [
-    ...value.matchAll(/(?:^|[-\s\x2F_])([0-9a-f]{32})(?=_|$)/gi),
-  ].map((match) => match[1]!.toLowerCase());
+    ...name.matchAll(
+      /(?:^|[-\s_])([0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?=_|$)/gi
+    ),
+  ].map((match) => match[1]!.replaceAll('-', '').toLowerCase());
   return ids.slice(0, -1);
 }
 

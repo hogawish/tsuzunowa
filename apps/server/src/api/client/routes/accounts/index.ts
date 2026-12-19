@@ -7,9 +7,13 @@ import {
   readPersonalWorkspaceAllowance,
 } from '@colanode/server/lib/creation-policy';
 
+import { accountVerificationSettingsRoutes } from './account-verification-settings';
+import { accountApprovalRoutes } from './account-approvals';
 import { accountPasswordChangeRoute } from './account-password-change';
 import { accountSyncRoute } from './account-sync';
 import { accountUpdateRoute } from './account-update';
+import { ownAgentKeyRoutes, serverAgentKeyRoutes } from './agent-keys';
+import { ownManagementRoutes, adminManagementRoutes } from './agent-management';
 import { workspaceCreationGrantRoutes } from './workspace-creation-grants';
 
 export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
@@ -33,6 +37,22 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     });
     subInstance.register(workspaceCreationGrantRoutes, {
       prefix: '/workspace-creation-grants',
+    });
+    subInstance.register(adminManagementRoutes, {
+      prefix: '/server-administration/management-keys',
+    });
+    subInstance.register(ownManagementRoutes, {
+      prefix: '/agent-management-keys',
+    });
+    subInstance.register(ownAgentKeyRoutes, { prefix: '/agent-keys' });
+    subInstance.register(serverAgentKeyRoutes, {
+      prefix: '/server-administration/agent-keys',
+    });
+    subInstance.register(accountVerificationSettingsRoutes, {
+      prefix: '/server-administration/account-verification',
+    });
+    subInstance.register(accountApprovalRoutes, {
+      prefix: '/server-administration/account-approvals',
     });
     subInstance.register(accountPasswordChangeRoute);
     subInstance.register(accountSyncRoute);

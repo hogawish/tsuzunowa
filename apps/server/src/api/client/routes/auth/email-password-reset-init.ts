@@ -2,6 +2,7 @@ import { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import ms from 'ms';
 
 import {
+  AccountStatus,
   generateId,
   IdType,
   ApiErrorCode,
@@ -11,6 +12,7 @@ import {
   emailPasswordResetInitInputSchema,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 import { config } from '@colanode/server/lib/config';
 import { generateOtpCode, saveOtp } from '@colanode/server/lib/otps';
 import { isAuthEmailRateLimited } from '@colanode/server/lib/rate-limits';
@@ -60,7 +62,11 @@ export const emailPasswordResetInitRoute: FastifyPluginCallbackZod = (
         .where('email', '=', email)
         .executeTakeFirst();
 
-      if (!account) {
+      if (
+        !account ||
+        ((await readAccountVerificationMode()) === 'manual' &&
+          account.status === AccountStatus.Pending)
+      ) {
         const output: EmailPasswordResetInitOutput = {
           id,
           expiresAt,

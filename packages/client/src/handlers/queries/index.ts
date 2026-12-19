@@ -8,7 +8,10 @@ import type {
 } from '@colanode/client/queries/groups';
 import { AppService } from '@colanode/client/services/app-service';
 
+import { AccountApprovalsQueryHandler } from './accounts/account-approvals';
+import { AccountVerificationQueryHandler } from './accounts/account-verification';
 import { AccountListQueryHandler } from './accounts/accounts-list';
+import { AgentKeysQueryHandler } from './accounts/agent-keys';
 import { CreationCapabilityQueryHandler } from './accounts/creation-capabilities';
 import { WorkspaceCreationGrantsQueryHandler } from './accounts/workspace-creation-grants';
 import { MetadataListQueryHandler } from './apps/metadata-list';
@@ -71,6 +74,9 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'avatar.get': new AvatarGetQueryHandler(app),
     'account.list': new AccountListQueryHandler(app),
     'creation.capability': new CreationCapabilityQueryHandler(app),
+    'account.approvals': new AccountApprovalsQueryHandler(app),
+    'account.verification-settings': new AccountVerificationQueryHandler(app),
+    'agent.keys': new AgentKeysQueryHandler(app),
     'workspace.creation-grants': new WorkspaceCreationGrantsQueryHandler(app),
     'workspace.space-creation-policy': new SpaceCreationPolicyQueryHandler(app),
     'node.reaction.list': new NodeReactionsListQueryHandler(app),

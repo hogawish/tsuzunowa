@@ -1559,6 +1559,49 @@ test('a page Notion puts in a database lands where it can be seen', async () => 
   );
 });
 
+test('folded CSV databases keep a named missing workspace-level ancestor', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const database = `Missing ${id('1')}_Jobs ${id('2')}_all.csv`;
+  const stand = '#notion-absent-parent/' + id('1');
+  await planZipRows(
+    { [database]: 'Name,Status\nTask,Open' },
+    (summary, fetch) => {
+      assert.equal(fetch(stand)!.parent_id, summary.rootId);
+      assert.equal(fetch(database)!.parent_id, fetch(stand)!.id);
+      assert.equal(summary.notionStandInParents, 1);
+      assert.deepEqual(summary.unresolvedParents, []);
+    },
+    false,
+    new Map<string, NotionParent>([
+      [
+        id('1'),
+        { parent: null, kind: 'page', title: 'Missing', objectKind: 'page' },
+      ],
+      [id('2'), { parent: id('1'), kind: 'page' }],
+    ])
+  );
+});
+
+test('cyclic harvested relationships leave no unused stand-in pages', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const first = `First ${id('1')}.html`;
+  const second = `Second ${id('2')}.html`;
+  await planZipRows(
+    { [first]: page('first'), [second]: page('second') },
+    (summary, fetch) => {
+      assert.equal(summary.notionStandInParents, 0);
+      assert.equal(fetch('#notion-absent-parent/' + id('3')), undefined);
+      assert.deepEqual(summary.unresolvedParents, [first, second]);
+    },
+    false,
+    new Map<string, NotionParent>([
+      [id('1'), { parent: id('3'), kind: 'page' }],
+      [id('2'), { parent: id('1'), kind: 'page' }],
+      [id('3'), { parent: id('2'), kind: 'page', title: 'Missing' }],
+    ])
+  );
+});
+
 test('separates confirmed top-level pages from unresolved parents in a flat ZIP', async () => {
   const top = exported('Top', '1');
   const unresolved = exported('Unresolved', '2');
@@ -2046,7 +2089,9 @@ test('keeps the structure of a document nested far past the old limit', async ()
 test('retains other document plans when nesting exceeds the supported limit', async () => {
   const depth = 501;
   const nested =
-    '<ul><li>level'.repeat(depth) + '<p>bottom</p>' + '</li></ul>'.repeat(depth);
+    '<ul><li>level'.repeat(depth) +
+    '<p>bottom</p>' +
+    '</li></ul>'.repeat(depth);
   await planZipRows(
     {
       'Before.html': page('<p>before</p>'),

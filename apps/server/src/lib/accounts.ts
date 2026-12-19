@@ -1,6 +1,6 @@
 import argon2 from '@node-rs/argon2';
-import ms from 'ms';
 import type { Transaction } from 'kysely';
+import ms from 'ms';
 
 import {
   IdType,
@@ -14,8 +14,12 @@ import {
   trimString,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
-import type { DatabaseSchema, SelectAccount } from '@colanode/server/data/schema';
+import type {
+  DatabaseSchema,
+  SelectAccount,
+} from '@colanode/server/data/schema';
 import { config } from '@colanode/server/lib/config';
+import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import {
   deleteOtp,
@@ -88,7 +92,7 @@ export function publishMemberNameUpdates(
 export function buildLoginSuccessOutput(
   account: SelectAccount,
   client: ClientContext
-): Promise<LoginSuccessOutput>;
+): Promise<LoginSuccessOutput | null>;
 export function buildLoginSuccessOutput(
   account: SelectAccount,
   client: ClientContext,
@@ -99,6 +103,8 @@ export async function buildLoginSuccessOutput(
   client: ClientContext,
   expectedPassword?: string
 ): Promise<LoginSuccessOutput | null> {
+  const manual = (await readAccountVerificationMode()) === 'manual';
+  if (manual && account.status !== AccountStatus.Active) return null;
   const users = await database
     .selectFrom('users')
     .where('account_id', '=', account.id)
@@ -185,20 +191,26 @@ export async function buildLoginSuccessOutput(
       .executeTakeFirst();
 
   // Device issuance using a verified password must serialize with changes.
-  const device =
-    expectedPassword === undefined
-      ? await insertDevice(database)
-      : await database.transaction().execute(async (trx) => {
-          const match = await trx
-            .selectFrom('accounts')
-            .select('id')
-            .where('id', '=', account.id)
-            .where('status', '=', account.status)
-            .where('password', '=', expectedPassword)
-            .forShare()
-            .executeTakeFirst();
-          return match ? await insertDevice(trx) : null;
-        });
+  const device = await database.transaction().execute(async (trx) => {
+    const currentManual = (await readAccountVerificationMode(trx)) === 'manual';
+    if (expectedPassword === undefined && !currentManual)
+      return insertDevice(trx);
+    const match = await trx
+      .selectFrom('accounts')
+      .select('id')
+      .where('id', '=', account.id)
+      .where(
+        'status',
+        '=',
+        currentManual ? AccountStatus.Active : account.status
+      )
+      .$if(expectedPassword !== undefined, (q) =>
+        q.where('password', '=', expectedPassword!)
+      )
+      .forShare()
+      .executeTakeFirst();
+    return match ? await insertDevice(trx) : null;
+  });
 
   if (device === null) return null;
 

@@ -35,6 +35,14 @@ interruption. Previously unreadable items are checked again. To refresh
 successful results after the source has changed, run a new plan and harvest
 in a new empty output directory.
 
+Harvest also follows ancestors hidden in long, folded export paths.
+If Notion identifies a named ancestor omitted from the ZIP and its parent
+chain can be placed, the next plan creates a placeholder page containing
+the original Notion link. The report counts these in
+`notionStandInParents`. Original page contents still require migration
+from the source. Inspect `unresolvedParents`, `notionApiHiddenParents`
+and the harvest files for any remaining differences.
+
 The API row ID
 identifies the HTML body. The importer then pairs it with a CSV row only if
 the comparable columns identify a unique match in both directions. Check
@@ -122,6 +130,15 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
   reference becomes the attachment's name as text in the imported body. Set
   `maxFileBytes` to your destination's per-file limit to see the list before
   applying.
+- Before **apply** issues migration writes, it reads the effective single-file
+  limit advertised by the workspace. If pending attachments exceed it, apply
+  stops and writes `oversized-attachments.json` with their paths, sizes and
+  owner IDs. Previously checkpointed uploads are excluded. A file exactly at
+  the limit is accepted. Resume the same checkpoint after an administrator
+  adjusts the limit, or deliberately review a fresh plan with `maxFileBytes`
+  in a new output directory. A fresh import allocates new IDs, so use a
+  separate destination if the previous import already created nodes.
+  Older APIs may omit the limit, and total storage limits still apply.
 - **Apply** creates a new root, then creates nodes with IDs allocated during
   planning, uploads the referenced attachments with TUS, and writes the
   page and record bodies. A large body is saved as a series of bounded
