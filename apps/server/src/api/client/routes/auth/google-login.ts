@@ -167,9 +167,18 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
         });
       }
 
+      const manual = config.account.verificationType === 'manual';
+      if (manual && !googleUser.verified_email) {
+        return reply.code(400).send({
+          code: ApiErrorCode.GoogleAuthFailed,
+          message:
+            'A verified Google email is required for manual registration.',
+        });
+      }
+      const email = manual ? googleUser.email.toLowerCase() : googleUser.email;
       let existingAccount = await database
         .selectFrom('accounts')
-        .where('email', '=', googleUser.email)
+        .where('email', '=', email)
         .selectAll()
         .executeTakeFirst();
 
@@ -194,12 +203,19 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
         }
 
         if (
+          !manual &&
           existingAccount.status !== AccountStatus.Active &&
           googleUser.verified_email
         ) {
           updateAccount.status = AccountStatus.Active;
         }
 
+        const claimingInvitation =
+          manual && existingAccount.status === AccountStatus.Pending;
+        if (claimingInvitation) {
+          updateAccount.status = AccountStatus.Unverified;
+          updateAccount.name = googleUser.name;
+        }
         if (!existingAccount.avatar && googleUser.picture) {
           updateAccount.avatar = await uploadGooglePictureAsAvatar(
             googleUser.picture
@@ -213,6 +229,9 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
             .returningAll()
             .set(updateAccount)
             .where('id', '=', existingAccount.id)
+            .$if(claimingInvitation, (q) =>
+              q.where('status', '=', AccountStatus.Pending)
+            )
             .executeTakeFirst();
         }
 
@@ -223,10 +242,23 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
           });
         }
 
+        if (manual && existingAccount.status !== AccountStatus.Active) {
+          return reply.code(400).send({
+            code: ApiErrorCode.AccountPendingVerification,
+            message:
+              'Account is not verified yet. Contact your administrator to verify your account.',
+          });
+        }
         const output = await buildLoginSuccessOutput(
           existingAccount,
           request.client
         );
+        if (!output)
+          return reply.code(400).send({
+            code: ApiErrorCode.AccountPendingVerification,
+            message:
+              'Account is not verified yet. Contact your administrator to verify your account.',
+          });
 
         return output;
       }
@@ -237,7 +269,7 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
       }
 
       let status = AccountStatus.Unverified;
-      if (googleUser.verified_email) {
+      if (googleUser.verified_email && !manual) {
         status = AccountStatus.Active;
       } else if (config.account.verificationType === 'automatic') {
         status = AccountStatus.Active;
@@ -248,7 +280,7 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
         .values({
           id: generateId(IdType.Account),
           name: googleUser.name,
-          email: googleUser.email,
+          email,
           avatar,
           status,
           created_at: new Date(),
@@ -279,6 +311,12 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
       }
 
       const output = await buildLoginSuccessOutput(newAccount, request.client);
+      if (!output)
+        return reply.code(400).send({
+          code: ApiErrorCode.AccountPendingVerification,
+          message:
+            'Account is not verified yet. Contact your administrator to verify your account.',
+        });
       return output;
     },
   });

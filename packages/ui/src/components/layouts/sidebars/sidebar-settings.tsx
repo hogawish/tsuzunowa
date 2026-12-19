@@ -36,6 +36,24 @@ export const SidebarSettings = () => {
     serverCapability.data?.operation === 'management-capability' &&
     serverCapability.data.server;
 
+  const pendingApproval = useQuery(
+    {
+      type: 'account.approvals',
+      accountId: workspace.accountId,
+      operation: 'pending',
+    },
+    {
+      enabled: isServerOperator,
+      retry: false,
+      refetchInterval: 30_000,
+      gcTime: 0,
+    }
+  );
+  const approvalCount =
+    pendingApproval.data?.operation === 'pending'
+      ? pendingApproval.data.page.count
+      : 0;
+
   const pendingUploadsQuery = useLiveQuery(
     (q) =>
       q
@@ -135,6 +153,12 @@ export const SidebarSettings = () => {
             {({ isActive }) => (
               <SidebarSettingsItem
                 title="Access management"
+                unreadBadge={{
+                  count: approvalCount,
+                  unread: approvalCount > 0,
+                  maxCount: 99,
+                  className: 'bg-red-500',
+                }}
                 icon={Settings}
                 isActive={isActive}
               />

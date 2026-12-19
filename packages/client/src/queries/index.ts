@@ -1,6 +1,7 @@
 import { sha256 } from 'js-sha256';
 
 export * from './accounts/account-list';
+export * from './accounts/account-approvals';
 export * from './accounts/agent-keys';
 export * from './accounts/creation-capabilities';
 export * from './accounts/workspace-creation-grants';

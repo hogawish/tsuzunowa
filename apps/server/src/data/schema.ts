@@ -430,6 +430,12 @@ interface UsageCapacityTable extends UsageScope {
 }
 
 export interface DatabaseSchema {
+  account_approval_audit: {
+    sequence: GeneratedAlways<string>;
+    target_account_id: string;
+    approved_by: string;
+    approved_at: Date;
+  };
   agent_keys: {
     id: string;
     account_id: string;

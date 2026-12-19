@@ -7,6 +7,7 @@ import {
   readPersonalWorkspaceAllowance,
 } from '@colanode/server/lib/creation-policy';
 
+import { accountApprovalRoutes } from './account-approvals';
 import { accountPasswordChangeRoute } from './account-password-change';
 import { accountSyncRoute } from './account-sync';
 import { accountUpdateRoute } from './account-update';
@@ -45,6 +46,9 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     subInstance.register(ownAgentKeyRoutes, { prefix: '/agent-keys' });
     subInstance.register(serverAgentKeyRoutes, {
       prefix: '/server-administration/agent-keys',
+    });
+    subInstance.register(accountApprovalRoutes, {
+      prefix: '/server-administration/account-approvals',
     });
     subInstance.register(accountPasswordChangeRoute);
     subInstance.register(accountSyncRoute);
