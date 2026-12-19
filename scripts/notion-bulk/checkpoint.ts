@@ -67,15 +67,11 @@ export async function withCheckpoint<T>(
   try {
     await lock.writeFile(String(process.pid) + '\n');
     db = new DatabaseSync(join(directory, 'migration.sqlite'));
-    // A run writes a row for every node, body update and attachment it
-    // finishes. Under the default journal each of those rows is its own
-    // disk sync, which for a large archive is hours of waiting on the disk
-    // rather than on the server. The write-ahead log syncs when it is
-    // checkpointed instead. A crash can then lose the last transactions,
-    // which costs the resume a batch the server answers as already done; it
-    // cannot leave the file torn.
+    // Batch accepted mutations into a single durable WAL commit. Keep plan
+    // identities and upload intents durable before issuing remote writes,
+    // including across an OS crash or power loss.
     db.exec('PRAGMA journal_mode = WAL');
-    db.exec('PRAGMA synchronous = NORMAL');
+    db.exec('PRAGMA synchronous = FULL');
     db.exec(`
       CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS nodes (

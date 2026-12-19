@@ -6,24 +6,22 @@ import test from 'node:test';
 
 import { commit, withCheckpoint } from './checkpoint';
 
-const temporaryCheckpoint = async (t: { after: (f: () => void) => void }) => {
+const temporaryCheckpoint = async (t: { after: (f: () => Promise<void>) => void }) => {
   const directory = await mkdtemp(join(tmpdir(), 'tsuzunowa-checkpoint-'));
-  t.after(() => void rm(directory, { recursive: true, force: true }));
+  t.after(() => rm(directory, { recursive: true, force: true }));
   return directory;
 };
 
-test('the checkpoint syncs on its log, not on every row', async (t) => {
+test('the checkpoint uses durable WAL commits for plan and upload identities', async (t) => {
   await withCheckpoint(await temporaryCheckpoint(t), async (db) => {
     const journal = db.prepare('PRAGMA journal_mode').get() as {
       journal_mode: string;
     };
     assert.equal(journal.journal_mode, 'wal');
-    // 0 off, 1 normal, 2 full. A run of a million rows under full spends
-    // hours waiting on the disk rather than on the server.
     const sync = db.prepare('PRAGMA synchronous').get() as {
       synchronous: number;
     };
-    assert.equal(sync.synchronous, 1);
+    assert.equal(sync.synchronous, 2);
   });
 });
 

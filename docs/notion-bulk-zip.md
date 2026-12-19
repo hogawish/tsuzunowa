@@ -148,7 +148,12 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
   original attachment SHA-256 hashes. Its page count includes the import root
   and the parent review page if one was created.
 
-To pause, press Ctrl+C once and wait for the current operation to finish, or
+By default, up to four attachments are transferred concurrently. Set
+`"uploadConcurrency": 1` in the run configuration for serial uploads, or
+choose a value from 1 to 16 to suit the destination's capacity. The
+operation limit includes uploads already in progress.
+
+To pause, press Ctrl+C once and wait for the current operations to finish, or
 run `apply --max-operations=N` with the option after the run configuration to
 limit a maintenance window. To resume, run `apply` with the same ZIP,
 configuration, and run directory. The CLI verifies the ZIP hash and the
