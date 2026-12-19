@@ -145,10 +145,10 @@ test('retries a broken paginated row read and keeps completed databases on resum
   assert.equal(attempts, 4);
   assert(requested.every((url) => url.includes('bbbbbbbb-')));
   assert.deepEqual(result.missing, []);
-  assert.deepEqual(result.databases[id('b')]!.rows.map((row) => row.id), [
-    id('1'),
-    id('2'),
-  ]);
+  assert.deepEqual(
+    result.databases[id('b')]!.rows.map((row) => row.id),
+    [id('1'), id('2')]
+  );
   assert.deepEqual(saved, [[id('a'), id('b')]]);
 });
 
@@ -196,4 +196,33 @@ test('requires actual shared columns, one source ID per row, and exact cell boun
     ).size,
     0
   );
+});
+
+test('a database read by an earlier run is kept when this run does not ask about it', async () => {
+  const reply = (body: unknown) => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    json: async () => body,
+  });
+  const result = await harvestRows({
+    databases: [id('b')],
+    token: 'secret',
+    spacingMs: 0,
+    // Reaching every database takes several runs, each asking about a
+    // different set. Keeping only the set in hand would throw away the
+    // reading the earlier runs paid for.
+    resume: {
+      format: 1,
+      fetchedAt: '',
+      databases: { [id('a')]: { fields: {}, rows: [] } },
+      missing: [id('c')],
+    },
+    fetcher: async (url: string) =>
+      url.endsWith('/query')
+        ? reply({ results: [], has_more: false, next_cursor: null })
+        : reply({ properties: {} }),
+  });
+  assert.deepEqual(Object.keys(result.databases).sort(), [id('a'), id('b')]);
+  assert.deepEqual(result.missing, [id('c')]);
 });
