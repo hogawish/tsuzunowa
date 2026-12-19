@@ -21,7 +21,7 @@ export function normalizeApiOrigin(
   const loopback =
     parsed.hostname === 'localhost' ||
     parsed.hostname === '[::1]' ||
-    /^127\./.test(parsed.hostname);
+    /^127(?:\.[0-9]{1,3}){3}$/.test(parsed.hostname);
   assert(
     parsed.protocol === 'https:' || loopback || allowInsecureHttp,
     'Non-loopback HTTP requires explicit --allow-insecure-http; credentials would be sent without TLS.'
