@@ -39,6 +39,11 @@ export const agentProvisioning: Migration = {
       .execute();
   },
   down: async (db) => {
+    // Older servers interpret all management credentials as access managers.
+    // Retire membership-only keys before dropping their purpose marker.
+    await sql`UPDATE agent_management_keys SET revoked_at = coalesce(revoked_at, now()) WHERE purpose = 'membership'`.execute(
+      db
+    );
     await db.schema.dropTable('agent_membership_delegations').execute();
     await db.schema
       .alterTable('agent_management_keys')

@@ -553,12 +553,25 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
           if (
             manager.purpose === 'membership' &&
             collaborators[userId] === 'admin' &&
-            role !== 'admin' &&
-            !Object.entries(collaborators).some(
-              ([id, value]) => id !== userId && value === 'admin'
-            )
-          )
-            return null;
+            role !== 'admin'
+          ) {
+            const others = Object.entries(collaborators)
+              .filter(([id, value]) => id !== userId && value === 'admin')
+              .map(([id]) => id);
+            if (!others.length) return null;
+            const administrator = await tx
+              .selectFrom('users')
+              .innerJoin('accounts', 'accounts.id', 'users.account_id')
+              .select('users.id')
+              .where('users.id', 'in', others)
+              .where('users.workspace_id', '=', workspaceId)
+              .where('users.status', '=', UserStatus.Active)
+              .where('users.role', '!=', 'none')
+              .where('accounts.status', '=', AccountStatus.Active)
+              .forShare()
+              .executeTakeFirst();
+            if (!administrator) return null;
+          }
           if (role === null) delete collaborators[userId];
           else collaborators[userId] = role;
           const update = ydoc.update(spaceAttributesSchema, {

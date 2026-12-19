@@ -23,7 +23,7 @@ const request = (
   method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
   url: string,
   payload?: Record<string, unknown>
-) => app.inject({ headers, method, url, payload });
+) => app.inject({ headers, method, url, payload, remoteAddress: '127.0.0.3' });
 const keyPath = '/client/v1/accounts/agent-keys';
 const workspaces = '/agent/v1/workspaces';
 
@@ -391,6 +391,20 @@ it('delegates invitation and member management without content, key issuance, or
         targetUser.id
       ]
     ).toBe('editor');
+    const targetSpace = await createSpaceNode({
+      workspaceId: ws.id,
+      userId: targetUser.id,
+    });
+    expect(
+      (
+        await request(
+          key,
+          'PATCH',
+          base + '/spaces/' + targetSpace + '/members/' + targetUser.id,
+          { role: 'editor' }
+        )
+      ).statusCode
+    ).toBe(403);
     expect(
       (await request(op, 'PUT', grants, { ...grant, enabled: false }))
         .statusCode
