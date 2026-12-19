@@ -7,7 +7,7 @@ import { z } from 'zod/v4';
 
 import { notionLinkedRepairInputSchema } from '@colanode/core';
 
-import { withArchive, zipHash } from './archive';
+import { fingerprintZip, withArchive, type FingerprintedZip } from './archive';
 import {
   meta,
   putMeta,
@@ -188,6 +188,7 @@ async function main() {
     maxFileBytes: maxFileBytes ?? null,
   };
   const options = { selection, sha256: '' };
+  let archiveSource: FingerprintedZip | undefined;
   if (action === 'plan' || action === 'apply' || repairAction) {
     const source = await realpath(zip);
     const before = await stat(source);
@@ -196,14 +197,8 @@ async function main() {
     // export. A destination that will not let us in should be found out
     // before that wait, not after it.
     if (action === 'apply') await withClient(target, true, async () => {});
-    options.sha256 = await zipHash(source);
-    const after = await stat(source);
-    assert(
-      before.size === after.size &&
-        before.mtimeMs === after.mtimeMs &&
-        before.ino === after.ino,
-      'The ZIP changed while being read.'
-    );
+    archiveSource = await fingerprintZip(source, before);
+    options.sha256 = archiveSource.sha256;
   }
 
   if (repairAction) {
@@ -481,18 +476,23 @@ async function main() {
       const notionRows = config.rows
         ? rowsFileSchema.parse(JSON.parse(await readFile(config.rows, 'utf8')))
         : undefined;
-      const result = await withArchive(zip, output, limits, (archive) =>
-        buildPlan(
-          db,
-          archive,
-          target.workspaceId,
-          target.parentId,
-          title,
-          maxFileBytes,
-          notionParents,
-          config.pairRowsByTitle,
-          notionRows
-        )
+      assert(archiveSource, 'Missing ZIP fingerprint.');
+      const result = await withArchive(
+        archiveSource,
+        output,
+        limits,
+        (archive) =>
+          buildPlan(
+            db,
+            archive,
+            target.workspaceId,
+            target.parentId,
+            title,
+            maxFileBytes,
+            notionParents,
+            config.pairRowsByTitle,
+            notionRows
+          )
       );
       await report(result, 'plan', options.sha256);
       return write({ phase: 'planned', zipSha256: options.sha256, ...result });
@@ -761,19 +761,24 @@ async function main() {
               '. Raise the authorised workspace limit and resume this checkpoint, or review a new plan with maxFileBytes before importing.'
           );
         }
-        const done = await withArchive(zip, output, limits, (archive) =>
-          applyPlan(
-            db,
-            client,
-            archive,
-            batchSize,
-            () => interrupted,
-            limit ? Number(limit) : undefined,
-            deferUploadVerification,
-            config.uploadConcurrency,
-            config.progressSeconds ? announce : undefined,
-            config.progressSeconds * 1000
-          )
+        assert(archiveSource, 'Missing ZIP fingerprint.');
+        const done = await withArchive(
+          archiveSource,
+          output,
+          limits,
+          (archive) =>
+            applyPlan(
+              db,
+              client,
+              archive,
+              batchSize,
+              () => interrupted,
+              limit ? Number(limit) : undefined,
+              deferUploadVerification,
+              config.uploadConcurrency,
+              config.progressSeconds ? announce : undefined,
+              config.progressSeconds * 1000
+            )
         );
         rateLimit = {
           waits: client.rateLimitWaits,

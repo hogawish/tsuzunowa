@@ -1,16 +1,19 @@
+import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdir, stat } from 'node:fs/promises';
+import { createReadStream, createWriteStream, type Stats } from 'node:fs';
+import { lstat, mkdir, rename, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
-import type { Readable } from 'node:stream';
+import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { crc32 } from 'node:zlib';
 
 import { archivePath } from '../../packages/ui/src/lib/notion-import-html';
 
 type ZipEntry = {
   fileName: string;
   uncompressedSize: number;
+  crc32: number;
   externalFileAttributes: number;
   generalPurposeBitFlag: number;
 };
@@ -40,21 +43,106 @@ export function zipHash(path: string) {
   return sha256(createReadStream(path));
 }
 
+export type FingerprintedZip = {
+  path: string;
+  sha256: string;
+  identity: Stats;
+};
+
+async function assertUnchanged(source: FingerprintedZip) {
+  const before = source.identity;
+  const after = await stat(source.path);
+  assert(
+    before.size === after.size &&
+      before.mtimeMs === after.mtimeMs &&
+      before.ctimeMs === after.ctimeMs &&
+      before.ino === after.ino &&
+      before.dev === after.dev,
+    'The ZIP changed while being read.'
+  );
+}
+
+export async function fingerprintZip(path: string, identity?: Stats) {
+  const before = identity ?? (await stat(path));
+  assert(before.isFile(), 'ZIP must be a regular file.');
+  const source = { path, sha256: await zipHash(path), identity: before };
+  await assertUnchanged(source);
+  return source;
+}
+
+async function cacheDirectory(path: string) {
+  await mkdir(path, { recursive: true, mode: 0o700 });
+  assert((await lstat(path)).isDirectory(), 'Invalid ZIP cache directory.');
+}
+
+async function validPart(path: string, entry: ZipEntry) {
+  const kept = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return undefined;
+  });
+  if (!kept?.isFile() || kept.size !== entry.uncompressedSize) return false;
+
+  let checksum = 0;
+  let bytes = 0;
+  for await (const chunk of createReadStream(path)) {
+    checksum = crc32(chunk, checksum);
+    bytes += chunk.length;
+  }
+  return bytes === entry.uncompressedSize && checksum === entry.crc32;
+}
+
+async function extractPart(zip: Zip, entry: ZipEntry, part: string) {
+  // Only publish a complete part. The run's checkpoint lock excludes other
+  // writers; a forced stop may leave a partial file for the next run to remove.
+  const partial = part + '.partial';
+  await rm(partial, { force: true });
+  if (await validPart(part, entry)) return;
+  let checksum = 0;
+  let bytes = 0;
+  const integrity = new Transform({
+    transform(chunk: Buffer, _, callback) {
+      checksum = crc32(chunk, checksum);
+      bytes += chunk.length;
+      callback(null, chunk);
+    },
+  });
+  try {
+    await pipeline(
+      await zip.openReadStreamPromise(entry),
+      integrity,
+      createWriteStream(partial, { flags: 'wx', mode: 0o600 })
+    );
+    assert(
+      bytes === entry.uncompressedSize && checksum === entry.crc32,
+      'ZIP part failed its integrity check: ' + entry.fileName
+    );
+    await rename(partial, part);
+  } finally {
+    await rm(partial, { force: true });
+  }
+}
+
 export async function withArchive<T>(
-  path: string,
+  input: string | FingerprintedZip,
   workDirectory: string,
   limits: { maxEntries: number; maxExpandedBytes: number },
   run: (files: ReadonlyMap<string, ArchiveFile>) => Promise<T>
 ): Promise<T> {
+  const source =
+    typeof input === 'string' ? await fingerprintZip(input) : input;
+  assert(/^[a-f0-9]{64}$/.test(source.sha256), 'Invalid ZIP fingerprint.');
+  // The CLI already hashed the export for its checkpoint. Reuse that binding
+  // instead of reading a potentially huge archive a second time.
+  await assertUnchanged(source);
   const files = new Map<string, ArchiveFile>();
   const archives: Zip[] = [];
-  const parts: string[] = [];
   let scratch: string | undefined;
   let count = 0;
   let expanded = 0;
 
-  async function visit(file: string, depth: number) {
-    if (depth > 3) throw new Error('ZIP wrapper nesting exceeds 3 levels.');
+  async function visit(file: string, ancestry: string[]) {
+    if (ancestry.length > 3)
+      throw new Error('ZIP wrapper nesting exceeds 3 levels.');
     const zip = await yauzl.openPromise(file, {
       autoClose: false,
       strictFileNames: true,
@@ -90,24 +178,22 @@ export async function withArchive<T>(
       entries.size > 0 &&
       [...entries.keys()].every((name) => /\.zip$/i.test(name))
     ) {
-      // Writing out the wrapped parts of a large export takes the better
-      // part of an hour, and the run that resumes a transfer needs exactly
-      // the same bytes. They are kept, under a name the next run can find,
-      // and written again only where one is missing or the wrong length.
+      // Cache only parts of the exact source ZIP. Each full wrapper entry
+      // path has its own filename, independent of traversal order.
       if (scratch === undefined) {
-        scratch = join(workDirectory, 'zip-parts');
-        await mkdir(scratch, { recursive: true });
+        const root = join(workDirectory, 'zip-parts');
+        await cacheDirectory(root);
+        scratch = join(root, source.sha256);
+        await cacheDirectory(scratch);
       }
-      for (const entry of entries.values()) {
-        const part = join(scratch, String(parts.length) + '.zip');
-        parts.push(part);
-        const kept = await stat(part).catch(() => undefined);
-        if (kept?.size !== entry.uncompressedSize)
-          await pipeline(
-            await zip.openReadStreamPromise(entry),
-            createWriteStream(part, { mode: 0o600 })
-          );
-        await visit(part, depth + 1);
+      for (const [name, entry] of entries) {
+        const entryPath = [...ancestry, name];
+        const key = createHash('sha256')
+          .update(JSON.stringify(entryPath))
+          .digest('hex');
+        const part = join(scratch, key + '.zip');
+        await extractPart(zip, entry, part);
+        await visit(part, entryPath);
       }
       return;
     }
@@ -122,10 +208,11 @@ export async function withArchive<T>(
   }
 
   try {
-    await visit(path, 0);
+    await visit(source.path, []);
+    await assertUnchanged(source);
     return await run(files);
   } finally {
-    // Await descriptor closure before removing temporary parts on Windows.
+    // Release all archive descriptors, including cached parts on Windows.
     await Promise.all(
       archives.map(
         (zip) =>
