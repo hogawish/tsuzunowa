@@ -15,6 +15,7 @@ COPY ../../assets assets
 COPY ../../packages/core/package.json packages/core/package.json
 COPY ../../packages/crdt/package.json packages/crdt/package.json
 COPY ../../packages/client/package.json packages/client/package.json
+COPY ../../packages/notion-migration/package.json packages/notion-migration/package.json
 COPY ../../packages/ui/package.json packages/ui/package.json
 COPY ../../apps/web/package.json apps/web/package.json
 
@@ -25,6 +26,7 @@ RUN npm ci --workspace=@colanode/web --include-workspace-root
 COPY ../../packages/core packages/core
 COPY ../../packages/crdt packages/crdt
 COPY ../../packages/client packages/client
+COPY ../../packages/notion-migration packages/notion-migration
 COPY ../../packages/ui packages/ui
 COPY ../../apps/web apps/web
 COPY ../../tsconfig.base.json ./
@@ -43,12 +45,12 @@ FROM nginx/nginx-unprivileged:stable-alpine@sha256:637c35e46af7bc0dd3d3bcf7162e0
 
 USER 0
 RUN apk add --no-cache --upgrade \
-    busybox=1.37.0-r32 \
-    busybox-binsh=1.37.0-r32 \
+    busybox=1.37.0-r35 \
+    busybox-binsh=1.37.0-r35 \
     libcrypto3=3.5.10-r0 \
     libssl3=3.5.10-r0 \
     libxml2=2.13.9-r5 \
-    ssl_client=1.37.0-r32 \
+    ssl_client=1.37.0-r35 \
     zlib=1.4-r0
 
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html

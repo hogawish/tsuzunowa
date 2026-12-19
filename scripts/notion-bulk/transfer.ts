@@ -25,6 +25,7 @@ import { sha256, type ArchiveFile } from './archive';
 import {
   attributes,
   bodyMutations,
+  commit,
   type BodyMutation,
   type PlannedFile,
   type PlannedNode,
@@ -109,6 +110,8 @@ class Client {
   private authenticated = false;
   private pathPrefix = '';
   readonly base: string;
+  /** The largest single file this workspace accepts, when it caps one. */
+  maxFileSize?: bigint;
   // How long this run has spent waiting out rate limits, so a caller can
   // tell a slow server apart from a slow migration.
   rateLimitWaits = 0;
@@ -174,8 +177,9 @@ class Client {
     );
     if (!response.ok) {
       await response.body?.cancel();
-      throw new Error(
-        'Tsuzunowa HTTP ' + response.status + ' at ' + this.pathPrefix + path
+      throw new HttpError(
+        'Tsuzunowa HTTP ' + response.status + ' at ' + this.pathPrefix + path,
+        response.status
       );
     }
     return response.json() as Promise<T>;
@@ -201,15 +205,23 @@ class Client {
       this.token = login.token;
       this.authenticated = true;
     }
-    const workspace = await this.json<{ id: string; user: { id: string } }>(
-      this.base + '/'
-    );
+    const workspace = await this.json<{
+      id: string;
+      user: { id: string };
+      maxFileSize?: string | null;
+    }>(this.base + '/');
     assert.equal(workspace.id, this.target.workspaceId, 'Workspace mismatch');
     assert.equal(
       workspace.user.id,
       this.target.userId,
       'Workspace user mismatch'
     );
+    this.maxFileSize =
+      workspace.maxFileSize === undefined ||
+      workspace.maxFileSize === null ||
+      workspace.maxFileSize === ''
+        ? undefined
+        : BigInt(workspace.maxFileSize);
     const parent = await this.json<{ canEdit: boolean }>(
       this.base + '/page-shares/' + this.target.parentId
     );
@@ -359,7 +371,10 @@ class Client {
     if (response.ok && response.body) return response.body;
     await response.body?.cancel();
     if (response.status === 400 || response.status === 404) return null;
-    throw new Error('Attachment read returned HTTP ' + response.status);
+    throw new HttpError(
+      'Attachment read returned HTTP ' + response.status,
+      response.status
+    );
   }
 
   async upload(
@@ -384,7 +399,10 @@ class Client {
       const header = response.headers.get('location');
       await response.body?.cancel();
       if (!response.ok || !header)
-        throw new Error('TUS creation returned HTTP ' + response.status);
+        throw new HttpError(
+          'TUS creation returned HTTP ' + response.status,
+          response.status
+        );
       const url = new URL(header, this.target.apiUrl);
       // Reverse proxies may advertise a different host. Use only the expected route on the pinned API origin.
       const prefixedTus = this.pathPrefix + tus;
@@ -428,7 +446,10 @@ class Client {
       } else if (head.status === 404 || head.status === 410) {
         await create();
       } else {
-        throw new Error('TUS offset request returned HTTP ' + head.status);
+        throw new HttpError(
+          'TUS offset request returned HTTP ' + head.status,
+          head.status
+        );
       }
     }
 
@@ -474,8 +495,9 @@ class Client {
       const offsetHeader = response.headers.get('upload-offset');
       await response.body?.cancel();
       if (!response.ok)
-        throw new Error(
-          'TUS write returned HTTP ' + response.status + ' at offset ' + offset
+        throw new HttpError(
+          'TUS write returned HTTP ' + response.status + ' at offset ' + offset,
+          response.status
         );
       assert(
         (offsetHeader !== null && Number(offsetHeader) === next) ||
@@ -574,6 +596,93 @@ const PHASE_COUNTS = {
     'SELECT count(*) total, coalesce(sum(saved),0) done FROM body_updates',
 } as const;
 
+/** An answer the server gave, carrying its status so a caller can judge it. */
+export class HttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Whether an error says "not now" rather than "not ever": a request that
+ * never reached the server or died on the way back, and the statuses the
+ * server uses for being busy or broken. A refusal with a reason - a bad
+ * request, a missing node, anything the archive got wrong - is not here,
+ * because repeating it would only waste the wait.
+ */
+export function transient(error: unknown): boolean {
+  // request() already handles 429 and honours Retry-After. Once that policy
+  // is exhausted, a short outer retry must not override the server's wait.
+  if (error instanceof HttpError)
+    return error.status >= 500 || error.status === 408;
+  if (!(error instanceof Error)) return false;
+  if (error.name === 'TimeoutError' || error.name === 'AbortError') return true;
+  // fetch wraps what the socket said; undici puts the code on the cause.
+  const cause = (error as { cause?: unknown }).cause;
+  const code =
+    cause && typeof cause === 'object' && 'code' in cause
+      ? String((cause as { code: unknown }).code)
+      : undefined;
+  return (
+    code === 'ECONNRESET' ||
+    code === 'ECONNREFUSED' ||
+    code === 'EPIPE' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ENOTFOUND' ||
+    code === 'EAI_AGAIN' ||
+    code === 'UND_ERR_SOCKET' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    code === 'UND_ERR_HEADERS_TIMEOUT' ||
+    code === 'UND_ERR_BODY_TIMEOUT'
+  );
+}
+
+/**
+ * A run of this size takes hours, and one lost connection used to end it.
+ * The checkpoint made that recoverable but not automatic: somebody had to
+ * notice and start it again, and starting again reads the whole archive to
+ * hash it first. So wait and try the same piece of work once more.
+ *
+ * Only whole pieces of work are repeated, never single requests, and only
+ * ones the server treats as repeatable: it answers a node it already has,
+ * and an update it has already applied, with success, and an interrupted
+ * attachment is resumed from the offset the server reports rather than sent
+ * again from the start.
+ */
+export const RETRY_DELAYS = [2_000, 8_000, 30_000, 120_000];
+
+export async function attempt<T>(
+  what: string,
+  delays: readonly number[],
+  work: () => Promise<T>,
+  stop: () => boolean = () => false
+): Promise<T> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await work();
+    } catch (error) {
+      const delay = delays[tries];
+      if (delay === undefined || !transient(error) || stop()) throw error;
+      console.error(
+        'Tsuzunowa did not answer for ' +
+          what +
+          ' (' +
+          (error instanceof Error ? error.message : String(error)) +
+          '). Trying again in ' +
+          Math.ceil(delay / 1000) +
+          ' seconds.'
+      );
+      for (let remaining = delay; remaining > 0; remaining -= 1000) {
+        await wait(Math.min(remaining, 1000));
+        if (stop()) throw error;
+      }
+    }
+  }
+}
+
 export async function applyPlan(
   db: DatabaseSync,
   client: Client,
@@ -582,9 +691,11 @@ export async function applyPlan(
   stop: () => boolean,
   maxOperations = Infinity,
   deferUploadVerification = false,
+  uploadConcurrency = 4,
   onProgress?: (progress: ApplyProgress) => void,
   progressIntervalMs = 30_000,
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  retryDelays: readonly number[] = RETRY_DELAYS
 ) {
   let operations = 0;
   // One report per phase per interval, read through the connection that is
@@ -640,53 +751,113 @@ export async function applyPlan(
       mutations.push(mutation);
       bytes += size;
     }
-    const results = await client.mutate(mutations);
-    for (const [index, result] of results.entries()) {
-      if (result.status === 200 || result.status === 201) {
-        created.run(result.id);
-        operations++;
-      } else {
-        throw new Error(
-          'Could not create ' +
-            rows[index]!.path +
-            ' (status ' +
-            result.status +
-            '). Resume with the same checkpoint.'
-        );
-      }
-    }
+    const results = await attempt(
+      'a batch of nodes',
+      retryDelays,
+      () => client.mutate(mutations),
+      stop
+    );
+    const refused = results.findIndex(
+      (result) => result.status !== 200 && result.status !== 201
+    );
+    const accepted = refused === -1 ? results : results.slice(0, refused);
+    commit(db, () => {
+      for (const result of accepted) created.run(result.id);
+    });
+    operations += accepted.length;
+    if (refused !== -1)
+      throw new Error(
+        'Could not create ' +
+          rows[refused]!.path +
+          ' (status ' +
+          results[refused]!.status +
+          '). Resume with the same checkpoint.'
+      );
     // After the batch has been recorded, so the count is one a resume agrees with.
     report('nodes');
   }
 
-  const nextFile = db.prepare(
-    'SELECT * FROM files WHERE hash IS NULL ORDER BY rowid LIMIT 1'
+  const nextFiles = db.prepare(
+    'SELECT * FROM files WHERE hash IS NULL ORDER BY rowid LIMIT ?'
   );
   const startUpload = db.prepare(
     'UPDATE files SET upload_started=1 WHERE id=?'
   );
   const saveHash = db.prepare('UPDATE files SET hash=?, verified=? WHERE id=?');
   const saveLocation = db.prepare('UPDATE files SET location=? WHERE id=?');
-  while (!shouldStop()) {
-    const file = nextFile.get() as PlannedFile | undefined;
-    if (!file) break;
-    const source = archive.get(file.path);
-    assert(
-      source && source.size === file.size,
-      'Attachment changed in ZIP: ' + file.path
+
+  const readFile = db.prepare('SELECT * FROM files WHERE id=?');
+
+  const send = async (id: string) => {
+    // Read the row again on every try. The last one may have written down
+    // where the server put the upload, and that is what lets this one carry
+    // on from the offset instead of sending the file from the start.
+    const { hash, verified } = await attempt(
+      'an attachment',
+      retryDelays,
+      async () => {
+        const file = readFile.get(id) as PlannedFile;
+        const source = archive.get(file.path);
+        assert(
+          source && source.size === file.size,
+          'Attachment changed in ZIP: ' + file.path
+        );
+        startUpload.run(file.id);
+        return client.upload(
+          file,
+          source,
+          (location) => saveLocation.run(location, file.id),
+          deferUploadVerification
+        );
+      },
+      stop
     );
-    report('attachments');
-    startUpload.run(file.id);
-    const { hash, verified } = await client.upload(
-      file,
-      source,
-      (location) => saveLocation.run(location, file.id),
-      deferUploadVerification
-    );
-    saveHash.run(hash, Number(verified), file.id);
+    saveHash.run(hash, Number(verified), id);
     operations++;
     report('attachments');
+  };
+
+  // Attachments go up side by side. One of them is two round trips to a
+  // server that takes about a quarter of a second to answer, and nearly all
+  // of that is the server thinking rather than bytes on the wire: waiting
+  // for each one in turn leaves the link, and the rate limit, almost idle.
+  // The statements above are synchronous, so the rows these record cannot
+  // interleave; only the waiting overlaps.
+  const sending = new Map<string, Promise<void>>();
+  let failed = false;
+  let refusal: unknown;
+  try {
+    while (!failed) {
+      while (
+        sending.size < uploadConcurrency &&
+        operations + sending.size < maxOperations &&
+        !shouldStop()
+      ) {
+        const file = (nextFiles.all(sending.size + 1) as PlannedFile[]).find(
+          (row) => !sending.has(row.id)
+        );
+        if (!file) break;
+        report('attachments');
+        sending.set(
+          file.id,
+          send(file.id)
+            .catch((error: unknown) => {
+              if (!failed) {
+                failed = true;
+                refusal = error;
+              }
+            })
+            .finally(() => void sending.delete(file.id))
+        );
+      }
+      if (!sending.size) break;
+      await Promise.race(sending.values());
+    }
+  } finally {
+    // Drain uploads before the checkpoint or archive can be closed.
+    await Promise.all(sending.values());
   }
+  if (failed) throw refusal;
 
   // Updates are batched in rowid order. The server applies a batch in order,
   // so the positions of one document stay in sequence.
@@ -711,23 +882,34 @@ export async function applyPlan(
       mutations.push(JSON.parse(row.payload) as BodyMutation);
       bytes += size;
     }
-    const results = await client.mutate(mutations);
-    for (const [index, result] of results.entries()) {
-      const row = rows[index]!;
-      if (result.status !== 200 && result.status !== 201)
-        throw new Error(
-          'Could not save update ' +
-            (row.position + 1) +
-            ' for ' +
-            row.path +
-            ' (status ' +
-            result.status +
-            '). Resume with the same checkpoint.'
-        );
-      markSaved.run(row.row_id);
-      operations++;
-      report('documents');
+    const results = await attempt(
+      'a batch of document updates',
+      retryDelays,
+      () => client.mutate(mutations),
+      stop
+    );
+    const refused = results.findIndex(
+      (result) => result.status !== 200 && result.status !== 201
+    );
+    const accepted = refused === -1 ? results.length : refused;
+    commit(db, () => {
+      for (let index = 0; index < accepted; index++)
+        markSaved.run(rows[index]!.row_id);
+    });
+    operations += accepted;
+    if (refused !== -1) {
+      const row = rows[refused]!;
+      throw new Error(
+        'Could not save update ' +
+          (row.position + 1) +
+          ' for ' +
+          row.path +
+          ' (status ' +
+          results[refused]!.status +
+          '). Resume with the same checkpoint.'
+      );
     }
+    report('documents');
   }
   return operations;
 }
@@ -874,4 +1056,32 @@ export async function verifyPlan(
   }
   db.exec('UPDATE files SET verified=1');
   return counts;
+}
+
+/**
+ * The attachments this workspace is too small to hold.
+ *
+ * A workspace can cap one file's size, and the server answers a larger
+ * upload with a 400 that no amount of waiting turns into a yes. The plan
+ * cannot know the cap - it never speaks to the server - so without this the
+ * first anyone hears of it is a run that stops partway, after everything
+ * cheaper has already been done.
+ *
+ * Largest first, because the question a reader has is how far over the cap
+ * the worst one is.
+ */
+export function oversizedAttachments(
+  db: DatabaseSync,
+  maxFileSize: bigint | undefined
+) {
+  if (maxFileSize === undefined) return [];
+  return db
+    .prepare(
+      'SELECT path, size, owner FROM files WHERE hash IS NULL AND size > ? ORDER BY size DESC, path'
+    )
+    .all(maxFileSize) as {
+    path: string;
+    size: number;
+    owner: string;
+  }[];
 }

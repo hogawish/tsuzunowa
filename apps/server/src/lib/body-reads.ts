@@ -1,7 +1,6 @@
 import { sql, type Transaction } from 'kysely';
 
 import {
-  extractNodeName,
   extractNodeRole,
   hasNodeRole,
   richTextContentSchema,
@@ -25,8 +24,6 @@ import { mapNode } from '@colanode/server/lib/nodes';
 import { sharedPageBody } from '@colanode/server/lib/page-shares';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
-const searchWindow = 64;
-const maxSearchBodyBytes = 256 * 1024;
 const maxSnapshotUpdateBytes = 8 * 1024 * 1024;
 const maxSnapshotUpdates = 2048;
 
@@ -183,7 +180,7 @@ const readableBodies = async (
 
 // Only visit blocks reachable from the body root. Filtering reference blocks
 // also excludes blocks nested underneath them, including malformed orphan text.
-const visibleBlocks = (id: string, content: RichTextContent) => {
+export const visibleBlocks = (id: string, content: RichTextContent) => {
   const children = new Map<string, Block[]>();
   for (const [key, block] of Object.entries(sharedPageBody(content).blocks)) {
     if (key !== block.id || key === id) continue;

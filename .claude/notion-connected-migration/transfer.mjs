@@ -229,10 +229,13 @@ export async function planMigration({ output, root, rootKind, target, mode, read
   async function readSource(id, entry) {
     const cached = await existingJson(cachePath(output, id));
     // An interrupted older API plan may have cached the containing page
-    // without database locations, synced children, or column boundaries.
+    // without database locations, synced children, column or toggle boundaries.
+    const hasHeading = (body) => body.some((block) =>
+      block.level || block.columns?.some(hasHeading));
     const needsRefresh = mode === 'api' && cached && cached.apiTreeVersion !== API_TREE_VERSION &&
       (cached.entities?.some(({ kind }) => kind === 'database') ||
-        cached.differences.some((code) => ['block:synced_block', 'block:column_list', 'block:column'].includes(code)));
+        cached.differences.some((code) => ['block:synced_block', 'block:column_list', 'block:column', 'block:toggle', 'block:heading_1', 'block:heading_2', 'block:heading_3'].includes(code)) ||
+        hasHeading(cached.body));
     return cached && !needsRefresh ? cached : readPage(id, entry, databases.get(entry.parent));
   }
   for await (const { id, parent, kind, page } of walkPages(root, readSource, rootKind)) {
@@ -365,7 +368,10 @@ function* bodyRuns(body) {
   for (const block of body) {
     if (block.columns) {
       for (const column of block.columns) yield* bodyRuns(column);
-    } else yield* block.runs;
+    } else {
+      yield* block.runs;
+      if (block.toggle) yield* bodyRuns(block.toggle);
+    }
   }
 }
 
@@ -374,7 +380,7 @@ function toContent(page, targetId, links, target) {
   function addBody(body, parentId) {
     const entries = body.length ? body : [{ runs: [] }];
     const indexes = generateNKeysBetween(null, null, entries.length);
-    for (const [position, { runs, level, columns }] of entries.entries()) {
+    for (const [position, { runs, level, columns, toggle }] of entries.entries()) {
       const id = '0' + hash(parentId + ':' + position).slice(0, 25) + 'bl';
       const index = indexes[position];
       if (columns) {
@@ -385,6 +391,14 @@ function toContent(page, targetId, links, target) {
           blocks[columnId] = { id: columnId, type: 'column', parentId: id, index: columnIndexes[number] };
           addBody(body, columnId);
         }
+        continue;
+      }
+      if (toggle) {
+        blocks[id] = {
+          id, type: 'toggle', parentId, index,
+          ...(level && { attrs: { headingLevel: level } }),
+        };
+        addBody([{ runs }, ...toggle], id);
         continue;
       }
       blocks[id] = {

@@ -24,6 +24,13 @@ export const EditorNodeTypes = {
   TableRow: 'tableRow',
 };
 
+export type ToggleHeadingLevel = 1 | 2 | 3;
+
+export const getToggleHeadingLevel = (
+  value: unknown
+): ToggleHeadingLevel | null =>
+  value === 1 || value === 2 || value === 3 ? value : null;
+
 export type SortDirection = 'asc' | 'desc';
 
 export const ZOD_TEXT_DESCRIPTION = 'text';

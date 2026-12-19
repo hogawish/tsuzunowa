@@ -2,7 +2,13 @@ import { Decoration, DecorationSet } from '@tiptap/pm/view';
 import { Extension } from '@tiptap/react';
 import { Plugin, PluginKey } from 'prosemirror-state';
 
-import { EditorNodeTypes, generateId, IdType } from '@colanode/core';
+import {
+  EditorNodeTypes,
+  generateId,
+  getToggleHeadingLevel,
+  IdType,
+} from '@colanode/core';
+import { toggleHeadingClasses } from '@colanode/ui/editor/classes';
 import { blockBackgroundClass } from '@colanode/ui/lib/block-formatting';
 
 const types = [
@@ -91,6 +97,19 @@ export const IdExtension = Extension.create({
                     class: background,
                   })
                 );
+              const level =
+                node.type.name === EditorNodeTypes.Toggle
+                  ? getToggleHeadingLevel(node.attrs.headingLevel)
+                  : null;
+              if (level && node.firstChild) {
+                decorations.push(
+                  Decoration.node(pos + 1, pos + 1 + node.firstChild.nodeSize, {
+                    class: toggleHeadingClasses[level],
+                    role: 'heading',
+                    'aria-level': String(level),
+                  })
+                );
+              }
             });
             return DecorationSet.create(state.doc, decorations);
           },

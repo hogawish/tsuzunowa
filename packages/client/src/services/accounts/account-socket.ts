@@ -122,7 +122,7 @@ export class AccountSocket {
       });
     };
 
-    socket.onclose = (event) => {
+    socket.onclose = (event: WebSocket.CloseEvent) => {
       if (this.socket !== socket) return;
       if (event.code === SESSION_EXPIRED_SOCKET_CODE) {
         void this.account

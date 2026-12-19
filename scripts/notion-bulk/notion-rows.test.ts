@@ -93,6 +93,96 @@ test('a database the integration cannot read is recorded as missing', async () =
   assert.deepEqual(result.databases, {});
 });
 
+test('a rejected later query does not save partial rows or stop the next database', async () => {
+  const result = await harvestRows({
+    databases: [id('a'), id('b')],
+    token: 'secret',
+    spacingMs: 0,
+    fetcher: async (url, init) => {
+      const query = url.endsWith('/query');
+      const failed =
+        query &&
+        url.includes('aaaaaaaa') &&
+        !!JSON.parse(init.body!).start_cursor;
+      return {
+        ok: !failed,
+        status: failed ? 400 : 200,
+        headers: { get: () => null },
+        json: async () =>
+          query
+            ? {
+                results: [{ id: id('1'), properties: {} }],
+                has_more: url.includes('aaaaaaaa'),
+                next_cursor: 'next',
+              }
+            : { properties: {} },
+      };
+    },
+  });
+  assert.deepEqual(result.missing, [id('a')]);
+  assert.equal(result.databases[id('a')], undefined);
+  assert.equal(result.databases[id('b')]?.rows.length, 1);
+});
+
+test('retries a broken paginated row read and keeps completed databases on resume', async () => {
+  let attempts = 0;
+  const requested: string[] = [];
+  const saved: string[][] = [];
+  const reply = (status: number, body: unknown) => ({
+    ok: status === 200,
+    status,
+    headers: { get: () => null },
+    json: async () => body,
+  });
+  const result = await harvestRows({
+    databases: [id('a'), id('b')],
+    token: 'secret',
+    spacingMs: 0,
+    resume: {
+      format: 1,
+      fetchedAt: '',
+      databases: { [id('a')]: { fields: {}, rows: [] } },
+      missing: [id('b')],
+    },
+    save: async (file) => {
+      saved.push(Object.keys(file.databases));
+    },
+    fetcher: async (url, init) => {
+      requested.push(url);
+      if (!url.endsWith('/query')) return reply(200, { properties: {} });
+      const query = JSON.parse(init.body!);
+      if (!query.start_cursor)
+        return reply(200, {
+          results: [{ id: id('1'), properties: {} }],
+          has_more: true,
+          next_cursor: 'next',
+        });
+      assert.equal(query.start_cursor, 'next');
+      if (++attempts === 1) throw new Error('socket hang up');
+      if (attempts === 2) return reply(502, {});
+      if (attempts === 3)
+        return {
+          ...reply(200, {}),
+          json: async () => {
+            throw new Error('body terminated');
+          },
+        };
+      return reply(200, {
+        results: [{ id: id('2'), properties: {} }],
+        has_more: false,
+      });
+    },
+  });
+  assert.equal(attempts, 4);
+  assert(requested.every((url) => url.includes('bbbbbbbb-')));
+  assert.deepEqual(result.missing, []);
+  assert.deepEqual(
+    result.databases[id('b')]!.rows.map((row) => row.id),
+    [id('1'), id('2')]
+  );
+  assert.deepEqual(saved, [[id('a'), id('b')]]);
+});
+
 test('a row is bound only when the comparable columns single it out', () => {
   const rows = [
     { id: id('1'), title: 'Twin', values: { Name: 'Twin', Status: 'One' } },

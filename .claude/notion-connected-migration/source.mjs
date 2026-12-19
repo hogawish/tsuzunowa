@@ -5,10 +5,11 @@ import { Marked } from 'marked';
 import { createNotionApi } from './notion-api.mjs';
 import { convertDatabase } from './database.mjs';
 import { normalizeMcpDatabase } from './mcp-database.mjs';
+import { notionToggleMarkdown } from '../../packages/notion-migration/src/toggle-markdown.mjs';
 
 const uuid = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 const notionUrlId = /(?:^|[-/])([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i;
-export const API_TREE_VERSION = 2;
+export const API_TREE_VERSION = 3;
 export const UNAVAILABLE_DATABASE = 'database-source-unavailable';
 
 export function notionId(value) {
@@ -208,7 +209,11 @@ export function createNotionReader(token, options) {
           destination.push({ runs: [{ text: 'Linked page', page: target }] });
           continue;
         }
-        const supported = ['paragraph', 'heading_1', 'heading_2', 'heading_3',
+        const heading = /^heading_[1-4]$/.test(block.type) ? Number(block.type.at(-1)) : undefined;
+        const level = heading && Math.min(heading, 3);
+        const toggle = block.type === 'toggle' || (level && data.is_toggleable === true);
+        if (heading === 4) differences.add('block:heading_4');
+        const supported = ['paragraph', 'heading_1', 'heading_2', 'heading_3', 'toggle',
           'bulleted_list_item', 'numbered_list_item', 'to_do', 'quote', 'code'].includes(block.type);
         const prefix = { bulleted_list_item: '• ', numbered_list_item: '1. ',
           to_do: data.checked ? '☑ ' : '☐ ', quote: '> ' }[block.type];
@@ -227,10 +232,14 @@ export function createNotionReader(token, options) {
             return { text: item.plain_text ?? item.text?.content ?? '', href, page: page ?? undefined, marks };
           });
           if (prefix) runs.unshift({ text: prefix });
-          if (runs.some((run) => run.text)) {
-            const level = /^heading_[1-3]$/.test(block.type) ? Number(block.type.at(-1)) : undefined;
-            destination.push({ runs, level });
+          if (toggle) {
+            const children = [];
+            if (block.has_children)
+              await collect(notionId(block.id) ?? assert.fail('Notion returned an invalid toggle ID'), depth + 1, children);
+            destination.push({ runs, level, toggle: children });
+            continue;
           }
+          if (runs.some((run) => run.text)) destination.push({ runs, level });
         }
         // Follow content owned by an original synced block, never its mirrors.
         if (block.has_children && block.type !== 'child_database' &&
@@ -248,7 +257,7 @@ export function createNotionReader(token, options) {
 
 // The connector returns unindented Notion Markdown. Earlier captures used tab indentation.
 const pluginMarkdown = new Marked({
-  extensions: [{
+  extensions: [notionToggleMarkdown, {
     name: 'notionColumns',
     level: 'block',
     start: (src) => /^<columns>[ \t]*$/m.exec(src)?.index,
@@ -362,20 +371,31 @@ export function createPluginReader(snapshot) {
       return child;
     });
     const tagUrl = (tag) => tag.match(/\surl="([^"]+)"/)?.[1];
+    const inlineTagMarks = { b: 'bold', i: 'italic', s: 'strike', u: 'underline' };
     function inline(tokens, marks = [], href) {
       let mention;
-      return tokens.flatMap((token) => {
+      const htmlMarks = [];
+      const runs = tokens.flatMap((token) => {
         const link = mention ?? href;
+        const activeMarks = [...new Set([...marks, ...htmlMarks])];
         switch (token.type) {
-          case 'strong': return inline(token.tokens, [...marks, 'bold'], link);
-          case 'em': return inline(token.tokens, [...marks, 'italic'], link);
-          case 'del': return inline(token.tokens, [...marks, 'strike'], link);
+          case 'strong': return inline(token.tokens, [...activeMarks, 'bold'], link);
+          case 'em': return inline(token.tokens, [...activeMarks, 'italic'], link);
+          case 'del': return inline(token.tokens, [...activeMarks, 'strike'], link);
           case 'link': {
             const target = safeLink(token.href);
             if (!target) differences.add('unusable-link');
-            return inline(token.tokens, marks, target);
+            return inline(token.tokens, activeMarks, target);
           }
           case 'html': {
+            const tag = /^<(\/?)(b|i|s|u)>$/i.exec(token.raw);
+            if (tag) {
+              const mark = inlineTagMarks[tag[2].toLowerCase()];
+              if (!tag[1]) htmlMarks.push(mark);
+              else if (htmlMarks.at(-1) === mark) htmlMarks.pop();
+              else differences.add('markdown:html');
+              return [];
+            }
             if (/^<\/mention\s*>$/i.test(token.raw)) {
               mention = undefined;
               return [];
@@ -388,22 +408,24 @@ export function createPluginReader(snapshot) {
                 return [];
               }
               const source = safeLink(url);
-              if (/\/\s*>$/.test(token.raw)) return [{ text: 'Linked page', page: target, href: source, marks }];
+              if (/\/\s*>$/.test(token.raw)) return [{ text: 'Linked page', page: target, href: source, marks: activeMarks }];
               mention = source;
               return [];
             }
             differences.add('markdown:html');
             return [];
           }
-          case 'codespan': return [{ text: token.text, marks: [...marks, 'code'], href: link }];
+          case 'codespan': return [{ text: token.text, marks: [...activeMarks, 'code'], href: link }];
           case 'br': return [{ text: '\n' }];
           case 'text':
-          case 'escape': return token.tokens ? inline(token.tokens, marks, link) : [{ text: token.text, marks, href: link }];
+          case 'escape': return token.tokens ? inline(token.tokens, activeMarks, link) : [{ text: token.text, marks: activeMarks, href: link }];
           default:
             differences.add('markdown:' + token.type);
             return [];
         }
       });
+      if (htmlMarks.length) differences.add('markdown:html');
+      return runs;
     }
     function blocks(tokens, destination = body) {
       for (const token of tokens) {
@@ -417,6 +439,12 @@ export function createPluginReader(snapshot) {
             return contents;
           });
           destination.push({ columns });
+        } else if (token.type === 'notionToggle') {
+          if (token.level > 3) differences.add('markdown:heading-depth');
+          const runs = inline(pluginMarkdown.Lexer.lexInline(token.title));
+          const children = [];
+          blocks(pluginMarkdown.lexer(token.body), children);
+          destination.push({ runs, level: token.level ? Math.min(3, token.level) : undefined, toggle: children });
         } else if (['paragraph', 'heading', 'text'].includes(token.type)) {
           if (token.depth > 3) differences.add('markdown:heading-depth');
           const runs = inline(token.tokens ?? [token]);

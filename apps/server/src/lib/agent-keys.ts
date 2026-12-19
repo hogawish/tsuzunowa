@@ -1,0 +1,278 @@
+import {
+  createHash,
+  randomBytes,
+  randomUUID,
+  timingSafeEqual,
+} from 'node:crypto';
+
+import type { Transaction } from 'kysely';
+import { z } from 'zod/v4';
+
+import {
+  AccountStatus,
+  UserStatus,
+  WorkspaceStatus,
+  extractNodeRole,
+  hasNodeRole,
+  type NodeRole,
+} from '@colanode/core';
+import { database } from '@colanode/server/data/database';
+import type { DatabaseSchema, SelectNode } from '@colanode/server/data/schema';
+import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
+import { mapNode } from '@colanode/server/lib/nodes';
+import type { WorkspaceContext } from '@colanode/server/types/api';
+
+export const agentId = z.string().regex(/^[a-z0-9]{28}$/);
+export const agentScopes = z
+  .record(agentId, z.enum(['read', 'write']))
+  .refine(
+    (value) => Object.keys(value).length > 0 && Object.keys(value).length <= 100
+  );
+export type AgentScopes = z.infer<typeof agentScopes>;
+
+type Tx = Transaction<DatabaseSchema>;
+export const keyMetadata = [
+  'id',
+  'name',
+  'account_id',
+  'workspace_id',
+  'scopes',
+  'claimed_at',
+  'created_at',
+  'expires_at',
+  'revoked_at',
+  'last_used_at',
+] as const;
+
+const hash = (secret: string) =>
+  createHash('sha256').update(secret).digest('hex');
+
+export function newAgentCredential(
+  id: string = randomUUID(),
+  prefix = 'tzn_agent_'
+) {
+  const secret = randomBytes(32).toString('base64url');
+  return {
+    id,
+    token: prefix + id + '.' + secret,
+    secretHash: hash(secret),
+  };
+}
+
+export function readAgentCredential(
+  authorization?: string,
+  management = false
+) {
+  const match =
+    /^Bearer (tzn_agent_|tzn_manage_)([0-9a-f-]{36})\.([A-Za-z0-9_-]{43})$/.exec(
+      authorization ?? ''
+    );
+  if (
+    !match ||
+    match[1] !== (management ? 'tzn_manage_' : 'tzn_agent_') ||
+    !z.uuid().safeParse(match[2]).success
+  )
+    return null;
+  return { id: match[2]!, hash: hash(match[3]!) };
+}
+
+export async function activeMember(
+  tx: Tx,
+  accountId: string,
+  workspaceId: string
+) {
+  const row = await tx
+    .selectFrom('users')
+    .innerJoin('accounts', 'accounts.id', 'users.account_id')
+    .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
+    .select(['users.id', 'users.role', 'workspaces.agent_access_enabled'])
+    .where('users.account_id', '=', accountId)
+    .where('users.workspace_id', '=', workspaceId)
+    .where('users.status', '=', UserStatus.Active)
+    .where('users.role', '!=', 'none')
+    .where('accounts.status', '=', AccountStatus.Active)
+    .where('workspaces.status', '=', WorkspaceStatus.Active)
+    .forShare(['users', 'accounts', 'workspaces'])
+    .executeTakeFirst();
+  return row;
+}
+
+export async function agentContext(
+  tx: Tx,
+  accountId: string,
+  workspaceId: string
+): Promise<WorkspaceContext | null> {
+  const member = await activeMember(tx, accountId, workspaceId);
+  if (!member?.agent_access_enabled) return null;
+  return {
+    id: workspaceId,
+    status: WorkspaceStatus.Active,
+    user: {
+      id: member.id,
+      accountId,
+      role: member.role,
+      groupRoles: await getUserSpaceGroupRoles(
+        workspaceId,
+        member.id,
+        tx,
+        true
+      ),
+    },
+  };
+}
+
+// Follow live parent edges, locking each row against concurrent moves and ACL writes.
+export async function agentTree(tx: Tx, workspaceId: string, nodeId: string) {
+  const tree: SelectNode[] = [];
+  const seen = new Set<string>();
+  let current: string | null = nodeId;
+  while (current !== null) {
+    if (seen.has(current) || seen.size >= 256) return null;
+    seen.add(current);
+    const row: SelectNode | undefined = await tx
+      .selectFrom('nodes')
+      .selectAll()
+      .where('id', '=', current)
+      .where('workspace_id', '=', workspaceId)
+      .forShare()
+      .executeTakeFirst();
+    if (!row) return null;
+    tree.unshift(row);
+    current = row.parent_id;
+  }
+  const root = tree[0];
+  if (root?.type !== 'space' || root.id !== root.root_id) return null;
+  // Reject inconsistent paths and records before interpreting the node model.
+  if (tree.some((row) => row.root_id !== root.id)) return null;
+  const leaf = tree.at(-1)!;
+  if (
+    leaf.type === 'record' &&
+    (tree.at(-2)?.type !== 'database' ||
+      leaf.attributes.type !== 'record' ||
+      leaf.attributes.databaseId !== leaf.parent_id)
+  )
+    return null;
+  return tree;
+}
+
+export function treeRole(
+  tree: SelectNode[],
+  workspace: WorkspaceContext
+): NodeRole | null {
+  // The Space itself must grant access. Page-only grants remain in the normal client.
+  const root = tree[0]!;
+  const rootRole = extractNodeRole(
+    mapNode(root),
+    workspace.user.id,
+    workspace.user.groupRoles
+  );
+  if (!rootRole || !hasNodeRole(rootRole, 'viewer')) return null;
+  return extractNodeRole(
+    tree.map(mapNode),
+    workspace.user.id,
+    workspace.user.groupRoles
+  );
+}
+
+export async function validAgentScopes(
+  tx: Tx,
+  workspace: WorkspaceContext,
+  scopes: AgentScopes
+) {
+  for (const [spaceId, access] of Object.entries(scopes)) {
+    const tree = await agentTree(tx, workspace.id, spaceId);
+    const role = tree && tree.length === 1 && treeRole(tree, workspace);
+    if (!role || !hasNodeRole(role, access === 'write' ? 'editor' : 'viewer'))
+      return false;
+  }
+  return true;
+}
+
+export async function withAgentKey<T>(
+  authorization: string | undefined,
+  workspaceId: string,
+  work: (
+    tx: Tx,
+    workspace: WorkspaceContext,
+    scopes: AgentScopes,
+    keyId: string
+  ) => Promise<T>
+): Promise<T | null> {
+  const credential = readAgentCredential(authorization);
+  if (!credential) return null;
+  return database.transaction().execute(async (tx) => {
+    const key = await tx
+      .selectFrom('agent_keys')
+      .selectAll()
+      .where('id', '=', credential.id)
+      .where('workspace_id', '=', workspaceId)
+      .forUpdate()
+      .executeTakeFirst();
+    if (
+      !key ||
+      key.revoked_at ||
+      !key.claimed_at ||
+      !key.secret_hash ||
+      key.expires_at <= new Date() ||
+      !timingSafeEqual(
+        Buffer.from(key.secret_hash, 'hex'),
+        Buffer.from(credential.hash, 'hex')
+      )
+    )
+      return null;
+    const workspace = await agentContext(tx, key.account_id, workspaceId);
+    if (!workspace) return null;
+    const scopes = agentScopes.safeParse(key.scopes);
+    if (!scopes.success) return null;
+    const result = await work(tx, workspace, scopes.data, key.id);
+    await recordAgentEvent(
+      tx,
+      key.id,
+      workspaceId,
+      key.account_id,
+      result === null ? 'request.denied' : 'request.completed'
+    );
+    await tx
+      .updateTable('agent_keys')
+      .set({ last_used_at: new Date() })
+      .where('id', '=', key.id)
+      .execute();
+    return result;
+  });
+}
+
+export async function authorizedAgentTree(
+  tx: Tx,
+  workspace: WorkspaceContext,
+  scopes: AgentScopes,
+  nodeId: string,
+  write = false
+) {
+  const tree = await agentTree(tx, workspace.id, nodeId);
+  if (!tree) return null;
+  const scope = scopes[tree[0]!.id];
+  if (!scope || (write && scope !== 'write')) return null;
+  const role = treeRole(tree, workspace);
+  if (!role || !hasNodeRole(role, write ? 'editor' : 'viewer')) return null;
+  return tree;
+}
+
+export function recordAgentEvent(
+  tx: Tx,
+  keyId: string,
+  workspaceId: string | null,
+  actor: string,
+  action: string
+) {
+  return tx
+    .insertInto('agent_key_events')
+    .values({
+      id: randomUUID(),
+      key_id: keyId,
+      workspace_id: workspaceId,
+      actor_account_id: actor,
+      action,
+      created_at: new Date(),
+    })
+    .execute();
+}

@@ -18,6 +18,7 @@ import {
   usersCreateOutputSchema,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { config } from '@colanode/server/lib/config';
 import { jobService } from '@colanode/server/services/job-service';
 
 import { buildTestApp } from '../helpers/app';
@@ -41,6 +42,53 @@ afterAll(async () => {
 });
 
 describe('workspace access', () => {
+  it('advertises the effective per-file limit to an active member', async () => {
+    const account = await createAccount();
+    const workspace = await createWorkspace({ createdBy: account.id });
+    await createUser({
+      workspaceId: workspace.id,
+      account,
+      role: 'collaborator',
+    });
+    const { token } = await createDevice({ accountId: account.id });
+    const get = async () => {
+      const response = await app.inject({
+        method: 'GET',
+        url: `/client/v1/workspaces/${workspace.id}/`,
+        headers: buildAuthHeader(token),
+      });
+      expect(response.statusCode).toBe(200);
+      return response.json().maxFileSize;
+    };
+    const set = (kind: 'team' | 'personal', limit: string | null) =>
+      database
+        .updateTable('workspaces')
+        .set({ kind, max_file_size: limit })
+        .where('id', '=', workspace.id)
+        .execute();
+    const original = config.workspace;
+    try {
+      config.workspace = {
+        ...original,
+        personal: { maxPerAccount: 1, maxFileSize: '400' },
+      };
+      await set('team', null);
+      expect(await get()).toBeUndefined();
+      await set('team', '500');
+      expect(await get()).toBe('500');
+      await set('personal', '500');
+      expect(await get()).toBe('400');
+      await set('personal', '200');
+      expect(await get()).toBe('200');
+      await set('personal', null);
+      expect(await get()).toBe('400');
+      await set('team', '0');
+      expect(await get()).toBe('0');
+    } finally {
+      config.workspace = original;
+    }
+  });
+
   it('rejects users with role none', async () => {
     const account = await createAccount({
       email: 'no-role@example.com',

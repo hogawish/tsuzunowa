@@ -76,9 +76,9 @@ export const DatabaseSidebarItem = ({ database }: DatabaseSidebarItemProps) => {
                     id={database.id}
                     avatar={database.avatar}
                     name={database.name}
-                    className="group-hover/database-row:hidden size-4 shrink-0"
+                    className="group-hover/database-row:hidden group-data-[state=closed]/database-item:hidden size-4 shrink-0"
                   />
-                  <ChevronRight className="hidden transition-transform group-hover/database-row:block group-data-[state=open]/database-item:rotate-90 size-4 shrink-0" />
+                  <ChevronRight className="hidden transition-transform group-hover/database-row:block group-data-[state=closed]/database-item:block group-data-[state=open]/database-item:rotate-90 size-4 shrink-0" />
                 </button>
               </CollapsibleTrigger>
             ) : (

@@ -46,6 +46,9 @@ import { createUsageHistory } from './00043-create-usage-history';
 import { createDocumentHistory } from './00044-create-document-history';
 import { createNotionMigrations } from './00045-create-notion-migrations';
 import { coordinateNodePathWrites } from './00046-coordinate-node-path-writes';
+import { createNodesParentIndex } from './00047-create-nodes-parent-index';
+import { createAgentKeys } from './00048-create-agent-keys';
+import { createAccountApprovalAudit } from './00049-create-account-approval-audit';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -98,4 +101,7 @@ export const databaseMigrations: Record<string, Migration> = {
   '00044_create_document_history': createDocumentHistory,
   '00045_create_notion_migrations': createNotionMigrations,
   '00046_coordinate_node_path_writes': coordinateNodePathWrites,
+  '00047_create_nodes_parent_index': createNodesParentIndex,
+  '00048_create_agent_keys': createAgentKeys,
+  '00049_create_account_approval_audit': createAccountApprovalAudit,
 };

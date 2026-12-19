@@ -1,6 +1,8 @@
 import { sha256 } from 'js-sha256';
 
+import { AccountStatus } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { config } from '@colanode/server/lib/config';
 import { uuid } from '@colanode/server/lib/utils';
 import { AccountContext } from '@colanode/server/types/api';
 
@@ -61,6 +63,17 @@ export const verifyToken = async (
     .selectFrom('devices')
     .selectAll()
     .where('id', '=', tokenData.deviceId)
+    .$if(config.account.verificationType === 'manual', (query) =>
+      query.where((eb) =>
+        eb.exists(
+          eb
+            .selectFrom('accounts')
+            .select('id')
+            .whereRef('accounts.id', '=', 'devices.account_id')
+            .where('status', '=', AccountStatus.Active)
+        )
+      )
+    )
     .executeTakeFirst();
 
   if (!device) {

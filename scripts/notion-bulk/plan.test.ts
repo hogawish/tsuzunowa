@@ -125,6 +125,57 @@ test('preserves editable Mermaid source in the ZIP document update', async () =>
   );
 });
 
+test('stores toggle headings and their nested body in planned CRDT updates for HTML and Markdown', async () => {
+  await planZipRows(
+    {
+      'HTML.html': page(
+        '<details><summary><h1>Large title</h1></summary><p>Outer body</p><details><summary><h2>Nested title</h2></summary><p>Nested body</p></details></details>'
+      ),
+      'Markdown.md':
+        '### Small title {toggle="true"}\n\tMarkdown body\n\nAfter',
+    },
+    (_summary, fetch, body) => {
+      for (const [path, levels, texts] of [
+        [
+          'HTML.html',
+          [1, 2],
+          ['Large title', 'Outer body', 'Nested title', 'Nested body'],
+        ],
+        ['Markdown.md', [3], ['Small title', 'Markdown body', 'After']],
+      ] as const) {
+        const blocks = Object.values(
+          JSON.parse(body(fetch(path)!)).blocks
+        ) as Array<{
+          id: string;
+          type: string;
+          parentId: string;
+          attrs?: { headingLevel?: number };
+          content?: Array<{ text?: string }>;
+        }>;
+        const toggles = blocks.filter((block) => block.type === 'toggle');
+        assert.deepEqual(
+          toggles.map((block) => block.attrs?.headingLevel),
+          levels
+        );
+        assert.deepEqual(
+          blocks
+            .filter((block) => block.content?.length)
+            .map((block) => block.content![0]!.text),
+          texts
+        );
+        for (const toggle of toggles) {
+          assert.equal(
+            blocks.find((block) => block.parentId === toggle.id)?.type,
+            'paragraph'
+          );
+        }
+        if (toggles.length > 1)
+          assert.equal(toggles[1]!.parentId, toggles[0]!.id);
+      }
+    }
+  );
+});
+
 test('keeps raw column types and destination bindings, including unsupported and ambiguous types', async () => {
   const row = 'Build aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html';
   const properties = [
@@ -1450,6 +1501,107 @@ test('a harvested Notion parent places what the archive could not', async () => 
   );
 });
 
+test('an ancestor the export left out gets a page to stand in for it', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const leaf = `Leaf ${id('3')}.html`;
+  const absent = '#notion-absent-parent/' + id('2');
+  await planZipRows(
+    {
+      [`Owner ${id('1')}.html`]: page('owner'),
+      [leaf]: page('leaf'),
+    },
+    (summary, fetch, body) => {
+      const owner = fetch(`Owner ${id('1')}.html`)!;
+      const stand = fetch(absent)!;
+      // Notion puts the leaf two levels down. Hoisting it straight to the
+      // owner would lose a level the tree really has, so the level is made.
+      assert.equal(stand.parent_id, owner.id);
+      assert.equal(fetch(leaf)!.parent_id, stand.id);
+      assert.equal(summary.notionStandInParents, 1);
+      assert.match(JSON.stringify(stand.attrs), /Missing middle/);
+      assert.match(body(stand), /notion\.so/);
+      assert.deepEqual(summary.unresolvedParents, []);
+    },
+    false,
+    new Map<string, NotionParent>([
+      [id('1'), { parent: null, kind: 'page' }],
+      [id('2'), { parent: id('1'), kind: 'page', title: 'Missing middle' }],
+      [id('3'), { parent: id('2'), kind: 'page' }],
+    ])
+  );
+});
+
+test('a page Notion puts in a database lands where it can be seen', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const board = `Board ${id('2')}.html`;
+  const stray = `Stray ${id('3')}.html`;
+  await planZipRows(
+    {
+      [`Owner ${id('1')}.html`]: page('owner'),
+      [board]: page('board'),
+      [stray]: page('stray'),
+    },
+    (summary, fetch) => {
+      const owner = fetch(`Owner ${id('1')}.html`)!;
+      // Notion says the page belongs to the database, but a database shows
+      // only its own rows and views, so the page would be on no screen
+      // there. It goes to the nearest ancestor that can show it instead.
+      assert.equal(fetch(stray)!.parent_id, owner.id);
+      assert.equal(summary.notionApiHiddenParents, 1);
+      assert.deepEqual(summary.unresolvedParents, []);
+    },
+    false,
+    new Map<string, NotionParent>([
+      [id('1'), { parent: null, kind: 'page' }],
+      [id('2'), { parent: id('1'), kind: 'page' }],
+      [id('3'), { parent: id('2'), kind: 'database' }],
+    ])
+  );
+});
+
+test('folded CSV databases keep a named missing workspace-level ancestor', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const database = `Missing ${id('1')}_Jobs ${id('2')}_all.csv`;
+  const stand = '#notion-absent-parent/' + id('1');
+  await planZipRows(
+    { [database]: 'Name,Status\nTask,Open' },
+    (summary, fetch) => {
+      assert.equal(fetch(stand)!.parent_id, summary.rootId);
+      assert.equal(fetch(database)!.parent_id, fetch(stand)!.id);
+      assert.equal(summary.notionStandInParents, 1);
+      assert.deepEqual(summary.unresolvedParents, []);
+    },
+    false,
+    new Map<string, NotionParent>([
+      [
+        id('1'),
+        { parent: null, kind: 'page', title: 'Missing', objectKind: 'page' },
+      ],
+      [id('2'), { parent: id('1'), kind: 'page' }],
+    ])
+  );
+});
+
+test('cyclic harvested relationships leave no unused stand-in pages', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const first = `First ${id('1')}.html`;
+  const second = `Second ${id('2')}.html`;
+  await planZipRows(
+    { [first]: page('first'), [second]: page('second') },
+    (summary, fetch) => {
+      assert.equal(summary.notionStandInParents, 0);
+      assert.equal(fetch('#notion-absent-parent/' + id('3')), undefined);
+      assert.deepEqual(summary.unresolvedParents, [first, second]);
+    },
+    false,
+    new Map<string, NotionParent>([
+      [id('1'), { parent: id('3'), kind: 'page' }],
+      [id('2'), { parent: id('1'), kind: 'page' }],
+      [id('3'), { parent: id('2'), kind: 'page', title: 'Missing' }],
+    ])
+  );
+});
+
 test('separates confirmed top-level pages from unresolved parents in a flat ZIP', async () => {
   const top = exported('Top', '1');
   const unresolved = exported('Unresolved', '2');
@@ -1897,3 +2049,88 @@ for (const projection of [
     );
   });
 }
+
+test('keeps the structure of a document nested far past the old limit', async () => {
+  // Notion writes several HTML levels for each level the writer sees, so a
+  // page a person would call deeply indented arrives much deeper than that.
+  const depth = 120;
+  let nested = '<p>bottom</p>';
+  for (let level = 0; level < depth; level++)
+    nested = '<ul><li>level ' + (depth - level) + nested + '</li></ul>';
+
+  await planZipRows({ 'Deep.html': page(nested) }, (summary, fetch, body) => {
+    const content = JSON.parse(body(fetch('Deep.html')!));
+    const blocks = Object.values(content.blocks) as Array<{
+      type: string;
+      parentId?: string;
+      id?: string;
+    }>;
+
+    // Every level is still a list, not a run of flattened paragraphs.
+    assert.equal(
+      blocks.filter((block) => block.type === 'bulletList').length,
+      depth
+    );
+    assert.equal(
+      blocks.filter((block) => block.type === 'listItem').length,
+      depth
+    );
+
+    // And the innermost text is still there, at the bottom of the chain.
+    assert.match(body(fetch('Deep.html')!), /bottom/);
+
+    // The plan says how deep it had to go, so the bound can be judged.
+    assert(summary.deepestNesting);
+    assert.equal(summary.deepestNesting.path, 'Deep.html');
+    assert(summary.deepestNesting.depth >= depth);
+  });
+});
+
+test('retains other document plans when nesting exceeds the supported limit', async () => {
+  const depth = 501;
+  const nested =
+    '<ul><li>level'.repeat(depth) +
+    '<p>bottom</p>' +
+    '</li></ul>'.repeat(depth);
+  await planZipRows(
+    {
+      'Before.html': page('<p>before</p>'),
+      'Deep.html': page(nested),
+      'After.html': page('<p>after</p>'),
+    },
+    (summary, fetch, body) => {
+      assert.equal(summary.pages, 3);
+      assert.equal(summary.blockedDocuments, 1);
+      assert.equal(summary.nestingFailures.length, 1);
+      assert.equal(summary.nestingFailures[0]?.path, 'Deep.html');
+      assert.match(summary.nestingFailures[0]!.message, /Deep\.html/);
+      assert.match(body(fetch('Before.html')!), /before/);
+      assert.match(body(fetch('After.html')!), /after/);
+      assert.doesNotMatch(body(fetch('Deep.html')!), /bottom/);
+    }
+  );
+});
+
+test('keeps record bodies in ID-bearing folders beside an _all CSV', async () => {
+  const database = 'Tasks aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const csv = database + '_all.csv';
+  const html = database + '/Alpha bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html';
+  const markdown = database + '/Beta cccccccccccccccccccccccccccccccc.md';
+  await planZipRows(
+    {
+      [csv]: 'Name,Status\nAlpha,Ready\nBeta,Done\n',
+      [html]: page('<p>HTML record body</p>'),
+      [markdown]: '# Beta\n\nMarkdown record body',
+    },
+    (summary, fetch, body) => {
+      assert.equal(summary.records, 2);
+      assert.equal(JSON.parse(fetch(html)!.attrs).type, 'record');
+      assert.equal(JSON.parse(fetch(markdown)!.attrs).type, 'record');
+      assert.equal(fetch(html)!.parent_id, fetch(csv)!.id);
+      assert.equal(fetch(markdown)!.parent_id, fetch(csv)!.id);
+      assert.match(body(fetch(html)!), /HTML record body/);
+      assert.match(body(fetch(markdown)!), /Markdown record body/);
+      assert.equal(summary.rowBodyDifferences.length, 0);
+    }
+  );
+});

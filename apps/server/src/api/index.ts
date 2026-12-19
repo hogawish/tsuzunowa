@@ -1,5 +1,7 @@
 import { FastifyPluginCallback } from 'fastify';
 
+import { agentRoutes } from '@colanode/server/api/agent';
+import { agentAdministrationRoutes } from '@colanode/server/api/agent-administration';
 import { clientRoutes } from '@colanode/server/api/client/routes';
 import { configGetRoute } from '@colanode/server/api/config';
 import { homeRoute } from '@colanode/server/api/home';
@@ -10,6 +12,10 @@ export const apiRoutes: FastifyPluginCallback = (instance, _, done) => {
 
   instance.register(homeRoute, { prefix });
   instance.register(configGetRoute, { prefix });
+  instance.register(agentAdministrationRoutes, {
+    prefix: `${prefix}/agent/v1/administration`,
+  });
+  instance.register(agentRoutes, { prefix: `${prefix}/agent/v1` });
   instance.register(clientRoutes, { prefix: `${prefix}/client/v1` });
 
   done();

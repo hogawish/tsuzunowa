@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 
@@ -7,7 +8,12 @@ import { z } from 'zod/v4';
 import { notionLinkedRepairInputSchema } from '@colanode/core';
 
 import { withArchive, zipHash } from './archive';
-import { meta, putMeta, withCheckpoint } from './checkpoint';
+import {
+  meta,
+  putMeta,
+  saveHarvestCheckpoint,
+  withCheckpoint,
+} from './checkpoint';
 import { deltaSchema, syncDelta } from './delta';
 import { enrichDatabase, enrichmentSchema } from './enrich';
 import {
@@ -24,13 +30,18 @@ import {
 } from './repair-preview';
 import {
   applyPlan,
+  oversizedAttachments,
   progress,
   verifyPlan,
   withClient,
   type ApplyProgress,
 } from './transfer';
 import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
-import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
+import {
+  notionFoldedIds,
+  notionId,
+  stem,
+} from '../../packages/ui/src/lib/notion-import-html';
 
 const id = z.string().regex(/^[a-z0-9]+$/);
 const duration = (ms: number) => {
@@ -77,6 +88,8 @@ const configSchema = z.strictObject({
   batchSize: z.number().int().min(1).max(100).default(25),
   // How often apply says where it is. 0 turns the reports off.
   progressSeconds: z.number().int().min(0).max(3600).default(30),
+  // How many attachments are in the air at once. One is the old behaviour.
+  uploadConcurrency: z.number().int().min(1).max(16).default(4),
   maxEntries: z.number().int().positive().default(100_000),
   maxExpandedBytes: z
     .number()
@@ -342,6 +355,8 @@ async function main() {
       ...originalSummary,
       largeDocuments: originalSummary.largeDocuments ?? [],
       oversizedFiles: originalSummary.oversizedFiles ?? [],
+      deepestNesting: originalSummary.deepestNesting ?? null,
+      nestingFailures: originalSummary.nestingFailures ?? [],
       rowBodyDifferences: originalSummary.rowBodyDifferences ?? [],
       fieldFallbacks: originalSummary.fieldFallbacks ?? [],
       notionBoundRows: originalSummary.notionBoundRows ?? 0,
@@ -429,6 +444,11 @@ async function main() {
               code: 'blocked-document',
               source: { path },
             })),
+          ...plan.nestingFailures.map(({ path, message }) => ({
+            code: 'blocked-document-nesting',
+            source: { path },
+            message,
+          })),
           ...(plan.linkedDatabaseDifferences ?? []).map(({ code, path }) => ({
             code,
             source: { path },
@@ -494,30 +514,104 @@ async function main() {
         ...summary!.ambiguousFolderParents,
       ]);
       const rows = db
-        .prepare('SELECT path, parent_id, attrs FROM nodes')
-        .all() as { path: string; parent_id: string; attrs: string }[];
+        .prepare('SELECT path, parent_id, attrs, source_id FROM nodes')
+        .all() as {
+        path: string;
+        parent_id: string;
+        attrs: string;
+        source_id: string | null;
+      }[];
       const items = new Map<string, { id: string; kind: NotionKind }>();
+      // Where the walk is allowed to stop: an archive page, which is the
+      // one kind of node that lists whatever is under it. A database shows
+      // its rows and views, a record shows its own document, and neither
+      // puts a child on any screen, so an ancestor that is one of those is
+      // passed over and the asking carries on above it. Notion calls a
+      // database row a page, so its word is not enough here; the archive's
+      // own reading of the file is what the plan will go by.
+      const placeable = new Set<string>();
+      const knownKinds = new Map<string, NotionKind>();
       for (const row of rows) {
+        if (!/\.(html?|md|csv)$/i.test(row.path)) continue;
+        const type = (JSON.parse(row.attrs) as { type?: string }).type;
+        const kind: NotionKind = type === 'database' ? 'database' : 'page';
+        const own =
+          type === 'database'
+            ? (row.source_id ?? archiveDatabaseId(row.path))
+            : notionId(stem(row.path));
+        if (own) knownKinds.set(own, kind);
+        if (own && type === 'page') placeable.add(own);
+        // The owners folded into this name have no row of their own, so no
+        // row is ever unresolved on their behalf. Collect them from every
+        // path, before the filter, or the walk up the parents still ends at
+        // the first one.
+        for (const owner of notionFoldedIds(stem(row.path)))
+          if (!items.has(owner))
+            items.set(owner, { id: owner, kind: 'unknown' });
         if (row.parent_id !== summary!.rootId && !unresolved.has(row.path))
           continue;
-        const id = notionId(stem(row.path));
-        if (!id || items.has(id)) continue;
-        const kind: NotionKind =
-          (JSON.parse(row.attrs) as { type?: string }).type === 'database'
-            ? 'database'
-            : 'page';
-        items.set(id, { id, kind });
+        if (own) items.set(own, { id: own, kind });
       }
-      const harvested = await harvestParents({
-        items: [...items.values()],
-        token,
-        onProgress: (done, total) => {
-          if (done % 100 === 0 || done === total)
-            process.stderr.write(`Read ${done}/${total} Notion parents.\n`);
-        },
-      });
+      for (const [id, item] of items)
+        item.kind = knownKinds.get(id) ?? item.kind;
+      const asked = new Set(items.keys());
       const file = join(output, 'notion-parents.json');
-      await writeFile(file, JSON.stringify(harvested, null, 2));
+      // Hours of reading, kept where a second run can pick it up.
+      const earlier = existsSync(file)
+        ? parentsFileSchema.parse(JSON.parse(await readFile(file, 'utf8')))
+        : undefined;
+      const ask = (
+        round: { id: string; kind: NotionKind }[],
+        resume: typeof earlier
+      ) =>
+        harvestParents({
+          items: round,
+          token,
+          resume,
+          refresh: new Set(
+            round
+              .filter(
+                ({ id, kind }) =>
+                  kind === 'unknown' &&
+                  !placeable.has(id) &&
+                  resume?.parents[id] &&
+                  !resume.parents[id]!.title &&
+                  !resume.parents[id]!.objectKind
+              )
+              .map(({ id }) => id)
+          ),
+          save: (progress) => saveHarvestCheckpoint(file, progress),
+          onProgress: (done, total) => {
+            if (done % 100 === 0 || done === total)
+              process.stderr.write(`Read ${done}/${total} Notion parents.\n`);
+          },
+        });
+      let harvested = await ask([...items.values()], earlier);
+      // An answer can name an ancestor the archive has no file for, or one it
+      // holds as a database, which shows only its own rows and views. Nothing
+      // placed under either can be reached, so a usable owner is further up.
+      // One round of asking only ever climbs one level, so keep going until
+      // the answers stop naming an ancestor that has not been asked about.
+      let frontier = [...items.keys()];
+      for (let round = 2; ; round++) {
+        const next: { id: string; kind: NotionKind }[] = [];
+        for (const id of frontier) {
+          const parent = harvested.parents[id]?.parent;
+          if (!parent || asked.has(parent)) continue;
+          if (placeable.has(parent)) continue;
+          asked.add(parent);
+          // Nothing in the archive says what an unexported ancestor is, so
+          // it is asked about as a block, which answers for either.
+          next.push({ id: parent, kind: knownKinds.get(parent) ?? 'unknown' });
+        }
+        if (!next.length) break;
+        process.stderr.write(
+          `Following ${next.length} more Notion ancestors (round ${round}).\n`
+        );
+        harvested = await ask(next, harvested);
+        frontier = next.map(({ id }) => id);
+      }
+      await saveHarvestCheckpoint(file, harvested);
 
       // A row body the archive could not place needs its database's rows:
       // the row IDs are what tell the bodies apart, and a database answers
@@ -535,20 +629,25 @@ async function main() {
             : undefined;
         if (placed) wanted.add(placed);
       }
+      const rowsFile = join(output, 'notion-rows.json');
+      const earlierRows = existsSync(rowsFile)
+        ? rowsFileSchema.parse(JSON.parse(await readFile(rowsFile, 'utf8')))
+        : undefined;
       const harvestedRows = await harvestRows({
         databases: [...wanted],
         token,
+        resume: earlierRows,
+        save: (progress) => saveHarvestCheckpoint(rowsFile, progress),
         onProgress: (done: number, total: number) => {
           if (done % 10 === 0 || done === total)
             process.stderr.write(`Read ${done}/${total} Notion databases.\n`);
         },
       });
-      const rowsFile = join(output, 'notion-rows.json');
-      await writeFile(rowsFile, JSON.stringify(harvestedRows, null, 2));
+      await saveHarvestCheckpoint(rowsFile, harvestedRows);
       return write({
         phase: 'harvested',
         file,
-        asked: items.size,
+        asked: asked.size,
         resolved: Object.keys(harvested.parents).length,
         missing: harvested.missing.length,
         rowsFile,
@@ -584,7 +683,7 @@ async function main() {
 
     assert(
       !summary!.blockedDocuments,
-      'Some documents cannot be written within the API limit. Review the largeDocuments report from plan before applying.'
+      'Some documents cannot be migrated without loss. Review largeDocuments and nestingFailures in the plan before applying.'
     );
 
     if (action === 'verify') {
@@ -629,6 +728,35 @@ async function main() {
     try {
       let rateLimit = { waits: 0, waitMs: 0 };
       const operations = await withClient(target, true, async (client) => {
+        const refused = oversizedAttachments(db, client.maxFileSize);
+        const listing = join(output, 'oversized-attachments.json');
+        if (refused.length || existsSync(listing)) {
+          await writeFile(
+            listing,
+            JSON.stringify(
+              {
+                maxFileSize: client.maxFileSize?.toString() ?? null,
+                count: refused.length,
+                bytes: refused.reduce((sum, row) => sum + row.size, 0),
+                files: refused,
+              },
+              null,
+              2
+            )
+          );
+        }
+        if (refused.length) {
+          throw new Error(
+            refused.length +
+              ' attachments are larger than this workspace accepts (' +
+              client.maxFileSize +
+              ' bytes), the largest being ' +
+              refused[0]!.size +
+              '. The server refuses each of them, and no retry changes that, so the run would stop once it reached the first. They are listed in ' +
+              listing +
+              '. Raise the authorised workspace limit and resume this checkpoint, or review a new plan with maxFileBytes before importing.'
+          );
+        }
         const done = await withArchive(zip, output, limits, (archive) =>
           applyPlan(
             db,
@@ -638,6 +766,7 @@ async function main() {
             () => interrupted,
             limit ? Number(limit) : undefined,
             deferUploadVerification,
+            config.uploadConcurrency,
             config.progressSeconds ? announce : undefined,
             config.progressSeconds * 1000
           )

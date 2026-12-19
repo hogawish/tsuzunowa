@@ -1,4 +1,4 @@
-import type { Block, BlockLeaf, PageExportSnapshot } from '@colanode/core';
+import { getToggleHeadingLevel, type Block, type BlockLeaf, type PageExportSnapshot } from '@colanode/core';
 
 type Json = Record<string, unknown>;
 type Result = {
@@ -383,10 +383,15 @@ export const transferToNotion = async (options: {
           );
         }
         const first = block.type === 'toggle' ? children[0] : null;
+        const toggleHeading = block.type === 'toggle'
+          ? getToggleHeadingLevel(block.attrs?.headingLevel)
+          : null;
+        if (toggleHeading) type = 'heading_' + toggleHeading;
         const value: Json =
           type === 'divider'
             ? {}
             : { rich_text: text(first?.content ?? block.content) };
+        if (toggleHeading) value.is_toggleable = true;
         if (type === 'code') value.language = 'plain text';
         else if (
           type !== 'divider' &&

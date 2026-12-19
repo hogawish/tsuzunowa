@@ -8,10 +8,17 @@ import {
 import Document from '@tiptap/extension-document';
 import Paragraph from '@tiptap/extension-paragraph';
 import Text from '@tiptap/extension-text';
+import { Editor } from '@tiptap/core';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { expect, it, vi } from 'vitest';
 
 import { Metadata } from '@colanode/client/types';
+import {
+  buildEditorContent,
+  mapContentsToBlocks,
+} from '@colanode/client/lib/editor';
+import { richTextContentSchema } from '@colanode/core';
+import { YDoc } from '@colanode/crdt';
 import { collections } from '@colanode/ui/collections';
 import {
   buildMetadataKey,
@@ -22,6 +29,7 @@ import { IdExtension } from '@colanode/ui/editor/extensions/id';
 import { ToggleNode } from '@colanode/ui/editor/extensions/toggle';
 import { ToggleRenderer } from '@colanode/ui/editor/renderers/toggle';
 import { revealEditorToggles } from '@colanode/ui/lib/block-links';
+import { convertBlock } from '@colanode/ui/lib/block-formatting';
 
 vi.mock('@colanode/ui/collections', () => ({
   collections: {},
@@ -44,15 +52,109 @@ const toggle = {
   ],
 };
 
-const EditableToggle = ({ onUpdate }: { onUpdate: () => void }) => {
+const EditableToggle = ({
+  onUpdate,
+  headingLevel,
+}: {
+  onUpdate: () => void;
+  headingLevel?: number;
+}) => {
   const editor = useEditor({
     extensions: [Document, Paragraph, Text, IdExtension, ToggleNode],
-    content: { type: 'doc', content: [toggle] },
+    content: {
+      type: 'doc',
+      content: [{ ...toggle, attrs: { ...toggle.attrs, headingLevel } }],
+    },
     onUpdate,
   });
 
   return <EditorContent editor={editor} />;
 };
+
+it('restyles an existing toggle without changing the summary or body IDs and round-trips through the CRDT', () => {
+  const editor = new Editor({
+    extensions: [Document, Paragraph, Text, IdExtension, ToggleNode],
+    content: { type: 'doc', content: [toggle] },
+  });
+  try {
+    expect(editor.state.doc.firstChild?.attrs.headingLevel).toBeNull();
+    editor.commands.setTextSelection(3);
+    expect(editor.commands.setToggle(1)).toBe(true);
+    expect(editor.state.doc.firstChild?.attrs.headingLevel).toBe(1);
+    expect(convertBlock(editor, 'toggle', 'toggle-heading-3')).toBe(true);
+    const doc = new YDoc();
+    doc.update(richTextContentSchema, {
+      type: 'rich_text',
+      blocks: mapContentsToBlocks('page', editor.getJSON().content!, new Map()),
+    });
+    const saved = richTextContentSchema.parse(
+      new YDoc(doc.getEncodedState()).getObject()
+    );
+    expect(saved.blocks.toggle?.attrs?.headingLevel).toBe(3);
+    expect(saved.blocks.summary?.parentId).toBe('toggle');
+    expect(saved.blocks.body?.parentId).toBe('toggle');
+    const reopened = buildEditorContent('page', saved);
+    const LegacyToggle = ToggleNode.extend({ addAttributes: () => ({}) });
+    const legacy = new Editor({
+      extensions: [Document, Paragraph, Text, IdExtension, LegacyToggle],
+      content: reopened,
+      enableContentCheck: true,
+    });
+    try {
+      expect(legacy.state.doc.firstChild?.type.name).toBe('toggle');
+      expect(legacy.state.doc.firstChild?.childCount).toBe(2);
+      expect(legacy.state.doc.firstChild?.textContent).toBe(
+        'SummaryNested content'
+      );
+    } finally {
+      legacy.destroy();
+    }
+    editor.commands.setContent(reopened);
+    expect(editor.state.doc.firstChild?.textContent).toBe(
+      'SummaryNested content'
+    );
+    expect(convertBlock(editor, 'toggle', 'toggle')).toBe(true);
+    expect(editor.state.doc.firstChild?.attrs.headingLevel).toBeNull();
+    expect(editor.state.doc.firstChild?.childCount).toBe(2);
+  } finally {
+    editor.destroy();
+  }
+});
+
+it('creates each heading from a paragraph and keeps ordinary text in its body', () => {
+  for (const level of [1, 2, 3] as const) {
+    const editor = new Editor({
+      extensions: [Document, Paragraph, Text, IdExtension, ToggleNode],
+      content: {
+        type: 'doc',
+        content: [
+          {
+            type: 'paragraph',
+            attrs: { id: 'first' },
+            content: [{ type: 'text', text: 'Title' }],
+          },
+        ],
+      },
+    });
+    try {
+      editor.commands.setTextSelection(2);
+      expect(editor.commands.setToggle(level)).toBe(true);
+      const node = editor.state.doc.firstChild!;
+      expect(node.type.name).toBe('toggle');
+      expect(node.attrs.headingLevel).toBe(level);
+      expect(node.firstChild?.type.name).toBe('paragraph');
+      expect(node.firstChild?.attrs.id).toBe('first');
+      editor.commands.setTextSelection(7);
+      editor.commands.keyboardShortcut('Enter');
+      expect(editor.state.doc.firstChild?.childCount).toBe(2);
+      expect(editor.state.doc.firstChild?.lastChild?.type.name).toBe(
+        'paragraph'
+      );
+    } finally {
+      editor.destroy();
+    }
+  }
+});
 
 it('restores a personal toggle preference in both modes without changing the document', async () => {
   const saved = new Map<string, Metadata>();
@@ -132,9 +234,18 @@ it('restores a personal toggle preference in both modes without changing the doc
 
   await reloadPreferences();
   const view = render(
-    asUser('reader-a', <ToggleRenderer node={toggle} keyPrefix={null} />)
+    asUser(
+      'reader-a',
+      <ToggleRenderer
+        node={{ ...toggle, attrs: { ...toggle.attrs, headingLevel: 2 } }}
+        keyPrefix={null}
+      />
+    )
   );
   const details = screen.getByText('Summary').closest('details')!;
+  expect(
+    details.querySelector('[role="heading"][aria-level="2"]')?.textContent
+  ).toBe('Summary');
   await waitFor(() => expect(details.open).toBe(false));
 
   view.rerender(
@@ -149,9 +260,12 @@ it('restores a personal toggle preference in both modes without changing the doc
 
   await reloadPreferences();
   const reopened = render(
-    asUser('reader-b', <EditableToggle onUpdate={onUpdate} />)
+    asUser('reader-b', <EditableToggle onUpdate={onUpdate} headingLevel={2} />)
   );
   await screen.findByRole('button', { name: 'Expand' });
+  expect((await screen.findByRole('heading', { level: 2 })).textContent).toBe(
+    'Summary'
+  );
   act(() => revealEditorToggles(screen.getByText('Nested content')));
   await screen.findByRole('button', { name: 'Collapse' });
   await waitFor(() =>
