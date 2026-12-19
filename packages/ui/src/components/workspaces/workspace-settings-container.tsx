@@ -2,6 +2,7 @@ import { eq, useLiveQuery } from '@tanstack/react-db';
 import { toast } from 'sonner';
 
 import { collections } from '@colanode/ui/collections';
+import { WorkspaceAgentKeys } from '@colanode/ui/components/accounts/agent-keys';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { Link } from '@colanode/ui/components/ui/link';
 import { Separator } from '@colanode/ui/components/ui/separator';
@@ -86,7 +87,10 @@ export const WorkspaceSettingsContainer = () => {
           </Link>
         )}
         {(workspace.role === 'owner' || workspace.role === 'admin') && (
-          <WorkspaceSpaceCreationPolicy key={workspace.userId} />
+          <div className="space-y-6">
+            <WorkspaceSpaceCreationPolicy key={workspace.userId} />
+            <WorkspaceAgentKeys key={workspace.userId} />
+          </div>
         )}
         <WorkspaceCloud />
         {(workspace.role === 'owner' || workspace.role === 'admin') && (

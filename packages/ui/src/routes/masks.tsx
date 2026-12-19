@@ -170,6 +170,15 @@ export const integrationsRouteMask = createRouteMask({
   }),
 });
 
+export const serverAdministrationRouteMask = createRouteMask({
+  routeTree,
+  from: '/workspace/$userId/server-administration',
+  to: '/$workspaceId/server-administration',
+  params: (ctx) => ({
+    workspaceId:
+      collections.workspaces.get(ctx.userId)?.workspaceId ?? 'unknown',
+  }),
+});
 export const routeMasks = [
   integrationsRouteMask,
   workspaceRouteMask,
@@ -182,6 +191,7 @@ export const routeMasks = [
   workspaceUploadsRouteMask,
   workspaceDownloadsRouteMask,
   accountSettingsRouteMask,
+  serverAdministrationRouteMask,
   accountLogoutRouteMask,
   appAppearanceRouteMask,
   infoRouteMask,

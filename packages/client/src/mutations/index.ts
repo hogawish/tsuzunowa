@@ -3,6 +3,8 @@ export * from './accounts/account-password-change';
 export * from './accounts/page-invitation-accept';
 export * from './accounts/account-update';
 export * from './accounts/workspace-creation-grant';
+export * from './accounts/agent-key';
+export * from './accounts/account-approval';
 export * from './auth/email-login';
 export * from './auth/email-password-reset-complete';
 export * from './auth/email-password-reset-init';

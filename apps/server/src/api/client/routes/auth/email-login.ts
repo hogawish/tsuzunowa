@@ -58,7 +58,11 @@ export const emailLoginRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      if (account.status === AccountStatus.Unverified) {
+      if (
+        account.status === AccountStatus.Unverified ||
+        (config.account.verificationType === 'manual' &&
+          account.status !== AccountStatus.Active)
+      ) {
         if (config.account.verificationType === 'email') {
           const output = await buildLoginVerifyOutput(account);
           return output;
