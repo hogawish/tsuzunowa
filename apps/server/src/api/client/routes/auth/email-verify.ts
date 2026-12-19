@@ -12,6 +12,7 @@ import {
   buildLoginSuccessOutput,
   verifyOtpCode,
 } from '@colanode/server/lib/accounts';
+import { config } from '@colanode/server/lib/config';
 
 export const emailVerifyRoute: FastifyPluginCallbackZod = (
   instance,
@@ -31,6 +32,12 @@ export const emailVerifyRoute: FastifyPluginCallbackZod = (
       },
     },
     handler: async (request, reply) => {
+      if (config.account.verificationType === 'manual') {
+        return reply.code(400).send({
+          code: ApiErrorCode.AccountPendingVerification,
+          message: 'Manual account approval is required.',
+        });
+      }
       const input = request.body;
       const accountId = await verifyOtpCode(input.id, input.otp);
 
@@ -59,6 +66,12 @@ export const emailVerifyRoute: FastifyPluginCallbackZod = (
       }
 
       const output = await buildLoginSuccessOutput(account, request.client);
+      if (!output)
+        return reply.code(400).send({
+          code: ApiErrorCode.AccountPendingVerification,
+          message:
+            'Account is not verified yet. Contact your administrator to verify your account.',
+        });
       return output;
     },
   });

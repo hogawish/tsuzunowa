@@ -13,6 +13,7 @@ import {
   generatePasswordHash,
   verifyOtpCode,
 } from '@colanode/server/lib/accounts';
+import { config } from '@colanode/server/lib/config';
 
 export const emailPasswordResetCompleteRoute: FastifyPluginCallbackZod = (
   instance,
@@ -48,7 +49,8 @@ export const emailPasswordResetCompleteRoute: FastifyPluginCallbackZod = (
         .where('id', '=', accountId)
         .executeTakeFirst();
 
-      if (!account) {
+      const manual = config.account.verificationType === 'manual';
+      if (!account || (manual && account.status === AccountStatus.Pending)) {
         return reply.code(400).send({
           code: ApiErrorCode.AccountOtpInvalid,
           message: 'Invalid or expired code. Please request a new code.',
@@ -61,10 +63,11 @@ export const emailPasswordResetCompleteRoute: FastifyPluginCallbackZod = (
         .returningAll()
         .set({
           password,
-          status: AccountStatus.Active,
+          ...(manual ? {} : { status: AccountStatus.Active }),
           updated_at: new Date(),
         })
         .where('id', '=', accountId)
+        .$if(manual, (q) => q.where('status', '!=', AccountStatus.Pending))
         .executeTakeFirst();
 
       if (!updatedAccount) {

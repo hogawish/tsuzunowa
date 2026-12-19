@@ -344,6 +344,14 @@ function shortStem(path: string) {
     : base.replace(/ [a-f\d]{32}$/i, '');
 }
 
+// Notion may export only the _all CSV while keeping the database ID in
+// its subpage folder. Keep the ID as stronger ownership evidence.
+export function notionCsvFolderStem(path: string) {
+  const full = stem(path);
+  const base = full.replace(/_all$/i, '');
+  return /\.csv$/i.test(path) && notionId(base) ? base : full;
+}
+
 export function selectRowBodies<T extends Item>(
   items: ReadonlyMap<string, T>,
   csvTables: CsvTable<T>[],
@@ -422,6 +430,16 @@ export function selectRowBodies<T extends Item>(
   const inferred = new Map<T, Claim<T>>();
   for (const table of csvTables) {
     const { path, database, rows } = table;
+    const full = stem(path);
+    const alternate = notionCsvFolderStem(path);
+    const databaseId = notionId(alternate);
+    const useAlternate =
+      alternate !== full &&
+      !!databaseId &&
+      csvById.get(databaseId) === table &&
+      (!folders.exact.has(alternate) ||
+        folders.exact.get(alternate) === database);
+    const short = shortStem(path);
     const columns = rows[0]?.values ?? [];
     const bodyColumn = columns.indexOf('Body page');
     const companion = database.collections?.find(
@@ -440,18 +458,25 @@ export function selectRowBodies<T extends Item>(
     }
     for (const row of rows.slice(1)) {
       const name = normalized(row.values[0]);
-      const inFolder = folderBodies.get(stem(path) + '/\0' + name);
-      const folderBody = inFolder?.length === 1 ? inFolder[0] : undefined;
+      const direct = folderBodies.get(full + '/\0' + name) ?? [];
+      const alternateBodies = useAlternate
+        ? folderBodies.get(alternate + '/\0' + name)
+        : undefined;
+      const inFolder = alternateBodies
+        ? [...new Set([...direct, ...alternateBodies])]
+        : direct;
+      const folderBody = inFolder.length === 1 ? inFolder[0] : undefined;
+      if (inFolder.length > 1 && alternateBodies?.length)
+        for (const body of inFolder) contested.add(body);
       const namedRows = named.get(name);
       const companionRow =
         companion && name && names.get(name) === 1 && namedRows?.length === 1
           ? namedRows[0]
           : undefined;
       const explicit = row.values[bodyColumn];
-      const short = shortStem(path);
       if (
         !explicit &&
-        !inFolder &&
+        !inFolder.length &&
         !namedRows &&
         name &&
         names.get(name) === 1 &&

@@ -8,7 +8,14 @@ import test from 'node:test';
 
 import { withCheckpoint } from './checkpoint';
 import type { ApplyProgress } from './transfer';
-import { applyPlan, withClient } from './transfer';
+import {
+  applyPlan,
+  oversizedAttachments,
+  attempt,
+  HttpError,
+  transient,
+  withClient,
+} from './transfer';
 
 const target = {
   apiUrl: 'http://127.0.0.1:9876',
@@ -108,7 +115,7 @@ test('config discovery works before login on direct and prefixed servers', async
   }
 });
 
-test('document updates are sent in batches and keep their order', async (t) => {
+test('document updates are batched and retry the same ordered updates', async (t) => {
   const env = process.env;
   process.env = { ...env, TSUZUNOWA_MIGRATION_TOKEN: 'fixture-session' };
   const temporary = await mkdtemp(
@@ -140,6 +147,7 @@ test('document updates are sent in batches and keep their order', async (t) => {
           mutations: { id: string; data: { updateId: string } }[];
         };
         batches.push(body.mutations.map((mutation) => mutation.data.updateId));
+        if (batches.length === 2) return new Response(null, { status: 503 });
         return Response.json({
           results: body.mutations.map((mutation) => ({
             id: mutation.id,
@@ -177,13 +185,27 @@ test('document updates are sent in batches and keep their order', async (t) => {
     }
 
     const operations = await withClient(target, true, (client) =>
-      applyPlan(db, client, new Map(), 3, () => false)
+      applyPlan(
+        db,
+        client,
+        new Map(),
+        3,
+        () => false,
+        Infinity,
+        false,
+        4,
+        undefined,
+        30_000,
+        Date.now,
+        [0]
+      )
     );
 
     assert.equal(operations, 7);
-    // Three requests instead of seven, with every position still in sequence.
+    // Three distinct batches, replaying the second without advancing its cursor.
     assert.deepEqual(batches, [
       ['update0', 'update1', 'update2'],
+      ['update3', 'update4', 'update5'],
       ['update3', 'update4', 'update5'],
       ['update6'],
     ]);
@@ -268,6 +290,7 @@ test('apply says where it is and how long it waited on the server', async (t) =>
         () => false,
         undefined,
         false,
+        4,
         (state) => reports.push(state),
         0
       )
@@ -526,4 +549,572 @@ test('attachment upload resumes from its persisted intent and server offset', as
       assert.deepEqual(seen, []);
     });
   }
+});
+
+test('a refused node keeps the ones the server took before it', async (t) => {
+  const env = process.env;
+  process.env = { ...env, TSUZUNOWA_MIGRATION_TOKEN: 'fixture-session' };
+  const temporary = await mkdtemp(
+    join(tmpdir(), 'tsuzunowa-notion-bulk-refused-')
+  );
+  t.after(async () => {
+    process.env = env;
+    await rm(temporary, { recursive: true, force: true });
+  });
+
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (input: URL, options: RequestInit) => {
+      const path = input.pathname;
+      if (path === '/config')
+        return Response.json({ ...config, pathPrefix: null });
+      if (path.endsWith('/workspaces/' + target.workspaceId + '/'))
+        return Response.json({
+          id: target.workspaceId,
+          user: { id: target.userId },
+        });
+      if (path.endsWith('/page-shares/' + target.parentId))
+        return Response.json({ canEdit: true });
+      if (path.endsWith('/mutations/')) {
+        const body = JSON.parse(String(options.body)) as {
+          mutations: { id: string }[];
+        };
+        // The third one is refused; the two before it were created.
+        return Response.json({
+          results: body.mutations.map((mutation, index) => ({
+            id: mutation.id,
+            status: index === 2 ? 400 : 200,
+          })),
+        });
+      }
+      return new Response(null, { status: 204 });
+    }
+  );
+
+  await withCheckpoint(temporary, async (db) => {
+    const insert = db.prepare(
+      'INSERT INTO nodes (id,path,parent_id,attrs) VALUES (?,?,?,?)'
+    );
+    for (const name of ['first', 'second', 'third', 'fourth'])
+      insert.run(
+        name,
+        name + '.html',
+        target.parentId,
+        JSON.stringify({ type: 'page', name, parentId: target.parentId })
+      );
+
+    await assert.rejects(
+      withClient(target, true, (client) =>
+        applyPlan(db, client, new Map(), 25, () => false)
+      ),
+      /Could not create third\.html \(status 400\)/
+    );
+
+    // The batch is one commit, so the two the server took are recorded and a
+    // resume starts at the one it refused, not back at the beginning.
+    const sent = db
+      .prepare('SELECT id FROM nodes WHERE created=1 ORDER BY rowid')
+      .all() as { id: string }[];
+    assert.deepEqual(
+      sent.map((row) => row.id),
+      ['first', 'second']
+    );
+  });
+});
+
+/** Serves a workspace with `count` one-byte attachments waiting to go up. */
+const attachmentFixture = (
+  t: { mock: { method: typeof import('node:test').mock.method } },
+  count: number,
+  hold: (id: string) => Promise<void> = async () => {}
+) => {
+  const workspace = '/client/v1/workspaces/' + target.workspaceId;
+  const content = Buffer.from('x');
+  const ids = Array.from({ length: count }, (_, index) => 'file' + index);
+  const refused = new Set<string>();
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (input: URL, options: RequestInit) => {
+      const path = input.pathname;
+      const method = options.method ?? 'GET';
+      if (path === '/config')
+        return Response.json({ ...config, pathPrefix: null });
+      if (path === workspace + '/')
+        return Response.json({
+          id: target.workspaceId,
+          user: { id: target.userId },
+        });
+      if (path === workspace + '/page-shares/' + target.parentId)
+        return Response.json({ canEdit: true });
+      const id = /\/files\/([^/]+)/.exec(path)?.[1];
+      if (id === undefined) return new Response(null, { status: 204 });
+      if (refused.has(id)) return new Response(null, { status: 403 });
+      if (method === 'POST') {
+        await hold(id);
+        return new Response(null, {
+          status: 201,
+          headers: { location: workspace + '/files/' + id + '/tus/upload' },
+        });
+      }
+      if (method === 'PATCH')
+        return new Response(null, {
+          status: 204,
+          headers: { 'upload-offset': '1' },
+        });
+      return new Response(content);
+    }
+  );
+  return {
+    ids,
+    refuse: (id: string) => refused.add(id),
+    plant: (db: import('node:sqlite').DatabaseSync) => {
+      const insert = db.prepare(
+        'INSERT INTO files (id,owner,path,size,location,hash) VALUES (?,?,?,?,NULL,NULL)'
+      );
+      for (const id of ids) insert.run(id, 'ownerid', id + '.png', 1);
+      return new Map(
+        ids.map((id) => [
+          id + '.png',
+          { size: 1, stream: async () => Readable.from([content]) },
+        ])
+      );
+    },
+  };
+};
+
+const withTemporary = async (t: {
+  after: (f: () => Promise<void> | void) => void;
+}) => {
+  const env = process.env;
+  process.env = { ...env, TSUZUNOWA_MIGRATION_TOKEN: 'fixture-session' };
+  const temporary = await mkdtemp(
+    join(tmpdir(), 'tsuzunowa-notion-bulk-parallel-')
+  );
+  t.after(async () => {
+    process.env = env;
+    await rm(temporary, { recursive: true, force: true });
+  });
+  return temporary;
+};
+
+test('attachments go up side by side, up to the number asked for', async (t) => {
+  const temporary = await withTemporary(t);
+  let inFlight = 0;
+  let busiest = 0;
+  const waiting: (() => void)[] = [];
+  const fixture = attachmentFixture(t, 9, async () => {
+    inFlight++;
+    busiest = Math.max(busiest, inFlight);
+    // Hold every arrival until four of them are waiting together. A run
+    // that sends one at a time never gathers four, so each is let go after
+    // a moment instead and the test reports busiest as 1 rather than hanging.
+    await new Promise<void>((go) => {
+      waiting.push(go);
+      if (waiting.length >= 4) {
+        for (const release of waiting.splice(0)) release();
+        return;
+      }
+      setTimeout(() => {
+        const index = waiting.indexOf(go);
+        if (index >= 0) waiting.splice(index, 1);
+        go();
+      }, 50);
+    });
+    inFlight--;
+  });
+
+  await withCheckpoint(temporary, async (db) => {
+    const archive = fixture.plant(db);
+    const operations = await withClient(target, true, (client) =>
+      applyPlan(db, client, archive, 25, () => false, undefined, false, 4)
+    );
+    assert.equal(operations, 9);
+    assert.equal(busiest, 4);
+    const left = db
+      .prepare('SELECT count(*) pending FROM files WHERE hash IS NULL')
+      .get() as { pending: number };
+    assert.equal(left.pending, 0);
+  });
+});
+
+test('one at a time is still available, and still means one', async (t) => {
+  const temporary = await withTemporary(t);
+  let inFlight = 0;
+  let busiest = 0;
+  const fixture = attachmentFixture(t, 4, async () => {
+    inFlight++;
+    busiest = Math.max(busiest, inFlight);
+    await new Promise((go) => setImmediate(go));
+    inFlight--;
+  });
+
+  await withCheckpoint(temporary, async (db) => {
+    const archive = fixture.plant(db);
+    const operations = await withClient(target, true, (client) =>
+      applyPlan(db, client, archive, 25, () => false, undefined, false, 1)
+    );
+    assert.equal(operations, 4);
+    assert.equal(busiest, 1);
+  });
+});
+
+test('parallel attachments reserve the operation budget and resume the remaining files', async (t) => {
+  const temporary = await withTemporary(t);
+  let uploads = 0;
+  const fixture = attachmentFixture(t, 5, async () => {
+    uploads++;
+    await new Promise((go) => setImmediate(go));
+  });
+  await withCheckpoint(temporary, async (db) => {
+    const archive = fixture.plant(db);
+    const apply = (limit: number) =>
+      withClient(target, true, (client) =>
+        applyPlan(db, client, archive, 25, () => false, limit, false, 4)
+      );
+    assert.equal(await apply(1), 1);
+    assert.equal(uploads, 1);
+    assert.equal(await apply(2), 2);
+    assert.equal(uploads, 3);
+    assert.equal(await apply(10), 2);
+    assert.equal(await apply(10), 0);
+    assert.equal(uploads, 5);
+  });
+});
+
+test('one refused attachment lets the rest finish before it is raised', async (t) => {
+  const temporary = await withTemporary(t);
+  const fixture = attachmentFixture(t, 4);
+  fixture.refuse('file1');
+
+  await withCheckpoint(temporary, async (db) => {
+    const archive = fixture.plant(db);
+    await assert.rejects(
+      withClient(target, true, (client) =>
+        applyPlan(db, client, archive, 25, () => false, undefined, false, 4)
+      )
+    );
+    // The three the server took are written down, so a resume asks only for
+    // the one it refused instead of sending all four again.
+    const left = db
+      .prepare('SELECT id FROM files WHERE hash IS NULL')
+      .all() as { id: string }[];
+    assert.deepEqual(
+      left.map((row) => row.id),
+      ['file1']
+    );
+  });
+});
+
+/** Answers the calls that come before any work, then defers to `rest`. */
+const serveOpening = (
+  path: string,
+  rest: () => Response | Promise<Response>
+) => {
+  if (path === '/config') return Response.json({ ...config, pathPrefix: null });
+  if (path.endsWith('/workspaces/' + target.workspaceId + '/'))
+    return Response.json({
+      id: target.workspaceId,
+      user: { id: target.userId },
+    });
+  if (path.endsWith('/page-shares/' + target.parentId))
+    return Response.json({ canEdit: true });
+  return rest();
+};
+
+test('a batch the server could not answer is sent again', async (t) => {
+  const temporary = await withTemporary(t);
+  let batches = 0;
+  let firstPayload: string | undefined;
+  t.mock.method(globalThis, 'fetch', async (input: URL, options: RequestInit) =>
+    serveOpening(input.pathname, () => {
+      if (!input.pathname.endsWith('/mutations/'))
+        return new Response(null, { status: 204 });
+      batches++;
+      // The first answer is the server being unavailable, not a refusal.
+      if (batches === 1) {
+        firstPayload = String(options.body);
+        return new Response(null, { status: 503 });
+      }
+      assert.equal(String(options.body), firstPayload);
+      const body = JSON.parse(String(options.body)) as {
+        mutations: { id: string }[];
+      };
+      return Response.json({
+        results: body.mutations.map((mutation) => ({
+          id: mutation.id,
+          status: 200,
+        })),
+      });
+    })
+  );
+
+  await withCheckpoint(temporary, async (db) => {
+    const insert = db.prepare(
+      'INSERT INTO nodes (id,path,parent_id,attrs) VALUES (?,?,?,?)'
+    );
+    for (const name of ['first', 'second'])
+      insert.run(
+        name,
+        name + '.html',
+        target.parentId,
+        JSON.stringify({ type: 'page', name, parentId: target.parentId })
+      );
+
+    const done = await withClient(target, true, (client) =>
+      // eslint-disable-next-line @typescript-eslint/no-unsafe-argument
+      applyPlan(
+        db,
+        client,
+        new Map(),
+        25,
+        () => false,
+        Infinity,
+        false,
+        4,
+        undefined,
+        30_000,
+        Date.now,
+        [0, 0]
+      )
+    );
+
+    assert.equal(batches, 2, 'the batch should have been sent twice');
+    assert.equal(done, 2);
+    const left = db
+      .prepare('SELECT count(*) pending FROM nodes WHERE created=0')
+      .get() as { pending: number };
+    assert.equal(left.pending, 0);
+  });
+});
+
+for (const status of [400, 429]) {
+  test(
+    'a batch refused with HTTP ' + status + ' is not sent again',
+    async (t) => {
+      const temporary = await withTemporary(t);
+      let batches = 0;
+      t.mock.method(globalThis, 'fetch', async (input: URL) =>
+        serveOpening(input.pathname, () => {
+          if (!input.pathname.endsWith('/mutations/'))
+            return new Response(null, { status: 204 });
+          batches++;
+          return new Response(null, {
+            status,
+            headers: { 'retry-after': '3600' },
+          });
+        })
+      );
+
+      await withCheckpoint(temporary, async (db) => {
+        db.prepare(
+          'INSERT INTO nodes (id,path,parent_id,attrs) VALUES (?,?,?,?)'
+        ).run(
+          'only',
+          'only.html',
+          target.parentId,
+          JSON.stringify({
+            type: 'page',
+            name: 'only',
+            parentId: target.parentId,
+          })
+        );
+
+        await assert.rejects(
+          withClient(target, true, (client) =>
+            applyPlan(
+              db,
+              client,
+              new Map(),
+              25,
+              () => false,
+              Infinity,
+              false,
+              4,
+              undefined,
+              30_000,
+              Date.now,
+              [0, 0]
+            )
+          ),
+          new RegExp('HTTP ' + status)
+        );
+        // Waiting and asking again would not change the answer.
+        assert.equal(batches, 1);
+      });
+    }
+  );
+}
+
+test('retries known transport failures without treating arbitrary type errors as transient', async () => {
+  assert.equal(transient(new TypeError('Invalid local input')), false);
+  assert.equal(transient(new HttpError('Rate limited', 429)), false);
+  let attempts = 0;
+  const result = await attempt('a test request', [0], async () => {
+    if (++attempts === 1)
+      throw new TypeError('fetch failed', {
+        cause: Object.assign(new Error('socket closed'), {
+          code: 'ECONNRESET',
+        }),
+      });
+    return 'ok';
+  });
+  assert.equal(result, 'ok');
+  assert.equal(attempts, 2);
+  attempts = 0;
+  await assert.rejects(
+    attempt(
+      'a stopped request',
+      [0],
+      async () => {
+        attempts++;
+        throw new HttpError('Unavailable', 503);
+      },
+      () => true
+    ),
+    /Unavailable/
+  );
+  assert.equal(attempts, 1);
+  attempts = 0;
+  await assert.rejects(
+    attempt('an unavailable request', [0, 0], async () => {
+      attempts++;
+      throw new HttpError('Unavailable', 503);
+    }),
+    /Unavailable/
+  );
+  assert.equal(attempts, 3);
+});
+
+test('an attachment cut off mid-flight is resumed, not started over', async (t) => {
+  const temporary = await withTemporary(t);
+  const workspace = '/client/v1/workspaces/' + target.workspaceId;
+  const content = Buffer.from('xyz');
+  let posts = 0;
+  let patches = 0;
+  let heads = 0;
+  let stored = Buffer.alloc(0);
+  let reads = 0;
+
+  t.mock.method(globalThis, 'fetch', async (input: URL, options: RequestInit) =>
+    serveOpening(input.pathname, () => {
+      const method = options.method ?? 'GET';
+      if (method === 'POST') {
+        posts++;
+        return new Response(null, {
+          status: 201,
+          headers: { location: workspace + '/files/one/tus/upload' },
+        });
+      }
+      if (method === 'PATCH') {
+        patches++;
+        assert.equal(
+          new Headers(options.headers).get('upload-offset'),
+          String(stored.length)
+        );
+        assert(options.body instanceof Uint8Array);
+        assert.deepEqual(
+          Buffer.from(options.body),
+          content.subarray(stored.length)
+        );
+        if (patches === 1) {
+          stored = content.subarray(0, 1);
+          return new Response(null, { status: 502 });
+        }
+        stored = Buffer.concat([stored, options.body]);
+        return new Response(null, {
+          status: 204,
+          headers: { 'upload-offset': String(stored.length) },
+        });
+      }
+      if (method === 'HEAD') {
+        heads++;
+        return new Response(null, {
+          status: 200,
+          headers: {
+            'upload-offset': String(stored.length),
+            'tus-resumable': '1.0.0',
+          },
+        });
+      }
+      reads++;
+      if (stored.length !== content.length)
+        return new Response(null, { status: 404 });
+      if (reads === 2) return new Response(null, { status: 503 });
+      return new Response(stored);
+    })
+  );
+
+  await withCheckpoint(temporary, async (db) => {
+    db.prepare(
+      'INSERT INTO files (id,owner,path,size,location,hash) VALUES (?,?,?,?,NULL,NULL)'
+    ).run('one', 'ownerid', 'one.png', content.length);
+    const archive = new Map([
+      [
+        'one.png',
+        { size: content.length, stream: async () => Readable.from([content]) },
+      ],
+    ]);
+
+    await withClient(target, true, (client) =>
+      applyPlan(
+        db,
+        client,
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        archive as any,
+        25,
+        () => false,
+        Infinity,
+        false,
+        4,
+        undefined,
+        30_000,
+        Date.now,
+        [0, 0]
+      )
+    );
+
+    // One creation, not two: the second try read the row again, found where
+    // the server had put the upload, and asked it how far it had got.
+    assert.equal(posts, 1);
+    assert.equal(heads, 1);
+    assert.equal(patches, 2);
+    const row = db.prepare('SELECT hash FROM files WHERE id=?').get('one') as {
+      hash: string | null;
+    };
+    assert.equal(row.hash, createHash('sha256').update(content).digest('hex'));
+    assert.deepEqual(stored, content);
+    assert.equal(reads, 3);
+  });
+});
+
+test('the attachments a workspace is too small to hold are found before any are sent', async (t) => {
+  const temporary = await withTemporary(t);
+  await withCheckpoint(temporary, async (db) => {
+    const insert = db.prepare(
+      'INSERT INTO files (id,owner,path,size,location,hash) VALUES (?,?,?,?,NULL,NULL)'
+    );
+    insert.run('small', 'ownerid', 'small.png', 1_000);
+    insert.run('exact', 'ownerid', 'exact.png', 500 * 1024 * 1024);
+    insert.run('over', 'ownerid', 'over.psd', 900 * 1024 * 1024);
+    insert.run('huge', 'ownerid', 'huge.7z', 4_254_719_055);
+    insert.run('complete', 'ownerid', 'finished.7z', 5_000_000_000);
+    db.prepare('UPDATE files SET hash=? WHERE id=?').run(
+      'already-uploaded',
+      'complete'
+    );
+
+    // A workspace that caps one file at 500 MiB.
+    const refused = oversizedAttachments(db, BigInt(500 * 1024 * 1024));
+    assert.deepEqual(
+      refused.map((row) => row.path),
+      ['huge.7z', 'over.psd'],
+      'largest first, and the one exactly at the cap is allowed'
+    );
+
+    // A workspace that caps nothing refuses nothing, however large the file.
+    assert.deepEqual(oversizedAttachments(db, undefined), []);
+    assert.equal(oversizedAttachments(db, 0n).length, 4);
+  });
 });

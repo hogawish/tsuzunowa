@@ -162,6 +162,63 @@ test('API and plugin migrations read, save and verify Notion columns in order', 
   }
 });
 
+test('API and both connector Markdown formats save and verify toggle headings with nested content and rewritten links', async (t) => {
+  const outer = 'a'.repeat(32);
+  const inner = 'b'.repeat(32);
+  const children = new Map([
+    [root, [
+      { ...block('heading_1', { rich_text: [text('Outer')], is_toggleable: true }, outer), has_children: true },
+      block('paragraph', { rich_text: [text('After')] }),
+    ]],
+    [outer, [
+      block('paragraph', { rich_text: [text('Body', notion(root))] }),
+      { ...block('heading_3', { rich_text: [text('Inner')], is_toggleable: true }, inner), has_children: true },
+    ]],
+    [inner, [block('paragraph', { rich_text: [text('Nested')] })]],
+  ]);
+  const api = createNotionReader('fixture', {
+    async request(input) {
+      const { pathname } = new URL(input);
+      if (pathname === '/v1/pages/' + root)
+        return json({ object: 'page', id: root, url: notion(root), properties: { title: { type: 'title', title: [text('Toggles')] } } });
+      const [, , kind, id, action] = pathname.split('/');
+      assert(kind === 'blocks' && action === 'children' && children.has(id));
+      return json({ results: children.get(id), has_more: false });
+    },
+  });
+  const plugin = (markdown) => createPluginReader({ pages: [{
+    url: notion(root), title: 'Toggles', children: [], differences: [], markdown,
+  }] });
+  const legacy = plugin('# Outer {toggle="true"}\n\t[Body](' + notion(root) + ')\n\t### Inner {toggle="true"}\n\t\tNested\n\nAfter');
+  const current = plugin('<toggle heading="h1">\nOuter\n\n[Body](' + notion(root) + ')\n\n<toggle heading="h3">\nInner\n\nNested\n</toggle>\n</toggle>\n\nAfter');
+  for (const [mode, reader] of [['api', api], ['plugin', legacy], ['plugin', current]]) {
+    const output = await fixtureDirectory(t);
+    const { bridge, pages, counters } = bridgeFixture();
+    const plan = await planMigration({ output, root, target, mode, readPage: reader });
+    assert.deepEqual(plan.differences, {});
+    assert.equal(plan.insideLinks, 1);
+    await transfer({ output, root, target, bridge, apply: true });
+    await transfer({ output, root, target, bridge });
+    const stored = pages.values().next().value;
+    const sorted = (parentId) => Object.values(stored.document.content.blocks)
+      .filter((part) => part.parentId === parentId)
+      .sort((a, b) => a.index < b.index ? -1 : 1);
+    const [heading, after] = sorted(stored.page.id);
+    assert.equal(heading.type, 'toggle');
+    assert.equal(heading.attrs.headingLevel, 1);
+    assert.equal(after.content[0].text, 'After');
+    const [summary, body, nested] = sorted(heading.id);
+    assert.equal(summary.type, 'paragraph');
+    assert.equal(summary.content[0].text, 'Outer');
+    assert.equal(body.content[0].marks[0].attrs.href, target.webUrl + '/' + target.workspaceId + '/' + stored.page.id);
+    assert.equal(nested.attrs.headingLevel, 3);
+    assert.deepEqual(sorted(nested.id).map((block) => block.content[0].text), ['Inner', 'Nested']);
+    const before = counters();
+    await transfer({ output, root, target, bridge, apply: true });
+    assert.deepEqual(counters(), before);
+  }
+});
+
 test('current Notion connector Markdown preserves columns and a native child inside the first column', async (t) => {
   const snapshot = { pages: [
     { url: notion(root), title: 'Root', children: [notion(child)], differences: [],
@@ -424,6 +481,58 @@ test('actual Notion MCP state uses property names and retains board rules', asyn
   assert.deepEqual(page.details, [{ code: 'view-group', setting: 'secondary group', view: 'Status board' }]);
   snapshot.pages[0].databases[0].mcp.rows.has_more = true;
   assert.throws(() => createPluginReader(snapshot), /complete row list/);
+});
+
+test('current MCP status groups, text fields, JSON tags and inline marks survive planning', async (t) => {
+  const output = await fixtureDirectory(t);
+  const sourceUrl = 'collection://' + 'b'.repeat(32);
+  const snapshot = { pages: [{
+    url: notion(root), title: 'Parent', children: [], differences: [],
+    markdown: 'A <b>bold <i>nested</i></b> and <u>underlined</u> phrase.',
+    databases: [{ url: notion(databaseId), title: 'Tasks', mcp: {
+      dataSource: { url: sourceUrl, schema: {
+        Task: { type: 'title' }, Notes: { type: 'text' },
+        Status: { type: 'status', groups: {
+          complete: [{ name: 'Done', color: 'green' }],
+          to_do: [{ name: 'Ready', color: 'gray' }],
+          in_progress: [{ name: 'Working', color: 'blue' }],
+        } },
+        Tags: { type: 'multi_select', options: [{ name: 'A', color: 'red' }, { name: 'B', color: 'blue' }] },
+      } },
+      views: [{ url: 'view://' + 'e'.repeat(32), state: {
+        name: 'Board', type: 'board', dataSourceUrl: sourceUrl, displayProperties: ['Task', 'Status', 'Notes', 'Tags'],
+        groupBy: { property: 'Status', propertyType: 'status', groupBy: 'option', sort: { type: 'manual' } },
+        advancedFilter: { type: 'property', property: 'Status', propertyType: 'status',
+          operator: 'status_is', value: { type: 'is_option', value: 'Done' } },
+      } }],
+      rows: { has_more: false, results: [{
+        url: notion(outside), Task: 'Example', Status: 'Done', Notes: 'Plain text', Tags: '["A","B"]',
+      }] },
+      recordMarkdown: { [notion(outside)]: 'Example body' },
+    } }],
+  }] };
+  const args = { output, root, target, mode: 'plugin' };
+  const plan = await planMigration({ ...args, readPage: createPluginReader(snapshot) });
+  assert.deepEqual(plan.differences, {});
+  const parent = await readJson(join(output, 'pages', root + '.json'));
+  const nested = parent.body[0].runs.find(({ text }) => text === 'nested');
+  assert.deepEqual(nested.marks, ['bold', 'italic']);
+  assert.deepEqual(parent.body[0].runs.find(({ text }) => text === 'underlined').marks, ['underline']);
+  const database = await readJson(join(output, 'pages', databaseId + '.json'));
+  const fields = Object.fromEntries(Object.values(database.database.settings.fields).map((field) => [field.name, field]));
+  assert.deepEqual(Object.values(fields.Status.options).map(({ name }) => name), ['Ready', 'Working', 'Done']);
+  const done = Object.values(fields.Status.options).find(({ name }) => name === 'Done');
+  const settings = database.database.views[0].settings;
+  assert.equal(settings.groupBy, fields.Status.id);
+  assert.deepEqual(settings.filters[fields.Status.id].value, [done.id]);
+  const row = await readJson(join(output, 'pages', outside + '.json'));
+  assert.equal(row.record[fields.Status.id].value, done.id);
+  assert.equal(row.record[fields.Notes.id].value, 'Plain text');
+  assert.deepEqual(row.record[fields.Tags.id].value, Object.values(fields.Tags.options).map(({ id }) => id));
+
+  snapshot.pages[0].databases[0].mcp.rows.results[0].Tags = '["A",null]';
+  const invalid = await planMigration({ ...args, output: await fixtureDirectory(t), readPage: createPluginReader(snapshot) });
+  assert.equal(invalid.differences['record-field-value'], 1);
 });
 
 test('a different active workspace blocks writes and a definite rejection can be resumed', async (t) => {

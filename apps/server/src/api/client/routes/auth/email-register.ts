@@ -10,13 +10,15 @@ import {
   emailRegisterInputSchema,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
-import { SelectAccount } from '@colanode/server/data/schema';
 import {
   buildLoginSuccessOutput,
   buildLoginVerifyOutput,
   generatePasswordHash,
+  publishMemberNameUpdates,
+  syncAccountMemberNames,
 } from '@colanode/server/lib/accounts';
 import { config } from '@colanode/server/lib/config';
+import { eventBus } from '@colanode/server/lib/event-bus';
 import { isAuthEmailRateLimited } from '@colanode/server/lib/rate-limits';
 
 export const emailRegisterRoute: FastifyPluginCallbackZod = (
@@ -47,42 +49,14 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      const existingAccount = await database
-        .selectFrom('accounts')
-        .selectAll()
-        .where('email', '=', email)
-        .executeTakeFirst();
-
       const password = await generatePasswordHash(input.password);
-
-      let account: SelectAccount | null | undefined = null;
-
       const status =
         config.account.verificationType === 'automatic'
           ? AccountStatus.Active
           : AccountStatus.Unverified;
 
-      if (existingAccount) {
-        if (existingAccount.status !== AccountStatus.Pending) {
-          return reply.code(400).send({
-            code: ApiErrorCode.EmailAlreadyExists,
-            message: 'Email already exists. Login or use another email.',
-          });
-        }
-
-        account = await database
-          .updateTable('accounts')
-          .set({
-            password: password,
-            name: input.name,
-            updated_at: new Date(),
-            status: status,
-          })
-          .where('id', '=', existingAccount.id)
-          .returningAll()
-          .executeTakeFirst();
-      } else {
-        account = await database
+      const result = await database.transaction().execute(async (tx) => {
+        const created = await tx
           .insertInto('accounts')
           .values({
             id: generateId(IdType.Account),
@@ -92,15 +66,40 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
             status: status,
             created_at: new Date(),
           })
+          .onConflict((oc) => oc.column('email').doNothing())
           .returningAll()
           .executeTakeFirst();
-      }
+        if (created) return { account: created, users: [], claimed: false };
 
-      if (!account) {
+        const claimed = await tx
+          .updateTable('accounts')
+          .set({
+            password,
+            name: input.name,
+            updated_at: new Date(),
+            status,
+          })
+          .where('email', '=', email)
+          .where('status', '=', AccountStatus.Pending)
+          .returningAll()
+          .executeTakeFirst();
+        if (!claimed) return null;
+        const users =
+          claimed.status === AccountStatus.Active
+            ? await syncAccountMemberNames(tx, claimed)
+            : [];
+        return { account: claimed, users, claimed: true };
+      });
+      if (!result) {
         return reply.code(400).send({
-          code: ApiErrorCode.AccountCreationFailed,
-          message: 'Failed to create account.',
+          code: ApiErrorCode.EmailAlreadyExists,
+          message: 'Email already exists. Login or use another email.',
         });
+      }
+      const account = result.account;
+      if (result.claimed && account.status === AccountStatus.Active) {
+        eventBus.publish({ type: 'account.updated', accountId: account.id });
+        publishMemberNameUpdates(account.id, result.users);
       }
 
       if (account.status === AccountStatus.Unverified) {
@@ -117,6 +116,12 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
       }
 
       const output = await buildLoginSuccessOutput(account, request.client);
+      if (!output)
+        return reply.code(400).send({
+          code: ApiErrorCode.AccountPendingVerification,
+          message:
+            'Account is not verified yet. Contact your administrator to verify your account.',
+        });
       return output;
     },
   });

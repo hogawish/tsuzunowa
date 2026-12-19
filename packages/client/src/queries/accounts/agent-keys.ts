@@ -1,0 +1,70 @@
+import { z } from 'zod/v4';
+
+export const agentScopeSchema = z.record(z.string(), z.enum(['read', 'write']));
+export const agentKeySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  account_id: z.string(),
+  workspace_id: z.string(),
+  scopes: agentScopeSchema,
+  claimed_at: z.iso.datetime().nullable(),
+  created_at: z.iso.datetime(),
+  expires_at: z.iso.datetime(),
+  revoked_at: z.iso.datetime().nullable(),
+  last_used_at: z.iso.datetime().nullable(),
+});
+export const managementKeySchema = agentKeySchema
+  .omit({ scopes: true, claimed_at: true })
+  .extend({ workspace_id: z.string().nullable() });
+export type ManagementKey = z.infer<typeof managementKeySchema>;
+export type AgentKey = z.infer<typeof agentKeySchema>;
+export const eligibleSpaceSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  write: z.boolean(),
+});
+export const agentEventSchema = z.object({
+  id: z.string(),
+  action: z.string(),
+  actor_account_id: z.string(),
+  created_at: z.iso.datetime(),
+});
+export type AgentKeyAudience =
+  | { audience: 'own' | 'server' }
+  | { audience: 'workspace'; workspaceId: string };
+export const agentKeyPath = (input: AgentKeyAudience) => {
+  if (input.audience === 'workspace')
+    return `v1/workspaces/${encodeURIComponent(input.workspaceId)}/agent-keys`;
+  return input.audience === 'server'
+    ? 'v1/accounts/server-administration/agent-keys'
+    : 'v1/accounts/agent-keys';
+};
+
+export const managementKeyPath = (input: AgentKeyAudience) => {
+  if (input.audience === 'workspace')
+    return `v1/workspaces/${encodeURIComponent(input.workspaceId)}/management-keys`;
+  return input.audience === 'server'
+    ? 'v1/accounts/server-administration/management-keys'
+    : 'v1/accounts/agent-management-keys';
+};
+export type AgentKeysQueryInput = { type: 'agent.keys'; accountId: string } & (
+  | ({ operation: 'list'; after?: string } & AgentKeyAudience)
+  | { operation: 'eligible'; workspaceId: string }
+  | { operation: 'policy'; workspaceId: string }
+  | { operation: 'events'; keyId: string }
+  | ({ operation: 'management' } & AgentKeyAudience)
+  | { operation: 'management-capability'; workspaceId: string }
+);
+export type AgentKeysQueryOutput =
+  | { operation: 'list'; keys: AgentKey[] }
+  | { operation: 'eligible'; spaces: z.infer<typeof eligibleSpaceSchema>[] }
+  | { operation: 'policy'; enabled: boolean }
+  | { operation: 'events'; events: z.infer<typeof agentEventSchema>[] }
+  | { operation: 'management'; keys: ManagementKey[] }
+  | { operation: 'management-capability'; workspace: boolean; server: boolean };
+
+declare module '@colanode/client/queries' {
+  interface QueryMap {
+    'agent.keys': { input: AgentKeysQueryInput; output: AgentKeysQueryOutput };
+  }
+}

@@ -3,6 +3,7 @@ import { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { ReactNodeViewRenderer } from '@tiptap/react';
 
+import { getToggleHeadingLevel, type ToggleHeadingLevel } from '@colanode/core';
 import { defaultClasses } from '@colanode/ui/editor/classes';
 import { ToggleNodeView } from '@colanode/ui/editor/views/toggle';
 
@@ -10,7 +11,7 @@ declare module '@tiptap/core' {
   interface Commands<ReturnType> {
     toggle: {
       /** Wrap the current paragraph into a toggle (first paragraph = summary). */
-      setToggle: () => ReturnType;
+      setToggle: (headingLevel?: ToggleHeadingLevel | null) => ReturnType;
     };
   }
 }
@@ -90,6 +91,22 @@ export const ToggleNode = Node.create({
   // Run our Tab / Shift+Tab / Enter handlers before the generic Tab keymap.
   priority: 1000,
 
+  addAttributes() {
+    return {
+      headingLevel: {
+        default: null,
+        parseHTML: (element) =>
+          getToggleHeadingLevel(
+            Number(element.getAttribute('data-heading-level'))
+          ),
+        renderHTML: (attrs) => {
+          const level = getToggleHeadingLevel(attrs.headingLevel);
+          return level ? { 'data-heading-level': level } : {};
+        },
+      },
+    };
+  },
+
   addStorage() {
     return {
       // The node view subscribes here to be told to open.
@@ -115,9 +132,31 @@ export const ToggleNode = Node.create({
   addCommands() {
     return {
       setToggle:
-        () =>
-        ({ commands }) =>
-          commands.wrapIn(this.name),
+        (headingLevel = null) =>
+        ({ state, tr, dispatch, chain }) => {
+          const { $from, $to } = state.selection;
+          const depth = $from.depth - 1;
+          // Restyle an existing summary without replacing its ID or children.
+          if (
+            depth >= 1 &&
+            $from.sameParent($to) &&
+            $from.node(depth).type.name === this.name &&
+            $from.index(depth) === 0
+          ) {
+            const toggle = $from.node(depth);
+            if (dispatch) {
+              tr.setNodeMarkup($from.before(depth), undefined, {
+                ...toggle.attrs,
+                headingLevel,
+              });
+            }
+            return true;
+          }
+          return chain()
+            .setNode('paragraph')
+            .wrapIn(this.name, { headingLevel })
+            .run();
+        },
     };
   },
 

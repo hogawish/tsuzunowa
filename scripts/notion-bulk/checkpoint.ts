@@ -1,4 +1,5 @@
-import { mkdir, open, unlink } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { mkdir, open, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -26,6 +27,27 @@ export type PlannedFile = {
   upload_started: number;
 };
 
+/** Replace a harvested JSON checkpoint only after the new file is complete. */
+export async function saveHarvestCheckpoint(path: string, value: unknown) {
+  const data = JSON.stringify(value, null, 2);
+  if (data === undefined) throw new Error('Invalid harvest checkpoint.');
+  const temporary = path + '.' + randomUUID() + '.tmp';
+  const file = await open(temporary, 'wx', 0o600);
+  try {
+    try {
+      await file.writeFile(data);
+      await file.sync();
+    } finally {
+      await file.close();
+    }
+    await rename(temporary, path);
+  } finally {
+    await unlink(temporary).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+  }
+}
+
 export async function withCheckpoint<T>(
   directory: string,
   run: (db: DatabaseSync) => Promise<T>
@@ -45,6 +67,11 @@ export async function withCheckpoint<T>(
   try {
     await lock.writeFile(String(process.pid) + '\n');
     db = new DatabaseSync(join(directory, 'migration.sqlite'));
+    // Batch accepted mutations into a single durable WAL commit. Keep plan
+    // identities and upload intents durable before issuing remote writes,
+    // including across an OS crash or power loss.
+    db.exec('PRAGMA journal_mode = WAL');
+    db.exec('PRAGMA synchronous = FULL');
     db.exec(`
       CREATE TABLE IF NOT EXISTS meta (name TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS nodes (
@@ -52,6 +79,10 @@ export async function withCheckpoint<T>(
         attrs TEXT NOT NULL, body TEXT, created INTEGER NOT NULL DEFAULT 0, saved INTEGER NOT NULL DEFAULT 0
       );
       CREATE INDEX IF NOT EXISTS child_nodes ON nodes(parent_id);
+      -- Apply asks for the next unsent nodes over and over. Without this the
+      -- ones already sent are read and skipped every time, so the last batch
+      -- of a million-node run reads the whole table to find nothing.
+      CREATE INDEX IF NOT EXISTS pending_nodes ON nodes(created) WHERE created=0;
       CREATE TABLE IF NOT EXISTS body_updates (
         node_id TEXT NOT NULL, position INTEGER NOT NULL, payload TEXT NOT NULL,
         saved INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (node_id, position)
@@ -62,6 +93,7 @@ export async function withCheckpoint<T>(
         location TEXT, hash TEXT
       );
       CREATE INDEX IF NOT EXISTS node_files ON files(owner);
+      CREATE INDEX IF NOT EXISTS pending_files ON files(hash) WHERE hash IS NULL;
     `);
     // Upgrade successful or interrupted plans from the first preview.
     const { user_version } = db.prepare('PRAGMA user_version').get()!;
@@ -103,6 +135,23 @@ export async function withCheckpoint<T>(
     db?.close();
     await lock.close();
     await unlink(lockPath);
+  }
+}
+
+/**
+ * Writes the rows of one batch under a single commit, so a batch costs one
+ * disk sync instead of one for each row. Never hold this open across an
+ * await: the checkpoint has one connection, and a second writer would sit
+ * inside the first one's transaction.
+ */
+export function commit(db: DatabaseSync, write: () => void) {
+  db.exec('BEGIN');
+  try {
+    write();
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
   }
 }
 

@@ -117,6 +117,63 @@ it('isolates migration Markdown from editor plugins installed on the global mark
     marked.setOptions(previous);
   }
 });
+it('imports toggle headings from HTML and both Notion Markdown formats, preserving children and links', async () => {
+  const plan = previewNotionZip(
+    archive({
+      'HTML.html':
+        '<details><summary><h1><strong>HTML title</strong></h1></summary><p>HTML body</p><details><summary><h2>Nested title</h2></summary><p>Nested body</p></details></details><details><summary>Plain toggle</summary><p>Plain body</p></details>',
+      'Legacy.md':
+        '### Legacy title {toggle="true"}\n\t[Link](HTML.html)\n\t\n\tBody\n\nAfter',
+      'Current.md':
+        '<toggle heading="h2">\n**Current title**\n\nCurrent body\n\n<toggle heading="h3">\nNested title\n\nNested body\n</toggle>\n</toggle>\n\nAfter',
+    })
+  );
+  const html = plan.items.find((item) => item.path === 'HTML.html')!.body;
+  expect(html[0]?.attrs?.headingLevel).toBe(1);
+  expect(html[0]?.content?.[0]?.content?.[0]?.marks?.[0]?.type).toBe('bold');
+  expect(html[0]?.content?.[2]?.attrs?.headingLevel).toBe(2);
+  expect(html[1]?.attrs?.headingLevel).toBeUndefined();
+  const legacy = plan.items.find((item) => item.path === 'Legacy.md')!.body;
+  expect(legacy[0]?.attrs?.headingLevel).toBe(3);
+  expect(JSON.stringify(legacy[0])).toContain('import:HTML.html');
+  expect(legacy[1]?.content?.[0]?.text).toBe('After');
+  const current = plan.items.find((item) => item.path === 'Current.md')!.body;
+  expect(current[0]?.attrs?.headingLevel).toBe(2);
+  expect(current[0]?.content?.[2]?.attrs?.headingLevel).toBe(3);
+  expect(current[1]?.content?.[0]?.text).toBe('After');
+  const inputs: Record<string, unknown>[] = [];
+  Object.defineProperty(window, 'colanode', {
+    configurable: true,
+    value: {
+      executeMutation: vi.fn(async (input: Record<string, unknown>) => {
+        inputs.push(input);
+        return { success: true };
+      }),
+    },
+  });
+  await importNotionPlan(plan, {
+    parentId: 'existing',
+    workspaceId: 'ws',
+    userId: 'user',
+  });
+  const saved = inputs
+    .filter((input) => input.type === 'document.update')
+    .map((input) =>
+      buildEditorContent(
+        input.documentId as string,
+        richTextContentSchema.parse(
+          new YDoc(input.update as string).getObject()
+        )
+      )
+    );
+  expect(saved).toHaveLength(4); // Three imported pages and their wrapper.
+  expect(
+    saved
+      .flatMap((doc) => doc.content ?? [])
+      .filter((node) => node.type === 'toggle')
+      .map((node) => node.attrs?.headingLevel)
+  ).toEqual(expect.arrayContaining([1, 2, 3, undefined]));
+});
 afterEach(() => vi.unstubAllGlobals());
 it('previews hierarchy, quoted multiline CSV, record bodies and exact local images without remote requests', () => {
   const network = vi.fn();
@@ -607,4 +664,92 @@ it('keeps the exported ZIP table row order even when record HTML files occur in 
     )!.id;
   expect(view.manualSort).toBe(true);
   expect(view.manualRowOrder).toEqual([recordId('Bravo'), recordId('Alpha')]);
+});
+
+it.each(['html', 'md'])(
+  'matches _all CSV rows to the ID-bearing subpage folder (%s)',
+  async (extension) => {
+    const database = 'Tasks aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+    const csv = database + '_all.csv';
+    const row = database + '/Alpha bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.' + extension;
+    const plan = previewNotionZip(
+      archive({
+        [csv]: 'Name,Status\nAlpha,Ready\n',
+        [row]:
+          extension === 'html'
+            ? '<div class="page-body"><p>Saved row body</p></div>'
+            : '# Alpha\n\nSaved row body',
+      })
+    );
+    const records = plan.items.filter((item) => item.kind === 'record');
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ path: row, parent: csv });
+    expect(JSON.stringify(records[0]?.body)).toContain('Saved row body');
+    expect(plan.items.filter((item) => item.path === row)).toHaveLength(1);
+
+    const executeMutation = vi.fn(async (_: Record<string, unknown>) => ({
+      success: true,
+      output: {},
+    }));
+    Object.defineProperty(window, 'colanode', {
+      configurable: true,
+      value: { executeMutation },
+    });
+    await importNotionPlan(plan, {
+      parentId: 'existing',
+      workspaceId: 'ws',
+      userId: 'user',
+    });
+    const record = executeMutation.mock.calls
+      .map(([mutation]) => mutation)
+      .find((mutation) =>
+        mutation.type === 'node.create' &&
+        (mutation.attributes as { type: string }).type === 'record'
+      );
+    expect(record).toBeDefined();
+    const update = executeMutation.mock.calls
+      .map(([mutation]) => mutation)
+      .find((mutation) =>
+        mutation.type === 'document.update' &&
+        mutation.documentId === record?.nodeId
+      );
+    expect(update).toBeDefined();
+    expect(JSON.stringify(new YDoc(update!.update as string).getObject()))
+      .toContain('Saved row body');
+  }
+);
+
+it('keeps both candidate bodies when the _all and ID-bearing folders conflict', () => {
+  const database = 'Tasks aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const plan = previewNotionZip(
+    archive({
+      [database + '_all.csv']: 'Name,Status\nAlpha,Ready\n',
+      [database + '/Alpha bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html']:
+        '<p>Original body A</p>',
+      [database + '_all/Alpha cccccccccccccccccccccccccccccccc.html']:
+        '<p>Original body B</p>',
+    })
+  );
+  const record = plan.items.find((item) => item.kind === 'record');
+  expect(record?.body).toEqual([]);
+  expect(plan.items.filter((item) => item.kind === 'page' &&
+    JSON.stringify(item.body).includes('Original body'))).toHaveLength(2);
+});
+
+it('uses a database HTML companion and _all CSV as one database', () => {
+  const database = 'Tasks aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const row = database + '/Alpha bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html';
+  const plan = previewNotionZip(
+    archive({
+      [database + '.html']:
+        '<table class="collection-content"><tr><th>Name</th><th>Status</th></tr>' +
+        '<tr><td>Alpha</td><td>Ready</td></tr></table>',
+      [database + '_all.csv']: 'Name,Status\nAlpha,Ready\n',
+      [row]: '<p>Companion body</p>',
+    })
+  );
+  expect(plan.items.filter((item) => item.kind === 'database')).toHaveLength(1);
+  const record = plan.items.find((item) => item.kind === 'record');
+  expect(record).toMatchObject({ path: row, parent: database + '.html' });
+  expect(JSON.stringify(record?.body)).toContain('Companion body');
 });

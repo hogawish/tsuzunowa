@@ -1,8 +1,10 @@
 import argon2 from '@node-rs/argon2';
+import type { Transaction } from 'kysely';
 import ms from 'ms';
 
 import {
   IdType,
+  AccountStatus,
   UserStatus,
   WorkspaceRole,
   WorkspaceOutput,
@@ -12,8 +14,12 @@ import {
   trimString,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
-import { SelectAccount } from '@colanode/server/data/schema';
+import type {
+  DatabaseSchema,
+  SelectAccount,
+} from '@colanode/server/data/schema';
 import { config } from '@colanode/server/lib/config';
+import { eventBus } from '@colanode/server/lib/event-bus';
 import {
   deleteOtp,
   fetchOtp,
@@ -54,10 +60,38 @@ export const verifyPassword = async (
   return await argon2.verify(hash, password);
 };
 
+// Workspace memberships store a copy of the account name. Keep any
+// workspace-specific custom_name, role, and membership status intact.
+export const syncAccountMemberNames = (
+  tx: Transaction<DatabaseSchema>,
+  account: SelectAccount
+) =>
+  tx
+    .updateTable('users')
+    .set({ name: account.name, updated_at: new Date(), updated_by: account.id })
+    .where('account_id', '=', account.id)
+    .where('name', '!=', account.name)
+    .returning(['id', 'workspace_id'])
+    .execute();
+
+export function publishMemberNameUpdates(
+  accountId: string,
+  users: { id: string; workspace_id: string }[]
+) {
+  for (const user of users) {
+    eventBus.publish({
+      type: 'user.updated',
+      userId: user.id,
+      accountId,
+      workspaceId: user.workspace_id,
+    });
+  }
+}
+
 export function buildLoginSuccessOutput(
   account: SelectAccount,
   client: ClientContext
-): Promise<LoginSuccessOutput>;
+): Promise<LoginSuccessOutput | null>;
 export function buildLoginSuccessOutput(
   account: SelectAccount,
   client: ClientContext,
@@ -68,6 +102,8 @@ export async function buildLoginSuccessOutput(
   client: ClientContext,
   expectedPassword?: string
 ): Promise<LoginSuccessOutput | null> {
+  const manual = config.account.verificationType === 'manual';
+  if (manual && account.status !== AccountStatus.Active) return null;
   const users = await database
     .selectFrom('users')
     .where('account_id', '=', account.id)
@@ -75,6 +111,25 @@ export async function buildLoginSuccessOutput(
     .where('role', '!=', 'none')
     .selectAll()
     .execute();
+
+  // Repair older invited memberships on a successful login, including
+  // invitations whose registration needed separate account verification.
+  if (
+    account.status === AccountStatus.Active &&
+    users.some((user) => user.name !== account.name)
+  ) {
+    const updatedUsers = await database.transaction().execute(async (tx) => {
+      const current = await tx
+        .selectFrom('accounts')
+        .selectAll()
+        .where('id', '=', account.id)
+        .where('status', '=', AccountStatus.Active)
+        .forUpdate()
+        .executeTakeFirst();
+      return current ? syncAccountMemberNames(tx, current) : [];
+    });
+    publishMemberNameUpdates(account.id, updatedUsers);
+  }
 
   const workspaceOutputs: WorkspaceOutput[] = [];
   if (users.length > 0) {
@@ -136,15 +191,21 @@ export async function buildLoginSuccessOutput(
 
   // Device issuance using a verified password must serialize with changes.
   const device =
-    expectedPassword === undefined
+    expectedPassword === undefined && !manual
       ? await insertDevice(database)
       : await database.transaction().execute(async (trx) => {
           const match = await trx
             .selectFrom('accounts')
             .select('id')
             .where('id', '=', account.id)
-            .where('status', '=', account.status)
-            .where('password', '=', expectedPassword)
+            .where(
+              'status',
+              '=',
+              manual ? AccountStatus.Active : account.status
+            )
+            .$if(expectedPassword !== undefined, (q) =>
+              q.where('password', '=', expectedPassword!)
+            )
             .forShare()
             .executeTakeFirst();
           return match ? await insertDevice(trx) : null;

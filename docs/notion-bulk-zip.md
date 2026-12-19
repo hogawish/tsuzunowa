@@ -27,7 +27,23 @@ If the original Notion pages are still reachable, run `harvest` after a first
 `plan` with a read-only `NOTION_TOKEN`. It writes `notion-parents.json` for
 unresolved archive items and `notion-rows.json` for the databases that may
 own their row bodies. Set `parents` and `rows` to those files' absolute
-paths and run `plan` again with a new empty `output`. The API row ID
+paths and run `plan` again with a new empty `output`.
+Harvest retries timeouts, transient HTTP failures and rate limits.
+Harvest writes complete parents periodically and complete databases as
+local JSON checkpoints. Rerun the same harvest to resume after an
+interruption. Previously unreadable items are checked again. To refresh
+successful results after the source has changed, run a new plan and harvest
+in a new empty output directory.
+
+Harvest also follows ancestors hidden in long, folded export paths.
+If Notion identifies a named ancestor omitted from the ZIP and its parent
+chain can be placed, the next plan creates a placeholder page containing
+the original Notion link. The report counts these in
+`notionStandInParents`. Original page contents still require migration
+from the source. Inspect `unresolvedParents`, `notionApiHiddenParents`
+and the harvest files for any remaining differences.
+
+The API row ID
 identifies the HTML body. The importer then pairs it with a CSV row only if
 the comparable columns identify a unique match in both directions. Check
 `rowBodyAssignments.notionApi` and the unresolved row-body differences. Use
@@ -103,13 +119,26 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
   updates planned for each. `blockedDocuments` counts bodies with indivisible
   data, such as a link value that is itself too large. Planning still finishes
   and reports totals when such a body is present. Apply requires a plan with
-  zero blocked bodies.
+  zero blocked bodies. Deep HTML documents preserve their hierarchy within the
+  supported limit. The plan reports the deepest observed nesting and retains
+  other plans when a document exceeds that limit or the parser stack. Review
+  `nestingFailures` for the source paths. Apply remains blocked until those
+  documents can be planned without loss.
   When `maxFileBytes` is set, attachments above that size are listed in
   `oversizedFiles` with their archive paths, names and sizes. Planning
   finishes, those attachments are left out of the upload totals, and each
   reference becomes the attachment's name as text in the imported body. Set
   `maxFileBytes` to your destination's per-file limit to see the list before
   applying.
+- Before **apply** issues migration writes, it reads the effective single-file
+  limit advertised by the workspace. If pending attachments exceed it, apply
+  stops and writes `oversized-attachments.json` with their paths, sizes and
+  owner IDs. Previously checkpointed uploads are excluded. A file exactly at
+  the limit is accepted. Resume the same checkpoint after an administrator
+  adjusts the limit, or deliberately review a fresh plan with `maxFileBytes`
+  in a new output directory. A fresh import allocates new IDs, so use a
+  separate destination if the previous import already created nodes.
+  Older APIs may omit the limit, and total storage limits still apply.
 - **Apply** creates a new root, then creates nodes with IDs allocated during
   planning, uploads the referenced attachments with TUS, and writes the
   page and record bodies. A large body is saved as a series of bounded
@@ -136,7 +165,18 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
   original attachment SHA-256 hashes. Its page count includes the import root
   and the parent review page if one was created.
 
-To pause, press Ctrl+C once and wait for the current operation to finish, or
+By default, up to four attachments are transferred concurrently. Set
+`"uploadConcurrency": 1` in the run configuration for serial uploads, or
+choose a value from 1 to 16 to suit the destination's capacity. The
+operation limit includes uploads already in progress.
+
+During apply, a transient connection failure or HTTP 408/5xx response can
+retry the same mutation batch or resume an attachment from its recorded
+upload intent and server offset. Rate-limit responses retain the existing
+Retry-After handling. After the bounded retry attempts are exhausted, resume
+using the same checkpoint. Definitive server refusals stop the run.
+
+To pause, press Ctrl+C once and wait for the current operations to finish, or
 run `apply --max-operations=N` with the option after the run configuration to
 limit a maintenance window. To resume, run `apply` with the same ZIP,
 configuration, and run directory. The CLI verifies the ZIP hash and the

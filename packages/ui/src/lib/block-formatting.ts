@@ -2,6 +2,7 @@ import { Editor } from '@tiptap/core';
 import { Fragment, Node as PMNode } from '@tiptap/pm/model';
 import { NodeSelection } from '@tiptap/pm/state';
 
+import { getToggleHeadingLevel } from '@colanode/core';
 import { editorColors } from '@colanode/ui/lib/editor';
 
 export const blockTypes = [
@@ -12,6 +13,10 @@ export const blockTypes = [
   ['bulletList', 'Bulleted list'],
   ['orderedList', 'Numbered list'],
   ['taskList', 'To-do list'],
+  ['toggle', 'Toggle'],
+  ['toggle-heading-1', 'Toggle heading 1'],
+  ['toggle-heading-2', 'Toggle heading 2'],
+  ['toggle-heading-3', 'Toggle heading 3'],
 ] as const;
 export type BlockKind = (typeof blockTypes)[number][0];
 const textTypes = ['paragraph', 'heading1', 'heading2', 'heading3'];
@@ -94,7 +99,9 @@ export const formatBlockText = (
 };
 
 export const canConvertBlock = (node: PMNode) =>
-  textTypes.includes(node.type.name) || itemTypes.includes(node.type.name);
+  textTypes.includes(node.type.name) ||
+  itemTypes.includes(node.type.name) ||
+  node.type.name === 'toggle';
 
 // Split the surrounding list so changing one item never changes its siblings.
 // Keep nested blocks in their existing order instead of flattening their text.
@@ -107,12 +114,39 @@ export const convertBlock = (
   if (!editor.isEditable || !target || !canConvertBlock(target.node))
     return false;
   const { node, pos } = target;
+  const isToggle = kind === 'toggle' || kind.startsWith('toggle-heading-');
+  const headingLevel = getToggleHeadingLevel(Number(kind.at(-1)));
+  if (node.type.name === 'toggle') {
+    if (!isToggle) return false;
+    editor.view.dispatch(
+      editor.state.tr.setNodeMarkup(pos, undefined, {
+        ...node.attrs,
+        headingLevel,
+      })
+    );
+    return true;
+  }
   const isItem = itemTypes.includes(node.type.name);
   const first = isItem ? node.firstChild! : node;
   if (!first.isTextblock) return false;
   const extra = isItem ? node.content.cut(first.nodeSize) : Fragment.empty;
   let replacement: Fragment;
-  if (textTypes.includes(kind)) {
+  if (isToggle) {
+    const toggleType = editor.schema.nodes.toggle;
+    if (!toggleType) return false;
+    const paragraph = editor.schema.nodes.paragraph!.create(
+      isItem
+        ? first.attrs
+        : { ...first.attrs, id: null, blockBackground: null },
+      first.content
+    );
+    replacement = Fragment.from(
+      toggleType.create(
+        { ...node.attrs, id, headingLevel },
+        Fragment.from(paragraph).append(extra)
+      )
+    );
+  } else if (textTypes.includes(kind)) {
     const text = editor.schema.nodes[kind]!.create(
       {
         ...first.attrs,

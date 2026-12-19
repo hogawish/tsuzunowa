@@ -15,6 +15,7 @@ COPY ../../assets assets
 COPY ../../packages/core/package.json packages/core/package.json
 COPY ../../packages/crdt/package.json packages/crdt/package.json
 COPY ../../packages/client/package.json packages/client/package.json
+COPY ../../packages/notion-migration/package.json packages/notion-migration/package.json
 COPY ../../packages/ui/package.json packages/ui/package.json
 COPY ../../apps/web/package.json apps/web/package.json
 
@@ -25,6 +26,7 @@ RUN npm ci --workspace=@colanode/web --include-workspace-root
 COPY ../../packages/core packages/core
 COPY ../../packages/crdt packages/crdt
 COPY ../../packages/client packages/client
+COPY ../../packages/notion-migration packages/notion-migration
 COPY ../../packages/ui packages/ui
 COPY ../../apps/web apps/web
 COPY ../../tsconfig.base.json ./

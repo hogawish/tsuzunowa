@@ -18,10 +18,41 @@ import { Link } from '@colanode/ui/components/ui/link';
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useQuery } from '@colanode/ui/hooks/use-query';
 
 export const SidebarSettings = () => {
   const app = useApp();
   const workspace = useWorkspace();
+  const serverCapability = useQuery(
+    {
+      type: 'agent.keys',
+      operation: 'management-capability',
+      accountId: workspace.accountId,
+      workspaceId: workspace.workspaceId,
+    },
+    { retry: false }
+  );
+  const isServerOperator =
+    serverCapability.data?.operation === 'management-capability' &&
+    serverCapability.data.server;
+
+  const pendingApproval = useQuery(
+    {
+      type: 'account.approvals',
+      accountId: workspace.accountId,
+      operation: 'pending',
+    },
+    {
+      enabled: isServerOperator,
+      retry: false,
+      refetchInterval: 30_000,
+      gcTime: 0,
+    }
+  );
+  const approvalCount =
+    pendingApproval.data?.operation === 'pending'
+      ? pendingApproval.data.page.count
+      : 0;
 
   const pendingUploadsQuery = useLiveQuery(
     (q) =>
@@ -115,6 +146,26 @@ export const SidebarSettings = () => {
           )}
         </Link>
       </div>
+      {isServerOperator && (
+        <div className="flex w-full min-w-0 flex-col gap-1">
+          <SidebarHeader title="Server administration" />
+          <Link from="/workspace/$userId" to="server-administration">
+            {({ isActive }) => (
+              <SidebarSettingsItem
+                title="Access management"
+                unreadBadge={{
+                  count: approvalCount,
+                  unread: approvalCount > 0,
+                  maxCount: 99,
+                  className: 'bg-red-500',
+                }}
+                icon={Settings}
+                isActive={isActive}
+              />
+            )}
+          </Link>
+        </div>
+      )}
       <div className="flex w-full min-w-0 flex-col gap-1">
         <SidebarHeader title="App settings" />
         <Link from="/workspace/$userId" to="integrations">

@@ -2,6 +2,7 @@ import { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import ms from 'ms';
 
 import {
+  AccountStatus,
   generateId,
   IdType,
   ApiErrorCode,
@@ -60,7 +61,11 @@ export const emailPasswordResetInitRoute: FastifyPluginCallbackZod = (
         .where('email', '=', email)
         .executeTakeFirst();
 
-      if (!account) {
+      if (
+        !account ||
+        (config.account.verificationType === 'manual' &&
+          account.status === AccountStatus.Pending)
+      ) {
         const output: EmailPasswordResetInitOutput = {
           id,
           expiresAt,
