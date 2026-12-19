@@ -1,5 +1,6 @@
 import {
   ColumnType,
+  Generated,
   GeneratedAlways,
   Insertable,
   JSONColumnType,
@@ -457,12 +458,34 @@ export interface DatabaseSchema {
     secret_hash: string | null;
     claimed_at: Date | null;
     scopes: JSONColumnType<Record<string, 'read' | 'write'>>;
+    allow_workspace_creation: Generated<boolean>;
+    allow_space_creation: Generated<boolean>;
+    primary_scope_revoked_at: Date | null;
+    membership_version: Generated<number>;
+    created_workspace_scopes: ColumnType<
+      Record<string, Record<string, 'read' | 'write'>>,
+      string | undefined,
+      string
+    >;
     created_at: Date;
     expires_at: Date;
     revoked_at: Date | null;
     last_used_at: Date | null;
   };
+  agent_membership_delegations: {
+    account_id: string;
+    workspace_id: string;
+    enabled: boolean;
+    grant_id: string;
+    membership_version: number;
+    managed_space_ids: Generated<string[]>;
+    changed_by: string;
+    changed_at: Date;
+  };
   agent_management_keys: {
+    purpose: Generated<'access' | 'membership'>;
+    membership_grant_id: string | null;
+    membership_version: Generated<number>;
     id: string;
     account_id: string;
     workspace_id: string | null;
@@ -480,6 +503,11 @@ export interface DatabaseSchema {
     actor_account_id: string;
     action: string;
     created_at: Date;
+  };
+  agent_membership_epochs: {
+    account_id: string;
+    workspace_id: string;
+    version: number;
   };
   notion_migration_tombstones: { id: string; workspace_id: string };
   notion_connections: {

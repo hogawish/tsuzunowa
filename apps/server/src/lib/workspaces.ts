@@ -8,7 +8,11 @@ import {
   UserStatus,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
-import { SelectAccount } from '@colanode/server/data/schema';
+import {
+  SelectAccount,
+  type DatabaseSchema,
+} from '@colanode/server/data/schema';
+import type { Transaction } from 'kysely';
 import {
   generateInitialMessageBlocks,
   generateWelcomePageBlocks,
@@ -20,20 +24,47 @@ import {
 } from '@colanode/server/lib/creation-policy';
 import { createDocument } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
-import { createNode } from '@colanode/server/lib/nodes';
+import { createNode, persistNodeCreation } from '@colanode/server/lib/nodes';
 
 export const createWorkspace = async (
   account: SelectAccount,
   input: WorkspaceCreateInput,
-  { onSignIn = false } = {}
+  {
+    onSignIn = false,
+    authorize,
+    onCreated,
+  }: {
+    onSignIn?: boolean;
+    authorize?: (tx: Transaction<DatabaseSchema>) => Promise<boolean>;
+    onCreated?: (
+      tx: Transaction<DatabaseSchema>,
+      ids: { workspaceId: string; userId: string; spaceId: string }
+    ) => Promise<void>;
+  } = {}
 ): Promise<WorkspaceOutput | 'personal-limit' | null> => {
   const kind = onSignIn ? 'personal' : (input.kind ?? 'team');
   const date = new Date();
   const workspaceId = generateId(IdType.Workspace);
   const userId = generateId(IdType.User);
   const spaceId = generateId(IdType.Space);
+  const initialSpace = {
+    nodeId: spaceId,
+    rootId: spaceId,
+    workspaceId,
+    userId,
+    attributes: {
+      type: 'space' as const,
+      name: 'Home',
+      description: 'This is your home space.',
+      visibility: 'private' as const,
+      collaborators: { [userId]: 'admin' as const },
+    },
+  };
+  let initialSpaceResult: Awaited<ReturnType<typeof persistNodeCreation>> =
+    null;
 
   const membership = await database.transaction().execute(async (tx) => {
+    if (authorize && !(await authorize(tx))) return null;
     if (kind === 'personal' || config.workspace.creation === 'managed') {
       const current = await tx
         .selectFrom('accounts')
@@ -104,6 +135,12 @@ export const createWorkspace = async (
       })
       .returningAll()
       .executeTakeFirstOrThrow();
+    if (onCreated) {
+      initialSpaceResult = await persistNodeCreation(tx, initialSpace);
+      if (!initialSpaceResult)
+        throw new Error('Could not initialize Workspace Home.');
+      await onCreated(tx, { workspaceId, userId, spaceId });
+    }
     return { workspace, user, created: true };
   });
   if (membership === null || typeof membership === 'string') return membership;
@@ -123,21 +160,30 @@ export const createWorkspace = async (
   };
   if (!created) return output;
 
-  const createSpaceOutput = await createNode({
-    nodeId: spaceId,
-    rootId: spaceId,
-    attributes: {
-      type: 'space',
-      name: 'Home',
-      description: 'This is your home space.',
-      visibility: 'private',
-      collaborators: {
-        [userId]: 'admin',
-      },
-    },
-    userId: userId,
-    workspaceId: workspaceId,
-  });
+  let createSpaceOutput: boolean;
+  if (onCreated) {
+    const result = initialSpaceResult as Awaited<
+      ReturnType<typeof persistNodeCreation>
+    >;
+    if (!result) throw new Error('Missing initialized Home.');
+    eventBus.publish({
+      type: 'node.created',
+      nodeId: spaceId,
+      rootId: spaceId,
+      workspaceId,
+    });
+    for (const collaboration of result.createdCollaborations) {
+      eventBus.publish({
+        type: 'collaboration.created',
+        collaboratorId: collaboration.collaborator_id,
+        nodeId: spaceId,
+        workspaceId,
+      });
+    }
+    createSpaceOutput = true;
+  } else {
+    createSpaceOutput = await createNode(initialSpace);
+  }
 
   if (createSpaceOutput) {
     const pageId = generateId(IdType.Page);

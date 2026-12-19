@@ -4,6 +4,7 @@ import { z } from 'zod/v4';
 
 import {
   FileStatus,
+  AccountStatus,
   generateFractionalIndex,
   generateId,
   getNodeModel,
@@ -17,6 +18,9 @@ import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import {
   agentId,
+  agentContextForKey,
+  agentWorkspaceIds,
+  lockAgentKey,
   authorizedAgentTree,
   readAgentCredential,
   recordAgentEvent,
@@ -57,22 +61,44 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
   instance.get('/session', async (request, reply) => {
     const credential = readAgentCredential(request.headers.authorization);
     if (!credential) return reply.code(403).send(unavailable);
-    const key = await database
-      .selectFrom('agent_keys')
-      .select('workspace_id')
-      .where('id', '=', credential.id)
-      .executeTakeFirst();
-    if (!key) return reply.code(403).send(unavailable);
-    const result = await withAgentKey(
-      request.headers.authorization,
-      key.workspace_id,
-      async (_tx, workspace, _scopes, keyId) => ({
-        keyId,
-        workspaceId: workspace.id,
-        accountId: workspace.user.accountId,
-        userId: workspace.user.id,
-      })
-    );
+    const result = await database.transaction().execute(async (tx) => {
+      const key = await lockAgentKey(tx, credential);
+      if (!key) return null;
+      let workspace = null;
+      for (const id of agentWorkspaceIds(key)) {
+        workspace = await agentContextForKey(tx, key, id);
+        if (workspace) break;
+      }
+      if (!workspace) {
+        if (!key.allow_workspace_creation) return null;
+        const account = await tx
+          .selectFrom('accounts')
+          .select('id')
+          .where('id', '=', key.account_id)
+          .where('status', '=', AccountStatus.Active)
+          .forShare()
+          .executeTakeFirst();
+        if (!account) return null;
+      }
+      await tx
+        .updateTable('agent_keys')
+        .set({ last_used_at: new Date() })
+        .where('id', '=', key.id)
+        .execute();
+      await recordAgentEvent(
+        tx,
+        key.id,
+        workspace?.id ?? null,
+        key.account_id,
+        'request.completed'
+      );
+      return {
+        keyId: key.id,
+        workspaceId: workspace?.id ?? null,
+        accountId: key.account_id,
+        userId: workspace?.user.id ?? null,
+      };
+    });
     return result ?? reply.code(403).send(unavailable);
   });
 

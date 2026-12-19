@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { sql, type Transaction } from 'kysely';
 
 import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
@@ -19,10 +20,17 @@ import {
   recordAgentEvent,
   validAgentScopes,
   activeMember,
+  workspaceKeyMetadata,
+  hasGlobalAgentAuthority,
+  projectWorkspaceKeyMetadata,
+  revokeWorkspaceAgentGrant,
 } from '@colanode/server/lib/agent-keys';
+import type { DatabaseSchema } from '@colanode/server/data/schema';
 import {
   managementMetadata,
   withManagementKey,
+  canManageMembershipSpace,
+  canReactivateMembership,
 } from '@colanode/server/lib/agent-management';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
@@ -38,12 +46,37 @@ const keyParams = workspace.extend({ keyId: z.uuid() });
 const keyInput = z.object({
   name: z.string().trim().min(1).max(120),
   scopes: agentScopes,
+  allowWorkspaceCreation: z.boolean().optional(),
+  allowSpaceCreation: z.boolean().optional(),
   expiresAt: z.iso
     .datetime({ offset: true })
     .transform((value) => new Date(value))
     .refine((value) => value > new Date()),
 });
 const denied = { message: 'Management key or target unavailable.' };
+
+async function hasOtherActiveSpaceAdmin(
+  tx: Transaction<DatabaseSchema>,
+  workspaceId: string,
+  collaborators: SpaceAttributes['collaborators'],
+  userId: string
+) {
+  const others = Object.entries(collaborators)
+    .filter(([id, role]) => id !== userId && role === 'admin')
+    .map(([id]) => id);
+  if (!others.length) return false;
+  return !!(await tx
+    .selectFrom('users')
+    .innerJoin('accounts', 'accounts.id', 'users.account_id')
+    .select('users.id')
+    .where('users.id', 'in', others)
+    .where('users.workspace_id', '=', workspaceId)
+    .where('users.status', '=', UserStatus.Active)
+    .where('users.role', '!=', 'none')
+    .where('accounts.status', '=', AccountStatus.Active)
+    .forShare()
+    .executeTakeFirst());
+}
 
 export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
   instance,
@@ -143,13 +176,7 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
       const result = await withManagementKey(
         request.headers.authorization,
         request.params.workspaceId,
-        async (tx) =>
-          tx
-            .selectFrom('agent_keys')
-            .select(keyMetadata)
-            .where('workspace_id', '=', request.params.workspaceId)
-            .orderBy('created_at', 'desc')
-            .execute()
+        (tx) => workspaceKeyMetadata(tx, request.params.workspaceId)
       );
       return result ?? reply.code(403).send(denied);
     }
@@ -165,11 +192,20 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
     },
     async (request, reply) => {
       const workspaceId = request.params.workspaceId;
-      const { accountId, name, scopes, expiresAt } = request.body;
+      const {
+        accountId,
+        name,
+        scopes,
+        expiresAt,
+        allowWorkspaceCreation,
+        allowSpaceCreation,
+      } = request.body;
       const result = await withManagementKey(
         request.headers.authorization,
         workspaceId,
         async (tx, manager) => {
+          if (allowWorkspaceCreation && manager.workspace_id !== null)
+            return null;
           const target = await agentContext(tx, accountId, workspaceId);
           if (!target || !(await validAgentScopes(tx, target, scopes)))
             return null;
@@ -178,9 +214,12 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             .values({
               id: randomUUID(),
               workspace_id: workspaceId,
+              membership_version: target.membershipVersion,
               account_id: accountId,
               name,
               scopes: JSON.stringify(scopes),
+              allow_workspace_creation: allowWorkspaceCreation ?? false,
+              allow_space_creation: allowSpaceCreation ?? false,
               secret_hash: null,
               claimed_at: null,
               created_at: new Date(),
@@ -211,11 +250,19 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
     { schema: { params: keyParams, body: keyInput } },
     async (request, reply) => {
       const { workspaceId, keyId } = request.params;
-      const { name, scopes, expiresAt } = request.body;
+      const {
+        name,
+        scopes,
+        expiresAt,
+        allowWorkspaceCreation,
+        allowSpaceCreation,
+      } = request.body;
       const result = await withManagementKey(
         request.headers.authorization,
         workspaceId,
         async (tx, manager) => {
+          if (allowWorkspaceCreation && manager.workspace_id !== null)
+            return null;
           const key = await tx
             .selectFrom('agent_keys')
             .selectAll()
@@ -223,10 +270,28 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             .where('workspace_id', '=', workspaceId)
             .forUpdate()
             .executeTakeFirst();
-          if (!key || key.revoked_at || key.expires_at <= new Date())
+          if (
+            !key ||
+            key.revoked_at ||
+            key.primary_scope_revoked_at ||
+            key.expires_at <= new Date()
+          )
+            return null;
+          if (
+            manager.workspace_id !== null &&
+            (allowWorkspaceCreation !== undefined ||
+              (hasGlobalAgentAuthority(key) &&
+                (allowSpaceCreation !== undefined ||
+                  name !== key.name ||
+                  expiresAt.getTime() !== key.expires_at.getTime())))
+          )
             return null;
           const target = await agentContext(tx, key.account_id, workspaceId);
-          if (!target || !(await validAgentScopes(tx, target, scopes)))
+          if (
+            !target ||
+            target.membershipVersion !== key.membership_version ||
+            !(await validAgentScopes(tx, target, scopes))
+          )
             return null;
           const saved = await tx
             .updateTable('agent_keys')
@@ -234,6 +299,12 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
               name,
               scopes: JSON.stringify(scopes),
               expires_at: expiresAt,
+              ...(allowWorkspaceCreation !== undefined
+                ? { allow_workspace_creation: allowWorkspaceCreation }
+                : {}),
+              ...(allowSpaceCreation !== undefined
+                ? { allow_space_creation: allowSpaceCreation }
+                : {}),
             })
             .where('id', '=', keyId)
             .returning(keyMetadata)
@@ -245,7 +316,9 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             manager.account_id,
             'delegated.updated'
           );
-          return saved;
+          return manager.workspace_id === null
+            ? saved
+            : projectWorkspaceKeyMetadata(saved, workspaceId);
         }
       );
       return result ?? reply.code(403).send(denied);
@@ -263,12 +336,18 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
         async (tx, manager) => {
           const key = await tx
             .selectFrom('agent_keys')
-            .select('revoked_at')
+            .select(keyMetadata)
             .where('id', '=', keyId)
-            .where('workspace_id', '=', workspaceId)
             .forUpdate()
             .executeTakeFirst();
           if (!key) return false;
+          if (manager.workspace_id !== null || key.workspace_id !== workspaceId)
+            return revokeWorkspaceAgentGrant(
+              tx,
+              key,
+              workspaceId,
+              manager.account_id
+            );
           if (!key.revoked_at) {
             await tx
               .updateTable('agent_keys')
@@ -400,6 +479,46 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             !allowsWorkspaceInvitations(target.kind)
           )
             return null;
+          if (
+            manager.purpose === 'membership' &&
+            role !== 'none' &&
+            (target.status !== UserStatus.Active || target.role === 'none') &&
+            !(await canReactivateMembership(tx, manager, workspaceId, userId))
+          )
+            return null;
+          if (
+            manager.purpose === 'membership' &&
+            role === 'none' &&
+            target.status === UserStatus.Active &&
+            target.role !== 'none'
+          ) {
+            // Removing a Workspace member also removes its active Space authority.
+            // Keep the same last-active-admin protection used for direct ACL edits.
+            const spaces = await tx
+              .selectFrom('nodes')
+              .select(['id', 'attributes'])
+              .where('workspace_id', '=', workspaceId)
+              .where('type', '=', 'space')
+              .where('parent_id', 'is', null)
+              .where(
+                sql<boolean>`attributes->'collaborators'->>${userId} = 'admin'`
+              )
+              .orderBy('id')
+              .forUpdate()
+              .execute();
+            for (const space of spaces) {
+              if (
+                space.attributes.type === 'space' &&
+                !(await hasOtherActiveSpaceAdmin(
+                  tx,
+                  workspaceId,
+                  space.attributes.collaborators,
+                  userId
+                ))
+              )
+                return null;
+            }
+          }
           const saved = await tx
             .updateTable('users')
             .set({
@@ -420,7 +539,8 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             'member.role'
           );
           return saved;
-        }
+        },
+        'either'
       );
       if (!result) return reply.code(403).send(denied);
       eventBus.publish({
@@ -453,11 +573,16 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
         workspaceId,
         async (tx, manager) => {
           const actor = await activeMember(tx, manager.account_id, workspaceId);
-          if (!actor || !hasWorkspaceRole(actor.role, 'admin')) return null;
+          if (
+            !actor ||
+            (manager.purpose === 'access' &&
+              !hasWorkspaceRole(actor.role, 'admin'))
+          )
+            return null;
           const target = await tx
             .selectFrom('users')
             .innerJoin('accounts', 'accounts.id', 'users.account_id')
-            .select(['users.account_id'])
+            .select(['users.account_id', 'users.role'])
             .where('users.id', '=', userId)
             .where('users.workspace_id', '=', workspaceId)
             .where('users.status', '=', UserStatus.Active)
@@ -465,7 +590,12 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             .where('accounts.status', '=', AccountStatus.Active)
             .forShare()
             .executeTakeFirst();
-          if (!target || target.account_id === manager.account_id) return null;
+          if (
+            !target ||
+            target.account_id === manager.account_id ||
+            (manager.purpose === 'membership' && target.role === 'owner')
+          )
+            return null;
           const space = await tx
             .selectFrom('nodes')
             .selectAll()
@@ -479,14 +609,36 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             !space ||
             space.root_id !== space.id ||
             space.attributes.type !== 'space' ||
-            space.attributes.collaborators[actor.id] !== 'admin'
+            (manager.purpose === 'access' &&
+              space.attributes.collaborators[actor.id] !== 'admin')
           )
             return null;
           const updates = await fetchNodeUpdates(spaceId, tx);
           const ydoc = new YDoc(updates.map(({ data }) => data));
           const attributes = ydoc.getObject<SpaceAttributes>();
-          if (attributes.collaborators[actor.id] !== 'admin') return null;
+          if (
+            manager.purpose === 'membership' &&
+            !canManageMembershipSpace(manager, spaceId, attributes)
+          )
+            return null;
+          if (
+            manager.purpose === 'access' &&
+            attributes.collaborators[actor.id] !== 'admin'
+          )
+            return null;
           const collaborators = { ...attributes.collaborators };
+          if (
+            manager.purpose === 'membership' &&
+            collaborators[userId] === 'admin' &&
+            role !== 'admin' &&
+            !(await hasOtherActiveSpaceAdmin(
+              tx,
+              workspaceId,
+              collaborators,
+              userId
+            ))
+          )
+            return null;
           if (role === null) delete collaborators[userId];
           else collaborators[userId] = role;
           const update = ydoc.update(spaceAttributesSchema, {
@@ -509,7 +661,8 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             'space.role'
           );
           return { updated };
-        }
+        },
+        'either'
       );
       if (!result) return reply.code(403).send(denied);
       if (result.updated) publishNodeUpdate(result.updated);

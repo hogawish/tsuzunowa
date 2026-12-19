@@ -3,11 +3,21 @@ type KeyDetails = {
   name: string;
   scopes: Record<string, 'read' | 'write'>;
   expiresAt: string;
+  allowWorkspaceCreation?: boolean;
+  allowSpaceCreation?: boolean;
 };
 export type AgentKeyMutationInput = { type: 'agent.key'; accountId: string } & (
   | ({ action: 'create'; workspaceId: string } & KeyDetails)
   | ({ action: 'update'; keyId: string } & KeyDetails)
   | ({ action: 'revoke'; keyId: string } & AgentKeyAudience)
+  | { action: 'revoke-created-workspace'; keyId: string; workspaceId: string }
+  | {
+      action: 'membership-delegation';
+      targetAccountId: string;
+      workspaceId: string;
+      enabled: boolean;
+      managedSpaceIds?: string[];
+    }
   | { action: 'policy'; workspaceId: string; enabled: boolean }
   | { action: 'claim'; keyId: string }
   | {
@@ -15,6 +25,7 @@ export type AgentKeyMutationInput = { type: 'agent.key'; accountId: string } & (
       workspaceId: string | null;
       name: string;
       expiresAt: string;
+      purpose?: 'access' | 'membership';
     }
   | ({ action: 'management-revoke'; keyId: string } & AgentKeyAudience)
 );

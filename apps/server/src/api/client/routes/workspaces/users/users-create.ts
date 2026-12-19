@@ -2,7 +2,6 @@ import { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
 import {
-  AccountStatus,
   ApiErrorCode,
   apiErrorOutputSchema,
   generateId,
@@ -14,10 +13,9 @@ import {
   WorkspaceStatus,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
-import { SelectAccount } from '@colanode/server/data/schema';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
-import { getNameFromEmail } from '@colanode/server/lib/utils';
+import { getOrCreateInvitationAccount } from '@colanode/server/lib/workspace-invitations';
 import { jobService } from '@colanode/server/services/job-service';
 
 export const usersCreateRoute: FastifyPluginCallbackZod = (
@@ -79,7 +77,9 @@ export const usersCreateRoute: FastifyPluginCallbackZod = (
       };
 
       for (const user of input.users) {
-        const account = await getOrCreateAccount(user.email.toLowerCase());
+        const account = await getOrCreateInvitationAccount(
+          user.email.toLowerCase()
+        );
         if (!account) {
           output.errors.push({
             email: user.email,
@@ -88,8 +88,9 @@ export const usersCreateRoute: FastifyPluginCallbackZod = (
           continue;
         }
 
-        const { member: newUser, created } = await database.transaction().execute(
-          async (tx) => {
+        const { member: newUser, created } = await database
+          .transaction()
+          .execute(async (tx) => {
             // Registration and profile updates lock this same account row.
             // Read its current name while inserting the membership.
             const current = await tx
@@ -125,8 +126,7 @@ export const usersCreateRoute: FastifyPluginCallbackZod = (
               })
               .executeTakeFirst();
             return { member, created: !!member };
-          }
-        );
+          });
 
         if (!newUser) {
           output.errors.push({
@@ -170,41 +170,4 @@ export const usersCreateRoute: FastifyPluginCallbackZod = (
   });
 
   done();
-};
-
-const getOrCreateAccount = async (
-  email: string
-): Promise<SelectAccount | undefined> => {
-  const account = await database
-    .selectFrom('accounts')
-    .selectAll()
-    .where('email', '=', email)
-    .executeTakeFirst();
-
-  if (account) {
-    return account;
-  }
-
-  const createdAccount = await database
-    .insertInto('accounts')
-    .returningAll()
-    .values({
-      id: generateId(IdType.Account),
-      name: getNameFromEmail(email),
-      email: email,
-      avatar: null,
-      attributes: null,
-      password: null,
-      status: AccountStatus.Pending,
-      created_at: new Date(),
-      updated_at: null,
-    })
-    .onConflict((oc) => oc.column('email').doNothing())
-    .executeTakeFirst();
-
-  return createdAccount ?? database
-    .selectFrom('accounts')
-    .selectAll()
-    .where('email', '=', email)
-    .executeTakeFirst();
 };
