@@ -583,6 +583,13 @@ const tryUpdateNodeFromMutation = async (
   if (
     ('parentId' in attributes ? attributes.parentId : null) !== node.parent_id
   ) {
+    // The hierarchy can change between the tree read and the state read.
+    // Retry against that committed revision before classifying a parent
+    // change as an unauthorized mutation.
+    const latest = await fetchNode(node.id);
+    if (latest && latest.revision !== node.revision) {
+      return { type: 'retry' };
+    }
     return { type: 'success', output: MutationStatus.FORBIDDEN };
   }
   const attributesJson = JSON.stringify(attributes);
