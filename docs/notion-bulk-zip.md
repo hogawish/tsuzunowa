@@ -59,7 +59,7 @@ permissions; it does not recreate Notion permissions.
 
 Use Node.js 24 LTS and install the workspace dependencies with `npm ci`. Save this configuration outside the
 checkout. Set `output` to a private directory on local disk; it holds the
-SQLite checkpoint and temporary copies of any nested ZIP parts. Keep enough
+SQLite checkpoint and cached copies of any nested ZIP parts. Keep enough
 disk space for those parts and the checkpoint, and enough space in the target's
 uploads storage for the referenced files.
 
@@ -182,9 +182,14 @@ limit a maintenance window. To resume, run `apply` with the same ZIP,
 configuration, and run directory. The CLI verifies the ZIP hash and the
 destination binding and reuses the checkpoint. If a forced stop left a
 `migration.lock`, verify the previous process has exited before removing
-that lock file. After a forced stop, a `zip-parts-*` directory inside the run
-directory may hold incomplete scratch copies. You can remove those copies
-before retrying. Keep the SQLite checkpoint.
+that lock file. Extracted nested ZIP parts are kept in
+`zip-parts/<source-sha256>/` inside the private run directory. On resume, the
+CLI checks each cached part against the original ZIP entry's size and CRC-32;
+missing, incomplete or corrupt parts are extracted again. Parts from a
+different source ZIP are not reused. The cache can be deleted after a run
+has stopped to reclaim local disk space; it is rebuilt if needed. Keep the
+SQLite checkpoint. Older `zip-parts-*` scratch directories can also be removed
+once their previous process has exited.
 
 ### Defer attachment readback
 
