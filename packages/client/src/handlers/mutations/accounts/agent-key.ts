@@ -12,6 +12,7 @@ import {
   agentKeyPath,
   agentKeySchema,
   managementKeyPath,
+  membershipDelegationPath,
 } from '@colanode/client/queries';
 import type { AppService } from '@colanode/client/services/app-service';
 
@@ -29,6 +30,17 @@ export class AgentKeyMutationHandler implements MutationHandler<AgentKeyMutation
     const options = { retry: 0, timeout: 8000 };
     const own = agentKeyPath({ audience: 'own' });
     try {
+      if (input.action === 'membership-delegation') {
+        await account.client.put(membershipDelegationPath + '/', {
+          ...options,
+          json: {
+            accountId: input.targetAccountId,
+            workspaceId: input.workspaceId,
+            enabled: input.enabled,
+          },
+        });
+        return {};
+      }
       if (input.action === 'claim' || input.action === 'management-create') {
         const response =
           input.action === 'claim'
@@ -45,6 +57,7 @@ export class AgentKeyMutationHandler implements MutationHandler<AgentKeyMutation
                     workspaceId: input.workspaceId,
                     name: input.name,
                     expiresAt: input.expiresAt,
+                    purpose: input.purpose,
                   },
                 })
                 .json();
@@ -57,12 +70,30 @@ export class AgentKeyMutationHandler implements MutationHandler<AgentKeyMutation
         );
         return {};
       }
+      if (input.action === 'revoke-created-workspace') {
+        await account.client.delete(
+          own +
+            '/' +
+            encodeURIComponent(input.keyId) +
+            '/created-workspaces/' +
+            encodeURIComponent(input.workspaceId),
+          options
+        );
+        return {};
+      }
       if (input.action === 'create') {
         const { workspaceId, name, scopes, expiresAt } = input;
         const response = await account.client
           .post(own + '/', {
             ...options,
-            json: { workspaceId, name, scopes, expiresAt },
+            json: {
+              workspaceId,
+              name,
+              scopes,
+              expiresAt,
+              allowWorkspaceCreation: input.allowWorkspaceCreation,
+              allowSpaceCreation: input.allowSpaceCreation,
+            },
           })
           .json();
         const key = agentKeySchema
@@ -76,7 +107,13 @@ export class AgentKeyMutationHandler implements MutationHandler<AgentKeyMutation
         const response = await account.client
           .patch(own + '/' + encodeURIComponent(keyId), {
             ...options,
-            json: { name, scopes, expiresAt },
+            json: {
+              name,
+              scopes,
+              expiresAt,
+              allowWorkspaceCreation: input.allowWorkspaceCreation,
+              allowSpaceCreation: input.allowSpaceCreation,
+            },
           })
           .json();
         return { key: agentKeySchema.parse(response) };

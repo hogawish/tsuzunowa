@@ -21,6 +21,7 @@ export const managementMetadata = [
   'id',
   'account_id',
   'workspace_id',
+  'purpose',
   'name',
   'created_at',
   'expires_at',
@@ -49,13 +50,36 @@ export async function canDelegateManagement(
   );
 }
 
+export async function membershipGrant(
+  tx: Tx,
+  accountId: string,
+  workspaceId: string | null
+) {
+  if (!workspaceId) return null;
+  if (!(await activeMember(tx, accountId, workspaceId))) return null;
+  const grant = await tx
+    .selectFrom('agent_membership_delegations')
+    .select(['enabled', 'grant_id'])
+    .where('account_id', '=', accountId)
+    .where('workspace_id', '=', workspaceId)
+    .forShare()
+    .executeTakeFirst();
+  return grant?.enabled ? grant.grant_id : null;
+}
+
 export async function withManagementKey<T>(
   authorization: string | undefined,
   workspaceId: string | null,
   work: (
     tx: Tx,
-    key: { id: string; account_id: string; workspace_id: string | null }
-  ) => Promise<T>
+    key: {
+      id: string;
+      account_id: string;
+      workspace_id: string | null;
+      purpose: 'access' | 'membership';
+    }
+  ) => Promise<T>,
+  purpose: 'access' | 'membership' | 'either' = 'access'
 ): Promise<T | null> {
   const credential = readAgentCredential(authorization, true);
   if (!credential) return null;
@@ -70,12 +94,17 @@ export async function withManagementKey<T>(
       !key ||
       key.revoked_at ||
       key.expires_at <= new Date() ||
+      (purpose !== 'either' && key.purpose !== purpose) ||
       (key.workspace_id !== null && key.workspace_id !== workspaceId) ||
       !timingSafeEqual(
         Buffer.from(key.secret_hash, 'hex'),
         Buffer.from(credential.hash, 'hex')
       ) ||
-      !(await canDelegateManagement(tx, key.account_id, key.workspace_id))
+      !(await (key.purpose === 'membership'
+        ? key.membership_grant_id !== null &&
+          key.membership_grant_id ===
+            (await membershipGrant(tx, key.account_id, key.workspace_id))
+        : canDelegateManagement(tx, key.account_id, key.workspace_id)))
     )
       return null;
     if (workspaceId !== null && key.workspace_id === null) {

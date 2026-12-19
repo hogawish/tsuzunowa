@@ -5,7 +5,7 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 
-import type { Transaction } from 'kysely';
+import { sql, type Transaction, type Selectable } from 'kysely';
 import { z } from 'zod/v4';
 
 import {
@@ -37,12 +37,128 @@ export const keyMetadata = [
   'account_id',
   'workspace_id',
   'scopes',
+  'allow_workspace_creation',
+  'allow_space_creation',
+  'created_workspace_scopes',
+  'primary_scope_revoked_at',
   'claimed_at',
   'created_at',
   'expires_at',
   'revoked_at',
   'last_used_at',
 ] as const;
+type KeyMetadata = Pick<
+  Selectable<DatabaseSchema['agent_keys']>,
+  (typeof keyMetadata)[number]
+>;
+
+export function hasGlobalAgentAuthority(
+  key: Pick<
+    KeyMetadata,
+    'allow_workspace_creation' | 'created_workspace_scopes'
+  >
+) {
+  return (
+    key.allow_workspace_creation ||
+    Object.keys(key.created_workspace_scopes).length > 0
+  );
+}
+
+export function agentWorkspaceIds(
+  key: Pick<
+    KeyMetadata,
+    | 'workspace_id'
+    | 'primary_scope_revoked_at'
+    | 'scopes'
+    | 'created_workspace_scopes'
+  >
+) {
+  return [
+    ...(!key.primary_scope_revoked_at &&
+    agentScopes.safeParse(key.scopes).success
+      ? [key.workspace_id]
+      : []),
+    ...Object.keys(key.created_workspace_scopes)
+      .filter(
+        (id) => agentScopes.safeParse(key.created_workspace_scopes[id]).success
+      )
+      .sort(),
+  ];
+}
+
+export function projectWorkspaceKeyMetadata(
+  key: KeyMetadata,
+  workspaceId: string
+): KeyMetadata {
+  const primary = key.workspace_id === workspaceId;
+  const primaryRevoked = primary ? key.primary_scope_revoked_at : null;
+  return {
+    ...key,
+    workspace_id: workspaceId,
+    scopes: primary ? key.scopes : key.created_workspace_scopes[workspaceId]!,
+    created_workspace_scopes: {},
+    allow_workspace_creation: false,
+    primary_scope_revoked_at: primaryRevoked,
+    revoked_at: key.revoked_at ?? primaryRevoked,
+  };
+}
+
+export async function workspaceKeyMetadata(tx: Tx, workspaceId: string) {
+  const keys = await tx
+    .selectFrom('agent_keys')
+    .select(keyMetadata)
+    .where((eb) =>
+      eb.or([
+        eb('workspace_id', '=', workspaceId),
+        sql<boolean>`created_workspace_scopes ? ${workspaceId}`,
+      ])
+    )
+    .orderBy('created_at', 'desc')
+    .execute();
+  return keys.map((key) => projectWorkspaceKeyMetadata(key, workspaceId));
+}
+
+export async function revokeWorkspaceAgentGrant(
+  tx: Tx,
+  key: KeyMetadata,
+  workspaceId: string,
+  actor: string
+) {
+  if (key.workspace_id !== workspaceId) {
+    if (!key.created_workspace_scopes[workspaceId]) return false;
+    const scopes = { ...key.created_workspace_scopes };
+    delete scopes[workspaceId];
+    await tx
+      .updateTable('agent_keys')
+      .set({ created_workspace_scopes: JSON.stringify(scopes) })
+      .where('id', '=', key.id)
+      .execute();
+  } else {
+    if (key.revoked_at || key.primary_scope_revoked_at) return true;
+    if (!hasGlobalAgentAuthority(key)) {
+      await tx
+        .updateTable('agent_keys')
+        .set({ revoked_at: new Date() })
+        .where('id', '=', key.id)
+        .execute();
+      await recordAgentEvent(tx, key.id, workspaceId, actor, 'revoked');
+      return true;
+    }
+    await tx
+      .updateTable('agent_keys')
+      .set({ primary_scope_revoked_at: new Date() })
+      .where('id', '=', key.id)
+      .execute();
+  }
+  await recordAgentEvent(
+    tx,
+    key.id,
+    workspaceId,
+    actor,
+    'workspace.scope.revoked'
+  );
+  return true;
+}
 
 const hash = (secret: string) =>
   createHash('sha256').update(secret).digest('hex');
@@ -188,6 +304,31 @@ export async function validAgentScopes(
   return true;
 }
 
+export async function lockAgentKey(
+  tx: Tx,
+  credential: NonNullable<ReturnType<typeof readAgentCredential>>
+) {
+  const key = await tx
+    .selectFrom('agent_keys')
+    .selectAll()
+    .where('id', '=', credential.id)
+    .forUpdate()
+    .executeTakeFirst();
+  if (
+    !key ||
+    key.revoked_at ||
+    !key.claimed_at ||
+    !key.secret_hash ||
+    key.expires_at <= new Date() ||
+    !timingSafeEqual(
+      Buffer.from(key.secret_hash, 'hex'),
+      Buffer.from(credential.hash, 'hex')
+    )
+  )
+    return null;
+  return key;
+}
+
 export async function withAgentKey<T>(
   authorization: string | undefined,
   workspaceId: string,
@@ -201,28 +342,17 @@ export async function withAgentKey<T>(
   const credential = readAgentCredential(authorization);
   if (!credential) return null;
   return database.transaction().execute(async (tx) => {
-    const key = await tx
-      .selectFrom('agent_keys')
-      .selectAll()
-      .where('id', '=', credential.id)
-      .where('workspace_id', '=', workspaceId)
-      .forUpdate()
-      .executeTakeFirst();
-    if (
-      !key ||
-      key.revoked_at ||
-      !key.claimed_at ||
-      !key.secret_hash ||
-      key.expires_at <= new Date() ||
-      !timingSafeEqual(
-        Buffer.from(key.secret_hash, 'hex'),
-        Buffer.from(credential.hash, 'hex')
-      )
-    )
+    const key = await lockAgentKey(tx, credential);
+    if (!key) return null;
+    if (workspaceId === key.workspace_id && key.primary_scope_revoked_at)
       return null;
     const workspace = await agentContext(tx, key.account_id, workspaceId);
     if (!workspace) return null;
-    const scopes = agentScopes.safeParse(key.scopes);
+    const effective =
+      workspaceId === key.workspace_id
+        ? key.scopes
+        : key.created_workspace_scopes[workspaceId];
+    const scopes = agentScopes.safeParse(effective);
     if (!scopes.success) return null;
     const result = await work(tx, workspace, scopes.data, key.id);
     await recordAgentEvent(

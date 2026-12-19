@@ -7,6 +7,10 @@ export const agentKeySchema = z.object({
   account_id: z.string(),
   workspace_id: z.string(),
   scopes: agentScopeSchema,
+  allow_workspace_creation: z.boolean().default(false),
+  allow_space_creation: z.boolean().default(false),
+  created_workspace_scopes: z.record(z.string(), agentScopeSchema).default({}),
+  primary_scope_revoked_at: z.iso.datetime().nullable().default(null),
   claimed_at: z.iso.datetime().nullable(),
   created_at: z.iso.datetime(),
   expires_at: z.iso.datetime(),
@@ -14,8 +18,18 @@ export const agentKeySchema = z.object({
   last_used_at: z.iso.datetime().nullable(),
 });
 export const managementKeySchema = agentKeySchema
-  .omit({ scopes: true, claimed_at: true })
-  .extend({ workspace_id: z.string().nullable() });
+  .omit({
+    scopes: true,
+    claimed_at: true,
+    allow_workspace_creation: true,
+    allow_space_creation: true,
+    created_workspace_scopes: true,
+    primary_scope_revoked_at: true,
+  })
+  .extend({
+    workspace_id: z.string().nullable(),
+    purpose: z.enum(['access', 'membership']).default('access'),
+  });
 export type ManagementKey = z.infer<typeof managementKeySchema>;
 export type AgentKey = z.infer<typeof agentKeySchema>;
 export const eligibleSpaceSchema = z.object({
@@ -29,6 +43,25 @@ export const agentEventSchema = z.object({
   actor_account_id: z.string(),
   created_at: z.iso.datetime(),
 });
+export const membershipDelegationSchema = z.object({
+  account_id: z.string(),
+  workspace_id: z.string(),
+  enabled: z.boolean(),
+  changed_by: z.string(),
+  changed_at: z.iso.datetime(),
+  account_name: z.string(),
+  workspace_name: z.string(),
+});
+export type MembershipDelegation = z.infer<typeof membershipDelegationSchema>;
+export const membershipTargetSchema = z.object({
+  account_id: z.string(),
+  account_name: z.string(),
+  workspace_id: z.string(),
+  workspace_name: z.string(),
+  role: z.string(),
+});
+export const membershipDelegationPath =
+  'v1/accounts/server-administration/agent-membership-delegations';
 export type AgentKeyAudience =
   | { audience: 'own' | 'server' }
   | { audience: 'workspace'; workspaceId: string };
@@ -52,6 +85,8 @@ export type AgentKeysQueryInput = { type: 'agent.keys'; accountId: string } & (
   | { operation: 'eligible'; workspaceId: string }
   | { operation: 'policy'; workspaceId: string }
   | { operation: 'events'; keyId: string }
+  | { operation: 'membership-delegations' }
+  | { operation: 'membership-target'; email: string }
   | ({ operation: 'management' } & AgentKeyAudience)
   | { operation: 'management-capability'; workspaceId: string }
 );
@@ -60,8 +95,18 @@ export type AgentKeysQueryOutput =
   | { operation: 'eligible'; spaces: z.infer<typeof eligibleSpaceSchema>[] }
   | { operation: 'policy'; enabled: boolean }
   | { operation: 'events'; events: z.infer<typeof agentEventSchema>[] }
+  | { operation: 'membership-delegations'; delegations: MembershipDelegation[] }
+  | {
+      operation: 'membership-target';
+      memberships: z.infer<typeof membershipTargetSchema>[];
+    }
   | { operation: 'management'; keys: ManagementKey[] }
-  | { operation: 'management-capability'; workspace: boolean; server: boolean };
+  | {
+      operation: 'management-capability';
+      workspace: boolean;
+      server: boolean;
+      membership: boolean;
+    };
 
 declare module '@colanode/client/queries' {
   interface QueryMap {

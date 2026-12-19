@@ -8,6 +8,9 @@ import {
   managementKeySchema,
   managementKeyPath,
   eligibleSpaceSchema,
+  membershipDelegationSchema,
+  membershipDelegationPath,
+  membershipTargetSchema,
   type AgentKeysQueryInput,
   type AgentKeysQueryOutput,
 } from '@colanode/client/queries';
@@ -22,6 +25,27 @@ export class AgentKeysQueryHandler implements QueryHandler<AgentKeysQueryInput> 
     const account = this.app.getAccount(input.accountId);
     if (!account) throw new Error('Sign in first.');
     const options = { retry: 0, timeout: 8000 };
+    if (input.operation === 'membership-target') {
+      const raw = await account.client
+        .get(membershipDelegationPath + '/lookup', {
+          ...options,
+          searchParams: { email: input.email },
+        })
+        .json();
+      return {
+        operation: 'membership-target',
+        memberships: z.array(membershipTargetSchema).parse(raw),
+      };
+    }
+    if (input.operation === 'membership-delegations') {
+      const raw = await account.client
+        .get(membershipDelegationPath + '/', options)
+        .json();
+      return {
+        operation: 'membership-delegations',
+        delegations: z.array(membershipDelegationSchema).parse(raw),
+      };
+    }
     if (input.operation === 'management') {
       const raw = await account.client
         .get(managementKeyPath(input) + '/', options)
@@ -40,7 +64,11 @@ export class AgentKeysQueryHandler implements QueryHandler<AgentKeysQueryInput> 
         )
         .json();
       const capabilities = z
-        .object({ workspace: z.boolean(), server: z.boolean() })
+        .object({
+          workspace: z.boolean(),
+          server: z.boolean(),
+          membership: z.boolean().default(false),
+        })
         .parse(raw);
       return { operation: 'management-capability', ...capabilities };
     }
