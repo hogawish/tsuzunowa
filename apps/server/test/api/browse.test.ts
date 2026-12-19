@@ -667,7 +667,7 @@ it('pages visible roots and database records in immutable ID order', async () =>
   expect((await f.get('?cursor=%25')).statusCode).toBe(400);
 });
 
-it('can seek by cursor on the primary key and filters on the live parent', async () => {
+it('can seek by workspace, live parent, and cursor on the composite index', async () => {
   const lines = await database.transaction().execute(async (trx) => {
     // Prove index eligibility irrespective of the fixture's small table size.
     await sql`set local enable_seqscan = off`.execute(trx);
@@ -682,9 +682,12 @@ it('can seek by cursor on the primary key and filters on the live parent', async
     ).explain<{ 'QUERY PLAN': string }>('text');
   });
   const plan = lines.map((line) => line['QUERY PLAN']).join('\n');
-  expect(plan).toContain('nodes_pkey');
-  expect(plan).toMatch(/Index Cond:.*id.*>.*cursor/);
-  expect(plan).toMatch(
-    /Filter:.*parent_id.*workspace_id|Filter:.*workspace_id.*parent_id/
-  );
+  expect(plan).toContain('Index Scan using nodes_workspace_parent_idx');
+  const indexCondition = plan
+    .split('\n')
+    .find((line) => line.includes('Index Cond:'));
+  expect(indexCondition).toMatch(/workspace_id.*=.*'workspace'/);
+  expect(indexCondition).toMatch(/parent_id.*=.*'parent'/);
+  expect(indexCondition).toMatch(/\bid\b.*>.*'cursor'/);
+  expect(plan).not.toMatch(/\bSort\b/);
 });
