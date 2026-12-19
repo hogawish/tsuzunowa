@@ -10,6 +10,8 @@ import {
 import { accountPasswordChangeRoute } from './account-password-change';
 import { accountSyncRoute } from './account-sync';
 import { accountUpdateRoute } from './account-update';
+import { ownAgentKeyRoutes, serverAgentKeyRoutes } from './agent-keys';
+import { ownManagementRoutes, adminManagementRoutes } from './agent-management';
 import { workspaceCreationGrantRoutes } from './workspace-creation-grants';
 
 export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
@@ -33,6 +35,16 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     });
     subInstance.register(workspaceCreationGrantRoutes, {
       prefix: '/workspace-creation-grants',
+    });
+    subInstance.register(adminManagementRoutes, {
+      prefix: '/server-administration/management-keys',
+    });
+    subInstance.register(ownManagementRoutes, {
+      prefix: '/agent-management-keys',
+    });
+    subInstance.register(ownAgentKeyRoutes, { prefix: '/agent-keys' });
+    subInstance.register(serverAgentKeyRoutes, {
+      prefix: '/server-administration/agent-keys',
     });
     subInstance.register(accountPasswordChangeRoute);
     subInstance.register(accountSyncRoute);

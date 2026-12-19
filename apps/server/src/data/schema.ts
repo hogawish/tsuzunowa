@@ -63,6 +63,7 @@ export type CreateDevice = Insertable<DeviceTable>;
 export type UpdateDevice = Updateable<DeviceTable>;
 
 interface WorkspaceTable {
+  agent_access_enabled: ColumnType<boolean, boolean | undefined, boolean>;
   id: ColumnType<string, string, never>;
   space_creation_admins_only: ColumnType<boolean, boolean | undefined, boolean>;
   kind: ColumnType<
@@ -429,6 +430,38 @@ interface UsageCapacityTable extends UsageScope {
 }
 
 export interface DatabaseSchema {
+  agent_keys: {
+    id: string;
+    account_id: string;
+    workspace_id: string;
+    name: string;
+    secret_hash: string | null;
+    claimed_at: Date | null;
+    scopes: JSONColumnType<Record<string, 'read' | 'write'>>;
+    created_at: Date;
+    expires_at: Date;
+    revoked_at: Date | null;
+    last_used_at: Date | null;
+  };
+  agent_management_keys: {
+    id: string;
+    account_id: string;
+    workspace_id: string | null;
+    name: string;
+    secret_hash: string;
+    created_at: Date;
+    expires_at: Date;
+    revoked_at: Date | null;
+    last_used_at: Date | null;
+  };
+  agent_key_events: {
+    id: string;
+    key_id: string;
+    workspace_id: string | null;
+    actor_account_id: string;
+    action: string;
+    created_at: Date;
+  };
   notion_migration_tombstones: { id: string; workspace_id: string };
   notion_connections: {
     id: string;

@@ -1,0 +1,105 @@
+# Agent API keys and access administration
+
+## Responsibilities
+
+A content key is associated with one Tsuzunowa account and one Workspace. It
+contains an explicit list of Space grants, each read-only or read/write.
+The server requires active account and Workspace membership, the Workspace
+Agent access policy, a valid unexpired key, its Space grant, and the current
+Space and node permissions for each request. A write also invokes the usual
+node model's document/attribute write rules. The server follows the current
+parent edges to the Space and locks the authorization rows through the
+operation; stored root IDs and references alone cannot confer access.
+
+Keys use a 256-bit randomly generated bearer secret. The server stores a
+SHA-256 digest and compares it with a constant-time comparison. The issuing
+account receives the secret once. When an access manager registers a key for
+another account, it has no secret until that account claims it through its
+own signed-in device session. The manager can edit and revoke the grant, and
+cannot claim it on behalf of the target. Expired and revoked keys cannot be
+reactivated. A new key is needed.
+
+Account settings manages one's own content keys and management delegation.
+Workspace settings manages the Workspace's keys, can revoke delegated
+management keys, and can disable content-key access to the Workspace.
+Server administration has a dedicated navigation entry for configured server
+operators, with key metadata, usage history, revocation, and the existing
+Workspace creation access configuration.
+
+A separate management bearer (`tzn_manage_`) can be issued by a Workspace
+owner/admin for that Workspace, or a configured server operator for the
+server. Its authority is checked against current membership/operator
+configuration on every request. It can list membership and key metadata,
+register pending keys for any member account in its scope, edit/revoke
+content grants, revoke management keys, and set existing Workspace roles.
+The owner's role and the manager's own role are protected, and Workspace
+admins cannot assign or change another administrator unless they are the
+owner. Space direct collaborator changes require the manager to be a live
+Workspace administrator and direct Space administrator, and cannot change
+the manager's own access. Server management keys do not intrinsically grant
+Space access. Management keys have no content or normal device endpoint
+authority and cannot mint further management keys.
+
+## API and migration
+
+The new routes are under `/agent/v1` (relative to any configured server
+path prefix). They accept `Authorization: Bearer tzn_agent_…` for content
+operations and `tzn_manage_…` for administration. Device-authenticated
+management routes remain under `/client/v1/accounts/agent-keys`,
+`/client/v1/accounts/agent-management-keys`, and the corresponding Workspace
+and server administration routes.
+
+- Content: session, Spaces, node metadata, immediate children, Page/Record
+  bodies, Page/Record body text search, file download, text append, and
+  record name/text-field update. The document and record writers use the
+  observed revision as a precondition and the existing CRDT persistence and
+  event publication. A conflict requires reread before retry.
+- Management: Workspace list (server-level), membership and key metadata,
+  issue pending keys, update/revoke key scopes, update existing members,
+  direct Space member role changes, and revoke management keys. Metadata and
+  recent operations are recorded without key secrets or content.
+- The scoped endpoints are stateless. They neither create device sessions
+  nor participate in the ordinary sync protocol or WebSockets. Unsupported
+  operations, including collaboration management by a content key, node
+  creation/deletion, generic CRDT mutation and attachment upload, have no
+  scoped route. Keys cannot be used in the normal client API or sync path.
+  Scoped body reads omit embedded reference blocks and cached reference metadata.
+  Authorized files and child nodes can be fetched by their live server identifiers.
+- The first scope model grants full-Space access only through an account's
+  direct or group Space membership. Page-share-only access within a Space
+  and content review/publish remain follow-up work. The existing human client
+  handles them with its own established permissions.
+
+Apply the server migration with the normal software release process. Existing
+device tokens and legacy Bridge credentials continue to work. The paired
+Bridge feature uses a direct, stateless REST/MCP transport. For dedicated
+Agent installations configure its trusted server URL and Agent-only mode.
+For existing local installations keep legacy mode during migration and move
+each client to the new scoped endpoint/key when verified. No legacy account
+credential is necessary for scoped requests.
+
+A request admitted before a revoke can finish; the key row lock orders
+revocation/scope changes with content operations. A new request after the
+change is committed checks the new state. An already delivered response or
+downloaded content cannot be recalled. The new API is designed for trusted
+network origins with HTTPS outside the loopback environment.
+
+## Validation
+
+Synthetic API tests cover two keys for the same account, cross-Space and
+cross-Workspace requests, search/children filtering, read-only rejection,
+permitted write and normal device retrieval, revision conflict, scope update,
+revocation, expiry, and membership removal. Tests cover management vs content
+keys, manager scope, pending issuance and target-only claim, role management,
+and server operator revocation. Bridge tests exercise forwarding and the
+stateless MCP endpoint without sidecar credentials.
+
+The next independent administrative change should reuse the existing
+`workspace.creation`, personal Workspace allowance, operator configuration
+and usage-capacity projections to implement role-based personal/shared
+Workspace limits, user overrides, and aggregate attachment/DB/volume usage.
+That change requires a separate migration and CI acceptance.
+
+Security design references: [OWASP API1 Broken Object Level Authorization](https://api-security.owasp.org/editions/2023/en/0xa1-broken-object-level-authorization/),
+[OWASP Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html),
+[OWASP WebSocket Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/WebSocket_Security_Cheat_Sheet.html).
