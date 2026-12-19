@@ -34,10 +34,21 @@ export type ParsedInvites = {
 // Spreadsheets quote a field that contains a comma and double a quote inside
 // one, so splitting on commas loses rows. This reads a line the way they
 // write it.
-export function parseCsvLine(line: string): string[] {
+function parseRecords(line: string): { fields: string[]; number: number }[] {
+  const records: { fields: string[]; number: number }[] = [];
   const fields: string[] = [];
   let field = '';
   let quoted = false;
+  let closed = false;
+  let number = 1;
+  let physicalLine = 1;
+  const finish = () => {
+    fields.push(field.trim());
+    if (fields.some(Boolean)) records.push({ fields: [...fields], number });
+    fields.length = 0;
+    field = '';
+    closed = false;
+  };
   for (let index = 0; index < line.length; index++) {
     const character = line[index];
     if (quoted) {
@@ -46,20 +57,40 @@ export function parseCsvLine(line: string): string[] {
         index++;
       } else if (character === '"') {
         quoted = false;
+        closed = true;
       } else {
         field += character;
+        if (
+          character === '\n' ||
+          (character === '\r' && line[index + 1] !== '\n')
+        )
+          physicalLine++;
       }
-    } else if (character === '"') {
+    } else if (character === '"' && !field && !closed) {
       quoted = true;
     } else if (character === ',') {
-      fields.push(field);
+      fields.push(field.trim());
       field = '';
+      closed = false;
+    } else if (character === '\r' || character === '\n') {
+      finish();
+      if (character === '\r' && line[index + 1] === '\n') index++;
+      number = ++physicalLine;
     } else {
+      if (closed || character === '"')
+        throw new Error('Malformed CSV quoting on line ' + physicalLine);
       field += character;
     }
   }
-  fields.push(field);
-  return fields.map((value) => value.trim());
+  if (quoted) throw new Error('Unclosed CSV quote on line ' + number);
+  if (field || fields.length || closed) finish();
+  return records;
+}
+
+export function parseCsvLine(line: string): string[] {
+  const records = parseRecords(line);
+  if (records.length > 1) throw new Error('Expected one CSV record.');
+  return records[0]?.fields ?? [''];
 }
 
 // Deliberately loose: the server validates the address, and a stricter
@@ -68,16 +99,14 @@ const EMAIL = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 export function parseInviteCsv(text: string): ParsedInvites {
   // Spreadsheets lead with a byte order mark and end lines with CRLF.
-  const lines = text
-    .replace(/^\uFEFF/, '')
-    .split(/\r?\n/)
-    .map((line, index) => ({ line, number: index + 1 }))
-    .filter((entry) => entry.line.trim() !== '');
+  const lines = parseRecords(text.replace(/^\uFEFF/, ''));
 
   const header = lines[0];
   if (!header) throw new Error('The CSV is empty.');
 
-  const columns = parseCsvLine(header.line).map((name) => name.toLowerCase());
+  const columns = header.fields.map((name) => name.toLowerCase());
+  if (columns.some((name) => !name) || new Set(columns).size !== columns.length)
+    throw new Error('CSV headers must be nonempty and unique.');
   const emailAt = columns.indexOf('email');
   const roleAt = columns.indexOf('role');
   const noteAt = columns.indexOf('note');
@@ -90,7 +119,9 @@ export function parseInviteCsv(text: string): ParsedInvites {
   const seen = new Map<string, number>();
 
   for (const entry of lines.slice(1)) {
-    const fields = parseCsvLine(entry.line);
+    const fields = entry.fields;
+    if (fields.length !== columns.length)
+      throw new Error('CSV column count mismatch on line ' + entry.number);
     const email = (fields[emailAt] ?? '').toLowerCase();
     const role = (fields[roleAt] ?? '').toLowerCase();
     const note = noteAt === -1 ? '' : (fields[noteAt] ?? '');

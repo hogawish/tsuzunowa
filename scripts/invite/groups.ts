@@ -52,26 +52,56 @@ async function call<T>(
 export async function listGroups(
   workspace: Workspace
 ): Promise<WorkspaceGroup[]> {
-  const result = await call<{ groups: WorkspaceGroup[] }>(workspace, '/groups/');
-  return result.groups ?? [];
+  const result = await call<{ groups: WorkspaceGroup[] }>(
+    workspace,
+    '/groups/'
+  );
+  assert(Array.isArray(result.groups), 'Invalid group directory response.');
+  return result.groups;
 }
 
-/** The group of this name, made if it is not there yet. */
-export async function findOrCreateGroup(
+/** Existing groups cannot be safely reused: this API cannot list all grants. */
+export async function preflightGroup(
   workspace: Workspace,
   name: string,
-  description: string
-): Promise<{ group: WorkspaceGroup | undefined; groupId: string; made: boolean }> {
-  const existing = (await listGroups(workspace)).find(
-    (group) => group.name === name
+  targetId: string
+) {
+  const groups = await listGroups(workspace);
+  assert(
+    !groups.some((group) => group.name === name),
+    'Group name already exists (possibly ambiguous). No invitations made. Choose a new name; existing group reuse is unsupported.'
   );
-  if (existing) return { group: existing, groupId: existing.id, made: false };
+  const target = await call<{ groups: { id: string }[]; grants: unknown[] }>(
+    workspace,
+    '/groups/targets/' + encodeURIComponent(targetId)
+  );
+  assert(
+    Array.isArray(target.groups) && Array.isArray(target.grants),
+    'Invalid target preflight response.'
+  );
+  return {
+    workspaceId: workspace.workspaceId,
+    targetId,
+    name,
+    existingGroupIds: groups.map((group) => group.id),
+    grants: target.grants,
+  };
+}
+
+export async function createGroup(
+  workspace: Workspace,
+  name: string
+): Promise<string> {
   const created = await call<{ groupId: string }>(workspace, '/groups/manage', {
     action: 'create',
     name,
-    description,
+    description: 'CSV invitation batch',
   });
-  return { group: undefined, groupId: created.groupId, made: true };
+  assert(
+    typeof created.groupId === 'string' && created.groupId,
+    'Group creation outcome unknown; inspect groups before retrying.'
+  );
+  return created.groupId;
 }
 
 /** Adds the people who are not members yet, one request each. */
@@ -94,7 +124,9 @@ export async function addMembers(
     } catch (error) {
       failed.push({
         userId,
-        error: error instanceof Error ? error.message : String(error),
+        error:
+          'Membership outcome unconfirmed; inspect before recovery: ' +
+          (error instanceof Error ? error.message : String(error)),
       });
     }
     onProgress?.(index + 1, userIds.length);

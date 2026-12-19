@@ -54,7 +54,9 @@ test('rejects a bad address, an unknown role and a repeat, and keeps the rest', 
 });
 
 test('refuses "none", which means no longer a member', () => {
-  const { rows, rejected } = parseInviteCsv('email,role\nada@example.com,none\n');
+  const { rows, rejected } = parseInviteCsv(
+    'email,role\nada@example.com,none\n'
+  );
   assert.equal(rows.length, 0);
   assert.equal(rejected[0]?.why, 'unknown role: none');
 });
@@ -71,4 +73,58 @@ test('skips blank lines rather than rejecting them', () => {
   );
   assert.equal(rows.length, 1);
   assert.equal(rejected.length, 0);
+});
+
+test('quoted LF and CRLF notes cannot introduce an invitation', () => {
+  for (const newline of ['\n', '\r\n']) {
+    const result = parseInviteCsv(
+      [
+        'email,role,note',
+        'alice@example.test,guest,"First line',
+        'bob@example.test,admin,inside the note"',
+        'cat@example.test,guest,last',
+      ].join(newline)
+    );
+    assert.deepEqual(
+      result.rows.map((row) => row.email),
+      ['alice@example.test', 'cat@example.test']
+    );
+    assert.equal(
+      result.rows[0]?.note,
+      'First line' + newline + 'bob@example.test,admin,inside the note'
+    );
+  }
+});
+
+test('fatal quote, header and column errors abort the whole file', () => {
+  for (const text of [
+    'email,role\na@example.test,guest\nb@example.test,"admin',
+    'email,role\na@example.test,gu"est',
+    'email,role\na@example.test,"guest"extra',
+    'email,ROLE,role\na@example.test,guest,admin',
+    'email,role,\na@example.test,guest,note',
+    'email,role\na@example.test,guest,extra',
+    'email,role,note\na@example.test,guest',
+  ])
+    assert.throws(() => parseInviteCsv(text));
+});
+
+test('physical line numbers remain correct after a multiline field', () => {
+  const result = parseInviteCsv(
+    'email,role,note\na@example.test,guest,"a\nb"\ninvalid,guest,note'
+  );
+  assert.equal(result.rejected[0]?.line, 4);
+});
+
+test('normalizes email and role whitespace for every supported invitation role', () => {
+  const result = parseInviteCsv(
+    ' ROLE , email \n Owner , OWNER@Example.test \n Admin , ADMIN@Example.test \n Collaborator , COLLABORATOR@Example.test \n Guest , GUEST@Example.test '
+  );
+  assert.deepEqual(
+    result.rows.map(({ email, role }) => ({ email, role })),
+    ['owner', 'admin', 'collaborator', 'guest'].map((role) => ({
+      email: role + '@example.test',
+      role,
+    }))
+  );
 });

@@ -10,7 +10,8 @@ import {
 } from './csv';
 import {
   addMembers,
-  findOrCreateGroup,
+  createGroup,
+  preflightGroup,
   grant,
   GROUP_ROLES,
   type GroupRole,
@@ -68,6 +69,15 @@ async function main() {
     '--space and --group go together: name the group the grant belongs to.'
   );
 
+  assert(/^[a-zA-Z0-9_-]+$/.test(workspaceId), 'Invalid workspace ID.');
+  assert(!spaceId || /^[a-zA-Z0-9_-]+$/.test(spaceId), 'Invalid target ID.');
+  assert(
+    !groupName ||
+      (groupName.trim() === groupName &&
+        groupName.length > 0 &&
+        groupName.length <= 100),
+    'Invalid group name.'
+  );
   const { rows, rejected } = parseInviteCsv(readFileSync(csvPath, 'utf8'));
 
   const tally = (pick: (row: InviteRow) => string) => {
@@ -80,8 +90,14 @@ async function main() {
   console.log('workspace ' + workspaceId);
   console.log('server    ' + origin);
   console.log('accepted  ' + rows.length);
-  console.log('by role  ', tally((row) => row.role));
-  console.log('by domain', tally((row) => row.email.split('@')[1]!));
+  console.log(
+    'by role  ',
+    tally((row) => row.role)
+  );
+  console.log(
+    'by domain',
+    tally((row) => row.email.split('@')[1]!)
+  );
   if (spaceId)
     console.log(
       '\naccess    group "' +
@@ -104,7 +120,9 @@ async function main() {
   // Nothing above this point has touched the server. Stop here unless the
   // person has read the summary and asked for it.
   if (!execute) {
-    console.log('\nDry run: nothing was changed. Add --execute to invite.');
+    console.log(
+      '\nLocal dry run only: no authentication, workspace, target, group, grants or permissions checked. Execute performs read-only preflight before invitations. Nothing changed.'
+    );
     return rejected.length ? 1 : 0;
   }
   assert(rows.length, 'There is nobody to invite.');
@@ -134,12 +152,61 @@ async function main() {
     'Tsuzunowa did not accept the login.'
   );
 
+  const workspace: Workspace = { url, token: session.token!, workspaceId };
+  const infoResponse = await fetch(
+    url('/client/v1/workspaces/' + workspaceId + '/'),
+    {
+      headers: { authorization: 'Bearer ' + session.token },
+      redirect: 'error',
+    }
+  );
+  const info = (await infoResponse.json()) as {
+    id: string;
+    kind?: string;
+    status: number;
+    user: { role: string };
+  };
+  assert(
+    infoResponse.ok &&
+      info.id === workspaceId &&
+      info.status === 1 &&
+      ['owner', 'admin'].includes(info.user?.role),
+    'Active workspace administrator access required.'
+  );
+  assert(
+    !spaceId || info.kind !== 'personal',
+    'Group invitation mode requires a team workspace.'
+  );
+  let groupId: string | undefined;
+  if (spaceId && groupName) {
+    const plan = await preflightGroup(workspace, groupName, spaceId);
+    console.log(
+      'Verified new-group plan',
+      JSON.stringify({
+        ...plan,
+        role: spaceRole,
+        recipients: rows.map((row) => row.email),
+      })
+    );
+    const rechecked = await preflightGroup(workspace, groupName, spaceId);
+    groupId = await createGroup(workspace, groupName);
+    assert(
+      !rechecked.existingGroupIds.includes(groupId),
+      'Expected a fresh group ID; stopping before invitations.'
+    );
+    console.log(
+      'Created group ID ' +
+        groupId +
+        '. On interruption inspect this ID; reruns refuse an existing name.'
+    );
+  }
+
   const invited: InvitedUser[] = [];
   const failed: InviteError[] = [];
   for (let start = 0; start < rows.length; start += CHUNK) {
     const chunk = rows.slice(start, start + CHUNK);
-    // The CSV line numbers, so a failure points at the file.
-    const span = 'rows ' + (start + 2) + '-' + (start + chunk.length + 1);
+    const span =
+      'accepted records ' + (start + 1) + '-' + (start + chunk.length);
     const response = await fetch(
       url('/client/v1/workspaces/' + workspaceId + '/users/'),
       {
@@ -161,11 +228,42 @@ async function main() {
     };
     if (!response.ok) {
       const error = body.code ?? 'HTTP ' + response.status;
+      assert(
+        response.status < 500,
+        error +
+          ': invitation outcome unknown; stopping before group assignment.'
+      );
       for (const row of chunk) failed.push({ email: row.email, error });
       console.log(span + '  failed  ' + error);
       continue;
     }
-    invited.push(...(body.users ?? []));
+    assert(
+      Array.isArray(body.users) && Array.isArray(body.errors),
+      'Invitation outcome unknown: malformed response; inspect server before retrying.'
+    );
+    const requested = new Set(chunk.map((row) => row.email));
+    const returned = new Set<string>();
+    for (const user of body.users) {
+      assert(
+        requested.has(user.email) &&
+          !returned.has(user.email) &&
+          typeof user.id === 'string',
+        'Unexpected invitation response; stopping before group assignment.'
+      );
+      returned.add(user.email);
+    }
+    for (const error of body.errors) {
+      assert(
+        requested.has(error.email) && !returned.has(error.email),
+        'Unexpected invitation error response.'
+      );
+      returned.add(error.email);
+    }
+    assert(
+      returned.size === requested.size,
+      'Invitation outcome incomplete; inspect server before retrying.'
+    );
+    invited.push(...body.users);
     failed.push(...(body.errors ?? []));
     console.log(
       span +
@@ -186,13 +284,12 @@ async function main() {
   };
 
   if (spaceId && groupName) {
-    const workspace: Workspace = { url, token: session.token!, workspaceId };
-    const { group, groupId, made } = await findOrCreateGroup(
-      workspace,
-      groupName,
-      'Invited from ' + csvPath
+    assert(groupId, 'Missing newly created group ID.');
+    assert(
+      invited.length,
+      'No confirmed invitees; group left empty without a grant.'
     );
-    const already = new Set(group?.members.map((member) => member.userId));
+    const already = new Set<string>();
     const missing = invited
       .map((user) => user.id)
       .filter((id) => !already.has(id));
@@ -200,22 +297,27 @@ async function main() {
       '\ngroup "' +
         groupName +
         '" ' +
-        (made ? 'created' : 'already existed') +
+        'created' +
         ', adding ' +
         missing.length +
         ' of ' +
         invited.length
     );
-    const members = await addMembers(workspace, groupId, missing, (done, all) => {
-      if (done % 20 === 0 || done === all)
-        console.log('  members ' + done + '/' + all);
-    });
+    const members = await addMembers(
+      workspace,
+      groupId,
+      missing,
+      (done, all) => {
+        if (done % 20 === 0 || done === all)
+          console.log('  members ' + done + '/' + all);
+      }
+    );
     await grant(workspace, groupId, spaceId, spaceRole);
     console.log('granted ' + spaceRole + ' on ' + spaceId);
     summary.group = {
       name: groupName,
       id: groupId,
-      created: made,
+      created: true,
       alreadyMembers: already.size,
       added: members.added,
       failed: members.failed,
@@ -236,6 +338,9 @@ main()
   })
   .catch((error: unknown) => {
     console.error(error instanceof Error ? error.message : error);
+    console.error(
+      'Execution may be partial if an API write was attempted. Transport failures have an unknown outcome; inspect server/group ID before retrying.'
+    );
     console.error('\nRoles: ' + INVITE_ROLES.join(', '));
     process.exitCode = 2;
   });
