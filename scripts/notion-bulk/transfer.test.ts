@@ -527,3 +527,75 @@ test('attachment upload resumes from its persisted intent and server offset', as
     });
   }
 });
+
+test('a refused node keeps the ones the server took before it', async (t) => {
+  const env = process.env;
+  process.env = { ...env, TSUZUNOWA_MIGRATION_TOKEN: 'fixture-session' };
+  const temporary = await mkdtemp(
+    join(tmpdir(), 'tsuzunowa-notion-bulk-refused-')
+  );
+  t.after(async () => {
+    process.env = env;
+    await rm(temporary, { recursive: true, force: true });
+  });
+
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (input: URL, options: RequestInit) => {
+      const path = input.pathname;
+      if (path === '/config')
+        return Response.json({ ...config, pathPrefix: null });
+      if (path.endsWith('/workspaces/' + target.workspaceId + '/'))
+        return Response.json({
+          id: target.workspaceId,
+          user: { id: target.userId },
+        });
+      if (path.endsWith('/page-shares/' + target.parentId))
+        return Response.json({ canEdit: true });
+      if (path.endsWith('/mutations/')) {
+        const body = JSON.parse(String(options.body)) as {
+          mutations: { id: string }[];
+        };
+        // The third one is refused; the two before it were created.
+        return Response.json({
+          results: body.mutations.map((mutation, index) => ({
+            id: mutation.id,
+            status: index === 2 ? 400 : 200,
+          })),
+        });
+      }
+      return new Response(null, { status: 204 });
+    }
+  );
+
+  await withCheckpoint(temporary, async (db) => {
+    const insert = db.prepare(
+      'INSERT INTO nodes (id,path,parent_id,attrs) VALUES (?,?,?,?)'
+    );
+    for (const name of ['first', 'second', 'third', 'fourth'])
+      insert.run(
+        name,
+        name + '.html',
+        target.parentId,
+        JSON.stringify({ type: 'page', name, parentId: target.parentId })
+      );
+
+    await assert.rejects(
+      withClient(target, true, (client) =>
+        applyPlan(db, client, new Map(), 25, () => false)
+      ),
+      /Could not create third\.html \(status 400\)/
+    );
+
+    // The batch is one commit, so the two the server took are recorded and a
+    // resume starts at the one it refused, not back at the beginning.
+    const sent = db
+      .prepare('SELECT id FROM nodes WHERE created=1 ORDER BY rowid')
+      .all() as { id: string }[];
+    assert.deepEqual(
+      sent.map((row) => row.id),
+      ['first', 'second']
+    );
+  });
+});

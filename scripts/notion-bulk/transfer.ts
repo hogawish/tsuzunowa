@@ -25,6 +25,7 @@ import { sha256, type ArchiveFile } from './archive';
 import {
   attributes,
   bodyMutations,
+  commit,
   type BodyMutation,
   type PlannedFile,
   type PlannedNode,
@@ -641,20 +642,22 @@ export async function applyPlan(
       bytes += size;
     }
     const results = await client.mutate(mutations);
-    for (const [index, result] of results.entries()) {
-      if (result.status === 200 || result.status === 201) {
-        created.run(result.id);
-        operations++;
-      } else {
-        throw new Error(
-          'Could not create ' +
-            rows[index]!.path +
-            ' (status ' +
-            result.status +
-            '). Resume with the same checkpoint.'
-        );
-      }
-    }
+    const refused = results.findIndex(
+      (result) => result.status !== 200 && result.status !== 201
+    );
+    const accepted = refused === -1 ? results : results.slice(0, refused);
+    commit(db, () => {
+      for (const result of accepted) created.run(result.id);
+    });
+    operations += accepted.length;
+    if (refused !== -1)
+      throw new Error(
+        'Could not create ' +
+          rows[refused]!.path +
+          ' (status ' +
+          results[refused]!.status +
+          '). Resume with the same checkpoint.'
+      );
     // After the batch has been recorded, so the count is one a resume agrees with.
     report('nodes');
   }
@@ -712,22 +715,28 @@ export async function applyPlan(
       bytes += size;
     }
     const results = await client.mutate(mutations);
-    for (const [index, result] of results.entries()) {
-      const row = rows[index]!;
-      if (result.status !== 200 && result.status !== 201)
-        throw new Error(
-          'Could not save update ' +
-            (row.position + 1) +
-            ' for ' +
-            row.path +
-            ' (status ' +
-            result.status +
-            '). Resume with the same checkpoint.'
-        );
-      markSaved.run(row.row_id);
-      operations++;
-      report('documents');
+    const refused = results.findIndex(
+      (result) => result.status !== 200 && result.status !== 201
+    );
+    const accepted = refused === -1 ? results.length : refused;
+    commit(db, () => {
+      for (let index = 0; index < accepted; index++)
+        markSaved.run(rows[index]!.row_id);
+    });
+    operations += accepted;
+    if (refused !== -1) {
+      const row = rows[refused]!;
+      throw new Error(
+        'Could not save update ' +
+          (row.position + 1) +
+          ' for ' +
+          row.path +
+          ' (status ' +
+          results[refused]!.status +
+          '). Resume with the same checkpoint.'
+      );
     }
+    report('documents');
   }
   return operations;
 }
