@@ -19,6 +19,7 @@ import {
   DocumentContent,
   UpdateMergeMetadata,
 } from '@colanode/core';
+import type { AccountVerificationType } from '@colanode/server/lib/config/account';
 import type { ReviewSnapshot } from '@colanode/server/lib/content-review';
 import { AccountAttributes } from '@colanode/server/types/accounts';
 
@@ -430,6 +431,18 @@ interface UsageCapacityTable extends UsageScope {
 }
 
 export interface DatabaseSchema {
+  account_verification_settings: {
+    id: number;
+    mode: AccountVerificationType | null;
+    version: number;
+  };
+  account_verification_settings_audit: {
+    version: number;
+    previous_mode: AccountVerificationType;
+    new_mode: AccountVerificationType;
+    actor_account_id: string;
+    changed_at: Date;
+  };
   account_approval_audit: {
     sequence: GeneratedAlways<string>;
     target_account_id: string;

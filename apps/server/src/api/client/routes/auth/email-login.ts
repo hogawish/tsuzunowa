@@ -13,7 +13,7 @@ import {
   buildLoginVerifyOutput,
   verifyPassword,
 } from '@colanode/server/lib/accounts';
-import { config } from '@colanode/server/lib/config';
+import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 import { isAuthEmailRateLimited } from '@colanode/server/lib/rate-limits';
 
 export const emailLoginRoute: FastifyPluginCallbackZod = (
@@ -58,12 +58,12 @@ export const emailLoginRoute: FastifyPluginCallbackZod = (
         });
       }
 
+      const mode = await readAccountVerificationMode();
       if (
         account.status === AccountStatus.Unverified ||
-        (config.account.verificationType === 'manual' &&
-          account.status !== AccountStatus.Active)
+        (mode === 'manual' && account.status !== AccountStatus.Active)
       ) {
-        if (config.account.verificationType === 'email') {
+        if (mode === 'email') {
           const output = await buildLoginVerifyOutput(account);
           return output;
         }

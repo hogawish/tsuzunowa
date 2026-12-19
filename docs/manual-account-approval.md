@@ -46,6 +46,30 @@ and depends on its Server administration navigation and device-authenticated
 operator guard. It does not require granting a management key or enabling
 Workspace creation for normal users.
 
+## Managing verification mode
+
+An Active server operator can use **Server administration → Account verification
+mode** to choose Automatic, Email verification, or Manual approval. Review and
+confirm the change to apply it immediately. The setting is stored in PostgreSQL
+and shared by all server instances using that database. Until the first change,
+the existing `account.verificationType` configuration remains authoritative.
+After a change, the database override survives restarts and takes precedence
+over the file. The page displays the current effective mode and a paginated
+history of changes, including the previous and new mode, operator, and time.
+Concurrent edits require a refresh before confirmation.
+
+Changing the mode preserves existing account statuses. New authentication
+requests use the selected mode. In Automatic mode, new email registrations
+become Active, but previously Unverified accounts are not activated by the
+setting change itself. Select Manual approval again to explicitly approve
+remaining registered accounts, or choose Email verification to let them
+complete email verification. Old email verification codes cannot activate
+accounts while Manual approval is selected. Switching to Email verification
+requires configured email delivery. It does not change SMTP configuration.
+
+Workspace administrators and Agent keys cannot read or change this server
+setting. Account activation paths serialize with the committed setting change.
+
 ## Acceptance
 
 The integration tests use synthetic accounts to exercise invitation, pending
