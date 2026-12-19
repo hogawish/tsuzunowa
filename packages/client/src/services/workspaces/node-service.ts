@@ -587,6 +587,11 @@ export class NodeService {
     // undo it.
     const currentAttributes = ydoc.getObject<NodeAttributes>();
     const updatedAttributes = updater(currentAttributes as T);
+    if (
+      ('parentId' in currentAttributes ? currentAttributes.parentId : null) !==
+      ('parentId' in updatedAttributes ? updatedAttributes.parentId : null)
+    )
+      return 'unauthorized';
 
     const canUpdateAttributesContext: CanUpdateAttributesContext = {
       user: {

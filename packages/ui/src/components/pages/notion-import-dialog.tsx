@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 
 import { Button } from '@colanode/ui/components/ui/button';
+import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import {
   Dialog,
   DialogContent,
@@ -31,6 +32,7 @@ export const NotionImportDialog = ({
   const [progress, setProgress] = useState('');
   const [root, setRoot] = useState<string | null>(null);
   const [complete, setComplete] = useState(false);
+  const [createWrapper, setCreateWrapper] = useState(true);
   const [mappings, setMappings] = useState<NotionImportMapping[]>([]);
   const logIds = useRef(new Map<string, string>());
   const [logsSaved, setLogsSaved] = useState(false);
@@ -87,8 +89,9 @@ export const NotionImportDialog = ({
           <DialogTitle>Import from Notion</DialogTitle>
           <DialogDescription>
             Export from Notion as HTML or Markdown &amp; CSV, including
-            subpages, then select the ZIP. A new “Notion import” page will be
-            created here; existing pages are not replaced.
+            subpages, then select the ZIP. Import into a new “Notion import”
+            page or directly into this location. Existing pages are not
+            replaced.
           </DialogDescription>
         </DialogHeader>
         <input
@@ -121,6 +124,22 @@ export const NotionImportDialog = ({
         />
         {plan && (
           <div className="space-y-2 text-sm">
+            <label className="flex items-start gap-2">
+              <Checkbox
+                checked={createWrapper}
+                disabled={busy || !!root}
+                onCheckedChange={(checked) =>
+                  setCreateWrapper(checked === true)
+                }
+              />
+              Create a “Notion import” parent page
+            </label>
+            {!createWrapper && (
+              <p className="text-muted-foreground">
+                Top-level items will be created directly here. Their nested
+                hierarchy and internal links will be preserved.
+              </p>
+            )}
             <p data-notion-import-hierarchy={hierarchy}>
               {plan.items.filter((item) => item.kind === 'page').length} pages ·{' '}
               {plan.items.filter((item) => item.kind === 'database').length}{' '}
@@ -186,6 +205,7 @@ export const NotionImportDialog = ({
                 const report = notionZipPreviewReport(plan, {
                   workspaceId,
                   parentId,
+                  createWrapper,
                 });
                 const url = URL.createObjectURL(
                   new Blob([JSON.stringify(report, null, 2) + '\n'], {
@@ -212,6 +232,7 @@ export const NotionImportDialog = ({
                       userId,
                       workspaceId,
                       parentId,
+                      createWrapper,
                       onRoot: setRoot,
                       onMappings: setMappings,
                       onLogsQueued: () => setLogsQueued(true),
@@ -242,16 +263,18 @@ export const NotionImportDialog = ({
           <p role="alert">
             {error}
             {root
-              ? ' The partially imported page is retained. Check it before importing again.'
+              ? ' Any imported items are retained. Check the destination before importing again.'
               : ''}
           </p>
         )}
         {root && !busy && (
           <p>
             <a className="underline" href={`/${workspaceId}/${root}`}>
-              {complete
-                ? 'Open imported pages'
-                : 'Open partially imported pages'}
+              {!createWrapper
+                ? 'Open destination'
+                : complete
+                  ? 'Open imported pages'
+                  : 'Open partially imported pages'}
             </a>
             {complete && ' · Saved locally; syncing to server.'}
           </p>

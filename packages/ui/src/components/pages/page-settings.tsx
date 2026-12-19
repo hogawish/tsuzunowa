@@ -2,6 +2,7 @@ import {
   Copy,
   Image,
   Images,
+  FolderInput,
   LetterText,
   Link2,
   Settings,
@@ -16,6 +17,7 @@ import { LocalPageNode } from '@colanode/client/types';
 import { NodeRole, hasNodeRole } from '@colanode/core';
 import { NodeCollaboratorAudit } from '@colanode/ui/components/collaborators/node-collaborator-audit';
 import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
+import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
 import { NotionImportDialog } from '@colanode/ui/components/pages/notion-import-dialog';
 import { PageExportMenuItem } from '@colanode/ui/components/pages/page-export';
 import { PageShareDialog } from '@colanode/ui/components/pages/page-share-dialog';
@@ -45,6 +47,7 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
   const [showShareDialog, setShowShareDialog] = useState(false);
   const [showUnusedImages, setShowUnusedImages] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [showMove, setShowMove] = useState(false);
   const app = useApp();
   const { workspaceId } = useWorkspace();
   const canShare = app.type === 'web' && hasNodeRole(role, 'admin');
@@ -77,6 +80,11 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
             {canEdit && (
               <DropdownMenuItem onSelect={() => setShowImport(true)}>
                 <Upload className="size-4" /> Import from Notion
+              </DropdownMenuItem>
+            )}
+            {canEdit && !page.publicationId && (
+              <DropdownMenuItem onSelect={() => setShowMove(true)}>
+                <FolderInput className="size-4" /> Move to…
               </DropdownMenuItem>
             )}
             {canShare && (
@@ -205,6 +213,9 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
           parentId={page.id}
           onClose={() => setShowImport(false)}
         />
+      )}
+      {showMove && (
+        <NodeMoveDialog node={page} onClose={() => setShowMove(false)} />
       )}
       <NodeDeleteDialog
         id={page.id}

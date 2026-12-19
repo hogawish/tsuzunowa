@@ -416,7 +416,11 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
 
 export function notionZipPreviewReport(
   plan: NotionImportPlan,
-  destination: { workspaceId: string; parentId: string }
+  destination: {
+    workspaceId: string;
+    parentId: string;
+    createWrapper?: boolean;
+  }
 ) {
   const differences = [
     ...plan.linkedDatabaseDifferences.map(({ code, path, table }) => ({
@@ -460,6 +464,7 @@ export const importNotionPlan = async (
     parentId: string;
     userId: string;
     workspaceId: string;
+    createWrapper?: boolean;
     onProgress?: (done: number, total: number) => void;
     onRoot?: (id: string) => void;
     onMappings?: (mappings: NotionImportMapping[]) => void;
@@ -476,12 +481,15 @@ export const importNotionPlan = async (
     });
     if (!result.success) throw new Error(result.error.message);
   };
-  const rootId = generateId(IdType.Page);
-  await create(rootId, {
-    type: 'page',
-    parentId: options.parentId,
-    name: 'Notion import',
-  });
+  const createWrapper = options.createWrapper !== false;
+  const rootId = createWrapper ? generateId(IdType.Page) : options.parentId;
+  if (createWrapper) {
+    await create(rootId, {
+      type: 'page',
+      parentId: options.parentId,
+      name: 'Notion import',
+    });
+  }
   options.onRoot?.(rootId);
   const ids = new Map(
     plan.items.map((item) => [

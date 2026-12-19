@@ -22,6 +22,68 @@ const archive = (files: Record<string, string | Uint8Array>) =>
     )
   );
 
+it('imports directly into the selected parent while preserving nested records and links', async () => {
+  const plan = previewNotionZip(
+    archive({
+      'Home.html': '<p>Home body</p><a href="Home/Tasks.csv">Tasks</a>',
+      'Home/Tasks.csv': 'Name,State\nFirst,Open\n',
+      'Home/Tasks/First.html': '<p>Record body</p>',
+    })
+  );
+  const inputs: Record<string, unknown>[] = [];
+  vi.stubGlobal('colanode', {
+    executeMutation: vi.fn(async (input: Record<string, unknown>) => {
+      inputs.push(input);
+      return { success: true, output: {} };
+    }),
+  });
+  const onRoot = vi.fn();
+  const root = await importNotionPlan(plan, {
+    parentId: 'existing',
+    workspaceId: 'ws',
+    userId: 'user',
+    createWrapper: false,
+    onRoot,
+  });
+  const creates = inputs.filter((input) => input.type === 'node.create');
+  const find = (name: string) =>
+    creates.find(
+      (input) => (input.attributes as { name: string }).name === name
+    )!;
+  const page = find('Home');
+  const db = find('Tasks');
+  const row = find('First');
+  expect(root).toBe('existing');
+  expect(onRoot).toHaveBeenCalledWith('existing');
+  expect(
+    creates.some(
+      (input) => (input.attributes as { name: string }).name === 'Notion import'
+    )
+  ).toBe(false);
+  expect(page.attributes).toMatchObject({ parentId: 'existing' });
+  expect(db.attributes).toMatchObject({ parentId: page.nodeId });
+  expect(row.attributes).toMatchObject({
+    parentId: db.nodeId,
+    databaseId: db.nodeId,
+  });
+  expect(
+    inputs.every(
+      (input) => input.nodeId !== 'existing' && input.documentId !== 'existing'
+    )
+  ).toBe(true);
+  const body = inputs.find(
+    (input) =>
+      input.type === 'document.update' && input.documentId === row.nodeId
+  );
+  expect(body).toBeDefined();
+  const preview = notionZipPreviewReport(plan, {
+    workspaceId: 'ws',
+    parentId: 'existing',
+    createWrapper: false,
+  });
+  expect(preview.destination.createWrapper).toBe(false);
+});
+
 it('unwraps Notion export envelopes and merges distinct ZIP parts without unpacking body ZIP attachments', () => {
   const bytes = archive({
     'Export-Part-1.zip': archive({

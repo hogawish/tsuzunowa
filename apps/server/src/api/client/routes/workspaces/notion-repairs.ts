@@ -17,6 +17,7 @@ import {
 } from '@colanode/server/lib/notion-linked-repair';
 import { NotionRepairError } from '@colanode/server/lib/notion-repair-context';
 import { runRepairFollowup } from '@colanode/server/lib/notion-repair-followup';
+import { listMoveDestinations } from '@colanode/server/lib/notion-repair-parent';
 
 const repairResponse = {
   200: notionLinkedRepairResultSchema,
@@ -93,6 +94,53 @@ export const notionRepairRoutes: FastifyPluginCallbackZod = (
     ...repairResponse,
     200: notionRepairFollowupResultSchema,
   };
+  instance.get(
+    '/followup/move-destinations',
+    {
+      config: routeConfig,
+      schema: {
+        params,
+        querystring: z.object({
+          nodeId: z.string().regex(/^[a-z0-9]{28}$/),
+          parentId: z.string().regex(/^[a-z0-9]{28}$/),
+          cursor: z
+            .string()
+            .regex(/^[a-z0-9]{28}$/)
+            .optional(),
+        }),
+        response: {
+          200: z.object({
+            items: z.array(
+              z.object({
+                id: z.string(),
+                kind: z.enum(['page', 'folder']),
+                name: z.string().nullable(),
+              })
+            ),
+            nextCursor: z.string().nullable(),
+          }),
+          403: apiErrorOutputSchema,
+          409: apiErrorOutputSchema,
+        },
+      },
+    },
+    async (request, reply) => {
+      try {
+        const { nodeId, parentId, cursor } = request.query;
+        return await listMoveDestinations(
+          request.workspace.id,
+          request.account,
+          nodeId,
+          parentId,
+          cursor
+        );
+      } catch (error) {
+        if (error instanceof NotionRepairError)
+          return reply.code(error.status).send(denied(error));
+        throw error;
+      }
+    }
+  );
   instance.post(
     '/followup/preview',
     {
