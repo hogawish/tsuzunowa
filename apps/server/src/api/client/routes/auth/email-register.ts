@@ -17,8 +17,8 @@ import {
   publishMemberNameUpdates,
   syncAccountMemberNames,
 } from '@colanode/server/lib/accounts';
-import { eventBus } from '@colanode/server/lib/event-bus';
 import { config } from '@colanode/server/lib/config';
+import { eventBus } from '@colanode/server/lib/event-bus';
 import { isAuthEmailRateLimited } from '@colanode/server/lib/rate-limits';
 
 export const emailRegisterRoute: FastifyPluginCallbackZod = (
@@ -116,6 +116,12 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
       }
 
       const output = await buildLoginSuccessOutput(account, request.client);
+      if (!output)
+        return reply.code(400).send({
+          code: ApiErrorCode.AccountPendingVerification,
+          message:
+            'Account is not verified yet. Contact your administrator to verify your account.',
+        });
       return output;
     },
   });

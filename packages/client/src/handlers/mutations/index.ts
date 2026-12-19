@@ -2,6 +2,7 @@ import { MutationHandler } from '@colanode/client/lib';
 import { MutationMap } from '@colanode/client/mutations';
 import { AppService } from '@colanode/client/services';
 
+import { AccountApprovalMutationHandler } from './accounts/account-approval';
 import { AccountLogoutMutationHandler } from './accounts/account-logout';
 import { AccountPasswordChangeMutationHandler } from './accounts/account-password-change';
 import { AccountUpdateMutationHandler } from './accounts/account-update';
@@ -113,6 +114,7 @@ export const buildMutationHandlerMap = (
     'space.child.reorder': new SpaceChildReorderMutationHandler(app),
     'account.update': new AccountUpdateMutationHandler(app),
     'account.password.change': new AccountPasswordChangeMutationHandler(app),
+    'account.approval': new AccountApprovalMutationHandler(app),
     'agent.key': new AgentKeyMutationHandler(app),
     'workspace.creation-grant': new WorkspaceCreationGrantMutationHandler(app),
     'workspace.space-creation-policy.set':
