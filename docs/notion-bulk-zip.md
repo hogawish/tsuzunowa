@@ -35,6 +35,14 @@ interruption. Previously unreadable items are checked again. To refresh
 successful results after the source has changed, run a new plan and harvest
 in a new empty output directory.
 
+Harvest also follows ancestors hidden in long, folded export paths.
+If Notion identifies a named ancestor omitted from the ZIP and its parent
+chain can be placed, the next plan creates a placeholder page containing
+the original Notion link. The report counts these in
+`notionStandInParents`. Original page contents still require migration
+from the source. Inspect `unresolvedParents`, `notionApiHiddenParents`
+and the harvest files for any remaining differences.
+
 The API row ID
 identifies the HTML body. The importer then pairs it with a CSV row only if
 the comparable columns identify a unique match in both directions. Check

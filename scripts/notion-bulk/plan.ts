@@ -51,6 +51,7 @@ import {
 import { documentText, type ArchiveFile } from './archive';
 import { putMeta } from './checkpoint';
 import { MUTATION_LIMIT, planDocument } from './document-updates';
+import type { ParentsFile } from './notion-parents';
 import {
   archiveDatabaseId,
   bindRows,
@@ -58,10 +59,7 @@ import {
   type RowsFile,
 } from './notion-rows';
 
-export type NotionParent = {
-  parent: string | null;
-  kind: 'page' | 'database';
-};
+export type NotionParent = ParentsFile['parents'][string];
 
 type Item = NotionImportRow & {
   id: string;
@@ -228,7 +226,9 @@ export type PlanSummary = {
   unresolvedParents: string[];
   /** Parents taken from the Notion API instead of the archive layout. */
   notionApiParents: number;
-  /** Items the API placed under a database; the archive decides those. */
+  /** Unplaced items whose immediate API parent is a database. */
+  notionApiDatabaseParents: number;
+  /** Existing database or record ancestors passed over to find a visible parent. */
   notionApiHiddenParents: number;
   /** Pages made for ancestors Notion names that the export left out. */
   notionStandInParents: number;
@@ -341,6 +341,7 @@ async function planWithDocument(
     ambiguousFolderParents: [],
     unresolvedParents: [],
     notionApiParents: 0,
+    notionApiDatabaseParents: 0,
     notionApiHiddenParents: 0,
     notionStandInParents: 0,
     unclaimedRowPages: 0,
@@ -700,6 +701,17 @@ async function planWithDocument(
       else if (candidate) item.parent = candidate.path;
     }
   }
+  // CSV-only databases are also known archive nodes. Ambiguous database
+  // IDs must not be used to reconstruct a parent chain.
+  const parentNodes = new Map(notionPages);
+  for (const [id, table] of csvById) {
+    if (
+      table &&
+      items.get(table.database.path) === table.database &&
+      !parentNodes.has(id)
+    )
+      parentNodes.set(id, table.database);
+  }
   for (const item of items.values()) {
     if (item.kind === 'database')
       item.records = item.records?.map((path) => items.get(path)!.id);
@@ -714,7 +726,7 @@ async function planWithDocument(
    * Notion id, because the same ancestor is usually above many items, and
    * the chain above it is the same whichever item got there first.
    */
-  const standInFor = (ancestor: string, name: string, parent: string) => {
+  const standInFor = (ancestor: string, name: string, parent?: string) => {
     const path = '#notion-absent-parent/' + ancestor;
     if (!standIns.has(path)) {
       const stand: Item = {
@@ -727,13 +739,12 @@ async function planWithDocument(
       };
       standIns.set(path, stand);
       items.set(path, stand);
-      totals.notionStandInParents++;
     }
     return path;
   };
   // For items the archive could not place, follow harvested Notion parents.
   // Joining a database also decides a row's fields, which the archive owns.
-  for (const [notionId, item] of notionParents?.size ? notionPages : []) {
+  for (const [notionId, item] of notionParents?.size ? parentNodes : []) {
     if (item.parent) continue;
     // Walk up until the chain reaches something the archive also holds:
     // a container may sit between the two without being exported.
@@ -743,18 +754,19 @@ async function planWithDocument(
     // tree, so each one that Notion gives a name for gets a page of its own.
     const absent: string[] = [];
     let placed = notionParents!.get(notionId);
+    if (placed?.kind === 'database') totals.notionApiDatabaseParents++;
     let owner;
     for (;;) {
       while (
         placed?.parent &&
         !seen.has(placed.parent) &&
-        !notionPages.has(placed.parent)
+        !parentNodes.has(placed.parent)
       ) {
         absent.push(placed.parent);
         seen.add(placed.parent);
         placed = notionParents!.get(placed.parent);
       }
-      const found = placed?.parent ? notionPages.get(placed.parent) : undefined;
+      const found = placed?.parent ? parentNodes.get(placed.parent) : undefined;
       if (!found) break;
       if (placed!.kind !== 'database' && found.kind === 'page') {
         owner = found;
@@ -769,16 +781,19 @@ async function planWithDocument(
       seen.add(placed!.parent!);
       placed = notionParents!.get(placed!.parent!);
     }
-    if (!owner || owner.path === item.path) continue;
-    let under = owner.path;
+    if (owner?.path === item.path || (!owner && placed?.parent !== null))
+      continue;
+    let under: string | undefined = owner?.path;
     for (let step = absent.length - 1; step >= 0; step--) {
       const ancestor = absent[step]!;
-      const title = notionParents!.get(ancestor)?.title;
+      const metadata = notionParents!.get(ancestor);
+      const title =
+        metadata?.objectKind === 'block' ? undefined : metadata?.title;
       // Without a name there is nothing to put on the page, and an untitled
       // stand-in would say less than the item's own place in the list.
       if (title) under = standInFor(ancestor, title, under);
     }
-    harvestedParents.set(item.path, under);
+    if (under) harvestedParents.set(item.path, under);
   }
   const harvestedCycles = cyclicPaths(
     harvestedParents.keys(),
@@ -793,6 +808,24 @@ async function planWithDocument(
       totals.notionApiParents++;
     }
   }
+  // A rejected cyclic relationship can leave a proposed placeholder with
+  // no exported child. Only keep placeholders used by accepted placements.
+  const usedStandIns = new Set<string>();
+  for (const item of items.values()) {
+    if (item.standIn) continue;
+    let parent = item.parent;
+    while (parent && standIns.has(parent) && !usedStandIns.has(parent)) {
+      usedStandIns.add(parent);
+      parent = standIns.get(parent)!.parent;
+    }
+  }
+  for (const path of standIns.keys())
+    if (!usedStandIns.has(path)) items.delete(path);
+  totals.notionStandInParents = usedStandIns.size;
+  if (totals.notionStandInParents)
+    warnings.add(
+      'Named ancestors omitted from the export were recreated as placeholder pages without their original contents.'
+    );
   const linked = new Map<string, Set<string>>();
   for (const [source, targets] of childPaths) {
     if (!items.has(source)) continue;
@@ -837,8 +870,6 @@ async function planWithDocument(
   for (const path of heldBodies) uncertain.add(path);
   const confirmedRoots = new Set<string>();
   for (const item of items.values()) {
-    // A stand-in is only ever made with a parent, and its path carries a
-    // Notion id that is not its own, so neither lookup below applies to it.
     if (item.standIn) continue;
     const id = idsByPath.get(item.path) ?? notionId(stem(item.path));
     const parent = id ? notionParents?.get(id) : undefined;
@@ -846,7 +877,7 @@ async function planWithDocument(
     else if (item.row || parent?.parent) uncertain.add(item.path);
   }
   totals.unresolvedParents = unresolvedNotionParents(
-    items.values(),
+    [...items.values()].filter((item) => !item.standIn),
     uncertain,
     confirmedRoots
   );

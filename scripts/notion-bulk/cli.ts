@@ -514,8 +514,13 @@ async function main() {
         ...summary!.ambiguousFolderParents,
       ]);
       const rows = db
-        .prepare('SELECT path, parent_id, attrs FROM nodes')
-        .all() as { path: string; parent_id: string; attrs: string }[];
+        .prepare('SELECT path, parent_id, attrs, source_id FROM nodes')
+        .all() as {
+        path: string;
+        parent_id: string;
+        attrs: string;
+        source_id: string | null;
+      }[];
       const items = new Map<string, { id: string; kind: NotionKind }>();
       // Where the walk is allowed to stop: an archive page, which is the
       // one kind of node that lists whatever is under it. A database shows
@@ -525,12 +530,17 @@ async function main() {
       // database row a page, so its word is not enough here; the archive's
       // own reading of the file is what the plan will go by.
       const placeable = new Set<string>();
+      const knownKinds = new Map<string, NotionKind>();
       for (const row of rows) {
-        const own = row.path.endsWith('.html')
-          ? notionId(stem(row.path))
-          : undefined;
-        if (own && (JSON.parse(row.attrs) as { type?: string }).type === 'page')
-          placeable.add(own);
+        if (!/\.(html?|md|csv)$/i.test(row.path)) continue;
+        const type = (JSON.parse(row.attrs) as { type?: string }).type;
+        const kind: NotionKind = type === 'database' ? 'database' : 'page';
+        const own =
+          type === 'database'
+            ? (row.source_id ?? archiveDatabaseId(row.path))
+            : notionId(stem(row.path));
+        if (own) knownKinds.set(own, kind);
+        if (own && type === 'page') placeable.add(own);
         // The owners folded into this name have no row of their own, so no
         // row is ever unresolved on their behalf. Collect them from every
         // path, before the filter, or the walk up the parents still ends at
@@ -540,14 +550,10 @@ async function main() {
             items.set(owner, { id: owner, kind: 'unknown' });
         if (row.parent_id !== summary!.rootId && !unresolved.has(row.path))
           continue;
-        const id = notionId(stem(row.path));
-        if (!id || items.has(id)) continue;
-        const kind: NotionKind =
-          (JSON.parse(row.attrs) as { type?: string }).type === 'database'
-            ? 'database'
-            : 'page';
-        items.set(id, { id, kind });
+        if (own) items.set(own, { id: own, kind });
       }
+      for (const [id, item] of items)
+        item.kind = knownKinds.get(id) ?? item.kind;
       const asked = new Set(items.keys());
       const file = join(output, 'notion-parents.json');
       // Hours of reading, kept where a second run can pick it up.
@@ -562,6 +568,18 @@ async function main() {
           items: round,
           token,
           resume,
+          refresh: new Set(
+            round
+              .filter(
+                ({ id, kind }) =>
+                  kind === 'unknown' &&
+                  !placeable.has(id) &&
+                  resume?.parents[id] &&
+                  !resume.parents[id]!.title &&
+                  !resume.parents[id]!.objectKind
+              )
+              .map(({ id }) => id)
+          ),
           save: (progress) => saveHarvestCheckpoint(file, progress),
           onProgress: (done, total) => {
             if (done % 100 === 0 || done === total)
@@ -574,38 +592,24 @@ async function main() {
       // placed under either can be reached, so a usable owner is further up.
       // One round of asking only ever climbs one level, so keep going until
       // the answers stop naming an ancestor that has not been asked about.
-      for (let round = 2; round <= 20; round++) {
+      let frontier = [...items.keys()];
+      for (let round = 2; ; round++) {
         const next: { id: string; kind: NotionKind }[] = [];
-        for (const placed of Object.values(harvested.parents)) {
-          const parent = placed.parent;
+        for (const id of frontier) {
+          const parent = harvested.parents[id]?.parent;
           if (!parent || asked.has(parent)) continue;
           if (placeable.has(parent)) continue;
           asked.add(parent);
           // Nothing in the archive says what an unexported ancestor is, so
           // it is asked about as a block, which answers for either.
-          next.push({ id: parent, kind: 'unknown' });
+          next.push({ id: parent, kind: knownKinds.get(parent) ?? 'unknown' });
         }
         if (!next.length) break;
         process.stderr.write(
           `Following ${next.length} more Notion ancestors (round ${round}).\n`
         );
         harvested = await ask(next, harvested);
-      }
-      // An ancestor the export left out stands in for itself as an empty
-      // page, and that page carries the name Notion shows for it. A run
-      // from before the name was kept leaves those blank, so ask again for
-      // the ones still missing it; an exported ancestor needs no name.
-      const unnamed = Object.entries(harvested.parents)
-        .filter(([id, placed]) => !placeable.has(id) && !placed.title)
-        .map(([id]) => ({ id, kind: 'unknown' as NotionKind }));
-      if (unnamed.length) {
-        process.stderr.write(`Naming ${unnamed.length} Notion ancestors.\n`);
-        const withoutNames = { ...harvested.parents };
-        for (const item of unnamed) delete withoutNames[item.id];
-        harvested = await ask(unnamed, {
-          ...harvested,
-          parents: withoutNames,
-        });
+        frontier = next.map(({ id }) => id);
       }
       await saveHarvestCheckpoint(file, harvested);
 
@@ -643,7 +647,7 @@ async function main() {
       return write({
         phase: 'harvested',
         file,
-        asked: items.size,
+        asked: asked.size,
         resolved: Object.keys(harvested.parents).length,
         missing: harvested.missing.length,
         rowsFile,

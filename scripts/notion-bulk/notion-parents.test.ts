@@ -286,6 +286,41 @@ test('a route that answers is the only one taken', async () => {
 test('a name with one id folds nothing', () => {
   assert.deepEqual(notionFoldedIds(`Page ${'e'.repeat(32)}`), []);
   assert.deepEqual(notionFoldedIds('No id at all'), []);
+  assert.deepEqual(notionFoldedIds(`Folder ${id('a')}/Page ${id('b')}`), []);
+  assert.deepEqual(notionFoldedIds(`Owner ${id('a')}_Child ${id('b')}_all`), [
+    id('a'),
+  ]);
+  assert.deepEqual(notionFoldedIds(`Owner ${id('a')}_No child id`), []);
+});
+
+test('a metadata refresh keeps the earlier parent if access is lost', async () => {
+  const earlier = { parent: id('2'), kind: 'page' as const };
+  const result = await harvestParents({
+    items: [
+      { id: id('1'), kind: 'unknown' },
+      { id: id('3'), kind: 'unknown' },
+    ],
+    token: 'secret',
+    spacingMs: 0,
+    resume: {
+      format: 1,
+      fetchedAt: '',
+      parents: { [id('1')]: earlier },
+      missing: [],
+    },
+    refresh: new Set([id('1')]),
+    fetcher: async (url) =>
+      url.includes('11111111')
+        ? reply(403, {})
+        : reply(200, {
+            object: 'block',
+            type: 'toggle',
+            parent: { type: 'page_id', page_id: id('2') },
+          }),
+  });
+  assert.deepEqual(result.parents[id('1')], earlier);
+  assert.equal(result.parents[id('3')]?.objectKind, 'block');
+  assert.deepEqual(result.missing, []);
 });
 
 test('a 400 about one id does not throw away the whole harvest', async () => {

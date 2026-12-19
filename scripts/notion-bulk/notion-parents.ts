@@ -17,6 +17,7 @@ export const parentsFileSchema = z.strictObject({
       // What Notion calls it. An ancestor the export left out is only
       // worth standing in for when there is a name to put on the stand-in.
       title: z.string().optional(),
+      objectKind: z.enum(['page', 'database', 'block']).optional(),
     })
   ),
   // Ids the workspace did not return. They keep the archive's own guess.
@@ -39,11 +40,7 @@ type Parent =
   | { type: 'block_id'; block_id: string }
   | { type: 'workspace'; workspace: true };
 
-type Placed = {
-  parent: string | null;
-  kind: 'page' | 'database';
-  title?: string;
-};
+type Placed = ParentsFile['parents'][string];
 
 /**
  * The name Notion shows for the thing asked about. Each route words it
@@ -55,7 +52,10 @@ const titleOf = (body: unknown): string | undefined => {
         title?: { plain_text?: string }[];
         child_page?: { title?: string };
         child_database?: { title?: string };
-        properties?: Record<string, { type?: string; title?: { plain_text?: string }[] }>;
+        properties?: Record<
+          string,
+          { type?: string; title?: { plain_text?: string }[] }
+        >;
       }
     | undefined;
   if (!node) return undefined;
@@ -73,14 +73,24 @@ const titleOf = (body: unknown): string | undefined => {
 const parentOf = (parent: Parent | undefined): Placed | undefined => {
   if (!parent) return undefined;
   if (parent.type === 'workspace') return { parent: null, kind: 'page' };
-  if (parent.type === 'page_id')
-    return { parent: plain(parent.page_id), kind: 'page' };
-  if (parent.type === 'database_id')
-    return { parent: plain(parent.database_id), kind: 'database' };
-  if (parent.type === 'data_source_id')
-    return { parent: plain(parent.data_source_id), kind: 'database' };
-  // A page inside a column or toggle reports that block; the caller walks up.
-  return { parent: plain(parent.block_id), kind: 'page' };
+  const id =
+    parent.type === 'page_id'
+      ? parent.page_id
+      : parent.type === 'database_id'
+        ? parent.database_id
+        : parent.type === 'data_source_id'
+          ? parent.data_source_id
+          : parent.type === 'block_id'
+            ? parent.block_id
+            : undefined;
+  if (typeof id !== 'string' || !hex.test(plain(id))) return undefined;
+  return {
+    parent: plain(id),
+    kind:
+      parent.type === 'database_id' || parent.type === 'data_source_id'
+        ? 'database'
+        : 'page',
+  };
 };
 
 export type Fetcher = (
@@ -117,6 +127,7 @@ export async function harvestParents({
   resume,
   save,
   saveEvery = 100,
+  refresh,
 }: {
   items: readonly { id: string; kind: NotionKind }[];
   token: string;
@@ -126,6 +137,7 @@ export async function harvestParents({
   resume?: ParentsFile;
   save?: (file: ParentsFile) => Promise<void>;
   saveEvery?: number;
+  refresh?: ReadonlySet<string>;
 }): Promise<ParentsFile> {
   // Every answer is kept, not just the ones this run asks for. Reaching an
   // ancestor takes several runs, each asking about a different set of ids,
@@ -147,7 +159,7 @@ export async function harvestParents({
   let done = 0;
   let unsaved = 0;
   for (const item of items) {
-    if (answered.has(item.id)) {
+    if (answered.has(item.id) && !refresh?.has(item.id)) {
       onProgress?.(++done, items.length);
       continue;
     }
@@ -196,11 +208,19 @@ export async function harvestParents({
       if (placed !== undefined) {
         const title = titleOf(response.body);
         if (title) placed.title = title;
+        const node = response.body as { object?: string; type?: string };
+        if (node.object === 'page' || node.type === 'child_page')
+          placed.objectKind = 'page';
+        else if (node.object === 'database' || node.type === 'child_database')
+          placed.objectKind = 'database';
+        else if (node.object === 'block') placed.objectKind = 'block';
         break;
       }
     }
-    if (placed === undefined) unanswered.add(item.id);
-    else {
+    if (placed === undefined) {
+      // A failed metadata refresh must not erase a previously read parent.
+      if (!parents[item.id]) unanswered.add(item.id);
+    } else {
       parents[item.id] = placed;
       unanswered.delete(item.id);
     }
