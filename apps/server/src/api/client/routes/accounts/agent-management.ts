@@ -6,6 +6,7 @@ import {
   agentId,
   newAgentCredential,
   recordAgentEvent,
+  activeMember,
 } from '@colanode/server/lib/agent-keys';
 import {
   canDelegateManagement,
@@ -68,16 +69,21 @@ export const ownManagementRoutes: FastifyPluginCallbackZod = (
       const actor = request.account.id;
       const { workspaceId, name, expiresAt, purpose } = request.body;
       const result = await database.transaction().execute(async (tx) => {
-        const grantId =
+        const grant =
           purpose === 'membership'
             ? await membershipGrant(tx, actor, workspaceId)
             : null;
         if (
           !(await (purpose === 'membership'
-            ? !!grantId
+            ? !!grant
             : canDelegateManagement(tx, actor, workspaceId)))
         )
           return null;
+        const member =
+          workspaceId !== null
+            ? await activeMember(tx, actor, workspaceId)
+            : null;
+        if (workspaceId !== null && !member) return null;
         const credential = newAgentCredential(undefined, 'tzn_manage_');
         const metadata = await tx
           .insertInto('agent_management_keys')
@@ -86,7 +92,8 @@ export const ownManagementRoutes: FastifyPluginCallbackZod = (
             account_id: actor,
             workspace_id: workspaceId,
             purpose,
-            membership_grant_id: grantId,
+            membership_grant_id: grant?.grant_id ?? null,
+            membership_version: member?.membership_version ?? 0,
             name,
             secret_hash: credential.secretHash,
             created_at: new Date(),

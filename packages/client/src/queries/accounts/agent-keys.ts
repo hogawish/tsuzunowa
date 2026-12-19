@@ -47,12 +47,17 @@ export const membershipDelegationSchema = z.object({
   account_id: z.string(),
   workspace_id: z.string(),
   enabled: z.boolean(),
+  private_space_ids: z.array(z.string()).default([]),
   changed_by: z.string(),
   changed_at: z.iso.datetime(),
   account_name: z.string(),
   workspace_name: z.string(),
 });
 export type MembershipDelegation = z.infer<typeof membershipDelegationSchema>;
+export const membershipPrivateSpaceSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+});
 export const membershipTargetSchema = z.object({
   account_id: z.string(),
   account_name: z.string(),
@@ -87,6 +92,7 @@ export type AgentKeysQueryInput = { type: 'agent.keys'; accountId: string } & (
   | { operation: 'events'; keyId: string }
   | { operation: 'membership-delegations' }
   | { operation: 'membership-target'; email: string }
+  | { operation: 'membership-private-spaces'; workspaceId: string }
   | ({ operation: 'management' } & AgentKeyAudience)
   | { operation: 'management-capability'; workspaceId: string }
 );
@@ -99,6 +105,10 @@ export type AgentKeysQueryOutput =
   | {
       operation: 'membership-target';
       memberships: z.infer<typeof membershipTargetSchema>[];
+    }
+  | {
+      operation: 'membership-private-spaces';
+      spaces: z.infer<typeof membershipPrivateSpaceSchema>[];
     }
   | { operation: 'management'; keys: ManagementKey[] }
   | {

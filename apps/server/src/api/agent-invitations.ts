@@ -1,7 +1,11 @@
 import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 import { AccountStatus, generateId, IdType, UserStatus } from '@colanode/core';
-import { withManagementKey } from '@colanode/server/lib/agent-management';
+import {
+  withManagementKey,
+  canManageMembershipSpace,
+  canReactivateMembership,
+} from '@colanode/server/lib/agent-management';
 import { agentId, recordAgentEvent } from '@colanode/server/lib/agent-keys';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { getOrCreateInvitationAccount } from '@colanode/server/lib/workspace-invitations';
@@ -58,7 +62,7 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
       const result = await withManagementKey(
         request.headers.authorization,
         request.params.workspaceId,
-        async (tx) => {
+        async (tx, manager) => {
           const rows = await tx
             .selectFrom('nodes')
             .select(['id', 'attributes'])
@@ -68,7 +72,8 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             .orderBy('id')
             .execute();
           return rows.flatMap((row) =>
-            row.attributes.type === 'space'
+            row.attributes.type === 'space' &&
+            canManageMembershipSpace(manager, row.id, row.attributes)
               ? [
                   {
                     id: row.id,
@@ -132,6 +137,16 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             existing.role !== 'none'
           )
             return { member: existing, created: false, changed: false };
+          if (
+            existing &&
+            !(await canReactivateMembership(
+              tx,
+              manager,
+              workspaceId,
+              existing.id
+            ))
+          )
+            return null;
           const saved = existing
             ? await tx
                 .updateTable('users')

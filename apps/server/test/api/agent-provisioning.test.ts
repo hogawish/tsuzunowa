@@ -359,20 +359,28 @@ it('revokes locally restricted credentials during a rollback to a schema without
   await database.transaction().execute(async (tx) => {
     await tx.schema.createSchema(schema).execute();
     await sql`SET LOCAL search_path TO ${sql.id(schema)}`.execute(tx);
-    await sql`CREATE TABLE agent_keys (id uuid PRIMARY KEY, revoked_at timestamptz)`.execute(
+    await sql`CREATE TABLE users (account_id varchar(30),workspace_id varchar(30),status integer,role text)`.execute(
       tx
     );
-    await sql`CREATE TABLE agent_management_keys (id uuid PRIMARY KEY, workspace_id varchar(30), revoked_at timestamptz)`.execute(
+    await sql`INSERT INTO users VALUES ('a','w',1,'collaborator'),('b','w',1,'collaborator'),('c','w',1,'collaborator')`.execute(
+      tx
+    );
+    await sql`CREATE TABLE agent_keys (id uuid PRIMARY KEY, account_id varchar(30),workspace_id varchar(30),revoked_at timestamptz)`.execute(
+      tx
+    );
+    await sql`CREATE TABLE agent_management_keys (id uuid PRIMARY KEY, account_id varchar(30),workspace_id varchar(30), revoked_at timestamptz)`.execute(
       tx
     );
     const restricted = randomUUID(),
       unrelated = randomUUID(),
       memberKey = randomUUID(),
-      accessKey = randomUUID();
-    await sql`INSERT INTO agent_keys (id) VALUES (${restricted}),(${unrelated})`.execute(
+      accessKey = randomUUID(),
+      staleContent = randomUUID(),
+      staleManagement = randomUUID();
+    await sql`INSERT INTO agent_keys (id,account_id,workspace_id) VALUES (${restricted},'a','w'),(${unrelated},'b','w'),(${staleContent},'c','w')`.execute(
       tx
     );
-    await sql`INSERT INTO agent_management_keys (id,workspace_id) VALUES (${memberKey},'workspace'),(${accessKey},'workspace')`.execute(
+    await sql`INSERT INTO agent_management_keys (id,account_id,workspace_id) VALUES (${memberKey},'a','w'),(${accessKey},'b','w'),(${staleManagement},'c','w')`.execute(
       tx
     );
     await agentProvisioning.up(tx);
@@ -380,6 +388,12 @@ it('revokes locally restricted credentials during a rollback to a schema without
       tx
     );
     await sql`UPDATE agent_management_keys SET purpose='membership',membership_grant_id=${randomUUID()} WHERE id=${memberKey}`.execute(
+      tx
+    );
+    await sql`UPDATE users SET status=2,role='none' WHERE account_id='c'`.execute(
+      tx
+    );
+    await sql`UPDATE users SET status=1,role='collaborator' WHERE account_id='c'`.execute(
       tx
     );
     await agentProvisioning.down!(tx);
@@ -423,13 +437,26 @@ it('delegates invitation and member management without content, key issuance, or
     workspaceId: ws.id,
     userId: ownerUser.id,
   });
+  const hidden = await createSpaceNode({
+    workspaceId: ws.id,
+    userId: ownerUser.id,
+  });
+  const targetSpace = await createSpaceNode({
+    workspaceId: ws.id,
+    userId: targetUser.id,
+  });
   const mgr = await auth(manager.id),
     own = await auth(owner.id),
     op = await auth(operator.id);
   const grants =
     '/client/v1/accounts/server-administration/agent-membership-delegations';
   const management = '/client/v1/accounts/agent-management-keys';
-  const grant = { accountId: manager.id, workspaceId: ws.id, enabled: true };
+  const grant = {
+    accountId: manager.id,
+    workspaceId: ws.id,
+    enabled: true,
+    privateSpaceIds: [space, targetSpace],
+  };
   const issue = () =>
     request(mgr, 'POST', management, {
       name: 'invite manager',
@@ -443,14 +470,46 @@ it('delegates invitation and member management without content, key issuance, or
   try {
     expect((await request(own, 'PUT', grants, grant)).statusCode).toBe(403);
     expect((await issue()).statusCode).toBe(403);
+    expect(
+      (await request(op, 'PUT', grants, { ...grant, privateSpaceIds: [] }))
+        .statusCode
+    ).toBe(200);
+    const initialKey = buildAuthHeader((await issue()).json().token);
+    const base = '/agent/v1/administration/workspaces/' + ws.id;
+    expect((await request(initialKey, 'GET', base + '/spaces')).json()).toEqual(
+      []
+    );
+    expect(
+      (
+        await request(
+          initialKey,
+          'PATCH',
+          base + '/spaces/' + space + '/members/' + targetUser.id,
+          { role: 'admin' }
+        )
+      ).statusCode
+    ).toBe(403);
     expect((await request(op, 'PUT', grants, grant)).statusCode).toBe(200);
+    expect(
+      (await request(initialKey, 'GET', base + '/invitations')).statusCode
+    ).toBe(403);
     const issued = await issue();
     expect(issued.statusCode, issued.body).toBe(201);
     const key = buildAuthHeader(issued.json().token);
-    const base = '/agent/v1/administration/workspaces/' + ws.id;
-    expect((await request(key, 'GET', base + '/spaces')).json()[0].id).toBe(
-      space
+    const listed = (await request(key, 'GET', base + '/spaces')).json();
+    expect(listed.map((row: { id: string }) => row.id).sort()).toEqual(
+      [space, targetSpace].sort()
     );
+    expect(
+      (
+        await request(
+          key,
+          'PATCH',
+          base + '/spaces/' + hidden + '/members/' + targetUser.id,
+          { role: 'admin' }
+        )
+      ).statusCode
+    ).toBe(403);
     expect((await request(key, 'GET', base + '/keys')).statusCode).toBe(403);
     expect(
       (await request(key, 'GET', `${workspaces}/${ws.id}/nodes/${space}`))
@@ -550,10 +609,6 @@ it('delegates invitation and member management without content, key issuance, or
         targetUser.id
       ]
     ).toBe('editor');
-    const targetSpace = await createSpaceNode({
-      workspaceId: ws.id,
-      userId: targetUser.id,
-    });
     expect(
       (
         await request(
@@ -564,10 +619,104 @@ it('delegates invitation and member management without content, key issuance, or
         )
       ).statusCode
     ).toBe(403);
+    // Existing normal Workspace owner can grant/restore access; an old scoped
+    // credential or membership delegation cannot survive a removal/rejoin.
+    const ownerManagerIssued = await request(own, 'POST', management, {
+      workspaceId: ws.id,
+      name: 'owner access manager',
+      expiresAt: expiry(),
+    });
+    const ownerManager = buildAuthHeader(ownerManagerIssued.json().token);
+    expect(
+      (
+        await request(
+          ownerManager,
+          'PATCH',
+          base + '/spaces/' + hidden + '/members/' + targetUser.id,
+          { role: 'viewer' }
+        )
+      ).statusCode
+    ).toBe(204);
+    const targetDevice = await auth(target.id);
+    const targetIssue = () =>
+      request(targetDevice, 'POST', keyPath, {
+        workspaceId: ws.id,
+        name: 'target scoped',
+        scopes: { [hidden]: 'read' },
+        expiresAt: expiry(),
+      });
+    const targetOld = buildAuthHeader((await targetIssue()).json().token);
+    const normalRole = (userId: string, role: string) =>
+      request(
+        own,
+        'PATCH',
+        `/client/v1/workspaces/${ws.id}/users/${userId}/role`,
+        { role }
+      );
+    expect((await normalRole(targetUser.id, 'none')).statusCode).toBe(200);
+    expect(
+      (
+        await request(key, 'POST', base + '/invitations', {
+          email: target.email,
+          role: 'collaborator',
+        })
+      ).statusCode
+    ).toBe(403);
     expect(
       (
         await request(
           key,
+          'PATCH',
+          base + '/users/' + targetUser.id + '/role',
+          { role: 'collaborator' }
+        )
+      ).statusCode
+    ).toBe(403);
+    expect((await normalRole(targetUser.id, 'collaborator')).statusCode).toBe(
+      200
+    );
+    expect(
+      (
+        await request(
+          targetOld,
+          'GET',
+          `${workspaces}/${ws.id}/nodes/${hidden}`
+        )
+      ).statusCode
+    ).toBe(404);
+    const targetNew = buildAuthHeader((await targetIssue()).json().token);
+    expect(
+      (
+        await request(
+          targetNew,
+          'GET',
+          `${workspaces}/${ws.id}/nodes/${hidden}`
+        )
+      ).statusCode
+    ).toBe(200);
+    expect((await normalRole(managerUser.id, 'none')).statusCode).toBe(200);
+    expect((await normalRole(managerUser.id, 'collaborator')).statusCode).toBe(
+      200
+    );
+    expect((await request(key, 'GET', base + '/invitations')).statusCode).toBe(
+      403
+    );
+    expect((await issue()).statusCode).toBe(403);
+    expect(
+      (await request(op, 'GET', grants))
+        .json()
+        .find((g: { account_id: string }) => g.account_id === manager.id)
+        .enabled
+    ).toBe(false);
+    expect((await request(op, 'PUT', grants, grant)).statusCode).toBe(200);
+    const renewed = buildAuthHeader((await issue()).json().token);
+    expect(
+      (await request(renewed, 'GET', base + '/invitations')).statusCode
+    ).toBe(200);
+    expect(
+      (
+        await request(
+          renewed,
           'PATCH',
           base + '/spaces/' + targetSpace + '/members/' + targetUser.id,
           { role: 'editor' }
@@ -578,13 +727,13 @@ it('delegates invitation and member management without content, key issuance, or
       (await request(op, 'PUT', grants, { ...grant, enabled: false }))
         .statusCode
     ).toBe(200);
-    expect((await request(key, 'GET', base + '/invitations')).statusCode).toBe(
-      403
-    );
+    expect(
+      (await request(renewed, 'GET', base + '/invitations')).statusCode
+    ).toBe(403);
     expect((await request(op, 'PUT', grants, grant)).statusCode).toBe(200);
-    expect((await request(key, 'GET', base + '/invitations')).statusCode).toBe(
-      403
-    );
+    expect(
+      (await request(renewed, 'GET', base + '/invitations')).statusCode
+    ).toBe(403);
     const reissued = await issue();
     expect(reissued.statusCode).toBe(201);
     expect(

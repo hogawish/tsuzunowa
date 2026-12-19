@@ -68,12 +68,25 @@ member metadata and supported Workspace and direct Space role administration
 within that Workspace. It does not grant server account approval, access-key
 administration, or content operations. Self, owner and Workspace administrator
 role protections apply, and direct Space changes preserve an administrator.
+Private Space ACLs and their membership metadata require either the manager's
+current direct Space-admin authority or an explicit private-Space selection by
+the server operator in the delegation form. This independent selection grants
+membership administration only. It does not grant the manager content access.
+It also limits restoration of a removed membership where retained direct,
+group or page-share grants would reactivate access to protected Spaces.
 The membership-purpose route also refuses removal of a member from the Workspace
 when that member is the last active direct administrator of a Space.
 Revoke the grant in Server administration to disable all keys issued under it.
 A subsequent grant requires issuing a new membership-purpose key. To delegate
 membership management in a newly created Workspace, first establish the
 manager's normal membership there and explicitly grant the administrative role.
+Workspace removal through any ordinary or Agent route advances the account's
+Workspace membership generation in the same database transaction. Restoring a
+membership through the existing normal client keeps its established human
+permissions but does not revive older Agent content grants, Workspace management
+keys or membership-purpose grants. A fresh key and, for membership managers, a
+new explicit grant are required. Rollback permanently revokes affected keys that
+the old schema cannot distinguish from the current membership generation.
 
 ## API and migration
 

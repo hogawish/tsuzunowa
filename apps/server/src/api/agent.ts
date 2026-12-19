@@ -18,7 +18,7 @@ import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import {
   agentId,
-  agentContext,
+  agentContextForKey,
   agentWorkspaceIds,
   lockAgentKey,
   authorizedAgentTree,
@@ -66,7 +66,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
       if (!key) return null;
       let workspace = null;
       for (const id of agentWorkspaceIds(key)) {
-        workspace = await agentContext(tx, key.account_id, id);
+        workspace = await agentContextForKey(tx, key, id);
         if (workspace) break;
       }
       if (!workspace) {

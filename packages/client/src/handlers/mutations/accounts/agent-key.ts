@@ -37,6 +37,7 @@ export class AgentKeyMutationHandler implements MutationHandler<AgentKeyMutation
             accountId: input.targetAccountId,
             workspaceId: input.workspaceId,
             enabled: input.enabled,
+            privateSpaceIds: input.privateSpaceIds,
           },
         });
         return {};

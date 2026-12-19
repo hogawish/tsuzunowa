@@ -29,6 +29,8 @@ import type { DatabaseSchema } from '@colanode/server/data/schema';
 import {
   managementMetadata,
   withManagementKey,
+  canManageMembershipSpace,
+  canReactivateMembership,
 } from '@colanode/server/lib/agent-management';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
@@ -212,6 +214,7 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             .values({
               id: randomUUID(),
               workspace_id: workspaceId,
+              membership_version: target.membershipVersion,
               account_id: accountId,
               name,
               scopes: JSON.stringify(scopes),
@@ -284,7 +287,11 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
           )
             return null;
           const target = await agentContext(tx, key.account_id, workspaceId);
-          if (!target || !(await validAgentScopes(tx, target, scopes)))
+          if (
+            !target ||
+            target.membershipVersion !== key.membership_version ||
+            !(await validAgentScopes(tx, target, scopes))
+          )
             return null;
           const saved = await tx
             .updateTable('agent_keys')
@@ -474,6 +481,13 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             return null;
           if (
             manager.purpose === 'membership' &&
+            role !== 'none' &&
+            (target.status !== UserStatus.Active || target.role === 'none') &&
+            !(await canReactivateMembership(tx, manager, workspaceId, userId))
+          )
+            return null;
+          if (
+            manager.purpose === 'membership' &&
             role === 'none' &&
             target.status === UserStatus.Active &&
             target.role !== 'none'
@@ -602,6 +616,11 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
           const updates = await fetchNodeUpdates(spaceId, tx);
           const ydoc = new YDoc(updates.map(({ data }) => data));
           const attributes = ydoc.getObject<SpaceAttributes>();
+          if (
+            manager.purpose === 'membership' &&
+            !canManageMembershipSpace(manager, spaceId, attributes)
+          )
+            return null;
           if (
             manager.purpose === 'access' &&
             attributes.collaborators[actor.id] !== 'admin'

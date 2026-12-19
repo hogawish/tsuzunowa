@@ -109,6 +109,7 @@ export const ownAgentKeyRoutes: FastifyPluginCallbackZod = (
             id: credential.id,
             account_id: accountId,
             workspace_id: workspaceId,
+            membership_version: workspace.membershipVersion,
             name,
             scopes: JSON.stringify(scopes),
             allow_workspace_creation: allowWorkspaceCreation ?? false,
@@ -161,7 +162,11 @@ export const ownAgentKeyRoutes: FastifyPluginCallbackZod = (
           key.account_id,
           key.workspace_id
         );
-        if (!workspace || !(await validAgentScopes(tx, workspace, key.scopes)))
+        if (
+          !workspace ||
+          workspace.membershipVersion !== key.membership_version ||
+          !(await validAgentScopes(tx, workspace, key.scopes))
+        )
           return null;
         const credential = newAgentCredential(key.id);
         const metadata = await tx
@@ -203,6 +208,7 @@ export const ownAgentKeyRoutes: FastifyPluginCallbackZod = (
             'revoked_at',
             'expires_at',
             'primary_scope_revoked_at',
+            'membership_version',
           ])
           .where('id', '=', keyId)
           .where('account_id', '=', accountId)
@@ -216,7 +222,11 @@ export const ownAgentKeyRoutes: FastifyPluginCallbackZod = (
         )
           return null;
         const workspace = await agentContext(tx, accountId, key.workspace_id);
-        if (!workspace || !(await validAgentScopes(tx, workspace, scopes)))
+        if (
+          !workspace ||
+          workspace.membershipVersion !== key.membership_version ||
+          !(await validAgentScopes(tx, workspace, scopes))
+        )
           return null;
         const metadata = await tx
           .updateTable('agent_keys')

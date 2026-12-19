@@ -11,6 +11,7 @@ import {
   membershipDelegationSchema,
   membershipDelegationPath,
   membershipTargetSchema,
+  membershipPrivateSpaceSchema,
   type AgentKeysQueryInput,
   type AgentKeysQueryOutput,
 } from '@colanode/client/queries';
@@ -25,6 +26,20 @@ export class AgentKeysQueryHandler implements QueryHandler<AgentKeysQueryInput> 
     const account = this.app.getAccount(input.accountId);
     if (!account) throw new Error('Sign in first.');
     const options = { retry: 0, timeout: 8000 };
+    if (input.operation === 'membership-private-spaces') {
+      const raw = await account.client
+        .get(
+          membershipDelegationPath +
+            '/private-spaces/' +
+            encodeURIComponent(input.workspaceId),
+          options
+        )
+        .json();
+      return {
+        operation: 'membership-private-spaces',
+        spaces: z.array(membershipPrivateSpaceSchema).parse(raw),
+      };
+    }
     if (input.operation === 'membership-target') {
       const raw = await account.client
         .get(membershipDelegationPath + '/lookup', {

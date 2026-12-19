@@ -461,6 +461,7 @@ export interface DatabaseSchema {
     allow_workspace_creation: Generated<boolean>;
     allow_space_creation: Generated<boolean>;
     primary_scope_revoked_at: Date | null;
+    membership_version: Generated<number>;
     created_workspace_scopes: ColumnType<
       Record<string, Record<string, 'read' | 'write'>>,
       string | undefined,
@@ -476,12 +477,15 @@ export interface DatabaseSchema {
     workspace_id: string;
     enabled: boolean;
     grant_id: string;
+    membership_version: number;
+    private_space_ids: Generated<string[]>;
     changed_by: string;
     changed_at: Date;
   };
   agent_management_keys: {
     purpose: Generated<'access' | 'membership'>;
     membership_grant_id: string | null;
+    membership_version: Generated<number>;
     id: string;
     account_id: string;
     workspace_id: string | null;
@@ -499,6 +503,11 @@ export interface DatabaseSchema {
     actor_account_id: string;
     action: string;
     created_at: Date;
+  };
+  agent_membership_epochs: {
+    account_id: string;
+    workspace_id: string;
+    version: number;
   };
   notion_migration_tombstones: { id: string; workspace_id: string };
   notion_connections: {

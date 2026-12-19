@@ -210,19 +210,29 @@ export async function activeMember(
     .where('workspaces.status', '=', WorkspaceStatus.Active)
     .forShare(['users', 'accounts', 'workspaces'])
     .executeTakeFirst();
-  return row;
+  if (!row) return undefined;
+  // The user row is held under a share lock. Member removal advances this
+  // epoch within the same transaction, so the current generation cannot race.
+  const epoch = await tx
+    .selectFrom('agent_membership_epochs')
+    .select('version')
+    .where('workspace_id', '=', workspaceId)
+    .where('account_id', '=', accountId)
+    .executeTakeFirst();
+  return { ...row, membership_version: epoch?.version ?? 0 };
 }
 
 export async function agentContext(
   tx: Tx,
   accountId: string,
   workspaceId: string
-): Promise<WorkspaceContext | null> {
+): Promise<(WorkspaceContext & { membershipVersion: number }) | null> {
   const member = await activeMember(tx, accountId, workspaceId);
   if (!member?.agent_access_enabled) return null;
   return {
     id: workspaceId,
     status: WorkspaceStatus.Active,
+    membershipVersion: member.membership_version,
     user: {
       id: member.id,
       accountId,
@@ -235,6 +245,22 @@ export async function agentContext(
       ),
     },
   };
+}
+
+export async function agentContextForKey(
+  tx: Tx,
+  key: Pick<
+    Selectable<DatabaseSchema['agent_keys']>,
+    'account_id' | 'workspace_id' | 'membership_version'
+  >,
+  workspaceId: string
+) {
+  const context = await agentContext(tx, key.account_id, workspaceId);
+  // Generated Workspaces are new memberships at version zero. A key never
+  // attaches a generated grant to an existing Workspace.
+  const expected =
+    workspaceId === key.workspace_id ? key.membership_version : 0;
+  return context?.membershipVersion === expected ? context : null;
 }
 
 // Follow live parent edges, locking each row against concurrent moves and ACL writes.
@@ -346,7 +372,7 @@ export async function withAgentKey<T>(
     if (!key) return null;
     if (workspaceId === key.workspace_id && key.primary_scope_revoked_at)
       return null;
-    const workspace = await agentContext(tx, key.account_id, workspaceId);
+    const workspace = await agentContextForKey(tx, key, workspaceId);
     if (!workspace) return null;
     const effective =
       workspaceId === key.workspace_id
