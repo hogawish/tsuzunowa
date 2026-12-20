@@ -525,6 +525,97 @@ async function syncRecord() {
   return attrs;
 }
 
+it('lists readable metadata and permits stopping/deleting broken credentials even when encryption is unavailable', async () => {
+  const brokenId = generateId(IdType.Job);
+  await db
+    .insertInto('notion_connections')
+    .values({
+      id: brokenId,
+      workspace_id: workspaceId,
+      name: 'Broken synthetic credential',
+      secret: 'invalid-fixture-envelope',
+      enabled: true,
+    })
+    .execute();
+  const { config } = await import('@colanode/server/lib/config');
+  const key = config.notionMigration.encryptionKey;
+  try {
+    for (const testKey of [
+      key,
+      undefined,
+      Buffer.alloc(32, 9).toString('base64'),
+    ]) {
+      config.notionMigration.encryptionKey = testKey;
+      const listed = await app.inject({
+        method: 'GET',
+        url: base + '/connections',
+      });
+      expect(listed.statusCode, listed.body).toBe(200);
+      expect(
+        listed
+          .json()
+          .connections.find((item: { id: string }) => item.id === brokenId)
+      ).toMatchObject({
+        credentialsUnavailable: true,
+        identityVerified: false,
+      });
+      expect(listed.body).not.toContain('invalid-fixture-envelope');
+    }
+    expect(
+      (
+        await app.inject({
+          method: 'PATCH',
+          url: base + '/connections/' + brokenId,
+          payload: { enabled: false },
+        })
+      ).statusCode
+    ).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: base + '/connections/' + brokenId,
+          payload: { confirm: true },
+        })
+      ).statusCode
+    ).toBe(200);
+  } finally {
+    config.notionMigration.encryptionKey = key;
+    await db
+      .deleteFrom('notion_connections')
+      .where('id', '=', brokenId)
+      .execute();
+  }
+});
+
+it('rolls back connection registration if its identity cannot be saved', async () => {
+  await pg.exec(
+    "CREATE FUNCTION reject_fixture_identity() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'synthetic identity persistence failure'; END $$; CREATE TRIGGER reject_fixture_identity BEFORE INSERT ON notion_connection_identities FOR EACH ROW EXECUTE FUNCTION reject_fixture_identity();"
+  );
+  try {
+    const result = await app.inject({
+      method: 'POST',
+      url: base + '/connections',
+      payload: {
+        name: 'Atomic registration fixture',
+        token: 'atomic-fixture-token',
+      },
+    });
+    expect(result.statusCode).toBe(400);
+    expect(
+      await db
+        .selectFrom('notion_connections')
+        .select('id')
+        .where('name', '=', 'Atomic registration fixture')
+        .execute()
+    ).toHaveLength(0);
+  } finally {
+    await pg.exec(
+      'DROP TRIGGER reject_fixture_identity ON notion_connection_identities; DROP FUNCTION reject_fixture_identity();'
+    );
+  }
+});
+
 it('requeues a contended sync job without losing its run, then completes it when the lease is available', async () => {
   await syncedFixture();
   keyValue = 'AFTER-CONTENTION';

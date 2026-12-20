@@ -30,6 +30,7 @@ export type NotionConnection = {
   updatedAt: string;
   identityVerified?: boolean;
   restricted?: boolean;
+  credentialsUnavailable?: boolean;
   retryAt?: string;
 };
 export type MigrationDifference = {

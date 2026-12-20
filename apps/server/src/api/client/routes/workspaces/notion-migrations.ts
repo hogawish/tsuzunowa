@@ -127,23 +127,31 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
           .where('workspace_id', '=', request.workspace.id)
           .orderBy('name')
           .execute()
-      ).map(async (row) => ({
-        id: row.id,
-        name: row.name,
-        enabled: row.enabled,
-        updatedAt: row.updated_at.toISOString(),
-        ...(await notionReadStatus(
-          row.id,
-          row.secret,
-          credentialKey(
-            decryptNotionToken(
-              row.secret,
-              config.notionMigration.encryptionKey ?? '',
-              request.workspace.id
-            )
-          )
-        )),
-      }))
+      ).map(async (row) => {
+        const identity = await readConnectionIdentity(row.id, row.secret);
+        const key = config.notionMigration.encryptionKey;
+        let credential = identity?.credential_key ?? undefined;
+        let credentialsUnavailable = !key;
+        if (!credential && key) {
+          try {
+            credential = credentialKey(
+              decryptNotionToken(row.secret, key, request.workspace.id)
+            );
+          } catch {
+            credentialsUnavailable = true;
+          }
+        }
+        const status = await notionReadStatus(row.id, row.secret, credential);
+        return {
+          id: row.id,
+          name: row.name,
+          enabled: row.enabled,
+          updatedAt: row.updated_at.toISOString(),
+          ...status,
+          identityVerified: !credentialsUnavailable && status.identityVerified,
+          credentialsUnavailable,
+        };
+      })
     ),
     configured: !!config.notionMigration.encryptionKey,
   }));
@@ -169,24 +177,26 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
         key,
         request.workspace.id
       );
-      await database
-        .insertInto('notion_connections')
-        .values({
-          id,
-          workspace_id: request.workspace.id,
-          name: request.body.name,
-          secret,
-          enabled: true,
-        })
-        .execute();
-      await database
-        .insertInto('notion_connection_identities')
-        .values({
-          connection_id: id,
-          secret_version: secretVersion(secret),
-          ...identity,
-        })
-        .execute();
+      await database.transaction().execute(async (tx) => {
+        await tx
+          .insertInto('notion_connections')
+          .values({
+            id,
+            workspace_id: request.workspace.id,
+            name: request.body.name,
+            secret,
+            enabled: true,
+          })
+          .execute();
+        await tx
+          .insertInto('notion_connection_identities')
+          .values({
+            connection_id: id,
+            secret_version: secretVersion(secret),
+            ...identity,
+          })
+          .execute();
+      });
       return { id };
     }
   );

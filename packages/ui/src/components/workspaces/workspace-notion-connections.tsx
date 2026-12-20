@@ -164,6 +164,8 @@ export const WorkspaceNotionConnections = () => {
           <li key={connection.id} className="space-x-2 text-sm">
             <span>
               {connection.name} · {connection.enabled ? 'Enabled' : 'Stopped'}
+              {connection.credentialsUnavailable &&
+                ' · Saved token unavailable; stopping and deletion remain available'}
               {connection.restricted
                 ? ' · Provider blocked; explicit revalidation required'
                 : connection.identityVerified

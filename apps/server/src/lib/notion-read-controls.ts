@@ -325,11 +325,15 @@ export async function revalidateNotionIdentity(
 export async function notionReadStatus(
   connectionId: string,
   secret: string,
-  credential: string
+  credential?: string
 ) {
   const identity = await readConnectionIdentity(connectionId, secret);
   const ids = [
-    credential,
+    ...(credential
+      ? [credential]
+      : identity?.credential_key
+        ? [identity.credential_key]
+        : []),
     'installation',
     identityKey(identity) ?? 'workspace/unknown',
     'workspace/' + (identity?.external_workspace_id ?? 'unknown'),
