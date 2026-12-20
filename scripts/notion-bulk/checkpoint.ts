@@ -162,6 +162,7 @@ async function runCheckpoint<T>(
         saved INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (node_id, position)
       );
       CREATE INDEX IF NOT EXISTS pending_body_updates ON body_updates(saved) WHERE saved=0;
+      CREATE TABLE IF NOT EXISTS destination_links (node_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS files (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
         location TEXT, hash TEXT
@@ -255,13 +256,14 @@ export function hasMigrationWrites(db: DatabaseSync) {
  */
 export function clearPlan(db: DatabaseSync) {
   commit(db, () => {
-    if (hasMigrationWrites(db))
+    if (meta(db, 'destination') || hasMigrationWrites(db))
       throw new Error('Cannot replace a plan with existing migration writes.');
+    db.exec('DELETE FROM destination_links');
     db.exec('DELETE FROM body_updates');
     db.exec('DELETE FROM files');
     db.exec('DELETE FROM nodes');
     db.exec(
-      "DELETE FROM meta WHERE name IN ('summary', 'database-column-types', 'verification')"
+      "DELETE FROM meta WHERE name IN ('summary', 'database-column-types', 'verification', 'portableDestination')"
     );
   });
 }

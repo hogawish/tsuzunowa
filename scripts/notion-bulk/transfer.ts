@@ -19,7 +19,7 @@ import {
   type NodeAttributes,
   type PageExportSnapshot,
 } from '@colanode/core';
-import { decodeState, YDoc } from '@colanode/crdt';
+import { YDoc } from '@colanode/crdt';
 
 import { sha256, type ArchiveFile } from './archive';
 import {
@@ -30,7 +30,7 @@ import {
   type PlannedFile,
   type PlannedNode,
 } from './checkpoint';
-import { bindBodyMutation, bindParentId, bindUpdate } from './destination';
+import { bindDestination, bindParentId } from './destination';
 import { MUTATION_LIMIT } from './document-updates';
 import { NodePhaseTiming } from './node-timing';
 
@@ -789,6 +789,7 @@ export async function applyPlan(
   retryDelays: readonly number[] = RETRY_DELAYS,
   beforeAttachments?: () => Promise<void>
 ) {
+  bindDestination(db, client.target);
   let operations = 0;
   // One report per phase per interval, read through the connection that is
   // already open: a second connection would block the run it is reporting on.
@@ -1041,12 +1042,7 @@ export async function applyPlan(
       if (bytes + row.bytes > MUTATION_LIMIT) break;
       const { payload } = readPayload.get(row.row_id) as { payload: string };
       batch.push(row);
-      mutations.push(
-        bindBodyMutation(
-          JSON.parse(payload) as BodyMutation,
-          client.target.workspaceId
-        )
-      );
+      mutations.push(JSON.parse(payload) as BodyMutation);
       bytes += row.bytes;
     }
     if (!batch.length) return undefined;
@@ -1173,11 +1169,8 @@ export async function verifyPlan(
     let expected: YDoc | undefined;
     for (const update of bodyMutations(db, row.id)) {
       expected ??= new YDoc();
-      // Compare against what apply sent, links bound to this destination
-      // included.
-      expected.applyUpdate(
-        bindUpdate(decodeState(update.data.data), target.workspaceId)
-      );
+      // The bound updates were durably saved before the first write.
+      expected.applyUpdate(update.data.data);
     }
     if (expected)
       assert.deepEqual(

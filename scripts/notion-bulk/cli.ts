@@ -27,7 +27,7 @@ import {
   withCheckpoint,
 } from './checkpoint';
 import { deltaSchema, syncDelta } from './delta';
-import { PLACEHOLDER_PARENT_ID } from './destination';
+import { bindDestination, portablePlan } from './destination';
 import { enrichDatabase, enrichmentSchema } from './enrich';
 import { harvestForPlan } from './harvest';
 import { parentsFileSchema } from './notion-parents';
@@ -139,16 +139,6 @@ const configSchema = z.strictObject({
     ])
     .optional(),
 });
-
-/**
- * Whether this plan leaves the destination to apply. A plan drawn before they
- * became portable named one while it was being built, and keeps it.
- */
-function portablePlan(db: DatabaseSync) {
-  return !!db
-    .prepare("SELECT 1 FROM nodes WHERE json_extract(attrs,'$.parentId')=?")
-    .get(PLACEHOLDER_PARENT_ID);
-}
 
 function write(value: unknown) {
   console.log(JSON.stringify(value, null, 2));
@@ -457,8 +447,7 @@ async function main() {
       action === 'plan' &&
       reuseZipChecks &&
       (previewPlan || (!summary && !pendingHarvestPlan));
-    const replacePreview =
-      action === 'plan' && previewPlan && !reuseZipChecks;
+    const replacePreview = action === 'plan' && previewPlan && !reuseZipChecks;
     if (action === 'plan' || action === 'apply') {
       const source = await realpath(zip);
       const before = await stat(source);
@@ -479,7 +468,10 @@ async function main() {
     }
     const saved = meta<typeof options>(db, 'binding');
     if (summary || pendingHarvestPlan || previewPlan || action !== 'plan') {
-      assert(saved && (summary || pendingHarvestPlan || previewPlan), 'Run plan first.');
+      assert(
+        saved && (summary || pendingHarvestPlan || previewPlan),
+        'Run plan first.'
+      );
       assert.deepEqual(
         { ...saved.selection, target: null },
         { ...selection, target: null },
@@ -499,7 +491,7 @@ async function main() {
         assert.deepEqual(
           target,
           pinned,
-          'Destination changed. Finish this run where it started, or copy the output directory and apply the copy to the other destination.'
+          'Destination changed. Finish this run where it started, or use a copy of the plan made before its first apply.'
         );
       if (options.sha256 && !replacePreview)
         assert.equal(
@@ -572,10 +564,13 @@ async function main() {
         differences: [
           ...planDifferences(plan),
           ...(meta(db, 'unverifiedZipPlan')
-            ? [{
-                code: 'zip-plan-preview',
-                message: 'Run plan without --reuse-zip-checks before applying this preview.',
-              }]
+            ? [
+                {
+                  code: 'zip-plan-preview',
+                  message:
+                    'Run plan without --reuse-zip-checks before applying this preview.',
+                },
+              ]
             : []),
         ],
       });
@@ -685,8 +680,7 @@ async function main() {
       // applicable plan. Only release the hold after the final plan is saved.
       if (wantsHarvest)
         db.exec("DELETE FROM meta WHERE name='pendingHarvestPlan'");
-      if (!useReuse)
-        db.exec("DELETE FROM meta WHERE name='unverifiedZipPlan'");
+      if (!useReuse) db.exec("DELETE FROM meta WHERE name='unverifiedZipPlan'");
       const reported = performance.now();
       await report(result, 'plan', options.sha256);
       return write({
@@ -853,7 +847,7 @@ async function main() {
           ? { ...pendingSource, expectedSha256: saved!.sha256 }
           : archiveSource;
         assert(source, 'Missing ZIP fingerprint.');
-        commit(db, () => putMeta(db, 'destination', target));
+        bindDestination(db, target);
         const done = await withArchive(
           source,
           output,

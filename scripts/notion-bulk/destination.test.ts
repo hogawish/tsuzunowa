@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import Zip from 'adm-zip';
-
 import { richTextContentSchema, type Block } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 
@@ -13,44 +12,43 @@ import { withArchive } from './archive';
 import {
   attributes,
   bodyMutations,
+  meta,
+  putMeta,
   withCheckpoint,
   type PlannedNode,
 } from './checkpoint';
 import {
-  bindBodyMutation,
-  bindParentId,
-  bindUpdate,
+  bindDestination,
+  DESTINATION_LINK_ATTRIBUTE,
   PLACEHOLDER_PARENT_ID,
-  PLACEHOLDER_WORKSPACE_ID,
   plannedHref,
 } from './destination';
+import { planDocument } from './document-updates';
 import { buildPlan } from './plan';
-import { creation } from './transfer';
+import { applyPlan, verifyPlan } from './transfer';
+import type { Mutation, PageExportSnapshot } from '@colanode/core';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
 const page = (body: string) => '<div class="page-body">' + body + '</div>';
+const targetA = {
+  apiUrl: 'http://localhost',
+  workspaceId: '01maa1wzkrgw4acxecbna9bk2nwc',
+  userId: 'user-a',
+  parentId: 'parent-a',
+};
+const targetB = {
+  ...targetA,
+  workspaceId: 'otherworkspace',
+  parentId: 'parent-b',
+};
+const literal = plannedHref('01maa1wzkrgw4acxecbna9bk2npg');
 
-function encode(blocks: Record<string, Block>) {
-  return new YDoc().update(richTextContentSchema, {
-    type: 'rich_text',
-    blocks,
-  })!;
+function readBody(db: Parameters<typeof bodyMutations>[0], id: string) {
+  const doc = new YDoc([...bodyMutations(db, id)].map(({ data }) => data.data));
+  return richTextContentSchema.parse(doc.getObject());
 }
 
-function linkBlock(href: string, text = 'see here') {
-  return {
-    b1: {
-      id: 'b1',
-      type: 'paragraph',
-      parentId: 'doc',
-      index: 'a',
-      content: [{ type: 'text', text, marks: [{ type: 'link', attrs: { href } }] }],
-    },
-  } satisfies Record<string, Block>;
-}
-
-function hrefsOf(doc: YDoc) {
-  const content = richTextContentSchema.parse(doc.getObject());
+function hrefs(content: ReturnType<typeof readBody>) {
   return Object.values(content.blocks)
     .flatMap((block) => block.content ?? [])
     .flatMap((leaf) => leaf.marks ?? [])
@@ -59,14 +57,16 @@ function hrefsOf(doc: YDoc) {
     .sort();
 }
 
-test('one plan reaches two destinations without being drawn again', async () => {
+test('a copied plan binds to two destinations once, preserving text and external links', async () => {
   const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-destination-'));
   try {
     const zip = new Zip();
     zip.addFile('Top.html', Buffer.from(page('<p>Top</p>')));
     zip.addFile(
       'Top/A.html',
-      Buffer.from(page('<p>Go to <a href="B.html">B</a></p>'))
+      Buffer.from(
+        page('<p>Go to <a href="B.html">B</a></p><p>' + literal + '</p>')
+      )
     );
     zip.addFile(
       'Top/B.html',
@@ -74,102 +74,207 @@ test('one plan reaches two destinations without being drawn again', async () => 
     );
     const path = join(temporary, 'export.zip');
     zip.writeZip(path);
+    const original = join(temporary, 'original');
+    const copy = join(temporary, 'copy');
 
-    await withCheckpoint(temporary, (db) =>
-      withArchive(path, temporary, limits, async (archive) => {
+    await withCheckpoint(original, (db) =>
+      withArchive(path, original, limits, async (archive) => {
         const summary = await buildPlan(db, archive, 'Migration');
-        const fetch = (path: string) =>
-          db
-            .prepare('SELECT * FROM nodes WHERE path=?')
-            .get(path) as PlannedNode;
-        const a = fetch('Top/A.html');
-        const b = fetch('Top/B.html');
         const root = db
           .prepare('SELECT * FROM nodes WHERE id=?')
           .get(summary.rootId) as PlannedNode;
-
-        // Nothing in the plan names a workspace or a parent page.
         assert.equal(attributes(root).parentId, PLACEHOLDER_PARENT_ID);
-
-        const sent = (nodeId: string, workspaceId: string) => {
-          const doc = new YDoc();
-          for (const update of bodyMutations(db, nodeId))
-            doc.applyUpdate(bindBodyMutation(update, workspaceId).data.data);
-          return hrefsOf(doc);
-        };
-
-        // Two destinations, one plan. A workspace identifier is 28 characters
-        // in a running system; a shorter one exercises the length as well.
-        for (const workspaceId of [
-          '01maa1wzkrgw4acxecbna9bk2nwc',
-          'otherworkspace',
-        ]) {
-          assert.deepEqual(sent(a.id, workspaceId), [
-            '/' + workspaceId + '/' + b.id,
-          ]);
-          assert.deepEqual(sent(b.id, workspaceId), [
-            '/' + workspaceId + '/' + a.id,
-          ]);
-        }
-
-        // The root page follows the parent given at apply, and nothing below
-        // it moves.
-        for (const parentId of ['01maa1wzkrgw4acxecbna9bk2npg', 'elsewhere']) {
-          const mutation = creation(root, parentId);
-          assert.equal(mutation.type, 'node.create');
-          if (mutation.type === 'node.create')
-            assert.equal(
-              (new YDoc(mutation.data.data).getObject() as { parentId: string })
-                .parentId,
-              parentId
-            );
-          const child = creation(a, parentId);
-          if (child.type === 'node.create')
-            assert.equal(
-              (new YDoc(child.data.data).getObject() as { parentId: string })
-                .parentId,
-              attributes(a).parentId
-            );
-        }
+        putMeta(db, 'binding', { selection: { target: targetA } });
       })
     );
+    await mkdir(copy);
+    await copyFile(
+      join(original, 'migration.sqlite'),
+      join(copy, 'migration.sqlite')
+    );
+
+    for (const [directory, target] of [
+      [original, targetA],
+      [copy, targetB],
+    ] as const) {
+      await withCheckpoint(directory, async (db) => {
+        const row = (path: string) =>
+          db
+            .prepare('SELECT * FROM nodes WHERE path=?')
+            .get(path) as PlannedNode;
+        const a = row('Top/A.html');
+        const b = row('Top/B.html');
+        const parent = a.parent_id;
+        bindDestination(db, target);
+        assert.equal(row('#root').parent_id, target.parentId);
+        assert.equal(attributes(row('#root')).parentId, target.parentId);
+        assert.equal(row('Top/A.html').parent_id, parent);
+        assert.deepEqual(meta(db, 'destination'), target);
+        const content = readBody(db, a.id);
+        assert.deepEqual(hrefs(content), [
+          '/' + target.workspaceId + '/' + b.id,
+        ]);
+        assert.deepEqual(hrefs(readBody(db, b.id)), [
+          '/' + target.workspaceId + '/' + a.id,
+        ]);
+        assert(
+          Object.values(content.blocks)
+            .flatMap((block) => block.content ?? [])
+            .some((leaf) => leaf.text === literal)
+        );
+        assert(!JSON.stringify(content).includes(DESTINATION_LINK_ATTRIBUTE));
+        const updates = [...bodyMutations(db, a.id)];
+        // A small in-memory server observes the actual ordered mutations.
+        const nodes = new Map<
+          string,
+          { type: string; parentId: string; name: string }
+        >();
+        const documents = new Map<string, YDoc>();
+        const client = {
+          target,
+          rateLimitWaits: 0,
+          rateLimitWaitMs: 0,
+          async mutate(mutations: Mutation[]) {
+            for (const mutation of mutations) {
+              if (mutation.type === 'node.create') {
+                const attrs = new YDoc(mutation.data.data).getObject<{
+                  type: string;
+                  parentId: string;
+                  name: string;
+                }>();
+                nodes.set(mutation.data.nodeId, attrs);
+              } else if (mutation.type === 'document.update') {
+                const id = mutation.data.documentId;
+                const doc = documents.get(id) ?? new YDoc();
+                doc.applyUpdate(mutation.data.data);
+                documents.set(id, doc);
+              }
+            }
+            return mutations.map(({ id }) => ({ id, status: 200 }));
+          },
+          async snapshot(id: string) {
+            const node = nodes.get(id);
+            return {
+              kind: node?.type ?? 'page',
+              name: node?.name ?? 'Destination',
+              children: [...nodes]
+                .filter(([, attrs]) => attrs.parentId === id)
+                .map(([child]) => ({ id: child })),
+              content: documents.get(id)?.getObject(),
+              nextOffset: null,
+              files: [],
+            } as unknown as PageExportSnapshot;
+          },
+        } as unknown as Parameters<typeof applyPlan>[1];
+        await applyPlan(db, client, new Map(), 2, () => false);
+        const sent = richTextContentSchema.parse(
+          documents.get(a.id)?.getObject()
+        );
+        assert.deepEqual(sent, content);
+        assert.deepEqual(hrefs(sent), ['/' + target.workspaceId + '/' + b.id]);
+        await verifyPlan(db, client, target, row('#root').id);
+
+        bindDestination(db, target);
+        assert.deepEqual([...bodyMutations(db, a.id)], updates);
+        assert.throws(
+          () => bindDestination(db, target === targetA ? targetB : targetA),
+          /destinations differ/
+        );
+      });
+    }
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
 });
 
-test('a bound update says what a named workspace would have planned', () => {
-  const nodeId = '01maa1wzkrgw4acxecbna9bk2npg';
-  const workspaceId = '01maa1wzkrgw4acxecbna9bk2nwc';
-  const planned = encode(linkBlock(plannedHref(nodeId)));
-  const bound = bindUpdate(planned, workspaceId);
-  const named = encode(linkBlock('/' + workspaceId + '/' + nodeId));
-  assert.deepEqual(
-    new YDoc(bound).getObject(),
-    new YDoc(named).getObject(),
-    'binding must say what a direct plan says'
-  );
-  // Both identifiers are the same width, so a bound update is exactly the
-  // size apply budgeted from the plan. (Two separately encoded documents
-  // differ by their own Yjs client identifiers, so compare with the plan's.)
-  assert.equal(bound.length, planned.length);
-});
-
-test('an update with no planned link is passed through untouched', () => {
-  const update = encode(linkBlock('https://example.test/page'));
-  assert.equal(bindUpdate(update, 'otherworkspace'), update);
-});
-
-test('text that only looks like a planned link is left alone', () => {
-  const lookalike = plannedHref('01maa1wzkrgw4acxecbna9bk2npg') + '/and more';
-  const update = encode(linkBlock('https://example.test/x', lookalike));
-  const doc = new YDoc(bindUpdate(update, 'otherworkspace'));
-  const content = richTextContentSchema.parse(doc.getObject());
-  assert.equal(content.blocks.b1?.content?.[0]?.text, lookalike);
-});
-
-test('only the planned parent is replaced', () => {
-  assert.equal(bindParentId(PLACEHOLDER_PARENT_ID, 'page'), 'page');
-  assert.equal(bindParentId('already', 'page'), 'already');
-  assert.equal(PLACEHOLDER_WORKSPACE_ID.length, 28);
+test('binding split documents changes only identified import marks; legacy bodies are untouched', async () => {
+  const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-bind-structured-'));
+  const id = '01maa1wzkrgw4acxecbna9bk2npg';
+  const blocks = {
+    b1: {
+      id: 'b1',
+      type: 'paragraph',
+      parentId: 'doc',
+      index: 'a',
+      content: [
+        { type: 'text', text: literal },
+        {
+          type: 'text',
+          text: 'original link',
+          marks: [{ type: 'link', attrs: { href: literal } }],
+        },
+        {
+          type: 'text',
+          text: 'import link'.repeat(400),
+          marks: [
+            {
+              type: 'link',
+              attrs: { href: literal, [DESTINATION_LINK_ATTRIBUTE]: id },
+            },
+          ],
+        },
+      ],
+    },
+  } satisfies Record<string, Block>;
+  try {
+    for (const portable of [true, false]) {
+      await withCheckpoint(join(temporary, String(portable)), async (db) => {
+        putMeta(db, 'binding', { selection: { target: targetA } });
+        if (portable) putMeta(db, 'portableDestination', true);
+        const parent = portable ? PLACEHOLDER_PARENT_ID : targetA.parentId;
+        const insert = db.prepare(
+          'INSERT INTO nodes(id,path,parent_id,attrs) VALUES(?,?,?,?)'
+        );
+        insert.run(
+          'root',
+          '#root',
+          parent,
+          JSON.stringify({ type: 'page', parentId: parent })
+        );
+        insert.run(
+          id,
+          'A.html',
+          'root',
+          JSON.stringify({ type: 'page', parentId: 'root' })
+        );
+        const plan = planDocument('doc', blocks, 2200);
+        assert(!plan.blocked && plan.updates.length > 1);
+        const save = db.prepare(
+          'INSERT INTO body_updates(node_id,position,payload) VALUES(?,?,?)'
+        );
+        for (const [position, mutation] of plan.updates.entries())
+          save.run('doc', position, JSON.stringify(mutation));
+        if (portable)
+          db.prepare('INSERT INTO destination_links VALUES(?)').run('doc');
+        const before = [...bodyMutations(db, 'doc')];
+        bindDestination(db, targetA);
+        if (!portable) {
+          assert.deepEqual([...bodyMutations(db, 'doc')], before);
+          return;
+        }
+        const leaves = Object.values(readBody(db, 'doc').blocks).flatMap(
+          (block) => block.content ?? []
+        );
+        assert.equal(leaves[0]?.text, literal);
+        assert.equal(leaves[1]?.marks?.[0]?.attrs?.href, literal);
+        assert.equal(
+          leaves
+            .slice(2)
+            .map((leaf) => leaf.text)
+            .join(''),
+          'import link'.repeat(400)
+        );
+        for (const leaf of leaves.slice(2)) {
+          assert.deepEqual(leaf.marks?.[0]?.attrs, {
+            href: '/' + targetA.workspaceId + '/' + id,
+          });
+        }
+        const bound = [...bodyMutations(db, 'doc')];
+        bindDestination(db, targetA);
+        assert.deepEqual([...bodyMutations(db, 'doc')], bound);
+      });
+    }
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
 });
