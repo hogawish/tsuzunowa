@@ -148,6 +148,12 @@ async function main() {
   // says which pages and rows Notion still has to answer for. Asking
   // while the archive is still open spares a second reading of it.
   const harvestFlag = '--harvest';
+  // Hashing the source and reading every cached part back ask the same
+  // question of the same untouched bytes on every replanning run, and
+  // together they are most of a plan's hour. Reusing their answers trusts
+  // what the file system reports about the files, so it is asked for.
+  const reuseFlag = '--reuse-zip-checks';
+  const reuseZipChecks = flags.includes(reuseFlag);
   const deferUploadVerification = flags.includes(deferFlag);
   const overlap = flags.includes('--overlap-zip-hash');
   const recover = flags.includes('--confirm-zip-recovery');
@@ -180,7 +186,11 @@ async function main() {
         flags.length === 1 &&
         flags[0] === '--dry-run'
       ) &&
-      !(action === 'plan' && flags.length === 1 && flags[0] === harvestFlag) &&
+      !(
+        action === 'plan' &&
+        new Set(flags).size === flags.length &&
+        flags.every((flag) => flag === harvestFlag || flag === reuseFlag)
+      ) &&
       !(
         action === 'apply' &&
         new Set(flags).size === flags.length &&
@@ -194,7 +204,7 @@ async function main() {
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--dry-run] [--approve=SHA256]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--reuse-zip-checks] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--dry-run] [--approve=SHA256]'
     );
   }
 
@@ -248,7 +258,11 @@ async function main() {
     if (overlap) {
       pendingSource = { path: source, identity: before };
     } else {
-      archiveSource = await fingerprintZip(source, before);
+      archiveSource = await fingerprintZip(
+        source,
+        before,
+        reuseZipChecks ? output : undefined
+      );
       options.sha256 = archiveSource.sha256;
     }
   }
@@ -563,7 +577,8 @@ async function main() {
             new Map(Object.entries(asked.parents.parents)),
             asked.rows
           );
-        }
+        },
+        reuseZipChecks
       );
       // Do not expose the first pass (or a cleared/failed replacement) as an
       // applicable plan. Only release the hold after the final plan is saved.

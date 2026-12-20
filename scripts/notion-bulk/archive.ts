@@ -1,9 +1,17 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, type Stats } from 'node:fs';
-import { lstat, mkdir, rename, rm, stat } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
@@ -67,11 +75,94 @@ async function assertUnchanged(source: FingerprintedZip | PendingZip) {
   );
 }
 
-export async function fingerprintZip(path: string, identity?: Stats) {
+/**
+ * What the file system says about a file, as the integrity checks already
+ * read it: the same fields assertUnchanged compares while a ZIP is open.
+ */
+type Identity = {
+  size: number;
+  mtimeMs: number;
+  ctimeMs: number;
+  ino: number;
+  dev: number;
+};
+
+const identityOf = ({ size, mtimeMs, ctimeMs, ino, dev }: Stats): Identity => ({
+  size,
+  mtimeMs,
+  ctimeMs,
+  ino,
+  dev,
+});
+
+const sameFile = (kept: Identity | undefined, now: Identity) =>
+  !!kept &&
+  (['size', 'mtimeMs', 'ctimeMs', 'ino', 'dev'] as const).every(
+    (field) => kept[field] === now[field]
+  );
+
+/**
+ * Checks a run may hand to the next one. Hashing the source and reading
+ * every cached part back costs the better part of an hour on a real
+ * export, and both answer the same question each time while nothing is
+ * touched. Reusing them trusts what the file system reports: a file
+ * damaged without its size, times or inode changing is not noticed. So
+ * the caller has to ask for it, and nothing writes this file unless it
+ * does.
+ */
+type ZipChecks = {
+  source?: Identity & { path: string; sha256: string };
+  parts?: Record<
+    string,
+    Identity & { crc32: number; uncompressedSize: number }
+  >;
+};
+
+const CHECKS_FILE = 'zip-checks.json';
+
+async function readChecks(directory: string): Promise<ZipChecks> {
+  const text = await readFile(join(directory, CHECKS_FILE), 'utf8').catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    }
+  );
+  if (text === undefined) return {};
+  try {
+    const value: unknown = JSON.parse(text);
+    return value && typeof value === 'object' ? (value as ZipChecks) : {};
+  } catch {
+    // A half-written or hand-edited file costs only the checks it saved.
+    return {};
+  }
+}
+
+async function writeChecks(directory: string, checks: ZipChecks) {
+  const file = join(directory, CHECKS_FILE);
+  const partial = file + '.partial';
+  await rm(partial, { force: true });
+  await writeFile(partial, JSON.stringify(checks), { mode: 0o600 });
+  await rename(partial, file);
+}
+
+export async function fingerprintZip(
+  path: string,
+  identity?: Stats,
+  reuseFrom?: string
+) {
   const before = identity ?? (await stat(path));
   assert(before.isFile(), 'ZIP must be a regular file.');
+  const now = identityOf(before);
+  const kept = reuseFrom ? (await readChecks(reuseFrom)).source : undefined;
+  if (kept && kept.path === path && sameFile(kept, now))
+    return { path, sha256: kept.sha256, identity: before };
   const source = { path, sha256: await zipHash(path), identity: before };
   await assertUnchanged(source);
+  if (reuseFrom)
+    await writeChecks(reuseFrom, {
+      ...(await readChecks(reuseFrom)),
+      source: { path, sha256: source.sha256, ...now },
+    });
   return source;
 }
 
@@ -96,12 +187,38 @@ async function validPart(path: string, entry: ZipEntry) {
   return bytes === entry.uncompressedSize && checksum === entry.crc32;
 }
 
-async function extractPart(zip: Zip, entry: ZipEntry, part: string) {
+async function extractPart(
+  zip: Zip,
+  entry: ZipEntry,
+  part: string,
+  checks?: ZipChecks
+) {
   // Only publish a complete part. The run's checkpoint lock excludes other
   // writers; a forced stop may leave a partial file for the next run to remove.
   const partial = part + '.partial';
   await rm(partial, { force: true });
-  if (await validPart(part, entry)) return;
+  const remember = async () => {
+    if (!checks) return;
+    const written = await lstat(part);
+    (checks.parts ??= {})[basename(part)] = {
+      crc32: entry.crc32,
+      uncompressedSize: entry.uncompressedSize,
+      ...identityOf(written),
+    };
+  };
+  const kept = checks?.parts?.[basename(part)];
+  if (
+    kept &&
+    kept.crc32 === entry.crc32 &&
+    kept.uncompressedSize === entry.uncompressedSize
+  ) {
+    const now = await lstat(part).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return undefined;
+    });
+    if (now?.isFile() && sameFile(kept, identityOf(now))) return;
+  }
+  if (await validPart(part, entry)) return remember();
   let checksum = 0;
   let bytes = 0;
   const integrity = new Transform({
@@ -122,6 +239,7 @@ async function extractPart(zip: Zip, entry: ZipEntry, part: string) {
       'ZIP part failed its integrity check: ' + entry.fileName
     );
     await rename(partial, part);
+    await remember();
   } finally {
     await rm(partial, { force: true });
   }
@@ -131,10 +249,18 @@ export async function withArchive<T>(
   input: string | FingerprintedZip | PendingZip,
   workDirectory: string,
   limits: { maxEntries: number; maxExpandedBytes: number },
-  run: (files: ReadonlyMap<string, ArchiveFile>) => Promise<T>
+  run: (files: ReadonlyMap<string, ArchiveFile>) => Promise<T>,
+  reuseChecks = false
 ): Promise<T> {
   const source =
-    typeof input === 'string' ? await fingerprintZip(input) : input;
+    typeof input === 'string'
+      ? await fingerprintZip(
+          input,
+          undefined,
+          reuseChecks ? workDirectory : undefined
+        )
+      : input;
+  const checks = reuseChecks ? await readChecks(workDirectory) : undefined;
   const cacheOnly = 'expectedSha256' in source;
   const cacheKey = cacheOnly ? source.expectedSha256 : source.sha256;
   assert(/^[a-f0-9]{64}$/.test(cacheKey), 'Invalid ZIP fingerprint.');
@@ -203,7 +329,7 @@ export async function withArchive<T>(
             'Missing or invalid cached ZIP part. Run apply without --overlap-zip-hash.'
           );
         } else {
-          await extractPart(zip, entry, part);
+          await extractPart(zip, entry, part, checks);
         }
         await visit(part, entryPath);
       }
@@ -226,6 +352,7 @@ export async function withArchive<T>(
       '--overlap-zip-hash requires a wrapped ZIP with cached parts. Run ordinary apply.'
     );
     await assertUnchanged(source);
+    if (checks) await writeChecks(workDirectory, checks);
     return await run(files);
   } finally {
     // Release all archive descriptors, including cached parts on Windows.
