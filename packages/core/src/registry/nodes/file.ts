@@ -27,6 +27,17 @@ export const fileAttributesSchema = z.object({
 
 export type FileAttributes = z.infer<typeof fileAttributesSchema>;
 
+// The digest belongs to one immutable upload version rather than an editor's
+// attribute snapshot. Ordinary version replacement starts a new binding.
+export const preserveFileUploadDigest = (
+  current: FileAttributes,
+  next: FileAttributes
+): FileAttributes => {
+  const uploadSha256 =
+    current.version === next.version ? current.uploadSha256 : undefined;
+  return next.uploadSha256 === uploadSha256 ? next : { ...next, uploadSha256 };
+};
+
 export const fileModel: NodeModel = {
   type: 'file',
   attributesSchema: fileAttributesSchema,

@@ -3,11 +3,19 @@ import { createHash } from 'node:crypto';
 import type { InjectOptions } from 'fastify';
 import { afterAll, expect, it, vi } from 'vitest';
 
-import { FileStatus, generateId, IdType } from '@colanode/core';
+import {
+  FileStatus,
+  fileAttributesSchema,
+  generateId,
+  IdType,
+  MutationStatus,
+  type FileAttributes,
+} from '@colanode/core';
+import { encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
 import { workspaceConfigSchema } from '@colanode/server/lib/config/workspace';
-import { updateNode } from '@colanode/server/lib/nodes';
+import { fetchNodeUpdates, updateNode } from '@colanode/server/lib/nodes';
 import { storage } from '@colanode/server/lib/storage';
 
 import { buildTestApp } from '../helpers/app';
@@ -531,3 +539,103 @@ it('preserves more than four simultaneous independent normal team uploads', asyn
     spy.mockRestore();
   }
 }, 12000);
+
+it('preserves upload integrity and ordinary metadata on old client edits to the same version', async () => {
+  const f = await setup();
+  const id = generateId(IdType.File);
+  const original = {
+    fileId: id,
+    name: 'legacy-editor.txt',
+    size: bytes.length,
+    mimeType: 'text/plain',
+    sha256: sha(bytes),
+  };
+  const create = () =>
+    f.inject({
+      method: 'POST',
+      url: f.base + '/nodes/' + f.page + '/files',
+      headers: f.rw.headers,
+      payload: original,
+    });
+  expect((await create()).statusCode).toBe(201);
+  const url = '/client/v1/workspaces/' + f.ws.id + '/mutations';
+  const send = async (delta: Uint8Array) => {
+    const createdAt = new Date().toISOString();
+    const response = await f.inject({
+      method: 'POST',
+      url,
+      headers: f.client,
+      payload: {
+        mutations: [
+          {
+            type: 'node.update',
+            id: generateId(IdType.Mutation),
+            createdAt,
+            data: {
+              nodeId: id,
+              updateId: generateId(IdType.Update),
+              createdAt,
+              data: encodeState(delta),
+            },
+          },
+        ],
+      },
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    expect(response.json().results[0].status).toBe(MutationStatus.OK);
+  };
+  const read = async () =>
+    new YDoc((await fetchNodeUpdates(id)).map((row) => row.data));
+  const initial = await read();
+  const attrs = initial.getObject<FileAttributes>();
+  const modern = initial.update(fileAttributesSchema, {
+    ...attrs,
+    metadata: { 'notion.id': 'synthetic-source' },
+  })!;
+  await send(modern);
+  const oldClient = await read();
+  const oldSchema = fileAttributesSchema.omit({
+    uploadSha256: true,
+    metadata: true,
+  });
+  const oldSnapshot = oldSchema.parse(oldClient.getObject());
+  const oldDelta = oldClient.update(oldSchema, {
+    ...oldSnapshot,
+    name: 'Renamed by older editor',
+  })!;
+  await send(oldDelta);
+  const persisted = (await read()).getObject<FileAttributes>();
+  expect(persisted).toMatchObject({
+    name: 'Renamed by older editor',
+    uploadSha256: original.sha256,
+    metadata: { 'notion.id': 'synthetic-source' },
+  });
+  const wrong = await read();
+  const wrongDelta = wrong.update(fileAttributesSchema, {
+    ...persisted,
+    uploadSha256: sha(Buffer.alloc(bytes.length, 1)),
+  })!;
+  await send(wrongDelta);
+  expect((await read()).getObject<FileAttributes>().uploadSha256).toBe(
+    original.sha256
+  );
+  expect((await create()).statusCode).toBe(200);
+  expect((await f.start(id, bytes.length)).statusCode).toBe(201);
+  expect((await f.patch(id, 0, bytes)).statusCode).toBe(204);
+  const complete = await read();
+  expect(complete.getObject<FileAttributes>()).toMatchObject({
+    status: FileStatus.Ready,
+    metadata: { 'notion.id': 'synthetic-source' },
+    uploadSha256: original.sha256,
+  });
+  const replaced = complete.update(fileAttributesSchema, {
+    ...complete.getObject<FileAttributes>(),
+    version: generateId(IdType.Version),
+    status: FileStatus.Pending,
+  })!;
+  await send(replaced);
+  const updated = (await read()).getObject<FileAttributes>();
+  expect(updated.uploadSha256).toBeUndefined();
+  expect(updated.metadata).toEqual({ 'notion.id': 'synthetic-source' });
+  expect((await create()).statusCode).toBe(409);
+});
