@@ -149,6 +149,39 @@ export type CsvTable<T extends Item> = {
   rows: CollectionRow[];
 };
 
+/**
+ * Which test held a body back. The codes above say how far the search
+ * got; this says what stopped it, so the share each one carries can be
+ * counted instead of guessed at.
+ */
+export type RowBodyHeldReason =
+  /** Something else already claims this body. */
+  | 'body-claimed-elsewhere'
+  /** The links into the body do not all come from the proposed parent. */
+  | 'structural-parent-disagrees'
+  /** A table lists the body on a row Notion gave no ID. */
+  | 'view-without-row-id'
+  /** Several views of the one database list it, with no CSV claim. */
+  | 'several-views-one-database'
+  /** The CSV row the body names contradicts the values shown. */
+  | 'marks-disagree'
+  /** The database is known; none of its rows is this body. */
+  | 'no-row-matched'
+  /** The database is known; more than one of its rows could be. */
+  | 'several-rows-matched'
+  /** No database claims it, and no single table owns it either. */
+  | 'no-owner-claim'
+  /** Tables of different databases list it. */
+  | 'several-owners'
+  /** No owning database, and more than one table shows it. */
+  | 'seen-by-several-tables'
+  /** Another body was placed on the same row. */
+  | 'row-taken-by-another-body'
+  /** Placing it would make a page its own ancestor. */
+  | 'cycle'
+  /** A row page no table and no CSV ever mentioned. */
+  | 'never-seen';
+
 export type RowBodyDifference = {
   code:
     | 'row-body-owner-unconfirmed'
@@ -159,6 +192,7 @@ export type RowBodyDifference = {
     | 'row-body-row-chosen-by-order';
   path: string;
   databasePath?: string;
+  reason?: RowBodyHeldReason;
 };
 
 type Claim<T extends Item> = {
@@ -617,11 +651,16 @@ export function selectRowBodies<T extends Item>(
   >();
   const held = new Map<string, RowBodyDifference>();
   const inlineAssignments: T[] = [];
-  const defer = (body: T, csv?: CsvTable<T>) => {
+  const defer = (
+    body: T,
+    csv: CsvTable<T> | undefined,
+    reason: RowBodyHeldReason
+  ) => {
     held.set(body.path, {
       code: csv ? 'row-body-csv-row-unconfirmed' : 'row-body-owner-unconfirmed',
       path: body.path,
       ...(csv && { databasePath: csv.database.path }),
+      reason,
     });
   };
   const structuralAgrees = (body: T, proposed: string) =>
@@ -642,12 +681,15 @@ export function selectRowBodies<T extends Item>(
       if (view.hasIdentity && view.csv) owners.add(view.csv);
     if (owners.size === 1) {
       const owner = [...owners][0]!;
-      if (
-        contested.has(body) ||
-        !structuralAgrees(body, owner.database.path) ||
-        observed.some((view) => !view.hasIdentity)
-      ) {
-        defer(body);
+      const blocked = contested.has(body)
+        ? ('body-claimed-elsewhere' as const)
+        : !structuralAgrees(body, owner.database.path)
+          ? ('structural-parent-disagrees' as const)
+          : observed.some((view) => !view.hasIdentity)
+            ? ('view-without-row-id' as const)
+            : undefined;
+      if (blocked) {
+        defer(body, undefined, blocked);
         continue;
       }
       const ownedViews = observed.filter(
@@ -657,11 +699,11 @@ export function selectRowBodies<T extends Item>(
         !csvClaims.length &&
         new Set(ownedViews.map(({ table }) => table)).size > 1
       ) {
-        defer(body);
+        defer(body, undefined, 'several-views-one-database');
         continue;
       }
       if (mismatched.has(body)) {
-        defer(body, owner);
+        defer(body, owner, 'marks-disagree');
         continue;
       }
       let lookup = csvIndexes.get(owner);
@@ -687,7 +729,11 @@ export function selectRowBodies<T extends Item>(
         if (row) matched.add(row);
       }
       if (matched.size !== 1) {
-        defer(body, owner);
+        defer(
+          body,
+          owner,
+          matched.size ? 'several-rows-matched' : 'no-row-matched'
+        );
         continue;
       }
       assignments.set(body, {
@@ -714,7 +760,17 @@ export function selectRowBodies<T extends Item>(
       assignments.set(body, { row, parent: source.path });
       inlineAssignments.push(body);
     } else {
-      defer(body);
+      defer(
+        body,
+        undefined,
+        owners.size > 1
+          ? 'several-owners'
+          : contested.has(body)
+            ? 'body-claimed-elsewhere'
+            : observed.length > 1
+              ? 'seen-by-several-tables'
+              : 'no-owner-claim'
+      );
     }
   }
 
@@ -743,7 +799,7 @@ export function selectRowBodies<T extends Item>(
       !assignments.has(body) &&
       !held.has(body.path)
     )
-      defer(body);
+      defer(body, undefined, 'never-seen');
   }
   const claimedRows = new Set([...assignments.values()].map(({ row }) => row));
   const apiBound: T[] = [];
@@ -814,7 +870,7 @@ export function selectRowBodies<T extends Item>(
   for (const assigned of assignedByRow.values()) {
     if (assigned.length < 2) continue;
     for (const body of assigned) {
-      defer(body, assignments.get(body)?.csv);
+      defer(body, assignments.get(body)?.csv, 'row-taken-by-another-body');
       assignments.delete(body);
     }
   }
@@ -836,7 +892,7 @@ export function selectRowBodies<T extends Item>(
   const references = new Map<CollectionRow, string>();
   for (const [body, assignment] of assignments) {
     if (cyclic.has(body.path)) {
-      defer(body);
+      defer(body, undefined, 'cycle');
       continue;
     }
     bodies.set(assignment.row, body);
