@@ -342,6 +342,8 @@ test('a second plan on one checkpoint replaces the first, once it is cleared', a
 
         clearPlan(db);
         assert.equal(count(), 0);
+        assert.equal(meta(db, 'summary'), undefined);
+        assert.equal(meta(db, 'database-column-types'), undefined);
         const second = await draw(answered);
         assert.equal(second.notionBoundRows, 2);
         // The bodies are the records now, so the rows the first plan gave
@@ -362,6 +364,10 @@ test('a second plan on one checkpoint replaces the first, once it is cleared', a
           );
           assert.match(written, new RegExp('Unique body ' + index));
         }
+        const after = count();
+        db.prepare('UPDATE nodes SET created=1 WHERE id=?').run(second.rootId);
+        assert.throws(() => clearPlan(db), /existing migration writes/);
+        assert.equal(count(), after);
       })
     );
   } finally {

@@ -8,7 +8,14 @@ import { z } from 'zod/v4';
 import { notionLinkedRepairInputSchema } from '@colanode/core';
 
 import { fingerprintZip, withArchive, type FingerprintedZip } from './archive';
-import { clearPlan, meta, putMeta, withCheckpoint } from './checkpoint';
+import {
+  clearPlan,
+  commit,
+  meta,
+  putMeta,
+  requireCompletedPlan,
+  withCheckpoint,
+} from './checkpoint';
 import { deltaSchema, syncDelta } from './delta';
 import { enrichDatabase, enrichmentSchema } from './enrich';
 import { harvestForPlan } from './harvest';
@@ -350,6 +357,14 @@ async function main() {
   }
 
   await withCheckpoint(output, async (db) => {
+    const pendingHarvestPlan = meta<boolean>(db, 'pendingHarvestPlan') === true;
+    const wantsHarvest = flags.includes(harvestFlag);
+    if (
+      pendingHarvestPlan &&
+      action !== 'status' &&
+      !(action === 'plan' && wantsHarvest)
+    )
+      requireCompletedPlan(db);
     const originalSummary = meta<PlanSummary>(db, 'summary');
     const summary = originalSummary && {
       ...originalSummary,
@@ -365,8 +380,8 @@ async function main() {
       blockedDocuments: originalSummary.blockedDocuments ?? 0,
     };
     const saved = meta<typeof options>(db, 'binding');
-    if (summary || action !== 'plan') {
-      assert(summary && saved, 'Run plan first.');
+    if (summary || pendingHarvestPlan || action !== 'plan') {
+      assert(saved && (summary || pendingHarvestPlan), 'Run plan first.');
       assert.deepEqual(
         saved.selection,
         selection,
@@ -379,6 +394,19 @@ async function main() {
           'The ZIP changed since planning.'
         );
     }
+    if (summary && !pendingHarvestPlan)
+      assert(
+        db.prepare('SELECT 1 FROM nodes WHERE id=?').get(summary.rootId),
+        'Incomplete plan checkpoint. Review the run and use a new output directory.'
+      );
+    if (action === 'status' && pendingHarvestPlan)
+      return write({
+        phase: 'planning',
+        pendingHarvestPlan: true,
+        ...progress(db),
+        complete: false,
+        verification: null,
+      });
 
     const report = (
       plan: PlanSummary,
@@ -419,7 +447,7 @@ async function main() {
       });
 
     if (action === 'plan') {
-      if (summary) {
+      if (summary && !pendingHarvestPlan) {
         await report(summary, 'plan', options.sha256);
         return write({
           phase: 'planned',
@@ -427,7 +455,6 @@ async function main() {
           ...summary,
         });
       }
-      putMeta(db, 'binding', options);
       // Parents harvested from Notion, when the workspace was still there.
       const harvested = config.parents
         ? parentsFileSchema.parse(
@@ -439,12 +466,16 @@ async function main() {
         ? rowsFileSchema.parse(JSON.parse(await readFile(config.rows, 'utf8')))
         : undefined;
       assert(archiveSource, 'Missing ZIP fingerprint.');
-      const wantsHarvest = flags.includes(harvestFlag);
       const token = wantsHarvest ? process.env.NOTION_TOKEN : undefined;
       assert(
         !wantsHarvest || token,
         'Set NOTION_TOKEN to a Notion integration that can read the exported pages, or plan without --harvest.'
       );
+      if (!pendingHarvestPlan)
+        commit(db, () => {
+          putMeta(db, 'binding', options);
+          if (wantsHarvest) putMeta(db, 'pendingHarvestPlan', true);
+        });
       const result = await withArchive(
         archiveSource,
         output,
@@ -465,7 +496,7 @@ async function main() {
               config.pairRowsByTitle,
               rows
             );
-          const first = plan(notionParents, notionRows);
+          const first = summary ?? (await plan(notionParents, notionRows));
           if (!token) return first;
           // The first pass is what tells Notion which pages and rows to
           // answer for, and its answers change where things are placed,
@@ -480,12 +511,16 @@ async function main() {
             rows: notionRows,
           });
           clearPlan(db);
-          return plan(
+          return await plan(
             new Map(Object.entries(asked.parents.parents)),
             asked.rows
           );
         }
       );
+      // Do not expose the first pass (or a cleared/failed replacement) as an
+      // applicable plan. Only release the hold after the final plan is saved.
+      if (wantsHarvest)
+        db.exec("DELETE FROM meta WHERE name='pendingHarvestPlan'");
       await report(result, 'plan', options.sha256);
       return write({ phase: 'planned', zipSha256: options.sha256, ...result });
     }
