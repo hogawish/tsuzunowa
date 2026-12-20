@@ -11,6 +11,11 @@ The card preview may use the first attached image, a record's explicitly
 selected cover file, or no image. Image size, fit, and card property layout are
 view settings. The selected cover file ID is stored on the record; the image
 bytes stay in the existing file system and retain its access checks.
+Shared database snapshots expose only an explicitly selected, ready image
+under its record. The download endpoint checks the current record cover and
+page-sharing grant again, so removing either revokes access. The first-image
+mode renders text-only cards in shared views because unselected attachments
+are not part of the shared snapshot.
 
 Notion view enrichment converts Gallery property visibility, supported filters
 and sorts, image size and fit, and compact/list layout. `page_content_first`

@@ -27,7 +27,12 @@ export const GalleryView = ({
   const view = useDatabaseView();
   const workspace = useWorkspace();
   const query = useRecordsQuery(view.filters, view.sorts);
-  const cover = viewNode.galleryCover ?? 'first-image';
+  // Shared snapshots disclose only explicitly selected covers.
+  const cover =
+    database.shared &&
+    (viewNode.galleryCover ?? 'first-image') === 'first-image'
+      ? 'none'
+      : (viewNode.galleryCover ?? 'first-image');
 
   return (
     <>

@@ -95,7 +95,9 @@ export const fileDownloadRoute: FastifyPluginCallbackZod = (
           .executeTakeFirst();
         const content = richTextContentSchema.safeParse(document?.content);
         allowedByPage =
-          content.success && isSharedFileBlock(content.data, parent.id, fileId);
+          (parent.type === 'record' && parent.coverFileId === fileId) ||
+          (content.success &&
+            isSharedFileBlock(content.data, parent.id, fileId));
       }
       if (!allowedBySpace && !allowedByPage) {
         return reply.code(403).send({
