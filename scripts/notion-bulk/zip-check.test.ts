@@ -85,7 +85,9 @@ test(
     const original = outer.toBuffer();
     await writeFile(zip, original);
     const sent: string[] = [];
+    let requests = 0;
     const server = createServer(async (req, res) => {
+      requests++;
       res.setHeader('Content-Type', 'application/json');
       if (req.url === '/config')
         return res.end(
@@ -127,19 +129,28 @@ test(
     assert(address && typeof address !== 'string');
     const output = join(root, 'out');
     const config = join(root, 'config.json');
-    await writeFile(
-      config,
-      JSON.stringify({
-        zip,
-        output,
-        target: {
-          apiUrl: 'http://127.0.0.1:' + address.port,
-          workspaceId: 'ws',
-          userId: 'user',
-          parentId: 'parent',
-        },
-      })
-    );
+    const target = {
+      apiUrl: 'http://127.0.0.1:' + address.port,
+      workspaceId: 'ws',
+      userId: 'user',
+      parentId: 'parent',
+    };
+    const writeConfig = (approval?: unknown) =>
+      writeFile(
+        config,
+        JSON.stringify({
+          zip,
+          output,
+          target,
+          ...(approval === undefined ? {} : { overlapZipHash: approval }),
+        })
+      );
+    const approved = {
+      isolatedTarget: target,
+      confirmIsolated: true,
+      acceptPartialNodes: true,
+    };
+    await writeConfig();
     const cli = async (action: string, ...flags: string[]) => {
       const { stdout } = await promisify(execFile)(
         process.execPath,
@@ -156,6 +167,31 @@ test(
       return JSON.parse(stdout);
     };
     await cli('plan');
+    // Even an otherwise valid flag cannot send a request without a matching
+    // isolation approval. Normal plan/apply does not require the option.
+    await assert.rejects(
+      cli('apply', '--overlap-zip-hash'),
+      /requires explicit overlapZipHash approval/
+    );
+    await writeConfig({
+      ...approved,
+      isolatedTarget: { ...target, workspaceId: 'other' },
+    });
+    await assert.rejects(
+      cli('apply', '--overlap-zip-hash'),
+      /approved isolated target does not match/
+    );
+    await writeConfig({ ...approved, confirmIsolated: false });
+    await assert.rejects(cli('apply', '--overlap-zip-hash'), /confirmIsolated/);
+    await writeConfig({ ...approved, acceptPartialNodes: false });
+    await assert.rejects(
+      cli('apply', '--overlap-zip-hash'),
+      /acceptPartialNodes/
+    );
+    assert.equal(requests, 0);
+    assert.equal(sent.length, 0);
+    assert.equal((await cli('status')).pendingZipCheck, undefined);
+    await writeConfig(approved);
     const paused = await cli(
       'apply',
       '--overlap-zip-hash',
@@ -178,6 +214,7 @@ test(
     assert.equal(state.saved, 0);
     assert.deepEqual(sent, ['node.create', 'node.create']);
     assert.equal(state.pendingZipCheck, 'failed');
+    assert.equal(state.complete, false);
     assert.equal(state.created, sent.length);
     await assert.rejects(cli('verify'), /confirm-zip-recovery/);
     await assert.rejects(

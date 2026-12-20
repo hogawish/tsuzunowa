@@ -65,38 +65,49 @@ const duration = (ms: number) => {
     : minutes + 'm' + (total % 60) + 's';
 };
 
+const targetSchema = z.strictObject({
+  apiUrl: z
+    .string()
+    .url()
+    .transform((value) => {
+      const url = new URL(value);
+      if (
+        url.username ||
+        url.password ||
+        url.search ||
+        url.hash ||
+        !['/', '/config'].includes(url.pathname) ||
+        (url.protocol !== 'https:' &&
+          !(
+            url.protocol === 'http:' &&
+            ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+          ))
+      ) {
+        throw new Error(
+          'Specify the Tsuzunowa API origin over HTTPS or loopback HTTP.'
+        );
+      }
+      return url.origin;
+    }),
+  workspaceId: id,
+  userId: id,
+  parentId: id,
+});
+
 const configSchema = z.strictObject({
   zip: z.string().refine(isAbsolute),
   output: z.string().refine(isAbsolute),
   title: z.string().trim().min(1).max(200).default('Notion import'),
-  target: z.strictObject({
-    apiUrl: z
-      .string()
-      .url()
-      .transform((value) => {
-        const url = new URL(value);
-        if (
-          url.username ||
-          url.password ||
-          url.search ||
-          url.hash ||
-          !['/', '/config'].includes(url.pathname) ||
-          (url.protocol !== 'https:' &&
-            !(
-              url.protocol === 'http:' &&
-              ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-            ))
-        ) {
-          throw new Error(
-            'Specify the Tsuzunowa API origin over HTTPS or loopback HTTP.'
-          );
-        }
-        return url.origin;
-      }),
-    workspaceId: id,
-    userId: id,
-    parentId: id,
-  }),
+  target: targetSchema,
+  // Confirm the exact isolated test destination and accept that a failed
+  // hash check can leave partially created nodes there.
+  overlapZipHash: z
+    .strictObject({
+      isolatedTarget: targetSchema,
+      confirmIsolated: z.literal(true),
+      acceptPartialNodes: z.literal(true),
+    })
+    .optional(),
   batchSize: z.number().int().min(1).max(100).default(25),
   // How often apply says where it is. 0 turns the reports off.
   progressSeconds: z.number().int().min(0).max(3600).default(30),
@@ -199,6 +210,17 @@ async function main() {
     maxExpandedBytes,
     maxFileBytes,
   } = config;
+  if (overlap) {
+    assert(
+      config.overlapZipHash,
+      '--overlap-zip-hash requires explicit overlapZipHash approval for an isolated test target.'
+    );
+    assert.deepEqual(
+      config.overlapZipHash.isolatedTarget,
+      target,
+      'The approved isolated target does not match the migration destination.'
+    );
+  }
   const limits = { maxEntries, maxExpandedBytes };
   const selection = {
     format: 1,
@@ -493,6 +515,7 @@ async function main() {
         pendingZipCheck,
         rootId: summary!.rootId,
         ...progress(db),
+        ...(pendingZipCheck && { complete: false }),
         blockedDocuments: summary!.blockedDocuments,
         verification: meta(db, 'verification') ?? null,
       });

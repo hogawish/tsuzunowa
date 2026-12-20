@@ -228,8 +228,31 @@ once their previous process has exited.
 ### Overlap the outer ZIP check with node creation
 
 By default, `apply` finishes the source SHA-256 check before writing any node.
-Keep this default if the destination cannot accept partial imports. For an
-isolated import with a trusted plan and cached nested parts, opt in with
+Use this default for normal or production imports. The optional overlap mode
+requires an operator-confirmed isolated test destination where incomplete
+imports may remain. Add an explicit approval for the exact destination to
+the local run configuration, matching its existing `target` values:
+
+```json
+{
+  "overlapZipHash": {
+    "isolatedTarget": {
+      "apiUrl": "https://tsuzunowa-test.example.com",
+      "workspaceId": "testworkspaceid",
+      "userId": "testworkspaceuserid",
+      "parentId": "dedicatedtestpageid"
+    },
+    "confirmIsolated": true,
+    "acceptPartialNodes": true
+  }
+}
+```
+
+The CLI checks all four approved destination values before network access.
+The operator must establish the isolation; the API does not identify a
+deployment as production or staging. A loopback address alone does not
+establish isolation. Both the explicit configuration and the command flag
+are required. With a trusted plan and cached nested parts, opt in with
 
 ```sh
 npm run notion:bulk -w scripts -- apply /absolute/path/to/run.json --overlap-zip-hash
