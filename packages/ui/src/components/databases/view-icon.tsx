@@ -1,4 +1,11 @@
-import { Calendar, Database, SquareKanban, Table, Network } from 'lucide-react';
+import {
+  Calendar,
+  Database,
+  SquareKanban,
+  Table,
+  Network,
+  Images,
+} from 'lucide-react';
 
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 
@@ -6,7 +13,7 @@ interface ViewIconProps {
   id: string;
   name: string;
   avatar: string | null | undefined;
-  layout: 'table' | 'board' | 'calendar' | 'canvas';
+  layout: 'table' | 'board' | 'calendar' | 'canvas' | 'gallery';
   className?: string;
 }
 
@@ -22,6 +29,7 @@ export const ViewIcon = ({
   }
 
   if (layout === 'canvas') return <Network className={className} />;
+  if (layout === 'gallery') return <Images className={className} />;
 
   if (layout === 'table') {
     return <Table className={className} />;

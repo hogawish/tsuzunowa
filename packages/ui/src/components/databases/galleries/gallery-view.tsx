@@ -1,0 +1,138 @@
+import { Plus } from 'lucide-react';
+import { InView } from 'react-intersection-observer';
+
+import type { LocalDatabaseViewNode } from '@colanode/client/types';
+import { extractNodeRole } from '@colanode/core';
+import { DatabaseRecordLink } from '@colanode/ui/components/databases/database-record-link';
+import { GalleryCover } from '@colanode/ui/components/databases/galleries/gallery-cover';
+import { GallerySettings } from '@colanode/ui/components/databases/galleries/gallery-settings';
+import { ViewFilterButton } from '@colanode/ui/components/databases/search/view-filter-button';
+import { ViewSearchBar } from '@colanode/ui/components/databases/search/view-search-bar';
+import { ViewSortButton } from '@colanode/ui/components/databases/search/view-sort-button';
+import { ViewFullscreenButton } from '@colanode/ui/components/databases/view-fullscreen-button';
+import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
+import { RecordFieldValue } from '@colanode/ui/components/records/record-field-value';
+import { RecordProvider } from '@colanode/ui/components/records/record-provider';
+import { useDatabase } from '@colanode/ui/contexts/database';
+import { useDatabaseView } from '@colanode/ui/contexts/database-view';
+import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
+
+export const GalleryView = ({
+  viewNode,
+}: {
+  viewNode: LocalDatabaseViewNode;
+}) => {
+  const database = useDatabase();
+  const view = useDatabaseView();
+  const workspace = useWorkspace();
+  const query = useRecordsQuery(view.filters, view.sorts);
+  // Shared snapshots disclose only explicitly selected covers.
+  const cover =
+    database.shared &&
+    (viewNode.galleryCover ?? 'first-image') === 'first-image'
+      ? 'none'
+      : (viewNode.galleryCover ?? 'first-image');
+
+  return (
+    <>
+      <div className="flex flex-row justify-between border-b">
+        <ViewTabs />
+        <div className="invisible flex items-center justify-end group-hover/database:visible">
+          <ViewFullscreenButton />
+          <GallerySettings view={viewNode} />
+          <ViewSortButton />
+          <ViewFilterButton />
+        </div>
+      </div>
+      <ViewSearchBar />
+      {query.isError ? (
+        <p role="alert" className="p-4">
+          Could not load records.
+        </p>
+      ) : null}
+      {!query.isReady ? (
+        <p role="status" className="p-4">
+          Loading records…
+        </p>
+      ) : null}
+      <div className="grid grid-cols-1 gap-3 p-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        {query.data.map((record) => {
+          const role =
+            extractNodeRole(record, workspace.userId, workspace.groupRoles) ??
+            database.role;
+          return (
+            <InView key={record.id} rootMargin="300px">
+              {({ ref, inView }) => (
+                <div
+                  ref={ref}
+                  className="min-h-36 overflow-hidden rounded-md border"
+                >
+                  {inView && (
+                    <RecordProvider record={record} role={role}>
+                      <GalleryCover
+                        record={record}
+                        mode={cover}
+                        size={viewNode.galleryCoverSize ?? 'medium'}
+                        aspect={viewNode.galleryCoverAspect ?? 'cover'}
+                      />
+                      <DatabaseRecordLink
+                        recordId={record.id}
+                        className="block h-full hover:bg-accent"
+                      >
+                        <div className="p-3">
+                          <p className="font-medium break-words">
+                            {record.name || 'Unnamed'}
+                          </p>
+                          {view.fields.length > 0 && (
+                            <div
+                              className={
+                                viewNode.galleryCardLayout === 'compact'
+                                  ? 'mt-2 flex flex-wrap gap-2 text-sm'
+                                  : 'mt-2 flex flex-col gap-1 text-sm'
+                              }
+                            >
+                              {view.fields.map(({ field }) => (
+                                <div key={field.id}>
+                                  <RecordFieldValue field={field} readOnly />
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      </DatabaseRecordLink>
+                    </RecordProvider>
+                  )}
+                </div>
+              )}
+            </InView>
+          );
+        })}
+        {database.canCreateRecord && !database.shared && (
+          <button
+            type="button"
+            className="flex min-h-36 items-center justify-center gap-1 rounded-md border text-muted-foreground hover:bg-accent"
+            onClick={() => view.createRecord()}
+          >
+            <Plus className="size-4" />
+            Add record
+          </button>
+        )}
+      </div>
+      <InView
+        rootMargin="300px"
+        onChange={(visible) => {
+          if (visible && query.hasNextPage && !query.isFetchingNextPage)
+            query.fetchNextPage();
+        }}
+      >
+        <div className="h-4" />
+      </InView>
+      {query.isFetchingNextPage && (
+        <p role="status" className="p-3 text-sm">
+          Loading more records…
+        </p>
+      )}
+    </>
+  );
+};
