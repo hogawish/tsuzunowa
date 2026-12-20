@@ -35,6 +35,14 @@ interruption. Previously unreadable items are checked again. To refresh
 successful results after the source has changed, run a new plan and harvest
 in a new empty output directory.
 
+Alternatively, start a new output directory and use `plan --harvest` with
+the read-only `NOTION_TOKEN` to build the initial and final plans while
+the same archive is open. An interrupted run reports
+`phase: "planning"` and `pendingHarvestPlan: true` through `status`.
+Resume that exact ZIP, target and output with `plan --harvest`; apply,
+verify and repair remain unavailable until the final plan has been saved.
+Existing completed plans retain their original node IDs.
+
 Harvest also follows ancestors hidden in long, folded export paths.
 If Notion identifies a named ancestor omitted from the ZIP and its parent
 chain can be placed, the next plan creates a placeholder page containing
