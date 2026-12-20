@@ -1,6 +1,7 @@
 const STORAGE_KEY = 'tsuzunowa:render-diagnostics';
 const EVENT_LIMIT = 200;
-const MILESTONE_LIMIT = 40;
+const MILESTONE_LIMIT = 60;
+const SPAN_LIMIT = 40;
 const SLOW_COMPLETION_MS = 1_000;
 const DELAY_SAMPLE_MS = 1_000;
 const MAIN_THREAD_DELAY_MS = 50;
@@ -9,6 +10,8 @@ type RenderDiagnostics = {
   readonly enabled: boolean;
   // Stage names are static labels supplied by the application.
   mark(stage: string, at?: number): void;
+  // Counts and durations for work that happens more than once.
+  span(name: string, data?: { durationMs?: number; rows?: number }): void;
   track<T>(stage: string, promise: Promise<T>): Promise<T>;
   dispose(): void;
 };
@@ -31,6 +34,14 @@ type Signal =
 
 type DiagnosticEvent = Signal & { atMs: number };
 type Pending = { count: number; maxAgeMs: number };
+type SpanTotals = {
+  count: number;
+  rows: number;
+  totalMs: number;
+  maxMs: number;
+  firstAtMs: number;
+  lastAtMs: number;
+};
 
 type DiagnosticsSnapshot = RootState & {
   elapsedMs: number;
@@ -42,6 +53,7 @@ type DiagnosticsSnapshot = RootState & {
   pending: Pending & { stages: ({ stage: string } & Pending)[] };
   slowCompletions: { count: number; maxDurationMs: number };
   milestones: { stage: string; atMs: number }[];
+  spans: ({ name: string } & SpanTotals)[];
   events: DiagnosticEvent[];
 };
 
@@ -54,6 +66,7 @@ declare global {
 const disabled: RenderDiagnostics = {
   enabled: false,
   mark() {},
+  span() {},
   track: (_stage, promise) => promise,
   dispose() {},
 };
@@ -89,6 +102,7 @@ export const installRenderDiagnostics = (): RenderDiagnostics => {
   const mainThreadDelay = { samples: 0, count: 0, maxDurationMs: 0 };
   const errors = { error: 0, unhandledrejection: 0 };
   const slowCompletions = { count: 0, maxDurationMs: 0 };
+  const spans = new Map<string, SpanTotals>();
 
   const record = (signal: Signal, atMs = now()) => {
     if (disposed) return;
@@ -210,6 +224,29 @@ export const installRenderDiagnostics = (): RenderDiagnostics => {
       }
       record({ kind: 'mark', stage }, atMs);
     },
+    span(name, data) {
+      if (disposed) return;
+      const atMs = now();
+      let totals = spans.get(name);
+      if (!totals) {
+        if (spans.size >= SPAN_LIMIT) return;
+        totals = {
+          count: 0,
+          rows: 0,
+          totalMs: 0,
+          maxMs: 0,
+          firstAtMs: atMs,
+          lastAtMs: atMs,
+        };
+        spans.set(name, totals);
+      }
+      const durationMs = data?.durationMs ?? 0;
+      totals.count++;
+      totals.rows += data?.rows ?? 0;
+      totals.totalMs += durationMs;
+      totals.maxMs = Math.max(totals.maxMs, durationMs);
+      totals.lastAtMs = atMs;
+    },
     track(stage, promise) {
       if (disposed) return promise;
       const operation = { stage, startedAt: now() };
@@ -254,6 +291,7 @@ export const installRenderDiagnostics = (): RenderDiagnostics => {
       window.removeEventListener('unhandledrejection', onUnhandledRejection);
       window.removeEventListener('pagehide', onPageHide);
       inFlight.clear();
+      spans.clear();
       delete window.__tsuzunowaDiagnostics;
       active = undefined;
     },
@@ -293,6 +331,10 @@ export const installRenderDiagnostics = (): RenderDiagnostics => {
           stage,
           atMs,
         })).sort((left, right) => left.atMs - right.atMs),
+        spans: Array.from(spans, ([name, totals]) => ({
+          name,
+          ...totals,
+        })).sort((left, right) => left.firstAtMs - right.firstAtMs),
         events: [...signals.slice(nextSignal), ...signals.slice(0, nextSignal)]
           .map((event) => ({ ...event }))
           .sort((left, right) => left.atMs - right.atMs),

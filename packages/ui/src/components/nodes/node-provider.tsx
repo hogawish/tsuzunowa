@@ -1,5 +1,5 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
-import { ReactNode } from 'react';
+import { ReactNode, useEffect } from 'react';
 
 import { LocalNode } from '@colanode/client/types';
 import { extractNodeRole, getIdType, IdType } from '@colanode/core';
@@ -74,6 +74,16 @@ export const NodeProvider = ({
   );
 
   const node = nodeQuery.data;
+  // Two different waits: finding the node the screen was asked for, and
+  // walking up to the root, which decides what the person may see.
+  const resolved = !nodeQuery.isLoading && node !== undefined;
+  const atRoot = resolved && !node?.parentId;
+  useEffect(() => {
+    if (!resolved) return;
+    window.colanode?.markRenderStage?.('node-target-resolved');
+    if (atRoot) window.colanode?.markRenderStage?.('node-ancestors-resolved');
+  }, [resolved, atRoot]);
+
   const type = getIdType(nodeId);
   if (
     !chatEnabled &&

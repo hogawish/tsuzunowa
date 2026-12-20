@@ -1,5 +1,5 @@
 import { ChevronsLeft, ChevronsRight } from 'lucide-react';
-import { type ReactNode, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useState } from 'react';
 
 import type { LocalNode } from '@colanode/client/types';
 import {
@@ -33,6 +33,11 @@ export const SidebarChildList = ({
       ),
     [chatEnabled, nodes]
   );
+  const shown = items.length > 0;
+  useEffect(() => {
+    if (shown) window.colanode?.markRenderStage?.('sidebar-children-shown');
+  }, [shown]);
+
   const [requestedPage, setPage] = useState(0);
   const lastPage = Math.max(0, Math.ceil(items.length / PAGE_SIZE) - 1);
   const page = Math.min(requestedPage, lastPage);

@@ -5,6 +5,17 @@ import { withRecordActivity } from '@colanode/client/lib';
 import { LocalNode } from '@colanode/client/types';
 import { parseNodeSubset } from '@colanode/ui/lib/node-subset';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
+import type { RenderSpan } from '@colanode/ui/window';
+
+const subsetSpan = (
+  filters: ReturnType<typeof parseNodeSubset>['filters']
+): RenderSpan => {
+  const fields = new Set(filters.map((filter) => filter.field.join('.')));
+  if (fields.has('id')) return 'subset-id';
+  if (fields.has('parentId')) return 'subset-parent';
+  if (fields.has('type')) return 'subset-type';
+  return 'subset-other';
+};
 
 export const createNodesCollection = (userId: string) => {
   return createCollection<LocalNode, string>({
@@ -36,26 +47,43 @@ export const createNodesCollection = (userId: string) => {
           const exists = known.has(node.id);
           write({ type: exists ? 'update' : 'insert', value: remember(node) });
         };
+        // Where the time before the first screen goes: asking, waiting,
+        // writing the rows in, and the moment anything reading this
+        // collection is allowed to show something.
+        const initialStartedAt = performance.now();
+        window.colanode?.markRenderStage?.('nodes-initial-start');
         window.colanode
           .executeQuery({
             type: 'node.list',
             userId,
-            filters: [
-              {
-                field: ['type'],
-                operator: 'in',
-                value: ['space', 'chat', 'database', 'channel'],
-              },
-            ],
+            // What the sidebar shows while nothing is expanded. Everything
+            // below a space is asked for when a row is mounted, and the open
+            // page's own node by its id, so loading the whole tree here only
+            // delayed both. Spaces stay: they are the roots the rest hangs
+            // from, and what is in this collection when it opens has to be
+            // something that can be said in a sentence.
+            filters: [{ field: ['type'], operator: 'eq', value: 'space' }],
             sorts: [],
           })
           .then((nodes) => {
+            const respondedAt = performance.now();
+            window.colanode?.markRenderStage?.('nodes-initial-response');
             begin();
             for (const node of nodes) {
               upsert(node);
             }
             commit();
+            window.colanode?.markRenderStage?.('nodes-initial-commit');
             markReady();
+            window.colanode?.markRenderStage?.('nodes-ready');
+            window.colanode?.recordRenderSpan?.('nodes-initial', {
+              durationMs: respondedAt - initialStartedAt,
+              rows: nodes.length,
+            });
+            window.colanode?.recordRenderSpan?.('nodes-initial-write', {
+              durationMs: performance.now() - respondedAt,
+              rows: nodes.length,
+            });
           });
 
         const subscriptionId = window.eventBus.subscribe((event) => {
@@ -107,6 +135,7 @@ export const createNodesCollection = (userId: string) => {
           },
           loadSubset: async (options) => {
             const parsedOptions = parseNodeSubset(options);
+            const startedAt = performance.now();
 
             const nodes = await window.colanode.executeQuery({
               type: 'node.list',
@@ -121,6 +150,13 @@ export const createNodesCollection = (userId: string) => {
               upsert(node);
             }
             commit();
+            // Which kind of subset was asked for, how many came back and how
+            // long it took. The field names are the shape of the request, not
+            // its values.
+            window.colanode?.recordRenderSpan?.(
+              subsetSpan(parsedOptions.filters),
+              { durationMs: performance.now() - startedAt, rows: nodes.length }
+            );
           },
         };
       },

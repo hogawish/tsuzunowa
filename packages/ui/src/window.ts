@@ -10,6 +10,18 @@ interface SaveDialogOptions {
 export type NodeVisit = { userId: string; pageId?: string; rootId?: string };
 export type DocumentReadOutcome = 'hit' | 'noLocalEvidence' | 'miss' | 'pending' | 'error';
 
+// Work that happens once has a stage; work that repeats has a span, because a
+// stage keeps only the first time it happened. Spans carry how many rows and
+// how long, never which rows.
+export type RenderSpan =
+  | 'nodes-initial'
+  | 'nodes-initial-write'
+  | 'subset-id'
+  | 'subset-parent'
+  | 'subset-type'
+  | 'subset-other'
+  | 'sidebar-expand';
+
 export interface ColanodeWindowApi {
   recordNodeVisit?: (visit: NodeVisit) => void;
   recordDocumentRead?: (outcome: DocumentReadOutcome) => void;
@@ -24,6 +36,18 @@ export interface ColanodeWindowApi {
       | 'document-read-error'
       | 'document-ready'
       | 'editor-commit'
+      | 'nodes-initial-start'
+      | 'nodes-initial-response'
+      | 'nodes-initial-commit'
+      | 'nodes-ready'
+      | 'node-target-resolved'
+      | 'node-ancestors-resolved'
+      | 'sidebar-spaces-shown'
+      | 'sidebar-children-shown'
+  ) => void;
+  recordRenderSpan?: (
+    name: RenderSpan,
+    data?: { durationMs?: number; rows?: number }
   ) => void;
   init: () => Promise<AppInitOutput>;
   reset: () => Promise<void>;

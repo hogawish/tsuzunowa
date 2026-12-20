@@ -16,6 +16,7 @@ import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
 import { ActivePageSyncIndicator } from '@colanode/ui/contexts/active-page-sync';
 import { useSidebarVisibility } from '@colanode/ui/contexts/sidebar-visibility';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useSidebarExpandSpan } from '@colanode/ui/hooks/use-render-spans';
 import { sortSpaceChildren } from '@colanode/ui/lib/spaces';
 import { cn } from '@colanode/ui/lib/utils';
 
@@ -39,6 +40,12 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
         .where(({ nodes }) => eq(nodes.parentId, page.id))
         .orderBy(({ nodes }) => nodes.id, 'asc'),
     [workspace.userId, page.id]
+  );
+
+  useSidebarExpandSpan(
+    open,
+    childrenQuery.isLoading,
+    childrenQuery.data.length
   );
 
   const hasChildren = childrenQuery.data.some(
