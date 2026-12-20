@@ -288,6 +288,14 @@ test('a CSV cell is read as agreeing with a mark, never rewritten to match it', 
     !cellAgrees('ids:' + page, 'Some title (https://app.notion.com/p/' + other + ')')
   );
   assert(!cellAgrees('ids:' + page, ''));
+  // The link is a path, so the folders above the page put their own IDs in
+  // the cell as well. They are not a reason to call the cell a mismatch.
+  assert(
+    cellAgrees(
+      'ids:' + page,
+      'A title (../' + other + '/Some%20page%20' + page + '.html)'
+    )
+  );
 
   assert.equal(
     distinguishing({

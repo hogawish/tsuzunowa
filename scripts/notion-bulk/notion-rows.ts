@@ -183,7 +183,17 @@ export function distinguishing(property: unknown): string | undefined {
   }
 }
 
-const CSV_ID = /[0-9a-f]{32}/g;
+// An ID on its own, not a run of hex that happens to be long enough. A
+// link is escaped, and an escape such as %20 ends in hex of its own, so
+// the escapes come off first and the ID has to end where it ends.
+const CSV_ID = /(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])/g;
+const unescaped = (text: string) =>
+  text.replace(/%([0-9a-f]{2})/gi, (whole, pair: string) => {
+    const code = Number.parseInt(pair, 16);
+    // Only the ASCII escapes matter here; a multi-byte one is left alone
+    // rather than half-decoded into a character the archive never wrote.
+    return code < 0x80 ? String.fromCharCode(code) : whole;
+  });
 const MONTHS = [
   'january', 'february', 'march', 'april', 'may', 'june',
   'july', 'august', 'september', 'october', 'november', 'december',
@@ -203,15 +213,13 @@ export function cellAgrees(mark: string, cell: string): boolean {
   if (!text) return false;
   switch (kind) {
     case 'ids': {
-      // A CSV writes a relation as a title and a link, and the link holds
-      // the page's own ID, so the titles never have to be looked up.
-      const found = new Set(
-        (text.toLowerCase().match(CSV_ID) ?? []).map((id) => id)
-      );
-      const wanted = body.split(',');
-      return (
-        found.size === wanted.length && wanted.every((id) => found.has(id))
-      );
+      // A CSV writes a relation as a title and a link into the export, and
+      // the link holds the page's own ID, so the titles never have to be
+      // looked up. The link is a path, so it names the folders above the
+      // page as well: the IDs it carries are asked to include the ones the
+      // mark names, not to be only those.
+      const found = new Set(unescaped(text).toLowerCase().match(CSV_ID) ?? []);
+      return body.split(',').every((id) => found.has(id));
     }
     case 'days': {
       // Day, month and year, in any order and any wording: a CSV may put
