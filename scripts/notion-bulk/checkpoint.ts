@@ -235,6 +235,21 @@ export function commit(db: DatabaseSync, write: () => void) {
   }
 }
 
+/**
+ * Throw away a plan so another can be built in its place. Every node is
+ * given a new identity each time a plan is drawn, so a second plan on top
+ * of the first would leave the first one's nodes behind with nothing
+ * pointing at them. The binding and anything else in meta is left alone:
+ * the run is the same run, planned again.
+ */
+export function clearPlan(db: DatabaseSync) {
+  commit(db, () => {
+    db.exec('DELETE FROM body_updates');
+    db.exec('DELETE FROM files');
+    db.exec('DELETE FROM nodes');
+  });
+}
+
 export function meta<T>(db: DatabaseSync, name: string): T | undefined {
   const row = db.prepare('SELECT value FROM meta WHERE name=?').get(name);
   return row ? (JSON.parse(String(row.value)) as T) : undefined;
