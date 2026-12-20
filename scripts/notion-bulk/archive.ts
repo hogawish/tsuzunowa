@@ -49,12 +49,7 @@ export type FingerprintedZip = {
   identity: Stats;
 };
 
-// An unverified wrapper may only reference existing, CRC-checked parts.
-export type PendingZip = Omit<FingerprintedZip, 'sha256'> & {
-  expectedSha256: string;
-};
-
-async function assertUnchanged(source: FingerprintedZip | PendingZip) {
+async function assertUnchanged(source: FingerprintedZip) {
   const before = source.identity;
   const after = await stat(source.path);
   assert(
@@ -128,16 +123,16 @@ async function extractPart(zip: Zip, entry: ZipEntry, part: string) {
 }
 
 export async function withArchive<T>(
-  input: string | FingerprintedZip | PendingZip,
+  input: string | FingerprintedZip,
   workDirectory: string,
   limits: { maxEntries: number; maxExpandedBytes: number },
   run: (files: ReadonlyMap<string, ArchiveFile>) => Promise<T>
 ): Promise<T> {
   const source =
     typeof input === 'string' ? await fingerprintZip(input) : input;
-  const cacheOnly = 'expectedSha256' in source;
-  const cacheKey = cacheOnly ? source.expectedSha256 : source.sha256;
-  assert(/^[a-f0-9]{64}$/.test(cacheKey), 'Invalid ZIP fingerprint.');
+  assert(/^[a-f0-9]{64}$/.test(source.sha256), 'Invalid ZIP fingerprint.');
+  // The CLI already hashed the export for its checkpoint. Reuse that binding
+  // instead of reading a potentially huge archive a second time.
   await assertUnchanged(source);
   const files = new Map<string, ArchiveFile>();
   const archives: Zip[] = [];
@@ -188,7 +183,7 @@ export async function withArchive<T>(
       if (scratch === undefined) {
         const root = join(workDirectory, 'zip-parts');
         await cacheDirectory(root);
-        scratch = join(root, cacheKey);
+        scratch = join(root, source.sha256);
         await cacheDirectory(scratch);
       }
       for (const [name, entry] of entries) {
@@ -197,14 +192,7 @@ export async function withArchive<T>(
           .update(JSON.stringify(entryPath))
           .digest('hex');
         const part = join(scratch, key + '.zip');
-        if (cacheOnly) {
-          assert(
-            await validPart(part, entry),
-            'Missing or invalid cached ZIP part. Run apply without --overlap-zip-hash.'
-          );
-        } else {
-          await extractPart(zip, entry, part);
-        }
+        await extractPart(zip, entry, part);
         await visit(part, entryPath);
       }
       return;
@@ -221,10 +209,6 @@ export async function withArchive<T>(
 
   try {
     await visit(source.path, []);
-    assert(
-      !cacheOnly || scratch,
-      '--overlap-zip-hash requires a wrapped ZIP with cached parts. Run ordinary apply.'
-    );
     await assertUnchanged(source);
     return await run(files);
   } finally {

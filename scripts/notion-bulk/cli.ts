@@ -7,16 +7,10 @@ import { z } from 'zod/v4';
 
 import { notionLinkedRepairInputSchema } from '@colanode/core';
 
-import {
-  fingerprintZip,
-  withArchive,
-  type FingerprintedZip,
-  type PendingZip,
-} from './archive';
+import { fingerprintZip, withArchive, type FingerprintedZip } from './archive';
 import {
   meta,
   putMeta,
-  requireCheckedZip,
   saveHarvestCheckpoint,
   withCheckpoint,
 } from './checkpoint';
@@ -47,7 +41,6 @@ import {
   withClient,
   type ApplyProgress,
 } from './transfer';
-import { clearZipCheck, withZipCheck } from './zip-check';
 import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
 import {
   notionFoldedIds,
@@ -140,8 +133,6 @@ async function main() {
   const limit = limitFlag?.match(/^--max-operations=([1-9]\d*)$/)?.[1];
   const deferFlag = '--defer-upload-verification';
   const deferUploadVerification = flags.includes(deferFlag);
-  const overlap = flags.includes('--overlap-zip-hash');
-  const recover = flags.includes('--confirm-zip-recovery');
   const repairAction = [
     'repair-preview',
     'repair-prepare',
@@ -150,7 +141,6 @@ async function main() {
   const approval = flags[0]?.match(/^--approve=([a-f0-9]{64})$/)?.[1];
   if (
     !path ||
-    (overlap && recover) ||
     ![
       'plan',
       'apply',
@@ -177,14 +167,12 @@ async function main() {
         flags.every(
           (flag) =>
             flag === deferFlag ||
-            flag === '--overlap-zip-hash' ||
-            flag === '--confirm-zip-recovery' ||
             (flag === limitFlag && limit && Number.isSafeInteger(Number(limit)))
         )
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--dry-run] [--approve=SHA256]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification] [--dry-run] [--approve=SHA256]'
     );
   }
 
@@ -210,7 +198,6 @@ async function main() {
   };
   const options = { selection, sha256: '' };
   let archiveSource: FingerprintedZip | undefined;
-  let pendingSource: Omit<PendingZip, 'expectedSha256'> | undefined;
   if (action === 'plan' || action === 'apply' || repairAction) {
     const source = await realpath(zip);
     const before = await stat(source);
@@ -219,12 +206,8 @@ async function main() {
     // export. A destination that will not let us in should be found out
     // before that wait, not after it.
     if (action === 'apply') await withClient(target, true, async () => {});
-    if (overlap) {
-      pendingSource = { path: source, identity: before };
-    } else {
-      archiveSource = await fingerprintZip(source, before);
-      options.sha256 = archiveSource.sha256;
-    }
+    archiveSource = await fingerprintZip(source, before);
+    options.sha256 = archiveSource.sha256;
   }
 
   if (repairAction) {
@@ -375,9 +358,6 @@ async function main() {
   }
 
   await withCheckpoint(output, async (db) => {
-    const pendingZipCheck = meta<string>(db, 'pendingZipCheck');
-    if (recover) assert(pendingZipCheck, 'No ZIP check requires recovery.');
-    else if (action !== 'status') requireCheckedZip(db);
     const originalSummary = meta<PlanSummary>(db, 'summary');
     const summary = originalSummary && {
       ...originalSummary,
@@ -490,7 +470,6 @@ async function main() {
 
     if (action === 'status')
       return write({
-        pendingZipCheck,
         rootId: summary!.rootId,
         ...progress(db),
         blockedDocuments: summary!.blockedDocuments,
@@ -752,59 +731,25 @@ async function main() {
               '. Raise the authorised workspace limit and resume this checkpoint, or review a new plan with maxFileBytes before importing.'
           );
         }
-        // With no nodes left there is nothing to overlap. Keep strict resume
-        // semantics, including rebuilding missing or corrupt cached parts.
-        if (
-          pendingSource &&
-          !db.prepare('SELECT 1 FROM nodes WHERE created=0 LIMIT 1').get()
-        ) {
-          archiveSource = await fingerprintZip(
-            pendingSource.path,
-            pendingSource.identity
-          );
-          assert.equal(
-            archiveSource.sha256,
-            saved!.sha256,
-            'The ZIP changed since planning.'
-          );
-          pendingSource = undefined;
-        }
-        const source = pendingSource
-          ? { ...pendingSource, expectedSha256: saved!.sha256 }
-          : archiveSource;
-        assert(source, 'Missing ZIP fingerprint.');
+        assert(archiveSource, 'Missing ZIP fingerprint.');
         const done = await withArchive(
-          source,
+          archiveSource,
           output,
           limits,
-          async (archive) => {
-            const run = (failed?: () => boolean, wait?: () => Promise<void>) =>
-              applyPlan(
-                db,
-                client,
-                archive,
-                batchSize,
-                () => interrupted || !!failed?.(),
-                limit ? Number(limit) : undefined,
-                deferUploadVerification,
-                config.uploadConcurrency,
-                config.mutationConcurrency,
-                config.progressSeconds ? announce : undefined,
-                config.progressSeconds * 1000,
-                undefined, // clock
-                undefined, // retry delays
-                wait
-              );
-            if ('expectedSha256' in source) {
-              console.error(
-                'Checking ZIP SHA-256 during node creation. A failed check requires manual review.'
-              );
-              return withZipCheck(db, source, run);
-            }
-            // The normal fingerprint comparison and all part checks passed.
-            if (recover) clearZipCheck(db);
-            return run();
-          }
+          (archive) =>
+            applyPlan(
+              db,
+              client,
+              archive,
+              batchSize,
+              () => interrupted,
+              limit ? Number(limit) : undefined,
+              deferUploadVerification,
+              config.uploadConcurrency,
+              config.mutationConcurrency,
+              config.progressSeconds ? announce : undefined,
+              config.progressSeconds * 1000
+            )
         );
         rateLimit = {
           waits: client.rateLimitWaits,

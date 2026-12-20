@@ -247,14 +247,6 @@ export function putMeta(db: DatabaseSync, name: string, value: unknown) {
   );
 }
 
-export function requireCheckedZip(db: DatabaseSync) {
-  if (meta(db, 'pendingZipCheck')) {
-    throw new Error(
-      'ZIP check incomplete or failed. Some nodes may already exist. Review the destination and restore the planned ZIP, then run apply --confirm-zip-recovery.'
-    );
-  }
-}
-
 export function attributes(row: PlannedNode) {
   return JSON.parse(row.attrs) as NodeAttributes;
 }
