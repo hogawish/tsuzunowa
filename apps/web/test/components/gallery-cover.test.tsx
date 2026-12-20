@@ -183,3 +183,47 @@ it('keeps the card readable when a removed image returns an error', async () => 
   await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
   expect(rendered.container.querySelector('img')).toBeNull();
 });
+
+it('removes a successfully downloaded image that fails to decode', async () => {
+  state.files = [file('first')];
+  Object.assign(window, {
+    colanode: {
+      executeQuery: vi.fn(async () => ({
+        url: 'https://files.example/first',
+        headers: {},
+      })),
+    },
+  });
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async () => ({
+      ok: true,
+      blob: async () => new Blob(['bad image'], { type: 'image/png' }),
+    }))
+  );
+  const revokeObjectURL = vi.fn();
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: vi.fn(() => 'blob:broken'),
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    value: revokeObjectURL,
+  });
+  const rendered = render(
+    <GalleryCover
+      record={record}
+      mode="first-image"
+      size="medium"
+      aspect="cover"
+    />
+  );
+  const image = await waitFor(() => {
+    const element = rendered.container.querySelector('img');
+    expect(element).not.toBeNull();
+    return element!;
+  });
+  fireEvent.error(image);
+  expect(rendered.container.querySelector('img')).toBeNull();
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:broken');
+});

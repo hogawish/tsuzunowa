@@ -151,6 +151,10 @@ const GalleryCoverImage = ({
           src={url}
           alt=""
           loading="lazy"
+          onError={() => {
+            URL.revokeObjectURL(url);
+            setUrl(null);
+          }}
           className={`h-full w-full ${aspect === 'contain' ? 'object-contain' : 'object-cover'}`}
         />
       )}
