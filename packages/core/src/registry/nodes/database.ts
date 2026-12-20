@@ -4,6 +4,7 @@ import { extractNodeRole } from '@colanode/core/lib/nodes';
 import { hasNodeRole } from '@colanode/core/lib/permissions';
 import { NodeModel } from '@colanode/core/registry/nodes/core';
 import { fieldAttributesSchema } from '@colanode/core/registry/nodes/field';
+import { nodeMetadataSchema } from '@colanode/core/registry/nodes/metadata';
 
 export const databaseNameFieldAttributesSchema = z.object({
   name: z.string().nullable().optional(),
@@ -15,6 +16,7 @@ export type DatabaseNameFieldAttributes = z.infer<
 
 export const databaseAttributesSchema = z.object({
   type: z.literal('database'),
+  metadata: nodeMetadataSchema.optional(),
   publicationId: z.string().min(1).optional(),
   name: z.string(),
   avatar: z.string().nullable().optional(),

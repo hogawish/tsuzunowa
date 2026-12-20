@@ -13,6 +13,7 @@ export * from './registry/nodes/field-value';
 export * from './registry/nodes/folder';
 export * from './registry/nodes/index';
 export * from './registry/nodes/message';
+export * from './registry/nodes/metadata';
 export * from './registry/nodes/page';
 export * from './registry/nodes/record';
 export * from './registry/nodes/space';

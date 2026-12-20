@@ -4,6 +4,7 @@ import {
   NodeUpdateMutationInput,
   NodeUpdateMutationOutput,
 } from '@colanode/client/mutations/nodes/node-update';
+import { preserveFileUploadDigest, type NodeAttributes } from '@colanode/core';
 
 export class NodeUpdateMutationHandler
   extends WorkspaceMutationHandlerBase
@@ -17,10 +18,18 @@ export class NodeUpdateMutationHandler
       // The generic editor operates on complete snapshots from the UI.
       // A concurrent move may have changed the parent since that snapshot.
       // Parent changes are performed by the dedicated move operation.
-      if ('parentId' in current && 'parentId' in input.attributes) {
-        return { ...input.attributes, parentId: current.parentId };
+      // Ordinary editors do not expose metadata. Preserve the current record
+      // even when an older editor snapshot omitted it or has stale values.
+      let attributes: NodeAttributes = {
+        ...input.attributes,
+        metadata: current.metadata,
+      };
+      if (current.type === 'file' && attributes.type === 'file')
+        attributes = preserveFileUploadDigest(current, attributes);
+      if ('parentId' in current && 'parentId' in attributes) {
+        return { ...attributes, parentId: current.parentId };
       }
-      return input.attributes;
+      return attributes;
     });
 
     return {

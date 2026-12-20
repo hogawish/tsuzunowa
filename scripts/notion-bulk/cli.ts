@@ -22,7 +22,12 @@ import {
   type NotionKind,
 } from './notion-parents';
 import { archiveDatabaseId, harvestRows, rowsFileSchema } from './notion-rows';
-import { buildPlan, type DatabaseColumnTypes, type PlanSummary } from './plan';
+import {
+  buildPlan,
+  planDifferences,
+  type DatabaseColumnTypes,
+  type PlanSummary,
+} from './plan';
 import {
   followupSelectionSchema,
   readFollowupCandidate,
@@ -90,6 +95,10 @@ const configSchema = z.strictObject({
   progressSeconds: z.number().int().min(0).max(3600).default(30),
   // How many attachments are in the air at once. One is the old behaviour.
   uploadConcurrency: z.number().int().min(1).max(16).default(4),
+  // How many batches of nodes or document updates are in the air at once.
+  // One is the old behaviour. The server answers each batch from a Postgres
+  // pool of ten connections, so past about eight this waits on that pool.
+  mutationConcurrency: z.number().int().min(1).max(8).default(4),
   maxEntries: z.number().int().positive().default(100_000),
   maxExpandedBytes: z
     .number()
@@ -414,46 +423,7 @@ async function main() {
           notionApi: plan.notionBoundRows ?? 0,
           title: plan.titlePairedRows ?? 0,
         },
-        differences: [
-          ...plan.unresolvedParents.map((path) => ({
-            code: 'parent-unresolved',
-            source: { path },
-          })),
-          ...plan.ambiguousFolderParents.map((path) => ({
-            code: 'folder-parent-ambiguous',
-            source: { path },
-          })),
-          ...plan.rowBodyDifferences.map(({ code, path, databasePath }) => ({
-            code,
-            source: { path },
-            ...(databasePath && { setting: databasePath }),
-          })),
-          ...plan.fieldFallbacks.map(({ path, name }) => ({
-            code: 'zip-field-kept-as-text',
-            source: { path },
-            setting: name,
-          })),
-          ...plan.oversizedFiles.map(({ path }) => ({
-            code: 'oversized-attachment',
-            source: { path },
-          })),
-          ...plan.largeDocuments
-            .filter(({ status }) => status === 'blocked')
-            .map(({ path }) => ({
-              code: 'blocked-document',
-              source: { path },
-            })),
-          ...plan.nestingFailures.map(({ path, message }) => ({
-            code: 'blocked-document-nesting',
-            source: { path },
-            message,
-          })),
-          ...(plan.linkedDatabaseDifferences ?? []).map(({ code, path }) => ({
-            code,
-            source: { path },
-          })),
-          ...plan.warnings.map((message) => ({ code: 'zip-warning', message })),
-        ],
+        differences: planDifferences(plan),
       });
 
     if (action === 'plan') {
@@ -776,6 +746,7 @@ async function main() {
               limit ? Number(limit) : undefined,
               deferUploadVerification,
               config.uploadConcurrency,
+              config.mutationConcurrency,
               config.progressSeconds ? announce : undefined,
               config.progressSeconds * 1000
             )

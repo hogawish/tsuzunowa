@@ -6,8 +6,9 @@ import { z } from 'zod/v4';
 
 import { createNotionApi } from '../../.claude/notion-connected-migration/notion-api.mjs';
 import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
-import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
+import { notionId } from '../../packages/ui/src/lib/notion-import-html';
 import { attributes, meta, putMeta, type PlannedNode } from './checkpoint';
+import { archiveSourceId } from './plan';
 import type { RecordMetadata, RecordValues, Target } from './transfer';
 
 const notionIdentifier = z
@@ -58,7 +59,8 @@ type Difference = {
   count?: number;
 };
 
-const archiveId = (path: string) => notionId(stem(path).replace(/_all$/i, ''));
+// The planner writes the identifier; this reads it back by the same rule.
+const archiveId = archiveSourceId;
 const textSourceTypes = new Set([
   'title',
   'rich_text',

@@ -5,9 +5,11 @@ import { hasNodeRole } from '@colanode/core/lib/permissions';
 import { richTextContentSchema } from '@colanode/core/registry/documents/rich-text';
 import { NodeModel } from '@colanode/core/registry/nodes/core';
 import { fieldValueSchema } from '@colanode/core/registry/nodes/field-value';
+import { nodeMetadataSchema } from '@colanode/core/registry/nodes/metadata';
 
 export const recordAttributesSchema = z.object({
   type: z.literal('record'),
+  metadata: nodeMetadataSchema.optional(),
   publicationId: z.string().min(1).optional(),
   parentId: z.string(),
   databaseId: z.string(),

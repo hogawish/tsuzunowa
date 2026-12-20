@@ -4,9 +4,11 @@ import { extractNodeRole } from '@colanode/core/lib/nodes';
 import { hasNodeRole } from '@colanode/core/lib/permissions';
 import { richTextContentSchema } from '@colanode/core/registry/documents/rich-text';
 import { NodeModel } from '@colanode/core/registry/nodes/core';
+import { nodeMetadataSchema } from '@colanode/core/registry/nodes/metadata';
 
 export const pageAttributesSchema = z.object({
   type: z.literal('page'),
+  metadata: nodeMetadataSchema.optional(),
   publicationId: z.string().min(1).optional(),
   name: z.string(),
   avatar: z.string().nullable().optional(),

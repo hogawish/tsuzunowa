@@ -17,7 +17,10 @@ export default defineConfig({
   test: {
     globalSetup: [],
     setupFiles: [],
-    include: ['test/unit/notion-migration.test.ts'],
+    include: [
+      'test/unit/notion-migration.test.ts',
+      'test/unit/node-create-timing.test.ts',
+    ],
     testTimeout: 30000,
     hookTimeout: 30000,
   },
