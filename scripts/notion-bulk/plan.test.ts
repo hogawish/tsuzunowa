@@ -2270,6 +2270,8 @@ test('rows that cannot all be matched still show the database they are stored un
           rows: 3,
           traced: 2,
           resolved: 2,
+          // The strict reading objected; the view is shown all the same.
+          code: 'linked-db-row-owners',
         },
       ]);
     }
@@ -2498,7 +2500,7 @@ test('a first column that only relates to another page is not the row itself', a
   );
 });
 
-test('a value the exported table alone carries is never dropped for a database', async () => {
+test('a value only the exported table carried is reported, not kept as a copy', async () => {
   const owner = 'a'.repeat(32);
   const dune = 'b'.repeat(32);
   const folder = 'Books ' + owner;
@@ -2515,10 +2517,11 @@ test('a value the exported table alone carries is never dropped for a database',
       [dunePage]: page('<p>Spice</p>'),
     },
     (summary, fetch) => {
-      assert.equal(summary.wholeDatabaseViews, 0);
-      assert(fetch('Shelf.html#inline-db-0'));
-      // A disagreement over values never reaches the folder reading.
-      assert.deepEqual(summary.linkedDatabaseOwners, []);
+      // The view is shown as a view. The value the table alone held is
+      // named in the report so it can be put back later.
+      assert.equal(summary.wholeDatabaseViews, 1);
+      assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+      assert.equal(summary.linkedDatabaseOwners![0]!.code, 'linked-db-row-values');
       assert.deepEqual(summary.linkedDatabaseDifferences, [
         { path: 'Shelf.html#inline-db-0', code: 'linked-db-row-values' },
       ]);

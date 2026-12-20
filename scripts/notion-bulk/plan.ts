@@ -231,13 +231,16 @@ export type PlanSummary = {
       | 'ambiguous'
       | 'conflict'
       | 'untraced'
-      | 'extra-columns'
       | 'owns-rows';
     rows: number;
     traced: number;
     resolved: number;
     databasePath?: string;
     match?: 'exact' | 'shortened';
+    /** What the strict reading objected to, when it objected. */
+    code?: string;
+    /** The table carried a column the database has no place for. */
+    extraColumns?: boolean;
   }[];
   attachments: number;
   attachmentBytes: number;
@@ -750,14 +753,13 @@ async function planWithDocument(
       // that database whole instead of copying it.
       let viewed = linked?.database;
       let whole = false;
-      // Only a failure to trace the rows is worth a second look. A column or
-      // value that disagrees means the table carried something the database
-      // does not, and showing the database would drop it.
-      const tracingFailed =
-        !linked?.code ||
-        linked.code === 'linked-db-row-owners' ||
-        linked.code === 'linked-db-row-coverage';
-      if (!viewed && !standalone && tracingFailed) {
+      // A view kept as a copy is the outcome people cannot live with: a
+      // second database whose cells are links out to the real records. So
+      // the database is shown wherever the archive can name it, and what
+      // the exported table carried beyond it is reported instead of kept.
+      // The one table left as it is holds row bodies of its own, which no
+      // other database can show.
+      if (!viewed && !standalone) {
         // A table that holds bodies of its own is not a view of somewhere
         // else, whatever its rows link to.
         const ownsRows = table.rows
@@ -774,6 +776,9 @@ async function planWithDocument(
           resolved: owner?.resolved ?? 0,
           ...(owner?.databasePath && { databasePath: owner.databasePath }),
           ...(owner?.match && { match: owner.match }),
+          ...(owner?.extraColumns && { extraColumns: true }),
+          // Why the strict reading refused, for a repair that comes later.
+          ...(linked?.code && { code: linked.code }),
         });
         if (owner?.kind === 'database') {
           viewed = owner.database;

@@ -860,10 +860,11 @@ export type LinkedDatabaseOwner<T> = {
     | 'spread'
     | 'ambiguous'
     | 'conflict'
-    | 'untraced'
-    | 'extra-columns';
+    | 'untraced';
   database?: T;
   databasePath?: string;
+  /** The table carried a column the database has no place for. */
+  extraColumns?: boolean;
   /** Exact folder name, or a name Notion shortened when it wrote the export. */
   match?: 'exact' | 'shortened';
   rows: number;
@@ -958,18 +959,19 @@ export function linkedDatabaseOwner<
   if (conflict) return { kind: 'conflict', ...counted };
   if (ambiguous) return { kind: 'ambiguous', ...counted };
   if (!database) return { kind: 'untraced', ...counted };
-  // Showing the database instead of the table must not drop a column the
-  // table carried values in.
+  // A column the database has no place for is named in the report. Showing
+  // the view as a view matters more than keeping the exported copy, and a
+  // copy nobody can tell from a database is the worse outcome.
   const held = new Set((database.columns ?? []).map(normalized));
-  const extra = (table.rows[0]?.values ?? []).some(
+  const extraColumns = (table.rows[0]?.values ?? []).some(
     (name) => !held.has(normalized(name))
   );
-  if (extra) return { kind: 'extra-columns', ...counted };
   return {
     kind: 'database',
     database,
     databasePath: database.path,
     match,
+    ...(extraColumns && { extraColumns: true }),
     ...counted,
   };
 }
