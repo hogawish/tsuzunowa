@@ -77,6 +77,7 @@ const nodeListSql = (filters: Parameters<typeof buildNodeFiltersQuery>[0],
 const planOf = (db: DatabaseSync, sql: string) =>
   (db.prepare('EXPLAIN QUERY PLAN ' + sql).all() as { detail: string }[])
     .map((row) => row.detail)
+    .filter((detail) => / raw\b/.test(detail))
     .join(' | ');
 
 // A failing plan is only useful with the version that produced it: the
@@ -88,6 +89,20 @@ const planReport = (db: DatabaseSync, sql: string) => {
 
 const idsOf = (db: DatabaseSync, sql: string) =>
   (db.prepare(sql).all() as { id: string }[]).map((row) => row.id);
+
+// Written out from what the queries mean, not from the loop that fills the
+// table: comparing an indexed read against an unindexed one would agree
+// even if both were wrong.
+const expected = {
+  records: Array.from({ length: 100 }, (_, k) => 'rc' + (7 + k * 60)).sort(),
+  databases: Array.from({ length: DATABASES }, (_, k) => 'db' + k).sort(),
+  rootKinds: [
+    'space',
+    'chat',
+    'channel',
+    ...Array.from({ length: DATABASES }, (_, k) => 'db' + k),
+  ].sort(),
+};
 
 const recordsOfDatabase = nodeListSql(
   [
@@ -151,7 +166,28 @@ describe('reading nodes by what they are', () => {
     fresh.close();
   });
 
-  it('finds the same nodes in the same order, indexed or not', () => {
+  it('finds the nodes the query names, indexed or not', () => {
+    const cases: [string, string[]][] = [
+      [recordsOfDatabase, expected.records],
+      [oneKind, expected.databases],
+      [rootKinds, expected.rootKinds],
+    ];
+    for (const analyze of [false, true]) {
+      for (const index of [false, true]) {
+        const db = build({ index, analyze });
+        for (const [sql, want] of cases) {
+          const found = idsOf(db, sql);
+          // Sorted where the query names no order; the records query does.
+          expect(sql === recordsOfDatabase ? found : [...found].sort()).toEqual(
+            sql === recordsOfDatabase ? [...want] : want
+          );
+        }
+        db.close();
+      }
+    }
+  });
+
+  it('finds them in the same order, indexed or not', () => {
     const cases = [recordsOfDatabase, oneKind, rootKinds];
     for (const analyze of [false, true]) {
       const without = build({ index: false, analyze });
