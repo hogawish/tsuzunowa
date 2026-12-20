@@ -36,6 +36,7 @@ import {
   cyclicPaths,
   exactFolderParent,
   folderIndex,
+  linkedDatabaseOwner,
   linkedNotionId,
   matchLinkedDatabase,
   notionCsvFolderStem,
@@ -218,6 +219,15 @@ export type PlanSummary = {
   linkedDatabaseDifferences?: {
     path: string;
     code: LinkedDatabaseDifference;
+  }[];
+  /** Embedded tables shown as the whole database they belong to. */
+  wholeDatabaseViews: number;
+  /** How the database behind an otherwise unmatched embedded table was read. */
+  linkedDatabaseOwners?: {
+    path: string;
+    outcome: 'database' | 'spread' | 'ambiguous' | 'conflict' | 'untraced';
+    rows: number;
+    traced: number;
   }[];
   attachments: number;
   attachmentBytes: number;
@@ -431,7 +441,9 @@ async function planWithDocument(
     records: 0,
     tableViews: 0,
     linkedDatabaseViews: 0,
+    wholeDatabaseViews: 0,
     linkedDatabaseDifferences: [],
+    linkedDatabaseOwners: [],
     attachments: 0,
     attachmentBytes: 0,
     rewrittenLinks: 0,
@@ -704,6 +716,9 @@ async function planWithDocument(
   let partialViews = 0;
   let mixedViews = 0;
   let differentColumnViews = 0;
+  let spreadTables = 0;
+  let ambiguousOwnerTables = 0;
+  let conflictingOwnerTables = 0;
   for (const item of [...items.values()]) {
     if (item.kind === 'database') continue;
     for (const table of item.collections ?? []) {
@@ -720,14 +735,37 @@ async function planWithDocument(
           path: tablePath,
           code: linked.code,
         });
-      if (linked?.code === 'linked-db-row-coverage') partialViews++;
-      if (linked?.code === 'linked-db-row-owners') mixedViews++;
-      if (linked?.code === 'linked-db-columns') differentColumnViews++;
-      const viewed = linked?.database;
+      // Showing a view needs the database the table belongs to, not the
+      // identity of every row. Where the rows cannot all be matched, the
+      // archive still says which database they are stored under, so show
+      // that database whole instead of copying it.
+      let viewed = linked?.database;
+      let whole = false;
+      if (!viewed && !standalone) {
+        const owner = linkedDatabaseOwner(
+          table,
+          item.path,
+          items,
+          folders,
+          references
+        );
+        totals.linkedDatabaseOwners!.push({
+          path: tablePath,
+          outcome: owner.kind,
+          rows: owner.rows,
+          traced: owner.traced,
+        });
+        if (owner.kind === 'database') {
+          viewed = owner.database;
+          whole = true;
+        } else if (owner.kind === 'spread') spreadTables++;
+        else if (owner.kind === 'ambiguous') ambiguousOwnerTables++;
+        else if (owner.kind === 'conflict') conflictingOwnerTables++;
+      }
       if (viewed) {
         item.inline ??= new Map();
         item.inlineViews ??= new Set();
-        if (linked.projection) {
+        if (linked?.projection) {
           const path = tablePath + '#linked-view';
           const views = viewsByDatabase.get(viewed.path) ?? [];
           projectedViews.set(path, {
@@ -743,8 +781,12 @@ async function planWithDocument(
         } else item.inline.set(table.index, viewed.path);
         item.inlineViews.add(table.index);
         totals.linkedDatabaseViews++;
+        if (whole) totals.wholeDatabaseViews++;
         continue;
       }
+      if (linked?.code === 'linked-db-row-coverage') partialViews++;
+      else if (linked?.code === 'linked-db-row-owners') mixedViews++;
+      else if (linked?.code === 'linked-db-columns') differentColumnViews++;
       const database: Item = standalone
         ? item
         : {
@@ -776,6 +818,22 @@ async function planWithDocument(
   if (differentColumnViews)
     warnings.add(
       `Copied ${differentColumnViews} embedded ${differentColumnViews === 1 ? 'table' : 'tables'} that showed different columns from the source database.`
+    );
+  if (totals.wholeDatabaseViews)
+    warnings.add(
+      `Showed ${totals.wholeDatabaseViews} embedded ${totals.wholeDatabaseViews === 1 ? 'table' : 'tables'} as the whole database the rows are stored under. Any filter, column choice and sort order the view had were not restored.`
+    );
+  if (spreadTables)
+    warnings.add(
+      `Kept ${spreadTables} embedded ${spreadTables === 1 ? 'table' : 'tables'} whose rows are stored under more than one database.`
+    );
+  if (ambiguousOwnerTables)
+    warnings.add(
+      `Kept ${ambiguousOwnerTables} embedded ${ambiguousOwnerTables === 1 ? 'table' : 'tables'} whose rows sit in a folder more than one database could own.`
+    );
+  if (conflictingOwnerTables)
+    warnings.add(
+      `Kept ${conflictingOwnerTables} embedded ${conflictingOwnerTables === 1 ? 'table' : 'tables'} where the folder and a confirmed row assignment named different databases.`
     );
 
   if (!items.size) throw new Error('No documents found in the archive.');

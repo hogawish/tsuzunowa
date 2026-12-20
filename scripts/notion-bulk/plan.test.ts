@@ -2219,3 +2219,189 @@ test('an exported database path takes precedence over an embedded owner marker',
     }
   );
 });
+
+// A linked view shows one database. Where the archive says which database
+// the rows are stored under, show that database rather than copying it,
+// even when the rows themselves could not all be matched to a record.
+const shelf = (columns: string[], rows: { id?: string; cells: string[] }[]) =>
+  page('<p>Reading</p>' + exportedTable('e'.repeat(32), 'Shelf', columns, rows));
+
+test('rows that cannot all be matched still show the database they are stored under', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const solaris = 'c'.repeat(32);
+  const lost = 'd'.repeat(32);
+  const folder = 'Books ' + owner;
+  const dunePage = folder + '/' + rowFile('Dune', dune);
+  const solarisPage = folder + '/' + rowFile('Solaris', solaris);
+  const rows = [
+    { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+    { id: solaris, cells: [rowLink(solarisPage, 'Solaris'), '1961'] },
+    {
+      id: lost,
+      cells: [rowLink(folder + '/' + rowFile('Lost', lost), 'Lost'), '1972'],
+    },
+  ];
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]:
+        'Name,Year\nDune,1965\nSolaris,1961\nLost,1972',
+      [folder + '.html']: page(
+        exportedTable(owner, 'Books', ['Name', 'Year'], rows)
+      ),
+      'Shelf.html': shelf(['Name', 'Year'], rows),
+      [dunePage]: page('<p>Spice</p>'),
+      [solarisPage]: page('<p>Ocean</p>'),
+    },
+    (summary, fetch, body) => {
+      assert.equal(summary.wholeDatabaseViews, 1);
+      assert.equal(summary.linkedDatabaseViews, 1);
+      // The table is shown, not duplicated.
+      assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+      assert.equal(fetch('Shelf.html#inline-db-0#row-0'), undefined);
+      const database = fetch(folder + '.html') ?? fetch(csvFile('Books', owner))!;
+      assert(body(fetch('Shelf.html')!).includes(database.id));
+      assert.deepEqual(summary.linkedDatabaseOwners, [
+        {
+          path: 'Shelf.html#inline-db-0',
+          outcome: 'database',
+          rows: 3,
+          traced: 2,
+        },
+      ]);
+    }
+  );
+});
+
+test('a table whose rows are stored under two databases is kept as it is', async () => {
+  const books = 'a'.repeat(32);
+  const films = 'f'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const solaris = 'c'.repeat(32);
+  const bookFolder = 'Books ' + books;
+  const filmFolder = 'Films ' + films;
+  const dunePage = bookFolder + '/' + rowFile('Dune', dune);
+  const solarisPage = filmFolder + '/' + rowFile('Solaris', solaris);
+  await planZipRows(
+    {
+      [csvFile('Books', books)]: 'Name,Year\nDune,1965',
+      [csvFile('Films', films)]: 'Name,Year\nSolaris,1961',
+      [bookFolder + '.html']: page(
+        exportedTable(books, 'Books', ['Name', 'Year'], [
+          { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+        ])
+      ),
+      [filmFolder + '.html']: page(
+        exportedTable(films, 'Films', ['Name', 'Year'], [
+          { id: solaris, cells: [rowLink(solarisPage, 'Solaris'), '1961'] },
+        ])
+      ),
+      'Shelf.html': shelf(
+        ['Name', 'Year'],
+        [
+          { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+          { id: solaris, cells: [rowLink(solarisPage, 'Solaris'), '1961'] },
+        ]
+      ),
+      [dunePage]: page('<p>Spice</p>'),
+      [solarisPage]: page('<p>Ocean</p>'),
+    },
+    (summary, fetch) => {
+      assert.equal(summary.wholeDatabaseViews, 0);
+      // Nothing is connected automatically, and the exported rows are kept.
+      assert(fetch('Shelf.html#inline-db-0'));
+      const owners = summary.linkedDatabaseOwners!;
+      assert.equal(owners.length, 1);
+      assert.equal(owners[0]!.outcome, 'spread');
+      assert.equal(owners[0]!.traced, 2);
+    }
+  );
+});
+
+test('the database is chosen by where the rows sit, not by its name', async () => {
+  const mine = 'a'.repeat(32);
+  const theirs = 'f'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const other = 'c'.repeat(32);
+  const myFolder = 'Studio/Books ' + mine;
+  const theirFolder = 'Guest/Books ' + theirs;
+  const dunePage = myFolder + '/' + rowFile('Dune', dune);
+  const otherPage = theirFolder + '/' + rowFile('Dune', other);
+  const rows = [{ id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] }];
+  await planZipRows(
+    {
+      [csvFile('Studio/Books', mine)]: 'Name,Year\nDune,1965',
+      [csvFile('Guest/Books', theirs)]: 'Name,Year\nDune,1965',
+      [myFolder + '.html']: page(
+        exportedTable(mine, 'Books', ['Name', 'Year'], rows)
+      ),
+      [theirFolder + '.html']: page(
+        exportedTable(theirs, 'Books', ['Name', 'Year'], [
+          { id: other, cells: [rowLink(otherPage, 'Dune'), '1965'] },
+        ])
+      ),
+      'Shelf.html': shelf(['Name', 'Year'], [...rows, { cells: ['Missing', ''] }]),
+      [dunePage]: page('<p>Spice</p>'),
+      [otherPage]: page('<p>Elsewhere</p>'),
+    },
+    (summary, fetch, body) => {
+      assert.equal(summary.wholeDatabaseViews, 1);
+      const mineDb =
+        fetch(myFolder + '.html') ?? fetch(csvFile('Studio/Books', mine))!;
+      const theirsDb =
+        fetch(theirFolder + '.html') ?? fetch(csvFile('Guest/Books', theirs))!;
+      const shown = body(fetch('Shelf.html')!);
+      assert(shown.includes(mineDb.id));
+      assert(!shown.includes(theirsDb.id));
+    }
+  );
+});
+
+test('a link in another column does not change which database is shown', async () => {
+  const books = 'a'.repeat(32);
+  const films = 'f'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const solaris = 'c'.repeat(32);
+  const bookFolder = 'Books ' + books;
+  const filmFolder = 'Films ' + films;
+  const dunePage = bookFolder + '/' + rowFile('Dune', dune);
+  const solarisPage = filmFolder + '/' + rowFile('Solaris', solaris);
+  await planZipRows(
+    {
+      [csvFile('Books', books)]: 'Name,Adapted\nDune,Solaris',
+      [csvFile('Films', films)]: 'Name,Year\nSolaris,1961',
+      [bookFolder + '.html']: page(
+        exportedTable(books, 'Books', ['Name', 'Adapted'], [
+          {
+            id: dune,
+            cells: [rowLink(dunePage, 'Dune'), rowLink(solarisPage, 'Solaris')],
+          },
+        ])
+      ),
+      [filmFolder + '.html']: page(
+        exportedTable(films, 'Films', ['Name', 'Year'], [
+          { id: solaris, cells: [rowLink(solarisPage, 'Solaris'), '1961'] },
+        ])
+      ),
+      'Shelf.html': shelf(
+        ['Name', 'Adapted'],
+        [
+          {
+            id: dune,
+            cells: [rowLink(dunePage, 'Dune'), rowLink(solarisPage, 'Solaris')],
+          },
+          { cells: ['Missing', ''] },
+        ]
+      ),
+      [dunePage]: page('<p>Spice</p>'),
+      [solarisPage]: page('<p>Ocean</p>'),
+    },
+    (summary) => {
+      const owners = summary.linkedDatabaseOwners!;
+      assert.equal(owners.length, 1);
+      // Only the row's own body link decides the owner.
+      assert.equal(owners[0]!.outcome, 'database');
+      assert.equal(owners[0]!.traced, 1);
+    }
+  );
+});

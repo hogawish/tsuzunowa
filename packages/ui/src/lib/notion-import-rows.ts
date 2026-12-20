@@ -849,6 +849,66 @@ export function exactFolderParent<T extends Item>(
   }
 }
 
+// The archive says where a row's own body page is stored, and a database
+// owns the folder its row pages sit in. That placement is fixed when the
+// export is written, so it survives a row-body assignment that stays
+// unconfirmed. Use it to name the database a linked view shows, which is a
+// separate question from which record each row is.
+export type LinkedDatabaseOwner<T> =
+  | { kind: 'database'; database: T; rows: number; traced: number }
+  | { kind: 'spread'; rows: number; traced: number; folders: string[] }
+  | { kind: 'ambiguous'; rows: number; traced: number }
+  | { kind: 'conflict'; rows: number; traced: number }
+  | { kind: 'untraced'; rows: number; traced: number };
+
+export function linkedDatabaseOwner<
+  T extends Item & { parent?: string; records?: string[] },
+>(
+  table: Collection,
+  source: string,
+  items: ReadonlyMap<string, T>,
+  folders: FolderIndex<T>,
+  references?: ReadonlyMap<CollectionRow, string>
+): LinkedDatabaseOwner<T> {
+  const rows = table.rows.slice(1);
+  const owners = new Set<T>();
+  const spread = new Set<string>();
+  let traced = 0;
+  let ambiguous = false;
+  let conflict = false;
+  for (const row of rows) {
+    // Only the row's own body link counts. A relation cell points at another
+    // database without saying anything about where this row lives.
+    const href = row.evidence?.[0]?.href;
+    const path = href ? localPath(source, href) : null;
+    // A confirmed assignment has already turned the body into a record, so
+    // the kind says whether the row matched, not where the archive put it.
+    const body = path ? items.get(path) : undefined;
+    if (!body || body.kind === 'database') continue;
+    traced++;
+    const owner = exactFolderParent(body.path, folders);
+    if (owner === null) {
+      ambiguous = true;
+      continue;
+    }
+    if (owner?.kind !== 'database') continue;
+    owners.add(owner);
+    spread.add(dir(body.path));
+    // A confirmed assignment that names a different database outranks the
+    // folder. An assignment that stayed unconfirmed says nothing either way.
+    const assigned = references?.get(row);
+    const parent = assigned ? items.get(assigned)?.parent : undefined;
+    if (parent && parent !== owner.path) conflict = true;
+  }
+  if (owners.size > 1)
+    return { kind: 'spread', rows: rows.length, traced, folders: [...spread] };
+  if (conflict) return { kind: 'conflict', rows: rows.length, traced };
+  if (ambiguous) return { kind: 'ambiguous', rows: rows.length, traced };
+  const [database] = owners;
+  if (!database) return { kind: 'untraced', rows: rows.length, traced };
+  return { kind: 'database', database, rows: rows.length, traced };
+}
+
 export function readCollections(
   fragment: DocumentFragment,
   source: string
