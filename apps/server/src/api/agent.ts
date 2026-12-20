@@ -164,6 +164,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
                   size: node.size,
                   mimeType: node.mimeType,
                   status: node.status,
+                  ...(node.uploadSha256 ? { sha256: node.uploadSha256 } : {}),
                 }
               : {}),
           };

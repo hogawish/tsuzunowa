@@ -2,14 +2,13 @@ import { Readable } from 'node:stream';
 
 import { Server } from '@tus/server';
 import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
-import type { Transaction } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { z } from 'zod/v4';
 
 import {
   ApiErrorCode,
   FileStatus,
   extractFileSubtype,
-  fileAttributesSchema,
   generateFractionalIndex,
   generateId,
   getNodeModel,
@@ -40,17 +39,17 @@ import { persistDocumentUpdate } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { generateUrl } from '@colanode/server/lib/fastify';
 import {
-  fetchNodeUpdates,
   mapNode,
   persistNodeCreation,
-  persistNodeUpdate,
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
 import {
   authorizePersonalUploadChunk,
+  finalizeFixedUpload,
   readPersonalUpload,
   reserveFixedUpload,
   tusError,
+  verifyStoredUploadDigest,
 } from '@colanode/server/lib/personal-uploads';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
 import { storage } from '@colanode/server/lib/storage';
@@ -89,7 +88,6 @@ function hasPublication(tree: SelectNode[]) {
 }
 
 type ScopedFile = {
-  node: SelectNode;
   file: FileNode;
   allocation: CreateUpload;
   personal: boolean;
@@ -150,7 +148,6 @@ async function withScopedFile<T>(
         created_by: workspace.user.id,
       };
       return operation(tx, {
-        node,
         file,
         allocation,
         personal: limits.kind === 'personal',
@@ -196,23 +193,37 @@ export const agentAttachmentRoutes: FastifyPluginCallbackZod = (
     {
       schema: {
         params: nodeParams,
-        body: z.object({
-          name: z
-            .string()
-            .trim()
-            .min(1)
-            .max(255)
-            .refine(
-              (name) => !invalidName.test(name) && name !== '.' && name !== '..'
-            ),
-          mimeType: z.string().max(255).regex(safeMime),
-          size: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-        }),
+        body: z
+          .object({
+            name: z
+              .string()
+              .trim()
+              .min(1)
+              .max(255)
+              .refine(
+                (name) =>
+                  !invalidName.test(name) && name !== '.' && name !== '..'
+              ),
+            mimeType: z.string().max(255).regex(safeMime),
+            size: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+            fileId: z
+              .string()
+              .regex(/^[0-7][0-9a-hjkmnp-tv-z]{25}fi$/)
+              .optional(),
+            sha256: z
+              .string()
+              .regex(/^[a-f0-9]{64}$/)
+              .optional(),
+          })
+          .refine((input) => !input.fileId || !!input.sha256, {
+            message: 'A client-issued file ID requires a SHA-256 digest.',
+          }),
       },
     },
     async (request, reply) => {
       const { workspaceId, nodeId } = request.params;
       const input = request.body;
+      const fileId = input.fileId ?? generateId(IdType.File);
       const result = await withAgentKey(
         request.headers.authorization,
         workspaceId,
@@ -228,6 +239,48 @@ export const agentAttachmentRoutes: FastifyPluginCallbackZod = (
           const leaf = tree.at(-1)!;
           if (!['page', 'record', 'folder', 'space'].includes(leaf.type))
             return null;
+          const version = input.fileId
+            ? fileId.slice(0, -2) + IdType.Version
+            : generateId(IdType.Version);
+          if (input.fileId) {
+            // Serialize this client-issued ID globally. A conflicting caller
+            // cannot overwrite or learn metadata from another account.
+            await sql`select pg_advisory_xact_lock(hashtextextended(${'tsuzunowa:file-create:' + fileId},0))`.execute(
+              tx
+            );
+            const existing = await tx
+              .selectFrom('nodes')
+              .selectAll()
+              .where('id', '=', fileId)
+              .forShare()
+              .executeTakeFirst();
+            if (existing) {
+              if (
+                existing.workspace_id !== workspaceId ||
+                existing.created_by !== workspace.user.id ||
+                existing.parent_id !== nodeId ||
+                existing.root_id !== leaf.root_id ||
+                existing.attributes.type !== 'file'
+              )
+                return null;
+              const old = existing.attributes;
+              if (
+                old.parentId !== nodeId ||
+                old.version !== version ||
+                old.originalName !== input.name ||
+                old.size !== input.size ||
+                old.mimeType !== input.mimeType ||
+                old.extension !== extensionFor(input.name) ||
+                old.uploadSha256 !== input.sha256
+              )
+                return 'conflict' as const;
+              return {
+                kind: 'existing' as const,
+                id: existing.id,
+                revision: existing.revision,
+              };
+            }
+          }
           const limits = await tx
             .selectFrom('workspaces')
             .select(['max_file_size', 'kind'])
@@ -251,7 +304,8 @@ export const agentAttachmentRoutes: FastifyPluginCallbackZod = (
             mimeType: input.mimeType,
             size: input.size,
             status: FileStatus.Pending,
-            version: generateId(IdType.Version),
+            version,
+            ...(input.sha256 ? { uploadSha256: input.sha256 } : {}),
           };
           if (
             !getNodeModel('file').canCreate({
@@ -262,7 +316,7 @@ export const agentAttachmentRoutes: FastifyPluginCallbackZod = (
           )
             return null;
           const created = await persistNodeCreation(tx, {
-            nodeId: generateId(IdType.File),
+            nodeId: fileId,
             workspaceId,
             rootId: tree[0]!.id,
             userId: workspace.user.id,
@@ -276,7 +330,7 @@ export const agentAttachmentRoutes: FastifyPluginCallbackZod = (
             workspace.user.accountId,
             'file.create'
           );
-          return created;
+          return { kind: 'created' as const, created };
         }
       );
       if (!result) return reply.code(403).send(denied);
@@ -284,22 +338,31 @@ export const agentAttachmentRoutes: FastifyPluginCallbackZod = (
         return reply
           .code(413)
           .send({ message: 'File exceeds the Workspace size limit.' });
+      if (result === 'conflict')
+        return reply.code(409).send({
+          message: 'File ID is already bound to a different attachment.',
+        });
+      if (result.kind === 'existing')
+        return reply
+          .code(200)
+          .send({ id: result.id, revision: result.revision });
+      const created = result.created;
       eventBus.publish({
         type: 'node.created',
-        nodeId: result.createdNode.id,
-        rootId: result.createdNode.root_id,
+        nodeId: created.createdNode.id,
+        rootId: created.createdNode.root_id,
         workspaceId,
       });
-      for (const collaboration of result.createdCollaborations)
+      for (const collaboration of created.createdCollaborations)
         eventBus.publish({
           type: 'collaboration.created',
           collaboratorId: collaboration.collaborator_id,
-          nodeId: result.createdNode.id,
+          nodeId: created.createdNode.id,
           workspaceId,
         });
       return reply.code(201).send({
-        id: result.createdNode.id,
-        revision: result.createdNode.revision,
+        id: created.createdNode.id,
+        revision: created.createdNode.revision,
       });
     }
   );
@@ -336,7 +399,11 @@ export const agentAttachmentRoutes: FastifyPluginCallbackZod = (
             workspaceId,
             fileId,
             async (tx, context) => {
-              if (!sameAllocation(allocation, context.allocation)) return null;
+              if (
+                !sameAllocation(allocation, context.allocation) ||
+                file.uploadSha256 !== context.file.uploadSha256
+              )
+                return null;
               return operation(tx, context);
             },
             exclusive
@@ -460,52 +527,24 @@ export const agentAttachmentRoutes: FastifyPluginCallbackZod = (
               !upload.metadata?.uploadId
             )
               throw invalidLength();
-            let completed: Awaited<ReturnType<typeof persistNodeUpdate>>;
+            let completed: NonNullable<
+              Awaited<ReturnType<typeof finalizeFixedUpload>>
+            >;
             try {
+              if (file.uploadSha256)
+                await verifyStoredUploadDigest(
+                  allocation.path,
+                  file.size,
+                  file.uploadSha256
+                );
               completed = await checked(async (tx, context) => {
-                const reservation = await readPersonalUpload(
-                  context.allocation,
-                  tx
-                );
-                if (
-                  !reservation ||
-                  reservation.upload_id !== upload.metadata?.uploadId ||
-                  reservation.uploaded_at ||
-                  context.file.status !== FileStatus.Pending
-                )
-                  return null;
-                const ydoc = new YDoc(
-                  (await fetchNodeUpdates(fileId, tx)).map((row) => row.data)
-                );
-                const attributes = fileAttributesSchema.safeParse(
-                  ydoc.getObject()
-                );
-                if (
-                  !attributes.success ||
-                  attributes.data.version !== context.file.version ||
-                  attributes.data.status !== FileStatus.Pending
-                )
-                  return null;
-                const delta = ydoc.update(fileAttributesSchema, {
-                  ...attributes.data,
-                  status: FileStatus.Ready,
-                });
-                if (!delta) return null;
-                await tx
-                  .updateTable('uploads')
-                  .set({ uploaded_at: new Date() })
-                  .where('file_id', '=', fileId)
-                  .where('upload_id', '=', reservation.upload_id)
-                  .where('uploaded_at', 'is', null)
-                  .returning('upload_id')
-                  .executeTakeFirstOrThrow();
-                const updated = await persistNodeUpdate(
+                const updated = await finalizeFixedUpload(
                   tx,
-                  context.node,
-                  context.allocation.created_by,
-                  ydoc.getObject<FileAttributes>(),
-                  delta
+                  context.allocation,
+                  upload.metadata!.uploadId!,
+                  file.uploadSha256
                 );
+                if (!updated) return null;
                 await recordAgentEvent(
                   tx,
                   context.keyId,

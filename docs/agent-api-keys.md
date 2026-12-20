@@ -152,7 +152,14 @@ Spaces or children and reconcile before submitting another creation request.
 
 Create a pending file with `POST /agent/v1/workspaces/{workspaceId}/nodes/{parentId}/files`
 and a JSON object containing `name`, `mimeType` and byte `size`. A file
-can belong to a permitted Space, Folder, Page or Record. Use the returned
+can belong to a permitted Space, Folder, Page or Record. For retry-safe
+creation, include a client-generated file ULID with the `fi` suffix as
+`fileId` and the lowercase SHA-256 of the file as `sha256`. Repeating
+that request returns the same file if its owner, parent, initial version,
+original name, MIME type, size and digest match. A different binding is
+refused. The server verifies that digest against stored bytes before Ready,
+including if the file owner completes the attachment through normal TUS.
+Use the returned
 file ID at `/agent/v1/workspaces/{workspaceId}/files/{fileId}/tus` with
 `Tus-Resumable: 1.0.0`. Send an empty POST with the fixed `Upload-Length`,
 then PATCH with `Upload-Offset` and `application/offset+octet-stream`.
@@ -168,6 +175,10 @@ balance. The final request rechecks authorization before marking both the upload
 and file node Ready in one database transaction. Old or unauthorized keys
 cannot finalize a pending attachment. File names are stored as metadata.
 Storage paths use server-generated identifiers and a safe extension.
+The shared per-file upload lock uses a separate pool of at most 16 connections.
+An unavailable lock returns 423, so the client can retry the same upload
+at its current offset. Ordinary database queries and migration leases use
+separate pools.
 
 Use `POST /agent/v1/workspaces/{workspaceId}/nodes/{documentId}/body/files`
 with `fileId` and the observed `expectedRevision` (null for a new

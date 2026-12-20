@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { InjectOptions } from 'fastify';
 import { afterAll, expect, it, vi } from 'vitest';
 
-import { FileStatus } from '@colanode/core';
+import { FileStatus, generateId, IdType } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
 import { workspaceConfigSchema } from '@colanode/server/lib/config/workspace';
@@ -376,3 +376,158 @@ it('rechecks the key after storage writes, so a revocation cannot publish Ready 
   expect((await f.embed(id, null)).statusCode).toBe(403);
   expect((await f.get(id, f.ro.headers)).statusCode).toBe(404);
 });
+
+it('binds idempotent file creation to its owner, parent, initial version and content digest', async () => {
+  const f = await setup();
+  const other = await f.issue('write');
+  const id = generateId(IdType.File);
+  const original = {
+    fileId: id,
+    name: 'retry.txt',
+    size: bytes.length,
+    mimeType: 'text/plain',
+    sha256: sha(bytes),
+  };
+  const create = (payload = original, headers = f.rw.headers) =>
+    f.inject({
+      method: 'POST',
+      url: f.base + '/nodes/' + f.page + '/files',
+      headers,
+      payload,
+    });
+  const results = await Promise.all([
+    create(),
+    create(original, other.headers),
+  ]);
+  expect(results.map((r) => r.statusCode).sort()).toEqual([200, 201]);
+  expect(results.map((r) => r.json().id)).toEqual([id, id]);
+  expect(
+    (await create({ ...original, sha256: sha(Buffer.alloc(bytes.length, 1)) }))
+      .statusCode
+  ).toBe(409);
+  expect((await create({ ...original, name: 'other.txt' })).statusCode).toBe(
+    409
+  );
+  expect((await create({ ...original, sha256: '' })).statusCode).toBe(400);
+  expect((await f.start(id, bytes.length)).statusCode).toBe(201);
+  const bad = await f.patch(id, 0, Buffer.alloc(bytes.length, 1));
+  expect(bad.statusCode, bad.body).toBe(400);
+  expect((await f.get(id)).statusCode).toBe(404);
+  expect((await create()).statusCode).toBe(200);
+  expect((await f.start(id, bytes.length)).statusCode).toBe(201);
+  expect((await f.patch(id, 0, bytes)).statusCode).toBe(204);
+  expect((await create()).statusCode).toBe(200);
+  expect(sha((await f.get(id)).rawPayload)).toBe(original.sha256);
+  const fileRows = await database
+    .selectFrom('nodes')
+    .select('id')
+    .where('workspace_id', '=', f.ws.id)
+    .where('parent_id', '=', f.page)
+    .where('type', '=', 'file')
+    .execute();
+  expect(fileRows).toEqual([{ id }]);
+
+  // A normal device completing a scoped initialized file obeys the same
+  // digest and fixed-size allocation contract.
+  const ordinaryId = generateId(IdType.File);
+  expect((await create({ ...original, fileId: ordinaryId })).statusCode).toBe(
+    201
+  );
+  const ordinaryUrl =
+    '/client/v1/workspaces/' + f.ws.id + '/files/' + ordinaryId + '/tus';
+  const ordinaryHeaders = { ...f.client, 'Tus-Resumable': '1.0.0' };
+  const ordinaryStart = () =>
+    f.inject({
+      method: 'POST',
+      url: ordinaryUrl,
+      headers: { ...ordinaryHeaders, 'Upload-Length': String(bytes.length) },
+    });
+  const ordinaryWrite = (payload: Buffer) =>
+    f.inject({
+      method: 'PATCH',
+      url: ordinaryUrl,
+      headers: {
+        ...ordinaryHeaders,
+        'Content-Type': 'application/offset+octet-stream',
+        'Content-Length': String(payload.length),
+        'Upload-Offset': '0',
+      },
+      payload,
+    });
+  expect((await ordinaryStart()).statusCode).toBe(201);
+  expect((await ordinaryWrite(Buffer.alloc(bytes.length, 1))).statusCode).toBe(
+    400
+  );
+  expect((await f.get(ordinaryId)).statusCode).toBe(404);
+  expect((await ordinaryStart()).statusCode).toBe(201);
+  expect((await ordinaryWrite(bytes)).statusCode).toBe(200);
+  expect(sha((await f.get(ordinaryId)).rawPayload)).toBe(original.sha256);
+});
+
+it('preserves more than four simultaneous independent normal team uploads', async () => {
+  const f = await setup();
+  const count = 6;
+  const files = await Promise.all(
+    Array.from({ length: count }, () =>
+      createFileNode({
+        workspaceId: f.ws.id,
+        userId: f.user.id,
+        parentId: f.page,
+        rootId: f.root,
+        size: bytes.length,
+      })
+    )
+  );
+  const url = (id: string) =>
+    '/client/v1/workspaces/' + f.ws.id + '/files/' + id + '/tus';
+  const headers = { ...f.client, 'Tus-Resumable': '1.0.0' };
+  const created = await Promise.all(
+    files.map((id) =>
+      f.inject({
+        method: 'POST',
+        url: url(id),
+        headers: { ...headers, 'Upload-Length': String(bytes.length) },
+      })
+    )
+  );
+  expect(created.every((response) => response.statusCode === 201)).toBe(true);
+  let entered = 0;
+  let release!: () => void;
+  const barrier = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const deadline = setTimeout(release, 4500);
+  const original = storage.tusStore.write.bind(storage.tusStore);
+  const spy = vi
+    .spyOn(storage.tusStore, 'write')
+    .mockImplementation(async (...args) => {
+      if (++entered === count) release();
+      await barrier;
+      return original(...args);
+    });
+  try {
+    const complete = await Promise.all(
+      files.map((id) =>
+        f.inject({
+          method: 'PATCH',
+          url: url(id),
+          headers: {
+            ...headers,
+            'Upload-Offset': '0',
+            'Content-Type': 'application/offset+octet-stream',
+            'Content-Length': String(bytes.length),
+          },
+          payload: bytes,
+        })
+      )
+    );
+    expect(entered).toBe(count);
+    expect(complete.map((response) => response.statusCode)).toEqual(
+      Array(count).fill(200)
+    );
+  } finally {
+    clearTimeout(deadline);
+    release();
+    spy.mockRestore();
+  }
+}, 12000);

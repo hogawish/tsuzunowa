@@ -1,11 +1,16 @@
+import { createHash } from 'node:crypto';
+
 import { sql, type Transaction } from 'kysely';
 
 import {
   ApiErrorCode,
   FileStatus,
+  fileAttributesSchema,
   WorkspaceStatus,
+  type FileAttributes,
   type FileNode,
 } from '@colanode/core';
+import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import type {
   CreateUpload,
@@ -14,6 +19,11 @@ import type {
 } from '@colanode/server/data/schema';
 import { config } from '@colanode/server/lib/config';
 import { effectiveWorkspaceFileSizeLimit } from '@colanode/server/lib/config/workspace';
+import {
+  fetchNodeUpdates,
+  mapNode,
+  persistNodeUpdate,
+} from '@colanode/server/lib/nodes';
 import { storage } from '@colanode/server/lib/storage';
 
 export const tusError = (
@@ -41,6 +51,28 @@ const invalidLength = () =>
     ApiErrorCode.FileSizeMismatch,
     'The upload must have the same fixed length as the file.'
   );
+
+export const verifyStoredUploadDigest = async (
+  path: string,
+  size: number,
+  expected: string
+) => {
+  const { stream } = await storage.download(path);
+  const hash = createHash('sha256');
+  let received = 0;
+  for await (const chunk of stream) {
+    const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    received += bytes.length;
+    if (received > size) throw invalidLength();
+    hash.update(bytes);
+  }
+  if (received !== size || hash.digest('hex') !== expected)
+    throw tusError(
+      400,
+      ApiErrorCode.FileSizeMismatch,
+      'The uploaded file SHA-256 does not match its declared content.'
+    );
+};
 
 const matchingUpload = (upload: SelectUpload, expected: CreateUpload) =>
   upload.workspace_id === expected.workspace_id &&
@@ -201,6 +233,80 @@ export const readPersonalUpload = async (
       : matchingUpload(reservation, expected))
     ? reservation
     : null;
+};
+
+// The caller holds the per-file lock and, for a scoped upload, the current
+// Agent authorization transaction. Never publish file Ready separately from
+// its matching completed storage allocation.
+export const finalizeFixedUpload = async (
+  tx: Transaction<DatabaseSchema>,
+  expected: CreateUpload,
+  uploadId: string,
+  digest?: string
+) => {
+  const node = await tx
+    .selectFrom('nodes')
+    .selectAll()
+    .where('id', '=', expected.file_id)
+    .where('workspace_id', '=', expected.workspace_id)
+    .forUpdate()
+    .executeTakeFirst();
+  if (
+    !node ||
+    node.created_by !== expected.created_by ||
+    node.root_id !== expected.root_id
+  )
+    return null;
+  const file = mapNode(node);
+  if (
+    file.type !== 'file' ||
+    file.status !== FileStatus.Pending ||
+    file.version !== expected.version_id ||
+    file.mimeType !== expected.mime_type ||
+    !Number.isSafeInteger(file.size) ||
+    file.size < 0 ||
+    BigInt(file.size) !== BigInt(expected.size) ||
+    file.uploadSha256 !== digest
+  )
+    return null;
+  const reservation = await readPersonalUpload(expected, tx);
+  if (
+    !reservation ||
+    reservation.upload_id !== uploadId ||
+    reservation.uploaded_at
+  )
+    return null;
+  const ydoc = new YDoc(
+    (await fetchNodeUpdates(node.id, tx)).map((row) => row.data)
+  );
+  const attributes = fileAttributesSchema.safeParse(ydoc.getObject());
+  if (
+    !attributes.success ||
+    attributes.data.version !== file.version ||
+    attributes.data.status !== FileStatus.Pending ||
+    attributes.data.uploadSha256 !== digest
+  )
+    return null;
+  const delta = ydoc.update(fileAttributesSchema, {
+    ...attributes.data,
+    status: FileStatus.Ready,
+  });
+  if (!delta) return null;
+  await tx
+    .updateTable('uploads')
+    .set({ uploaded_at: new Date() })
+    .where('file_id', '=', node.id)
+    .where('upload_id', '=', uploadId)
+    .where('uploaded_at', 'is', null)
+    .returning('upload_id')
+    .executeTakeFirstOrThrow();
+  return persistNodeUpdate(
+    tx,
+    node,
+    expected.created_by,
+    ydoc.getObject<FileAttributes>(),
+    delta
+  );
 };
 
 export const authorizePersonalUploadChunk = async (

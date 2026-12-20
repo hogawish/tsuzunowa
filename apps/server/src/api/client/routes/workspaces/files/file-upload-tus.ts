@@ -19,11 +19,19 @@ import type { CreateUpload } from '@colanode/server/data/schema';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { config } from '@colanode/server/lib/config';
 import { generateUrl } from '@colanode/server/lib/fastify';
-import { fetchNodeTree, mapNode, updateNode } from '@colanode/server/lib/nodes';
+import {
+  fetchNodeTree,
+  mapNode,
+  publishNodeUpdate,
+  updateNode,
+} from '@colanode/server/lib/nodes';
 import {
   authorizePersonalUploadChunk,
+  finalizeFixedUpload,
   readPersonalUpload,
+  reserveFixedUpload,
   reservePersonalUpload,
+  verifyStoredUploadDigest,
 } from '@colanode/server/lib/personal-uploads';
 import { storage } from '@colanode/server/lib/storage';
 import { RedisLocker } from '@colanode/server/lib/storage/tus/redis-locker';
@@ -115,8 +123,9 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
       }
 
       const personal = request.workspace.kind === 'personal';
+      const fixed = personal || !!file.uploadSha256;
       if (
-        personal &&
+        fixed &&
         (!Number.isSafeInteger(file.size) ||
           file.size < 0 ||
           [workspaceId, fileId, file.version, file.extension].some((part) =>
@@ -154,7 +163,7 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
 
       const serveTus = async () => {
         if (
-          personal &&
+          fixed &&
           (request.method === 'HEAD' || request.method === 'DELETE')
         ) {
           const headers = { 'Tus-Resumable': '1.0.0' };
@@ -199,18 +208,26 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
               ? new RedisLocker(redis, config.storage.tus.locker.prefix)
               : undefined,
           async onIncomingRequest(req) {
-            if (personal && (req.method === 'PATCH' || req.method === 'HEAD')) {
+            if (fixed && (req.method === 'PATCH' || req.method === 'HEAD')) {
               await authorizePersonalUploadChunk(allocation);
             }
           },
           async onUploadCreate(_req, uploadInfo) {
-            if (personal) {
-              const reservation = await reservePersonalUpload(
-                allocation,
-                file,
-                uploadInfo.size,
-                request.workspace.maxFileSize
-              );
+            if (fixed) {
+              const reservation = personal
+                ? await reservePersonalUpload(
+                    allocation,
+                    file,
+                    uploadInfo.size,
+                    request.workspace.maxFileSize
+                  )
+                : await reserveFixedUpload(
+                    allocation,
+                    file,
+                    uploadInfo.size,
+                    request.workspace.maxFileSize,
+                    false
+                  );
               return {
                 metadata: {
                   uploadId: reservation.upload_id,
@@ -291,6 +308,50 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
               };
             }
 
+            // An attachment initialized with a content digest retains the
+            // same integrity contract when the owner uses normal TUS.
+            if (file.uploadSha256) {
+              try {
+                await verifyStoredUploadDigest(
+                  path,
+                  file.size,
+                  file.uploadSha256
+                );
+                const completed = await database
+                  .transaction()
+                  .execute((tx) =>
+                    finalizeFixedUpload(
+                      tx,
+                      allocation,
+                      uploadId,
+                      file.uploadSha256
+                    )
+                  );
+                if (!completed)
+                  throw {
+                    status_code: 409,
+                    body: JSON.stringify({
+                      code: ApiErrorCode.FileUploadCompleteFailed,
+                      message: 'File version or upload changed.',
+                    }),
+                  };
+                publishNodeUpdate(completed);
+              } catch (error) {
+                const pending = await readPersonalUpload(allocation);
+                if (
+                  pending &&
+                  !pending.uploaded_at &&
+                  pending.upload_id === uploadId
+                )
+                  await removeUploadWhileLocked(pending);
+                throw error;
+              }
+              await tryDeleteFile(`${path}.info`);
+              return req.method === 'POST'
+                ? { status_code: 201 }
+                : { status_code: 200, body: JSON.stringify({ uploadId }) };
+            }
+
             const updatedUpload = await database
               .updateTable('uploads')
               .returningAll()
@@ -352,7 +413,7 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
           },
         });
 
-        if (!personal) {
+        if (!fixed) {
           meterRawTusResponse(request, reply.raw);
           await tusServer.handle(request.raw, reply.raw);
           return;
@@ -390,7 +451,7 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
           message: 'This upload is busy. Try again shortly.',
         });
       }
-      if (!personal) return;
+      if (!fixed) return;
       const response = locked.result;
       if (!response)
         throw new Error('Personal upload did not return a response.');

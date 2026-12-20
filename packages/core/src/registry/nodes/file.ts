@@ -17,6 +17,10 @@ export const fileAttributesSchema = z.object({
   size: z.number(),
   version: z.string(),
   status: z.number(),
+  uploadSha256: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
 });
 
 export type FileAttributes = z.infer<typeof fileAttributesSchema>;
