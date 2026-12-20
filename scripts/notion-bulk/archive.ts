@@ -130,7 +130,19 @@ async function readChecks(directory: string): Promise<ZipChecks> {
   if (text === undefined) return {};
   try {
     const value: unknown = JSON.parse(text);
-    return value && typeof value === 'object' ? (value as ZipChecks) : {};
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+    const checks = value as ZipChecks;
+    return {
+      ...(checks.source &&
+        typeof checks.source === 'object' &&
+        typeof checks.source.sha256 === 'string' &&
+        /^[a-f0-9]{64}$/.test(checks.source.sha256) && {
+          source: checks.source,
+        }),
+      ...(checks.parts &&
+        typeof checks.parts === 'object' &&
+        !Array.isArray(checks.parts) && { parts: checks.parts }),
+    };
   } catch {
     // A half-written or hand-edited file costs only the checks it saved.
     return {};
@@ -154,8 +166,11 @@ export async function fingerprintZip(
   assert(before.isFile(), 'ZIP must be a regular file.');
   const now = identityOf(before);
   const kept = reuseFrom ? (await readChecks(reuseFrom)).source : undefined;
-  if (kept && kept.path === path && sameFile(kept, now))
-    return { path, sha256: kept.sha256, identity: before };
+  if (kept && kept.path === path && sameFile(kept, now)) {
+    const source = { path, sha256: kept.sha256, identity: before };
+    await assertUnchanged(source);
+    return source;
+  }
   const source = { path, sha256: await zipHash(path), identity: before };
   await assertUnchanged(source);
   if (reuseFrom)
