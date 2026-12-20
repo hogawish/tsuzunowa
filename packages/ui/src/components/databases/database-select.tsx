@@ -1,5 +1,5 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
-import { Check, ChevronsUpDown } from 'lucide-react';
+import { Check, ChevronLeft, ChevronRight, ChevronsUpDown } from 'lucide-react';
 import { Fragment, useMemo, useState } from 'react';
 
 import { LocalDatabaseNode } from '@colanode/client/types';
@@ -22,11 +22,18 @@ import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { cn } from '@colanode/ui/lib/utils';
 
 // A workspace can hold thousands of databases -- an import makes one per
-// table -- and putting them all on screen at once freezes the window for
-// over a second. Nobody reads past the first screenful anyway: they type a
-// name. So the typing is matched against every database, and only this many
-// of the matches are drawn.
-const VISIBLE_LIMIT = 50;
+// table -- and putting them all on screen at once froze the window for over
+// a second. They come a page at a time instead. A page, not a cut: typing
+// reaches every database, and the pages reach the ones a search cannot
+// separate, such as fifty-one tables that share a name.
+const PAGE_SIZE = 50;
+
+const UNTITLED = 'Untitled';
+
+const labelOf = (database: LocalDatabaseNode): string => {
+  const name = database.name?.trim();
+  return name && name.length > 0 ? name : UNTITLED;
+};
 
 interface DatabaseSelectProps {
   id: string | null | undefined;
@@ -37,6 +44,7 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
   const workspace = useWorkspace();
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
 
   const databaseListQuery = useLiveQuery(
     (q) =>
@@ -47,38 +55,65 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
     []
   );
 
-  const databases = databaseListQuery.data.map(
-    (node) => node as LocalDatabaseNode
-  );
+  // The query's own array is kept, rather than mapped into a new one on
+  // every render, so the work below runs when the databases change and not
+  // each time a key is pressed elsewhere.
+  const databases = databaseListQuery.data as LocalDatabaseNode[];
+
   const selectedDatabase = id
     ? databases.find((database) => database.id === id)
     : undefined;
 
-  // Searching reaches every database, not only the drawn ones, so narrowing
-  // the list never puts one out of reach. The list filters itself from this,
-  // rather than letting the command palette match over the drawn items.
-  const { visible, matches } = useMemo(() => {
+  // Typing is matched against every database, never only the drawn ones. A
+  // name typed in full comes first, and an id is accepted too, so one
+  // database among many that share a word can still be named exactly.
+  const matches = useMemo(() => {
     const term = search.trim().toLowerCase();
-    const found: LocalDatabaseNode[] = [];
-    let count = 0;
+    if (term.length === 0) {
+      return databases;
+    }
+
+    const exact: LocalDatabaseNode[] = [];
+    const partial: LocalDatabaseNode[] = [];
 
     for (const database of databases) {
-      const name = database.name ?? '';
-      if (term.length > 0 && !name.toLowerCase().includes(term)) {
-        continue;
-      }
-
-      count++;
-      if (found.length < VISIBLE_LIMIT) {
-        found.push(database);
+      const name = labelOf(database).toLowerCase();
+      if (name === term || database.id.toLowerCase() === term) {
+        exact.push(database);
+      } else if (name.includes(term)) {
+        partial.push(database);
       }
     }
 
-    return { visible: found, matches: count };
+    return [...exact, ...partial];
   }, [databases, search]);
 
+  const pageCount = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
+  // Clamped rather than corrected in an effect, so a page that disappears
+  // while the list is open cannot leave the list blank.
+  const currentPage = Math.min(page, pageCount - 1);
+  const firstOnPage = currentPage * PAGE_SIZE;
+  const visible = matches.slice(firstOnPage, firstOnPage + PAGE_SIZE);
+
+  const changeOpen = (next: boolean) => {
+    setOpen(next);
+    // Both ways: a search left over from last time would silently hide most
+    // of the list.
+    setSearch('');
+    if (!next) {
+      setPage(0);
+      return;
+    }
+
+    // Open where the current choice is, so its tick is on screen.
+    const index = id
+      ? databases.findIndex((database) => database.id === id)
+      : -1;
+    setPage(index >= 0 ? Math.floor(index / PAGE_SIZE) : 0);
+  };
+
   return (
-    <Popover open={open} onOpenChange={setOpen} modal={true}>
+    <Popover open={open} onOpenChange={changeOpen} modal={true}>
       <PopoverTrigger asChild>
         <Button
           type="button"
@@ -96,7 +131,7 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
                   avatar={selectedDatabase.avatar}
                   className="size-4"
                 />
-                {selectedDatabase.name}
+                {labelOf(selectedDatabase)}
               </span>
             </Fragment>
           ) : (
@@ -111,44 +146,79 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
             placeholder="Search databases..."
             className="h-9"
             value={search}
-            onValueChange={setSearch}
+            onValueChange={(value) => {
+              setSearch(value);
+              setPage(0);
+            }}
           />
-          {matches === 0 && <CommandEmpty>No databases found.</CommandEmpty>}
-          <CommandList>
-            <CommandGroup className="h-min overflow-y-auto">
-              {visible.map((database) => (
-                <CommandItem
-                  key={database.id}
-                  value={`${database.id} - ${database.name}`}
-                  onSelect={() => {
-                    onChange(database.id);
-                    setOpen(false);
-                  }}
-                >
-                  <div className="flex w-full flex-row items-center gap-2">
-                    <Avatar
-                      id={database.id}
-                      name={database.name}
-                      avatar={database.avatar}
-                      className="size-4"
-                    />
-                    <p>{database.name}</p>
-                    <Check
-                      className={cn(
-                        'ml-auto size-4',
-                        id === database.id ? 'opacity-100' : 'opacity-0'
-                      )}
-                    />
-                  </div>
-                </CommandItem>
-              ))}
-              {matches > visible.length && (
-                <p className="px-2 py-1.5 text-xs text-muted-foreground">
-                  {`Showing ${visible.length} of ${matches}. Type to narrow them down.`}
-                </p>
+          {databaseListQuery.isLoading ? (
+            <p className="px-2 py-3 text-sm text-muted-foreground">
+              Loading databases...
+            </p>
+          ) : (
+            <Fragment>
+              {matches.length === 0 && (
+                <CommandEmpty>No databases found.</CommandEmpty>
               )}
-            </CommandGroup>
-          </CommandList>
+              <CommandList>
+                <CommandGroup className="h-min overflow-y-auto">
+                  {visible.map((database) => (
+                    <CommandItem
+                      key={database.id}
+                      value={`${database.id} - ${database.name}`}
+                      onSelect={() => {
+                        onChange(database.id);
+                        changeOpen(false);
+                      }}
+                    >
+                      <div className="flex w-full flex-row items-center gap-2">
+                        <Avatar
+                          id={database.id}
+                          name={database.name}
+                          avatar={database.avatar}
+                          className="size-4"
+                        />
+                        <p>{labelOf(database)}</p>
+                        <Check
+                          className={cn(
+                            'ml-auto size-4',
+                            id === database.id ? 'opacity-100' : 'opacity-0'
+                          )}
+                        />
+                      </div>
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              </CommandList>
+              {pageCount > 1 && (
+                <div className="flex flex-row items-center justify-between border-t px-2 py-1 text-xs text-muted-foreground">
+                  <span>
+                    {`${firstOnPage + 1}–${firstOnPage + visible.length} of ${matches.length}`}
+                  </span>
+                  <span className="flex flex-row items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label="Previous databases"
+                      disabled={currentPage === 0}
+                      onClick={() => setPage(currentPage - 1)}
+                      className="rounded p-1 hover:bg-accent disabled:opacity-40"
+                    >
+                      <ChevronLeft className="size-4" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="More databases"
+                      disabled={currentPage >= pageCount - 1}
+                      onClick={() => setPage(currentPage + 1)}
+                      className="rounded p-1 hover:bg-accent disabled:opacity-40"
+                    >
+                      <ChevronRight className="size-4" />
+                    </button>
+                  </span>
+                </div>
+              )}
+            </Fragment>
+          )}
         </Command>
       </PopoverContent>
     </Popover>
