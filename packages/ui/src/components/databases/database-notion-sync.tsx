@@ -151,10 +151,17 @@ export const DatabaseNotionSync = () => {
   return (
     <section className="space-y-2 border-b p-2 text-sm">
       <div className="flex flex-wrap items-center gap-2">
-        <span>Notion field sync · {target.status ?? 'not started'}</span>
+        <span>
+          Notion field sync · {target.dryRun ? 'preview · ' : ''}
+          {target.status ?? 'not started'}
+        </span>
         <Button
           size="sm"
-          disabled={busy}
+          disabled={
+            busy ||
+            (target.dryRun &&
+              ['queued', 'running'].includes(target.status ?? ''))
+          }
           onClick={() =>
             void act({
               type: 'notion.migration',

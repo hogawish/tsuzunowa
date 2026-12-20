@@ -20,6 +20,7 @@ export type NotionSyncTarget = {
   baselineComplete: boolean;
   activeRunId: string | null;
   status: string | null;
+  dryRun: boolean;
   error: string | null;
   cursor: string | null;
   nextAt: string;

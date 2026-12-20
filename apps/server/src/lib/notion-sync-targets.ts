@@ -75,6 +75,7 @@ export async function syncTargetSummary(
     baselineComplete: t.baseline_complete,
     activeRunId: run?.id ?? null,
     status: run?.status ?? null,
+    dryRun: !!run?.config.dryRun,
     error: run?.error ?? null,
     cursor: t.cursor,
     nextAt: t.next_at.toISOString(),
@@ -222,9 +223,9 @@ export async function requestSync(
       return null;
     let previous = t.active_run_id ? await loadRun(t.active_run_id) : null;
     if (previous && ['queued', 'running'].includes(previous.status)) {
-      if (dryRun && !previous.config.dryRun)
+      if (dryRun !== !!previous.config.dryRun)
         throw Error(
-          'A writing run is already active. Wait before requesting a preview.'
+          'A different sync mode is already active. Wait for it to finish.'
         );
       await enqueueSync(previous.id);
       return previous.id;
@@ -298,7 +299,17 @@ export async function requestSync(
     }
     return id;
   });
-  return result?.result ?? null;
+  if (result) return result.result;
+  // A worker holding the database lease already owns the active run. Join its
+  // identity without trying to acquire that lease or scheduling a second writer.
+  const busy = await loadSyncTarget(databaseId);
+  const active = busy.active_run_id ? await loadRun(busy.active_run_id) : null;
+  if (active && ['queued', 'running'].includes(active.status)) {
+    if (dryRun !== !!active.config.dryRun)
+      throw Error('A different sync mode is already active.');
+    return active.id;
+  }
+  return null;
 }
 export async function scanDueSyncTargets() {
   const rows = await database

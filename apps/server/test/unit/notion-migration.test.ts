@@ -28,17 +28,21 @@ const mocks = vi.hoisted(() => ({
   addJob: vi.fn(),
   publish: vi.fn(),
   lostLease: false,
+  busyMigrationLock: false,
 }));
 vi.mock('@colanode/server/data/database', async () => ({
   database: (await import('../helpers/notion-database')).db,
   withMigrationLock: async (
     _key: string,
     work: (assertLease: () => Promise<void>) => Promise<unknown>
-  ) => ({
-    result: await work(async () => {
-      if (mocks.lostLease) throw new Error('migration-lock-lost');
-    }),
-  }),
+  ) => {
+    if (mocks.busyMigrationLock) return null;
+    return {
+      result: await work(async () => {
+        if (mocks.lostLease) throw new Error('migration-lock-lost');
+      }),
+    };
+  },
 }));
 // The normal server suite also loads setup-env.ts. This portable fixture owns
 // its own database and never needs the suite's shared Redis connection.
@@ -344,6 +348,7 @@ afterAll(async () => {
   vi.unstubAllGlobals();
 });
 beforeEach(async () => {
+  mocks.busyMigrationLock = false;
   keyValue = 'KEY-1';
   queryIncomplete = false;
   sourceOffline = false;
@@ -907,6 +912,24 @@ it('reports unsupported properties without blocking the supported field window',
         x.data.setting === 'computed'
     )
   ).toBe(true);
+});
+
+it('joins the active run even while its worker holds the lease and keeps preview mode distinct', async () => {
+  await syncedFixture();
+  const id = await syncTargets.requestSync(databaseId, actorId);
+  mocks.busyMigrationLock = true;
+  expect(await syncTargets.requestSync(databaseId, actorId)).toBe(id);
+  await expect(
+    syncTargets.requestSync(databaseId, actorId, true)
+  ).rejects.toThrow('different sync mode');
+  mocks.busyMigrationLock = false;
+  await sync.executeNotionSync(id!);
+  const previewId = await syncTargets.requestSync(databaseId, actorId, true);
+  await expect(
+    syncTargets.requestSync(databaseId, actorId, false)
+  ).rejects.toThrow('different sync mode');
+  await sync.executeNotionSync(previewId!);
+  expect((await migration.loadRun(previewId!)).config.dryRun).toBe(true);
 });
 
 async function preview(approximateViews: string[] = []) {

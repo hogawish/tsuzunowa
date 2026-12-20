@@ -151,6 +151,11 @@ export const notionSyncRoutes: FastifyPluginCallbackZod = (app, _, done) => {
           request.workspace.user.id,
           request.body.dryRun
         );
+        if (!runId)
+          return reply.code(409).send({
+            code: ApiErrorCode.BadRequest,
+            message: 'A migration is busy. Retry after its current operation.',
+          });
         return {
           runId,
           target: await syncTargetSummary(await loadSyncTarget(t.database_id)),

@@ -107,6 +107,14 @@ export async function executeNotionSync(runId: string) {
         syncSourceSchema(source) !== cfg.sourceSchema
       )
         throw Error('sync-source-schema-changed');
+      // The report describes unresolved differences in this attempt. Successful
+      // source/ACL/schema checks resolve prior run-wide interruption notices.
+      await database
+        .deleteFrom('notion_migration_entries')
+        .where('run_id', '=', run.id)
+        .where('kind', '=', 'difference')
+        .where('source_id', 'is', null)
+        .execute();
       for (const field of cfg.ignoredFields)
         await addDifference(run.id, {
           code: 'sync-field-not-supported',
@@ -173,6 +181,13 @@ export async function executeNotionSync(runId: string) {
       };
       const processRow = async (row: SourceRow) => {
         const sourceId = plainId(row.id);
+        if (cp.initial)
+          await database
+            .deleteFrom('notion_migration_entries')
+            .where('run_id', '=', run.id)
+            .where('kind', '=', 'difference')
+            .where('source_id', '=', sourceId)
+            .execute();
         if (
           !notionSourceId.safeParse(row.id).success ||
           !Number.isFinite(Date.parse(row.last_edited_time))
@@ -533,13 +548,19 @@ export async function executeNotionSync(runId: string) {
           'sync-field-not-supported'
         )
         .executeTakeFirst();
+      const initialBlocked = cp.initial && !!conflict;
       await database.transaction().execute(async (tx) => {
         await tx
           .updateTable('notion_migration_runs')
           .set({
-            status: 'completed',
-            phase: 'sync',
-            error: null,
+            status: initialBlocked ? 'paused' : 'completed',
+            phase: initialBlocked ? 'baseline' : 'sync',
+            error: initialBlocked
+              ? 'Read-only baseline is incomplete. Review differences and resume after restoring access or source values.'
+              : null,
+            config: JSON.stringify(
+              initialBlocked ? { ...cp, after: undefined } : cp
+            ),
             updated_at: new Date(),
           })
           .where('id', '=', run.id)
