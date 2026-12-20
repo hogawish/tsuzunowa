@@ -32,9 +32,10 @@ export const GalleryCover = ({
     .filter(
       (file) => file.subtype === 'image' && file.status === FileStatus.Ready
     )
-    .sort((a, b) =>
-      compareString(a.index ?? a.createdAt, b.index ?? b.createdAt) ||
-      compareString(a.id, b.id)
+    .sort(
+      (a, b) =>
+        compareString(a.index ?? a.createdAt, b.index ?? b.createdAt) ||
+        compareString(a.id, b.id)
     );
   const selected =
     mode === 'page-cover'
@@ -101,6 +102,7 @@ const GalleryCoverImage = ({
       if (!response.ok || controller.signal.aborted) return;
       const blob = await response.blob();
       if (controller.signal.aborted) return;
+      if (blob.type && !blob.type.startsWith('image/')) return;
       objectUrl = URL.createObjectURL(blob);
       setUrl(objectUrl);
     };

@@ -129,6 +129,7 @@ it('shares a single page and its children and attachments until access is remove
   const sourceViewId = generateId(IdType.DatabaseView);
   const recordId = generateId(IdType.Record);
   const viewId = generateId(IdType.DatabaseView);
+  const galleryViewId = generateId(IdType.DatabaseView);
   for (const [nodeId, parentId] of [
     [dbId, pageId],
     [unrelatedDb, siblingId],
@@ -182,6 +183,20 @@ it('shares a single page and its children and attachments until access is remove
         parentId: unrelatedDb,
         index: 'a0',
         layout: 'table',
+      },
+    })
+  ).toBeTruthy();
+  expect(
+    await createNode({
+      ...fixture,
+      nodeId: galleryViewId,
+      attributes: {
+        type: 'database_view',
+        name: 'Gallery',
+        parentId: dbId,
+        index: 'a1',
+        layout: 'gallery',
+        galleryCover: 'page-cover',
       },
     })
   ).toBeTruthy();

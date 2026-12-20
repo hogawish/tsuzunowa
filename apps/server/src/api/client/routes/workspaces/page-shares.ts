@@ -102,11 +102,19 @@ const readDatabase = async (db: SelectNode) => {
         (attributes.type === 'record' && attributes.databaseId === db.id)
     )
     .map(mapNode);
-  const covers = nodes.flatMap((node) =>
-    node.type === 'record' && node.coverFileId
-      ? [{ recordId: node.id, fileId: node.coverFileId }]
-      : []
+  const needsCovers = nodes.some(
+    (node) =>
+      node.type === 'database_view' &&
+      node.layout === 'gallery' &&
+      node.galleryCover === 'page-cover'
   );
+  const covers = needsCovers
+    ? nodes.flatMap((node) =>
+        node.type === 'record' && node.coverFileId
+          ? [{ recordId: node.id, fileId: node.coverFileId }]
+          : []
+      )
+    : [];
   const selectedFiles: Node[] = [];
   // Only explicitly selected covers are disclosed. Ordinary attachments keep
   // the document-reference access rule and are not exposed by this snapshot.

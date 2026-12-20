@@ -52,7 +52,12 @@ test('gallery settings, filters, and sort convert deterministically', () => {
     ['name']
   );
   assert.equal(Object.values(first.settings?.filters ?? {})[0]?.type, 'field');
-  assert.deepEqual(first.details, []);
+  assert(
+    first.details.some(
+      ({ code, setting }) =>
+        code === 'view-presentation' && setting.includes('page_content_first')
+    )
+  );
 });
 
 test('unavailable cover sources remain visible in the difference report', () => {

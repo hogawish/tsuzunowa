@@ -19,7 +19,9 @@ are not part of the shared snapshot.
 
 Notion view enrichment converts Gallery property visibility, supported filters
 and sorts, image size and fit, and compact/list layout. `page_content_first`
-uses the first imported attached image. The Notion API's `page_cover` selection
+uses the first attached image when one exists, but the original page-content
+order is not available without reading the body. This approximation is in the
+difference report. The Notion API's `page_cover` selection
 becomes a page-cover setting, but Notion's cover image is not itself copied by
 view enrichment. This remains in the migration difference report. Property
 covers and other sources without an equivalent record field also remain in the
@@ -27,7 +29,10 @@ report. ZIP import cannot infer the original Gallery view configuration and
 does not invent one; API or Connector view metadata is required.
 
 Gallery uses the `database_view.layout = gallery` value in the normal node
-schema. Current clients can sync and export it as a node attribute. Older
+schema and syncs as a node attribute. The existing Notion-compatible ZIP
+export/import keeps database content but does not round-trip saved view
+settings; its UI and ZIP preview already state this limit. The page/PDF export
+renders the view's current cards and is not a view-settings backup. Older
 clients whose schema accepts only table, board, calendar, and canvas cannot
 parse the new view, so they must be updated before opening a database that
 contains one. Existing views and records retain their schema and behavior.

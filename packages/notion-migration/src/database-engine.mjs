@@ -277,6 +277,7 @@ export function createDatabaseConverter(generateNKeysBetween) {
       const cover = configuration.cover;
       if (cover?.type === 'page_content_first') {
         attributes.galleryCover = 'first-image';
+        note('view-presentation', 'page_content_first image order may differ');
       } else if (cover?.type === 'page_cover') {
         attributes.galleryCover = 'page-cover';
         note(

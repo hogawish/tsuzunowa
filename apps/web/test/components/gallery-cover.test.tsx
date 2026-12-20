@@ -90,3 +90,24 @@ it('does not request images when the preview is disabled', () => {
   );
   expect(executeQuery).not.toHaveBeenCalled();
 });
+
+it('keeps the card readable when a removed image returns an error', async () => {
+  state.files = [file('first')];
+  const executeQuery = vi.fn(async () => ({
+    url: 'https://files.example/first',
+    headers: {},
+  }));
+  const fetch = vi.fn(async () => ({ ok: false }));
+  Object.assign(window, { colanode: { executeQuery } });
+  vi.stubGlobal('fetch', fetch);
+  const rendered = render(
+    <GalleryCover
+      record={record}
+      mode="first-image"
+      size="medium"
+      aspect="cover"
+    />
+  );
+  await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  expect(rendered.container.querySelector('img')).toBeNull();
+});
