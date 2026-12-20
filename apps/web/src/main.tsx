@@ -6,11 +6,10 @@ import { syncMetricsWorkerName } from '@colanode/client/lib/sync-metrics';
 import { AppLoading } from '@colanode/ui/components/app/app-loading';
 import { AppStartupError } from '@colanode/ui/components/app/app-startup-error';
 import { BrowserNotSupported } from '@colanode/web/components/browser-not-supported';
-import { MobileNotSupported } from '@colanode/web/components/mobile-not-supported';
 import { LocalDatabaseConnection } from '@colanode/web/lib/local-database-connection';
 import { installRenderDiagnostics } from '@colanode/web/lib/render-diagnostics';
 import { installSyncMetrics } from '@colanode/web/lib/sync-metrics';
-import { isMobileDevice, isOpfsSupported } from '@colanode/web/lib/utils';
+import { isOpfsSupported } from '@colanode/web/lib/utils';
 import { Root } from '@colanode/web/root';
 import DedicatedWorker from '@colanode/web/workers/dedicated?worker';
 
@@ -50,10 +49,6 @@ const root = createRoot(document.getElementById('root') as HTMLElement);
 
 const initializeApp = async () => {
   root.render(<StartupLoading />);
-  if (isMobileDevice()) {
-    root.render(<MobileNotSupported />);
-    return;
-  }
   if (!(await diagnostics.track('opfs-check', isOpfsSupported()))) {
     root.render(<BrowserNotSupported />);
     return;
