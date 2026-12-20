@@ -3,15 +3,15 @@ import {
   localOnlyCollectionOptions,
 } from '@tanstack/react-db';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { LocalDatabaseNode } from '@colanode/client/types';
 import { DatabaseSelect } from '@colanode/ui/components/databases/database-select';
 
 // An import makes one database per table, so a workspace can hold thousands.
-// Drawing them all froze the window for over a second, and nobody reads past
-// the first screenful: they type a name. These pin both halves of that --
-// few drawn, all of them reachable.
+// Drawing them all froze the window for over a second. They come a page at a
+// time now -- which is only safe while every one of them stays reachable,
+// including the ones a search cannot tell apart.
 
 const fixture = vi.hoisted(() => ({ nodes: null as unknown }));
 
@@ -26,18 +26,11 @@ vi.mock('@colanode/ui/components/avatars/avatar', () => ({
   Avatar: () => null,
 }));
 
-const NAMES = Array.from({ length: 400 }, (_, index) =>
-  index === 399 ? 'Last table of all' : `Table ${String(index).padStart(3, '0')}`
-);
-
-beforeEach(() => {
-  // jsdom has no layout, so the command palette cannot scroll to its
-  // highlighted row.
-  Element.prototype.scrollIntoView = vi.fn();
+const load = (names: string[]) => {
   fixture.nodes = createCollection(
     localOnlyCollectionOptions<LocalDatabaseNode>({
       getKey: (node) => node.id,
-      initialData: NAMES.map(
+      initialData: names.map(
         (name, index) =>
           ({
             id: `d${String(index).padStart(3, '0')}`,
@@ -47,58 +40,158 @@ beforeEach(() => {
       ),
     })
   );
-});
-
-const openList = async () => {
-  render(<DatabaseSelect id={null} onChange={() => {}} />);
-  fireEvent.click(screen.getByRole('combobox'));
-  await waitFor(() => expect(screen.getByRole('listbox')).toBeTruthy());
 };
 
-it('draws a screenful, not the whole workspace', async () => {
-  await openList();
-
-  const drawn = screen.getAllByRole('option');
-  expect(drawn.length).toBeLessThanOrEqual(50);
-  expect(drawn.length).toBeGreaterThan(0);
-  // It says so, rather than looking like the workspace has fifty databases.
-  expect(screen.getByText(/Showing 50 of 400/)).toBeTruthy();
-});
-
-it('finds one that was never drawn', async () => {
-  await openList();
-  expect(screen.queryByText('Last table of all')).toBeNull();
-
-  fireEvent.change(screen.getByPlaceholderText('Search databases...'), {
-    target: { value: 'last table' },
-  });
-
-  await waitFor(() => expect(screen.getByText('Last table of all')).toBeTruthy());
-  expect(screen.getAllByRole('option')).toHaveLength(1);
-});
-
-it('says when a search matches nothing', async () => {
-  await openList();
-
-  fireEvent.change(screen.getByPlaceholderText('Search databases...'), {
-    target: { value: 'nothing here' },
-  });
-
-  await waitFor(() => expect(screen.getByText('No databases found.')).toBeTruthy());
-  expect(screen.queryAllByRole('option')).toHaveLength(0);
-});
-
-it('hands back the one that was chosen', async () => {
-  const chosen: string[] = [];
-  render(<DatabaseSelect id={null} onChange={(id) => chosen.push(id)} />);
+const openList = (onChange: (id: string) => void = () => {}) => {
+  render(<DatabaseSelect id={null} onChange={onChange} />);
   fireEvent.click(screen.getByRole('combobox'));
-  await waitFor(() => expect(screen.getByRole('listbox')).toBeTruthy());
+  return waitFor(() => expect(screen.getByRole('listbox')).toBeTruthy());
+};
 
+const type = (text: string) =>
   fireEvent.change(screen.getByPlaceholderText('Search databases...'), {
-    target: { value: 'Table 123' },
+    target: { value: text },
   });
-  await waitFor(() => expect(screen.getByText('Table 123')).toBeTruthy());
-  fireEvent.click(screen.getByText('Table 123'));
 
-  expect(chosen).toEqual(['d123']);
+const drawnNames = () =>
+  screen.queryAllByRole('option').map((item) => item.textContent?.trim() ?? '');
+
+const next = () => fireEvent.click(screen.getByLabelText('More databases'));
+const previous = () =>
+  fireEvent.click(screen.getByLabelText('Previous databases'));
+
+beforeEach(() => {
+  // jsdom has no layout, so the command palette cannot scroll to its
+  // highlighted row.
+  Element.prototype.scrollIntoView = vi.fn();
+  load(Array.from({ length: 400 }, (_, index) => `Table ${index}`));
+});
+
+describe('how much is drawn', () => {
+  it.each([0, 1, 49, 50, 51, 400])('draws at most a page of %i', async (n) => {
+    load(Array.from({ length: n }, (_, index) => `Table ${index}`));
+    await openList();
+
+    expect(drawnNames().length).toBeLessThanOrEqual(50);
+    expect(drawnNames().length).toBe(Math.min(n, 50));
+  });
+
+  it('reaches every database through the pages, once each', async () => {
+    await openList();
+
+    const seen: string[] = [];
+    for (let page = 0; page < 8; page++) {
+      seen.push(...drawnNames());
+      if (page < 7) next();
+      await waitFor(() => expect(screen.getByRole('listbox')).toBeTruthy());
+    }
+
+    expect(seen).toHaveLength(400);
+    expect(new Set(seen).size).toBe(400);
+    expect(screen.getByLabelText('More databases')).toHaveProperty(
+      'disabled',
+      true
+    );
+  });
+});
+
+describe('finding one among many that read alike', () => {
+  it('pages past fifty that share a name', async () => {
+    // Fifty-one called Books: no search can separate the fifty-first, so
+    // the pages have to.
+    load([...Array.from({ length: 51 }, () => 'Books'), 'Bookshelf']);
+    await openList();
+    type('books');
+
+    await waitFor(() => expect(drawnNames()).toHaveLength(50));
+    expect(screen.getByText('1–50 of 52')).toBeTruthy();
+
+    next();
+    await waitFor(() => expect(drawnNames()).toHaveLength(2));
+    expect(screen.getByText('51–52 of 52')).toBeTruthy();
+  });
+
+  it('puts a name typed in full above the ones that merely contain it', async () => {
+    // Fifty-one called "Tasks 2026" and one called "Tasks": every part of
+    // "Tasks" matches the others too, so only exactness can lift it.
+    load([...Array.from({ length: 51 }, () => 'Tasks 2026'), 'Tasks']);
+    await openList();
+    type('Tasks');
+
+    await waitFor(() => expect(drawnNames()).toHaveLength(50));
+    expect(drawnNames()[0]).toBe('Tasks');
+  });
+
+  it('accepts an id when the names cannot be told apart', async () => {
+    load([...Array.from({ length: 51 }, () => 'Books'), '']);
+    await openList();
+    type('d051');
+
+    await waitFor(() => expect(drawnNames()).toHaveLength(1));
+    expect(drawnNames()[0]).toBe('Untitled');
+  });
+
+  it('names a database that has no name', async () => {
+    load(['', '   ', 'Real one']);
+    await openList();
+
+    expect(drawnNames()).toEqual(['Untitled', 'Untitled', 'Real one']);
+  });
+});
+
+describe('what the list does between uses', () => {
+  it('hands back the one that was chosen, from a later page, once', async () => {
+    const chosen: string[] = [];
+    await openList((id) => chosen.push(id));
+    next();
+    await waitFor(() => expect(screen.getByText('Table 50')).toBeTruthy());
+
+    fireEvent.click(screen.getByText('Table 50'));
+
+    expect(chosen).toEqual(['d050']);
+  });
+
+  it('forgets the search when it closes', async () => {
+    await openList();
+    type('Table 123');
+    await waitFor(() => expect(drawnNames()).toHaveLength(1));
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    fireEvent.click(screen.getByRole('combobox'));
+
+    await waitFor(() => expect(drawnNames()).toHaveLength(50));
+    expect(
+      screen.getByPlaceholderText('Search databases...')
+    ).toHaveProperty('value', '');
+  });
+
+  it('goes back to the first page when the search changes', async () => {
+    await openList();
+    next();
+    await waitFor(() => expect(screen.getByText('51–100 of 400')).toBeTruthy());
+
+    type('Table');
+
+    await waitFor(() => expect(screen.getByText('1–50 of 400')).toBeTruthy());
+  });
+
+  it('says nothing was found only when nothing was found', async () => {
+    await openList();
+    type('no such table');
+
+    await waitFor(() =>
+      expect(screen.getByText('No databases found.')).toBeTruthy()
+    );
+    expect(drawnNames()).toHaveLength(0);
+  });
+
+  it('can walk back a page', async () => {
+    await openList();
+    next();
+    await waitFor(() => expect(screen.getByText('51–100 of 400')).toBeTruthy());
+
+    previous();
+
+    await waitFor(() => expect(screen.getByText('1–50 of 400')).toBeTruthy());
+  });
 });
