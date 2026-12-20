@@ -1,6 +1,6 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
 import { Check, ChevronsUpDown } from 'lucide-react';
-import { Fragment, useState } from 'react';
+import { Fragment, useMemo, useState } from 'react';
 
 import { LocalDatabaseNode } from '@colanode/client/types';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
@@ -21,6 +21,13 @@ import {
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { cn } from '@colanode/ui/lib/utils';
 
+// A workspace can hold thousands of databases -- an import makes one per
+// table -- and putting them all on screen at once freezes the window for
+// over a second. Nobody reads past the first screenful anyway: they type a
+// name. So the typing is matched against every database, and only this many
+// of the matches are drawn.
+const VISIBLE_LIMIT = 50;
+
 interface DatabaseSelectProps {
   id: string | null | undefined;
   onChange: (id: string) => void;
@@ -29,6 +36,7 @@ interface DatabaseSelectProps {
 export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
   const workspace = useWorkspace();
   const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState('');
 
   const databaseListQuery = useLiveQuery(
     (q) =>
@@ -45,6 +53,29 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
   const selectedDatabase = id
     ? databases.find((database) => database.id === id)
     : undefined;
+
+  // Searching reaches every database, not only the drawn ones, so narrowing
+  // the list never puts one out of reach. The list filters itself from this,
+  // rather than letting the command palette match over the drawn items.
+  const { visible, matches } = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    const found: LocalDatabaseNode[] = [];
+    let count = 0;
+
+    for (const database of databases) {
+      const name = database.name ?? '';
+      if (term.length > 0 && !name.toLowerCase().includes(term)) {
+        continue;
+      }
+
+      count++;
+      if (found.length < VISIBLE_LIMIT) {
+        found.push(database);
+      }
+    }
+
+    return { visible: found, matches: count };
+  }, [databases, search]);
 
   return (
     <Popover open={open} onOpenChange={setOpen} modal={true}>
@@ -75,12 +106,17 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
         </Button>
       </PopoverTrigger>
       <PopoverContent className="w-96 p-1 overflow-hidden">
-        <Command className="min-h-min">
-          <CommandInput placeholder="Search databases..." className="h-9" />
-          <CommandEmpty>No databases found.</CommandEmpty>
+        <Command className="min-h-min" shouldFilter={false}>
+          <CommandInput
+            placeholder="Search databases..."
+            className="h-9"
+            value={search}
+            onValueChange={setSearch}
+          />
+          {matches === 0 && <CommandEmpty>No databases found.</CommandEmpty>}
           <CommandList>
             <CommandGroup className="h-min overflow-y-auto">
-              {databases.map((database) => (
+              {visible.map((database) => (
                 <CommandItem
                   key={database.id}
                   value={`${database.id} - ${database.name}`}
@@ -106,6 +142,11 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
                   </div>
                 </CommandItem>
               ))}
+              {matches > visible.length && (
+                <p className="px-2 py-1.5 text-xs text-muted-foreground">
+                  {`Showing ${visible.length} of ${matches}. Type to narrow them down.`}
+                </p>
+              )}
             </CommandGroup>
           </CommandList>
         </Command>
