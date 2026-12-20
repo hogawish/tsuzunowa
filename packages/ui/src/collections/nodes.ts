@@ -1,10 +1,25 @@
 // Modified: refresh record activity on document update events.
 import { BasicIndex, createCollection } from '@tanstack/react-db';
+import { toast } from 'sonner';
 
 import { withRecordActivity } from '@colanode/client/lib';
 import { LocalNode } from '@colanode/client/types';
 import { parseNodeSubset } from '@colanode/ui/lib/node-subset';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
+
+// Short waits: the read is local, so a failure is usually a database that
+// is busy or briefly unavailable rather than a network away.
+const INITIAL_LOAD_RETRIES = [200, 600, 1_500];
+
+const reportInitialLoadFailure = (error: unknown, retry: () => void) => {
+  // Said out loud, because the screen is about to stop waiting and an
+  // unread workspace would otherwise look like an empty one.
+  console.error('Could not read the workspace contents.', error);
+  toast.error('Could not read this workspace. Some content may be missing.', {
+    action: { label: 'Try again', onClick: retry },
+    duration: Infinity,
+  });
+};
 
 export const createNodesCollection = (userId: string) => {
   return createCollection<LocalNode, string>({
@@ -36,27 +51,62 @@ export const createNodesCollection = (userId: string) => {
           const exists = known.has(node.id);
           write({ type: exists ? 'update' : 'insert', value: remember(node) });
         };
-        window.colanode
-          .executeQuery({
-            type: 'node.list',
-            userId,
-            filters: [
-              {
-                field: ['type'],
-                operator: 'in',
-                value: ['space', 'chat', 'database', 'channel'],
-              },
-            ],
-            sorts: [],
-          })
-          .then((nodes) => {
+        // Until this finishes, nothing reading this collection shows
+        // anything, so a read that fails silently leaves the whole screen
+        // waiting for an answer that is not coming. It is retried, and if it
+        // still will not come the screen is released -- but then it is said
+        // out loud, because an empty workspace and an unread one look the
+        // same once the waiting stops.
+        let loaded = false;
+        let abandoned = false;
+        let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+        const loadInitial = async (attempt = 0): Promise<void> => {
+          if (loaded || abandoned) return;
+
+          try {
+            const nodes = await window.colanode.executeQuery({
+              type: 'node.list',
+              userId,
+              filters: [
+                {
+                  field: ['type'],
+                  operator: 'in',
+                  value: ['space', 'chat', 'database', 'channel'],
+                },
+              ],
+              sorts: [],
+            });
+
+            // The answer may arrive after the collection was torn down, or
+            // after a retry already delivered one. Either way it is not
+            // written twice.
+            if (loaded || abandoned) return;
+            loaded = true;
+
             begin();
             for (const node of nodes) {
               upsert(node);
             }
             commit();
             markReady();
-          });
+          } catch (error) {
+            if (loaded || abandoned) return;
+
+            if (attempt < INITIAL_LOAD_RETRIES.length) {
+              retryTimer = setTimeout(
+                () => void loadInitial(attempt + 1),
+                INITIAL_LOAD_RETRIES[attempt]
+              );
+              return;
+            }
+
+            reportInitialLoadFailure(error, () => void loadInitial(0));
+            markReady();
+          }
+        };
+
+        void loadInitial();
 
         const subscriptionId = window.eventBus.subscribe((event) => {
           if (
@@ -101,6 +151,8 @@ export const createNodesCollection = (userId: string) => {
 
         return {
           cleanup: () => {
+            abandoned = true;
+            if (retryTimer !== undefined) clearTimeout(retryTimer);
             known.clear();
             removed.clear();
             window.eventBus.unsubscribe(subscriptionId);
