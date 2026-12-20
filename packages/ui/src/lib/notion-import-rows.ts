@@ -2,6 +2,7 @@ import {
   cleanName,
   dir,
   localPath,
+  notionFoldedIds,
   notionId,
   stem,
 } from './notion-import-html';
@@ -149,7 +150,13 @@ export type CsvTable<T extends Item> = {
 };
 
 export type RowBodyDifference = {
-  code: 'row-body-owner-unconfirmed' | 'row-body-csv-row-unconfirmed';
+  code:
+    | 'row-body-owner-unconfirmed'
+    | 'row-body-csv-row-unconfirmed'
+    /** Placed on a row every mark on it contradicted. */
+    | 'row-body-row-against-its-marks'
+    /** Placed on the first of the rows left after the marks. */
+    | 'row-body-row-chosen-by-order';
   path: string;
   databasePath?: string;
 };
@@ -452,6 +459,46 @@ export function selectRowBodies<T extends Item>(
     const names = new Map<string, number>();
     for (const row of companion?.rows.slice(1) ?? [])
       group(named, normalized(row.values[0]), row);
+    // A title that repeats used to end the search for the row's body, and
+    // titles repeat often. The table exported beside the CSV holds the same
+    // rows in the same words, written by the same export, so the columns
+    // either of them also shows separate what the title does not. A CSV row
+    // takes the table row it alone fits, and only where that row fits it
+    // alone in return, so no body is claimed by two rows.
+    const byCells = new Map<CollectionRow, CollectionRow>();
+    if (companion) {
+      const visible = (companion.rows[0]?.values ?? []).map(normalized);
+      const fits = (csv: CollectionRow, shown: CollectionRow) =>
+        !!shown.evidence &&
+        columns.every((column, index) => {
+          const header = normalized(column);
+          const position = visible.indexOf(header);
+          return (
+            header === 'Body page' ||
+            position < 0 ||
+            position !== visible.lastIndexOf(header) ||
+            (shown.evidence?.[position] !== undefined &&
+              csv.values[index] !== undefined &&
+              matchesCell(
+                normalized(csv.values[index]!),
+                shown.evidence![position]!
+              ))
+          );
+        });
+      const sharingName = new Map<string, CollectionRow[]>();
+      for (const row of rows.slice(1))
+        group(sharingName, normalized(row.values[0]), row);
+      for (const [name, sharing] of sharingName) {
+        const shown = named.get(name);
+        if (!shown || (sharing.length === 1 && shown.length === 1)) continue;
+        for (const row of sharing) {
+          const only = shown.filter((candidate) => fits(row, candidate));
+          if (only.length !== 1) continue;
+          const back = sharing.filter((other) => fits(other, only[0]!));
+          if (back.length === 1) byCells.set(row, only[0]!);
+        }
+      }
+    }
     for (const row of rows.slice(1)) {
       const name = normalized(row.values[0]);
       names.set(name, (names.get(name) ?? 0) + 1);
@@ -472,7 +519,7 @@ export function selectRowBodies<T extends Item>(
       const companionRow =
         companion && name && names.get(name) === 1 && namedRows?.length === 1
           ? namedRows[0]
-          : undefined;
+          : byCells.get(row);
       const explicit = row.values[bodyColumn];
       if (
         !explicit &&
@@ -847,6 +894,229 @@ export function exactFolderParent<T extends Item>(
     if (folders.shortened.has(key))
       return folders.shortened.get(key) === null ? null : undefined;
   }
+}
+
+// A view shows one database. The archive says which: a database owns the
+// folder its row pages are stored in, and that placement is fixed when the
+// export is written, so it survives a row-body assignment that stays
+// unconfirmed. Naming the database is a separate question from saying which
+// record each row is, and only the first is answered here.
+export type LinkedDatabaseOwner<T> = {
+  kind: 'database' | 'spread' | 'ambiguous' | 'conflict' | 'untraced';
+  database?: T;
+  databasePath?: string;
+  /**
+   * Each place the rows are stored, when they are stored in more than one.
+   * A folder name may hold a space, so these are never joined into one.
+   */
+  spreadPaths?: string[];
+  /** The table carried a column the database has no place for. */
+  extraColumns?: boolean;
+  /** Exact folder name, or a name Notion shortened when it wrote the export. */
+  match?: 'exact' | 'shortened';
+  rows: number;
+  /** Rows whose own body link could be confirmed as theirs. */
+  traced: number;
+  /** Rows whose confirmed link reached a database. */
+  resolved: number;
+  /** All rows identify the same source ID, but the archive has no such DB. */
+  missingSourceId?: string;
+};
+
+// Only the folder a row page sits in directly. An ancestor further up owns
+// the pages between, not this row, and claiming it would attach the view to
+// the wrong database.
+function viewFolderOwner<T extends Item>(
+  path: string,
+  folders: FolderIndex<T>
+) {
+  const key = dir(path).slice(0, -1);
+  if (!key) return {};
+  if (folders.exact.has(key)) {
+    const owner = folders.exact.get(key);
+    return owner ? { owner, match: 'exact' as const } : { ambiguous: true };
+  }
+  if (notionId(key) && folders.exact.has(key + '_all')) {
+    const owner = folders.exact.get(key + '_all');
+    if (!owner) return { ambiguous: true };
+    if (notionCsvFolderStem(owner.path) === key)
+      return { owner, match: 'exact' as const };
+  }
+  // Notion shortens a long name when it writes the folder. Accept it only
+  // when one database can own it.
+  if (folders.shortened.has(key)) {
+    const owner = folders.shortened.get(key);
+    return owner ? { owner, match: 'shortened' as const } : { ambiguous: true };
+  }
+  return {};
+}
+
+export function linkedDatabaseOwner<
+  T extends Item & { parent?: string; columns?: string[] },
+>(
+  table: Collection,
+  source: string,
+  items: ReadonlyMap<string, T>,
+  folders: FolderIndex<T>,
+  references?: ReadonlyMap<CollectionRow, string>,
+  declared?: T,
+  apiOwners?: ReadonlyMap<string, T | null>,
+  archiveOwners?: ReadonlyMap<string, T | null>,
+  archiveBodies?: ReadonlyMap<string, T | null>
+): LinkedDatabaseOwner<T> {
+  const rows = table.rows.slice(1);
+  const columns = table.rows[0]?.values ?? [];
+  const bodyColumn = columns.indexOf('Body page');
+  const owners = new Set<T>();
+  const spread = new Set<string>();
+  let traced = 0;
+  let resolved = 0;
+  let ambiguous = false;
+  let conflict = false;
+  let match: 'exact' | 'shortened' | undefined;
+  // Every row's confirmed owner counts, including rows this pass cannot
+  // trace. A row with no link of its own still says which database it
+  // belongs to when its body was assigned.
+  const confirmed = new Set<string>();
+  const confirmedRows = new Set<CollectionRow>();
+  const absentSourceIds = new Map<CollectionRow, string>();
+  for (const row of rows) {
+    const assigned = references?.get(row);
+    const parent = assigned ? items.get(assigned)?.parent : undefined;
+    if (parent) {
+      confirmed.add(parent);
+      confirmedRows.add(row);
+    }
+    const apiOwner = row.notionId ? apiOwners?.get(row.notionId) : undefined;
+    if (apiOwner === null) ambiguous = true;
+    else if (apiOwner) {
+      confirmed.add(apiOwner.path);
+      confirmedRows.add(row);
+    }
+  }
+  for (const row of rows) {
+    // A first cell that is one link may be the row's own page or a relation
+    // to someone else's. Take it as the row's own only where the row ID or
+    // an explicit Body page column says so.
+    const explicit =
+      bodyColumn >= 0 &&
+      bodyColumn === columns.lastIndexOf('Body page') &&
+      row.evidence?.[bodyColumn]
+        ? row.evidence[bodyColumn]?.href || row.values[bodyColumn]
+        : undefined;
+    const titleColumn = declared?.columns?.[0]
+      ? columns.indexOf(declared.columns[0])
+      : 0;
+    const href = explicit || row.evidence?.[titleColumn]?.href;
+    const path = href ? localPath(source, href) : null;
+    const linkId = path
+      ? notionId(stem(path))
+      : href
+        ? linkedNotionId(href)
+        : undefined;
+    if (row.notionId && linkId && row.notionId !== linkId) {
+      conflict = true;
+      continue;
+    }
+    // A confirmed assignment has already turned the body into a record, so
+    // the kind says whether the row matched, not where the archive put it.
+    const byId = row.notionId ? archiveBodies?.get(row.notionId) : undefined;
+    if (byId === null) ambiguous = true;
+    const body = (path ? items.get(path) : undefined) ?? byId;
+    const bodyPath = body?.path ?? path;
+    if (
+      !bodyPath ||
+      body?.kind === 'database' ||
+      !/\.(html?|md)$/i.test(bodyPath)
+    )
+      continue;
+    const target = notionId(stem(bodyPath));
+    if (row.notionId && target && row.notionId !== target) {
+      // The row names one page and the cell links to another.
+      conflict = true;
+      continue;
+    }
+    if (!explicit && !(row.notionId && target === row.notionId)) continue;
+    traced++;
+    const folderId = notionId(dir(bodyPath).slice(0, -1));
+    const foldedId = notionFoldedIds(stem(bodyPath)).at(-1);
+    const known = foldedId ?? folderId;
+    const namedOwner = known ? archiveOwners?.get(known) : undefined;
+    if (namedOwner === null) {
+      ambiguous = true;
+      continue;
+    }
+    const found =
+      namedOwner?.kind === 'database'
+        ? { owner: namedOwner, match: 'exact' as const, ambiguous: false }
+        : foldedId && foldedId !== folderId
+          ? { owner: undefined, match: undefined, ambiguous: false }
+          : viewFolderOwner(bodyPath, folders);
+    if (found.ambiguous) {
+      ambiguous = true;
+      continue;
+    }
+    if (found.owner?.kind !== 'database') {
+      if (known && !found.owner && archiveOwners && !archiveOwners.has(known))
+        absentSourceIds.set(row, known);
+      continue;
+    }
+    if (!body && (found.match !== 'exact' || !known)) {
+      ambiguous = true;
+      continue;
+    }
+    resolved++;
+    confirmedRows.add(row);
+    owners.add(found.owner);
+    match = found.match;
+    spread.add(dir(bodyPath));
+  }
+  const counted = { rows: rows.length, traced, resolved };
+  if (owners.size > 1)
+    return { kind: 'spread', ...counted, spreadPaths: [...spread] };
+  const [fromFolders] = owners;
+  const [confirmedPath] = confirmed;
+  const fromReferences =
+    confirmed.size === 1 && confirmedPath
+      ? items.get(confirmedPath)
+      : undefined;
+  const database = fromFolders ?? fromReferences ?? declared;
+  if (confirmed.size > 1 || (declared && database && declared !== database))
+    return { kind: 'conflict', ...counted };
+  if (database && [...confirmed].some((path) => path !== database.path))
+    return { kind: 'conflict', ...counted };
+  if (conflict) return { kind: 'conflict', ...counted };
+  if (ambiguous) return { kind: 'ambiguous', ...counted };
+  if (database?.kind !== 'database') {
+    const missingIds = new Set(absentSourceIds.values());
+    const missingSourceId =
+      absentSourceIds.size === rows.length && missingIds.size === 1
+        ? [...missingIds][0]
+        : undefined;
+    return { kind: 'untraced', ...counted, missingSourceId };
+  }
+  if (
+    (!declared && confirmedRows.size !== rows.length) ||
+    (confirmedRows.size > 0 &&
+      traced > resolved &&
+      confirmedRows.size !== rows.length)
+  )
+    return { kind: 'conflict', ...counted };
+  // A column the database has no place for is named in the report. Showing
+  // the view as a view matters more than keeping the exported copy, and a
+  // copy nobody can tell from a database is the worse outcome.
+  const held = new Set((database.columns ?? []).map(normalized));
+  const extraColumns = (table.rows[0]?.values ?? []).some(
+    (name) => !held.has(normalized(name))
+  );
+  return {
+    kind: 'database',
+    database,
+    databasePath: database.path,
+    match,
+    ...(extraColumns && { extraColumns: true }),
+    ...counted,
+  };
 }
 
 export function readCollections(

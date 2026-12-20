@@ -33,12 +33,20 @@ export const rowsFileSchema = z.strictObject({
           options: z.array(z.string()).optional(),
         })
       ),
+      // True once the database was read with marks as well as values. A
+      // database read before marks existed is read again rather than
+      // trusted, since its rows would carry none and tell nothing apart.
+      marked: z.boolean().optional(),
       rows: z.array(
         z.strictObject({
           id: z.string().regex(hex),
           title: z.string(),
           // Property name to its text, for the comparable columns only.
           values: z.record(z.string(), z.string()),
+          // Property name to a mark for a column a CSV writes its own way.
+          // Not text to compare: a claim the CSV cell has to be consistent
+          // with. See distinguishing and cellAgrees.
+          marks: z.record(z.string(), z.string()).optional(),
         })
       ),
     })
@@ -111,6 +119,142 @@ export function comparable(property: unknown): string | undefined {
   }
 }
 
+// A CSV writes a date, a person, a relation or a file for a reader, in a
+// format the column's own settings decide, and the API writes it for a
+// program. Reproducing the CSV's wording would mean re-implementing every
+// one of those settings, and getting one wrong would pair rows that do not
+// belong together. So nothing is reproduced: the API value becomes a mark,
+// a short claim about the row, and a CSV cell is only ever asked whether it
+// could have been written from that claim. Formulas, rollups and buttons
+// get no mark, because what a CSV shows for them is a computed display with
+// nothing in the API to check it against.
+export function distinguishing(property: unknown): string | undefined {
+  const value = property as { type?: string; [key: string]: unknown };
+  const names = (people: unknown) =>
+    ((people ?? []) as { name?: string }[])
+      .map(({ name }) => (name ?? '').trim())
+      .filter(Boolean);
+  switch (value?.type) {
+    case 'relation': {
+      const ids = ((value.relation ?? []) as { id?: string }[])
+        .map(({ id }) => plain(id ?? ''))
+        .filter((id) => hex.test(id));
+      return ids.length ? 'ids:' + [...new Set(ids)].sort().join(',') : '';
+    }
+    case 'date': {
+      const range = value.date as { start?: string; end?: string } | null;
+      const days = [range?.start, range?.end]
+        .filter((at): at is string => typeof at === 'string')
+        .map((at) => at.slice(0, 10))
+        .filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day));
+      return days.length ? 'days:' + [...new Set(days)].join(',') : '';
+    }
+    case 'created_time':
+    case 'last_edited_time':
+      return undefined;
+    case 'people':
+      return 'names:' + names(value.people).sort().join('|');
+    case 'created_by':
+    case 'last_edited_by': {
+      const who = (value[value.type] as { name?: string } | null)?.name;
+      return 'names:' + (who ?? '').trim();
+    }
+    case 'files':
+      return (
+        'names:' +
+        ((value.files ?? []) as { name?: string }[])
+          .map(({ name }) => (name ?? '').trim())
+          .filter(Boolean)
+          .sort()
+          .join('|')
+      );
+    case 'checkbox':
+      return 'checked:' + (value.checkbox === true ? 'y' : 'n');
+    case 'unique_id': {
+      const number = (value.unique_id as { number?: number } | null)?.number;
+      return typeof number === 'number' ? 'number:' + number : '';
+    }
+    default:
+      return undefined;
+  }
+}
+
+// An ID on its own, not a run of hex that happens to be long enough. A
+// link is escaped, and an escape such as %20 ends in hex of its own, so
+// the escapes come off first and the ID has to end where it ends.
+const CSV_ID = /(?<![0-9a-f])[0-9a-f]{32}(?![0-9a-f])/g;
+const unescaped = (text: string) =>
+  text.replace(/%([0-9a-f]{2})/gi, (whole, pair: string) => {
+    const code = Number.parseInt(pair, 16);
+    // Only the ASCII escapes matter here; a multi-byte one is left alone
+    // rather than half-decoded into a character the archive never wrote.
+    return code < 0x80 ? String.fromCharCode(code) : whole;
+  });
+const MONTHS = [
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
+];
+
+/**
+ * Whether a CSV cell could have been written from this mark. An empty mark
+ * asks only that the cell be empty too; anything the mark names has to be
+ * present, in whatever words the export chose.
+ */
+export function cellAgrees(mark: string, cell: string): boolean {
+  const separator = mark.indexOf(':');
+  const kind = mark.slice(0, separator);
+  const body = mark.slice(separator + 1);
+  const text = cell.trim();
+  if (!body) return !text;
+  if (!text) return false;
+  switch (kind) {
+    case 'ids': {
+      // A CSV writes a relation as a title and a link into the export, and
+      // the link holds the page's own ID, so the titles never have to be
+      // looked up. The link is a path, so it names the folders above the
+      // page as well: the IDs it carries are asked to include the ones the
+      // mark names, not to be only those.
+      const found = new Set(unescaped(text).toLowerCase().match(CSV_ID) ?? []);
+      return body.split(',').every((id) => found.has(id));
+    }
+    case 'days': {
+      // Day, month and year, in any order and any wording: a CSV may put
+      // the month in words, write the year first or last, and add a zone.
+      const lower = text.toLowerCase();
+      const numbers = new Set(
+        (lower.match(/\d+/g) ?? []).map((part) => Number(part))
+      );
+      const month = MONTHS.findIndex((name) => lower.includes(name)) + 1;
+      if (month) numbers.add(month);
+      return body.split(',').every((day) => {
+        const [year, mm, dd] = day.split('-').map(Number);
+        return numbers.has(year!) && numbers.has(mm!) && numbers.has(dd!);
+      });
+    }
+    case 'names':
+      return body.split('|').every((name) => text.includes(name));
+    case 'checked':
+      // Notion writes a tick as Yes or No in a CSV, and nothing else does.
+      return body === 'y'
+        ? /^(yes|true)$/i.test(text)
+        : /^(no|false)$/i.test(text);
+    case 'number':
+      return (text.match(/\d+/g) ?? []).includes(body);
+    default:
+      return false;
+  }
+}
+
 export type RowFetcher = (
   url: string,
   init: {
@@ -178,7 +322,7 @@ export async function harvestRows({
     );
   let done = 0;
   for (const database of databases) {
-    if (result.databases[database]) {
+    if (result.databases[database]?.marked) {
       onProgress?.(++done, databases.length);
       continue;
     }
@@ -241,22 +385,36 @@ export async function harvestRows({
           break;
         }
         const values: Record<string, string> = Object.create(null);
+        const marks: Record<string, string> = Object.create(null);
         let title = '';
         for (const [name, property] of Object.entries(row.properties ?? {})) {
           const rendered = comparable(property);
-          if (rendered === undefined) continue;
+          if (rendered === undefined) {
+            const mark = distinguishing(property);
+            if (mark !== undefined) marks[name] = mark;
+            continue;
+          }
           values[name] = rendered;
           if ((property as { type?: string }).type === 'title')
             title = rendered;
         }
-        rows.push({ id: plain(row.id), title, values: { ...values } });
+        rows.push({
+          id: plain(row.id),
+          title,
+          values: { ...values },
+          marks: { ...marks },
+        });
       }
       cursor = body.has_more ? (body.next_cursor ?? undefined) : undefined;
       if (!cursor) break;
       cursors.add(cursor);
     }
     if (readable) {
-      result.databases[database] = { fields: { ...fields }, rows };
+      result.databases[database] = {
+        fields: { ...fields },
+        marked: true,
+        rows,
+      };
       unreadable.delete(database);
     } else unreadable.add(database);
     result.missing = [...unreadable].sort();
@@ -269,17 +427,35 @@ export async function harvestRows({
   return result;
 }
 
-// Decide, for one database, which CSV row each Notion row is. A row is only
-// bound when the comparable columns single it out in both directions: one
-// CSV row fits this Notion row, and no other Notion row fits that CSV row.
+// Decide, for one database, which CSV row each Notion row is. The text both
+// sides write the same way groups the candidates; a mark settles a group
+// when one candidate fits it and no other row claims that candidate. Give
+// each compatible body a distinct row where possible, recording assignments
+// that are not independently unique. Never assign a contradicted candidate.
+/**
+ * How a row came by the CSV row it joined. Only 'alone' and 'mark' rest on
+ * something the export says; 'order' is a compatible assignment that is
+ * not independently unique, reported so its body can be found again.
+ */
+export type Settled =
+  /** One CSV row carried this row's text, and no other did. */
+  | 'alone'
+  /** Several did, and the marks left exactly one of them. */
+  | 'mark'
+  /** The remaining compatible assignments were not independently unique. */
+  | 'order';
+
 export function bindRows<Row extends { values: readonly string[] }>(
   rows: readonly NotionRow[],
   csvRows: readonly Row[],
-  columns: readonly string[]
+  columns: readonly string[],
+  ignoredMarkColumns: ReadonlySet<string> = new Set()
 ) {
   const bound = new Map<string, Row>();
+  const settled = new Map<string, Settled>();
+  const pairing = { bound, settled };
   if (!rows.length || new Set(rows.map(({ id }) => id)).size !== rows.length)
-    return bound;
+    return pairing;
 
   const counts = new Map<string, number>();
   for (const name of columns) counts.set(name, (counts.get(name) ?? 0) + 1);
@@ -290,25 +466,117 @@ export function bindRows<Row extends { values: readonly string[] }>(
         counts.get(name) === 1 &&
         rows.every(({ values }) => Object.hasOwn(values, name))
     );
-  if (!shared.length) return bound;
+  if (!shared.length) return pairing;
 
   const notionKey = (row: NotionRow) =>
     JSON.stringify(shared.map(({ name }) => row.values[name]));
   const csvKey = (row: Row) =>
     JSON.stringify(shared.map(({ index }) => row.values[index] ?? null));
-  const csvByKey = new Map<string, Row | null>();
+  const csvByKey = new Map<string, Row[]>();
   for (const row of csvRows) {
     const key = csvKey(row);
-    csvByKey.set(key, csvByKey.has(key) ? null : row);
+    const waiting = csvByKey.get(key);
+    if (waiting) waiting.push(row);
+    else csvByKey.set(key, [row]);
   }
-  const notionByKey = new Map<string, NotionRow | null>();
+  // Narrow each group using additional evidence before assigning any row.
+  const markIndex = new Map<string, number>();
+  for (const [index, name] of columns.entries())
+    if (counts.get(name) === 1) markIndex.set(name, index);
+  const couldBe = (row: NotionRow, csv: Row) =>
+    Object.entries(row.marks ?? {}).every(([name, mark]) => {
+      const index = markIndex.get(name);
+      return (
+        index === undefined ||
+        ignoredMarkColumns.has(name) ||
+        (csv.values[index] !== undefined &&
+          cellAgrees(mark, csv.values[index]!))
+      );
+    });
+  const byKey = new Map<string, NotionRow[]>();
   for (const row of rows) {
     const key = notionKey(row);
-    notionByKey.set(key, notionByKey.has(key) ? null : row);
+    const group = byKey.get(key);
+    if (group) group.push(row);
+    else byKey.set(key, [row]);
   }
-  for (const [key, row] of notionByKey) {
-    const csv = csvByKey.get(key);
-    if (row && csv) bound.set(row.id, csv);
+  for (const [key, group] of byKey) {
+    const candidates = csvByKey.get(key);
+    if (!candidates?.length) continue;
+    const first = candidates[0]!;
+    const equivalent = candidates.every(
+      (csv) =>
+        csv.values.length === first.values.length &&
+        csv.values.every((value, index) => value === first.values[index])
+    );
+    // Very large groups of identical exported values need no dense graph.
+    if (equivalent) {
+      const eligible = group.filter((row) => couldBe(row, first));
+      for (
+        let index = 0;
+        index < Math.min(eligible.length, candidates.length);
+        index++
+      ) {
+        const row = eligible[index]!;
+        bound.set(row.id, candidates[index]!);
+        settled.set(
+          row.id,
+          candidates.length === 1 && group.length === 1 ? 'alone' : 'order'
+        );
+      }
+      continue;
+    }
+    const fits = new Map(
+      group.map((row) => [row, candidates.filter((csv) => couldBe(row, csv))])
+    );
+    const claims = new Map<Row, number>();
+    for (const choices of fits.values())
+      for (const csv of choices) claims.set(csv, (claims.get(csv) ?? 0) + 1);
+    const assigned = new Map<Row, NotionRow>();
+    // Prefer a row with fewer compatible choices. If necessary, move an
+    // earlier ambiguous match to another compatible row, never to a row
+    // contradicted by its own marks. Unique matches cannot be displaced.
+    const ordered = [...group].sort(
+      (left, right) => fits.get(left)!.length - fits.get(right)!.length
+    );
+    for (const row of ordered) {
+      const pending = [row];
+      const via = new Map<NotionRow, Row>();
+      const from = new Map<Row, NotionRow>();
+      let free: Row | undefined;
+      for (let i = 0; i < pending.length && !free; i++) {
+        const claimant = pending[i]!;
+        for (const candidate of fits.get(claimant)!) {
+          if (from.has(candidate)) continue;
+          from.set(candidate, claimant);
+          const owner = assigned.get(candidate);
+          if (!owner) {
+            free = candidate;
+            break;
+          }
+          if (!via.has(owner) && owner !== row) {
+            via.set(owner, candidate);
+            pending.push(owner);
+          }
+        }
+      }
+      while (free) {
+        const claimant = from.get(free)!;
+        assigned.set(free, claimant);
+        free = via.get(claimant);
+      }
+    }
+    for (const [csv, row] of assigned) {
+      bound.set(row.id, csv);
+      settled.set(
+        row.id,
+        fits.get(row)!.length === 1 && claims.get(csv) === 1
+          ? candidates.length === 1 && group.length === 1
+            ? 'alone'
+            : 'mark'
+          : 'order'
+      );
+    }
   }
-  return bound;
+  return pairing;
 }
