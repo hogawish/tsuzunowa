@@ -102,6 +102,7 @@ const initializeApp = async () => {
     recordNodeVisit: syncMetrics?.visit,
     recordDocumentRead: syncMetrics?.documentRead,
     markRenderStage: diagnostics.enabled ? diagnostics.mark : undefined,
+    recordRenderSpan: diagnostics.enabled ? diagnostics.span : undefined,
     init: () => connection.connect(),
     reset: async () => {
       await connection.call((api) => api.reset(), true);

@@ -142,10 +142,46 @@ describe('render diagnostics', () => {
       stage: 'stage.219',
       atMs: 419,
     });
-    expect(report.milestones).toHaveLength(40);
+    expect(report.milestones).toHaveLength(60);
     expect(report.milestones[0]).toEqual({ stage: 'startup', atMs: 75 });
     report.events[0]!.atMs = -1;
     expect(snapshot().events[0]!.atMs).toBe(220);
+  });
+
+  it('totals repeated work by name instead of keeping only the first time', () => {
+    const clock = vi.spyOn(window.performance, 'now').mockReturnValue(10);
+    const recorder = enable();
+
+    recorder.span('subset-parent', { durationMs: 4, rows: 12 });
+    clock.mockReturnValue(30);
+    recorder.span('subset-parent', { durationMs: 9, rows: 3 });
+    clock.mockReturnValue(40);
+    recorder.span('subset-id');
+
+    const report = snapshot();
+    expect(report.spans).toEqual([
+      {
+        name: 'subset-parent',
+        count: 2,
+        rows: 15,
+        totalMs: 13,
+        maxMs: 9,
+        firstAtMs: 10,
+        lastAtMs: 30,
+      },
+      {
+        name: 'subset-id',
+        count: 1,
+        rows: 0,
+        totalMs: 0,
+        maxMs: 0,
+        firstAtMs: 40,
+        lastAtMs: 40,
+      },
+    ]);
+
+    recorder.dispose();
+    clock.mockRestore();
   });
 
   it('observes visible-page delays, root content changes, paint and long tasks', async () => {

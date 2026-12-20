@@ -16,6 +16,7 @@ import {
 import { Link } from '@colanode/ui/components/ui/link';
 import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useSidebarExpandSpan } from '@colanode/ui/hooks/use-render-spans';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface DatabaseSidebarItemProps {
@@ -40,6 +41,7 @@ export const DatabaseSidebarItem = ({ database }: DatabaseSidebarItemProps) => {
   );
 
   const views = (viewsQuery.data ?? []) as LocalDatabaseViewNode[];
+  useSidebarExpandSpan(open, viewsQuery.isLoading, views.length);
   const hasViews = views.length > 0;
 
   return (

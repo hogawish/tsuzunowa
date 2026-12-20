@@ -233,6 +233,11 @@ const WorkspaceSpaces = () => {
         .orderBy(({ nodes }) => nodes.id, 'asc'),
     [workspace.userId]
   );
+  const spacesShown = spaceListQuery.data.length > 0;
+  useEffect(() => {
+    if (spacesShown) window.colanode?.markRenderStage?.('sidebar-spaces-shown');
+  }, [spacesShown]);
+
   const users = useLiveQuery(
     (q) => q.from({ users: workspace.collections.users }),
     [workspace.userId]
