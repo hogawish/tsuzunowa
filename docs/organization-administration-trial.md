@@ -1,5 +1,7 @@
 # Organization administration trial
 
+This historical trial is pinned to commit `5db57dcbcb3df83a79854f124e645ae26c177957`. For current use, start with the latest published release.
+
 This trial covers controlled Workspace and Space creation, personal Workspace
 limits, and turning chat off and back on. Use a separate test stack and test
 accounts. The commands below build matching Web and API images from the same
@@ -11,8 +13,9 @@ Install Git, Docker, and Docker Compose v2.24.4 or later. Run the commands in a
 POSIX shell:
 
 ```sh
-git clone --branch trial/organization-administration https://github.com/hogawish/tsuzunowa.git tsuzunowa-org-trial
+git clone --branch main https://github.com/hogawish/tsuzunowa.git tsuzunowa-org-trial
 cd tsuzunowa-org-trial
+git checkout --detach 5db57dcbcb3df83a79854f124e645ae26c177957
 revision=$(git rev-parse --short=12 HEAD)
 git rev-parse HEAD
 

@@ -31,6 +31,7 @@ import {
   type PlannedNode,
 } from './checkpoint';
 import { MUTATION_LIMIT } from './document-updates';
+import { NodePhaseTiming } from './node-timing';
 
 export type Target = {
   apiUrl: string;
@@ -837,6 +838,11 @@ export async function applyPlan(
   // Ids taken by a slot that has not finished. They are still created=0, so
   // without this the next slot would read and send them a second time.
   const claimedNodes = new Set<string>();
+  const timing =
+    process.env.TSUZUNOWA_NODE_TIMING === '1'
+      ? new NodePhaseTiming()
+      : undefined;
+  const initialWaits = client.rateLimitWaits;
   const takeNodes = () => {
     if (shouldStop()) return undefined;
     const room = Math.min(
@@ -846,7 +852,10 @@ export async function applyPlan(
     if (room <= 0) return undefined;
     // Past what the other slots hold, enough is read for a whole batch here:
     // the nodes they took are still created=0, so they are read and skipped.
+    const selected = timing?.start('select');
     const rows = readyNodes.all(claimedNodes.size + batchSize) as PlannedNode[];
+    selected?.();
+    const encoded = timing?.start('encode');
     const batch: PlannedNode[] = [];
     const mutations: Mutation[] = [];
     let bytes = 0;
@@ -864,23 +873,31 @@ export async function applyPlan(
       mutations.push(mutation);
       bytes += size;
     }
+    encoded?.();
     if (!batch.length) return undefined;
     for (const row of batch) claimedNodes.add(row.id);
     return async () => {
       try {
-        const results = await attempt(
+        const received = timing?.start('mutate');
+        const pending = attempt(
           'a batch of nodes',
           retryDelays,
-          () => client.mutate(mutations),
+          () => {
+            if (timing) timing.attempts++;
+            return client.mutate(mutations);
+          },
           stop
         );
+        const results = await (received ? pending.finally(received) : pending);
         const refused = results.findIndex(
           (result) => result.status !== 200 && result.status !== 201
         );
         const accepted = refused === -1 ? results : results.slice(0, refused);
+        const saved = timing?.start('checkpoint');
         commit(db, () => {
           for (const result of accepted) created.run(result.id);
         });
+        saved?.();
         operations += accepted.length;
         if (refused !== -1)
           throw new Error(
@@ -897,7 +914,15 @@ export async function applyPlan(
       }
     };
   };
-  await pool(mutationConcurrency, takeNodes);
+  try {
+    await pool(mutationConcurrency, takeNodes);
+  } finally {
+    timing?.report(
+      operations,
+      mutationConcurrency,
+      client.rateLimitWaits - initialWaits
+    );
+  }
   if (
     !shouldStop() &&
     db.prepare('SELECT 1 FROM nodes WHERE created=0 LIMIT 1').get()

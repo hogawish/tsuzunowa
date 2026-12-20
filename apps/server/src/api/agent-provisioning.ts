@@ -1,5 +1,6 @@
 import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
+
 import {
   AccountStatus,
   generateId,
@@ -8,6 +9,7 @@ import {
   IdType,
   richTextContentSchema,
   workspaceCreateInputSchema,
+  type DatabaseViewAttributes,
   type NodeAttributes,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
@@ -400,6 +402,33 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
             attributes,
           });
           if (!created) throw new Error('Node creation failed.');
+          let view = null;
+          if (attributes.type === 'database') {
+            const viewAttributes: DatabaseViewAttributes = {
+              type: 'database_view',
+              name: 'Default',
+              layout: 'table',
+              index: generateFractionalIndex(null, null),
+              parentId: id,
+            };
+            if (
+              !getNodeModel('database_view').canCreate({
+                user: { ...workspace.user, workspaceId: workspace.id },
+                tree: [...tree.map(mapNode), mapNode(created.createdNode)],
+                attributes: viewAttributes,
+              })
+            )
+              throw new Error('Default database view creation forbidden.');
+            view = await persistNodeCreation(tx, {
+              nodeId: generateId(IdType.DatabaseView),
+              rootId: tree[0]!.id,
+              workspaceId: workspace.id,
+              userId: workspace.user.id,
+              attributes: viewAttributes,
+            });
+            if (!view)
+              throw new Error('Default database view creation failed.');
+          }
           await recordAgentEvent(
             tx,
             keyId,
@@ -407,15 +436,16 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
             workspace.user.accountId,
             'node.create'
           );
-          return created;
+          return { created, view };
         }
       );
       if (!result) return reply.code(403).send(denied);
-      publishCreated(result);
+      publishCreated(result.created);
+      if (result.view) publishCreated(result.view);
       return reply.code(201).send({
-        id: result.createdNode.id,
-        type: result.createdNode.type,
-        revision: result.createdNode.revision,
+        id: result.created.createdNode.id,
+        type: result.created.createdNode.type,
+        revision: result.created.createdNode.revision,
       });
     }
   );

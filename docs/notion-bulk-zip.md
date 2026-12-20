@@ -191,6 +191,9 @@ Postgres pool of ten connections. Raising this also multiplies the requests
 per minute the run makes, so check the server's `deviceApi` rate limit before
 raising either concurrency. The operation limit includes batches in progress.
 
+See [Measuring node creation](./notion-node-timing.md) for an opt-in breakdown
+of client, server and database time on an isolated test import.
+
 During apply, a transient connection failure or HTTP 408/5xx response can
 retry the same mutation batch or resume an attachment from its recorded
 upload intent and server offset. Rate-limit responses retain the existing

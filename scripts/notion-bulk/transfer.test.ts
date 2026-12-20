@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
-import { Readable } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import test from 'node:test';
 
 import { withCheckpoint } from './checkpoint';
@@ -1575,6 +1575,108 @@ test('a refusal in one slot keeps exactly the nodes the other slots created', as
       created.map((row) => row.id).sort(),
       [...fixture.accepted].sort()
     );
+  });
+});
+
+test('node timing reports the recorded prefix and a replay after a mid-batch refusal', async (t) => {
+  const temporary = await withTemporary(t);
+  process.env.TSUZUNOWA_NODE_TIMING = '1';
+  const refuse = new Set(['node1']);
+  const fixture = mutationFixture(t, { refuse });
+  const logs: string[] = [];
+  t.mock.method(console, 'error', (line: string) => logs.push(line));
+  await withCheckpoint(temporary, async (db) => {
+    plantPages(db, 3);
+    const run = () =>
+      withClient(target, true, (client) =>
+        applyPlan(db, client, new Map(), 3, () => false)
+      );
+    await assert.rejects(run(), /Resume with the same checkpoint/);
+    assert.deepEqual([...fixture.accepted], ['node0', 'node2']);
+    refuse.clear();
+    assert.equal(await run(), 2);
+    assert.deepEqual(fixture.requests, [
+      ['node0', 'node1', 'node2'],
+      ['node1', 'node2'],
+    ]);
+    assert.equal(fixture.accepted.size, 3);
+    assert.equal(logs.length, 2);
+    for (const [index, line] of logs.entries()) {
+      assert.doesNotMatch(line, /node[012]|\.html|fixture-session/);
+      const summary = JSON.parse(line);
+      assert.equal(summary.event, 'node-phase-timing');
+      assert.equal(summary.recorded, index + 1);
+      assert.equal(summary.stages.mutate.count, 1);
+      assert.equal(summary.stages.checkpoint.count, 1);
+      assert.equal(summary.retries, 0);
+      assert.ok(summary.batchP95Ms >= summary.batchP50Ms);
+    }
+    assert.equal(await run(), 0);
+    assert.equal(logs.length, 2);
+  });
+});
+
+test('parallel timing counts a transient retry once and drains all four slots', async (t) => {
+  const temporary = await withTemporary(t);
+  process.env.TSUZUNOWA_NODE_TIMING = '1';
+  let retry = true;
+  const fixture = mutationFixture(t, {
+    hold: async () => {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      if (retry) {
+        retry = false;
+        throw new HttpError('temporary', 503);
+      }
+    },
+  });
+  const logs: string[] = [];
+  t.mock.method(console, 'error', (line: string) => {
+    if (line.startsWith('{')) logs.push(line);
+  });
+  await withCheckpoint(temporary, async (db) => {
+    plantPages(db, 8);
+    const recorded = await withClient(target, true, (client) =>
+      applyPlan(
+        db,
+        client,
+        new Map(),
+        2,
+        () => false,
+        undefined,
+        false,
+        4,
+        4,
+        undefined,
+        undefined,
+        undefined,
+        [0]
+      )
+    );
+    assert.equal(recorded, 8);
+    assert.equal(fixture.requests.length, 5);
+    assert.equal(fixture.busiest(), 4);
+    assert.equal(logs.length, 1);
+    const summary = JSON.parse(logs[0]!);
+    assert.equal(summary.concurrency, 4);
+    assert.equal(summary.recorded, 8);
+    assert.equal(summary.retries, 1);
+    assert.equal(summary.stages.mutate.count, 4);
+    assert.equal(summary.stages.checkpoint.count, 4);
+    assert.ok(summary.recordedPerSecond > 0);
+  });
+});
+
+test('node timing defaults to silent', async (t) => {
+  const temporary = await withTemporary(t);
+  delete process.env.TSUZUNOWA_NODE_TIMING;
+  mutationFixture(t);
+  const log = t.mock.method(console, 'error', () => {});
+  await withCheckpoint(temporary, async (db) => {
+    plantPages(db, 2);
+    await withClient(target, true, (client) =>
+      applyPlan(db, client, new Map(), 1, () => false)
+    );
+    assert.equal(log.mock.callCount(), 0);
   });
 });
 
