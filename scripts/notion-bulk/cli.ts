@@ -7,12 +7,18 @@ import { z } from 'zod/v4';
 
 import { notionLinkedRepairInputSchema } from '@colanode/core';
 
-import { fingerprintZip, withArchive, type FingerprintedZip } from './archive';
+import {
+  fingerprintZip,
+  withArchive,
+  type FingerprintedZip,
+  type PendingZip,
+} from './archive';
 import {
   clearPlan,
   commit,
   meta,
   putMeta,
+  requireCheckedZip,
   requireCompletedPlan,
   withCheckpoint,
 } from './checkpoint';
@@ -40,6 +46,7 @@ import {
   withClient,
   type ApplyProgress,
 } from './transfer';
+import { clearZipCheck, withZipCheck } from './zip-check';
 import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
 
 const id = z.string().regex(/^[a-z0-9]+$/);
@@ -52,38 +59,49 @@ const duration = (ms: number) => {
     : minutes + 'm' + (total % 60) + 's';
 };
 
+const targetSchema = z.strictObject({
+  apiUrl: z
+    .string()
+    .url()
+    .transform((value) => {
+      const url = new URL(value);
+      if (
+        url.username ||
+        url.password ||
+        url.search ||
+        url.hash ||
+        !['/', '/config'].includes(url.pathname) ||
+        (url.protocol !== 'https:' &&
+          !(
+            url.protocol === 'http:' &&
+            ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
+          ))
+      ) {
+        throw new Error(
+          'Specify the Tsuzunowa API origin over HTTPS or loopback HTTP.'
+        );
+      }
+      return url.origin;
+    }),
+  workspaceId: id,
+  userId: id,
+  parentId: id,
+});
+
 const configSchema = z.strictObject({
   zip: z.string().refine(isAbsolute),
   output: z.string().refine(isAbsolute),
   title: z.string().trim().min(1).max(200).default('Notion import'),
-  target: z.strictObject({
-    apiUrl: z
-      .string()
-      .url()
-      .transform((value) => {
-        const url = new URL(value);
-        if (
-          url.username ||
-          url.password ||
-          url.search ||
-          url.hash ||
-          !['/', '/config'].includes(url.pathname) ||
-          (url.protocol !== 'https:' &&
-            !(
-              url.protocol === 'http:' &&
-              ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)
-            ))
-        ) {
-          throw new Error(
-            'Specify the Tsuzunowa API origin over HTTPS or loopback HTTP.'
-          );
-        }
-        return url.origin;
-      }),
-    workspaceId: id,
-    userId: id,
-    parentId: id,
-  }),
+  target: targetSchema,
+  // Confirm the exact isolated test destination and accept that a failed
+  // hash check can leave partially created nodes there.
+  overlapZipHash: z
+    .strictObject({
+      isolatedTarget: targetSchema,
+      confirmIsolated: z.boolean().default(false),
+      acceptPartialNodes: z.boolean().default(false),
+    })
+    .optional(),
   batchSize: z.number().int().min(1).max(100).default(25),
   // How often apply says where it is. 0 turns the reports off.
   progressSeconds: z.number().int().min(0).max(3600).default(30),
@@ -131,6 +149,8 @@ async function main() {
   // while the archive is still open spares a second reading of it.
   const harvestFlag = '--harvest';
   const deferUploadVerification = flags.includes(deferFlag);
+  const overlap = flags.includes('--overlap-zip-hash');
+  const recover = flags.includes('--confirm-zip-recovery');
   const repairAction = [
     'repair-preview',
     'repair-prepare',
@@ -139,6 +159,7 @@ async function main() {
   const approval = flags[0]?.match(/^--approve=([a-f0-9]{64})$/)?.[1];
   if (
     !path ||
+    (overlap && recover) ||
     ![
       'plan',
       'apply',
@@ -166,12 +187,14 @@ async function main() {
         flags.every(
           (flag) =>
             flag === deferFlag ||
+            flag === '--overlap-zip-hash' ||
+            flag === '--confirm-zip-recovery' ||
             (flag === limitFlag && limit && Number.isSafeInteger(Number(limit)))
         )
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--max-operations=N] [--defer-upload-verification] [--dry-run] [--approve=SHA256]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--dry-run] [--approve=SHA256]'
     );
   }
 
@@ -186,6 +209,22 @@ async function main() {
     maxExpandedBytes,
     maxFileBytes,
   } = config;
+  if (overlap) {
+    assert(
+      config.overlapZipHash,
+      '--overlap-zip-hash requires explicit overlapZipHash approval for an isolated test target.'
+    );
+    assert(
+      config.overlapZipHash.confirmIsolated === true &&
+        config.overlapZipHash.acceptPartialNodes === true,
+      '--overlap-zip-hash requires confirmIsolated and acceptPartialNodes to both be true.'
+    );
+    assert.deepEqual(
+      config.overlapZipHash.isolatedTarget,
+      target,
+      'The approved isolated target does not match the migration destination.'
+    );
+  }
   const limits = { maxEntries, maxExpandedBytes };
   const selection = {
     format: 1,
@@ -197,6 +236,7 @@ async function main() {
   };
   const options = { selection, sha256: '' };
   let archiveSource: FingerprintedZip | undefined;
+  let pendingSource: Omit<PendingZip, 'expectedSha256'> | undefined;
   if (action === 'plan' || action === 'apply' || repairAction) {
     const source = await realpath(zip);
     const before = await stat(source);
@@ -205,8 +245,12 @@ async function main() {
     // export. A destination that will not let us in should be found out
     // before that wait, not after it.
     if (action === 'apply') await withClient(target, true, async () => {});
-    archiveSource = await fingerprintZip(source, before);
-    options.sha256 = archiveSource.sha256;
+    if (overlap) {
+      pendingSource = { path: source, identity: before };
+    } else {
+      archiveSource = await fingerprintZip(source, before);
+      options.sha256 = archiveSource.sha256;
+    }
   }
 
   if (repairAction) {
@@ -357,6 +401,9 @@ async function main() {
   }
 
   await withCheckpoint(output, async (db) => {
+    const pendingZipCheck = meta<string>(db, 'pendingZipCheck');
+    if (recover) assert(pendingZipCheck, 'No ZIP check requires recovery.');
+    else if (action !== 'status') requireCheckedZip(db);
     const pendingHarvestPlan = meta<boolean>(db, 'pendingHarvestPlan') === true;
     const wantsHarvest = flags.includes(harvestFlag);
     if (
@@ -403,6 +450,7 @@ async function main() {
       return write({
         phase: 'planning',
         pendingHarvestPlan: true,
+        pendingZipCheck,
         ...progress(db),
         complete: false,
         verification: null,
@@ -527,8 +575,10 @@ async function main() {
 
     if (action === 'status')
       return write({
+        pendingZipCheck,
         rootId: summary!.rootId,
         ...progress(db),
+        ...(pendingZipCheck && { complete: false }),
         blockedDocuments: summary!.blockedDocuments,
         verification: meta(db, 'verification') ?? null,
       });
@@ -645,25 +695,59 @@ async function main() {
               '. Raise the authorised workspace limit and resume this checkpoint, or review a new plan with maxFileBytes before importing.'
           );
         }
-        assert(archiveSource, 'Missing ZIP fingerprint.');
+        // With no nodes left there is nothing to overlap. Keep strict resume
+        // semantics, including rebuilding missing or corrupt cached parts.
+        if (
+          pendingSource &&
+          !db.prepare('SELECT 1 FROM nodes WHERE created=0 LIMIT 1').get()
+        ) {
+          archiveSource = await fingerprintZip(
+            pendingSource.path,
+            pendingSource.identity
+          );
+          assert.equal(
+            archiveSource.sha256,
+            saved!.sha256,
+            'The ZIP changed since planning.'
+          );
+          pendingSource = undefined;
+        }
+        const source = pendingSource
+          ? { ...pendingSource, expectedSha256: saved!.sha256 }
+          : archiveSource;
+        assert(source, 'Missing ZIP fingerprint.');
         const done = await withArchive(
-          archiveSource,
+          source,
           output,
           limits,
-          (archive) =>
-            applyPlan(
-              db,
-              client,
-              archive,
-              batchSize,
-              () => interrupted,
-              limit ? Number(limit) : undefined,
-              deferUploadVerification,
-              config.uploadConcurrency,
-              config.mutationConcurrency,
-              config.progressSeconds ? announce : undefined,
-              config.progressSeconds * 1000
-            )
+          async (archive) => {
+            const run = (failed?: () => boolean, wait?: () => Promise<void>) =>
+              applyPlan(
+                db,
+                client,
+                archive,
+                batchSize,
+                () => interrupted || !!failed?.(),
+                limit ? Number(limit) : undefined,
+                deferUploadVerification,
+                config.uploadConcurrency,
+                config.mutationConcurrency,
+                config.progressSeconds ? announce : undefined,
+                config.progressSeconds * 1000,
+                undefined, // clock
+                undefined, // retry delays
+                wait
+              );
+            if ('expectedSha256' in source) {
+              console.error(
+                'Checking ZIP SHA-256 during node creation. A failed check requires manual review.'
+              );
+              return withZipCheck(db, source, run);
+            }
+            // The normal fingerprint comparison and all part checks passed.
+            if (recover) clearZipCheck(db);
+            return run();
+          }
         );
         rateLimit = {
           waits: client.rateLimitWaits,

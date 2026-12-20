@@ -16,6 +16,7 @@ import {
   attributes,
   bodyMutations,
   meta,
+  requireCheckedZip,
   requireCompletedPlan,
   type PlannedNode,
 } from './checkpoint';
@@ -278,6 +279,7 @@ function verifyBindings(
 }
 
 function verifyBinding(db: DatabaseSync, binding: Binding) {
+  requireCheckedZip(db);
   requireCompletedPlan(db);
   const saved = meta<Binding>(db, 'binding');
   assert(
