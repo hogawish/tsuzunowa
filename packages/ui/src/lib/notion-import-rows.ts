@@ -715,8 +715,9 @@ export function selectRowBodies<T extends Item>(
       // carrying the database's id, so one body is commonly listed by
       // several of them. That is the same database saying the same thing
       // twice, not two claims on the body: the views mirror the rows, they
-      // do not own them. Whether the row itself is settled is decided
-      // below, where the views have to agree on a single CSV row.
+      // do not own them. A view that cannot identify a CSV row supplies
+      // no row claim. Every confirmed match must still identify the same
+      // single source row.
       const ownedViews = observed.filter(
         (view) => view.csv === owner && view.hasIdentity
       );

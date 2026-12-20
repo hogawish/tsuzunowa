@@ -1117,6 +1117,40 @@ test('two views that disagree about a body leave it where it was', async () => {
   );
 });
 
+test('a view with no matching CSV row cannot substitute another source row', async () => {
+  const owner = 'a'.repeat(32);
+  const rowId = 'b'.repeat(32);
+  const csv = csvFile('Tasks', owner);
+  const shared = rowFile('Alpha', rowId);
+  await planZipRows(
+    {
+      'Board.html': page(
+        '<p>Board</p>' +
+          exportedTable(owner, 'Current', ['Name', 'Status'], [
+            { id: rowId, cells: [rowLink(shared, 'Alpha'), 'Open'] },
+          ]) +
+          exportedTable(owner, 'Stale', ['Name', 'Status'], [
+            { id: rowId, cells: [rowLink(shared, 'Alpha'), 'Archived'] },
+          ])
+      ),
+      [csv]: 'Name,Status\nAlpha,Open\nAlpha,Done',
+      [shared]: page('<p>Alpha body</p>'),
+    },
+    (summary, fetch, body) => {
+      const database = fetch(csv)!;
+      const record = fetch(shared)!;
+      const attrs = attributes(record);
+      assert(attrs.type === 'record');
+      assert.equal(record.parent_id, database.id);
+      assert.deepEqual(Object.values(attrs.fields).map(({ value }) => value), ['Open']);
+      assert.match(body(record), /Alpha body/);
+      assert.equal(summary.databases, 1);
+      assert.equal(summary.records, 2);
+      assert.equal(summary.linkedDatabaseViews, 2);
+    }
+  );
+});
+
 test('two views can confirm the same source in a folded folder collision', async () => {
   const foldedId = '3'.repeat(32);
   const ordinaryId = '5'.repeat(32);
