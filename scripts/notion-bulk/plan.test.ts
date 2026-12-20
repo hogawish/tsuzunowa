@@ -412,6 +412,49 @@ test('a competing folded and ordinary DB folder needs independent ownership evid
   }
 });
 
+test('an ID-less CSV exact folder cannot bypass a competing folded alias', async () => {
+  const foldedId = '3'.repeat(32);
+  const rowId = '4'.repeat(32);
+  const folded = 'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
+  const direct = 'Cuts/Untitled/Shots.csv';
+  const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
+  const href = row.split('/').map(encodeURIComponent).join('/');
+  for (const ownerId of ['6'.repeat(32), foldedId]) {
+    const files = {
+      [folded]: 'Name,State\nShot A,Red',
+      [direct]: 'Name,State\nShot A,Red',
+      'Board.html': page(
+        '<p>Board</p>' +
+          exportedTable(ownerId, 'Shots', ['Name', 'State'], [
+            { id: rowId, cells: ['<a href="' + href + '">Shot A</a>', 'Red'] },
+          ])
+      ),
+      [row]: page('<p>Original row body</p>'),
+    };
+    for (const reverse of [false, true]) {
+      await planZipRows(files, (summary, fetch, body) => {
+        const record = fetch(row)!;
+        const foldedNode = fetch(folded)!;
+        const directNode = fetch(direct)!;
+        const board = body(fetch('Board.html')!);
+        assert.equal(summary.databases, 2);
+        assert.match(body(record), /Original row body/);
+        assert(!board.includes(directNode.id));
+        if (ownerId === foldedId) {
+          assert.equal(attributes(record).type, 'record');
+          assert.equal(record.parent_id, foldedNode.id);
+          assert.equal(summary.linkedDatabaseViews, 1);
+          assert(board.includes(foldedNode.id));
+        } else {
+          assert.equal(attributes(record).type, 'page');
+          assert.equal(summary.linkedDatabaseViews, 0);
+          assert(!board.includes(foldedNode.id));
+        }
+      }, reverse);
+    }
+  }
+});
+
 test('a second plan on one checkpoint replaces the first, once it is cleared', async () => {
   // What Notion has to answer for is only known once a plan has been
   // drawn, and the answers move things, so the plan is drawn again on the
