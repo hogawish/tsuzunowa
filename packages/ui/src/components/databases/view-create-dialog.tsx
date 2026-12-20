@@ -1,6 +1,6 @@
 import { useForm } from '@tanstack/react-form';
 import { useMutation } from '@tanstack/react-query';
-import { Calendar, Columns, Table, Network } from 'lucide-react';
+import { Calendar, Columns, Table, Network, Images } from 'lucide-react';
 import { FC } from 'react';
 import { toast } from 'sonner';
 import { z } from 'zod/v4';
@@ -35,7 +35,7 @@ import { cn } from '@colanode/ui/lib/utils';
 
 const formSchema = z.object({
   name: z.string(),
-  type: z.enum(['table', 'board', 'calendar', 'canvas']),
+  type: z.enum(['table', 'board', 'calendar', 'canvas', 'gallery']),
 });
 
 type ViewCreateFormValues = z.infer<typeof formSchema>;
@@ -48,11 +48,12 @@ const defaultValues: ViewCreateFormValues = {
 interface ViewTypeOption {
   name: string;
   icon: FC;
-  type: 'table' | 'board' | 'calendar' | 'canvas';
+  type: 'table' | 'board' | 'calendar' | 'canvas' | 'gallery';
 }
 
 const viewTypes: ViewTypeOption[] = [
   { name: 'Canvas', icon: Network, type: 'canvas' },
+  { name: 'Gallery', icon: Images, type: 'gallery' },
   {
     name: 'Table',
     icon: Table,

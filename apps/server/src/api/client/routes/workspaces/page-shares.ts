@@ -17,13 +17,13 @@ import {
 import { database } from '@colanode/server/data/database';
 import type { SelectNode } from '@colanode/server/data/schema';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
-import { eventBus } from '@colanode/server/lib/event-bus';
+import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { updateDocument } from '@colanode/server/lib/documents';
+import { eventBus } from '@colanode/server/lib/event-bus';
 import { getUserGroupGrants } from '@colanode/server/lib/groups';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { transferToNotion } from '@colanode/server/lib/notion-transfer';
 import { readPageExport } from '@colanode/server/lib/page-export';
-import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { inviteToPage } from '@colanode/server/lib/page-invitations';
 import {
   getPageAncestors,
@@ -102,7 +102,51 @@ const readDatabase = async (db: SelectNode) => {
         (attributes.type === 'record' && attributes.databaseId === db.id)
     )
     .map(mapNode);
-  return { database: mapNode(db), nodes };
+  const needsCovers = nodes.some(
+    (node) =>
+      node.type === 'database_view' &&
+      node.layout === 'gallery' &&
+      node.galleryCover === 'page-cover'
+  );
+  const covers = needsCovers
+    ? nodes.flatMap((node) =>
+        node.type === 'record' && node.coverFileId
+          ? [{ recordId: node.id, fileId: node.coverFileId }]
+          : []
+      )
+    : [];
+  const selectedFiles: Node[] = [];
+  // Only explicitly selected covers are disclosed. Ordinary attachments keep
+  // the document-reference access rule and are not exposed by this snapshot.
+  for (let offset = 0; offset < covers.length; offset += 500) {
+    const batch = covers.slice(offset, offset + 500);
+    const rows = await database
+      .selectFrom('nodes')
+      .selectAll()
+      .where('workspace_id', '=', db.workspace_id)
+      .where(
+        'id',
+        'in',
+        batch.map(({ fileId }) => fileId)
+      )
+      .where('type', '=', 'file')
+      .execute();
+    const owners = new Map(
+      batch.map(({ fileId, recordId }) => [fileId, recordId])
+    );
+    for (const row of rows) {
+      const file = mapNode(row);
+      if (
+        file.type === 'file' &&
+        file.subtype === 'image' &&
+        file.status === FileStatus.Ready &&
+        file.rootId === db.root_id &&
+        file.parentId === owners.get(file.id)
+      )
+        selectedFiles.push(file);
+    }
+  }
+  return { database: mapNode(db), nodes: [...nodes, ...selectedFiles] };
 };
 
 export const pageSharesRoutes: FastifyPluginCallbackZod = (
