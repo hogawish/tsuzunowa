@@ -1074,6 +1074,46 @@ test('two views that disagree about a body leave it where it was', async () => {
   );
 });
 
+test('two views can confirm the same source in a folded folder collision', async () => {
+  const foldedId = '3'.repeat(32);
+  const ordinaryId = '5'.repeat(32);
+  const rowId = '4'.repeat(32);
+  const folded = 'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
+  const ordinary = 'Cuts/Untitled/Shots ' + ordinaryId + '.csv';
+  const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
+  const href = row.split('/').map(encodeURIComponent).join('/');
+  const rows = [
+    { id: rowId, cells: ['<a href="' + href + '">Shot A</a>', 'Red'] },
+  ];
+  const files = {
+    [folded]: 'Name,State\nShot A,Red',
+    [ordinary]: 'Name,State\nShot A,Red',
+    'Board.html': page(
+      '<p>Board</p>' +
+        exportedTable(ordinaryId, 'By state', ['Name', 'State'], rows) +
+        exportedTable(ordinaryId, 'By title', ['Name', 'State'], rows)
+    ),
+    [row]: page('<p>Original row body</p>'),
+  };
+  for (const reverse of [false, true]) {
+    await planZipRows(files, (summary, fetch, body) => {
+      const owner = fetch(ordinary)!;
+      const other = fetch(folded)!;
+      const record = fetch(row)!;
+      const board = body(fetch('Board.html')!);
+      assert.equal(summary.databases, 2);
+      assert.equal(summary.records, 2);
+      assert.equal(attributes(record).type, 'record');
+      assert.equal(record.parent_id, owner.id);
+      assert.match(body(record), /Original row body/);
+      assert.equal(summary.linkedDatabaseViews, 2);
+      assert(board.includes(owner.id));
+      assert(!board.includes(other.id));
+      assert.deepEqual(summary.rowBodyDifferences, []);
+    }, reverse);
+  }
+});
+
 test('retains bodies when the owner or exact CSV row cannot be determined', async () => {
   const alpha = 'a'.repeat(32);
   const beta = 'b'.repeat(32);
