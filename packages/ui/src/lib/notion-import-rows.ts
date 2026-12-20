@@ -149,7 +149,13 @@ export type CsvTable<T extends Item> = {
 };
 
 export type RowBodyDifference = {
-  code: 'row-body-owner-unconfirmed' | 'row-body-csv-row-unconfirmed';
+  code:
+    | 'row-body-owner-unconfirmed'
+    | 'row-body-csv-row-unconfirmed'
+    /** Placed on a row every mark on it contradicted. */
+    | 'row-body-row-against-its-marks'
+    /** Placed on the first of the rows left after the marks. */
+    | 'row-body-row-chosen-by-order';
   path: string;
   databasePath?: string;
 };
@@ -902,6 +908,11 @@ export type LinkedDatabaseOwner<T> = {
     | 'untraced';
   database?: T;
   databasePath?: string;
+  /**
+   * Each place the rows are stored, when they are stored in more than one.
+   * A folder name may hold a space, so these are never joined into one.
+   */
+  spreadPaths?: string[];
   /** The table carried a column the database has no place for. */
   extraColumns?: boolean;
   /** Exact folder name, or a name Notion shortened when it wrote the export. */
@@ -991,7 +1002,7 @@ export function linkedDatabaseOwner<
   }
   const counted = { rows: rows.length, traced, resolved };
   if (owners.size > 1)
-    return { kind: 'spread', ...counted, databasePath: [...spread].join(' ') };
+    return { kind: 'spread', ...counted, spreadPaths: [...spread] };
   const [database] = owners;
   if (database && [...confirmed].some((path) => path !== database.path))
     return { kind: 'conflict', ...counted };

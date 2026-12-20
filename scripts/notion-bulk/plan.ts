@@ -236,6 +236,8 @@ export type PlanSummary = {
     traced: number;
     resolved: number;
     databasePath?: string;
+    /** Each place the rows are stored, when a table's rows are spread. */
+    spreadPaths?: string[];
     match?: 'exact' | 'shortened';
     /** What the strict reading objected to, when it objected. */
     code?: string;
@@ -600,7 +602,14 @@ async function planWithDocument(
       );
     }
   }
-  const boundByDb = new Map<string, Map<string, CollectionRow>>();
+  const boundByDb = new Map<
+    string,
+    ReturnType<typeof bindRows<CollectionRow>>
+  >();
+  // Bodies placed on a row the export does not single out. They are placed
+  // all the same, and named here so that afterwards they can be found
+  // again without reading the whole archive a second time.
+  const weaklyPaired: RowBodyDifference[] = [];
   function resolveApiRow(body: Item, difference: RowBodyDifference) {
     const id = notionId(stem(body.path));
     if (!id || bodiesByNotionId.get(id) !== body) return;
@@ -626,17 +635,28 @@ async function planWithDocument(
         difference.databasePath !== table.database.path)
     )
       return null;
-    let bound = boundByDb.get(owner);
-    if (!bound) {
-      bound = bindRows(
+    let pairing = boundByDb.get(owner);
+    if (!pairing) {
+      pairing = bindRows(
         source.rows,
         table.rows.slice(1),
         table.rows[0]?.values ?? []
       );
-      boundByDb.set(owner, bound);
+      boundByDb.set(owner, pairing);
     }
-    const row = bound.get(id);
-    return row ? { row, table } : null;
+    const row = pairing.bound.get(id);
+    if (!row) return null;
+    const settled = pairing.settled.get(id);
+    if (settled === 'unmarked' || settled === 'order')
+      weaklyPaired.push({
+        code:
+          settled === 'unmarked'
+            ? 'row-body-row-against-its-marks'
+            : 'row-body-row-chosen-by-order',
+        path: body.path,
+        databasePath: table.database.path,
+      });
+    return { row, table };
   }
   // Gather and resolve every body claim before changing any item to a record.
   const folders = folderIndex(items);
@@ -652,7 +672,15 @@ async function planWithDocument(
         resolveApiRow: notionRows && resolveApiRow,
       }
     );
-  totals.rowBodyDifferences = differences;
+  totals.rowBodyDifferences = [
+    ...differences,
+    // Only where the body went on to become a record. A claim the run
+    // dropped is already named among the differences above.
+    ...weaklyPaired.filter(({ path }) => {
+      const body = items.get(path);
+      return !!body && bodies.has(body);
+    }),
+  ];
   totals.notionBoundRows = notionBound;
   totals.titlePairedRows = titled;
   if (titled)
@@ -775,6 +803,7 @@ async function planWithDocument(
           traced: owner?.traced ?? 0,
           resolved: owner?.resolved ?? 0,
           ...(owner?.databasePath && { databasePath: owner.databasePath }),
+          ...(owner?.spreadPaths && { spreadPaths: owner.spreadPaths }),
           ...(owner?.match && { match: owner.match }),
           ...(owner?.extraColumns && { extraColumns: true }),
           // Why the strict reading refused, for a repair that comes later.

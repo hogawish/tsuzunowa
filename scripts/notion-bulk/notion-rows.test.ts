@@ -196,7 +196,7 @@ test('rows that read the same get one CSV row each, not none', () => {
     { values: ['Same', 'One'] },
     { values: ['Same', 'One'] },
   ];
-  const bound = bindRows(rows, csvRows, ['Name', 'Status']);
+  const { bound } = bindRows(rows, csvRows, ['Name', 'Status']);
   assert.equal(bound.get(id('1')), csvRows[0]);
   assert.equal(bound.get(id('2')), csvRows[1]);
   // Nothing in the export tells these two apart, so either reading is as
@@ -212,7 +212,7 @@ test('a row with no CSV row of its own is left unbound', () => {
     { id: id('3'), title: 'Gone', values: { Name: 'Gone' } },
   ];
   const csvRows = [{ values: ['Same'] }];
-  const bound = bindRows(rows, csvRows, ['Name']);
+  const { bound } = bindRows(rows, csvRows, ['Name']);
   assert.equal(bound.size, 1);
   assert.equal(bound.get(id('1')), csvRows[0]);
   assert.equal(bound.get(id('2')), undefined);
@@ -222,16 +222,16 @@ test('a row with no CSV row of its own is left unbound', () => {
 test('requires actual shared columns, one source ID per row, and exact cell boundaries', () => {
   const one = { id: id('1'), title: 'x', values: { A: 'x', B: 'y\u0001z' } };
   assert.equal(
-    bindRows([one], [{ values: ['whatever'] }], ['Missing']).size,
+    bindRows([one], [{ values: ['whatever'] }], ['Missing']).bound.size,
     0
   );
-  assert.equal(bindRows([one], [{ values: ['x'] }], ['A', 'A']).size, 0);
+  assert.equal(bindRows([one], [{ values: ['x'] }], ['A', 'A']).bound.size, 0);
   assert.equal(
-    bindRows([one], [{ values: ['x', 'y\u0001z'] }], ['A', 'B']).size,
+    bindRows([one], [{ values: ['x', 'y\u0001z'] }], ['A', 'B']).bound.size,
     1
   );
   assert.equal(
-    bindRows([one], [{ values: ['x\u0001y', 'z'] }], ['A', 'B']).size,
+    bindRows([one], [{ values: ['x\u0001y', 'z'] }], ['A', 'B']).bound.size,
     0
   );
   assert.equal(
@@ -239,7 +239,7 @@ test('requires actual shared columns, one source ID per row, and exact cell boun
       [one, { ...one, values: { A: 'other', B: 'z' } }],
       [{ values: ['x', 'y\u0001z'] }],
       ['A', 'B']
-    ).size,
+    ).bound.size,
     0
   );
 });
@@ -363,9 +363,61 @@ test('a mark separates rows the text alone leaves together', () => {
     { values: ['Same', 'March 4, 2024'] },
     { values: ['Same', 'January 2, 2024'] },
   ];
-  const bound = bindRows(rows, csvRows, ['Name', 'Due']);
+  const { bound } = bindRows(rows, csvRows, ['Name', 'Due']);
   assert.equal(bound.get(id('1')), csvRows[1]);
   assert.equal(bound.get(id('2')), csvRows[0]);
+});
+
+test('a candidate the marks contradict is passed over, not taken first', () => {
+  const rows = [
+    {
+      id: id('1'),
+      title: 'Same',
+      values: { Name: 'Same' },
+      marks: { Due: 'days:2024-03-04' },
+    },
+  ];
+  // Three rows read alike, and the marks rule out only the first. Narrowing
+  // to two is still better ground than taking whichever came first.
+  const csvRows = [
+    { values: ['Same', 'January 2, 2024'] },
+    { values: ['Same', 'March 4, 2024'] },
+    { values: ['Same', 'March 4, 2024'] },
+  ];
+  const { bound, settled } = bindRows(rows, csvRows, ['Name', 'Due']);
+  assert.equal(bound.get(id('1')), csvRows[1]);
+  assert.equal(settled.get(id('1')), 'order');
+});
+
+test('how each row came by its CSV row is reported', () => {
+  const rows = [
+    { id: id('1'), title: 'Alone', values: { Name: 'Alone' } },
+    {
+      id: id('2'),
+      title: 'Same',
+      values: { Name: 'Same' },
+      marks: { Due: 'days:2024-03-04' },
+    },
+    {
+      id: id('3'),
+      title: 'Same',
+      values: { Name: 'Same' },
+      marks: { Due: 'days:2030-01-01' },
+    },
+  ];
+  const csvRows = [
+    { values: ['Alone', ''] },
+    { values: ['Same', 'March 4, 2024'] },
+    { values: ['Same', 'January 2, 2024'] },
+  ];
+  const { bound, settled } = bindRows(rows, csvRows, ['Name', 'Due']);
+  // One CSV row carried the text; the marks picked out one of two; and the
+  // last row's mark agreed with neither, so it took what was left.
+  assert.equal(settled.get(id('1')), 'alone');
+  assert.equal(settled.get(id('2')), 'mark');
+  assert.equal(settled.get(id('3')), 'unmarked');
+  assert.equal(bound.get(id('2')), csvRows[1]);
+  assert.equal(bound.get(id('3')), csvRows[2]);
 });
 
 test('rows no mark can separate still take one CSV row each', () => {
@@ -378,7 +430,7 @@ test('rows no mark can separate still take one CSV row each', () => {
     { values: ['Same', 'January 2, 2024'] },
     { values: ['Same', 'January 2, 2024'] },
   ];
-  const bound = bindRows(rows, csvRows, ['Name', 'Due']);
+  const { bound } = bindRows(rows, csvRows, ['Name', 'Due']);
   assert.equal(bound.get(id('1')), csvRows[0]);
   assert.equal(bound.get(id('2')), csvRows[1]);
 });

@@ -195,8 +195,18 @@ const unescaped = (text: string) =>
     return code < 0x80 ? String.fromCharCode(code) : whole;
   });
 const MONTHS = [
-  'january', 'february', 'march', 'april', 'may', 'june',
-  'july', 'august', 'september', 'october', 'november', 'december',
+  'january',
+  'february',
+  'march',
+  'april',
+  'may',
+  'june',
+  'july',
+  'august',
+  'september',
+  'october',
+  'november',
+  'december',
 ];
 
 /**
@@ -232,18 +242,16 @@ export function cellAgrees(mark: string, cell: string): boolean {
       if (month) numbers.add(month);
       return body.split(',').every((day) => {
         const [year, mm, dd] = day.split('-').map(Number);
-        return (
-          numbers.has(year!) &&
-          numbers.has(mm!) &&
-          numbers.has(dd!)
-        );
+        return numbers.has(year!) && numbers.has(mm!) && numbers.has(dd!);
       });
     }
     case 'names':
       return body.split('|').every((name) => text.includes(name));
     case 'checked':
       // Notion writes a tick as Yes or No in a CSV, and nothing else does.
-      return body === 'y' ? /^(yes|true)$/i.test(text) : /^(no|false)$/i.test(text);
+      return body === 'y'
+        ? /^(yes|true)$/i.test(text)
+        : /^(no|false)$/i.test(text);
     case 'number':
       return (text.match(/\d+/g) ?? []).includes(body);
     default:
@@ -406,7 +414,11 @@ export async function harvestRows({
       cursors.add(cursor);
     }
     if (readable) {
-      result.databases[database] = { fields: { ...fields }, marked: true, rows };
+      result.databases[database] = {
+        fields: { ...fields },
+        marked: true,
+        rows,
+      };
       unreadable.delete(database);
     } else unreadable.add(database);
     result.missing = [...unreadable].sort();
@@ -426,14 +438,32 @@ export async function harvestRows({
 // those rows a body joins follows the order of the file. They are rows the
 // run has nothing left to tell apart, not rows that are alike: a column
 // the harvest did not keep may still differ between them.
+/**
+ * How a row came by the CSV row it joined. Only 'alone' and 'mark' rest on
+ * something the export says; the other two are the run doing the best it
+ * can with rows it cannot tell apart, and they are reported so that the
+ * bodies they placed can be found again.
+ */
+export type Settled =
+  /** One CSV row carried this row's text, and no other did. */
+  | 'alone'
+  /** Several did, and the marks left exactly one of them. */
+  | 'mark'
+  /** Several did, and the marks ruled out every one. */
+  | 'unmarked'
+  /** Several did, the marks ruled out some, and order chose among the rest. */
+  | 'order';
+
 export function bindRows<Row extends { values: readonly string[] }>(
   rows: readonly NotionRow[],
   csvRows: readonly Row[],
   columns: readonly string[]
 ) {
   const bound = new Map<string, Row>();
+  const settled = new Map<string, Settled>();
+  const pairing = { bound, settled };
   if (!rows.length || new Set(rows.map(({ id }) => id)).size !== rows.length)
-    return bound;
+    return pairing;
 
   const counts = new Map<string, number>();
   for (const name of columns) counts.set(name, (counts.get(name) ?? 0) + 1);
@@ -444,7 +474,7 @@ export function bindRows<Row extends { values: readonly string[] }>(
         counts.get(name) === 1 &&
         rows.every(({ values }) => Object.hasOwn(values, name))
     );
-  if (!shared.length) return bound;
+  if (!shared.length) return pairing;
 
   const notionKey = (row: NotionRow) =>
     JSON.stringify(shared.map(({ name }) => row.values[name]));
@@ -475,19 +505,28 @@ export function bindRows<Row extends { values: readonly string[] }>(
   const couldBe = (row: NotionRow, csv: Row) =>
     Object.entries(row.marks ?? {}).every(([name, mark]) => {
       const index = markIndex.get(name);
-      return (
-        index === undefined || cellAgrees(mark, csv.values[index] ?? '')
-      );
+      return index === undefined || cellAgrees(mark, csv.values[index] ?? '');
     });
   for (const row of rows) {
     const waiting = csvByKey.get(notionKey(row));
     if (!waiting?.length) continue;
+    // Narrowing three candidates to two is still better ground than taking
+    // whichever came first, so the choice is made among the rows the marks
+    // allow wherever they allow any at all. Where they allow none the row
+    // takes what is left regardless, and says so.
+    const fits = row.marks
+      ? waiting.filter((csv) => couldBe(row, csv))
+      : waiting;
     let at = 0;
-    if (waiting.length > 1 && row.marks) {
-      const fits = waiting.filter((csv) => couldBe(row, csv));
-      if (fits.length === 1) at = waiting.indexOf(fits[0]!);
+    let how: Settled;
+    if (!fits.length) how = 'unmarked';
+    else {
+      at = waiting.indexOf(fits[0]!);
+      how =
+        waiting.length === 1 ? 'alone' : fits.length === 1 ? 'mark' : 'order';
     }
     bound.set(row.id, waiting.splice(at, 1)[0]!);
+    settled.set(row.id, how);
   }
-  return bound;
+  return pairing;
 }
