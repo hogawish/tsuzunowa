@@ -11,6 +11,12 @@ import {
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { updateDocumentFromMutation } from '@colanode/server/lib/documents';
 import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
+import { createLogger } from '@colanode/server/lib/logger';
+import {
+  NodeCreateTiming,
+  nodeTiming,
+  nodeTimingEnabled,
+} from '@colanode/server/lib/node-create-timing';
 import {
   markNodeAsOpened,
   markNodeAsSeen,
@@ -25,6 +31,10 @@ import {
   deleteNodeFromMutation,
 } from '@colanode/server/lib/nodes';
 import { WorkspaceContext } from '@colanode/server/types/api';
+
+const timingLogger = nodeTimingEnabled
+  ? createLogger('server:node-create')
+  : undefined;
 
 export const mutationsSyncRoute: FastifyPluginCallbackZod = (
   instance,
@@ -49,6 +59,13 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
         });
       }
 
+      const timing =
+        timingLogger &&
+        input.mutations.length > 0 &&
+        input.mutations.every((m) => m.type === 'node.create')
+          ? new NodeCreateTiming()
+          : undefined;
+      const started = timing ? performance.now() : 0;
       // Document edits reload the actor's roles when they leave the per-document
       // queue. The other mutations still need the batch's original group roles.
       if (
@@ -58,12 +75,15 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
           workspace.id,
           workspace.user.id
         );
+        timing?.record('groupRoles', performance.now() - started);
       }
 
       const results: SyncMutationResult[] = [];
       for (const mutation of input.mutations) {
         try {
-          const status = await handleMutation(workspace, mutation);
+          const status = timing
+            ? await nodeTiming.run(timing, handleMutation, workspace, mutation)
+            : await handleMutation(workspace, mutation);
           results.push({
             id: mutation.id,
             status: status,
@@ -76,6 +96,18 @@ export const mutationsSyncRoute: FastifyPluginCallbackZod = (
         }
       }
 
+      if (timing) {
+        timingLogger?.info({
+          event: 'node-create-timing',
+          batchMs: performance.now() - started,
+          attempted: results.length,
+          created: results.filter((r) => r.status === MutationStatus.CREATED)
+            .length,
+          existing: results.filter((r) => r.status === MutationStatus.OK)
+            .length,
+          stages: timing.stages,
+        });
+      }
       return { results };
     },
   });
