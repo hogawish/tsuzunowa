@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import {
   mkdtemp,
   readFile,
@@ -14,7 +17,12 @@ import test from 'node:test';
 import Zip from 'adm-zip';
 
 import { fingerprintZip, withArchive } from './archive';
-import { openZipCache, ZIP_CACHE_FORMAT, type ZipCache } from './zip-cache';
+import {
+  openZipCache,
+  withZipCacheLock,
+  ZIP_CACHE_FORMAT,
+  type ZipCache,
+} from './zip-cache';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
 
@@ -215,4 +223,44 @@ test('a cache another live process holds is not written behind its back', async 
     /The ZIP cache is locked by process .* still running/
   );
   await assert.rejects(stat(checksFile(cache)));
+});
+
+test('simultaneous recoveries of a stale shared cache lock have just one owner', async (t) => {
+  const root = await temporary(t);
+  const directory = join(root, 'shared-cache');
+  const cache = await openZipCache(directory, {
+    sourceHash: false,
+    parts: false,
+  });
+  const processFixture = spawn(process.execPath, ['-e', '']);
+  await once(processFixture, 'exit');
+  assert(processFixture.pid);
+  await writeFile(
+    join(directory, 'zip-checks.lock'),
+    String(processFixture.pid) + '\n'
+  );
+
+  let active = 0;
+  let peak = 0;
+  const results = await Promise.allSettled(
+    Array.from({ length: 24 }, () =>
+      withZipCacheLock(cache, async () => {
+        peak = Math.max(peak, ++active);
+        await delay(40);
+        --active;
+      })
+    )
+  );
+  assert.equal(
+    results.filter((result) => result.status === 'fulfilled').length,
+    1
+  );
+  assert.equal(peak, 1);
+  for (const result of results) {
+    if (result.status === 'rejected')
+      assert.match(String(result.reason), /cache is locked/);
+  }
+  await assert.rejects(stat(join(directory, 'zip-checks.lock')));
+  assert((await stat(join(directory, 'zip-checks.guard.sqlite'))).isFile());
+  await withZipCacheLock(cache, async () => assert.equal(active, 0));
 });

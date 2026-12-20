@@ -23,6 +23,7 @@ import {
   requireCheckedZip,
   requireCompletedPlan,
   type SkippedZipChecks,
+  unverifiedZipChecks,
   withCheckpoint,
 } from './checkpoint';
 import { deltaSchema, syncDelta } from './delta';
@@ -436,7 +437,7 @@ async function main() {
     if (recover) assert(pendingZipCheck, 'No ZIP check requires recovery.');
     else if (action !== 'status') requireCheckedZip(db);
     let pendingHarvestPlan = meta<boolean>(db, 'pendingHarvestPlan') === true;
-    const previewPlan = meta<boolean>(db, 'unverifiedZipPlan') === true;
+    const previewPlan = !!unverifiedZipChecks(db);
     const wantsHarvest = flags.includes(harvestFlag);
     if (
       pendingHarvestPlan &&
@@ -514,7 +515,7 @@ async function main() {
       return write({
         phase: 'preview',
         requiresStrictPlan: true,
-        reusedChecks: meta<SkippedZipChecks>(db, 'unverifiedChecks') ?? null,
+        reusedChecks: unverifiedZipChecks(db),
         ...(pendingHarvestPlan && { pendingHarvestPlan: true }),
         pendingZipCheck,
         ...(summary && { rootId: summary.rootId }),
@@ -542,7 +543,7 @@ async function main() {
       phase: 'plan' | 'verify',
       sha256: string
     ) => {
-      const skippedChecks = meta<SkippedZipChecks>(db, 'unverifiedChecks');
+      const skippedChecks = unverifiedZipChecks(db);
       return writeMigrationReport(output, {
         // A report that names no skipped check was written from a plan that
         // made every one of them itself.
@@ -554,7 +555,7 @@ async function main() {
         status:
           phase === 'verify'
             ? 'verified'
-            : plan.blockedDocuments || meta(db, 'unverifiedZipPlan')
+            : plan.blockedDocuments || skippedChecks
               ? 'blocked'
               : 'planned',
         mode: 'zip',
@@ -581,7 +582,7 @@ async function main() {
         },
         differences: [
           ...planDifferences(plan),
-          ...(meta(db, 'unverifiedZipPlan')
+          ...(skippedChecks
             ? [
                 {
                   code: 'zip-plan-preview',
@@ -611,7 +612,10 @@ async function main() {
         await report(summary, 'plan', options.sha256);
         return write({
           phase: previewPlan ? 'preview' : 'planned',
-          ...(previewPlan && { requiresStrictPlan: true }),
+          ...(previewPlan && {
+            requiresStrictPlan: true,
+            reusedChecks: unverifiedZipChecks(db),
+          }),
           zipSha256: options.sha256,
           stages: {
             outcome: 'existing-plan-returned' as const,
@@ -641,23 +645,22 @@ async function main() {
         !wantsHarvest || token,
         'Set NOTION_TOKEN to a Notion integration that can read the exported pages, or plan without --harvest.'
       );
-      if (!pendingHarvestPlan)
-        commit(db, () => {
+      commit(db, () => {
+        if (!pendingHarvestPlan) {
           putMeta(db, 'binding', options);
-          if (useReuse) putMeta(db, 'unverifiedZipPlan', true);
           if (wantsHarvest) putMeta(db, 'pendingHarvestPlan', true);
-        });
-      // Say the checks were skipped before any of them is, and take it back
-      // only once the run knows exactly which ones it skipped. A plan that
-      // is interrupted here stays marked.
-      if (useReuse)
-        commit(db, () =>
+        }
+        // Record both the hold and unknown counts before planning. If the
+        // run is interrupted, either format of reader still rejects writes.
+        if (useReuse) {
+          putMeta(db, 'unverifiedZipPlan', true);
           putMeta(db, 'unverifiedChecks', {
             format: 1,
             sourceHash: null,
             parts: null,
-          } satisfies SkippedZipChecks)
-        );
+          } satisfies SkippedZipChecks);
+        }
+      });
       const result = await withArchive(
         archiveSource,
         output,
@@ -710,18 +713,21 @@ async function main() {
       );
       // Do not expose the first pass (or a cleared/failed replacement) as an
       // applicable plan. Only release the hold after the final plan is saved.
-      if (wantsHarvest)
-        db.exec("DELETE FROM meta WHERE name='pendingHarvestPlan'");
-      if (!useReuse) db.exec("DELETE FROM meta WHERE name='unverifiedZipPlan'");
       const skipped = cache?.skipped ?? { sourceHash: 0, parts: 0 };
       commit(db, () => {
+        if (wantsHarvest)
+          db.exec("DELETE FROM meta WHERE name='pendingHarvestPlan'");
         if (useReuse)
           putMeta(db, 'unverifiedChecks', {
             format: 1,
             ...skipped,
           } satisfies SkippedZipChecks);
-        // A strict plan made every check itself, whatever it replaced.
-        else db.exec("DELETE FROM meta WHERE name='unverifiedChecks'");
+        // Clear both versions of the preview hold in the same transaction
+        // only after strict planning completes.
+        else
+          db.exec(
+            "DELETE FROM meta WHERE name IN ('unverifiedZipPlan','unverifiedChecks')"
+          );
       });
       const reported = performance.now();
       await report(result, 'plan', options.sha256);

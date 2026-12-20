@@ -68,13 +68,23 @@ export async function withCheckpoint<T>(
   run: (db: DatabaseSync) => Promise<T>
 ) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  // SQLite holds a process-lifetime write lock on a separate, stable file.
-  // Keep it across recovery, migration and cleanup. A crashed process loses
-  // the OS lock automatically, and competing recovery attempts cannot remove
-  // one another's newly claimed PID file. Never delete the guard database.
-  const guard = new DatabaseSync(join(directory, 'migration.guard.sqlite'), {
-    timeout: 0,
-  });
+  return withSqliteGuard(
+    join(directory, 'migration.guard.sqlite'),
+    'This run is locked by another migration process.',
+    () => runCheckpoint(directory, run)
+  );
+}
+
+/**
+ * Hold a stable OS-backed lock from before PID recovery until after cleanup.
+ * Never delete the guard database, even if a previous process was stopped.
+ */
+export async function withSqliteGuard<T>(
+  path: string,
+  lockedMessage: string,
+  run: () => Promise<T>
+) {
+  const guard = new DatabaseSync(path, { timeout: 0 });
   try {
     try {
       guard.exec('BEGIN IMMEDIATE');
@@ -83,10 +93,10 @@ export async function withCheckpoint<T>(
         (error as { errcode?: number }).errcode === 5 ||
         (error as { errcode?: number }).errcode === 6
       )
-        throw new Error('This run is locked by another migration process.');
+        throw new Error(lockedMessage);
       throw error;
     }
-    return await runCheckpoint(directory, run);
+    return await run();
   } finally {
     guard.close();
   }
@@ -288,10 +298,7 @@ export function requireCompletedPlan(db: DatabaseSync) {
     throw new Error(
       'Plan with harvest is incomplete. Resume plan --harvest with the same ZIP, configuration and output.'
     );
-  if (meta(db, 'unverifiedZipPlan'))
-    throw new Error(
-      'The ZIP plan reused integrity checks and is preview-only. Run plan without --reuse-zip-checks before applying or preparing repairs.'
-    );
+  requireVerifiedZipChecks(db);
 }
 
 export function meta<T>(db: DatabaseSync, name: string): T | undefined {
@@ -316,6 +323,18 @@ export type SkippedZipChecks = {
   parts: number | null;
 };
 
+/** Older previews recorded only the hold, so their skipped counts are unknown. */
+export function unverifiedZipChecks(
+  db: DatabaseSync
+): SkippedZipChecks | undefined {
+  return (
+    meta<SkippedZipChecks>(db, 'unverifiedChecks') ??
+    (meta(db, 'unverifiedZipPlan')
+      ? { format: 1, sourceHash: null, parts: null }
+      : undefined)
+  );
+}
+
 const skippedCount = (value: number | null) =>
   value === null ? 'unknown' : String(value);
 
@@ -325,7 +344,7 @@ const skippedCount = (value: number | null) =>
  * such a plan back into an applicable one.
  */
 export function requireVerifiedZipChecks(db: DatabaseSync) {
-  const skipped = meta<SkippedZipChecks>(db, 'unverifiedChecks');
+  const skipped = unverifiedZipChecks(db);
   if (!skipped) return;
   throw new Error(
     'This plan was drawn with --reuse-zip-checks and is preview-only. Checks taken from the cache instead of made — source hash: ' +

@@ -291,9 +291,11 @@ share, or one another process may rewrite in place, does not qualify.**
 
 The cache file carries a format version; a file of another format, or a
 damaged one, is ignored and written again. Runs sharing the cache exclude
-one another with `zip-checks.lock` while the cache is written, which is the
-only time any of them writes it, and the file is replaced whole, never
-edited in place.
+one another with an OS-backed SQLite guard, `zip-checks.guard.sqlite`,
+through PID-lock recovery, writes and cleanup. Keep the guard file in the
+cache directory. It releases its lock automatically on process exit. The
+`zip-checks.lock` PID file is also maintained for compatibility. Cache
+receipts are replaced whole.
 
 **A plan drawn with the flag is preview-only, whether or not it found
 anything to reuse.** Its checkpoint records how many checks of each kind it
@@ -301,7 +303,8 @@ took from the cache, and every command that writes refuses it; deleting the
 JSON cache does not lift the refusal, because the mark is in the SQLite
 checkpoint. `status` and `plan` still work, the plan reports
 `integrity.verified: false` with the counts, and `status` and the plan
-return them as `reusedChecks`. Run `plan` again without the flag, into the
+return them as `reusedChecks`. Earlier previews which recorded only their
+preview hold report the counts as unknown. Run `plan` again without the flag, into the
 same output directory or a new one, to replace the preview with a plan that
 checked everything itself. That plan reads the parts back and checks them,
 as it always did, but it does not write them out again: the cache keeps

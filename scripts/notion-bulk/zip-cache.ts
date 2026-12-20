@@ -6,7 +6,11 @@ import { join } from 'node:path';
 
 import { z } from 'zod/v4';
 
-import { claimLock, saveHarvestCheckpoint } from './checkpoint';
+import {
+  claimLock,
+  saveHarvestCheckpoint,
+  withSqliteGuard,
+} from './checkpoint';
 
 /**
  * The shared cache holds two things a plan would otherwise work out again
@@ -152,23 +156,29 @@ export async function withZipCacheLock<T>(
   cache: ZipCache,
   run: () => Promise<T>
 ) {
-  const path = join(cache.directory, LOCK_FILE);
-  const lock = await claimLock(path, {
-    subject: 'The ZIP cache',
-    taken: 'Another run took the ZIP cache. Try again.',
-  });
-  try {
-    await lock.writeFile(String(process.pid) + '\n');
-    return await run();
-  } finally {
-    try {
-      await lock.close();
-    } finally {
-      await unlink(path).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== 'ENOENT') throw error;
+  return withSqliteGuard(
+    join(cache.directory, 'zip-checks.guard.sqlite'),
+    'The ZIP cache is locked by another migration process.',
+    async () => {
+      const path = join(cache.directory, LOCK_FILE);
+      const lock = await claimLock(path, {
+        subject: 'The ZIP cache',
+        taken: 'Another run took the ZIP cache. Try again.',
       });
+      try {
+        await lock.writeFile(String(process.pid) + '\n');
+        return await run();
+      } finally {
+        try {
+          await lock.close();
+        } finally {
+          await unlink(path).catch((error: NodeJS.ErrnoException) => {
+            if (error.code !== 'ENOENT') throw error;
+          });
+        }
+      }
     }
-  }
+  );
 }
 
 const sourceKey = (path: string) =>

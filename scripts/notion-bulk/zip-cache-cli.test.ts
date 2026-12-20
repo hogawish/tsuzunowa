@@ -9,6 +9,8 @@ import { promisify } from 'node:util';
 
 import Zip from 'adm-zip';
 
+import { meta, putMeta, withCheckpoint } from './checkpoint';
+
 test(
   'a named cache carries the ZIP checks between output directories',
   { timeout: 120000 },
@@ -124,6 +126,42 @@ test(
       (await cli(second.path, 'status')).reusedChecks,
       reused.reusedChecks
     );
+
+    // A released alpha.4 preview has only the old hold with no counts.
+    await withCheckpoint(second.output, async (db) => {
+      db.exec("DELETE FROM meta WHERE name='unverifiedChecks'");
+    });
+    const legacy = await cli(second.path, 'status');
+    assert.equal(legacy.phase, 'preview');
+    assert.deepEqual(legacy.reusedChecks, {
+      format: 1,
+      sourceHash: null,
+      parts: null,
+    });
+    const legacyPlan = await cli(second.path, 'plan', reuse);
+    assert.equal(legacyPlan.phase, 'preview');
+    const legacyReport = JSON.parse(
+      await readFile(join(second.output, 'migration-report.plan.json'), 'utf8')
+    );
+    assert.deepEqual(legacyReport.integrity, {
+      verified: false,
+      skipped: { format: 1, sourceHash: null, parts: null },
+    });
+    await assert.rejects(cli(second.path, 'apply'), /preview-only/);
+
+    // A lone current hold (for example a partially upgraded checkpoint) is
+    // equally effective in status, report and apply.
+    await withCheckpoint(second.output, async (db) => {
+      db.exec("DELETE FROM meta WHERE name='unverifiedZipPlan'");
+      putMeta(db, 'unverifiedChecks', { format: 1, sourceHash: 0, parts: 1 });
+    });
+    assert.equal((await cli(second.path, 'status')).phase, 'preview');
+    await assert.rejects(cli(second.path, 'apply'), /preview-only/);
+    assert.equal((await cli(second.path, 'plan')).phase, 'planned');
+    await withCheckpoint(second.output, async (db) => {
+      assert.equal(meta(db, 'unverifiedZipPlan'), undefined);
+      assert.equal(meta(db, 'unverifiedChecks'), undefined);
+    });
 
     // A plan that makes its own checks is appliable and says so.
     const third = await planConfig(cache);

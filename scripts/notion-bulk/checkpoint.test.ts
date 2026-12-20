@@ -95,6 +95,12 @@ test('a batch that throws leaves the checkpoint as it was', async (t) => {
 test('a plan that reused recorded ZIP checks says so, however it is read', async (t) => {
   await withCheckpoint(await temporaryCheckpoint(t), async (db) => {
     requireVerifiedZipChecks(db);
+    putMeta(db, 'unverifiedZipPlan', true);
+    assert.throws(
+      () => requireVerifiedZipChecks(db),
+      /source hash: unknown, wrapped parts: unknown/
+    );
+    db.exec("DELETE FROM meta WHERE name='unverifiedZipPlan'");
     putMeta(db, 'unverifiedChecks', {
       format: 1,
       sourceHash: 0,
