@@ -5,10 +5,13 @@ import type { LocalRecordNode } from '@colanode/client/types';
 import { FileStatus } from '@colanode/core';
 import { GalleryCover } from '@colanode/ui/components/databases/galleries/gallery-cover';
 
-const state = vi.hoisted(() => ({ files: [] as unknown[] }));
+const state = vi.hoisted(() => ({ files: [] as unknown[], queries: 0 }));
 vi.mock('@tanstack/react-db', () => ({
   eq: vi.fn(),
-  useLiveQuery: () => ({ data: state.files }),
+  useLiveQuery: () => {
+    state.queries++;
+    return { data: state.files };
+  },
 }));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ userId: 'viewer', collections: { nodes: {} } }),
@@ -34,6 +37,7 @@ const file = (id: string) => ({
 
 afterEach(() => {
   state.files = [];
+  state.queries = 0;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -89,6 +93,40 @@ it('does not request images when the preview is disabled', () => {
     <GalleryCover record={record} mode="none" size="small" aspect="contain" />
   );
   expect(executeQuery).not.toHaveBeenCalled();
+  expect(state.queries).toBe(0);
+});
+
+it('skips file metadata and bytes until the card approaches the viewport', async () => {
+  state.files = [file('first')];
+  const executeQuery = vi.fn(async () => ({
+    url: 'https://files.example/first',
+    headers: {},
+  }));
+  const fetch = vi.fn(async () => ({ ok: false }));
+  Object.assign(window, { colanode: { executeQuery } });
+  vi.stubGlobal('fetch', fetch);
+  const rendered = render(
+    <GalleryCover
+      record={record}
+      mode="first-image"
+      size="medium"
+      aspect="cover"
+      active={false}
+    />
+  );
+  expect(state.queries).toBe(0);
+  expect(fetch).not.toHaveBeenCalled();
+  rendered.rerender(
+    <GalleryCover
+      record={record}
+      mode="first-image"
+      size="medium"
+      aspect="cover"
+      active
+    />
+  );
+  await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
+  expect(state.queries).toBeGreaterThan(0);
 });
 
 it('keeps the card readable when a removed image returns an error', async () => {
