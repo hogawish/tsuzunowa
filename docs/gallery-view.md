@@ -14,6 +14,10 @@ For shared databases, explicitly selected, ready image covers are included in th
 shared snapshot. The download endpoint checks that the image remains selected and
 the viewer still has access. Unselected attachments are not disclosed; consequently
 the first-image mode shows no preview in a shared view.
+Shared cards open a read-only record dialog on demand. The dialog uses the
+existing record export read path, which rechecks the shared page, database,
+record ownership, and body-referenced file access. Opening a card loads that
+record's body; scrolling the gallery does not load other record bodies.
 
 Gallery uses `database_view.layout = gallery` in the normal node schema and syncs as
 a node attribute. Existing database records and other views keep their schema and

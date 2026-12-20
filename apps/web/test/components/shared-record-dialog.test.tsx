@@ -1,0 +1,95 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { SharedRecordDialog } from '@colanode/ui/components/databases/shared-record-dialog';
+
+const state = vi.hoisted(() => ({
+  record: {
+    id: 'record',
+    type: 'record',
+    parentId: 'database',
+    databaseId: 'database',
+    name: 'Green card',
+  },
+}));
+vi.mock('@colanode/ui/contexts/database', () => ({
+  useDatabase: () => ({ id: 'database' }),
+}));
+vi.mock('@colanode/ui/contexts/workspace', () => ({
+  useWorkspace: () => ({
+    userId: 'guest',
+    collections: { nodes: { get: () => state.record } },
+  }),
+}));
+vi.mock('@colanode/ui/components/records/record-attributes', () => ({
+  RecordAttributes: () => <p>Read only properties</p>,
+}));
+vi.mock('@colanode/ui/components/records/record-provider', () => ({
+  RecordProvider: ({ children }: { children: React.ReactNode }) => children,
+}));
+vi.mock('@colanode/ui/components/pages/shared-page-document', () => ({
+  SharedPageDocument: ({ content }: { content: unknown }) => (
+    <p>{JSON.stringify(content)}</p>
+  ),
+}));
+
+afterEach(() => {
+  state.record.parentId = 'database';
+  vi.unstubAllGlobals();
+});
+
+it('reads the selected shared record only when opened and shows its body', async () => {
+  const executeMutation = vi.fn(async () => ({
+    success: true,
+    output: {
+      action: 'read-export',
+      snapshot: {
+        kind: 'record',
+        id: 'record',
+        name: 'Green card',
+        content: { type: 'rich_text', blocks: { body: { type: 'paragraph' } } },
+        files: [{ id: 'image', name: 'green.png', subtype: 'image' }],
+        children: [],
+        nextOffset: null,
+      },
+    },
+  }));
+  Object.assign(window, { colanode: { executeMutation } });
+  render(<SharedRecordDialog recordId="record">Open card</SharedRecordDialog>);
+  expect(executeMutation).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole('button', { name: 'Open card' }));
+  expect(await screen.findByText(/paragraph/)).toBeInTheDocument();
+  expect(screen.getByText('Read only properties')).toBeInTheDocument();
+  expect(executeMutation).toHaveBeenCalledWith({
+    type: 'page.share',
+    action: 'read-export',
+    userId: 'guest',
+    pageId: 'record',
+  });
+});
+
+it('does not show a response for another record or an unavailable export', async () => {
+  const executeMutation = vi.fn(async () => ({
+    success: true,
+    output: {
+      action: 'read-export',
+      snapshot: { kind: 'record', id: 'other', content: null },
+    },
+  }));
+  Object.assign(window, { colanode: { executeMutation } });
+  render(<SharedRecordDialog recordId="record">Open card</SharedRecordDialog>);
+  fireEvent.click(screen.getByRole('button', { name: 'Open card' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'This record is unavailable.'
+  );
+  expect(screen.queryByText('Read only properties')).toBeNull();
+});
+
+it('does not request a record outside the current shared database', async () => {
+  state.record.parentId = 'another-database';
+  const executeMutation = vi.fn();
+  Object.assign(window, { colanode: { executeMutation } });
+  render(<SharedRecordDialog recordId="record">Open card</SharedRecordDialog>);
+  await waitFor(() => expect(executeMutation).not.toHaveBeenCalled());
+  expect(screen.queryByRole('button', { name: 'Open card' })).toBeNull();
+});
