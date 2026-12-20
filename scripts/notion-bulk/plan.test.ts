@@ -256,6 +256,78 @@ test('keeps raw column types and destination bindings, including unsupported and
   );
 });
 
+test('a database written inside a page keeps its rows instead of losing them', async () => {
+  // Notion exports a database that lives in a page as
+  // "<block> <blockId>_<name> <databaseId>.csv" and writes its row pages
+  // under "<block>/<name>/". The table in the page carries the block's id,
+  // not the database's, so nothing in the export reads as owning those
+  // rows unless the folded name is read on both sides.
+  const page_ = 'Cuts ' + '1'.repeat(32) + '.html';
+  const block = '2'.repeat(32);
+  const database = '3'.repeat(32);
+  const ids = ['4', '5'].map((char) => char.repeat(32));
+  const titles = ['Shot A', 'Shot B'];
+  const folder = 'Cuts/Untitled/Shots/';
+  const bodies = ids.map(
+    (id, index) => folder + titles[index] + ' ' + id + '.html'
+  );
+  const csv = 'Cuts/Untitled ' + block + '_Shots ' + database + '.csv';
+  const href = (path: string) =>
+    path.split('/').map(encodeURIComponent).join('/');
+  const files: Record<string, string> = {
+    [csv]: 'Name,State\nShot A,Red\nShot B,Blue',
+    [page_]: page(
+      '<p>Notes</p>' +
+        exportedTable(
+          block,
+          'Shots',
+          ['Name', 'State'],
+          ids.map((id, index) => ({
+            id,
+            cells: [
+              '<a href="' +
+                href(bodies[index]!) +
+                '">' +
+                titles[index] +
+                '</a>',
+              index ? 'Blue' : 'Red',
+            ],
+          }))
+        )
+    ),
+  };
+  for (const [index, path] of bodies.entries())
+    files[path] = page('<p>Body ' + index + '</p>');
+  await planZipRows(files, (summary, fetch, body) => {
+    const owner = fetch(csv);
+    assert(owner, 'the CSV should have become a database');
+    assert.equal(attributes(owner).type, 'database');
+    for (const [index, path] of bodies.entries()) {
+      const node = fetch(path);
+      assert(node, path);
+      const attrs = attributes(node);
+      assert.equal(
+        attrs.type,
+        'record',
+        path + ' should be a row of its database'
+      );
+      assert.equal(
+        attrs.parentId,
+        owner.id,
+        path + ' belongs to the database in the page'
+      );
+      assert.equal(index, index);
+    }
+    // One database, its own two rows, and a view of it left in the page:
+    // nothing is copied and nothing is left loose.
+    assert.equal(summary.databases, 1);
+    assert.equal(summary.records, 2);
+    assert.equal(summary.linkedDatabaseViews, 1);
+    assert.deepEqual(summary.unresolvedParents, []);
+    assert.match(body(fetch(page_)!), new RegExp(owner.id));
+  });
+});
+
 test('harvested row IDs place every body and keep ZIP and API column types distinct', async () => {
   const databaseId = 'a'.repeat(32);
   const path = 'Tasks ' + databaseId + '_all.csv';

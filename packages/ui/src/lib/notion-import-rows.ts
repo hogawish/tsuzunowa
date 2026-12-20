@@ -341,6 +341,8 @@ export function folderIndex<T extends Item>(
     const short = shortStem(item.path);
     if (short !== full)
       shortened.set(short, shortened.has(short) ? null : item);
+    const inline = inlineFolderStem(item.path);
+    if (inline) exact.set(inline, exact.has(inline) ? null : item);
   }
   return { exact, shortened };
 }
@@ -349,6 +351,25 @@ function shortStem(path: string) {
   return /\.csv$/i.test(path)
     ? base.replace(/ [a-f\d]{32}(?:_all)?$/i, '')
     : base.replace(/ [a-f\d]{32}$/i, '');
+}
+
+/**
+ * The folder a database written inside a page stores its rows in.
+ *
+ * Notion folds the owning block into such a database's file name, as
+ * "<block> <blockId>_<name> <databaseId>.csv", but writes the row pages
+ * under "<block>/<name>/". Neither the name nor the shortened name is
+ * that folder, so without unfolding it the rows sit in a folder no
+ * database owns and are kept as loose pages.
+ */
+function inlineFolderStem(path: string) {
+  if (!/\.csv$/i.test(path)) return undefined;
+  const base = stem(path).replace(/_all$/i, '');
+  if (!notionId(base)) return undefined;
+  const folded = base.split(/ [a-f\d]{32}_/i);
+  if (folded.length < 2) return undefined;
+  const own = folded.at(-1)!.replace(/ [a-f\d]{32}$/i, '');
+  return [...folded.slice(0, -1), own].join('/');
 }
 
 // Notion may export only the _all CSV while keeping the database ID in
@@ -446,6 +467,10 @@ export function selectRowBodies<T extends Item>(
       csvById.get(databaseId) === table &&
       (!folders.exact.has(alternate) ||
         folders.exact.get(alternate) === database);
+    // A database written inside a page keeps its rows under the unfolded
+    // name, which is neither the file's name nor the shortened one.
+    const unfolded = inlineFolderStem(path);
+    const useUnfolded = !!unfolded && folders.exact.get(unfolded)?.path === path;
     const short = shortStem(path);
     const columns = rows[0]?.values ?? [];
     const bodyColumn = columns.indexOf('Body page');
@@ -509,9 +534,19 @@ export function selectRowBodies<T extends Item>(
       const alternateBodies = useAlternate
         ? folderBodies.get(alternate + '/\0' + name)
         : undefined;
-      const inFolder = alternateBodies
-        ? [...new Set([...direct, ...alternateBodies])]
-        : direct;
+      const unfoldedBodies = useUnfolded
+        ? folderBodies.get(unfolded + '/\0' + name)
+        : undefined;
+      const inFolder =
+        alternateBodies || unfoldedBodies
+          ? [
+              ...new Set([
+                ...direct,
+                ...(alternateBodies ?? []),
+                ...(unfoldedBodies ?? []),
+              ]),
+            ]
+          : direct;
       const folderBody = inFolder.length === 1 ? inFolder[0] : undefined;
       if (inFolder.length > 1 && alternateBodies?.length)
         for (const body of inFolder) contested.add(body);
