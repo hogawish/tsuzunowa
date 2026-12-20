@@ -95,6 +95,10 @@ const configSchema = z.strictObject({
   progressSeconds: z.number().int().min(0).max(3600).default(30),
   // How many attachments are in the air at once. One is the old behaviour.
   uploadConcurrency: z.number().int().min(1).max(16).default(4),
+  // How many batches of nodes or document updates are in the air at once.
+  // One is the old behaviour. The server answers each batch from a Postgres
+  // pool of ten connections, so past about eight this waits on that pool.
+  mutationConcurrency: z.number().int().min(1).max(8).default(4),
   maxEntries: z.number().int().positive().default(100_000),
   maxExpandedBytes: z
     .number()
@@ -742,6 +746,7 @@ async function main() {
               limit ? Number(limit) : undefined,
               deferUploadVerification,
               config.uploadConcurrency,
+              config.mutationConcurrency,
               config.progressSeconds ? announce : undefined,
               config.progressSeconds * 1000
             )

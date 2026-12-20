@@ -194,6 +194,7 @@ test('document updates are batched and retry the same ordered updates', async (t
         Infinity,
         false,
         4,
+        4,
         undefined,
         30_000,
         Date.now,
@@ -281,6 +282,9 @@ test('apply says where it is and how long it waited on the server', async (t) =>
       );
 
     const reports: ApplyProgress[] = [];
+    // One batch at a time: what is read here is the reporting, and batches
+    // that overlap can land inside the same millisecond, which leaves the
+    // estimate below nothing to measure a rate from.
     const operations = await withClient(target, true, (client) =>
       applyPlan(
         db,
@@ -291,6 +295,7 @@ test('apply says where it is and how long it waited on the server', async (t) =>
         undefined,
         false,
         4,
+        1,
         (state) => reports.push(state),
         0
       )
@@ -873,6 +878,7 @@ test('a batch the server could not answer is sent again', async (t) => {
         Infinity,
         false,
         4,
+        4,
         undefined,
         30_000,
         Date.now,
@@ -931,6 +937,7 @@ for (const status of [400, 429]) {
               () => false,
               Infinity,
               false,
+              4,
               4,
               undefined,
               30_000,
@@ -1068,6 +1075,7 @@ test('an attachment cut off mid-flight is resumed, not started over', async (t) 
         Infinity,
         false,
         4,
+        4,
         undefined,
         30_000,
         Date.now,
@@ -1150,4 +1158,479 @@ test('a refusal carries the reason the server gave', async (t) => {
       error.message.includes('email_or_password_incorrect') &&
       error.message.includes('Invalid email or password.')
   );
+});
+
+/**
+ * Serves the mutation endpoint, remembering when each mutation was asked for
+ * and when it was answered, and how many requests were in the air together.
+ * `hold` runs while a request is in flight, so a test can keep several of
+ * them open at once and see what a run does with the slots it has.
+ */
+const mutationFixture = (
+  t: { mock: { method: typeof import('node:test').mock.method } },
+  serve: {
+    hold?: () => Promise<void>;
+    refuse?: ReadonlySet<string>;
+  } = {}
+) => {
+  const workspace = '/client/v1/workspaces/' + target.workspaceId;
+  let clock = 0;
+  const asked = new Map<string, number>();
+  const answered = new Map<string, number>();
+  const accepted = new Set<string>();
+  const requests: string[][] = [];
+  let inFlight = 0;
+  let busiest = 0;
+  // What each request carried, for as long as it was in the air.
+  const open = new Set<string[]>();
+  const overlapped: string[][] = [];
+  t.mock.method(
+    globalThis,
+    'fetch',
+    async (input: URL, options: RequestInit) => {
+      const path = input.pathname;
+      if (path === '/config')
+        return Response.json({ ...config, pathPrefix: null });
+      if (path === workspace + '/')
+        return Response.json({
+          id: target.workspaceId,
+          user: { id: target.userId },
+        });
+      if (path === workspace + '/page-shares/' + target.parentId)
+        return Response.json({ canEdit: true });
+      if (!path.endsWith('/mutations/'))
+        return new Response(null, { status: 204 });
+      const body = JSON.parse(String(options.body)) as {
+        mutations: {
+          id: string;
+          type: string;
+          data: { nodeId?: string; documentId?: string; updateId?: string };
+        }[];
+      };
+      const names = body.mutations.map(
+        (mutation) => mutation.data.nodeId ?? mutation.data.updateId!
+      );
+      // One request may carry several updates of one document, which is as
+      // it should be; what matters is whether two requests share a document.
+      const subjects = [
+        ...new Set(
+          body.mutations.map(
+            (mutation) => mutation.data.documentId ?? mutation.data.nodeId!
+          )
+        ),
+      ];
+      requests.push(names);
+      for (const name of names) if (!asked.has(name)) asked.set(name, clock++);
+      for (const held of open) overlapped.push([...held, ...subjects]);
+      open.add(subjects);
+      inFlight++;
+      busiest = Math.max(busiest, inFlight);
+      try {
+        if (serve.hold) await serve.hold();
+        else await new Promise((go) => setImmediate(go));
+        const results = body.mutations.map((mutation, index) => {
+          const refused = serve.refuse?.has(names[index]!) ?? false;
+          if (!refused) {
+            accepted.add(names[index]!);
+            answered.set(names[index]!, clock++);
+          }
+          return { id: mutation.id, status: refused ? 400 : 200 };
+        });
+        return Response.json({ results });
+      } finally {
+        inFlight--;
+        open.delete(subjects);
+      }
+    }
+  );
+  return {
+    requests,
+    accepted,
+    askedAt: (name: string) => asked.get(name),
+    answeredAt: (name: string) => answered.get(name),
+    busiest: () => busiest,
+    /** Pairs of subjects that were in the air at the same moment. */
+    overlapped: () => overlapped,
+  };
+};
+
+/** Plants `count` pages that all hang off the share being imported into. */
+const plantPages = (
+  db: import('node:sqlite').DatabaseSync,
+  count: number,
+  parentId = target.parentId
+) => {
+  const insert = db.prepare(
+    'INSERT INTO nodes (id,path,parent_id,attrs,created) VALUES (?,?,?,?,0)'
+  );
+  const ids = Array.from({ length: count }, (_, index) => 'node' + index);
+  for (const id of ids)
+    insert.run(
+      id,
+      id + '.html',
+      parentId,
+      JSON.stringify({ type: 'page', name: id, parentId })
+    );
+  return ids;
+};
+
+test('node batches go up side by side, up to the number asked for', async (t) => {
+  const temporary = await withTemporary(t);
+  const waiting: (() => void)[] = [];
+  const fixture = mutationFixture(t, {
+    // Hold every arrival until four are waiting together. A run that sends
+    // one batch at a time never gathers four, so each is let go after a
+    // moment instead and busiest reads 1 rather than the test hanging.
+    hold: () =>
+      new Promise<void>((go) => {
+        waiting.push(go);
+        if (waiting.length >= 4) {
+          for (const release of waiting.splice(0)) release();
+          return;
+        }
+        setTimeout(() => {
+          const index = waiting.indexOf(go);
+          if (index >= 0) waiting.splice(index, 1);
+          go();
+        }, 50);
+      }),
+  });
+
+  await withCheckpoint(temporary, async (db) => {
+    plantPages(db, 20);
+    const reports: ApplyProgress[] = [];
+    const operations = await withClient(target, true, (client) =>
+      applyPlan(
+        db,
+        client,
+        new Map(),
+        2,
+        () => false,
+        undefined,
+        false,
+        4,
+        4,
+        (state) => reports.push(state),
+        0
+      )
+    );
+    assert.equal(operations, 20);
+    assert.equal(fixture.busiest(), 4);
+    // Each slot says where the run is once it has written its batch down, so
+    // the counts only ever climb and the last one is the whole plan.
+    assert.equal(reports.length, 10);
+    assert.deepEqual(
+      reports.map(({ done }) => done),
+      [...reports.map(({ done }) => done)].sort((a, b) => a - b)
+    );
+    assert.deepEqual(reports.at(-1)!.done, reports.at(-1)!.total);
+    const left = db
+      .prepare('SELECT count(*) pending FROM nodes WHERE created=0')
+      .get() as { pending: number };
+    assert.equal(left.pending, 0);
+  });
+});
+
+test('one batch at a time is still available, and still means one', async (t) => {
+  const temporary = await withTemporary(t);
+  const fixture = mutationFixture(t);
+  await withCheckpoint(temporary, async (db) => {
+    plantPages(db, 8);
+    const operations = await withClient(target, true, (client) =>
+      applyPlan(db, client, new Map(), 2, () => false, undefined, false, 4, 1)
+    );
+    assert.equal(operations, 8);
+    assert.equal(fixture.busiest(), 1);
+    assert.deepEqual(fixture.requests.length, 4);
+  });
+});
+
+test('a node is never sent before the server has taken its parent', async (t) => {
+  const temporary = await withTemporary(t);
+  const fixture = mutationFixture(t, {
+    // Long enough that four batches really are in the air together.
+    hold: () => new Promise<void>((go) => setTimeout(go, 10)),
+  });
+
+  const parentOf = new Map<string, string>();
+  await withCheckpoint(temporary, async (db) => {
+    const insert = db.prepare(
+      'INSERT INTO nodes (id,path,parent_id,attrs,created) VALUES (?,?,?,?,0)'
+    );
+    const add = (id: string, parentId: string) => {
+      parentOf.set(id, parentId);
+      insert.run(
+        id,
+        id + '.html',
+        parentId,
+        JSON.stringify({ type: 'page', name: id, parentId })
+      );
+    };
+    // Three generations, written parent first the way the planner writes
+    // them: one root, twelve under it, twelve under the first of those.
+    add('root', target.parentId);
+    for (let index = 0; index < 12; index++) add('child' + index, 'root');
+    for (let index = 0; index < 12; index++)
+      add('grandchild' + index, 'child0');
+
+    const operations = await withClient(target, true, (client) =>
+      applyPlan(db, client, new Map(), 4, () => false, undefined, false, 4, 4)
+    );
+    assert.equal(operations, 25);
+    assert.ok(fixture.busiest() > 1, 'the batches should have overlapped');
+    // The server reads a node's parent to decide whether it may be created,
+    // so the parent has to have been answered before the child is asked for.
+    for (const [id, parentId] of parentOf) {
+      if (parentId === target.parentId) continue;
+      const sent = fixture.askedAt(id)!;
+      const parentTaken = fixture.answeredAt(parentId)!;
+      assert.ok(
+        sent > parentTaken,
+        id + ' was sent before ' + parentId + ' had been taken'
+      );
+    }
+  });
+});
+
+/** Plants `documents` nodes, each already created, with `each` updates waiting. */
+const plantUpdates = (
+  db: import('node:sqlite').DatabaseSync,
+  documents: number,
+  each: number
+) => {
+  const node = db.prepare(
+    'INSERT INTO nodes (id,path,parent_id,attrs,created) VALUES (?,?,?,?,1)'
+  );
+  const update = db.prepare(
+    'INSERT INTO body_updates (node_id,position,payload) VALUES (?,?,?)'
+  );
+  const ids = Array.from({ length: documents }, (_, index) => 'doc' + index);
+  for (const id of ids) {
+    node.run(id, id + '.html', target.parentId, '{"type":"page"}');
+    for (let position = 0; position < each; position++)
+      update.run(
+        id,
+        position,
+        JSON.stringify({
+          type: 'document.update',
+          id: id + '-mutation' + position,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          data: {
+            documentId: id,
+            updateId: id + '-' + position,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            data: 'payload' + position,
+          },
+        })
+      );
+  }
+  return ids;
+};
+
+test('different documents go side by side, one document stays in order', async (t) => {
+  const temporary = await withTemporary(t);
+  const fixture = mutationFixture(t, {
+    hold: () => new Promise<void>((go) => setTimeout(go, 10)),
+  });
+
+  await withCheckpoint(temporary, async (db) => {
+    // Each document needs more than one request at this batch size, so a run
+    // that split a document across slots would be caught by the checks below.
+    const ids = plantUpdates(db, 6, 5);
+    const operations = await withClient(target, true, (client) =>
+      applyPlan(db, client, new Map(), 2, () => false, undefined, false, 4, 4)
+    );
+    assert.equal(operations, 30);
+    assert.ok(fixture.busiest() > 1, 'the documents should have overlapped');
+
+    // A later difference is read against the state the one before it left,
+    // so one document's updates may never be in the air together.
+    for (const together of fixture.overlapped()) {
+      assert.equal(
+        new Set(together).size,
+        together.length,
+        'two requests carried the same document at once'
+      );
+    }
+    // And they were asked for in position order.
+    for (const id of ids) {
+      const asked = Array.from({ length: 5 }, (_, position) =>
+        fixture.askedAt(id + '-' + position)
+      );
+      assert.deepEqual(
+        asked,
+        [...asked].sort((a, b) => a! - b!),
+        id + ' was sent out of order'
+      );
+    }
+    const left = db
+      .prepare('SELECT count(*) pending FROM body_updates WHERE saved=0')
+      .get() as { pending: number };
+    assert.equal(left.pending, 0);
+  });
+});
+
+test('a document longer than a batch is sent by one slot at a time, in order', async (t) => {
+  const temporary = await withTemporary(t);
+  const fixture = mutationFixture(t, {
+    hold: () => new Promise<void>((go) => setTimeout(go, 5)),
+  });
+
+  await withCheckpoint(temporary, async (db) => {
+    // One long document among short ones: the long one goes up by itself, a
+    // batch at a time, while the short ones fill the other slots.
+    plantUpdates(db, 1, 9);
+    const insertNode = db.prepare(
+      'INSERT INTO nodes (id,path,parent_id,attrs,created) VALUES (?,?,?,?,1)'
+    );
+    const insertUpdate = db.prepare(
+      'INSERT INTO body_updates (node_id,position,payload) VALUES (?,?,?)'
+    );
+    for (let index = 0; index < 6; index++) {
+      const id = 'short' + index;
+      insertNode.run(id, id + '.html', target.parentId, '{"type":"page"}');
+      insertUpdate.run(
+        id,
+        0,
+        JSON.stringify({
+          type: 'document.update',
+          id: id + '-mutation0',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          data: {
+            documentId: id,
+            updateId: id + '-0',
+            createdAt: '2026-01-01T00:00:00.000Z',
+            data: 'payload',
+          },
+        })
+      );
+    }
+
+    const operations = await withClient(target, true, (client) =>
+      applyPlan(db, client, new Map(), 2, () => false, undefined, false, 4, 4)
+    );
+    assert.equal(operations, 15);
+    for (const together of fixture.overlapped())
+      assert.equal(new Set(together).size, together.length);
+    const asked = Array.from({ length: 9 }, (_, position) =>
+      fixture.askedAt('doc0-' + position)
+    );
+    assert.deepEqual(
+      asked,
+      [...asked].sort((a, b) => a! - b!),
+      'the long document was sent out of order'
+    );
+  });
+});
+
+test('a refusal in one slot keeps exactly what the other slots saved', async (t) => {
+  const temporary = await withTemporary(t);
+  const fixture = mutationFixture(t, {
+    refuse: new Set(['doc5-0']),
+    hold: () => new Promise<void>((go) => setTimeout(go, 5)),
+  });
+
+  await withCheckpoint(temporary, async (db) => {
+    plantUpdates(db, 12, 1);
+    await assert.rejects(
+      withClient(target, true, (client) =>
+        applyPlan(db, client, new Map(), 2, () => false, undefined, false, 4, 4)
+      ),
+      /Resume with the same checkpoint/
+    );
+    // Whatever the server took is written down, and nothing else is: a resume
+    // asks for exactly the updates that have not been applied.
+    const saved = db
+      .prepare(
+        "SELECT node_id || '-' || position AS name FROM body_updates WHERE saved=1"
+      )
+      .all() as { name: string }[];
+    assert.deepEqual(
+      saved.map((row) => row.name).sort(),
+      [...fixture.accepted].sort()
+    );
+    assert.ok(!fixture.accepted.has('doc5-0'));
+  });
+});
+
+test('a refusal in one slot keeps exactly the nodes the other slots created', async (t) => {
+  const temporary = await withTemporary(t);
+  const fixture = mutationFixture(t, {
+    refuse: new Set(['node9']),
+    hold: () => new Promise<void>((go) => setTimeout(go, 5)),
+  });
+
+  await withCheckpoint(temporary, async (db) => {
+    plantPages(db, 16);
+    await assert.rejects(
+      withClient(target, true, (client) =>
+        applyPlan(db, client, new Map(), 2, () => false, undefined, false, 4, 4)
+      ),
+      /Resume with the same checkpoint/
+    );
+    const created = db
+      .prepare('SELECT id FROM nodes WHERE created=1')
+      .all() as { id: string }[];
+    assert.deepEqual(
+      created.map((row) => row.id).sort(),
+      [...fixture.accepted].sort()
+    );
+  });
+});
+
+test('parallel batches reserve the operation budget and resume where they stopped', async (t) => {
+  const temporary = await withTemporary(t);
+  mutationFixture(t);
+  await withCheckpoint(temporary, async (db) => {
+    plantPages(db, 10);
+    const apply = (limit: number) =>
+      withClient(target, true, (client) =>
+        applyPlan(db, client, new Map(), 2, () => false, limit, false, 4, 4)
+      );
+    // A slot that has taken rows counts against the budget before it
+    // answers, so no run goes past the limit it was given.
+    assert.equal(await apply(4), 4);
+    assert.equal(await apply(4), 4);
+    assert.equal(await apply(10), 2);
+    assert.equal(await apply(10), 0);
+    const left = db
+      .prepare('SELECT count(*) pending FROM nodes WHERE created=0')
+      .get() as { pending: number };
+    assert.equal(left.pending, 0);
+  });
+});
+
+test('parallel split documents respect the operation budget and resume in order', async (t) => {
+  const temporary = await withTemporary(t);
+  const fixture = mutationFixture(t, {
+    hold: () => new Promise<void>((go) => setTimeout(go, 5)),
+  });
+
+  await withCheckpoint(temporary, async (db) => {
+    const ids = plantUpdates(db, 3, 7);
+    const apply = (limit: number) =>
+      withClient(target, true, (client) =>
+        applyPlan(db, client, new Map(), 4, () => false, limit, false, 4, 4)
+      );
+    assert.equal(await apply(1), 1);
+    assert.equal(fixture.accepted.size, 1);
+    assert.equal(await apply(5), 5);
+    assert.equal(fixture.accepted.size, 6);
+    assert.equal(await apply(8), 8);
+    assert.equal(fixture.accepted.size, 14);
+    assert.equal(await apply(100), 7);
+    assert.equal(await apply(100), 0);
+    assert.equal(fixture.accepted.size, 21);
+    for (const together of fixture.overlapped())
+      assert.equal(new Set(together).size, together.length);
+    for (const id of ids) {
+      const asked = Array.from({ length: 7 }, (_, position) =>
+        fixture.askedAt(id + '-' + position)
+      );
+      assert.deepEqual(
+        asked,
+        [...asked].sort((a, b) => a! - b!)
+      );
+    }
+  });
 });

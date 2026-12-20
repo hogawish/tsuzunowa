@@ -181,6 +181,16 @@ By default, up to four attachments are transferred concurrently. Set
 choose a value from 1 to 16 to suit the destination's capacity. The
 operation limit includes uploads already in progress.
 
+Node creation and document updates are also sent four batches at a time, set
+by `"mutationConcurrency"` (1 to 8, default 4); 1 restores the serial
+behaviour. A node is only sent once the server has taken its parent, because
+the server reads a node's parent to decide whether it may be created at all,
+and each document has at most one batch in flight. Its next updates are eligible only after that batch is recorded, preserving position order across retries and pauses.
+The ceiling of 8 comes from the server, which answers each batch from a
+Postgres pool of ten connections. Raising this also multiplies the requests
+per minute the run makes, so check the server's `deviceApi` rate limit before
+raising either concurrency. The operation limit includes batches in progress.
+
 During apply, a transient connection failure or HTTP 408/5xx response can
 retry the same mutation batch or resume an attachment from its recorded
 upload intent and server offset. Rate-limit responses retain the existing
