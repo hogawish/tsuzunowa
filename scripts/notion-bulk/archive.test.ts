@@ -15,7 +15,7 @@ import test from 'node:test';
 
 import Zip from 'adm-zip';
 
-import { fingerprintZip, withArchive } from './archive';
+import { archiveTiming, fingerprintZip, withArchive } from './archive';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
 
@@ -189,4 +189,42 @@ test('an archive changed after its fingerprint was computed is rejected', async 
 
   await assert.rejects(read(source, work), /The ZIP changed/);
   assert.equal(await read(path, work), '<p>BBB</p>');
+});
+
+test('a run says where its archive time went', async (t) => {
+  const work = await mkdtemp(join(tmpdir(), 'tsuzunowa-archive-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const path = await wrappedExport(work);
+  const source = await stat(path);
+
+  const first = archiveTiming();
+  assert.equal(
+    await withArchive(path, work, limits, async () => 'read', first),
+    'read'
+  );
+  assert.equal(first.hash.taken, true);
+  assert.equal(first.hash.bytes, source.size);
+  assert.equal(first.open.entries, 1);
+  // Nothing was there to keep, so the part was written out.
+  assert.equal(first.partsWritten.count, 1);
+  assert.equal(first.partsKept.count, 0);
+
+  const again = archiveTiming();
+  await withArchive(path, work, limits, async () => 'read', again);
+  assert.equal(again.partsKept.count, 1);
+  assert.equal(again.partsWritten.count, 0);
+  assert.equal(again.partsKept.bytes, first.partsWritten.bytes);
+
+  // A fingerprint handed in was taken before the run, so the run does
+  // not claim its time.
+  const given = archiveTiming();
+  await withArchive(
+    await fingerprintZip(path),
+    work,
+    limits,
+    async () => '',
+    given
+  );
+  assert.equal(given.hash.taken, false);
+  assert.equal(given.hash.ms, 0);
 });

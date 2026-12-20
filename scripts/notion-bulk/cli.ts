@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 
 import { z } from 'zod/v4';
 
 import { notionLinkedRepairInputSchema } from '@colanode/core';
 
 import {
+  archiveTiming,
   fingerprintZip,
   withArchive,
   type FingerprintedZip,
@@ -140,6 +142,11 @@ function write(value: unknown) {
 }
 
 async function main() {
+  // Which stage of a plan the hour goes to decides what is worth making
+  // faster. Counts and milliseconds only: no paths, no page text.
+  const runStarted = performance.now();
+  const since = (from: number) => Math.round(performance.now() - from);
+  const timing = archiveTiming();
   const [action, path, ...flags] = process.argv.slice(2);
   const limitFlag = flags.find((flag) => flag.startsWith('--max-operations='));
   const limit = limitFlag?.match(/^--max-operations=([1-9]\d*)$/)?.[1];
@@ -248,7 +255,7 @@ async function main() {
     if (overlap) {
       pendingSource = { path: source, identity: before };
     } else {
-      archiveSource = await fingerprintZip(source, before);
+      archiveSource = await fingerprintZip(source, before, timing);
       options.sha256 = archiveSource.sha256;
     }
   }
@@ -496,10 +503,20 @@ async function main() {
 
     if (action === 'plan') {
       if (summary && !pendingHarvestPlan) {
+        // Nothing was planned here: the archive is never opened, so a
+        // second run on one output says nothing about how long planning
+        // takes.
+        const reported = performance.now();
         await report(summary, 'plan', options.sha256);
         return write({
           phase: 'planned',
           zipSha256: options.sha256,
+          stages: {
+            outcome: 'existing-plan-returned' as const,
+            ...timing,
+            report: { ms: since(reported) },
+            total: { ms: since(runStarted) },
+          },
           ...summary,
         });
       }
@@ -514,6 +531,9 @@ async function main() {
         ? rowsFileSchema.parse(JSON.parse(await readFile(config.rows, 'utf8')))
         : undefined;
       assert(archiveSource, 'Missing ZIP fingerprint.');
+      let firstPlanMs = 0;
+      let harvestMs = 0;
+      let secondPlanMs = 0;
       const token = wantsHarvest ? process.env.NOTION_TOKEN : undefined;
       assert(
         !wantsHarvest || token,
@@ -544,8 +564,11 @@ async function main() {
               config.pairRowsByTitle,
               rows
             );
+          const firstStarted = performance.now();
           const first = summary ?? (await plan(notionParents, notionRows));
+          if (!summary) firstPlanMs = since(firstStarted);
           if (!token) return first;
+          const askedStarted = performance.now();
           // The first pass is what tells Notion which pages and rows to
           // answer for, and its answers change where things are placed,
           // so the plan is built again on top of them. The archive is
@@ -558,19 +581,38 @@ async function main() {
             parents: harvested,
             rows: notionRows,
           });
+          harvestMs = since(askedStarted);
           clearPlan(db);
-          return await plan(
+          const againStarted = performance.now();
+          const again = await plan(
             new Map(Object.entries(asked.parents.parents)),
             asked.rows
           );
-        }
+          secondPlanMs = since(againStarted);
+          return again;
+        },
+        timing
       );
       // Do not expose the first pass (or a cleared/failed replacement) as an
       // applicable plan. Only release the hold after the final plan is saved.
       if (wantsHarvest)
         db.exec("DELETE FROM meta WHERE name='pendingHarvestPlan'");
+      const reported = performance.now();
       await report(result, 'plan', options.sha256);
-      return write({ phase: 'planned', zipSha256: options.sha256, ...result });
+      return write({
+        phase: 'planned',
+        zipSha256: options.sha256,
+        stages: {
+          outcome: summary ? 'resumed-plan' : ('new-plan' as const),
+          ...timing,
+          firstPlan: { ms: firstPlanMs },
+          harvest: { ms: harvestMs },
+          secondPlan: { ms: secondPlanMs },
+          report: { ms: since(reported) },
+          total: { ms: since(runStarted) },
+        },
+        ...result,
+      });
     }
 
     if (action === 'status')
