@@ -15,6 +15,8 @@ export type NotionMigrationInput = {
   | { action: 'sync.settings' }
   | { action: 'sync.settings.update'; settings: NotionSyncSettings }
   | { action: 'sync.target'; databaseId: string }
+  | { action: 'sync.targets'; after?: string }
+  | { action: 'sync.storage'; databaseId: string }
   | { action: 'sync.link'; runId: string }
   | {
       action: 'sync.policy';
@@ -80,6 +82,8 @@ export type NotionMigrationInput = {
 );
 export type NotionMigrationOutput = {
   target?: NotionSyncTarget | null;
+  targets?: NotionSyncTarget[];
+  storage?: { rows: number; bytes: number };
   settings?: NotionSyncSettings;
   enabled?: boolean;
   intervalSeconds?: number;

@@ -16,6 +16,10 @@ export const DatabaseNotionSync = () => {
     [error, setError] = useState(''),
     [expanded, setExpanded] = useState(false);
   const [workspaceEnabled, setWorkspaceEnabled] = useState(true);
+  const [storage, setStorage] = useState<{
+    rows: number;
+    bytes: number;
+  } | null>(null);
   const editable = db.canEdit && !db.isLocked;
   const identity = userId + ':' + db.id;
   const currentIdentity = useRef(identity);
@@ -63,6 +67,7 @@ export const DatabaseNotionSync = () => {
     setSelected('');
     setExpanded(false);
     setError('');
+    setStorage(null);
   }, [identity]);
   useEffect(() => {
     if (!editable) return;
@@ -79,6 +84,7 @@ export const DatabaseNotionSync = () => {
     setError('');
     try {
       const output = await call(action);
+      if (output.storage) setStorage(output.storage);
       if (output.reportUrl) {
         const a = document.createElement('a');
         a.href = output.reportUrl;
@@ -248,6 +254,27 @@ export const DatabaseNotionSync = () => {
             Last complete source window: {target.cursor ?? 'not yet complete'}.
             Run: {target.activeRunId ?? 'none'}
           </p>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={busy}
+            onClick={() =>
+              void act({
+                type: 'notion.migration',
+                userId,
+                action: 'sync.storage',
+                databaseId: db.id,
+              })
+            }
+          >
+            Inspect baseline storage
+          </Button>
+          {storage && (
+            <p>
+              {storage.rows} row bindings · {(storage.bytes / 1024).toFixed(1)}{' '}
+              KiB of entry data (excluding database indexes).
+            </p>
+          )}
           {target.activeRunId && (
             <Button
               size="sm"

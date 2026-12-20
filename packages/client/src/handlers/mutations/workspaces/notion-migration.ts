@@ -27,6 +27,21 @@ export class NotionMigrationHandler extends WorkspaceMutationHandlerBase {
           return await client
             .get(base + '/sync/' + encodeURIComponent(input.databaseId))
             .json();
+        case 'sync.targets':
+          return await client
+            .get(base + '/sync/targets', {
+              searchParams: input.after ? { after: input.after } : {},
+            })
+            .json();
+        case 'sync.storage':
+          return await client
+            .get(
+              base +
+                '/sync/' +
+                encodeURIComponent(input.databaseId) +
+                '/storage'
+            )
+            .json();
         case 'sync.link':
           return await client
             .post(base + '/sync/link', {

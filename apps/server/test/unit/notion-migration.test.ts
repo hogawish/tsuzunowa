@@ -11,6 +11,7 @@ import {
   generateId,
   IdType,
   UserStatus,
+  AccountStatus,
   WorkspaceStatus,
   type WorkspaceRole,
 } from '@colanode/core';
@@ -243,7 +244,8 @@ const api = vi.fn(async (url: string | URL | Request) => {
 });
 
 beforeAll(async () => {
-  await pg.exec(`CREATE TABLE workspaces(id varchar(30) PRIMARY KEY, status integer, kind text);
+  await pg.exec(`CREATE TABLE accounts(id text PRIMARY KEY,status integer);
+    CREATE TABLE workspaces(id varchar(30) PRIMARY KEY, status integer, kind text);
     CREATE TABLE users(id varchar(30) PRIMARY KEY, workspace_id varchar(30), account_id text, email text, status integer, role text);
     CREATE TABLE collaborations(collaborator_id text, node_id text, workspace_id text, role text, group_role text, created_at timestamptz, created_by text, updated_at timestamptz, updated_by text, deleted_at timestamptz, deleted_by text, PRIMARY KEY(collaborator_id,node_id));`);
   await createNodesTable.up!(db);
@@ -251,6 +253,10 @@ beforeAll(async () => {
   await createNodePathsTable.up!(db);
   await createNotionMigrations.up!(db);
   await createNotionSync.up!(db);
+  await db
+    .insertInto('accounts')
+    .values({ id: 'synthetic-account', status: AccountStatus.Active } as never)
+    .execute();
   await db
     .insertInto('workspaces')
     .values({
@@ -348,6 +354,11 @@ afterAll(async () => {
   vi.unstubAllGlobals();
 });
 beforeEach(async () => {
+  await db
+    .updateTable('accounts')
+    .set({ status: AccountStatus.Active })
+    .where('id', '=', 'synthetic-account')
+    .execute();
   mocks.busyMigrationLock = false;
   keyValue = 'KEY-1';
   queryIncomplete = false;
@@ -930,6 +941,89 @@ it('joins the active run even while its worker holds the lease and keeps preview
   ).rejects.toThrow('different sync mode');
   await sync.executeNotionSync(previewId!);
   expect((await migration.loadRun(previewId!)).config.dryRun).toBe(true);
+});
+
+it('stops a background actor whose account was deactivated while workspace membership remains active', async () => {
+  await syncedFixture();
+  keyValue = 'KEY-2';
+  edited = new Date().toISOString();
+  await db
+    .updateTable('accounts')
+    .set({ status: AccountStatus.Pending })
+    .where('id', '=', 'synthetic-account')
+    .execute();
+  api.mockClear();
+  const paused = await nextSync();
+  expect(paused.status).toBe('paused');
+  expect(api).not.toHaveBeenCalled();
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-1',
+  });
+  await db
+    .updateTable('accounts')
+    .set({ status: AccountStatus.Active })
+    .where('id', '=', 'synthetic-account')
+    .execute();
+  const resumed = await nextSync();
+  expect(resumed.id).toBe(paused.id);
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-2',
+  });
+});
+
+it('lets administrators inspect and remove orphaned baselines without deleting other content', async () => {
+  await syncedFixture();
+  role = 'collaborator';
+  expect((await app.inject({ url: base + '/sync/targets' })).statusCode).toBe(
+    403
+  );
+  const editorStorage = await app.inject({
+    url: base + '/sync/' + databaseId + '/storage',
+  });
+  expect(editorStorage.json().storage.rows).toBe(1);
+  expect(editorStorage.json().storage.bytes).toBeGreaterThan(0);
+  expect(editorStorage.body).not.toContain('KEY-1');
+  // The API under test performs no nested transaction. Roll back the synthetic
+  // database deletion and cleanup so the other regression fixtures stay intact.
+  await pg.exec('BEGIN');
+  try {
+    await db.deleteFrom('nodes').where('id', '=', databaseId).execute();
+    expect(
+      (
+        await app.inject({
+          method: 'DELETE',
+          url: base + '/sync/' + databaseId,
+          payload: { confirm: true },
+        })
+      ).statusCode
+    ).toBe(404);
+    role = 'owner';
+    const list = await app.inject({ url: base + '/sync/targets' });
+    expect(
+      list.json().targets.map((t: { databaseId: string }) => t.databaseId)
+    ).toEqual([databaseId]);
+    const inspect = await app.inject({
+      url: base + '/sync/' + databaseId + '/storage',
+    });
+    expect(inspect.json().storage.rows).toBe(1);
+    const count = (await db.selectFrom('nodes').select('id').execute()).length;
+    const removed = await app.inject({
+      method: 'DELETE',
+      url: base + '/sync/' + databaseId,
+      payload: { confirm: true },
+    });
+    expect(removed.statusCode, removed.body).toBe(200);
+    expect(
+      await db.selectFrom('notion_sync_rows').selectAll().execute()
+    ).toHaveLength(0);
+    expect((await db.selectFrom('nodes').select('id').execute()).length).toBe(
+      count
+    );
+  } finally {
+    await pg.exec('ROLLBACK');
+  }
 });
 
 async function preview(approximateViews: string[] = []) {

@@ -32,6 +32,59 @@ export const notionSyncRoutes: FastifyPluginCallbackZod = (app, _, done) => {
   app.get('/settings', { schema: { params } }, async (request) =>
     syncSettings(request.workspace.id)
   );
+  app.get(
+    '/targets',
+    {
+      schema: {
+        params,
+        querystring: z.object({ after: migrationId.optional() }),
+      },
+    },
+    async (request, reply) => {
+      if (!hasWorkspaceRole(request.workspace.user.role, 'admin'))
+        return reply.code(403).send(unavailable);
+      const rows = await database
+        .selectFrom('notion_sync_targets')
+        .selectAll()
+        .where('workspace_id', '=', request.workspace.id)
+        .where('database_id', '>', request.query.after ?? '')
+        .orderBy('database_id')
+        .limit(25)
+        .execute();
+      return {
+        targets: await Promise.all(rows.map(syncTargetSummary)),
+        nextCursor: rows.length === 25 ? rows.at(-1)!.database_id : null,
+      };
+    }
+  );
+  app.get(
+    '/:databaseId/storage',
+    { schema: { params: targetParams } },
+    async (request, reply) => {
+      const t = await loadSyncTarget(request.params.databaseId);
+      if (
+        t.workspace_id !== request.workspace.id ||
+        (!hasWorkspaceRole(request.workspace.user.role, 'admin') &&
+          !(await editableDatabase(request.workspace, t.database_id)))
+      )
+        return reply.code(404).send(unavailable);
+      const stat = await database
+        .selectFrom('notion_sync_rows')
+        .select([
+          sql.raw<string>('count(*)').as('rows'),
+          sql
+            .raw<string>(
+              'coalesce(sum(coalesce(pg_column_size(data),0)+octet_length(source_id)+octet_length(destination_id)),0)'
+            )
+            .as('bytes'),
+        ])
+        .where('database_id', '=', t.database_id)
+        .executeTakeFirstOrThrow();
+      return {
+        storage: { rows: Number(stat.rows), bytes: Number(stat.bytes) },
+      };
+    }
+  );
   app.put(
     '/settings',
     { schema: { params, body: notionSyncSettings } },
@@ -84,6 +137,11 @@ export const notionSyncRoutes: FastifyPluginCallbackZod = (app, _, done) => {
   const targetRoutes: FastifyPluginCallbackZod = (scoped, _, finish) => {
     scoped.addHook('preHandler', async (request, reply) => {
       const id = (request.params as { databaseId: string }).databaseId;
+      if (
+        request.method === 'DELETE' &&
+        hasWorkspaceRole(request.workspace.user.role, 'admin')
+      )
+        return;
       if (!(await editableDatabase(request.workspace, id)))
         return reply.code(404).send(unavailable);
     });
@@ -176,6 +234,11 @@ export const notionSyncRoutes: FastifyPluginCallbackZod = (app, _, done) => {
           return reply.code(404).send(unavailable);
         // Delete only correspondence/checkpoints; never destination content.
         // A running worker observes target removal at the next read/write boundary.
+        await database
+          .updateTable('notion_sync_targets')
+          .set({ policy: 'off', version: sql.raw('version + 1') })
+          .where('database_id', '=', t.database_id)
+          .execute();
         const locked = await withMigrationLock(t.database_id, async () => {
           if (t.active_run_id)
             await database
@@ -195,7 +258,8 @@ export const notionSyncRoutes: FastifyPluginCallbackZod = (app, _, done) => {
         if (!locked)
           return reply.code(409).send({
             code: ApiErrorCode.BadRequest,
-            message: 'Sync is busy. Wait for the current batch and retry.',
+            message:
+              'Sync was stopped. Wait for the current operation, then retry removal.',
           });
         return { deleted: true };
       }

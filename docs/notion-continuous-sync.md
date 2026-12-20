@@ -49,6 +49,7 @@ destination write boundary rechecks current membership, database/row editing
 access, publication/lock state, connection state and policy version. A stopped,
 deleted or replaced connection prevents further reads. People are matched by the
 existing unique-email resolver and matched destination members are rechecked.
+An inactive actor account also stops the run even if Workspace membership remains.
 
 Each managed field has independent source and destination baselines. An unchanged
 source field preserves a local edit. A changed source field updates only an
@@ -95,6 +96,12 @@ setup** deletes its correspondence/baselines, pauses queued work and preserves
 imported content and old reports. Removing the setup is required before choosing
 a different source/connection or rebuilding the baseline. Source deletion never
 causes destination deletion in this increment.
+Workspace admins can page through saved setups, explicitly inspect row counts and
+entry-data size, and remove orphaned baselines after a database is deleted. This
+management permission stops sync and removes server correspondence only; it does
+not grant database editing or access to source content. If a worker is busy,
+removal first stops its policy, then asks the administrator to retry after the
+current operation has ended.
 
 ## Validation and remaining acceptance
 

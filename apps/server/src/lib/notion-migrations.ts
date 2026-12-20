@@ -7,6 +7,7 @@ import {
   generateFractionalIndex,
   IdType,
   UserStatus,
+  AccountStatus,
   WorkspaceStatus,
   notionSourceId,
   type FieldAttributes,
@@ -142,6 +143,7 @@ export async function actorContext(run: Run): Promise<WorkspaceContext> {
   const user = await database
     .selectFrom('users')
     .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
+    .innerJoin('accounts', 'accounts.id', 'users.account_id')
     .select([
       'users.id',
       'users.role',
@@ -152,6 +154,7 @@ export async function actorContext(run: Run): Promise<WorkspaceContext> {
     .where('users.id', '=', run.actor_id)
     .where('users.workspace_id', '=', run.workspace_id)
     .where('users.status', '=', UserStatus.Active)
+    .where('accounts.status', '=', AccountStatus.Active)
     .executeTakeFirst();
   if (!user || user.role === 'none' || user.status !== WorkspaceStatus.Active)
     throw new Error('destination-unavailable');
