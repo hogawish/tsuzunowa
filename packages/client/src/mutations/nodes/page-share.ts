@@ -2,6 +2,7 @@ import type {
   Block,
   DatabaseNode,
   DatabaseViewNode,
+  FileNode,
   FileSubtype,
   RecordNode,
   RichTextContent,
@@ -13,7 +14,7 @@ type SharedChild = NamedItem & { avatar?: string };
 type Placement = Pick<Block, 'id' | 'parentId' | 'index'>;
 export type SharedDatabase = {
   database: DatabaseNode;
-  nodes: (DatabaseViewNode | RecordNode)[];
+  nodes: (DatabaseViewNode | RecordNode | FileNode)[];
   initialViewId?: string;
 };
 export type SharedFile = NamedItem & {

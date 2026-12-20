@@ -15,6 +15,7 @@ export const recordAttributesSchema = z.object({
   databaseId: z.string(),
   name: z.string(),
   avatar: z.string().nullable().optional(),
+  coverFileId: z.string().optional(),
   fields: z.record(z.string(), fieldValueSchema),
 });
 
