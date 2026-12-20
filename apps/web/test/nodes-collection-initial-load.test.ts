@@ -123,4 +123,48 @@ describe('the one read every screen waits for', () => {
     expect(collection.size).toBe(2);
     expect(calls).toBe(1);
   });
+
+  it('retries an error preparing the result before writing any rows', async () => {
+    const broken = {
+      ...node('broken'),
+      get id(): string {
+        throw new Error('failure during initial row apply');
+      },
+    };
+    executeQuery = () =>
+      Promise.resolve(calls === 1 ? [node('s1'), broken] : [node('s1'), node('s2')]);
+    const collection = createNodesCollection('u1');
+
+    await settle(collection);
+
+    expect(collection.size).toBe(2);
+    expect(calls).toBe(2);
+    expect(toasts).toHaveLength(0);
+  });
+
+  it('releases the screen and recovers through one manual retry after apply failures', async () => {
+    const broken = {
+      ...node('broken'),
+      get id(): string {
+        throw new Error('failure during initial row apply');
+      },
+    };
+    executeQuery = () => Promise.resolve([node('s1'), broken]);
+    const collection = createNodesCollection('u1');
+
+    await settle(collection);
+
+    expect(collection.size).toBe(0);
+    expect(calls).toBe(4);
+    expect(toasts).toHaveLength(1);
+
+    executeQuery = () => Promise.resolve([node('s1'), node('s2')]);
+    toasts[0]!.retry!();
+    toasts[0]!.retry!();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(collection.size).toBe(2);
+    expect(calls).toBe(5);
+    expect(toasts).toHaveLength(1);
+  });
 });

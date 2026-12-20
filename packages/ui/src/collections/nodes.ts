@@ -40,16 +40,43 @@ export const createNodesCollection = (userId: string) => {
           known.set(node.id, value);
           return value;
         };
-        const upsert = (node: LocalNode) => {
+        const prepareUpsert = (node: LocalNode, current?: LocalNode) => {
           if (removed.has(node.id)) return;
-          const current = known.get(node.id);
           if (
             current &&
             BigInt(node.localRevision) < BigInt(current.localRevision)
           )
             return;
-          const exists = known.has(node.id);
-          write({ type: exists ? 'update' : 'insert', value: remember(node) });
+          return withRecordActivity(node, current);
+        };
+        const upsert = (node: LocalNode) => {
+          const current = known.get(node.id);
+          const value = prepareUpsert(node, current);
+          if (!value) return;
+          write({ type: current ? 'update' : 'insert', value });
+          known.set(node.id, value);
+        };
+        const applyInitialNodes = (nodes: LocalNode[]) => {
+          // Prepare the whole result before opening a sync transaction. A
+          // failed row must not leave the cache ahead of the collection.
+          const pending = new Map<string, LocalNode>();
+          for (const node of nodes) {
+            const current = pending.get(node.id) ?? known.get(node.id);
+            const value = prepareUpsert(node, current);
+            if (value) pending.set(node.id, value);
+          }
+
+          begin();
+          try {
+            for (const [key, value] of pending) {
+              write({ type: known.has(key) ? 'update' : 'insert', value });
+              known.set(key, value);
+            }
+          } finally {
+            // The sync API has no abort operation. Finalize any successfully
+            // queued writes so a retry can upsert them without duplicating rows.
+            commit();
+          }
         };
         // Until this finishes, nothing reading this collection shows
         // anything, so a read that fails silently leaves the whole screen
@@ -59,11 +86,14 @@ export const createNodesCollection = (userId: string) => {
         // same once the waiting stops.
         let loaded = false;
         let abandoned = false;
+        let loading = false;
         let retryTimer: ReturnType<typeof setTimeout> | undefined;
 
         const loadInitial = async (attempt = 0): Promise<void> => {
-          if (loaded || abandoned) return;
+          if (loaded || abandoned || loading || retryTimer !== undefined)
+            return;
 
+          loading = true;
           try {
             const nodes = await window.colanode.executeQuery({
               type: 'node.list',
@@ -82,20 +112,19 @@ export const createNodesCollection = (userId: string) => {
             // after a retry already delivered one. Either way it is not
             // written twice.
             if (loaded || abandoned) return;
-            loaded = true;
 
-            begin();
-            for (const node of nodes) {
-              upsert(node);
-            }
-            commit();
+            applyInitialNodes(nodes);
             markReady();
+            loaded = true;
           } catch (error) {
             if (loaded || abandoned) return;
 
             if (attempt < INITIAL_LOAD_RETRIES.length) {
               retryTimer = setTimeout(
-                () => void loadInitial(attempt + 1),
+                () => {
+                  retryTimer = undefined;
+                  void loadInitial(attempt + 1);
+                },
                 INITIAL_LOAD_RETRIES[attempt]
               );
               return;
@@ -103,6 +132,8 @@ export const createNodesCollection = (userId: string) => {
 
             reportInitialLoadFailure(error, () => void loadInitial(0));
             markReady();
+          } finally {
+            loading = false;
           }
         };
 
