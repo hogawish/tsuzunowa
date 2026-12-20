@@ -1,0 +1,92 @@
+import { render, waitFor } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import type { LocalRecordNode } from '@colanode/client/types';
+import { FileStatus } from '@colanode/core';
+import { GalleryCover } from '@colanode/ui/components/databases/galleries/gallery-cover';
+
+const state = vi.hoisted(() => ({ files: [] as unknown[] }));
+vi.mock('@tanstack/react-db', () => ({
+  eq: vi.fn(),
+  useLiveQuery: () => ({ data: state.files }),
+}));
+vi.mock('@colanode/ui/contexts/workspace', () => ({
+  useWorkspace: () => ({ userId: 'viewer', collections: { nodes: {} } }),
+}));
+vi.mock('@colanode/ui/contexts/record', () => ({
+  useRecord: () => ({ canEdit: false }),
+}));
+
+const record = {
+  id: 'record',
+  name: 'Sample',
+  coverFileId: 'second',
+} as LocalRecordNode;
+const file = (id: string) => ({
+  id,
+  type: 'file',
+  parentId: record.id,
+  subtype: 'image',
+  status: FileStatus.Ready,
+  createdAt: id === 'first' ? '2026-01-01' : '2026-01-02',
+  name: id + '.png',
+});
+
+afterEach(() => {
+  state.files = [];
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it('downloads only the selected image and releases it when removed', async () => {
+  state.files = [file('first'), file('second')];
+  const executeQuery = vi.fn(async ({ id }) => ({
+    url: 'https://files.example/' + id,
+    headers: {},
+  }));
+  const fetch = vi.fn(async () => ({
+    ok: true,
+    blob: async () => new Blob(['image'], { type: 'image/png' }),
+  }));
+  const createObjectURL = vi.fn(() => 'blob:cover');
+  const revokeObjectURL = vi.fn();
+  Object.assign(window, { colanode: { executeQuery } });
+  vi.stubGlobal('fetch', fetch);
+  Object.defineProperty(URL, 'createObjectURL', {
+    configurable: true,
+    value: createObjectURL,
+  });
+  Object.defineProperty(URL, 'revokeObjectURL', {
+    configurable: true,
+    value: revokeObjectURL,
+  });
+  const rendered = render(
+    <GalleryCover
+      record={record}
+      mode="page-cover"
+      size="medium"
+      aspect="cover"
+    />
+  );
+  await waitFor(() =>
+    expect(rendered.container.querySelector('img')).toHaveAttribute(
+      'src',
+      'blob:cover'
+    )
+  );
+  expect(executeQuery).toHaveBeenCalledTimes(1);
+  expect(executeQuery.mock.calls[0]?.[0]).toMatchObject({ id: 'second' });
+  expect(fetch).toHaveBeenCalledTimes(1);
+  rendered.unmount();
+  expect(revokeObjectURL).toHaveBeenCalledWith('blob:cover');
+});
+
+it('does not request images when the preview is disabled', () => {
+  state.files = [file('first')];
+  const executeQuery = vi.fn();
+  Object.assign(window, { colanode: { executeQuery } });
+  render(
+    <GalleryCover record={record} mode="none" size="small" aspect="contain" />
+  );
+  expect(executeQuery).not.toHaveBeenCalled();
+});
