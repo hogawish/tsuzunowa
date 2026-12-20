@@ -36,9 +36,9 @@ export const GalleryView = ({
 
   return (
     <>
-      <div className="flex flex-row justify-between border-b">
+      <div className="flex flex-wrap justify-between border-b">
         <ViewTabs />
-        <div className="invisible flex items-center justify-end group-hover/database:visible">
+        <div className="flex flex-wrap items-center justify-end">
           <ViewFullscreenButton />
           <GallerySettings view={viewNode} />
           <ViewSortButton />
