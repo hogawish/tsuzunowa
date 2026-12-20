@@ -19,6 +19,7 @@ import {
   NodeCatchUpUpdate,
   nodeCatchUpUpdateLimit,
   nodeCatchUpByteLimit,
+  nodeMetadataSchema,
   UpdateNodeMutationData,
 } from '@colanode/core';
 import { decodeState, encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
@@ -60,6 +61,11 @@ const canWriteNodeAttributes = async (
   workspaceId: string,
   attributes: NodeAttributes
 ): Promise<boolean> => {
+  if (
+    attributes.metadata !== undefined &&
+    !nodeMetadataSchema.safeParse(attributes.metadata).success
+  )
+    return false;
   if (config.chat.enabled) return true;
   if (attributes.type === 'chat' || attributes.type === 'channel') return false;
   if (!('parentId' in attributes) || !attributes.parentId) return true;
@@ -572,12 +578,23 @@ const tryUpdateNodeFromMutation = async (
     ydoc.applyUpdate(nodeUpdate.data);
   }
 
-  const update = decodeState(mutation.data);
+  const previousMetadata = ydoc.getObject<NodeAttributes>().metadata;
+  let update = decodeState(mutation.data);
   ydoc.applyUpdate(update);
 
-  const attributes = ydoc.getObject<NodeAttributes>();
+  let attributes = ydoc.getObject<NodeAttributes>();
   if (!(await canWriteNodeAttributes(workspace.id, attributes))) {
     return { type: 'success', output: MutationStatus.FORBIDDEN };
+  }
+  // Older clients treat unknown fields as plain values or omit them from
+  // editor snapshots. Preserve independent metadata changes during such edits.
+  if (previousMetadata !== undefined && !ydoc.hasRecord('metadata')) {
+    const restored = ydoc.update(getNodeModel(node.type).attributesSchema, {
+      ...attributes,
+      metadata: previousMetadata,
+    });
+    if (restored) update = mergeUpdates([update, restored]);
+    attributes = ydoc.getObject<NodeAttributes>();
   }
   // Parent changes must use the authorized subtree move transaction.
   if (
