@@ -1599,3 +1599,38 @@ test('parallel batches reserve the operation budget and resume where they stoppe
     assert.equal(left.pending, 0);
   });
 });
+
+test('parallel split documents respect the operation budget and resume in order', async (t) => {
+  const temporary = await withTemporary(t);
+  const fixture = mutationFixture(t, {
+    hold: () => new Promise<void>((go) => setTimeout(go, 5)),
+  });
+
+  await withCheckpoint(temporary, async (db) => {
+    const ids = plantUpdates(db, 3, 7);
+    const apply = (limit: number) =>
+      withClient(target, true, (client) =>
+        applyPlan(db, client, new Map(), 4, () => false, limit, false, 4, 4)
+      );
+    assert.equal(await apply(1), 1);
+    assert.equal(fixture.accepted.size, 1);
+    assert.equal(await apply(5), 5);
+    assert.equal(fixture.accepted.size, 6);
+    assert.equal(await apply(8), 8);
+    assert.equal(fixture.accepted.size, 14);
+    assert.equal(await apply(100), 7);
+    assert.equal(await apply(100), 0);
+    assert.equal(fixture.accepted.size, 21);
+    for (const together of fixture.overlapped())
+      assert.equal(new Set(together).size, together.length);
+    for (const id of ids) {
+      const asked = Array.from({ length: 7 }, (_, position) =>
+        fixture.askedAt(id + '-' + position)
+      );
+      assert.deepEqual(
+        asked,
+        [...asked].sort((a, b) => a! - b!)
+      );
+    }
+  });
+});

@@ -174,8 +174,7 @@ Node creation and document updates are also sent four batches at a time, set
 by `"mutationConcurrency"` (1 to 8, default 4); 1 restores the serial
 behaviour. A node is only sent once the server has taken its parent, because
 the server reads a node's parent to decide whether it may be created at all,
-and one document's updates always go up through one slot in position order,
-because each difference is read against the state the one before it left.
+and each document has at most one batch in flight. Its next updates are eligible only after that batch is recorded, preserving position order across retries and pauses.
 The ceiling of 8 comes from the server, which answers each batch from a
 Postgres pool of ten connections. Raising this also multiplies the requests
 per minute the run makes, so check the server's `deviceApi` rate limit before

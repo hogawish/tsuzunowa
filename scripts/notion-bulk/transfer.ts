@@ -761,7 +761,7 @@ type PendingUpdate = {
   row_id: number;
   node_id: string;
   position: number;
-  payload: string;
+  bytes: number;
   path: string;
 };
 
@@ -898,6 +898,13 @@ export async function applyPlan(
     };
   };
   await pool(mutationConcurrency, takeNodes);
+  if (
+    !shouldStop() &&
+    db.prepare('SELECT 1 FROM nodes WHERE created=0 LIMIT 1').get()
+  )
+    throw new Error(
+      'No pending node has a resolved parent. Inspect the checkpoint before resuming.'
+    );
 
   const nextFiles = db.prepare(
     'SELECT * FROM files WHERE hash IS NULL ORDER BY rowid LIMIT ?'
@@ -964,18 +971,15 @@ export async function applyPlan(
     };
   });
 
-  // Updates are batched in rowid order. The server applies a batch in order,
-  // so the positions of one document stay in sequence.
-  //
-  // A document larger than one mutation is planned as a chain of differences:
-  // each one is read against the state the one before it left, so they have
-  // to arrive in position order. The server queues work per document, so two
-  // different documents never collide, but two slots sending one document
-  // would. A slot therefore takes whole documents and nothing else, and sends
-  // a document's updates one after another itself when they do not fit in a
-  // single request.
+  // Claim only a bounded request at a time. A later update for a document
+  // becomes eligible once the current request has been durably recorded.
+  // The active document IDs are excluded in SQLite, so a very long document
+  // cannot prevent independent documents from filling the other slots.
   const readyBodyUpdates = db.prepare(
-    'SELECT u.rowid row_id, u.node_id, u.position, u.payload, n.path FROM body_updates u JOIN nodes n ON n.id=u.node_id WHERE u.saved=0 ORDER BY u.rowid LIMIT ?'
+    'SELECT u.rowid row_id, u.node_id, u.position, length(CAST(u.payload AS BLOB)) bytes, n.path FROM body_updates u JOIN nodes n ON n.id=u.node_id WHERE u.saved=0 AND u.node_id NOT IN (SELECT value FROM json_each(?)) ORDER BY u.rowid LIMIT ?'
+  );
+  const readPayload = db.prepare(
+    'SELECT payload FROM body_updates WHERE rowid=?'
   );
   const markSaved = db.prepare('UPDATE body_updates SET saved=1 WHERE rowid=?');
   const claimedDocuments = new Set<string>();
@@ -987,100 +991,66 @@ export async function applyPlan(
       maxOperations - operations - claimedUpdates
     );
     if (room <= 0) return undefined;
-    // Past what the other slots hold, enough is read for a whole batch here
-    // and some of the next, so a document boundary can be seen: the updates
-    // they took are still saved=0, so they are read and skipped.
+    // Read only sizes/identities until the request fits the byte budget.
     const rows = readyBodyUpdates.all(
-      claimedUpdates + batchSize * 2
+      JSON.stringify([...claimedDocuments]),
+      room
     ) as PendingUpdate[];
-    // A document's updates sit next to each other in rowid order, so a run of
-    // equal node_id is the whole of what is left of that document.
-    const documents: PendingUpdate[][] = [];
-    for (const row of rows) {
-      if (claimedDocuments.has(row.node_id)) continue;
-      const last = documents.at(-1);
-      if (last && last[0]!.node_id === row.node_id) last.push(row);
-      else documents.push([row]);
-    }
-    if (!documents.length) return undefined;
-    const unit: PendingUpdate[] = [];
+    const batch: PendingUpdate[] = [];
+    const mutations: BodyMutation[] = [];
     let bytes = 0;
-    for (const document of documents) {
-      const size = document.reduce(
-        (total, row) => total + Buffer.byteLength(row.payload),
-        0
+    for (const row of rows) {
+      assert(
+        row.bytes <= MUTATION_LIMIT,
+        'An update exceeds the server mutation size: ' + row.path
       );
-      // The first document goes in whole however much of it was read: it is
-      // this slot's alone, and the slot sends it in as many requests in a row
-      // as it needs. What is left of a document too long to read at once
-      // stays pending, and is taken up again once this slot lets it go.
-      if (
-        unit.length &&
-        (unit.length + document.length > room || bytes + size > MUTATION_LIMIT)
-      )
-        break;
-      unit.push(...document);
-      bytes += size;
-      if (unit.length >= room || bytes >= MUTATION_LIMIT) break;
+      if (bytes + row.bytes > MUTATION_LIMIT) break;
+      const { payload } = readPayload.get(row.row_id) as { payload: string };
+      batch.push(row);
+      mutations.push(JSON.parse(payload) as BodyMutation);
+      bytes += row.bytes;
     }
-    if (!unit.length) return undefined;
-    for (const row of unit) claimedDocuments.add(row.node_id);
-    claimedUpdates += unit.length;
+    if (!batch.length) return undefined;
+    for (const row of batch) claimedDocuments.add(row.node_id);
+    claimedUpdates += batch.length;
     return async () => {
       try {
-        for (let index = 0; index < unit.length && !shouldStop(); ) {
-          const batch: PendingUpdate[] = [];
-          const mutations: BodyMutation[] = [];
-          let sending = 0;
-          while (index < unit.length && batch.length < batchSize) {
-            const row = unit[index]!;
-            const size = Buffer.byteLength(row.payload);
-            assert(
-              size <= MUTATION_LIMIT,
-              'An update exceeds the server mutation size: ' + row.path
-            );
-            if (sending + size > MUTATION_LIMIT) break;
-            batch.push(row);
-            mutations.push(JSON.parse(row.payload) as BodyMutation);
-            sending += size;
-            index++;
-          }
-          const results = await attempt(
-            'a batch of document updates',
-            retryDelays,
-            () => client.mutate(mutations),
-            stop
+        const results = await attempt(
+          'a batch of document updates',
+          retryDelays,
+          () => client.mutate(mutations),
+          stop
+        );
+        const refused = results.findIndex(
+          (result) => result.status !== 200 && result.status !== 201
+        );
+        const accepted = refused === -1 ? results.length : refused;
+        commit(db, () => {
+          for (let saved = 0; saved < accepted; saved++)
+            markSaved.run(batch[saved]!.row_id);
+        });
+        operations += accepted;
+        if (refused !== -1) {
+          const row = batch[refused]!;
+          throw new Error(
+            'Could not save update ' +
+              (row.position + 1) +
+              ' for ' +
+              row.path +
+              ' (status ' +
+              results[refused]!.status +
+              '). Resume with the same checkpoint.'
           );
-          const refused = results.findIndex(
-            (result) => result.status !== 200 && result.status !== 201
-          );
-          const accepted = refused === -1 ? results.length : refused;
-          commit(db, () => {
-            for (let saved = 0; saved < accepted; saved++)
-              markSaved.run(batch[saved]!.row_id);
-          });
-          operations += accepted;
-          if (refused !== -1) {
-            const row = batch[refused]!;
-            throw new Error(
-              'Could not save update ' +
-                (row.position + 1) +
-                ' for ' +
-                row.path +
-                ' (status ' +
-                results[refused]!.status +
-                '). Resume with the same checkpoint.'
-            );
-          }
-          report('documents');
         }
+        report('documents');
       } finally {
-        claimedUpdates -= unit.length;
-        for (const row of unit) claimedDocuments.delete(row.node_id);
+        claimedUpdates -= batch.length;
+        for (const row of batch) claimedDocuments.delete(row.node_id);
       }
     };
   };
   await pool(mutationConcurrency, takeUpdates);
+
   return operations;
 }
 
