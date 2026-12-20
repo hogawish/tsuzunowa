@@ -291,6 +291,7 @@ it('shares a single page and its children and attachments until access is remove
   const undoneFile = await addAttachment(childId, 'Undone.txt');
   const recordCover = await addAttachment(recordId, 'Cover.png', true);
   const unselectedRecordFile = await addAttachment(recordId, 'Other.png', true);
+  const nonImageRecordFile = await addAttachment(recordId, 'Document.txt');
   expect(
     await updateNode({
       nodeId: recordId,
@@ -462,6 +463,18 @@ it('shares a single page and its children and attachments until access is remove
   );
   expect((await download(recordCover)).statusCode).toBe(200);
   expect((await download(unselectedRecordFile)).statusCode).toBe(403);
+  expect(
+    await updateNode({
+      nodeId: recordId,
+      workspaceId: workspace.id,
+      userId: admin.id,
+      updater: (current) =>
+        current.type === 'record'
+          ? { ...current, coverFileId: nonImageRecordFile }
+          : null,
+    })
+  ).toBeTruthy();
+  expect((await download(nonImageRecordFile)).statusCode).toBe(403);
   expect(
     await updateNode({
       nodeId: recordId,

@@ -68,41 +68,40 @@ export const GalleryView = ({
                   ref={ref}
                   className="min-h-36 overflow-hidden rounded-md border"
                 >
-                  {inView && (
-                    <RecordProvider record={record} role={role}>
-                      <GalleryCover
-                        record={record}
-                        mode={cover}
-                        size={viewNode.galleryCoverSize ?? 'medium'}
-                        aspect={viewNode.galleryCoverAspect ?? 'cover'}
-                      />
-                      <DatabaseRecordLink
-                        recordId={record.id}
-                        className="block h-full hover:bg-accent"
-                      >
-                        <div className="p-3">
-                          <p className="font-medium break-words">
-                            {record.name || 'Unnamed'}
-                          </p>
-                          {view.fields.length > 0 && (
-                            <div
-                              className={
-                                viewNode.galleryCardLayout === 'compact'
-                                  ? 'mt-2 flex flex-wrap gap-2 text-sm'
-                                  : 'mt-2 flex flex-col gap-1 text-sm'
-                              }
-                            >
-                              {view.fields.map(({ field }) => (
-                                <div key={field.id}>
-                                  <RecordFieldValue field={field} readOnly />
-                                </div>
-                              ))}
-                            </div>
-                          )}
-                        </div>
-                      </DatabaseRecordLink>
-                    </RecordProvider>
-                  )}
+                  <RecordProvider record={record} role={role}>
+                    <GalleryCover
+                      record={record}
+                      mode={cover}
+                      size={viewNode.galleryCoverSize ?? 'medium'}
+                      aspect={viewNode.galleryCoverAspect ?? 'cover'}
+                      active={inView}
+                    />
+                    <DatabaseRecordLink
+                      recordId={record.id}
+                      className="block h-full hover:bg-accent"
+                    >
+                      <div className="p-3">
+                        <p className="font-medium break-words">
+                          {record.name || 'Unnamed'}
+                        </p>
+                        {view.fields.length > 0 && (
+                          <div
+                            className={
+                              viewNode.galleryCardLayout === 'compact'
+                                ? 'mt-2 flex flex-wrap gap-2 text-sm'
+                                : 'mt-2 flex flex-col gap-1 text-sm'
+                            }
+                          >
+                            {view.fields.map(({ field }) => (
+                              <div key={field.id}>
+                                <RecordFieldValue field={field} readOnly />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    </DatabaseRecordLink>
+                  </RecordProvider>
                 </div>
               )}
             </InView>

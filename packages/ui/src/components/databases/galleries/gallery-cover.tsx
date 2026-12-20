@@ -11,9 +11,39 @@ export const GalleryCover = ({
   mode,
   size,
   aspect,
+  active = true,
 }: {
   record: LocalRecordNode;
   mode: 'none' | 'first-image' | 'page-cover';
+  size: 'small' | 'medium' | 'large';
+  aspect: 'contain' | 'cover';
+  active?: boolean;
+}) => {
+  if (mode === 'none') return null;
+  return (
+    <div
+      className={`w-full overflow-hidden bg-muted ${size === 'small' ? 'h-24' : size === 'large' ? 'h-56' : 'h-40'}`}
+    >
+      {active ? (
+        <GalleryCoverQuery
+          record={record}
+          mode={mode}
+          size={size}
+          aspect={aspect}
+        />
+      ) : null}
+    </div>
+  );
+};
+
+const GalleryCoverQuery = ({
+  record,
+  mode,
+  size,
+  aspect,
+}: {
+  record: LocalRecordNode;
+  mode: 'first-image' | 'page-cover';
   size: 'small' | 'medium' | 'large';
   aspect: 'contain' | 'cover';
 }) => {
@@ -111,7 +141,7 @@ const GalleryCoverImage = ({
       controller.abort();
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [file.id, userId]);
+  }, [file.id, file.version, userId]);
   return (
     <div
       className={`w-full overflow-hidden bg-muted ${size === 'small' ? 'h-24' : size === 'large' ? 'h-56' : 'h-40'}`}

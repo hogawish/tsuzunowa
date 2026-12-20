@@ -5,8 +5,8 @@ filter, sort, record editor, creation flow, and access controls. Cards use a res
 grid; narrow screens show fewer columns. Records are paged through the existing query.
 
 The cover source can be none, the first attached image, or an explicitly selected
-record cover. Cards near the viewport mount their preview; those outside it do not
-request file metadata or image bytes. Image downloads use the existing file endpoint,
+record cover. Cards near the viewport mount their preview; those outside it retain their card height and text but do not
+request file metadata or image bytes. Preview mode `none` skips the metadata query. Image downloads use the existing file endpoint,
 and failed or removed images leave the card usable. The card does not fetch record
 body content merely to show a preview.
 
