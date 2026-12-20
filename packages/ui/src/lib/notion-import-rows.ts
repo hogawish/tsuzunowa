@@ -478,6 +478,8 @@ export function selectRowBodies<T extends Item>(
   for (const table of csvTables) {
     const { path, database, rows } = table;
     const full = stem(path);
+    const useDirect =
+      !folders.folded.has(full) || folders.exact.get(full) === database;
     const alternate = notionCsvFolderStem(path);
     const databaseId = notionId(alternate);
     const useAlternate =
@@ -549,7 +551,9 @@ export function selectRowBodies<T extends Item>(
     }
     for (const row of rows.slice(1)) {
       const name = normalized(row.values[0]);
-      const direct = folderBodies.get(full + '/\0' + name) ?? [];
+      const direct = useDirect
+        ? (folderBodies.get(full + '/\0' + name) ?? [])
+        : [];
       const alternateBodies = useAlternate
         ? folderBodies.get(alternate + '/\0' + name)
         : undefined;
