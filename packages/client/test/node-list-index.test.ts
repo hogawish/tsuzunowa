@@ -6,22 +6,29 @@ import { nodesTypeDatabaseIdIndex } from '../src/databases/workspace/migrations/
 import { buildNodeFiltersQuery, buildNodeSortsQuery } from '../src/lib/nodes';
 import { activityNodesSql } from '../src/lib/record-activity';
 
-// The index only earns its keep if the planner actually reaches for it, and
-// that depends on three things staying in step: the expression the filter
-// builder writes, the expression the index stores, and SQLite being able to
-// see through the derived activity table. Each of those can be changed
-// innocently, so the plan itself is what is asserted here.
+// The index only earns its keep if the planner reaches for it, and that
+// depends on three things staying in step: the expression the filter builder
+// writes, the expression the index stores, and SQLite seeing through the
+// derived activity table. Each can be changed innocently, so the plan itself
+// is asserted, and so is the far more important invariant that the index
+// changes which rows are found: it must not.
+//
+// Gathered statistics change the planner's mind about some of these queries,
+// so each case says whether it ran ANALYZE. Nothing in the application does,
+// which is why the no-statistics case is the one held to a plan.
 
-const DATABASES = 50;
-const RECORDS = 5_000;
+const DATABASES = 60;
+const RECORDS = 6_000;
 
-// Mirrors the tables the derived activity table reads, as the workspace
-// migrations create them.
-const build = (withIndex: boolean) => {
+// Follows 00002-create-nodes-table.ts: type and parent_id are stored
+// generated columns over attributes, not columns written directly.
+const build = ({ index, analyze }: { index: boolean; analyze: boolean }) => {
   const db = new DatabaseSync(':memory:');
   db.exec(`
     CREATE TABLE nodes (
-      id TEXT PRIMARY KEY NOT NULL, type TEXT NOT NULL, parent_id TEXT,
+      id TEXT PRIMARY KEY NOT NULL,
+      type TEXT NOT NULL GENERATED ALWAYS AS (json_extract(attributes, '$.type')) STORED,
+      parent_id TEXT GENERATED ALWAYS AS (json_extract(attributes, '$.parentId')) STORED,
       root_id TEXT NOT NULL, local_revision INTEGER NOT NULL,
       server_revision INTEGER NOT NULL, attributes TEXT NOT NULL,
       created_at TEXT NOT NULL, updated_at TEXT, created_by TEXT NOT NULL,
@@ -36,24 +43,26 @@ const build = (withIndex: boolean) => {
       id TEXT PRIMARY KEY, revision INTEGER NOT NULL,
       updated_at TEXT NOT NULL, updated_by TEXT NOT NULL);
   `);
-  if (withIndex) db.exec(nodesTypeDatabaseIdIndex);
+  if (index) db.exec(nodesTypeDatabaseIdIndex);
 
   const insert = db.prepare(
-    `INSERT INTO nodes (id, type, parent_id, root_id, local_revision,
-       server_revision, attributes, created_at, created_by)
-     VALUES (?, ?, ?, 'root', 1, 1, ?, '2026-01-01T00:00:00.000Z', 'user')`
+    `INSERT INTO nodes (id, root_id, local_revision, server_revision,
+       attributes, created_at, created_by)
+     VALUES (?, 'root', 1, 1, ?, '2026-01-01T00:00:00.000Z', 'user')`
   );
   db.exec('BEGIN');
-  insert.run('space', 'space', null, '{"type":"space"}');
+  insert.run('space', JSON.stringify({ type: 'space' }));
+  insert.run('chat', JSON.stringify({ type: 'chat' }));
+  insert.run('channel', JSON.stringify({ type: 'channel', parentId: 'space' }));
   for (let i = 0; i < DATABASES; i++)
-    insert.run('db' + i, 'database', 'space', '{"type":"database"}');
+    insert.run('db' + i, JSON.stringify({ type: 'database', parentId: 'space' }));
   for (let i = 0; i < RECORDS; i++) {
     const parent = 'db' + (i % DATABASES);
-    insert.run('rc' + i, 'record', parent,
-      '{"type":"record","databaseId":"' + parent + '"}');
+    insert.run('rc' + i,
+      JSON.stringify({ type: 'record', parentId: parent, databaseId: parent }));
   }
   db.exec('COMMIT');
-  db.exec('ANALYZE');
+  if (analyze) db.exec('ANALYZE');
   return db;
 };
 
@@ -70,6 +79,35 @@ const planOf = (db: DatabaseSync, sql: string) =>
     .map((row) => row.detail)
     .join(' | ');
 
+// A failing plan is only useful with the version that produced it: the
+// wording of a plan changes between SQLite releases.
+const planReport = (db: DatabaseSync, sql: string) => {
+  const version = (db.prepare('SELECT sqlite_version() AS v').get() as { v: string }).v;
+  return `SQLite ${version}: ${planOf(db, sql)}`;
+};
+
+const idsOf = (db: DatabaseSync, sql: string) =>
+  (db.prepare(sql).all() as { id: string }[]).map((row) => row.id);
+
+const recordsOfDatabase = nodeListSql(
+  [
+    { field: ['type'], operator: 'eq', value: 'record' },
+    { field: ['databaseId'], operator: 'eq', value: 'db7' },
+  ] as never,
+  [{ field: ['id'], direction: 'asc', nulls: 'first' }] as never
+);
+const oneKind = nodeListSql([
+  { field: ['type'], operator: 'eq', value: 'database' },
+] as never);
+// What the sidebar asks for before it is ready.
+const rootKinds = nodeListSql([
+  {
+    field: ['type'],
+    operator: 'in',
+    value: ['space', 'chat', 'database', 'channel'],
+  },
+] as never);
+
 describe('reading nodes by what they are', () => {
   it('stores the expression the filter builder writes', () => {
     const written = buildNodeFiltersQuery([
@@ -82,35 +120,52 @@ describe('reading nodes by what they are', () => {
     );
   });
 
-  it('seeks a database\'s records instead of walking every node', () => {
-    const sql = nodeListSql(
-      [
-        { field: ['type'], operator: 'eq', value: 'record' },
-        { field: ['databaseId'], operator: 'eq', value: 'db7' },
-      ] as never,
-      [{ field: ['id'], direction: 'asc', nulls: 'first' }] as never
-    );
-    const without = build(false);
-    expect(planOf(without, sql)).not.toContain('nodes_type_database_id_index');
-    without.close();
-
-    const withIt = build(true);
-    expect(planOf(withIt, sql)).toContain(
-      'SEARCH raw USING INDEX nodes_type_database_id_index'
-    );
-    expect(withIt.prepare(sql).all()).toHaveLength(RECORDS / DATABASES);
-    withIt.close();
+  it("seeks a database's records on both keys rather than on type alone", () => {
+    const db = build({ index: true, analyze: false });
+    const report = planReport(db, recordsOfDatabase);
+    // Naming the index is not enough: a plan that only narrows by type names
+    // it too. Both keys have to be driving the search.
+    expect(report).toContain('SEARCH raw USING INDEX nodes_type_database_id_index');
+    expect(report).toContain('type=?');
+    expect(report).toContain('<expr>=?');
+    db.close();
   });
 
-  it('seeks one kind of node, which the sidebar asks for a type at a time', () => {
-    const sql = nodeListSql([
-      { field: ['type'], operator: 'eq', value: 'database' },
-    ] as never);
-    const db = build(true);
-    expect(planOf(db, sql)).toContain(
+  it('seeks one kind of node', () => {
+    const db = build({ index: true, analyze: false });
+    expect(planReport(db, oneKind)).toContain(
       'SEARCH raw USING INDEX nodes_type_database_id_index'
     );
-    expect(db.prepare(sql).all()).toHaveLength(DATABASES);
     db.close();
+  });
+
+  it('seeks the kinds the sidebar needs, until statistics are gathered', () => {
+    // An IN over type does reach the index, and that is how the application
+    // runs: it never gathers statistics. Once ANALYZE has run the planner
+    // prefers a scan, so no plan is demanded of that case — only that it
+    // finds the same nodes.
+    const fresh = build({ index: true, analyze: false });
+    expect(planReport(fresh, rootKinds)).toContain(
+      'SEARCH raw USING INDEX nodes_type_database_id_index'
+    );
+    fresh.close();
+  });
+
+  it('finds the same nodes in the same order, indexed or not', () => {
+    const cases = [recordsOfDatabase, oneKind, rootKinds];
+    for (const analyze of [false, true]) {
+      const without = build({ index: false, analyze });
+      const withIt = build({ index: true, analyze });
+      for (const sql of cases) {
+        const before = idsOf(without, sql);
+        expect(before.length).toBeGreaterThan(0);
+        // Sorted where the query names an order, as a set where it does not.
+        const asSet = (ids: string[]) =>
+          sql === recordsOfDatabase ? ids : [...ids].sort();
+        expect(asSet(idsOf(withIt, sql))).toEqual(asSet(before));
+      }
+      without.close();
+      withIt.close();
+    }
   });
 });
