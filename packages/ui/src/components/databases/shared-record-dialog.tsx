@@ -78,7 +78,11 @@ export const SharedRecordDialog = ({
       }}
     >
       <DialogTrigger asChild>
-        <button type="button" className={className}>
+        <button
+          type="button"
+          className={className}
+          data-export-preserve-content
+        >
           {children}
         </button>
       </DialogTrigger>

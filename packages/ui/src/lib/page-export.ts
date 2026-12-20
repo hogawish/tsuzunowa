@@ -174,6 +174,20 @@ export const buildPageExport = async (
     if (node.nodeType === Node.TEXT_NODE)
       return output.createTextNode(node.textContent ?? '');
     if (!(node instanceof HTMLElement)) return null;
+    // Shared record cards are buttons in the live UI. Export their visible
+    // card content, while continuing to omit ordinary action buttons.
+    if (
+      node instanceof HTMLButtonElement &&
+      node.hasAttribute('data-export-preserve-content') &&
+      !node.hasAttribute('data-export-exclude')
+    ) {
+      const content = output.createElement('div');
+      for (const child of Array.from(node.childNodes)) {
+        const result = await clone(child);
+        if (result) content.appendChild(result);
+      }
+      return content;
+    }
     if (
       node.matches(
         '[data-export-exclude], [aria-label="Page title"], script, style, iframe, object, embed, button, select, textarea, [role="button"], [role="menu"], [role="status"]'
