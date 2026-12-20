@@ -51,6 +51,7 @@ import {
 } from '../../packages/ui/src/lib/notion-import-rows';
 import { documentText, type ArchiveFile } from './archive';
 import { putMeta } from './checkpoint';
+import { PLACEHOLDER_PARENT_ID, plannedHref } from './destination';
 import { MUTATION_LIMIT, planDocument } from './document-updates';
 import type { ParentsFile } from './notion-parents';
 import {
@@ -405,8 +406,6 @@ function recordReservations(db: DatabaseSync, plan: PlanSummary) {
 export async function buildPlan(
   db: DatabaseSync,
   archive: ReadonlyMap<string, ArchiveFile>,
-  workspaceId: string,
-  parentId: string,
   rootName: string,
   maxFileBytes?: number,
   notionParents?: ReadonlyMap<string, NotionParent>,
@@ -419,8 +418,6 @@ export async function buildPlan(
       db,
       dom.window.document,
       archive,
-      workspaceId,
-      parentId,
       rootName,
       maxFileBytes,
       notionParents,
@@ -436,8 +433,6 @@ async function planWithDocument(
   db: DatabaseSync,
   document: Document,
   archive: ReadonlyMap<string, ArchiveFile>,
-  workspaceId: string,
-  parentId: string,
   rootName: string,
   maxFileBytes?: number,
   notionParents?: ReadonlyMap<string, NotionParent>,
@@ -1545,7 +1540,7 @@ async function planWithDocument(
             if (mark.type !== 'link' || !href.startsWith('import:')) continue;
             const id = byPath.get(href.slice(7))?.id;
             if (!id) throw new Error('Missing target: ' + href);
-            mark.attrs = { href: '/' + workspaceId + '/' + id };
+            mark.attrs = { href: plannedHref(id) };
             totals.rewrittenLinks++;
           }
           if (block.content) resolveBlocks(block.content);
@@ -1582,7 +1577,13 @@ async function planWithDocument(
 
   db.exec('BEGIN');
   try {
-    add(rootId, '#root', { type: 'page', name: rootName, parentId });
+    // The destination parent, like the workspace a link points into, is
+    // apply's to fill in.
+    add(rootId, '#root', {
+      type: 'page',
+      name: rootName,
+      parentId: PLACEHOLDER_PARENT_ID,
+    });
     if (unresolved.size)
       add(unresolvedId, unresolvedNotionParentPage.path, {
         type: 'page',

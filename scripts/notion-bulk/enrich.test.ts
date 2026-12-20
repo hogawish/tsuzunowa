@@ -87,8 +87,6 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
           buildPlan(
             checkpoint,
             archive,
-            target.workspaceId,
-            target.parentId,
             'Test'
           )
       );

@@ -235,6 +235,17 @@ export function commit(db: DatabaseSync, write: () => void) {
   }
 }
 
+/** Whether this run has written anything to a destination yet. */
+export function hasMigrationWrites(db: DatabaseSync) {
+  return !!db
+    .prepare(
+      `SELECT 1 WHERE EXISTS (SELECT 1 FROM nodes WHERE created=1 OR saved=1)
+       OR EXISTS (SELECT 1 FROM body_updates WHERE saved=1)
+       OR EXISTS (SELECT 1 FROM files WHERE upload_started=1 OR location IS NOT NULL OR hash IS NOT NULL)`
+    )
+    .get();
+}
+
 /**
  * Throw away a plan so another can be built in its place. Every node is
  * given a new identity each time a plan is drawn, so a second plan on top
@@ -244,14 +255,7 @@ export function commit(db: DatabaseSync, write: () => void) {
  */
 export function clearPlan(db: DatabaseSync) {
   commit(db, () => {
-    const written = db
-      .prepare(
-        `SELECT 1 WHERE EXISTS (SELECT 1 FROM nodes WHERE created=1 OR saved=1)
-       OR EXISTS (SELECT 1 FROM body_updates WHERE saved=1)
-       OR EXISTS (SELECT 1 FROM files WHERE upload_started=1 OR location IS NOT NULL OR hash IS NOT NULL)`
-      )
-      .get();
-    if (written)
+    if (hasMigrationWrites(db))
       throw new Error('Cannot replace a plan with existing migration writes.');
     db.exec('DELETE FROM body_updates');
     db.exec('DELETE FROM files');

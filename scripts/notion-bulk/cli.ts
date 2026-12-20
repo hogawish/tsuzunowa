@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import type { DatabaseSync } from 'node:sqlite';
 
 import { z } from 'zod/v4';
 
@@ -16,6 +17,7 @@ import {
 import {
   clearPlan,
   commit,
+  hasMigrationWrites,
   meta,
   putMeta,
   requireCheckedZip,
@@ -23,6 +25,7 @@ import {
   withCheckpoint,
 } from './checkpoint';
 import { deltaSchema, syncDelta } from './delta';
+import { PLACEHOLDER_PARENT_ID } from './destination';
 import { enrichDatabase, enrichmentSchema } from './enrich';
 import { harvestForPlan } from './harvest';
 import { parentsFileSchema } from './notion-parents';
@@ -134,6 +137,16 @@ const configSchema = z.strictObject({
     ])
     .optional(),
 });
+
+/**
+ * Whether this plan leaves the destination to apply. A plan drawn before they
+ * became portable named one while it was being built, and keeps it.
+ */
+function portablePlan(db: DatabaseSync) {
+  return !!db
+    .prepare("SELECT 1 FROM nodes WHERE json_extract(attrs,'$.parentId')=?")
+    .get(PLACEHOLDER_PARENT_ID);
+}
 
 function write(value: unknown) {
   console.log(JSON.stringify(value, null, 2));
@@ -430,10 +443,26 @@ async function main() {
     if (summary || pendingHarvestPlan || action !== 'plan') {
       assert(saved && (summary || pendingHarvestPlan), 'Run plan first.');
       assert.deepEqual(
-        saved.selection,
-        selection,
-        'ZIP selection or destination changed. Use the original configuration.'
+        { ...saved.selection, target: null },
+        { ...selection, target: null },
+        'ZIP selection changed. Use the original configuration.'
       );
+      // A plan describes the export, not where it goes, so a portable one may
+      // be sent anywhere - until a run names a destination. From the first
+      // write on, the rest of that run belongs to the same place; a second
+      // destination gets its own output directory and its own copy of the
+      // plan.
+      const pinned =
+        meta<typeof target>(db, 'destination') ??
+        (!pendingHarvestPlan && portablePlan(db) && !hasMigrationWrites(db)
+          ? undefined
+          : saved.selection.target);
+      if (pinned)
+        assert.deepEqual(
+          target,
+          pinned,
+          'Destination changed. Finish this run where it started, or copy the output directory and apply the copy to the other destination.'
+        );
       if (options.sha256)
         assert.equal(
           options.sha256,
@@ -536,8 +565,6 @@ async function main() {
             buildPlan(
               db,
               archive,
-              target.workspaceId,
-              target.parentId,
               title,
               maxFileBytes,
               parents,
@@ -716,6 +743,7 @@ async function main() {
           ? { ...pendingSource, expectedSha256: saved!.sha256 }
           : archiveSource;
         assert(source, 'Missing ZIP fingerprint.');
+        commit(db, () => putMeta(db, 'destination', target));
         const done = await withArchive(
           source,
           output,

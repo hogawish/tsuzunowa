@@ -19,7 +19,7 @@ import {
   type NodeAttributes,
   type PageExportSnapshot,
 } from '@colanode/core';
-import { YDoc } from '@colanode/crdt';
+import { decodeState, YDoc } from '@colanode/crdt';
 
 import { sha256, type ArchiveFile } from './archive';
 import {
@@ -30,6 +30,7 @@ import {
   type PlannedFile,
   type PlannedNode,
 } from './checkpoint';
+import { bindBodyMutation, bindParentId, bindUpdate } from './destination';
 import { MUTATION_LIMIT } from './document-updates';
 import { NodePhaseTiming } from './node-timing';
 
@@ -118,7 +119,7 @@ class Client {
   rateLimitWaits = 0;
   rateLimitWaitMs = 0;
 
-  constructor(private target: Target) {
+  constructor(readonly target: Target) {
     this.base = '/client/v1/workspaces/' + target.workspaceId;
   }
 
@@ -566,8 +567,14 @@ async function hashResponse(body: ReadableStream<Uint8Array>) {
   }
 }
 
-export function creation(row: PlannedNode): Mutation {
-  const attrs = attributes(row);
+export function creation(row: PlannedNode, parentId: string): Mutation {
+  const planned = attributes(row);
+  // Only the root node carries a placeholder parent: everything else is
+  // already parented inside the plan.
+  const attrs = {
+    ...planned,
+    parentId: bindParentId(planned.parentId, parentId),
+  } as NodeAttributes;
   const doc = new YDoc();
   doc.update(getNodeModel(attrs.type).attributesSchema, attrs);
   const createdAt = new Date().toISOString();
@@ -863,7 +870,7 @@ export async function applyPlan(
     for (const row of rows) {
       if (batch.length >= room) break;
       if (claimedNodes.has(row.id)) continue;
-      const mutation = creation(row);
+      const mutation = creation(row, client.target.parentId);
       const size = Buffer.byteLength(JSON.stringify(mutation));
       assert(
         size <= MUTATION_LIMIT,
@@ -1034,7 +1041,12 @@ export async function applyPlan(
       if (bytes + row.bytes > MUTATION_LIMIT) break;
       const { payload } = readPayload.get(row.row_id) as { payload: string };
       batch.push(row);
-      mutations.push(JSON.parse(payload) as BodyMutation);
+      mutations.push(
+        bindBodyMutation(
+          JSON.parse(payload) as BodyMutation,
+          client.target.workspaceId
+        )
+      );
       bytes += row.bytes;
     }
     if (!batch.length) return undefined;
@@ -1161,7 +1173,11 @@ export async function verifyPlan(
     let expected: YDoc | undefined;
     for (const update of bodyMutations(db, row.id)) {
       expected ??= new YDoc();
-      expected.applyUpdate(update.data.data);
+      // Compare against what apply sent, links bound to this destination
+      // included.
+      expected.applyUpdate(
+        bindUpdate(decodeState(update.data.data), target.workspaceId)
+      );
     }
     if (expected)
       assert.deepEqual(
