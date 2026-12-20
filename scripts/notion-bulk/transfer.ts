@@ -31,6 +31,7 @@ import {
   type PlannedFile,
   type PlannedNode,
 } from './checkpoint';
+import { bindDestination, bindParentId } from './destination';
 import { MUTATION_LIMIT } from './document-updates';
 import { NodePhaseTiming } from './node-timing';
 
@@ -119,7 +120,7 @@ class Client {
   rateLimitWaits = 0;
   rateLimitWaitMs = 0;
 
-  constructor(private target: Target) {
+  constructor(readonly target: Target) {
     this.base = '/client/v1/workspaces/' + target.workspaceId;
   }
 
@@ -567,8 +568,14 @@ async function hashResponse(body: ReadableStream<Uint8Array>) {
   }
 }
 
-export function creation(row: PlannedNode): Mutation {
-  const attrs = attributes(row);
+export function creation(row: PlannedNode, parentId: string): Mutation {
+  const planned = attributes(row);
+  // Only the root node carries a placeholder parent: everything else is
+  // already parented inside the plan.
+  const attrs = {
+    ...planned,
+    parentId: bindParentId(planned.parentId, parentId),
+  } as NodeAttributes;
   const doc = new YDoc();
   doc.update(getNodeModel(attrs.type).attributesSchema, attrs);
   const createdAt = new Date().toISOString();
@@ -786,6 +793,7 @@ export async function applyPlan(
   // Nothing is written from a plan whose ZIP checks were reused. The CLI
   // refuses such a run earlier; this is the gate on the writes themselves.
   requireVerifiedZipChecks(db);
+  bindDestination(db, client.target);
   let operations = 0;
   // One report per phase per interval, read through the connection that is
   // already open: a second connection would block the run it is reporting on.
@@ -867,7 +875,7 @@ export async function applyPlan(
     for (const row of rows) {
       if (batch.length >= room) break;
       if (claimedNodes.has(row.id)) continue;
-      const mutation = creation(row);
+      const mutation = creation(row, client.target.parentId);
       const size = Buffer.byteLength(JSON.stringify(mutation));
       assert(
         size <= MUTATION_LIMIT,
@@ -1165,6 +1173,7 @@ export async function verifyPlan(
     let expected: YDoc | undefined;
     for (const update of bodyMutations(db, row.id)) {
       expected ??= new YDoc();
+      // The bound updates were durably saved before the first write.
       expected.applyUpdate(update.data.data);
     }
     if (expected)

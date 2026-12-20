@@ -119,7 +119,11 @@ and checkpoint after updating the CLI.
 
 The destination requires a page ID. The root of the migration is created
 underneath that page. Confirm the workspace user ID against the actual
-signed-in account.
+signed-in account. New plans can be copied to separate output directories
+before the first apply and applied with different destination settings. Apply
+atomically binds the root parent, internal links and destination to the
+checkpoint before sending any mutations. Resume and repairs use this bound
+destination. Older plans remain bound to their original configuration.
 
 Set `TSUZUNOWA_MIGRATION_EMAIL` and `TSUZUNOWA_MIGRATION_PASSWORD` in a
 private local env file. A pre-existing Tsuzunowa API session can instead be

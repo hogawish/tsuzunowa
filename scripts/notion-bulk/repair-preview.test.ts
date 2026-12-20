@@ -224,6 +224,41 @@ test('reconstructs a projected table from a generic-warning import without using
       readLinkedRepairCandidate(original, anotherTarget, tablePath, binding),
       /Migration destinations differ/
     );
+    const appliedTarget = {
+      ...binding.selection.target,
+      workspaceId: 'applied',
+      parentId: 'applied-root',
+    };
+    await withCheckpoint(original, async (db) => {
+      putMeta(db, 'portableDestination', true);
+      putMeta(db, 'destination', appliedTarget);
+    });
+    await withCheckpoint(proposed, async (db) => {
+      putMeta(db, 'portableDestination', true);
+    });
+    await assert.rejects(
+      readLinkedRepairCandidate(original, proposed, tablePath, binding),
+      /Migration destinations differ/
+    );
+    const actual = await readLinkedRepairCandidate(
+      original,
+      proposed,
+      tablePath,
+      {
+        ...binding,
+        selection: { target: appliedTarget },
+      }
+    );
+    assert.equal(actual.status, 'candidate');
+    assert.equal(actual.workspaceId, appliedTarget.workspaceId);
+    await withCheckpoint(original, async (db) => {
+      db.exec(
+        "DELETE FROM meta WHERE name IN ('portableDestination','destination')"
+      );
+    });
+    await withCheckpoint(proposed, async (db) => {
+      db.exec("DELETE FROM meta WHERE name='portableDestination'");
+    });
     const duplicateFields = join(fixture, 'duplicate-fields');
     await seed(duplicateFields, 'old', binding.selection.target, true);
     await assert.rejects(

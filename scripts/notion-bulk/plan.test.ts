@@ -16,6 +16,7 @@ import {
   withCheckpoint,
   type PlannedNode,
 } from './checkpoint';
+import { plannedHref } from './destination';
 import type { RowsFile } from './notion-rows';
 import { buildPlan, type DatabaseColumnTypes, type NotionParent } from './plan';
 import { creation } from './transfer';
@@ -56,8 +57,6 @@ async function planZipRows(
         const summary = await buildPlan(
           db,
           reverseEntries ? new Map([...archive].reverse()) : archive,
-          'workspaceid',
-          'parentid',
           'Migration',
           undefined,
           notionParents,
@@ -532,8 +531,6 @@ test('a second plan on one checkpoint replaces the first, once it is cleared', a
           buildPlan(
             db,
             archive,
-            'workspaceid',
-            'parentid',
             'Migration',
             undefined,
             parents,
@@ -773,7 +770,7 @@ test('pairs a flat CSV row through its database HTML and retains title-only page
       assert(body(install).includes('Installation notes'));
       assert.equal(attributes(fetch(other)!).type, 'record');
       assert.equal(fetch(other)!.parent_id, fetch('Other.html')!.id);
-      assert(body(fetch('Index.html')!).includes('/workspaceid/' + install.id));
+      assert(body(fetch('Index.html')!).includes(plannedHref(install.id)));
       assert.equal(attributes(guide).type, 'page');
       assert(body(guide).includes('Ordinary page content'));
       assert.equal(attributes(fetch('Reference.html')!).type, 'page');
@@ -825,7 +822,7 @@ test('restores a flat ZIP page tree and leaves ambiguous or circular links as re
       assert.equal(team.parent_id, home.id);
       assert.equal(guide.parent_id, team.id);
       assert.equal(reference.parent_id, unresolved.id);
-      assert(body(team).includes('/workspaceid/' + reference.id));
+      assert(body(team).includes(plannedHref(reference.id)));
       for (const [name, digit] of [
         ['Unclear', '4'],
         ['Loop A', '5'],
@@ -1402,8 +1399,6 @@ test('ZIP parts share one page-ID map and preserve the exported table shape', as
         const summary = await buildPlan(
           db,
           archive,
-          'workspaceid',
-          'parentid',
           'Migration'
         );
         assert.equal(summary.rewrittenLinks, 3);
@@ -1422,8 +1417,8 @@ test('ZIP parts share one page-ID map and preserve the exported table shape', as
         const bBody = new YDoc(
           [...bodyMutations(db, b.id)].map(({ data }) => data.data)
         ).getObject();
-        assert(JSON.stringify(aBody).includes('/workspaceid/' + b.id));
-        assert(JSON.stringify(bBody).includes('/workspaceid/' + a.id));
+        assert(JSON.stringify(aBody).includes(plannedHref(b.id)));
+        assert(JSON.stringify(bBody).includes(plannedHref(a.id)));
         const view = attributes(fetch('Top/Tasks.html#table-view'));
         assert(view.type === 'database_view');
         assert.equal(view.layout, 'table');
@@ -1490,8 +1485,6 @@ test('attachments above the configured limit are listed and kept as text', async
         const summary = await buildPlan(
           db,
           archive,
-          'workspaceid',
-          'parentid',
           'Migration',
           1024
         );
@@ -2318,7 +2311,7 @@ test('keeps nested two-column layouts and a child link in the original column', 
       assert.equal(right?.content?.[0]?.text, 'Right ');
       assert.equal(
         right.content?.[1]?.marks?.[0]?.attrs?.href,
-        '/workspaceid/' + child.id
+        plannedHref(child.id)
       );
     }
   );
@@ -2752,7 +2745,7 @@ test('a database and the view made for it are told apart by what they came from'
     // A CSV-only row without a source identifier must remain unbound.
     assert.equal(attributes(fetch(db + '#row-0')!).metadata, undefined);
     const planned = fetch(db)!;
-    const mutation = creation(planned);
+    const mutation = creation(planned, 'parentid');
     assert.equal(mutation.type, 'node.create');
     if (mutation.type === 'node.create') {
       const doc = new YDoc(mutation.data.data);

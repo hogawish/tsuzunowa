@@ -163,7 +163,7 @@ test(
     );
     await assert.rejects(
       cli(changedTarget, 'plan', ['--harvest']),
-      /ZIP selection or destination changed/
+      /Destination changed\. Finish this run where it started/
     );
     zip.addZipComment('different export');
     await writeFile(source, zip.toBuffer());

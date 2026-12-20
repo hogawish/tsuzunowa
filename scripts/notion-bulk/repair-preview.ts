@@ -15,12 +15,14 @@ import { YDoc } from '@colanode/crdt';
 import {
   attributes,
   bodyMutations,
+  hasMigrationWrites,
   meta,
   requireCheckedZip,
   requireCompletedPlan,
   requireVerifiedZipChecks,
   type PlannedNode,
 } from './checkpoint';
+import { portablePlan } from './destination';
 import type { PlanSummary } from './plan';
 import type { Target } from './transfer';
 import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
@@ -276,10 +278,10 @@ function verifyBindings(
   binding: Binding
 ) {
   verifyBinding(original, binding);
-  verifyBinding(proposed, binding);
+  verifyBinding(proposed, binding, true);
 }
 
-function verifyBinding(db: DatabaseSync, binding: Binding) {
+function verifyBinding(db: DatabaseSync, binding: Binding, proposed = false) {
   requireCheckedZip(db);
   requireCompletedPlan(db);
   requireVerifiedZipChecks(db);
@@ -288,8 +290,16 @@ function verifyBinding(db: DatabaseSync, binding: Binding) {
     saved?.sha256 && saved.sha256 === binding.sha256,
     'ZIP fingerprints differ.'
   );
+  const pinned = meta<Target>(db, 'destination');
+  if (!pinned && portablePlan(db)) {
+    assert(
+      proposed && !hasMigrationWrites(db),
+      'The original plan has not been applied.'
+    );
+    return;
+  }
   assert.deepEqual(
-    saved.selection.target,
+    pinned ?? saved.selection.target,
     binding.selection.target,
     'Migration destinations differ.'
   );
