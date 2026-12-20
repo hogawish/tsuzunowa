@@ -28,6 +28,22 @@ If the original Notion pages are still reachable, run `harvest` after a first
 unresolved archive items and `notion-rows.json` for the databases that may
 own their row bodies. Set `parents` and `rows` to those files' absolute
 paths and run `plan` again with a new empty `output`.
+
+For iterative inspection of a large archive, `plan --reuse-zip-checks`
+can reuse the recorded wrapped-part CRC-32 checks, and with
+`--reuse-zip-checks=all` the recorded source SHA-256 as well, when file
+identity and metadata match. This is an opt-in **preview**: those metadata
+do not prove the bytes are unchanged. Its checkpoint and report are marked
+as requiring a strict plan, and apply, verify, harvest, sync, enrichment
+and repair operations cannot consume it. Set `zipCache` to share those
+records and the extracted parts between output directories; see
+[Reuse the checks made on an unchanged ZIP](#reuse-the-checks-made-on-an-unchanged-zip).
+
+When the preview is ready, run ordinary `plan` (optionally with
+`--harvest`) using the same ZIP, target and output. It verifies the source
+and parts, replaces the preview without existing migration writes, and
+only releases the hold after a complete strict plan. If the replan fails,
+the hold remains. Use the same or a later CLI version for this workflow.
 Harvest retries timeouts, transient HTTP failures and rate limits.
 Harvest writes complete parents periodically and complete databases as
 local JSON checkpoints. Rerun the same harvest to resume after an
@@ -248,9 +264,12 @@ and once more to read each extracted part back and check its CRC-32. On a
 plan, and both answer the same question about the same untouched bytes each
 time a plan is drawn again.
 
-Set `zipCache` to a private directory of its own and the checks, along with
-the parts, are kept there instead of in the run directory. Nothing is
-reused unless a plan asks for it:
+Left to itself, the CLI keeps those records and the parts in the run's own
+output directory, where only another plan into the same directory can find
+them. Set `zipCache` to a private directory of its own and they are kept
+there instead, so a plan in a fresh output directory — which is what a new
+plan uses — finds the parts already written out. Nothing is reused unless
+a plan asks for it:
 
 ```sh
 npm run notion:bulk -w scripts -- plan /absolute/private/location/run.json --reuse-zip-checks
@@ -276,16 +295,17 @@ one another with `zip-checks.lock` while the cache is written, which is the
 only time any of them writes it, and the file is replaced whole, never
 edited in place.
 
-**A plan that reused a check cannot be applied.** Its checkpoint records
-what it skipped and how many of each, and `apply`, `sync` and `enrich`
-refuse to run from it, as do the repair commands; deleting the JSON cache
-does not lift the refusal, because the mark is in the SQLite checkpoint.
-`status`, `plan` and `verify` still work, and the plan report records
-`integrity.verified: false` with the counts. Use such a plan to see what a
-changed configuration would do; to import, draw the plan again into a new
-output directory without the flag. That plan reads the parts back and
-checks them, as it always did, but it does not write them out again: the
-cache keeps them for every plan that follows.
+**A plan drawn with the flag is preview-only, whether or not it found
+anything to reuse.** Its checkpoint records how many checks of each kind it
+took from the cache, and every command that writes refuses it; deleting the
+JSON cache does not lift the refusal, because the mark is in the SQLite
+checkpoint. `status` and `plan` still work, the plan reports
+`integrity.verified: false` with the counts, and `status` and the plan
+return them as `reusedChecks`. Run `plan` again without the flag, into the
+same output directory or a new one, to replace the preview with a plan that
+checked everything itself. That plan reads the parts back and checks them,
+as it always did, but it does not write them out again: the cache keeps
+them for every plan that follows.
 
 ### Overlap the outer ZIP check with node creation
 

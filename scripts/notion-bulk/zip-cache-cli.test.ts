@@ -10,7 +10,7 @@ import { promisify } from 'node:util';
 import Zip from 'adm-zip';
 
 test(
-  'a plan may reuse the shared ZIP checks, and nothing may be written from it',
+  'a named cache carries the ZIP checks between output directories',
   { timeout: 120000 },
   async (t) => {
     const root = await mkdtemp(join(tmpdir(), 'zip-cache-cli-'));
@@ -33,9 +33,10 @@ test(
     };
 
     // Every plan gets an output directory of its own, and none of them
-    // exists before the run that makes it.
+    // exists before the run that makes it. This is what used to fail:
+    // the checks were written into a directory nothing had created yet.
     let plans = 0;
-    const planConfig = async (withCache = true) => {
+    const planConfig = async (zipCache?: string) => {
       const output = join(root, 'plans', 'plan-' + ++plans);
       const path = join(root, 'plan-' + plans + '.json');
       await writeFile(
@@ -44,7 +45,7 @@ test(
           zip: source,
           output,
           target,
-          ...(withCache && { zipCache: cache }),
+          ...(zipCache && { zipCache }),
         })
       );
       return { path, output };
@@ -76,24 +77,28 @@ test(
         ],
         { env: { ...process.env, TSUZUNOWA_MIGRATION_TOKEN: 'fixture' } }
       );
-      return JSON.parse(stdout) as Record<string, unknown>;
+      return JSON.parse(stdout) as Record<string, never>;
     };
 
     const reuse = ['--reuse-zip-checks'];
-    const first = await planConfig();
-    // The first run has nothing to reuse: it makes every check, writes the
-    // parts into the named cache, and stays appliable. This is the run that
-    // used to fail, because the output directory did not exist yet.
-    const planned = await cli(first.path, 'plan', reuse);
-    assert.equal(planned.phase, 'planned');
-    assert.equal(planned.unverifiedChecks, null);
+    const first = await planConfig(cache);
+    const started = await cli(first.path, 'plan', reuse);
+    // Asking makes the plan a preview even when there was nothing to take.
+    assert.equal(started.phase, 'preview');
+    assert.deepEqual(started.reusedChecks, {
+      format: 1,
+      sourceHash: 0,
+      parts: 0,
+    });
     assert.ok(await stat(join(cache, 'zip-checks.json')));
     await assert.rejects(stat(join(first.output, 'zip-parts')));
 
-    const second = await planConfig();
+    const second = await planConfig(cache);
     const reused = await cli(second.path, 'plan', reuse);
-    assert.equal(reused.phase, 'planned');
-    assert.deepEqual(reused.unverifiedChecks, {
+    assert.equal(reused.phase, 'preview');
+    // The default takes the part checks and still hashes the source, so
+    // every plan proves the export itself has not changed.
+    assert.deepEqual(reused.reusedChecks, {
       format: 1,
       sourceHash: 0,
       parts: 1,
@@ -108,27 +113,38 @@ test(
 
     // Reading the plan is allowed; writing from it is not.
     const status = await cli(second.path, 'status');
-    assert.deepEqual(status.unverifiedChecks, reused.unverifiedChecks);
-    const refused = /reused recorded ZIP checks/;
-    await assert.rejects(cli(second.path, 'apply'), refused);
+    assert.equal(status.phase, 'preview');
+    assert.deepEqual(status.reusedChecks, reused.reusedChecks);
+    await assert.rejects(cli(second.path, 'apply'), /preview-only/);
     // The mark lives in the checkpoint, so losing the JSON cache does not
     // turn an unverified plan back into an appliable one.
     await rm(join(cache, 'zip-checks.json'));
-    await assert.rejects(cli(second.path, 'apply'), refused);
+    await assert.rejects(cli(second.path, 'apply'), /preview-only/);
     assert.deepEqual(
-      (await cli(second.path, 'status')).unverifiedChecks,
-      reused.unverifiedChecks
+      (await cli(second.path, 'status')).reusedChecks,
+      reused.reusedChecks
     );
 
-    // A plan that makes its own checks is appliable, cache or no cache.
-    const third = await planConfig();
-    assert.equal((await cli(third.path, 'plan')).unverifiedChecks, null);
-    const fourth = await planConfig(false);
-    assert.equal((await cli(fourth.path, 'plan')).unverifiedChecks, null);
-    await assert.rejects(
-      cli(fourth.path, 'plan', reuse),
-      /--reuse-zip-checks needs zipCache/
-    );
+    // A plan that makes its own checks is appliable and says so.
+    const third = await planConfig(cache);
+    const strict = await cli(third.path, 'plan');
+    assert.equal(strict.phase, 'planned');
+    assert.equal(strict.reusedChecks, undefined);
+    const strictReport = JSON.parse(
+      await readFile(join(third.output, 'migration-report.plan.json'), 'utf8')
+    ) as { integrity: unknown };
+    assert.deepEqual(strictReport.integrity, { verified: true });
+
+    // Without a named cache the checks stay in the run's own directory, so
+    // a plan in a new output directory has nothing to take.
+    const alone = await planConfig();
+    const lonely = await cli(alone.path, 'plan', reuse);
+    assert.deepEqual(lonely.reusedChecks, {
+      format: 1,
+      sourceHash: 0,
+      parts: 0,
+    });
+    assert.ok(await stat(join(alone.output, 'zip-checks.json')));
     await assert.rejects(
       cli(third.path, 'apply', reuse),
       /Usage: npm run notion:bulk/

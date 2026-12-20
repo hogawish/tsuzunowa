@@ -288,6 +288,10 @@ export function requireCompletedPlan(db: DatabaseSync) {
     throw new Error(
       'Plan with harvest is incomplete. Resume plan --harvest with the same ZIP, configuration and output.'
     );
+  if (meta(db, 'unverifiedZipPlan'))
+    throw new Error(
+      'The ZIP plan reused integrity checks and is preview-only. Run plan without --reuse-zip-checks before applying or preparing repairs.'
+    );
 }
 
 export function meta<T>(db: DatabaseSync, name: string): T | undefined {
@@ -302,7 +306,10 @@ export function putMeta(db: DatabaseSync, name: string, value: unknown) {
   );
 }
 
-/** What a plan skipped, as its checkpoint records it. null means unknown. */
+/**
+ * What a plan took from the ZIP cache rather than checking itself, as its
+ * checkpoint records it. null means the run stopped before it knew.
+ */
 export type SkippedZipChecks = {
   format: number;
   sourceHash: number | null;
@@ -313,19 +320,19 @@ const skippedCount = (value: number | null) =>
   value === null ? 'unknown' : String(value);
 
 /**
- * A plan built on reused checks may be read and compared, never written
- * from. The mark lives in the checkpoint, so removing the JSON cache does
- * not turn such a plan back into an applicable one.
+ * A preview-only plan may be read and compared, never written from. The
+ * mark lives in the checkpoint, so removing the JSON cache does not turn
+ * such a plan back into an applicable one.
  */
 export function requireVerifiedZipChecks(db: DatabaseSync) {
   const skipped = meta<SkippedZipChecks>(db, 'unverifiedChecks');
   if (!skipped) return;
   throw new Error(
-    'This plan reused recorded ZIP checks instead of making them (source hash: ' +
+    'This plan was drawn with --reuse-zip-checks and is preview-only. Checks taken from the cache instead of made — source hash: ' +
       skippedCount(skipped.sourceHash) +
       ', wrapped parts: ' +
       skippedCount(skipped.parts) +
-      '). It can be inspected with status, and compared, but nothing may be written from it. Plan again into a new output directory without --reuse-zip-checks.'
+      '. Run plan without --reuse-zip-checks before applying or preparing repairs.'
   );
 }
 

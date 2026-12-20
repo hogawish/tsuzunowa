@@ -2,12 +2,14 @@ import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
+import { performance } from 'node:perf_hooks';
 
 import { z } from 'zod/v4';
 
 import { notionLinkedRepairInputSchema } from '@colanode/core';
 
 import {
+  archiveTiming,
   fingerprintZip,
   withArchive,
   type FingerprintedZip,
@@ -20,9 +22,8 @@ import {
   putMeta,
   requireCheckedZip,
   requireCompletedPlan,
-  requireVerifiedZipChecks,
-  withCheckpoint,
   type SkippedZipChecks,
+  withCheckpoint,
 } from './checkpoint';
 import { deltaSchema, syncDelta } from './delta';
 import { enrichDatabase, enrichmentSchema } from './enrich';
@@ -95,10 +96,10 @@ const configSchema = z.strictObject({
   zip: z.string().refine(isAbsolute),
   output: z.string().refine(isAbsolute),
   // Where the checks made on the ZIP, and the parts taken out of a wrapped
-  // export, are kept. It is shared between plans on purpose, so name it
-  // somewhere of its own, never inside an output directory: every plan gets
-  // a fresh output directory, and these are far too large to write out
-  // again for each of them.
+  // export, are kept. Name a private directory of its own, outside every
+  // output directory: each plan gets a fresh output directory, and these
+  // are far too large to write out again for each of them. Left out, they
+  // stay in the run's own output directory, as they always did.
   zipCache: z.string().refine(isAbsolute).optional(),
   title: z.string().trim().min(1).max(200).default('Notion import'),
   target: targetSchema,
@@ -149,6 +150,11 @@ function write(value: unknown) {
 }
 
 async function main() {
+  // Which stage of a plan the hour goes to decides what is worth making
+  // faster. Counts and milliseconds only: no paths, no page text.
+  const runStarted = performance.now();
+  const since = (from: number) => Math.round(performance.now() - from);
+  const timing = archiveTiming();
   const [action, path, ...flags] = process.argv.slice(2);
   const limitFlag = flags.find((flag) => flag.startsWith('--max-operations='));
   const limit = limitFlag?.match(/^--max-operations=([1-9]\d*)$/)?.[1];
@@ -157,11 +163,14 @@ async function main() {
   // says which pages and rows Notion still has to answer for. Asking
   // while the archive is still open spares a second reading of it.
   const harvestFlag = '--harvest';
-  // Hashing the source and reading every extracted part back ask the same
+  // Hashing the source and reading every cached part back ask the same
   // question of the same untouched bytes on every replanning run, and
-  // together they are most of a plan's hour. A plan may be told to take the
-  // shared cache's word for them instead; what it skipped is recorded, and
-  // nothing may be written from such a plan.
+  // together they are most of a plan's hour. Reusing their answers trusts
+  // what the file system reports about the files, so it is asked for, and
+  // the plan it produces is a preview that nothing may be written from.
+  // By default only the part checks are reused, so every plan still hashes
+  // the source and proves the export itself has not changed; =all gives up
+  // that proof as well.
   const reuseFlag = flags.find((flag) => flag.startsWith('--reuse-zip-checks'));
   const reuseScope =
     reuseFlag === '--reuse-zip-checks' ||
@@ -170,6 +179,7 @@ async function main() {
       : reuseFlag === '--reuse-zip-checks=all'
         ? 'all'
         : undefined;
+  const reuseZipChecks = !!reuseScope;
   const deferUploadVerification = flags.includes(deferFlag);
   const overlap = flags.includes('--overlap-zip-hash');
   const recover = flags.includes('--confirm-zip-recovery');
@@ -263,34 +273,15 @@ async function main() {
     maxFileBytes: maxFileBytes ?? null,
   };
   const options = { selection, sha256: '' };
-  assert(
-    !reuseScope || config.zipCache,
-    '--reuse-zip-checks needs zipCache in the run configuration: a plan can only reuse checks that were recorded somewhere shared.'
-  );
   let archiveSource: FingerprintedZip | undefined;
   let pendingSource: Omit<PendingZip, 'expectedSha256'> | undefined;
   let cache: ZipCache | undefined;
-  if (action === 'plan' || action === 'apply' || repairAction) {
+  if (repairAction) {
     const source = await realpath(zip);
     const before = await stat(source);
     assert(before.isFile(), 'ZIP must be a regular file.');
-    // The cache directory is named in the configuration and is not inside
-    // the output directory, which does not exist yet for a new plan.
-    if (config.zipCache)
-      cache = await openZipCache(config.zipCache, {
-        sourceHash: reuseScope === 'all',
-        parts: !!reuseScope,
-      });
-    // Reading the archive end to end takes a quarter of an hour on a large
-    // export. A destination that will not let us in should be found out
-    // before that wait, not after it.
-    if (action === 'apply') await withClient(target, true, async () => {});
-    if (overlap) {
-      pendingSource = { path: source, identity: before };
-    } else {
-      archiveSource = await fingerprintZip(source, before, cache);
-      options.sha256 = archiveSource.sha256;
-    }
+    archiveSource = await fingerprintZip(source, before);
+    options.sha256 = archiveSource.sha256;
   }
 
   if (repairAction) {
@@ -444,16 +435,8 @@ async function main() {
     const pendingZipCheck = meta<string>(db, 'pendingZipCheck');
     if (recover) assert(pendingZipCheck, 'No ZIP check requires recovery.');
     else if (action !== 'status') requireCheckedZip(db);
-    // A plan whose checks were reused can be looked at and compared. Every
-    // path that writes, to the destination or to Notion, stops here.
-    const dryRun = flags.includes('--dry-run');
-    if (
-      action === 'apply' ||
-      (['sync', 'enrich'].includes(action ?? '') && !dryRun)
-    )
-      requireVerifiedZipChecks(db);
-    const skippedChecks = () => meta<SkippedZipChecks>(db, 'unverifiedChecks');
-    const pendingHarvestPlan = meta<boolean>(db, 'pendingHarvestPlan') === true;
+    let pendingHarvestPlan = meta<boolean>(db, 'pendingHarvestPlan') === true;
+    const previewPlan = meta<boolean>(db, 'unverifiedZipPlan') === true;
     const wantsHarvest = flags.includes(harvestFlag);
     if (
       pendingHarvestPlan &&
@@ -461,8 +444,10 @@ async function main() {
       !(action === 'plan' && wantsHarvest)
     )
       requireCompletedPlan(db);
+    if (previewPlan && action !== 'plan' && action !== 'status')
+      requireCompletedPlan(db);
     const originalSummary = meta<PlanSummary>(db, 'summary');
-    const summary = originalSummary && {
+    let summary = originalSummary && {
       ...originalSummary,
       largeDocuments: originalSummary.largeDocuments ?? [],
       oversizedFiles: originalSummary.oversizedFiles ?? [],
@@ -475,21 +460,68 @@ async function main() {
       unresolvedParents: originalSummary.unresolvedParents ?? [],
       blockedDocuments: originalSummary.blockedDocuments ?? 0,
     };
+    // Cache receipts and the plan which consumes them are protected by
+    // the same checkpoint lock. An existing verified plan stays verified.
+    const useReuse =
+      action === 'plan' &&
+      reuseZipChecks &&
+      (previewPlan || (!summary && !pendingHarvestPlan));
+    const replacePreview = action === 'plan' && previewPlan && !reuseZipChecks;
+    if (action === 'plan' || action === 'apply') {
+      const source = await realpath(zip);
+      const before = await stat(source);
+      assert(before.isFile(), 'ZIP must be a regular file.');
+      // Check the destination before spending time hashing a large export,
+      // but reject a preview before either network access or hashing.
+      if (action === 'apply') await withClient(target, true, async () => {});
+      // The checks and the parts live wherever the configuration says, and
+      // in the run's own directory when it says nothing. Only a plan that
+      // asked may take an answer from there instead of making it.
+      cache = await openZipCache(config.zipCache ?? output, {
+        sourceHash: useReuse && reuseScope === 'all',
+        parts: useReuse,
+      });
+      if (overlap) pendingSource = { path: source, identity: before };
+      else {
+        archiveSource = await fingerprintZip(
+          source,
+          before,
+          cache,
+          action === 'plan' ? timing : undefined
+        );
+        options.sha256 = archiveSource.sha256;
+      }
+    }
     const saved = meta<typeof options>(db, 'binding');
-    if (summary || pendingHarvestPlan || action !== 'plan') {
-      assert(saved && (summary || pendingHarvestPlan), 'Run plan first.');
+    if (summary || pendingHarvestPlan || previewPlan || action !== 'plan') {
+      assert(
+        saved && (summary || pendingHarvestPlan || previewPlan),
+        'Run plan first.'
+      );
       assert.deepEqual(
         saved.selection,
         selection,
         'ZIP selection or destination changed. Use the original configuration.'
       );
-      if (options.sha256)
+      if (options.sha256 && !replacePreview)
         assert.equal(
           options.sha256,
           saved.sha256,
           'The ZIP changed since planning.'
         );
     }
+    if (action === 'status' && previewPlan)
+      return write({
+        phase: 'preview',
+        requiresStrictPlan: true,
+        reusedChecks: meta<SkippedZipChecks>(db, 'unverifiedChecks') ?? null,
+        ...(pendingHarvestPlan && { pendingHarvestPlan: true }),
+        pendingZipCheck,
+        ...(summary && { rootId: summary.rootId }),
+        ...progress(db),
+        complete: false,
+        verification: null,
+      });
     if (summary && !pendingHarvestPlan)
       assert(
         db.prepare('SELECT 1 FROM nodes WHERE id=?').get(summary.rootId),
@@ -500,7 +532,6 @@ async function main() {
         phase: 'planning',
         pendingHarvestPlan: true,
         pendingZipCheck,
-        unverifiedChecks: skippedChecks() ?? null,
         ...progress(db),
         complete: false,
         verification: null,
@@ -511,16 +542,19 @@ async function main() {
       phase: 'plan' | 'verify',
       sha256: string
     ) => {
-      const skipped = skippedChecks();
+      const skippedChecks = meta<SkippedZipChecks>(db, 'unverifiedChecks');
       return writeMigrationReport(output, {
         // A report that names no skipped check was written from a plan that
         // made every one of them itself.
-        integrity: { verified: !skipped, ...(skipped && { skipped }) },
+        integrity: {
+          verified: !skippedChecks,
+          ...(skippedChecks && { skipped: skippedChecks }),
+        },
         phase,
         status:
           phase === 'verify'
             ? 'verified'
-            : plan.blockedDocuments
+            : plan.blockedDocuments || meta(db, 'unverifiedZipPlan')
               ? 'blocked'
               : 'planned',
         mode: 'zip',
@@ -545,17 +579,46 @@ async function main() {
           notionApi: plan.notionBoundRows ?? 0,
           title: plan.titlePairedRows ?? 0,
         },
-        differences: planDifferences(plan),
+        differences: [
+          ...planDifferences(plan),
+          ...(meta(db, 'unverifiedZipPlan')
+            ? [
+                {
+                  code: 'zip-plan-preview',
+                  message:
+                    'Run plan without --reuse-zip-checks before applying this preview.',
+                },
+              ]
+            : []),
+        ],
       });
     };
 
     if (action === 'plan') {
+      if (replacePreview) {
+        // A strict replan must read the real archive again and replace
+        // every preview-derived node. Keep the hold until it completes.
+        clearPlan(db);
+        db.exec("DELETE FROM meta WHERE name='pendingHarvestPlan'");
+        pendingHarvestPlan = false;
+        summary = undefined;
+      }
       if (summary && !pendingHarvestPlan) {
+        // Nothing was planned here: the archive is never opened, so a
+        // second run on one output says nothing about how long planning
+        // takes.
+        const reported = performance.now();
         await report(summary, 'plan', options.sha256);
         return write({
-          phase: 'planned',
+          phase: previewPlan ? 'preview' : 'planned',
+          ...(previewPlan && { requiresStrictPlan: true }),
           zipSha256: options.sha256,
-          unverifiedChecks: skippedChecks() ?? null,
+          stages: {
+            outcome: 'existing-plan-returned' as const,
+            ...timing,
+            report: { ms: since(reported) },
+            total: { ms: since(runStarted) },
+          },
           ...summary,
         });
       }
@@ -570,6 +633,9 @@ async function main() {
         ? rowsFileSchema.parse(JSON.parse(await readFile(config.rows, 'utf8')))
         : undefined;
       assert(archiveSource, 'Missing ZIP fingerprint.');
+      let firstPlanMs = 0;
+      let harvestMs = 0;
+      let secondPlanMs = 0;
       const token = wantsHarvest ? process.env.NOTION_TOKEN : undefined;
       assert(
         !wantsHarvest || token,
@@ -578,12 +644,13 @@ async function main() {
       if (!pendingHarvestPlan)
         commit(db, () => {
           putMeta(db, 'binding', options);
+          if (useReuse) putMeta(db, 'unverifiedZipPlan', true);
           if (wantsHarvest) putMeta(db, 'pendingHarvestPlan', true);
         });
       // Say the checks were skipped before any of them is, and take it back
       // only once the run knows exactly which ones it skipped. A plan that
       // is interrupted here stays marked.
-      if (reuseScope)
+      if (useReuse)
         commit(db, () =>
           putMeta(db, 'unverifiedChecks', {
             format: 1,
@@ -611,8 +678,11 @@ async function main() {
               config.pairRowsByTitle,
               rows
             );
+          const firstStarted = performance.now();
           const first = summary ?? (await plan(notionParents, notionRows));
+          if (!summary) firstPlanMs = since(firstStarted);
           if (!token) return first;
+          const askedStarted = performance.now();
           // The first pass is what tells Notion which pages and rows to
           // answer for, and its answers change where things are placed,
           // so the plan is built again on top of them. The archive is
@@ -625,36 +695,56 @@ async function main() {
             parents: harvested,
             rows: notionRows,
           });
+          harvestMs = since(askedStarted);
           clearPlan(db);
-          return await plan(
+          const againStarted = performance.now();
+          const again = await plan(
             new Map(Object.entries(asked.parents.parents)),
             asked.rows
           );
+          secondPlanMs = since(againStarted);
+          return again;
         },
-        cache
+        cache,
+        timing
       );
       // Do not expose the first pass (or a cleared/failed replacement) as an
       // applicable plan. Only release the hold after the final plan is saved.
       if (wantsHarvest)
         db.exec("DELETE FROM meta WHERE name='pendingHarvestPlan'");
-      if (reuseScope) {
-        const { sourceHash, parts } = cache!.skipped;
-        commit(db, () => {
-          if (sourceHash || parts)
-            putMeta(db, 'unverifiedChecks', {
-              format: 1,
-              sourceHash,
-              parts,
-            } satisfies SkippedZipChecks);
-          // Nothing was there to reuse, so this plan checked everything.
-          else db.exec("DELETE FROM meta WHERE name='unverifiedChecks'");
-        });
-      }
+      if (!useReuse) db.exec("DELETE FROM meta WHERE name='unverifiedZipPlan'");
+      const skipped = cache?.skipped ?? { sourceHash: 0, parts: 0 };
+      commit(db, () => {
+        if (useReuse)
+          putMeta(db, 'unverifiedChecks', {
+            format: 1,
+            ...skipped,
+          } satisfies SkippedZipChecks);
+        // A strict plan made every check itself, whatever it replaced.
+        else db.exec("DELETE FROM meta WHERE name='unverifiedChecks'");
+      });
+      const reported = performance.now();
       await report(result, 'plan', options.sha256);
       return write({
-        phase: 'planned',
+        phase: useReuse ? 'preview' : 'planned',
+        ...(useReuse && {
+          requiresStrictPlan: true,
+          reusedChecks: { format: 1, ...skipped },
+        }),
         zipSha256: options.sha256,
-        unverifiedChecks: skippedChecks() ?? null,
+        stages: {
+          outcome: replacePreview
+            ? 'strict-preview-replaced'
+            : summary
+              ? 'resumed-plan'
+              : 'new-plan',
+          ...timing,
+          firstPlan: { ms: firstPlanMs },
+          harvest: { ms: harvestMs },
+          secondPlan: { ms: secondPlanMs },
+          report: { ms: since(reported) },
+          total: { ms: since(runStarted) },
+        },
         ...result,
       });
     }
@@ -662,7 +752,6 @@ async function main() {
     if (action === 'status')
       return write({
         pendingZipCheck,
-        unverifiedChecks: skippedChecks() ?? null,
         rootId: summary!.rootId,
         ...progress(db),
         ...(pendingZipCheck && { complete: false }),
@@ -689,7 +778,7 @@ async function main() {
       const sync = config.sync;
       assert(sync, 'Set sync in the ZIP run configuration.');
       const result = await withClient(target, true, (client) =>
-        syncDelta(db, client, target, sync, output, dryRun)
+        syncDelta(db, client, target, sync, output, flags.includes('--dry-run'))
       );
       if (!result.complete && !result.paused) process.exitCode = 2;
       return write(result);
@@ -698,6 +787,7 @@ async function main() {
     if (action === 'enrich') {
       const enrichment = config.enrichment;
       assert(enrichment, 'Set enrichment in the ZIP run configuration.');
+      const dryRun = flags.includes('--dry-run');
       return write(
         await withClient(target, !dryRun, (client) =>
           enrichDatabase(db, client, target, enrichment, output, dryRun)
@@ -787,8 +877,8 @@ async function main() {
           pendingSource &&
           !db.prepare('SELECT 1 FROM nodes WHERE created=0 LIMIT 1').get()
         ) {
-          // Apply never reuses a recorded hash: the cache only takes what
-          // this run checks, so the parts keep their place in it.
+          // Apply never takes a recorded hash: the cache only keeps what
+          // this run checks, so the parts hold their place in it.
           archiveSource = await fingerprintZip(
             pendingSource.path,
             pendingSource.identity,

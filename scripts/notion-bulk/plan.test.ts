@@ -344,25 +344,32 @@ test('folded inline CSV and its HTML companion share one canonical database', as
       [companion]: page('<p>Database notes</p>'),
       [pagePath]: page(
         '<p>Notes</p>' +
-          exportedTable(block, 'Shots', ['Name', 'State'], [
-            { id: rowId, cells: ['<a href="' + href + '">Shot A</a>', 'Red'] },
-          ])
+          exportedTable(
+            block,
+            'Shots',
+            ['Name', 'State'],
+            [{ id: rowId, cells: ['<a href="' + href + '">Shot A</a>', 'Red'] }]
+          )
       ),
       [row]: page('<p>Original row body</p>'),
     };
     for (const reverse of [false, true]) {
-      await planZipRows(files, (summary, fetch, body) => {
-        const owner = fetch(companion)!;
-        const record = fetch(row)!;
-        assert.equal(attributes(owner).type, 'database');
-        assert.equal(summary.databases, 1);
-        assert.equal(summary.records, 1);
-        assert.equal(attributes(record).type, 'record');
-        assert.equal(record.parent_id, owner.id);
-        assert.match(body(record), /Original row body/);
-        assert.equal(summary.linkedDatabaseViews, 1);
-        assert.match(body(fetch(pagePath)!), new RegExp(owner.id));
-      }, reverse);
+      await planZipRows(
+        files,
+        (summary, fetch, body) => {
+          const owner = fetch(companion)!;
+          const record = fetch(row)!;
+          assert.equal(attributes(owner).type, 'database');
+          assert.equal(summary.databases, 1);
+          assert.equal(summary.records, 1);
+          assert.equal(attributes(record).type, 'record');
+          assert.equal(record.parent_id, owner.id);
+          assert.match(body(record), /Original row body/);
+          assert.equal(summary.linkedDatabaseViews, 1);
+          assert.match(body(fetch(pagePath)!), new RegExp(owner.id));
+        },
+        reverse
+      );
     }
   }
 });
@@ -371,7 +378,8 @@ test('a competing folded and ordinary DB folder needs independent ownership evid
   const foldedId = '3'.repeat(32);
   const ordinaryId = '5'.repeat(32);
   const rowId = '4'.repeat(32);
-  const folded = 'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
+  const folded =
+    'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
   const ordinary = 'Cuts/Untitled/Shots ' + ordinaryId + '.csv';
   const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
   const href = row.split('/').map(encodeURIComponent).join('/');
@@ -379,36 +387,45 @@ test('a competing folded and ordinary DB folder needs independent ownership evid
     const files = {
       [folded]: 'Name,State\nShot A,Red',
       [ordinary]: 'Name,State\nShot A,Red',
-      'Board.html': page('<p>Board</p>' +
-        exportedTable(ownerId, 'Shots', ['Name', 'State'], [
-          { id: rowId, cells: ['<a href="' + href + '">Shot A</a>', 'Red'] },
-        ])),
+      'Board.html': page(
+        '<p>Board</p>' +
+          exportedTable(
+            ownerId,
+            'Shots',
+            ['Name', 'State'],
+            [{ id: rowId, cells: ['<a href="' + href + '">Shot A</a>', 'Red'] }]
+          )
+      ),
       [row]: page('<p>Original row body</p>'),
     };
     for (const reverse of [false, true]) {
-      await planZipRows(files, (summary, fetch, body) => {
-        const record = fetch(row)!;
-        const foldedNode = fetch(folded)!;
-        const ordinaryNode = fetch(ordinary)!;
-        const board = body(fetch('Board.html')!);
-        // No duplicate DB or lost document, regardless of archive order.
-        assert.equal(summary.databases, 2);
-        assert.match(body(record), /Original row body/);
-        if (ownerId !== ordinaryId && ownerId !== foldedId) {
-          assert.equal(attributes(record).type, 'page');
-          assert.equal(summary.linkedDatabaseViews, 0);
-          assert(!board.includes(foldedNode.id));
-          assert(!board.includes(ordinaryNode.id));
-          return;
-        }
-        const correct = ownerId === ordinaryId ? ordinaryNode : foldedNode;
-        const other = ownerId === ordinaryId ? foldedNode : ordinaryNode;
-        assert.equal(attributes(record).type, 'record');
-        assert.equal(record.parent_id, correct.id);
-        assert.equal(summary.linkedDatabaseViews, 1);
-        assert(board.includes(correct.id));
-        assert(!board.includes(other.id));
-      }, reverse);
+      await planZipRows(
+        files,
+        (summary, fetch, body) => {
+          const record = fetch(row)!;
+          const foldedNode = fetch(folded)!;
+          const ordinaryNode = fetch(ordinary)!;
+          const board = body(fetch('Board.html')!);
+          // No duplicate DB or lost document, regardless of archive order.
+          assert.equal(summary.databases, 2);
+          assert.match(body(record), /Original row body/);
+          if (ownerId !== ordinaryId && ownerId !== foldedId) {
+            assert.equal(attributes(record).type, 'page');
+            assert.equal(summary.linkedDatabaseViews, 0);
+            assert(!board.includes(foldedNode.id));
+            assert(!board.includes(ordinaryNode.id));
+            return;
+          }
+          const correct = ownerId === ordinaryId ? ordinaryNode : foldedNode;
+          const other = ownerId === ordinaryId ? foldedNode : ordinaryNode;
+          assert.equal(attributes(record).type, 'record');
+          assert.equal(record.parent_id, correct.id);
+          assert.equal(summary.linkedDatabaseViews, 1);
+          assert(board.includes(correct.id));
+          assert(!board.includes(other.id));
+        },
+        reverse
+      );
     }
   }
 });
@@ -416,7 +433,8 @@ test('a competing folded and ordinary DB folder needs independent ownership evid
 test('an ID-less CSV exact folder cannot bypass a competing folded alias', async () => {
   const foldedId = '3'.repeat(32);
   const rowId = '4'.repeat(32);
-  const folded = 'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
+  const folded =
+    'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
   const direct = 'Cuts/Untitled/Shots.csv';
   const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
   const href = row.split('/').map(encodeURIComponent).join('/');
@@ -426,32 +444,39 @@ test('an ID-less CSV exact folder cannot bypass a competing folded alias', async
       [direct]: 'Name,State\nShot A,Red',
       'Board.html': page(
         '<p>Board</p>' +
-          exportedTable(ownerId, 'Shots', ['Name', 'State'], [
-            { id: rowId, cells: ['<a href="' + href + '">Shot A</a>', 'Red'] },
-          ])
+          exportedTable(
+            ownerId,
+            'Shots',
+            ['Name', 'State'],
+            [{ id: rowId, cells: ['<a href="' + href + '">Shot A</a>', 'Red'] }]
+          )
       ),
       [row]: page('<p>Original row body</p>'),
     };
     for (const reverse of [false, true]) {
-      await planZipRows(files, (summary, fetch, body) => {
-        const record = fetch(row)!;
-        const foldedNode = fetch(folded)!;
-        const directNode = fetch(direct)!;
-        const board = body(fetch('Board.html')!);
-        assert.equal(summary.databases, 2);
-        assert.match(body(record), /Original row body/);
-        assert(!board.includes(directNode.id));
-        if (ownerId === foldedId) {
-          assert.equal(attributes(record).type, 'record');
-          assert.equal(record.parent_id, foldedNode.id);
-          assert.equal(summary.linkedDatabaseViews, 1);
-          assert(board.includes(foldedNode.id));
-        } else {
-          assert.equal(attributes(record).type, 'page');
-          assert.equal(summary.linkedDatabaseViews, 0);
-          assert(!board.includes(foldedNode.id));
-        }
-      }, reverse);
+      await planZipRows(
+        files,
+        (summary, fetch, body) => {
+          const record = fetch(row)!;
+          const foldedNode = fetch(folded)!;
+          const directNode = fetch(direct)!;
+          const board = body(fetch('Board.html')!);
+          assert.equal(summary.databases, 2);
+          assert.match(body(record), /Original row body/);
+          assert(!board.includes(directNode.id));
+          if (ownerId === foldedId) {
+            assert.equal(attributes(record).type, 'record');
+            assert.equal(record.parent_id, foldedNode.id);
+            assert.equal(summary.linkedDatabaseViews, 1);
+            assert(board.includes(foldedNode.id));
+          } else {
+            assert.equal(attributes(record).type, 'page');
+            assert.equal(summary.linkedDatabaseViews, 0);
+            assert(!board.includes(foldedNode.id));
+          }
+        },
+        reverse
+      );
     }
   }
 });
@@ -1126,12 +1151,18 @@ test('a view with no matching CSV row cannot substitute another source row', asy
     {
       'Board.html': page(
         '<p>Board</p>' +
-          exportedTable(owner, 'Current', ['Name', 'Status'], [
-            { id: rowId, cells: [rowLink(shared, 'Alpha'), 'Open'] },
-          ]) +
-          exportedTable(owner, 'Stale', ['Name', 'Status'], [
-            { id: rowId, cells: [rowLink(shared, 'Alpha'), 'Archived'] },
-          ])
+          exportedTable(
+            owner,
+            'Current',
+            ['Name', 'Status'],
+            [{ id: rowId, cells: [rowLink(shared, 'Alpha'), 'Open'] }]
+          ) +
+          exportedTable(
+            owner,
+            'Stale',
+            ['Name', 'Status'],
+            [{ id: rowId, cells: [rowLink(shared, 'Alpha'), 'Archived'] }]
+          )
       ),
       [csv]: 'Name,Status\nAlpha,Open\nAlpha,Done',
       [shared]: page('<p>Alpha body</p>'),
@@ -1142,7 +1173,10 @@ test('a view with no matching CSV row cannot substitute another source row', asy
       const attrs = attributes(record);
       assert(attrs.type === 'record');
       assert.equal(record.parent_id, database.id);
-      assert.deepEqual(Object.values(attrs.fields).map(({ value }) => value), ['Open']);
+      assert.deepEqual(
+        Object.values(attrs.fields).map(({ value }) => value),
+        ['Open']
+      );
       assert.match(body(record), /Alpha body/);
       assert.equal(summary.databases, 1);
       assert.equal(summary.records, 2);
@@ -1155,7 +1189,8 @@ test('two views can confirm the same source in a folded folder collision', async
   const foldedId = '3'.repeat(32);
   const ordinaryId = '5'.repeat(32);
   const rowId = '4'.repeat(32);
-  const folded = 'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
+  const folded =
+    'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
   const ordinary = 'Cuts/Untitled/Shots ' + ordinaryId + '.csv';
   const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
   const href = row.split('/').map(encodeURIComponent).join('/');
@@ -1173,21 +1208,25 @@ test('two views can confirm the same source in a folded folder collision', async
     [row]: page('<p>Original row body</p>'),
   };
   for (const reverse of [false, true]) {
-    await planZipRows(files, (summary, fetch, body) => {
-      const owner = fetch(ordinary)!;
-      const other = fetch(folded)!;
-      const record = fetch(row)!;
-      const board = body(fetch('Board.html')!);
-      assert.equal(summary.databases, 2);
-      assert.equal(summary.records, 2);
-      assert.equal(attributes(record).type, 'record');
-      assert.equal(record.parent_id, owner.id);
-      assert.match(body(record), /Original row body/);
-      assert.equal(summary.linkedDatabaseViews, 2);
-      assert(board.includes(owner.id));
-      assert(!board.includes(other.id));
-      assert.deepEqual(summary.rowBodyDifferences, []);
-    }, reverse);
+    await planZipRows(
+      files,
+      (summary, fetch, body) => {
+        const owner = fetch(ordinary)!;
+        const other = fetch(folded)!;
+        const record = fetch(row)!;
+        const board = body(fetch('Board.html')!);
+        assert.equal(summary.databases, 2);
+        assert.equal(summary.records, 2);
+        assert.equal(attributes(record).type, 'record');
+        assert.equal(record.parent_id, owner.id);
+        assert.match(body(record), /Original row body/);
+        assert.equal(summary.linkedDatabaseViews, 2);
+        assert(board.includes(owner.id));
+        assert(!board.includes(other.id));
+        assert.deepEqual(summary.rowBodyDifferences, []);
+      },
+      reverse
+    );
   }
 });
 
@@ -1240,8 +1279,13 @@ test('retains bodies when the owner or exact CSV row cannot be determined', asyn
           code: 'row-body-csv-row-unconfirmed',
           path: duplicatePage,
           databasePath: alphaPath,
+          reason: 'no-row-matched',
         },
-        { code: 'row-body-owner-unconfirmed', path: samePage },
+        {
+          code: 'row-body-owner-unconfirmed',
+          path: samePage,
+          reason: 'several-owners',
+        },
       ]);
       const view = attributes(fetch(alphaPath + '#table-view')!);
       assert(view.type === 'database_view');
@@ -1585,6 +1629,7 @@ test('compares a present empty cell without guessing values for malformed HTML r
                   code: 'row-body-csv-row-unconfirmed',
                   path: bodyPath,
                   databasePath: csv,
+                  reason: 'no-row-matched',
                 },
               ],
           label
