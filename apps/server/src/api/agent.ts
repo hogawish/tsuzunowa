@@ -159,6 +159,13 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
               ? { databaseId: node.databaseId, fields: node.fields }
               : {}),
             ...(node.type === 'database' ? { fields: node.fields } : {}),
+            ...(node.type === 'file'
+              ? {
+                  size: node.size,
+                  mimeType: node.mimeType,
+                  status: node.status,
+                }
+              : {}),
           };
         }
       );
@@ -247,6 +254,53 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             ? richTextContentSchema.safeParse(doc.content)
             : null;
           if (content && !content.success) return null;
+          const blocks = content?.data
+            ? visibleBlocks(leaf.id, content.data)
+            : [];
+          // Return only direct attachment references whose actual file node
+          // and completed version belong to this already authorized document.
+          // Arbitrary reference blocks and their children remain filtered.
+          if (
+            content?.data &&
+            Object.values(content.data.blocks).some(
+              (block) => block.type === 'file' && block.parentId === leaf.id
+            )
+          ) {
+            const files = await tx
+              .selectFrom('nodes as file')
+              .innerJoin('uploads as upload', (join) =>
+                join
+                  .onRef('upload.file_id', '=', 'file.id')
+                  .onRef('upload.workspace_id', '=', 'file.workspace_id')
+              )
+              .select(['file.id', 'file.attributes', 'upload.version_id'])
+              .where('file.workspace_id', '=', workspace.id)
+              .where('file.parent_id', '=', leaf.id)
+              .where('file.root_id', '=', leaf.root_id)
+              .where('file.type', '=', 'file')
+              .where('upload.uploaded_at', 'is not', null)
+              .forShare(['file', 'upload'])
+              .execute();
+            for (const file of files) {
+              const block = content.data.blocks[file.id];
+              if (
+                block?.id === file.id &&
+                block.type === 'file' &&
+                block.parentId === leaf.id &&
+                file.attributes.type === 'file' &&
+                file.attributes.parentId === leaf.id &&
+                file.attributes.status === FileStatus.Ready &&
+                file.attributes.version === file.version_id
+              ) {
+                blocks.push({
+                  id: file.id,
+                  type: 'file',
+                  parentId: leaf.id,
+                  index: block.index,
+                });
+              }
+            }
+          }
           return {
             id: leaf.id,
             revision: doc?.revision ?? null,
@@ -254,10 +308,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
               ? {
                   type: 'rich_text',
                   blocks: Object.fromEntries(
-                    visibleBlocks(leaf.id, content.data).map((block) => [
-                      block.id,
-                      block,
-                    ])
+                    blocks.map((block) => [block.id, block])
                   ),
                 }
               : null,
@@ -554,6 +605,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             .select(['path', 'uploaded_at'])
             .where('file_id', '=', file.id)
             .where('workspace_id', '=', workspace.id)
+            .where('version_id', '=', file.version)
             .executeTakeFirst();
           return upload?.uploaded_at ? upload.path : null;
         }

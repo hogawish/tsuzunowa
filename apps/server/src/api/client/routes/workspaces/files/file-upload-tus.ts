@@ -14,8 +14,8 @@ import {
   hasNodeRole,
 } from '@colanode/core';
 import { database, withUploadFileLock } from '@colanode/server/data/database';
-import type { CreateUpload } from '@colanode/server/data/schema';
 import { redis } from '@colanode/server/data/redis';
+import type { CreateUpload } from '@colanode/server/data/schema';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { config } from '@colanode/server/lib/config';
 import { generateUrl } from '@colanode/server/lib/fastify';
@@ -120,6 +120,7 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
         (!Number.isSafeInteger(file.size) ||
           file.size < 0 ||
           [workspaceId, fileId, file.version, file.extension].some((part) =>
+            // eslint-disable-next-line no-control-regex -- reject control characters in storage paths.
             /[/\\\u0000-\u001f]/.test(part)
           ))
       ) {
@@ -382,16 +383,17 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
         return response;
       };
 
-      if (!personal) return serveTus();
-
       const locked = await withUploadFileLock(fileId, serveTus);
-      const response = locked?.result;
-      if (!response) {
+      if (!locked) {
         return reply.header('Tus-Resumable', '1.0.0').code(423).send({
           code: ApiErrorCode.FileUploadFailed,
           message: 'This upload is busy. Try again shortly.',
         });
       }
+      if (!personal) return;
+      const response = locked.result;
+      if (!response)
+        throw new Error('Personal upload did not return a response.');
       response.headers.forEach((value, key) => reply.header(key, value));
       return reply
         .code(response.status)

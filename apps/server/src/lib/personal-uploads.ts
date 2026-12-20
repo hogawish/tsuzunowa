@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 
 import {
   ApiErrorCode,
@@ -7,7 +7,11 @@ import {
   type FileNode,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
-import type { CreateUpload, SelectUpload } from '@colanode/server/data/schema';
+import type {
+  CreateUpload,
+  DatabaseSchema,
+  SelectUpload,
+} from '@colanode/server/data/schema';
 import { config } from '@colanode/server/lib/config';
 import { effectiveWorkspaceFileSizeLimit } from '@colanode/server/lib/config/workspace';
 import { storage } from '@colanode/server/lib/storage';
@@ -44,6 +48,12 @@ const matchingUpload = (upload: SelectUpload, expected: CreateUpload) =>
   upload.path === expected.path &&
   BigInt(upload.size) === BigInt(expected.size);
 
+const matchingScopedUpload = (upload: SelectUpload, expected: CreateUpload) =>
+  matchingUpload(upload, expected) &&
+  upload.created_by === expected.created_by &&
+  upload.root_id === expected.root_id &&
+  upload.mime_type === expected.mime_type;
+
 const fetchStoredUpload = async (path: string) => {
   try {
     return await storage.tusStore.getUpload(path);
@@ -78,6 +88,17 @@ export const reservePersonalUpload = async (
   file: FileNode,
   size: number | undefined,
   workspaceMaxFileSize?: string | null
+) => reserveFixedUpload(expected, file, size, workspaceMaxFileSize, true);
+
+// Both normal personal uploads and scoped uploads use the same fixed-length
+// reservation and quota rules. A scoped caller additionally binds the owner.
+export const reserveFixedUpload = async (
+  expected: CreateUpload,
+  file: FileNode,
+  size: number | undefined,
+  workspaceMaxFileSize: string | null | undefined,
+  personal: boolean,
+  tx?: Transaction<DatabaseSchema>
 ) => {
   if (
     size === undefined ||
@@ -86,7 +107,7 @@ export const reservePersonalUpload = async (
     size !== file.size
   )
     throw invalidLength();
-  const previous = await database
+  const previous = await (tx ?? database)
     .selectFrom('uploads')
     .selectAll()
     .where('file_id', '=', expected.file_id)
@@ -95,7 +116,9 @@ export const reservePersonalUpload = async (
     throw alreadyUploaded();
   if (previous) {
     if (
-      !matchingUpload(previous, expected) ||
+      !(tx
+        ? matchingScopedUpload(previous, expected)
+        : matchingUpload(previous, expected)) ||
       (await fetchStoredUpload(previous.path))
     )
       throw tusError(
@@ -108,7 +131,9 @@ export const reservePersonalUpload = async (
     return previous;
   }
 
-  const { maxFileSize, maxStorageBytes } = config.workspace.personal ?? {};
+  const { maxFileSize, maxStorageBytes } = personal
+    ? (config.workspace.personal ?? {})
+    : {};
   const limit = effectiveWorkspaceFileSizeLimit(
     workspaceMaxFileSize,
     maxFileSize
@@ -117,10 +142,12 @@ export const reservePersonalUpload = async (
     throw tusError(
       413,
       ApiErrorCode.WorkspaceMaxFileSizeExceeded,
-      'This file exceeds the maximum size for this personal workspace.'
+      personal
+        ? 'This file exceeds the maximum size for this personal workspace.'
+        : 'The file size exceeds the maximum allowed size for this workspace.'
     );
 
-  return database.transaction().execute(async (tx) => {
+  const insert = async (tx: Transaction<DatabaseSchema>) => {
     // Different files in the same Workspace reserve against one balance.
     const workspace = await tx
       .selectFrom('workspaces')
@@ -130,7 +157,7 @@ export const reservePersonalUpload = async (
       .executeTakeFirst();
     if (
       workspace?.status !== WorkspaceStatus.Active ||
-      workspace.kind !== 'personal'
+      (workspace.kind === 'personal') !== personal
     )
       throw unavailableUpload();
 
@@ -155,22 +182,33 @@ export const reservePersonalUpload = async (
       .values(expected)
       .returningAll()
       .executeTakeFirstOrThrow();
-  });
+  };
+  return tx ? insert(tx) : database.transaction().execute(insert);
 };
 
-export const readPersonalUpload = async (expected: CreateUpload) => {
-  const reservation = await database
+export const readPersonalUpload = async (
+  expected: CreateUpload,
+  tx?: Transaction<DatabaseSchema>
+) => {
+  const reservation = await (tx ?? database)
     .selectFrom('uploads')
     .selectAll()
     .where('file_id', '=', expected.file_id)
     .executeTakeFirst();
-  return reservation && matchingUpload(reservation, expected)
+  return reservation &&
+    (tx
+      ? matchingScopedUpload(reservation, expected)
+      : matchingUpload(reservation, expected))
     ? reservation
     : null;
 };
 
-export const authorizePersonalUploadChunk = async (expected: CreateUpload) => {
-  const reservation = await readPersonalUpload(expected);
+export const authorizePersonalUploadChunk = async (
+  expected: CreateUpload,
+  tx?: Transaction<DatabaseSchema>,
+  rejectComplete = false
+) => {
+  const reservation = await readPersonalUpload(expected, tx);
   if (!reservation) throw unavailableUpload();
   if (reservation.uploaded_at) throw alreadyUploaded();
   const stored = await fetchStoredUpload(reservation.path);
@@ -182,5 +220,11 @@ export const authorizePersonalUploadChunk = async (expected: CreateUpload) => {
   ) {
     throw unavailableUpload();
   }
+  if (rejectComplete && stored.offset === Number(reservation.size))
+    throw tusError(
+      409,
+      ApiErrorCode.FileUploadFailed,
+      'The pending upload must be cancelled and restarted.'
+    );
   return reservation;
 };

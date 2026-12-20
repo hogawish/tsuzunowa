@@ -102,6 +102,8 @@ and server administration routes.
   record name/text-field update. Provisioning supports Workspace, private Space,
   Folder, Page, Database (text fields), and Record creation. Node rename and
   replacement of one existing unformatted text paragraph also use revisions.
+  Scoped attachments support fixed-length, resumable uploads and revision-checked
+  insertion of a completed child file into its Page or Record.
   The document and record writers use the
   observed revision as a precondition and the existing CRDT persistence and
   event publication. A conflict requires reread before retry.
@@ -120,10 +122,12 @@ and server administration routes.
 - The scoped endpoints are stateless. They neither create device sessions
   nor participate in the ordinary sync protocol or WebSockets. Unsupported
   operations, including collaboration management by a content key, node
-  deletion, generic CRDT mutation and attachment upload, have no
+  deletion and generic CRDT mutation, have no
   scoped route. Keys cannot be used in the normal client API or sync path.
-  Scoped body reads omit embedded reference blocks and cached reference metadata.
-  Authorized files and child nodes can be fetched by their live server identifiers.
+  Scoped body reads omit arbitrary reference blocks and cached reference metadata.
+  Only verified direct child file references with a completed, matching upload
+  version are included. Authorized files and child nodes can be fetched by
+  their live server identifiers.
 - The first scope model grants full-Space access only through an account's
   direct or group Space membership. Page-share-only access within a Space
   and content review/publish remain follow-up work. The existing human client
@@ -144,6 +148,39 @@ retire the old Agent credential after its permitted workflows are verified.
 For a creation request whose response is lost, list the relevant Workspaces,
 Spaces or children and reconcile before submitting another creation request.
 
+### Scoped file uploads
+
+Create a pending file with `POST /agent/v1/workspaces/{workspaceId}/nodes/{parentId}/files`
+and a JSON object containing `name`, `mimeType` and byte `size`. A file
+can belong to a permitted Space, Folder, Page or Record. Use the returned
+file ID at `/agent/v1/workspaces/{workspaceId}/files/{fileId}/tus` with
+`Tus-Resumable: 1.0.0`. Send an empty POST with the fixed `Upload-Length`,
+then PATCH with `Upload-Offset` and `application/offset+octet-stream`.
+HEAD reports the saved offset, including after completion, and DELETE
+cancels an unfinished allocation. Retry against the same file ID. An
+existing pending allocation with completed bytes but no committed Ready state
+must be cancelled and restarted. Saved files cannot be cancelled through TUS.
+
+Every request checks the current scoped key, Workspace membership generation,
+Space write grant, the file owner's identity and the current file version.
+Personal Workspace size and storage quotas share the normal reservation
+balance. The final request rechecks authorization before marking both the upload
+and file node Ready in one database transaction. Old or unauthorized keys
+cannot finalize a pending attachment. File names are stored as metadata.
+Storage paths use server-generated identifiers and a safe extension.
+
+Use `POST /agent/v1/workspaces/{workspaceId}/nodes/{documentId}/body/files`
+with `fileId` and the observed `expectedRevision` (null for a new
+document) to insert a completed file directly owned by that Page or Record.
+On revision conflict reread the body before retry. A repeated insertion at
+the current revision is idempotent. The normal client receives file and
+document updates through its existing sync path.
+
+The paired Bridge offers small base64 MCP uploads and streaming TUS REST
+for larger files. The protocol follows [TUS 1.0](https://tus.io/protocols/resumable-upload/1-0-x).
+Filename, size, ownership and authorization checks follow the relevant
+[OWASP File Upload guidance](https://cheatsheetseries.owasp.org/cheatsheets/File_Upload_Cheat_Sheet.html).
+
 A request admitted before a revoke can finish; the key row lock orders
 revocation/scope changes with content operations. A new request after the
 change is committed checks the new state. An already delivered response or
@@ -160,6 +197,9 @@ keys, manager scope, pending issuance and target-only claim, role management,
 and server operator revocation. Provisioning tests cover creation policy and key
 flags, independent generated scope, approved Page/Database/Record persistence,
 revision conflict, membership delegation, and denial after revoke/regrant.
+Attachment tests cover chunk resume and cancellation, personal quota,
+download hashes, direct file reference placement, ordinary download compatibility
+and revocation after physical bytes arrive but before the Ready transaction.
 Bridge tests exercise forwarding and the
 stateless MCP endpoint without sidecar credentials.
 
