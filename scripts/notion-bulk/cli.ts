@@ -9,19 +9,18 @@ import { notionLinkedRepairInputSchema } from '@colanode/core';
 
 import { fingerprintZip, withArchive, type FingerprintedZip } from './archive';
 import {
+  clearPlan,
+  commit,
   meta,
   putMeta,
-  saveHarvestCheckpoint,
+  requireCompletedPlan,
   withCheckpoint,
 } from './checkpoint';
 import { deltaSchema, syncDelta } from './delta';
 import { enrichDatabase, enrichmentSchema } from './enrich';
-import {
-  harvestParents,
-  parentsFileSchema,
-  type NotionKind,
-} from './notion-parents';
-import { archiveDatabaseId, harvestRows, rowsFileSchema } from './notion-rows';
+import { harvestForPlan } from './harvest';
+import { parentsFileSchema } from './notion-parents';
+import { rowsFileSchema } from './notion-rows';
 import {
   buildPlan,
   planDifferences,
@@ -42,11 +41,6 @@ import {
   type ApplyProgress,
 } from './transfer';
 import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
-import {
-  notionFoldedIds,
-  notionId,
-  stem,
-} from '../../packages/ui/src/lib/notion-import-html';
 
 const id = z.string().regex(/^[a-z0-9]+$/);
 const duration = (ms: number) => {
@@ -132,6 +126,10 @@ async function main() {
   const limitFlag = flags.find((flag) => flag.startsWith('--max-operations='));
   const limit = limitFlag?.match(/^--max-operations=([1-9]\d*)$/)?.[1];
   const deferFlag = '--defer-upload-verification';
+  // Reading the archive is the long part of a plan, and a plan is what
+  // says which pages and rows Notion still has to answer for. Asking
+  // while the archive is still open spares a second reading of it.
+  const harvestFlag = '--harvest';
   const deferUploadVerification = flags.includes(deferFlag);
   const repairAction = [
     'repair-preview',
@@ -161,6 +159,7 @@ async function main() {
         flags.length === 1 &&
         flags[0] === '--dry-run'
       ) &&
+      !(action === 'plan' && flags.length === 1 && flags[0] === harvestFlag) &&
       !(
         action === 'apply' &&
         new Set(flags).size === flags.length &&
@@ -172,7 +171,7 @@ async function main() {
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--max-operations=N] [--defer-upload-verification] [--dry-run] [--approve=SHA256]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--max-operations=N] [--defer-upload-verification] [--dry-run] [--approve=SHA256]'
     );
   }
 
@@ -358,6 +357,14 @@ async function main() {
   }
 
   await withCheckpoint(output, async (db) => {
+    const pendingHarvestPlan = meta<boolean>(db, 'pendingHarvestPlan') === true;
+    const wantsHarvest = flags.includes(harvestFlag);
+    if (
+      pendingHarvestPlan &&
+      action !== 'status' &&
+      !(action === 'plan' && wantsHarvest)
+    )
+      requireCompletedPlan(db);
     const originalSummary = meta<PlanSummary>(db, 'summary');
     const summary = originalSummary && {
       ...originalSummary,
@@ -373,8 +380,8 @@ async function main() {
       blockedDocuments: originalSummary.blockedDocuments ?? 0,
     };
     const saved = meta<typeof options>(db, 'binding');
-    if (summary || action !== 'plan') {
-      assert(summary && saved, 'Run plan first.');
+    if (summary || pendingHarvestPlan || action !== 'plan') {
+      assert(saved && (summary || pendingHarvestPlan), 'Run plan first.');
       assert.deepEqual(
         saved.selection,
         selection,
@@ -387,6 +394,19 @@ async function main() {
           'The ZIP changed since planning.'
         );
     }
+    if (summary && !pendingHarvestPlan)
+      assert(
+        db.prepare('SELECT 1 FROM nodes WHERE id=?').get(summary.rootId),
+        'Incomplete plan checkpoint. Review the run and use a new output directory.'
+      );
+    if (action === 'status' && pendingHarvestPlan)
+      return write({
+        phase: 'planning',
+        pendingHarvestPlan: true,
+        ...progress(db),
+        complete: false,
+        verification: null,
+      });
 
     const report = (
       plan: PlanSummary,
@@ -427,7 +447,7 @@ async function main() {
       });
 
     if (action === 'plan') {
-      if (summary) {
+      if (summary && !pendingHarvestPlan) {
         await report(summary, 'plan', options.sha256);
         return write({
           phase: 'planned',
@@ -435,7 +455,6 @@ async function main() {
           ...summary,
         });
       }
-      putMeta(db, 'binding', options);
       // Parents harvested from Notion, when the workspace was still there.
       const harvested = config.parents
         ? parentsFileSchema.parse(
@@ -447,23 +466,61 @@ async function main() {
         ? rowsFileSchema.parse(JSON.parse(await readFile(config.rows, 'utf8')))
         : undefined;
       assert(archiveSource, 'Missing ZIP fingerprint.');
+      const token = wantsHarvest ? process.env.NOTION_TOKEN : undefined;
+      assert(
+        !wantsHarvest || token,
+        'Set NOTION_TOKEN to a Notion integration that can read the exported pages, or plan without --harvest.'
+      );
+      if (!pendingHarvestPlan)
+        commit(db, () => {
+          putMeta(db, 'binding', options);
+          if (wantsHarvest) putMeta(db, 'pendingHarvestPlan', true);
+        });
       const result = await withArchive(
         archiveSource,
         output,
         limits,
-        (archive) =>
-          buildPlan(
+        async (archive) => {
+          const plan = (
+            parents: typeof notionParents,
+            rows: typeof notionRows
+          ) =>
+            buildPlan(
+              db,
+              archive,
+              target.workspaceId,
+              target.parentId,
+              title,
+              maxFileBytes,
+              parents,
+              config.pairRowsByTitle,
+              rows
+            );
+          const first = summary ?? (await plan(notionParents, notionRows));
+          if (!token) return first;
+          // The first pass is what tells Notion which pages and rows to
+          // answer for, and its answers change where things are placed,
+          // so the plan is built again on top of them. The archive is
+          // still open, which is the whole point of doing it here.
+          const asked = await harvestForPlan({
             db,
-            archive,
-            target.workspaceId,
-            target.parentId,
-            title,
-            maxFileBytes,
-            notionParents,
-            config.pairRowsByTitle,
-            notionRows
-          )
+            summary: first,
+            output,
+            token,
+            parents: harvested,
+            rows: notionRows,
+          });
+          clearPlan(db);
+          return await plan(
+            new Map(Object.entries(asked.parents.parents)),
+            asked.rows
+          );
+        }
       );
+      // Do not expose the first pass (or a cleared/failed replacement) as an
+      // applicable plan. Only release the hold after the final plan is saved.
+      if (wantsHarvest)
+        db.exec("DELETE FROM meta WHERE name='pendingHarvestPlan'");
       await report(result, 'plan', options.sha256);
       return write({ phase: 'planned', zipSha256: options.sha256, ...result });
     }
@@ -482,156 +539,13 @@ async function main() {
         token,
         'Set NOTION_TOKEN to a Notion integration that can read the exported pages.'
       );
-      // Only the items the archive could not place are worth asking about.
-      const unresolved = new Set([
-        ...summary!.unresolvedParents,
-        ...summary!.ambiguousFolderParents,
-      ]);
-      const rows = db
-        .prepare('SELECT path, parent_id, attrs, source_id FROM nodes')
-        .all() as {
-        path: string;
-        parent_id: string;
-        attrs: string;
-        source_id: string | null;
-      }[];
-      const items = new Map<string, { id: string; kind: NotionKind }>();
-      // Where the walk is allowed to stop: an archive page, which is the
-      // one kind of node that lists whatever is under it. A database shows
-      // its rows and views, a record shows its own document, and neither
-      // puts a child on any screen, so an ancestor that is one of those is
-      // passed over and the asking carries on above it. Notion calls a
-      // database row a page, so its word is not enough here; the archive's
-      // own reading of the file is what the plan will go by.
-      const placeable = new Set<string>();
-      const knownKinds = new Map<string, NotionKind>();
-      for (const row of rows) {
-        if (!/\.(html?|md|csv)$/i.test(row.path)) continue;
-        const type = (JSON.parse(row.attrs) as { type?: string }).type;
-        const kind: NotionKind = type === 'database' ? 'database' : 'page';
-        const own =
-          type === 'database'
-            ? (row.source_id ?? archiveDatabaseId(row.path))
-            : notionId(stem(row.path));
-        if (own) knownKinds.set(own, kind);
-        if (own && type === 'page') placeable.add(own);
-        // The owners folded into this name have no row of their own, so no
-        // row is ever unresolved on their behalf. Collect them from every
-        // path, before the filter, or the walk up the parents still ends at
-        // the first one.
-        for (const owner of notionFoldedIds(stem(row.path)))
-          if (!items.has(owner))
-            items.set(owner, { id: owner, kind: 'unknown' });
-        if (row.parent_id !== summary!.rootId && !unresolved.has(row.path))
-          continue;
-        if (own) items.set(own, { id: own, kind });
-      }
-      for (const [id, item] of items)
-        item.kind = knownKinds.get(id) ?? item.kind;
-      const asked = new Set(items.keys());
-      const file = join(output, 'notion-parents.json');
-      // Hours of reading, kept where a second run can pick it up.
-      const earlier = existsSync(file)
-        ? parentsFileSchema.parse(JSON.parse(await readFile(file, 'utf8')))
-        : undefined;
-      const ask = (
-        round: { id: string; kind: NotionKind }[],
-        resume: typeof earlier
-      ) =>
-        harvestParents({
-          items: round,
-          token,
-          resume,
-          refresh: new Set(
-            round
-              .filter(
-                ({ id, kind }) =>
-                  kind === 'unknown' &&
-                  !placeable.has(id) &&
-                  resume?.parents[id] &&
-                  !resume.parents[id]!.title &&
-                  !resume.parents[id]!.objectKind
-              )
-              .map(({ id }) => id)
-          ),
-          save: (progress) => saveHarvestCheckpoint(file, progress),
-          onProgress: (done, total) => {
-            if (done % 100 === 0 || done === total)
-              process.stderr.write(`Read ${done}/${total} Notion parents.\n`);
-          },
-        });
-      let harvested = await ask([...items.values()], earlier);
-      // An answer can name an ancestor the archive has no file for, or one it
-      // holds as a database, which shows only its own rows and views. Nothing
-      // placed under either can be reached, so a usable owner is further up.
-      // One round of asking only ever climbs one level, so keep going until
-      // the answers stop naming an ancestor that has not been asked about.
-      let frontier = [...items.keys()];
-      for (let round = 2; ; round++) {
-        const next: { id: string; kind: NotionKind }[] = [];
-        for (const id of frontier) {
-          const parent = harvested.parents[id]?.parent;
-          if (!parent || asked.has(parent)) continue;
-          if (placeable.has(parent)) continue;
-          asked.add(parent);
-          // Nothing in the archive says what an unexported ancestor is, so
-          // it is asked about as a block, which answers for either.
-          next.push({ id: parent, kind: knownKinds.get(parent) ?? 'unknown' });
-        }
-        if (!next.length) break;
-        process.stderr.write(
-          `Following ${next.length} more Notion ancestors (round ${round}).\n`
-        );
-        harvested = await ask(next, harvested);
-        frontier = next.map(({ id }) => id);
-      }
-      await saveHarvestCheckpoint(file, harvested);
-
-      // A row body the archive could not place needs its database's rows:
-      // the row IDs are what tell the bodies apart, and a database answers
-      // for all of its rows at once.
-      const wanted = new Set<string>();
-      for (const difference of summary!.rowBodyDifferences ?? []) {
-        const owner = difference.databasePath
-          ? archiveDatabaseId(difference.databasePath)
-          : notionId(stem(difference.path));
-        if (!owner) continue;
-        const placed = difference.databasePath
-          ? owner
-          : harvested.parents[owner]?.kind === 'database'
-            ? harvested.parents[owner]!.parent
-            : undefined;
-        if (placed) wanted.add(placed);
-      }
-      const rowsFile = join(output, 'notion-rows.json');
-      const earlierRows = existsSync(rowsFile)
-        ? rowsFileSchema.parse(JSON.parse(await readFile(rowsFile, 'utf8')))
-        : undefined;
-      const harvestedRows = await harvestRows({
-        databases: [...wanted],
+      const harvest = await harvestForPlan({
+        db,
+        summary: summary!,
+        output,
         token,
-        resume: earlierRows,
-        save: (progress) => saveHarvestCheckpoint(rowsFile, progress),
-        onProgress: (done: number, total: number) => {
-          if (done % 10 === 0 || done === total)
-            process.stderr.write(`Read ${done}/${total} Notion databases.\n`);
-        },
       });
-      await saveHarvestCheckpoint(rowsFile, harvestedRows);
-      return write({
-        phase: 'harvested',
-        file,
-        asked: asked.size,
-        resolved: Object.keys(harvested.parents).length,
-        missing: harvested.missing.length,
-        rowsFile,
-        databasesAsked: wanted.size,
-        rowsRead: Object.values(harvestedRows.databases).reduce<number>(
-          (total, database) => total + database.rows.length,
-          0
-        ),
-        databasesMissing: harvestedRows.missing.length,
-      });
+      return write({ phase: 'harvested', ...harvest.counts });
     }
 
     if (action === 'sync') {
