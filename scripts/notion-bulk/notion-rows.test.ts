@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { bindRows, comparable, harvestRows } from './notion-rows';
+import { bindRows, cellAgrees, distinguishing, comparable, harvestRows } from './notion-rows';
 
 const id = (digit: string) => digit.repeat(32);
 
@@ -141,7 +141,7 @@ test('retries a broken paginated row read and keeps completed databases on resum
     resume: {
       format: 1,
       fetchedAt: '',
-      databases: { [id('a')]: { fields: {}, rows: [] } },
+      databases: { [id('a')]: { fields: {}, marked: true, rows: [] } },
       missing: [id('b')],
     },
     save: async (file) => {
@@ -261,7 +261,7 @@ test('a database read by an earlier run is kept when this run does not ask about
     resume: {
       format: 1,
       fetchedAt: '',
-      databases: { [id('a')]: { fields: {}, rows: [] } },
+      databases: { [id('a')]: { fields: {}, marked: true, rows: [] } },
       missing: [id('c')],
     },
     fetcher: async (url: string) =>
@@ -271,4 +271,106 @@ test('a database read by an earlier run is kept when this run does not ask about
   });
   assert.deepEqual(Object.keys(result.databases).sort(), [id('a'), id('b')]);
   assert.deepEqual(result.missing, [id('c')]);
+});
+
+test('a CSV cell is read as agreeing with a mark, never rewritten to match it', () => {
+  const page = 'a'.repeat(32);
+  const other = 'b'.repeat(32);
+  assert.equal(
+    distinguishing({ type: 'relation', relation: [{ id: page }] }),
+    'ids:' + page
+  );
+  // A CSV writes a relation as a title and a link; the link carries the ID.
+  assert(
+    cellAgrees('ids:' + page, 'Some title (https://app.notion.com/p/' + page + ')')
+  );
+  assert(
+    !cellAgrees('ids:' + page, 'Some title (https://app.notion.com/p/' + other + ')')
+  );
+  assert(!cellAgrees('ids:' + page, ''));
+
+  assert.equal(
+    distinguishing({
+      type: 'date',
+      date: { start: '2024-12-11T14:30:00.000+09:00' },
+    }),
+    'days:2024-12-11'
+  );
+  // The same day, in each wording an export may choose.
+  for (const written of [
+    'December 11, 2024 2:30 PM',
+    'December 11, 2024 2:30 PM (GMT+9)',
+    '2024/12/11',
+    '11/12/2024',
+  ])
+    assert(cellAgrees('days:2024-12-11', written), written);
+  assert(!cellAgrees('days:2024-12-11', 'December 12, 2024'));
+
+  assert.equal(
+    distinguishing({ type: 'checkbox', checkbox: true }),
+    'checked:y'
+  );
+  assert(cellAgrees('checked:y', 'Yes'));
+  assert(!cellAgrees('checked:y', 'No'));
+
+  assert.equal(
+    distinguishing({
+      type: 'people',
+      people: [{ name: 'Ada' }, { name: 'Bo' }],
+    }),
+    'names:Ada|Bo'
+  );
+  assert(cellAgrees('names:Ada|Bo', 'Bo, Ada'));
+  assert(!cellAgrees('names:Ada|Bo', 'Ada'));
+
+  // Nothing in the API checks what a CSV shows for these, so they get no mark.
+  assert.equal(
+    distinguishing({ type: 'formula', formula: { string: 'x' } }),
+    undefined
+  );
+  assert.equal(distinguishing({ type: 'rollup', rollup: {} }), undefined);
+  assert.equal(distinguishing({ type: 'button', button: {} }), undefined);
+
+  // An empty mark asks only that the cell be empty as well.
+  assert(cellAgrees('names:', ''));
+  assert(!cellAgrees('names:', 'Ada'));
+});
+
+test('a mark separates rows the text alone leaves together', () => {
+  const rows = [
+    {
+      id: id('1'),
+      title: 'Same',
+      values: { Name: 'Same' },
+      marks: { Due: 'days:2024-01-02' },
+    },
+    {
+      id: id('2'),
+      title: 'Same',
+      values: { Name: 'Same' },
+      marks: { Due: 'days:2024-03-04' },
+    },
+  ];
+  const csvRows = [
+    { values: ['Same', 'March 4, 2024'] },
+    { values: ['Same', 'January 2, 2024'] },
+  ];
+  const bound = bindRows(rows, csvRows, ['Name', 'Due']);
+  assert.equal(bound.get(id('1')), csvRows[1]);
+  assert.equal(bound.get(id('2')), csvRows[0]);
+});
+
+test('rows no mark can separate still take one CSV row each', () => {
+  const marks = { Due: 'days:2024-01-02' };
+  const rows = [
+    { id: id('1'), title: 'Same', values: { Name: 'Same' }, marks },
+    { id: id('2'), title: 'Same', values: { Name: 'Same' }, marks },
+  ];
+  const csvRows = [
+    { values: ['Same', 'January 2, 2024'] },
+    { values: ['Same', 'January 2, 2024'] },
+  ];
+  const bound = bindRows(rows, csvRows, ['Name', 'Due']);
+  assert.equal(bound.get(id('1')), csvRows[0]);
+  assert.equal(bound.get(id('2')), csvRows[1]);
 });

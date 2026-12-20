@@ -33,12 +33,20 @@ export const rowsFileSchema = z.strictObject({
           options: z.array(z.string()).optional(),
         })
       ),
+      // True once the database was read with marks as well as values. A
+      // database read before marks existed is read again rather than
+      // trusted, since its rows would carry none and tell nothing apart.
+      marked: z.boolean().optional(),
       rows: z.array(
         z.strictObject({
           id: z.string().regex(hex),
           title: z.string(),
           // Property name to its text, for the comparable columns only.
           values: z.record(z.string(), z.string()),
+          // Property name to a mark for a column a CSV writes its own way.
+          // Not text to compare: a claim the CSV cell has to be consistent
+          // with. See distinguishing and cellAgrees.
+          marks: z.record(z.string(), z.string()).optional(),
         })
       ),
     })
@@ -111,6 +119,130 @@ export function comparable(property: unknown): string | undefined {
   }
 }
 
+// A CSV writes a date, a person, a relation or a file for a reader, in a
+// format the column's own settings decide, and the API writes it for a
+// program. Reproducing the CSV's wording would mean re-implementing every
+// one of those settings, and getting one wrong would pair rows that do not
+// belong together. So nothing is reproduced: the API value becomes a mark,
+// a short claim about the row, and a CSV cell is only ever asked whether it
+// could have been written from that claim. Formulas, rollups and buttons
+// get no mark, because what a CSV shows for them is a computed display with
+// nothing in the API to check it against.
+export function distinguishing(property: unknown): string | undefined {
+  const value = property as { type?: string; [key: string]: unknown };
+  const names = (people: unknown) =>
+    ((people ?? []) as { name?: string }[])
+      .map(({ name }) => (name ?? '').trim())
+      .filter(Boolean);
+  switch (value?.type) {
+    case 'relation': {
+      const ids = ((value.relation ?? []) as { id?: string }[])
+        .map(({ id }) => plain(id ?? ''))
+        .filter((id) => hex.test(id));
+      return ids.length ? 'ids:' + [...new Set(ids)].sort().join(',') : '';
+    }
+    case 'date': {
+      const range = value.date as { start?: string; end?: string } | null;
+      const days = [range?.start, range?.end]
+        .filter((at): at is string => typeof at === 'string')
+        .map((at) => at.slice(0, 10))
+        .filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day));
+      return days.length ? 'days:' + [...new Set(days)].join(',') : '';
+    }
+    case 'created_time':
+    case 'last_edited_time': {
+      const at = value[value.type];
+      return typeof at === 'string' && at.length >= 10
+        ? 'days:' + at.slice(0, 10)
+        : '';
+    }
+    case 'people':
+      return 'names:' + names(value.people).sort().join('|');
+    case 'created_by':
+    case 'last_edited_by': {
+      const who = (value[value.type] as { name?: string } | null)?.name;
+      return 'names:' + (who ?? '').trim();
+    }
+    case 'files':
+      return (
+        'names:' +
+        ((value.files ?? []) as { name?: string }[])
+          .map(({ name }) => (name ?? '').trim())
+          .filter(Boolean)
+          .sort()
+          .join('|')
+      );
+    case 'checkbox':
+      return 'checked:' + (value.checkbox === true ? 'y' : 'n');
+    case 'unique_id': {
+      const number = (value.unique_id as { number?: number } | null)?.number;
+      return typeof number === 'number' ? 'number:' + number : '';
+    }
+    default:
+      return undefined;
+  }
+}
+
+const CSV_ID = /[0-9a-f]{32}/g;
+const MONTHS = [
+  'january', 'february', 'march', 'april', 'may', 'june',
+  'july', 'august', 'september', 'october', 'november', 'december',
+];
+
+/**
+ * Whether a CSV cell could have been written from this mark. An empty mark
+ * asks only that the cell be empty too; anything the mark names has to be
+ * present, in whatever words the export chose.
+ */
+export function cellAgrees(mark: string, cell: string): boolean {
+  const separator = mark.indexOf(':');
+  const kind = mark.slice(0, separator);
+  const body = mark.slice(separator + 1);
+  const text = cell.trim();
+  if (!body) return !text;
+  if (!text) return false;
+  switch (kind) {
+    case 'ids': {
+      // A CSV writes a relation as a title and a link, and the link holds
+      // the page's own ID, so the titles never have to be looked up.
+      const found = new Set(
+        (text.toLowerCase().match(CSV_ID) ?? []).map((id) => id)
+      );
+      const wanted = body.split(',');
+      return (
+        found.size === wanted.length && wanted.every((id) => found.has(id))
+      );
+    }
+    case 'days': {
+      // Day, month and year, in any order and any wording: a CSV may put
+      // the month in words, write the year first or last, and add a zone.
+      const lower = text.toLowerCase();
+      const numbers = new Set(
+        (lower.match(/\d+/g) ?? []).map((part) => Number(part))
+      );
+      const month = MONTHS.findIndex((name) => lower.includes(name)) + 1;
+      if (month) numbers.add(month);
+      return body.split(',').every((day) => {
+        const [year, mm, dd] = day.split('-').map(Number);
+        return (
+          numbers.has(year!) &&
+          numbers.has(mm!) &&
+          numbers.has(dd!)
+        );
+      });
+    }
+    case 'names':
+      return body.split('|').every((name) => text.includes(name));
+    case 'checked':
+      // Notion writes a tick as Yes or No in a CSV, and nothing else does.
+      return body === 'y' ? /^(yes|true)$/i.test(text) : /^(no|false)$/i.test(text);
+    case 'number':
+      return (text.match(/\d+/g) ?? []).includes(body);
+    default:
+      return false;
+  }
+}
+
 export type RowFetcher = (
   url: string,
   init: {
@@ -178,7 +310,7 @@ export async function harvestRows({
     );
   let done = 0;
   for (const database of databases) {
-    if (result.databases[database]) {
+    if (result.databases[database]?.marked) {
       onProgress?.(++done, databases.length);
       continue;
     }
@@ -241,22 +373,32 @@ export async function harvestRows({
           break;
         }
         const values: Record<string, string> = Object.create(null);
+        const marks: Record<string, string> = Object.create(null);
         let title = '';
         for (const [name, property] of Object.entries(row.properties ?? {})) {
           const rendered = comparable(property);
-          if (rendered === undefined) continue;
+          if (rendered === undefined) {
+            const mark = distinguishing(property);
+            if (mark !== undefined) marks[name] = mark;
+            continue;
+          }
           values[name] = rendered;
           if ((property as { type?: string }).type === 'title')
             title = rendered;
         }
-        rows.push({ id: plain(row.id), title, values: { ...values } });
+        rows.push({
+          id: plain(row.id),
+          title,
+          values: { ...values },
+          marks: { ...marks },
+        });
       }
       cursor = body.has_more ? (body.next_cursor ?? undefined) : undefined;
       if (!cursor) break;
       cursors.add(cursor);
     }
     if (readable) {
-      result.databases[database] = { fields: { ...fields }, rows };
+      result.databases[database] = { fields: { ...fields }, marked: true, rows };
       unreadable.delete(database);
     } else unreadable.add(database);
     result.missing = [...unreadable].sort();
@@ -310,10 +452,30 @@ export function bindRows<Row extends { values: readonly string[] }>(
     if (waiting) waiting.push(row);
     else csvByKey.set(key, [row]);
   }
+  // Where the text alone leaves several rows together, the marks are asked
+  // next: the date, the relation, the people and the rest that a CSV writes
+  // its own way. One row of the group that could have been written from
+  // this row's marks, and no other, settles it. Anything less goes back to
+  // handing out the group in order.
+  const markIndex = new Map<string, number>();
+  for (const [index, name] of columns.entries())
+    if (counts.get(name) === 1) markIndex.set(name, index);
+  const couldBe = (row: NotionRow, csv: Row) =>
+    Object.entries(row.marks ?? {}).every(([name, mark]) => {
+      const index = markIndex.get(name);
+      return (
+        index === undefined || cellAgrees(mark, csv.values[index] ?? '')
+      );
+    });
   for (const row of rows) {
     const waiting = csvByKey.get(notionKey(row));
-    const csv = waiting?.shift();
-    if (csv) bound.set(row.id, csv);
+    if (!waiting?.length) continue;
+    let at = 0;
+    if (waiting.length > 1 && row.marks) {
+      const fits = waiting.filter((csv) => couldBe(row, csv));
+      if (fits.length === 1) at = waiting.indexOf(fits[0]!);
+    }
+    bound.set(row.id, waiting.splice(at, 1)[0]!);
   }
   return bound;
 }
