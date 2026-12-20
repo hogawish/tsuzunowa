@@ -256,7 +256,7 @@ test('keeps raw column types and destination bindings, including unsupported and
   );
 });
 
-test('harvested row IDs place only unique bodies and keep ZIP and API column types distinct', async () => {
+test('harvested row IDs place every body and keep ZIP and API column types distinct', async () => {
   const databaseId = 'a'.repeat(32);
   const path = 'Tasks ' + databaseId + '_all.csv';
   const ids = ['b', 'c', 'd', 'e'].map((char) => char.repeat(32));
@@ -283,22 +283,16 @@ test('harvested row IDs place only unique bodies and keep ZIP and API column typ
     files,
     (summary, fetch, body, report) => {
       const database = fetch(path)!;
-      assert.equal(summary.notionBoundRows, 2);
+      // The last two rows read the same on every comparable column, so
+      // the export cannot say which body is which. Each still joins a row
+      // of its own rather than being left beside the database as a page.
+      assert.equal(summary.notionBoundRows, 4);
       assert.equal(summary.titlePairedRows, 0);
-      assert.equal(summary.rowBodyDifferences.length, 2);
+      assert.equal(summary.rowBodyDifferences.length, 0);
       for (const [index, path] of paths.entries()) {
         const node = fetch(path)!;
         const attrs = attributes(node);
         assert.match(body(node), new RegExp('Unique body ' + index));
-        if (index >= 2) {
-          assert.equal(attrs.type, 'page');
-          assert(
-            summary.rowBodyDifferences.some(
-              (difference) => difference.path === path
-            )
-          );
-          continue;
-        }
         assert(attrs.type === 'record');
         assert.equal(attrs.parentId, database.id);
         const db = attributes(database);
@@ -311,13 +305,13 @@ test('harvested row IDs place only unique bodies and keep ZIP and API column typ
         assert(selected?.type === 'string');
         assert.equal(
           state.options?.[selected.value]?.name,
-          index === 0 ? 'Red' : 'Blue'
+          index === 1 ? 'Blue' : 'Red'
         );
       }
       const columns = report[0]!.columns;
       assert.deepEqual(report[0]!.notionApi, { databaseId, fetchedAt });
       const state = columns.find(({ name }) => name === 'State')!;
-      assert.deepEqual(state.sourceTypes, [{ type: 'status', rows: 2 }]);
+      assert.deepEqual(state.sourceTypes, [{ type: 'status', rows: 4 }]);
       assert.deepEqual(state.apiTypes, [
         { name: 'State', type: 'select', options: ['Red', 'Blue', 'Green'] },
       ]);

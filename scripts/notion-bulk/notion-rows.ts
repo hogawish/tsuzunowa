@@ -296,19 +296,24 @@ export function bindRows<Row extends { values: readonly string[] }>(
     JSON.stringify(shared.map(({ name }) => row.values[name]));
   const csvKey = (row: Row) =>
     JSON.stringify(shared.map(({ index }) => row.values[index] ?? null));
-  const csvByKey = new Map<string, Row | null>();
+  // Rows that agree on every comparable column cannot be told apart by
+  // anything the archive holds, so which of them a body joins is not a
+  // question the export can answer. Giving each row one of its own keeps
+  // every body with its database and never puts two bodies on one row,
+  // which is what refusing the whole group used to cost. Columns a CSV
+  // and the API write differently are not compared, so two rows paired
+  // this way may still differ in a date, a person or a file.
+  const csvByKey = new Map<string, Row[]>();
   for (const row of csvRows) {
     const key = csvKey(row);
-    csvByKey.set(key, csvByKey.has(key) ? null : row);
+    const waiting = csvByKey.get(key);
+    if (waiting) waiting.push(row);
+    else csvByKey.set(key, [row]);
   }
-  const notionByKey = new Map<string, NotionRow | null>();
   for (const row of rows) {
-    const key = notionKey(row);
-    notionByKey.set(key, notionByKey.has(key) ? null : row);
-  }
-  for (const [key, row] of notionByKey) {
-    const csv = csvByKey.get(key);
-    if (row && csv) bound.set(row.id, csv);
+    const waiting = csvByKey.get(notionKey(row));
+    const csv = waiting?.shift();
+    if (csv) bound.set(row.id, csv);
   }
   return bound;
 }

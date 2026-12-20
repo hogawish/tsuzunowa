@@ -183,7 +183,7 @@ test('retries a broken paginated row read and keeps completed databases on resum
   assert.deepEqual(saved, [[id('a'), id('b')]]);
 });
 
-test('a row is bound only when the comparable columns single it out', () => {
+test('rows that read the same get one CSV row each, not none', () => {
   const rows = [
     { id: id('1'), title: 'Twin', values: { Name: 'Twin', Status: 'One' } },
     { id: id('2'), title: 'Twin', values: { Name: 'Twin', Status: 'Two' } },
@@ -199,9 +199,24 @@ test('a row is bound only when the comparable columns single it out', () => {
   const bound = bindRows(rows, csvRows, ['Name', 'Status']);
   assert.equal(bound.get(id('1')), csvRows[0]);
   assert.equal(bound.get(id('2')), csvRows[1]);
-  // Two rows that read the same on every comparable column stay apart.
+  // Nothing in the export tells these two apart, so either reading is as
+  // true as the other. Each takes one row, and neither takes the other's.
+  assert.equal(bound.get(id('3')), csvRows[2]);
+  assert.equal(bound.get(id('4')), csvRows[3]);
+});
+
+test('a row with no CSV row of its own is left unbound', () => {
+  const rows = [
+    { id: id('1'), title: 'Same', values: { Name: 'Same' } },
+    { id: id('2'), title: 'Same', values: { Name: 'Same' } },
+    { id: id('3'), title: 'Gone', values: { Name: 'Gone' } },
+  ];
+  const csvRows = [{ values: ['Same'] }];
+  const bound = bindRows(rows, csvRows, ['Name']);
+  assert.equal(bound.size, 1);
+  assert.equal(bound.get(id('1')), csvRows[0]);
+  assert.equal(bound.get(id('2')), undefined);
   assert.equal(bound.get(id('3')), undefined);
-  assert.equal(bound.get(id('4')), undefined);
 });
 
 test('requires actual shared columns, one source ID per row, and exact cell boundaries', () => {
