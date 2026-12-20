@@ -779,7 +779,8 @@ export async function applyPlan(
   onProgress?: (progress: ApplyProgress) => void,
   progressIntervalMs = 30_000,
   now: () => number = Date.now,
-  retryDelays: readonly number[] = RETRY_DELAYS
+  retryDelays: readonly number[] = RETRY_DELAYS,
+  beforeAttachments?: () => Promise<void>
 ) {
   let operations = 0;
   // One report per phase per interval, read through the connection that is
@@ -923,6 +924,7 @@ export async function applyPlan(
       client.rateLimitWaits - initialWaits
     );
   }
+  await beforeAttachments?.();
   if (
     !shouldStop() &&
     db.prepare('SELECT 1 FROM nodes WHERE created=0 LIMIT 1').get()
