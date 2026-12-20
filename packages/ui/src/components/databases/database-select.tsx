@@ -73,19 +73,27 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
       return databases;
     }
 
-    const exact: LocalDatabaseNode[] = [];
+    const byId: LocalDatabaseNode[] = [];
+    const byName: LocalDatabaseNode[] = [];
     const partial: LocalDatabaseNode[] = [];
 
     for (const database of databases) {
+      // An id is exact or it is nothing, and it outranks a name: a name can
+      // be anything, including another database's id.
+      if (database.id === search.trim() || database.id.toLowerCase() === term) {
+        byId.push(database);
+        continue;
+      }
+
       const name = labelOf(database).toLowerCase();
-      if (name === term || database.id.toLowerCase() === term) {
-        exact.push(database);
+      if (name === term) {
+        byName.push(database);
       } else if (name.includes(term)) {
         partial.push(database);
       }
     }
 
-    return [...exact, ...partial];
+    return [...byId, ...byName, ...partial];
   }, [databases, search]);
 
   const pageCount = Math.max(1, Math.ceil(matches.length / PAGE_SIZE));
@@ -94,6 +102,26 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
   const currentPage = Math.min(page, pageCount - 1);
   const firstOnPage = currentPage * PAGE_SIZE;
   const visible = matches.slice(firstOnPage, firstOnPage + PAGE_SIZE);
+
+  // Two rows reading the same thing cannot be told apart, so those rows --
+  // and the ones with no name at all -- carry the end of their id. Only the
+  // drawn rows are counted, which is work on fifty, not on thousands.
+  const ambiguous = useMemo(() => {
+    const seen = new Map<string, number>();
+    for (const database of visible) {
+      const label = labelOf(database);
+      seen.set(label, (seen.get(label) ?? 0) + 1);
+    }
+
+    return new Set(
+      visible
+        .filter((database) => {
+          const label = labelOf(database);
+          return label === UNTITLED || (seen.get(label) ?? 0) > 1;
+        })
+        .map((database) => database.id)
+    );
+  }, [visible]);
 
   const changeOpen = (next: boolean) => {
     setOpen(next);
@@ -179,6 +207,11 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
                           className="size-4"
                         />
                         <p>{labelOf(database)}</p>
+                        {ambiguous.has(database.id) && (
+                          <span className="text-xs text-muted-foreground">
+                            {database.id.slice(-6)}
+                          </span>
+                        )}
                         <Check
                           className={cn(
                             'ml-auto size-4',
@@ -190,36 +223,36 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
                   ))}
                 </CommandGroup>
               </CommandList>
-              {pageCount > 1 && (
-                <div className="flex flex-row items-center justify-between border-t px-2 py-1 text-xs text-muted-foreground">
-                  <span>
-                    {`${firstOnPage + 1}–${firstOnPage + visible.length} of ${matches.length}`}
-                  </span>
-                  <span className="flex flex-row items-center gap-1">
-                    <button
-                      type="button"
-                      aria-label="Previous databases"
-                      disabled={currentPage === 0}
-                      onClick={() => setPage(currentPage - 1)}
-                      className="rounded p-1 hover:bg-accent disabled:opacity-40"
-                    >
-                      <ChevronLeft className="size-4" />
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="More databases"
-                      disabled={currentPage >= pageCount - 1}
-                      onClick={() => setPage(currentPage + 1)}
-                      className="rounded p-1 hover:bg-accent disabled:opacity-40"
-                    >
-                      <ChevronRight className="size-4" />
-                    </button>
-                  </span>
-                </div>
-              )}
             </Fragment>
           )}
         </Command>
+        {!databaseListQuery.isLoading && pageCount > 1 && (
+          <div className="flex flex-row items-center justify-between border-t px-2 py-1 text-xs text-muted-foreground">
+            <span>
+              {`${firstOnPage + 1}–${firstOnPage + visible.length} of ${matches.length}`}
+            </span>
+            <span className="flex flex-row items-center gap-1">
+              <button
+                type="button"
+                aria-label="Previous databases"
+                disabled={currentPage === 0}
+                onClick={() => setPage(currentPage - 1)}
+                className="rounded p-1 hover:bg-accent disabled:opacity-40"
+              >
+                <ChevronLeft className="size-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="More databases"
+                disabled={currentPage >= pageCount - 1}
+                onClick={() => setPage(currentPage + 1)}
+                className="rounded p-1 hover:bg-accent disabled:opacity-40"
+              >
+                <ChevronRight className="size-4" />
+              </button>
+            </span>
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   );
