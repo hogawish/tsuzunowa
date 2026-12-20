@@ -518,13 +518,69 @@ export interface DatabaseSchema {
     enabled: boolean;
     updated_at: ColumnType<Date, Date | undefined, Date>;
   };
+  notion_connection_identities: {
+    connection_id: string;
+    secret_version: string;
+    credential_key: ColumnType<
+      string | null,
+      string | null | undefined,
+      string | null
+    >;
+    bot_id: string | null;
+    external_workspace_id: string | null;
+  };
+  notion_read_budgets: {
+    id: string;
+    next_at: ColumnType<Date, Date | undefined, Date>;
+    blocked: ColumnType<boolean, boolean | undefined, boolean>;
+    version: ColumnType<number, number | undefined, number>;
+    probe_id: ColumnType<
+      string | null,
+      string | null | undefined,
+      string | null
+    >;
+    probe_until: ColumnType<Date | null, Date | null | undefined, Date | null>;
+  };
+  notion_sync_settings: {
+    workspace_id: string;
+    enabled: boolean;
+    interval_seconds: number;
+  };
+  notion_sync_targets: {
+    database_id: string;
+    workspace_id: string;
+    connection_id: string;
+    actor_id: string;
+    approved_by: string;
+    approved_at: ColumnType<Date, Date | undefined, Date>;
+    secret_version: string;
+    external_identity: string;
+    grant_revoked: ColumnType<boolean, boolean | undefined, boolean>;
+    source_database_id: string;
+    data_source_id: string;
+    parent_id: string;
+    config: JSONColumnType<Record<string, unknown>>;
+    policy: 'inherit' | 'on' | 'off';
+    version: number;
+    baseline_complete: boolean;
+    cursor: string | null;
+    active_run_id: string | null;
+    next_at: ColumnType<Date, Date | undefined, Date>;
+  };
+  notion_sync_rows: {
+    database_id: string;
+    source_id: string;
+    destination_id: string;
+    data: JSONColumnType<Record<string, unknown> | null>;
+  };
   notion_migration_runs: {
     id: string;
     workspace_id: string;
     database_id: string;
     connection_id: string | null;
     actor_id: string;
-    kind: 'zip' | 'enrich';
+    execution: ColumnType<number, number | undefined, number>;
+    kind: 'zip' | 'enrich' | 'sync';
     status: string;
     phase: string;
     config: JSONColumnType<Record<string, unknown>>;

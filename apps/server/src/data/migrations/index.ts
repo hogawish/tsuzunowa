@@ -52,6 +52,7 @@ import { createAccountApprovalAudit } from './00049-create-account-approval-audi
 import { createAccountVerificationSettings } from './00050-create-account-verification-settings';
 import { agentProvisioning } from './00051-agent-provisioning';
 import { createNodesMetadataIndex } from './00052-create-nodes-metadata-index';
+import { createNotionSync } from './00053-create-notion-sync';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -111,4 +112,5 @@ export const databaseMigrations: Record<string, Migration> = {
     createAccountVerificationSettings,
   '00051_agent_provisioning': agentProvisioning,
   '00052_create_nodes_metadata_index': createNodesMetadataIndex,
+  '00053_create_notion_sync': createNotionSync,
 };

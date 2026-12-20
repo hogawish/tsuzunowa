@@ -11,6 +11,7 @@ import { WorkspaceDelete } from '@colanode/ui/components/workspaces/workspace-de
 import { WorkspaceForm } from '@colanode/ui/components/workspaces/workspace-form';
 import { WorkspaceNotFound } from '@colanode/ui/components/workspaces/workspace-not-found';
 import { WorkspaceNotionConnections } from '@colanode/ui/components/workspaces/workspace-notion-connections';
+import { WorkspaceNotionSyncSettings } from '@colanode/ui/components/workspaces/workspace-notion-sync-settings';
 import { WorkspaceSettingsBreadcrumb } from '@colanode/ui/components/workspaces/workspace-settings-breadcrumb';
 import { WorkspaceSpaceCreationPolicy } from '@colanode/ui/components/workspaces/workspace-space-creation-policy';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -90,6 +91,7 @@ export const WorkspaceSettingsContainer = () => {
           <div className="space-y-6">
             <WorkspaceSpaceCreationPolicy key={workspace.userId} />
             <WorkspaceAgentKeys key={workspace.userId} />
+            <WorkspaceNotionSyncSettings key={workspace.userId} />
           </div>
         )}
         <WorkspaceCloud />
