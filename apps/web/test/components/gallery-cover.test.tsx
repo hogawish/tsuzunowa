@@ -1,11 +1,16 @@
-import { render, waitFor } from '@testing-library/react';
+import { fireEvent, render, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import type { LocalRecordNode } from '@colanode/client/types';
 import { FileStatus } from '@colanode/core';
 import { GalleryCover } from '@colanode/ui/components/databases/galleries/gallery-cover';
 
-const state = vi.hoisted(() => ({ files: [] as unknown[], queries: 0 }));
+const state = vi.hoisted(() => ({
+  files: [] as unknown[],
+  queries: 0,
+  canEdit: false,
+  update: vi.fn(),
+}));
 vi.mock('@tanstack/react-db', () => ({
   eq: vi.fn(),
   useLiveQuery: () => {
@@ -14,10 +19,13 @@ vi.mock('@tanstack/react-db', () => ({
   },
 }));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
-  useWorkspace: () => ({ userId: 'viewer', collections: { nodes: {} } }),
+  useWorkspace: () => ({
+    userId: 'viewer',
+    collections: { nodes: { update: state.update } },
+  }),
 }));
 vi.mock('@colanode/ui/contexts/record', () => ({
-  useRecord: () => ({ canEdit: false }),
+  useRecord: () => ({ canEdit: state.canEdit }),
 }));
 
 const record = {
@@ -38,6 +46,8 @@ const file = (id: string) => ({
 afterEach(() => {
   state.files = [];
   state.queries = 0;
+  state.canEdit = false;
+  state.update.mockReset();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -127,6 +137,30 @@ it('skips file metadata and bytes until the card approaches the viewport', async
   );
   await waitFor(() => expect(fetch).toHaveBeenCalledOnce());
   expect(state.queries).toBeGreaterThan(0);
+});
+
+it('keeps the cover selector inside the fixed preview area and accepts No cover', () => {
+  state.canEdit = true;
+  state.files = [file('first'), file('second')];
+  Object.assign(window, {
+    colanode: { executeQuery: vi.fn(async () => null) },
+  });
+  const rendered = render(
+    <GalleryCover
+      record={record}
+      mode="page-cover"
+      size="medium"
+      aspect="cover"
+    />
+  );
+  const select = rendered.getByLabelText('Cover image for Sample');
+  expect(select).toHaveClass('absolute');
+  expect(select.parentElement).toHaveClass('relative', 'h-40');
+  fireEvent.change(select, { target: { value: '' } });
+  expect(state.update).toHaveBeenCalledWith(record.id, expect.any(Function));
+  const draft = { type: 'record', coverFileId: 'second' };
+  state.update.mock.lastCall?.[1](draft);
+  expect(draft.coverFileId).toBeUndefined();
 });
 
 it('keeps the card readable when a removed image returns an error', async () => {

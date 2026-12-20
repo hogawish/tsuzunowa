@@ -22,7 +22,7 @@ export const GalleryCover = ({
   if (mode === 'none') return null;
   return (
     <div
-      className={`w-full overflow-hidden bg-muted ${size === 'small' ? 'h-24' : size === 'large' ? 'h-56' : 'h-40'}`}
+      className={`relative w-full overflow-hidden bg-muted ${size === 'small' ? 'h-24' : size === 'large' ? 'h-56' : 'h-40'}`}
     >
       {active ? (
         <GalleryCoverQuery
@@ -81,14 +81,14 @@ const GalleryCoverQuery = ({
       {mode === 'page-cover' && recordContext.canEdit && (
         <select
           aria-label={`Cover image for ${record.name || 'Unnamed'}`}
-          className="m-2 max-w-[calc(100%-1rem)] rounded border bg-background p-1 text-xs"
+          className="absolute bottom-2 left-2 z-10 max-w-[calc(100%-1rem)] rounded border bg-background p-1 text-xs"
           value={selected?.id ?? ''}
-          onChange={(event) =>
+          onChange={(event) => {
+            const coverFileId = event.target.value || undefined;
             workspace.collections.nodes.update(record.id, (draft) => {
-              if (draft.type === 'record')
-                draft.coverFileId = event.target.value || undefined;
-            })
-          }
+              if (draft.type === 'record') draft.coverFileId = coverFileId;
+            });
+          }}
         >
           <option value="">No cover</option>
           {images.map((image) => (
