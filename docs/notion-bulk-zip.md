@@ -35,6 +35,14 @@ interruption. Previously unreadable items are checked again. To refresh
 successful results after the source has changed, run a new plan and harvest
 in a new empty output directory.
 
+Alternatively, start a new output directory and use `plan --harvest` with
+the read-only `NOTION_TOKEN` to build the initial and final plans while
+the same archive is open. An interrupted run reports
+`phase: "planning"` and `pendingHarvestPlan: true` through `status`.
+Resume that exact ZIP, target and output with `plan --harvest`; apply,
+verify and repair remain unavailable until the final plan has been saved.
+Existing completed plans retain their original node IDs.
+
 Harvest also follows ancestors hidden in long, folded export paths.
 If Notion identifies a named ancestor omitted from the ZIP and its parent
 chain can be placed, the next plan creates a placeholder page containing
@@ -224,6 +232,70 @@ different source ZIP are not reused. The cache can be deleted after a run
 has stopped to reclaim local disk space; it is rebuilt if needed. Keep the
 SQLite checkpoint. Older `zip-parts-*` scratch directories can also be removed
 once their previous process has exited.
+
+### Overlap the outer ZIP check with node creation
+
+By default, `apply` finishes the source SHA-256 check before writing any node.
+Use this default for normal or production imports. The optional overlap mode
+requires an operator-confirmed isolated test destination where incomplete
+imports may remain. Add an explicit approval for the exact destination to
+the local run configuration, matching its existing `target` values:
+
+```json
+{
+  "overlapZipHash": {
+    "isolatedTarget": {
+      "apiUrl": "https://tsuzunowa-test.example.com",
+      "workspaceId": "testworkspaceid",
+      "userId": "testworkspaceuserid",
+      "parentId": "dedicatedtestpageid"
+    },
+    "confirmIsolated": true,
+    "acceptPartialNodes": true
+  }
+}
+```
+
+The CLI checks all four approved destination values before network access.
+The operator must establish the isolation; the API does not identify a
+deployment as production or staging. A loopback address alone does not
+establish isolation. Both the explicit configuration and the command flag
+are required. With a trusted plan and cached nested parts, opt in with
+
+```sh
+npm run notion:bulk -w scripts -- apply /absolute/path/to/run.json --overlap-zip-hash
+```
+
+**This can create nodes before a different export is detected.** Check the
+destination and plan first. The CLI checks the configured destination and
+selection, then reads each cached part in the planned cache directory and
+checks its size and CRC-32 against the wrapper. A missing or damaged part
+stops this mode before writes. Use ordinary apply to rebuild it. The original
+ZIP and cached parts both remain on disk. Allow space for both, plus the
+checkpoint and temporary files. Already compressed parts may take about
+as much space as the wrapper.
+
+The CLI then hashes the original ZIP while sending nodes from SQLite.
+The two full archive reads stay sequential. Only the shorter of hashing and
+node creation can be hidden, and competing disk activity may reduce the gain.
+Attachments, document updates and successful completion (including a pause)
+wait for a matching SHA-256. With no nodes left the normal checks run first.
+
+If the hash differs, the source changes or the read fails, the CLI stops
+scheduling batches and drains in-flight work. It keeps acknowledged writes
+in the checkpoint and does not delete remote nodes. A forced exit can leave
+the check unfinished. Use `status` to inspect `pendingZipCheck` and the recorded
+counts. A pending or failed check blocks further processing with this CLI.
+Do not downgrade the CLI or edit the checkpoint to bypass the hold.
+
+Review partial writes and confirm that this is the intended destination and
+plan. Restore the exact original export at its configured path. Only after
+that review, run `apply /absolute/path/to/run.json --confirm-zip-recovery`
+through the same CLI. This requires a held checkpoint and repeats the strict
+SHA-256 and part checks before releasing it and resuming. It cannot be
+combined with overlap mode. Run `verify` after completion. If the plan or
+destination was wrong, keep the checkpoint for reconciliation and do not
+resume it.
 
 ### Defer attachment readback
 

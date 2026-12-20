@@ -11,6 +11,7 @@ import { withArchive } from './archive';
 import {
   attributes,
   bodyMutations,
+  clearPlan,
   meta,
   withCheckpoint,
   type PlannedNode,
@@ -65,8 +66,7 @@ async function planZipRows(
         );
         const fetch = (path: string) =>
           db.prepare('SELECT * FROM nodes WHERE path=?').get(path) as
-            | PlannedNode
-            | undefined;
+            PlannedNode | undefined;
         const body = (node: PlannedNode) =>
           JSON.stringify(
             new YDoc(
@@ -326,6 +326,123 @@ test('a database written inside a page keeps its rows instead of losing them', a
     assert.deepEqual(summary.unresolvedParents, []);
     assert.match(body(fetch(page_)!), new RegExp(owner.id));
   });
+});
+
+test('a second plan on one checkpoint replaces the first, once it is cleared', async () => {
+  // What Notion has to answer for is only known once a plan has been
+  // drawn, and the answers move things, so the plan is drawn again on the
+  // same checkpoint. Every node is given a new identity each time, so the
+  // first plan's nodes have to go first.
+  const databaseId = 'a'.repeat(32);
+  const csv = 'Tasks ' + databaseId + '_all.csv';
+  const ids = ['b', 'c'].map((char) => char.repeat(32));
+  const paths = ids.map((id) => 'Twin ' + id + '.html');
+  const files: Record<string, string> = {
+    [csv]: 'Name,State\nTwin,Red\nTwin,Blue',
+  };
+  for (const [index, path] of paths.entries())
+    files[path] =
+      '<table class="properties"><tr class="property-row-status"><th>State</th><td>' +
+      '<span class="selected-value">' +
+      (index ? 'Blue' : 'Red') +
+      '</span></td></tr></table>' +
+      page('<p>Unique body ' + index + '</p>');
+  const answered: RowsFile = {
+    format: 1,
+    fetchedAt: '2026-12-14T00:00:00.000Z',
+    missing: [],
+    databases: {
+      [databaseId]: {
+        fields: { Name: { type: 'title' }, State: { type: 'select' } },
+        marked: true,
+        rows: ids.map((id, index) => ({
+          id,
+          title: 'Twin',
+          values: { Name: 'Twin', State: index ? 'Blue' : 'Red' },
+        })),
+      },
+    },
+  };
+  const parents = new Map<string, NotionParent>(
+    ids.map((id) => [id, { parent: databaseId, kind: 'database' as const }])
+  );
+  const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-notion-again-'));
+  try {
+    const zip = new Zip();
+    for (const [path, text] of Object.entries(files))
+      zip.addFile(path, Buffer.from(text));
+    const path = join(temporary, 'export.zip');
+    zip.writeZip(path);
+    await withCheckpoint(temporary, (db) =>
+      withArchive(path, temporary, limits, async (archive) => {
+        const draw = (rows?: RowsFile) =>
+          buildPlan(
+            db,
+            archive,
+            'workspaceid',
+            'parentid',
+            'Migration',
+            undefined,
+            parents,
+            false,
+            rows
+          );
+        const fetch = (path: string) =>
+          db.prepare('SELECT * FROM nodes WHERE path=?').get(path) as
+            PlannedNode | undefined;
+        const count = () =>
+          (
+            db.prepare('SELECT COUNT(*) AS n FROM nodes').get() as {
+              n: number;
+            }
+          ).n;
+
+        // Nothing says which row either body belongs to, so both are kept
+        // as pages beside the database.
+        const first = await draw();
+        const before = count();
+        const firstIds = paths.map((path) => fetch(path)!.id);
+        for (const path of paths)
+          assert.equal(attributes(fetch(path)!).type, 'page', path);
+        assert.equal(first.notionBoundRows, 0);
+
+        // Drawing again over the first plan cannot work: a path belongs to
+        // one node, and the second plan's nodes are not the first's.
+        await assert.rejects(() => draw(answered));
+
+        clearPlan(db);
+        assert.equal(count(), 0);
+        assert.equal(meta(db, 'summary'), undefined);
+        assert.equal(meta(db, 'database-column-types'), undefined);
+        const second = await draw(answered);
+        assert.equal(second.notionBoundRows, 2);
+        // The bodies are the records now, so the rows the first plan gave
+        // them beside the database are gone rather than left behind.
+        assert(count() < before, `${count()} < ${before}`);
+        const survivor = db
+          .prepare('SELECT id FROM nodes WHERE id IN (?, ?)')
+          .get(...firstIds);
+        assert.equal(survivor, undefined);
+        for (const [index, path] of paths.entries()) {
+          const node = fetch(path)!;
+          assert.equal(attributes(node).type, 'record', path);
+          assert.notEqual(node.id, firstIds[index]);
+          const written = JSON.stringify(
+            new YDoc(
+              [...bodyMutations(db, node.id)].map(({ data }) => data.data)
+            ).getObject()
+          );
+          assert.match(written, new RegExp('Unique body ' + index));
+        }
+        const after = count();
+        db.prepare('UPDATE nodes SET created=1 WHERE id=?').run(second.rootId);
+        assert.throws(() => clearPlan(db), /existing migration writes/);
+        assert.equal(count(), after);
+      })
+    );
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
 });
 
 test('harvested row IDs place every body and keep ZIP and API column types distinct', async () => {

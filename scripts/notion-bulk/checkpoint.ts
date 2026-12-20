@@ -235,6 +235,40 @@ export function commit(db: DatabaseSync, write: () => void) {
   }
 }
 
+/**
+ * Throw away a plan so another can be built in its place. Every node is
+ * given a new identity each time a plan is drawn, so a second plan on top
+ * of the first would leave the first one's nodes behind with nothing
+ * pointing at them. Preserve the source binding and harvest-in-progress
+ * marker, and remove the metadata describing the discarded plan.
+ */
+export function clearPlan(db: DatabaseSync) {
+  commit(db, () => {
+    const written = db
+      .prepare(
+        `SELECT 1 WHERE EXISTS (SELECT 1 FROM nodes WHERE created=1 OR saved=1)
+       OR EXISTS (SELECT 1 FROM body_updates WHERE saved=1)
+       OR EXISTS (SELECT 1 FROM files WHERE upload_started=1 OR location IS NOT NULL OR hash IS NOT NULL)`
+      )
+      .get();
+    if (written)
+      throw new Error('Cannot replace a plan with existing migration writes.');
+    db.exec('DELETE FROM body_updates');
+    db.exec('DELETE FROM files');
+    db.exec('DELETE FROM nodes');
+    db.exec(
+      "DELETE FROM meta WHERE name IN ('summary', 'database-column-types', 'verification')"
+    );
+  });
+}
+
+export function requireCompletedPlan(db: DatabaseSync) {
+  if (meta(db, 'pendingHarvestPlan'))
+    throw new Error(
+      'Plan with harvest is incomplete. Resume plan --harvest with the same ZIP, configuration and output.'
+    );
+}
+
 export function meta<T>(db: DatabaseSync, name: string): T | undefined {
   const row = db.prepare('SELECT value FROM meta WHERE name=?').get(name);
   return row ? (JSON.parse(String(row.value)) as T) : undefined;
@@ -245,6 +279,14 @@ export function putMeta(db: DatabaseSync, name: string, value: unknown) {
     name,
     JSON.stringify(value)
   );
+}
+
+export function requireCheckedZip(db: DatabaseSync) {
+  if (meta(db, 'pendingZipCheck')) {
+    throw new Error(
+      'ZIP check incomplete or failed. Some nodes may already exist. Review the destination and restore the planned ZIP, then run apply --confirm-zip-recovery.'
+    );
+  }
 }
 
 export function attributes(row: PlannedNode) {
