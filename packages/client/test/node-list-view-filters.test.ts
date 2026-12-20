@@ -4,38 +4,31 @@ import { describe, expect, it } from 'vitest';
 
 import { buildNodeFiltersQuery } from '../src/lib/nodes';
 
-// A view's filters only reach SQL so that the page limit can go with them.
-// That makes the SQL answerable for the same rows the view would pick: if it
-// finds fewer, the missing ones are not late, they are gone, because the
-// limit was already spent. These cases name the rows by hand.
+// A view's filters reach SQL so that its page limit can go with them, and
+// that makes SQL answerable for the same rows the view would pick. Not
+// merely a superset: a row SQL returns that the view then discards has
+// still spent one of the hundred, so the rows behind it are never asked
+// for. These cases pin the places where the two could drift apart.
 
 type Filter = Parameters<typeof buildNodeFiltersQuery>[0][number];
 
-const RECORDS: { id: string; name: string; status?: string }[] = [
-  { id: 'r1', name: 'Cafe bill', status: 'done' },
-  { id: 'r2', name: 'CAFE opening', status: 'open' },
-  { id: 'r3', name: 'cafe hours', status: 'done' },
-  { id: 'r4', name: '喫茶の記録', status: 'open' },
-  { id: 'r5', name: 'Tea bill' },
-  { id: 'r6', name: 'Another cafe', status: 'done' },
-];
+const schema = `
+  CREATE TABLE nodes (
+    id TEXT PRIMARY KEY NOT NULL,
+    type TEXT NOT NULL GENERATED ALWAYS AS (json_extract(attributes, '$.type')) STORED,
+    attributes TEXT NOT NULL);
+`;
 
-const build = () => {
+const build = (records: { id: string; status?: string | null }[]) => {
   const db = new DatabaseSync(':memory:');
-  db.exec(`
-    CREATE TABLE nodes (
-      id TEXT PRIMARY KEY NOT NULL,
-      type TEXT NOT NULL GENERATED ALWAYS AS (json_extract(attributes, '$.type')) STORED,
-      attributes TEXT NOT NULL);
-  `);
+  db.exec(schema);
   const insert = db.prepare('INSERT INTO nodes (id, attributes) VALUES (?, ?)');
-  for (const record of RECORDS) {
+  for (const record of records) {
     insert.run(
       record.id,
       JSON.stringify({
         type: 'record',
         databaseId: 'db1',
-        name: record.name,
         ...(record.status === undefined ? {} : { status: record.status }),
       })
     );
@@ -43,43 +36,69 @@ const build = () => {
   return db;
 };
 
-const idsFor = (filters: Filter[]) => {
-  const db = build();
+const idsFor = (
+  records: { id: string; status?: string | null }[],
+  filters: Filter[],
+  limit?: number
+) => {
+  const db = build(records);
   const where = buildNodeFiltersQuery(filters);
+  const suffix = limit === undefined ? '' : ` LIMIT ${limit}`;
   const rows = db
-    .prepare(`SELECT id FROM nodes n WHERE 1=1 ${where} ORDER BY id ASC`)
+    .prepare(
+      `SELECT id FROM nodes n WHERE 1=1 ${where} ORDER BY id ASC${suffix}`
+    )
     .all() as { id: string }[];
   db.close();
   return rows.map((row) => row.id);
 };
 
-describe('what a view asks SQL for', () => {
-  it('matches a contains filter without regard to case', () => {
-    expect(
-      idsFor([
-        { field: ['type'], operator: 'eq', value: 'record' },
-        { field: ['name'], operator: 'ilike', value: '%cafe%' },
-      ] as Filter[])
-    ).toEqual(['r1', 'r2', 'r3', 'r6']);
-  });
+const SOME = [
+  { id: 'r1', status: 'done' },
+  { id: 'r2', status: 'open' },
+  { id: 'r3' },
+  { id: 'r4', status: '' },
+];
 
-  it('keeps rows that have no value when asked what a field is not', () => {
-    // r5 has no status at all. It is not 'done', so the view shows it, and
-    // SQL has to agree or the row disappears once the limit is applied.
+describe('asking what a field is not', () => {
+  it('leaves out the rows that have no value, as the view does', () => {
+    // The view compares the missing value with 'done', gets neither true nor
+    // false, and negating that is still neither: the row is not shown. SQL
+    // drops it for the same reason. Teaching SQL to keep it would not show
+    // it -- it would only spend the limit on it.
     expect(
-      idsFor([
-        { field: ['type'], operator: 'eq', value: 'record' },
+      idsFor(SOME, [
         { field: ['status'], operator: 'not_eq', value: 'done' },
       ] as Filter[])
-    ).toEqual(['r2', 'r4', 'r5']);
+    ).toEqual(['r2', 'r4']);
+  });
+
+  it('does not let unshowable rows use up the page', () => {
+    // A hundred and ten rows with nothing in the field, then one with a
+    // value. If SQL returned the empty ones, the hundred would be gone
+    // before reaching the only row the view can show.
+    const many = [
+      ...Array.from({ length: 110 }, (_, index) => ({
+        id: `r${String(index).padStart(4, '0')}`,
+      })),
+      { id: 'r0110', status: 'open' },
+    ];
+
+    expect(
+      idsFor(
+        many,
+        [{ field: ['status'], operator: 'not_eq', value: 'done' }] as Filter[],
+        100
+      )
+    ).toEqual(['r0110']);
   });
 
   it('still matches a plain equality', () => {
     expect(
-      idsFor([
+      idsFor(SOME, [
         { field: ['status'], operator: 'eq', value: 'done' },
       ] as Filter[])
-    ).toEqual(['r1', 'r3', 'r6']);
+    ).toEqual(['r1']);
   });
 });
 
@@ -94,14 +113,14 @@ describe('a field name that tries to be SQL', () => {
   it('cannot turn a filter into one that matches everything', () => {
     let outcome: string[] | 'rejected';
     try {
-      outcome = idsFor([
+      outcome = idsFor(SOME, [
         { field: ['fields', hostile, 'value'], operator: 'eq', value: 'a' },
       ] as Filter[]);
     } catch {
       outcome = 'rejected';
     }
 
-    expect(outcome).not.toEqual(RECORDS.map((record) => record.id));
+    expect(outcome).not.toEqual(SOME.map((record) => record.id));
     if (outcome !== 'rejected') expect(outcome).toEqual([]);
   });
 

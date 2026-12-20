@@ -154,26 +154,16 @@ const buildSingleFilter = (filter: SimpleComparison): string | null => {
   }
 
   const escapedValue = escapeValue(filter.value);
-  const column = isColumnField(fieldPath)
-    ? getColumnName(fieldPath)
-    : undefined;
-  const comparison =
-    column === undefined
-      ? buildJsonFilter(fieldPath, sqliteOp, escapedValue)
-      : buildColumnFilter(column, sqliteOp, escapedValue);
 
-  // A row whose value is missing is not equal to anything, but SQL answers
-  // NULL to that comparison and drops the row. Asking for what a field is
-  // not should not hide the rows that have no value for it.
-  if (filter.operator === 'not_eq' || filter.operator === 'not_in') {
-    const absent =
-      column === undefined
-        ? buildJsonFilter(fieldPath, 'IS', 'NULL')
-        : buildColumnFilter(column, 'IS', 'NULL');
-    return `(${absent} OR ${comparison})`;
+  // A row whose value is missing stays out of "is not": comparing with
+  // nothing is unknown in the view as well, so SQL dropping the row is the
+  // same answer, and the two have to give the same answer or the page limit
+  // is spent on rows that will never be shown.
+  if (isColumnField(fieldPath)) {
+    return buildColumnFilter(getColumnName(fieldPath), sqliteOp, escapedValue);
   }
 
-  return comparison;
+  return buildJsonFilter(fieldPath, sqliteOp, escapedValue);
 };
 
 export const buildNodeFiltersQuery = (

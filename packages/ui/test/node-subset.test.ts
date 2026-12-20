@@ -68,7 +68,12 @@ const askedFor = async (build: (q: Builder, nodes: unknown) => unknown) => {
 };
 
 describe('what a page of a view asks the local database for', () => {
-  it('sends a contains filter down with the limit', async () => {
+  it('gives up the limit for a contains filter', async () => {
+    // The view lowercases the stored value as well as the pattern and counts
+    // UTF-16 units; SQLite folds ASCII only and counts characters. They
+    // disagree about 'İ' and about 'a😀b', and a row SQL leaves out cannot
+    // be recovered by asking for more. So the whole set comes back and is
+    // filtered here, which costs time and loses nothing.
     expect(
       await askedFor((q, nodes) =>
         q
@@ -79,11 +84,7 @@ describe('what a page of a view asks the local database for', () => {
           .orderBy(({ nodes: n }: Rows) => n.name, 'asc')
           .limit(100)
       )
-    ).toEqual({
-      filters: ['type eq', 'name ilike'],
-      sorts: ['name'],
-      limit: 100,
-    });
+    ).toEqual({ filters: ['type eq'], sorts: ['name'], limit: undefined });
   });
 
   it('keeps the limit when sorting by a field of the record', async () => {
@@ -102,21 +103,7 @@ describe('what a page of a view asks the local database for', () => {
     });
   });
 
-  it('gives up the limit for a pattern SQLite would fold differently', async () => {
-    // SQLite folds case for ASCII only. 'CAFÉ' would match in the view and
-    // not in SQL, so the whole set has to come back and be filtered here.
-    expect(
-      await askedFor((q, nodes) =>
-        q
-          .from({ nodes })
-          .where(({ nodes: n }: Rows) =>
-            and(eq(n.type, 'record'), ilike(n.name, '%CAFÉ%'))
-          )
-          .orderBy(({ nodes: n }: Rows) => n.name, 'asc')
-          .limit(100)
-      )
-    ).toEqual({ filters: ['type eq'], sorts: ['name'], limit: undefined });
-  });
+
 });
 
 describe('a field name that is not a plain name', () => {
