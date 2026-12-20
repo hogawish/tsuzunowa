@@ -36,27 +36,28 @@ export const createNodesCollection = (userId: string) => {
           const exists = known.has(node.id);
           write({ type: exists ? 'update' : 'insert', value: remember(node) });
         };
-        window.colanode
-          .executeQuery({
-            type: 'node.list',
-            userId,
-            filters: [
-              {
-                field: ['type'],
-                operator: 'in',
-                value: ['space', 'chat', 'database', 'channel'],
-              },
-            ],
-            sorts: [],
-          })
-          .then((nodes) => {
-            begin();
+        // SQLite will not reach for an index to satisfy IN over the type
+        // column, so it walked every node to find the few that root the
+        // sidebar. Asking for one type at a time lets each lookup seek.
+        Promise.all(
+          (['space', 'chat', 'database', 'channel'] as const).map((type) =>
+            window.colanode.executeQuery({
+              type: 'node.list',
+              userId,
+              filters: [{ field: ['type'], operator: 'eq', value: type }],
+              sorts: [],
+            })
+          )
+        ).then((results) => {
+          begin();
+          for (const nodes of results) {
             for (const node of nodes) {
               upsert(node);
             }
-            commit();
-            markReady();
-          });
+          }
+          commit();
+          markReady();
+        });
 
         const subscriptionId = window.eventBus.subscribe((event) => {
           if (
