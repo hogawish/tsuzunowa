@@ -316,7 +316,7 @@ test('a database written inside a page keeps its rows instead of losing them', a
         owner.id,
         path + ' belongs to the database in the page'
       );
-      assert.equal(index, index);
+      assert.match(body(node), new RegExp('Body ' + index));
     }
     // One database, its own two rows, and a view of it left in the page:
     // nothing is copied and nothing is left loose.
@@ -326,6 +326,90 @@ test('a database written inside a page keeps its rows instead of losing them', a
     assert.deepEqual(summary.unresolvedParents, []);
     assert.match(body(fetch(page_)!), new RegExp(owner.id));
   });
+});
+
+test('folded inline CSV and its HTML companion share one canonical database', async () => {
+  const block = '2'.repeat(32);
+  const database = '3'.repeat(32);
+  const rowId = '4'.repeat(32);
+  const stem = 'Cuts/Untitled ' + block + '_Shots ' + database;
+  const companion = stem + '.html';
+  const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
+  const pagePath = 'Cuts ' + '1'.repeat(32) + '.html';
+  const href = row.split('/').map(encodeURIComponent).join('/');
+  for (const csv of [stem + '.csv', stem + '_all.csv']) {
+    const files = {
+      [csv]: 'Name,State\nShot A,Red',
+      [companion]: page('<p>Database notes</p>'),
+      [pagePath]: page(
+        '<p>Notes</p>' +
+          exportedTable(block, 'Shots', ['Name', 'State'], [
+            { id: rowId, cells: ['<a href="' + href + '">Shot A</a>', 'Red'] },
+          ])
+      ),
+      [row]: page('<p>Original row body</p>'),
+    };
+    for (const reverse of [false, true]) {
+      await planZipRows(files, (summary, fetch, body) => {
+        const owner = fetch(companion)!;
+        const record = fetch(row)!;
+        assert.equal(attributes(owner).type, 'database');
+        assert.equal(summary.databases, 1);
+        assert.equal(summary.records, 1);
+        assert.equal(attributes(record).type, 'record');
+        assert.equal(record.parent_id, owner.id);
+        assert.match(body(record), /Original row body/);
+        assert.equal(summary.linkedDatabaseViews, 1);
+        assert.match(body(fetch(pagePath)!), new RegExp(owner.id));
+      }, reverse);
+    }
+  }
+});
+
+test('a competing folded and ordinary DB folder needs independent ownership evidence', async () => {
+  const foldedId = '3'.repeat(32);
+  const ordinaryId = '5'.repeat(32);
+  const rowId = '4'.repeat(32);
+  const folded = 'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
+  const ordinary = 'Cuts/Untitled/Shots ' + ordinaryId + '.csv';
+  const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
+  const href = row.split('/').map(encodeURIComponent).join('/');
+  for (const ownerId of ['6'.repeat(32), ordinaryId, foldedId]) {
+    const files = {
+      [folded]: 'Name,State\nShot A,Red',
+      [ordinary]: 'Name,State\nShot A,Red',
+      'Board.html': page('<p>Board</p>' +
+        exportedTable(ownerId, 'Shots', ['Name', 'State'], [
+          { id: rowId, cells: ['<a href="' + href + '">Shot A</a>', 'Red'] },
+        ])),
+      [row]: page('<p>Original row body</p>'),
+    };
+    for (const reverse of [false, true]) {
+      await planZipRows(files, (summary, fetch, body) => {
+        const record = fetch(row)!;
+        const foldedNode = fetch(folded)!;
+        const ordinaryNode = fetch(ordinary)!;
+        const board = body(fetch('Board.html')!);
+        // No duplicate DB or lost document, regardless of archive order.
+        assert.equal(summary.databases, 2);
+        assert.match(body(record), /Original row body/);
+        if (ownerId !== ordinaryId && ownerId !== foldedId) {
+          assert.equal(attributes(record).type, 'page');
+          assert.equal(summary.linkedDatabaseViews, 0);
+          assert(!board.includes(foldedNode.id));
+          assert(!board.includes(ordinaryNode.id));
+          return;
+        }
+        const correct = ownerId === ordinaryId ? ordinaryNode : foldedNode;
+        const other = ownerId === ordinaryId ? foldedNode : ordinaryNode;
+        assert.equal(attributes(record).type, 'record');
+        assert.equal(record.parent_id, correct.id);
+        assert.equal(summary.linkedDatabaseViews, 1);
+        assert(board.includes(correct.id));
+        assert(!board.includes(other.id));
+      }, reverse);
+    }
+  }
 });
 
 test('a second plan on one checkpoint replaces the first, once it is cleared', async () => {

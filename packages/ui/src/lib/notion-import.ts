@@ -30,6 +30,7 @@ import {
 } from './notion-import-html';
 import {
   folderIndex,
+  linkedDatabaseOwner,
   linkedNotionId,
   matchLinkedDatabase,
   notionCsvFolderStem,
@@ -225,6 +226,13 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       readNotionChildPaths(body, path),
     ])
   );
+  const folders = folderIndex(byPath, csvTables);
+  const archiveDatabases = new Map<string, NotionImportItem | null>();
+  for (const { path, database } of csvTables) {
+    const id = notionId(notionCsvFolderStem(path));
+    if (id)
+      archiveDatabases.set(id, archiveDatabases.has(id) ? null : database);
+  }
   const {
     bodies: rowBodies,
     references: rowReferences,
@@ -246,7 +254,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
         )
       );
     },
-    folderIndex(byPath),
+    folders,
     { allowUnmarkedInlineChildren: true }
   );
   const heldBodies = new Set(differences.map(({ path }) => path));
@@ -284,6 +292,45 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       const element = elements[table.index]!;
       const wholeDatabase =
         table.standalone && item.kind === 'page' && !heldBodies.has(item.path);
+      const declaration = table.ownerId
+        ? archiveDatabases.get(table.ownerId)
+        : undefined;
+      const ownership = folders.folded.size
+        ? linkedDatabaseOwner(
+            table,
+            item.path,
+            byPath,
+            folders,
+            rowReferences,
+            declaration ?? undefined,
+            undefined,
+            archiveDatabases,
+            byNotionId
+          )
+        : undefined;
+      if (ownership?.foldedFolder) {
+        if (
+          ownership.kind === 'database' &&
+          ownership.database &&
+          declaration !== null
+        ) {
+          element.setAttribute(
+            'data-notion-import-database',
+            ownership.database.path
+          );
+          element.setAttribute('data-notion-import-database-view', '');
+          linkedDatabaseViews++;
+          if (!matchLinkedDatabase(table, rowReferences, byPath)?.database)
+            warnings.add(
+              'An inline database view was restored as the whole source database.'
+            );
+        } else {
+          warnings.add(
+            'An inline database view with unclear ownership was kept as an ordinary table.'
+          );
+        }
+        continue;
+      }
       if (!wholeDatabase) {
         const linked = matchLinkedDatabase(table, rowReferences, byPath);
         if (linked?.database) {
