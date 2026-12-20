@@ -570,7 +570,11 @@ test('leaves ambiguous names and competing CSV claims unpaired', async () => {
       assert(
         body(fetch('Claim.html')!).includes('Two databases claim this body')
       );
-      assert.equal(summary.records, 8);
+      // The overlapping table cannot establish a distinct source database.
+      // Keep its exported cells and the independently preserved body.
+      assert.equal(summary.records, 7);
+      assert.equal(attributes(fetch('Independent.html')!).type, 'page');
+      assert(body(fetch('Independent.html')!).includes('Table claim'));
       assert.equal(attributes(fetch('Alpha.csv#row-0')!).type, 'record');
       assert.equal(attributes(fetch('Beta.csv#row-0')!).type, 'record');
       assert(
