@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 
 import { UserStatus, notionSourceId, type FieldValue } from '@colanode/core';
+import { NotionRateError } from '@colanode/notion-migration/notion-api';
 import {
   planFieldSync,
   automaticSyncEnabled,
@@ -10,7 +11,6 @@ import {
 import { editableDatabase } from '@colanode/server/api/client/routes/workspaces/notion-enrichment';
 import { editableRecord } from '@colanode/server/api/client/routes/workspaces/records';
 import { database, withMigrationLock } from '@colanode/server/data/database';
-import { updateNode } from '@colanode/server/lib/nodes';
 import {
   plainId,
   propertyById,
@@ -28,6 +28,10 @@ import {
   addDifference,
   peopleValue,
 } from '@colanode/server/lib/notion-migrations';
+import {
+  applySyncRecord,
+  assertSyncGrant,
+} from '@colanode/server/lib/notion-sync-write';
 
 import {
   loadSyncTarget,
@@ -76,6 +80,9 @@ export async function executeNotionSync(runId: string) {
         active.status !== 'running'
       )
         throw Error('sync-policy-changed');
+      if (run.actor_id !== current.actor_id)
+        throw Error('sync-source-approval-required');
+      await assertSyncGrant(current);
       if (
         cp.automatic &&
         !automaticSyncEnabled((await syncSettings(t.workspace_id)).enabled, [
@@ -377,11 +384,13 @@ export async function executeNotionSync(runId: string) {
           binding.destination_id,
           'intent'
         );
-        await updateNode({
-          workspaceId: run.workspace_id,
-          userId: run.actor_id,
-          nodeId: binding.destination_id,
-          updater: (current) => {
+        await applySyncRecord(
+          t,
+          cp,
+          run.id,
+          binding.destination_id,
+          assertLease,
+          (current) => {
             if (
               current.type !== 'record' ||
               current.publicationId ||
@@ -407,8 +416,8 @@ export async function executeNotionSync(runId: string) {
                   : current.name,
               fields,
             };
-          },
-        });
+          }
+        );
         const verified = await editableRecord(
           (await check()).workspace,
           binding.destination_id
@@ -577,6 +586,34 @@ export async function executeNotionSync(runId: string) {
             .execute();
       });
     } catch (cause) {
+      if (cause instanceof NotionRateError && cause.providerResponse)
+        cp.providerRetries = (cp.providerRetries ?? 0) + 1;
+      if (
+        cause instanceof NotionRateError &&
+        !cause.blocked &&
+        (cp.providerRetries ?? 0) < 5
+      ) {
+        cp.retryAt = new Date(
+          Math.max(Date.now() + 1000, cause.retryAt)
+        ).toISOString();
+        await database
+          .updateTable('notion_migration_runs')
+          .set({
+            status: 'queued',
+            config: JSON.stringify(cp),
+            error: 'Waiting for the shared Notion read budget.',
+            updated_at: new Date(),
+          })
+          .where('id', '=', run.id)
+          .execute();
+        await database
+          .updateTable('notion_sync_targets')
+          .set({ next_at: new Date(cp.retryAt) })
+          .where('database_id', '=', t.database_id)
+          .execute();
+        await enqueueSync(run.id, Date.parse(cp.retryAt) - Date.now());
+        return;
+      }
       const allowed = new Set([
         'sync-policy-changed',
         'sync-destination-schema-changed',
@@ -586,18 +623,24 @@ export async function executeNotionSync(runId: string) {
         'sync-member-unavailable',
         'connection-unavailable',
         'destination-unavailable',
+        'sync-source-approval-required',
       ]);
       const code =
-        cause instanceof Error && allowed.has(cause.message)
-          ? cause.message
-          : 'sync-interrupted';
+        cause instanceof NotionRateError && cause.blocked
+          ? 'sync-provider-blocked'
+          : cause instanceof Error && allowed.has(cause.message)
+            ? cause.message
+            : 'sync-interrupted';
       await addDifference(run.id, { code });
       await database
         .updateTable('notion_migration_runs')
         .set({
           status: 'paused',
+          config: JSON.stringify(cp),
           error:
-            'Sync paused. Check source access, destination permission, schema and differences before resuming.',
+            cause instanceof NotionRateError && cause.blocked
+              ? 'Notion restricted this connection. A Workspace administrator must explicitly revalidate access; enabling or resuming alone cannot bypass the restriction.'
+              : 'Sync paused. Check source access, destination permission, schema and differences before resuming.',
           updated_at: new Date(),
         })
         .where('id', '=', run.id)

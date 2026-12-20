@@ -20,10 +20,7 @@ import {
   stableId,
   convertExistingView,
 } from '@colanode/notion-migration/database';
-import {
-  createNotionApi,
-  type NotionApi,
-} from '@colanode/notion-migration/notion-api';
+import type { NotionApi } from '@colanode/notion-migration/notion-api';
 import { editableDatabase } from '@colanode/server/api/client/routes/workspaces/notion-enrichment';
 import { editableRecord } from '@colanode/server/api/client/routes/workspaces/records';
 import { database, withMigrationLock } from '@colanode/server/data/database';
@@ -36,6 +33,10 @@ import {
   updateNode,
   createNode,
 } from '@colanode/server/lib/nodes';
+import {
+  controlledNotionApi,
+  readConnectionIdentity,
+} from '@colanode/server/lib/notion-read-controls';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 import {
@@ -120,8 +121,10 @@ export async function sourceApi(
   const key = config.notionMigration.encryptionKey;
   if (!row || !key) throw new Error('connection-unavailable');
   try {
-    return createNotionApi(decryptNotionToken(row.secret, key, workspaceId), {
-      beforeRequest: async () => {
+    return controlledNotionApi(
+      decryptNotionToken(row.secret, key, workspaceId),
+      await readConnectionIdentity(connectionId, row.secret),
+      async () => {
         await beforeRead?.();
         const current = await database
           .selectFrom('notion_connections')
@@ -132,8 +135,8 @@ export async function sourceApi(
           .executeTakeFirst();
         if (!current || current.secret !== row.secret)
           throw new Error('connection-unavailable');
-      },
-    });
+      }
+    );
   } catch {
     throw new Error('connection-unavailable');
   }

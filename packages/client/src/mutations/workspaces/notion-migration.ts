@@ -17,7 +17,9 @@ export type NotionMigrationInput = {
   | { action: 'sync.target'; databaseId: string }
   | { action: 'sync.targets'; after?: string }
   | { action: 'sync.storage'; databaseId: string }
-  | { action: 'sync.link'; runId: string }
+  | { action: 'sync.link'; runId: string; confirmSourceDelegation: true }
+  | { action: 'sync.revoke'; databaseId: string }
+  | { action: 'connection.revalidate'; connectionId: string }
   | {
       action: 'sync.policy';
       databaseId: string;

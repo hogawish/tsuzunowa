@@ -45,7 +45,11 @@ export class NotionMigrationHandler extends WorkspaceMutationHandlerBase {
         case 'sync.link':
           return await client
             .post(base + '/sync/link', {
-              json: { runId: input.runId, confirmBaselineOnly: true },
+              json: {
+                runId: input.runId,
+                confirmBaselineOnly: true,
+                confirmSourceDelegation: input.confirmSourceDelegation,
+              },
             })
             .json();
         case 'sync.policy':
@@ -53,6 +57,25 @@ export class NotionMigrationHandler extends WorkspaceMutationHandlerBase {
             .patch(base + '/sync/' + encodeURIComponent(input.databaseId), {
               json: { policy: input.policy },
             })
+            .json();
+        case 'sync.revoke':
+          return await client
+            .post(
+              base +
+                '/sync/' +
+                encodeURIComponent(input.databaseId) +
+                '/revoke',
+              { json: { confirm: true } }
+            )
+            .json();
+        case 'connection.revalidate':
+          return await client
+            .post(
+              base +
+                '/connections/' +
+                encodeURIComponent(input.connectionId) +
+                '/revalidate'
+            )
             .json();
         case 'sync.run':
           return await client

@@ -164,6 +164,14 @@ export const WorkspaceNotionConnections = () => {
           <li key={connection.id} className="space-x-2 text-sm">
             <span>
               {connection.name} · {connection.enabled ? 'Enabled' : 'Stopped'}
+              {connection.restricted
+                ? ' · Provider blocked; explicit revalidation required'
+                : connection.identityVerified
+                  ? ' · Source identity verified'
+                  : ' · Identity revalidation required for continuous sync'}
+              {connection.retryAt &&
+                Date.parse(connection.retryAt) > Date.now() &&
+                ` · Shared read wait until ${connection.retryAt}`}
             </span>
             <Button
               variant="outline"
@@ -179,6 +187,26 @@ export const WorkspaceNotionConnections = () => {
               }
             >
               {connection.enabled ? 'Stop' : 'Enable'}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    'Explicitly recheck this connection with Notion and clear its saved provider restriction only if the same identity is readable? Enable alone does not clear restrictions.'
+                  )
+                )
+                  void act({
+                    type: 'notion.migration',
+                    userId,
+                    action: 'connection.revalidate',
+                    connectionId: connection.id,
+                  });
+              }}
+            >
+              Revalidate access…
             </Button>
             <Button
               variant="outline"

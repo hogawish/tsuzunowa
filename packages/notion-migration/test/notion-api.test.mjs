@@ -3,15 +3,70 @@ import { test } from 'node:test';
 
 import { createNotionApi } from '../src/notion-api.mjs';
 
+test('never retries blocked or unclassifiable 429 and does not expose upstream details', async () => {
+  for (const body of [
+    JSON.stringify({
+      message: 'private@example.test',
+      additional_data: { rate_limit_reason: 'public_api_request_blocked' },
+    }),
+    '<html>private@example.test</html>',
+    'x'.repeat(9000),
+  ]) {
+    let calls = 0,
+      waits = 0;
+    const api = createNotionApi('dummy', {
+      request: async () => {
+        calls++;
+        return new Response(body, { status: 429 });
+      },
+      delay: async () => {
+        waits++;
+      },
+    });
+    await assert.rejects(
+      api.get('/users/me'),
+      (e) => e.blocked === true && !JSON.stringify(e).includes('private@')
+    );
+    assert.equal(calls, 1);
+    assert.equal(waits, 0);
+  }
+});
+
+test('reads 529 delay from the documented body fallback and rejects an unsafe deadline', async () => {
+  let calls = 0;
+  const waits = [];
+  const api = createNotionApi('dummy', {
+    request: async () =>
+      ++calls === 1
+        ? Response.json(
+            { additional_data: { retry_after: '4' } },
+            { status: 529 }
+          )
+        : Response.json({ ok: true }),
+    delay: async (ms) => waits.push(ms),
+  });
+  await api.get('/users/me');
+  assert.equal(calls, 2);
+  assert.ok(waits[0] >= 3950 && waits[0] <= 4000);
+  const invalid = createNotionApi('dummy', {
+    request: async () =>
+      Response.json(
+        {},
+        { status: 429, headers: { 'Retry-After': '999999999999999999999999' } }
+      ),
+  });
+  await assert.rejects(invalid.get('/users/me'), (e) => e.blocked === true);
+});
+
 test('retries a read-only query after 529 and 429 using Retry-After', async () => {
   const waits = [],
     calls = [];
   const responses = [
-    new Response('private upstream', {
+    new Response('{"additional_data":{}}', {
       status: 529,
       headers: { 'retry-after': '2' },
     }),
-    new Response('private upstream', {
+    new Response('{"additional_data":{"rate_limit_reason":"future_reason"}}', {
       status: 429,
       headers: { 'retry-after': '3' },
     }),
@@ -27,7 +82,8 @@ test('retries a read-only query after 529 and 429 using Retry-After', async () =
   await api.get('/data_sources/' + 'a'.repeat(32) + '/query', {
     query: { page_size: 100 },
   });
-  assert.deepEqual(waits, [2000, 3000]);
+  assert.ok(waits[0] <= 2000 && waits[0] >= 1950);
+  assert.ok(waits[1] <= 3000 && waits[1] >= 2950);
   assert.equal(calls.length, 3);
   assert.ok(calls.every((c) => c.options.method === 'POST'));
 });

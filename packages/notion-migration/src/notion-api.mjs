@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { setTimeout as wait } from 'node:timers/promises';
 
-class NotionReadError extends Error {
+export class NotionReadError extends Error {
   constructor(status) {
     super(
       'Notion read failed (' +
@@ -13,9 +13,66 @@ class NotionReadError extends Error {
   }
 }
 
+export class NotionRateError extends Error {
+  constructor(blocked, retryAt, scope = 'connection') {
+    super(blocked ? 'notion-request-blocked' : 'notion-request-deferred');
+    this.blocked = blocked;
+    this.retryAt = retryAt;
+    this.scope = scope;
+    this.providerResponse = false;
+  }
+}
+
+// Read a bounded error envelope. Provider bodies may contain private values;
+// retain only the documented control signals, never the body or message.
+async function rateAdvice(response, attempt) {
+  let body;
+  const reader = response.body?.getReader();
+  if (reader) {
+    const chunks = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        size += value.byteLength;
+        if (size > 8192) throw Error();
+        chunks.push(value);
+      }
+      body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    } catch {
+      // An unclassifiable 429 must not accidentally retry a blocked request.
+      if (response.status === 429)
+        return { blocked: true, retryAt: 0, scope: 'connection' };
+    } finally {
+      await reader.cancel().catch(() => {});
+    }
+  }
+  const reason = body?.additional_data?.rate_limit_reason;
+  const blocked = reason === 'public_api_request_blocked';
+  const scope =
+    reason === 'public_api_space_request_rate_limit'
+      ? 'workspace'
+      : reason === 'public_api_endpoint_rate_limit'
+        ? 'endpoint'
+        : 'connection';
+  const raw =
+    response.headers.get('retry-after') ?? body?.additional_data?.retry_after;
+  const seconds =
+    raw !== undefined && raw !== null && /^\d+$/.test(String(raw))
+      ? Number(raw)
+      : Math.min(30, 2 ** attempt);
+  if (!Number.isSafeInteger(seconds) || seconds > 31536000)
+    return { blocked: true, retryAt: 0, scope: 'connection' };
+  const retryAt =
+    Date.now() +
+    Math.max(1, Number.isSafeInteger(seconds) ? seconds : 30) * 1000;
+  return { blocked, retryAt, scope };
+}
+
 export function createNotionApi(
   token,
-  { request = fetch, delay = wait, beforeRequest } = {}
+  { request = fetch, delay = wait, beforeRequest, onRateLimit } = {}
 ) {
   assert(
     token,
@@ -27,7 +84,7 @@ export function createNotionApi(
   };
   async function get(path, { query, version } = {}) {
     for (let attempt = 0; attempt < 5; attempt++) {
-      await beforeRequest?.();
+      await beforeRequest?.(path);
       const response = await request('https://api.notion.com/v1' + path, {
         headers: {
           ...headers,
@@ -42,20 +99,32 @@ export function createNotionApi(
         return response.json().catch(() => {
           throw new Error('Notion returned an invalid response');
         });
+      if ([429, 529].includes(response.status)) {
+        const advice = await rateAdvice(response, attempt);
+        await onRateLimit?.(advice, path);
+        if (advice.blocked || advice.retryAt - Date.now() > 600000)
+          throw new NotionRateError(
+            advice.blocked,
+            advice.retryAt,
+            advice.scope
+          );
+        if (attempt === 4) throw new NotionReadError(response.status);
+        await delay(Math.max(0, advice.retryAt - Date.now()));
+        continue;
+      }
       if (
         ![429, 500, 502, 503, 504, 529].includes(response.status) ||
         attempt === 4
       )
         throw new NotionReadError(response.status);
-      const seconds = Number(
-        response.headers.get('retry-after') ?? Math.min(30, 2 ** attempt)
+      const advice = await rateAdvice(response, attempt);
+      await onRateLimit?.(advice, path);
+      if (advice.retryAt - Date.now() > 600000)
+        throw new NotionRateError(false, advice.retryAt, advice.scope);
+      await delay(
+        Math.max(0, advice.retryAt - Date.now()) +
+          Math.floor(Math.random() * 250)
       );
-      assert(
-        Number.isFinite(seconds) && seconds >= 0 && seconds <= 600,
-        'Notion requested a long pause. Resume this plan later.'
-      );
-      await response.body?.cancel();
-      await delay(Math.max(1, seconds) * 1000);
     }
   }
 

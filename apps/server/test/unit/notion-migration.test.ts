@@ -15,6 +15,7 @@ import {
   WorkspaceStatus,
   type WorkspaceRole,
 } from '@colanode/core';
+import { NotionRateError } from '@colanode/notion-migration/notion-api';
 import { createNodesTable } from '@colanode/server/data/migrations/00005-create-nodes-table';
 import { createNodeUpdatesTable } from '@colanode/server/data/migrations/00006-create-node-updates-table';
 import { createNodePathsTable } from '@colanode/server/data/migrations/00010-create-node-paths-table';
@@ -30,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   publish: vi.fn(),
   lostLease: false,
   busyMigrationLock: false,
+  activeMigrationLocks: 0,
 }));
 vi.mock('@colanode/server/data/database', async () => ({
   database: (await import('../helpers/notion-database')).db,
@@ -38,11 +40,16 @@ vi.mock('@colanode/server/data/database', async () => ({
     work: (assertLease: () => Promise<void>) => Promise<unknown>
   ) => {
     if (mocks.busyMigrationLock) return null;
-    return {
-      result: await work(async () => {
-        if (mocks.lostLease) throw new Error('migration-lock-lost');
-      }),
-    };
+    mocks.activeMigrationLocks++;
+    try {
+      return {
+        result: await work(async () => {
+          if (mocks.lostLease) throw new Error('migration-lock-lost');
+        }),
+      };
+    } finally {
+      mocks.activeMigrationLocks--;
+    }
   },
 }));
 // The normal server suite also loads setup-env.ts. This portable fixture owns
@@ -71,6 +78,24 @@ vi.mock('@colanode/server/lib/groups', () => ({
   getUserSpaceGroupRoles: async () => ({}),
   strongestRole: (a: string | null, b: string | null) => a ?? b,
 }));
+// Field/ACL regression tests isolate the provider rate clock. Persistent rate
+// coordination is exercised separately against the actual control module.
+vi.mock('@colanode/server/lib/notion-read-controls', async (original) => {
+  const actual =
+    await original<
+      typeof import('@colanode/server/lib/notion-read-controls')
+    >();
+  const { createNotionApi } =
+    await import('@colanode/notion-migration/notion-api');
+  return {
+    ...actual,
+    controlledNotionApi: (
+      token: string,
+      _identity: unknown,
+      beforeRead?: () => Promise<void>
+    ) => createNotionApi(token, { beforeRequest: beforeRead }),
+  };
+});
 
 const { notionMigrationRoutes } =
   await import('@colanode/server/api/client/routes/workspaces/notion-migrations');
@@ -78,6 +103,8 @@ const migration = await import('@colanode/server/lib/notion-migrations');
 const sync = await import('@colanode/server/lib/notion-sync');
 const syncTargets = await import('@colanode/server/lib/notion-sync-targets');
 const nodes = await import('@colanode/server/lib/nodes');
+const syncWrite = await import('@colanode/server/lib/notion-sync-write');
+const readControls = await import('@colanode/server/lib/notion-read-controls');
 const { encryptNotionToken, decryptNotionToken, matchKey } =
   await import('@colanode/server/lib/notion-migration-plan');
 const workspaceId = generateId(IdType.Workspace),
@@ -108,6 +135,7 @@ let stopConnectionOnQuery = false;
 let hideRichText = false;
 let sourceTitle: string | null = null;
 let extraFormula = false;
+let beforeRowReturn: (() => Promise<void>) | null = null;
 const connectionId = generateId(IdType.Job);
 const app = Fastify();
 app.setSerializerCompiler(serializerCompiler);
@@ -202,7 +230,12 @@ const api = vi.fn(async (url: string | URL | Request) => {
       { status: 403 }
     );
   let result: Record<string, unknown>;
-  if (path === '/v1/users/me') result = { id: 'bot', type: 'bot' };
+  if (path === '/v1/users/me')
+    result = {
+      id: '11111111-1111-4111-8111-111111111111',
+      type: 'bot',
+      bot: { workspace_id: '22222222-2222-4222-8222-222222222222' },
+    };
   else if (path === '/v1/databases/' + sourceDb)
     result = {
       object: 'database',
@@ -225,6 +258,7 @@ const api = vi.fn(async (url: string | URL | Request) => {
     result = { results: [{ id: sourceView }], has_more: false };
   else if (path === '/v1/views/' + sourceView) result = view();
   else if (path === '/v1/pages/' + sourceRow) {
+    await beforeRowReturn?.();
     if (loseLeaseOnRowRead) mocks.lostLease = true;
     if (revokeOnRowRead)
       await nodes.updateNode({
@@ -354,6 +388,34 @@ afterAll(async () => {
   vi.unstubAllGlobals();
 });
 beforeEach(async () => {
+  beforeRowReturn = null;
+  await db
+    .updateTable('users')
+    .set({ role: 'owner' })
+    .where('id', '=', actorId)
+    .execute();
+  await db.deleteFrom('notion_read_budgets').execute();
+  const connection = await db
+    .selectFrom('notion_connections')
+    .select('secret')
+    .where('id', '=', connectionId)
+    .executeTakeFirstOrThrow();
+  await db
+    .insertInto('notion_connection_identities')
+    .values({
+      connection_id: connectionId,
+      secret_version: readControls.secretVersion(connection.secret),
+      bot_id: '1'.repeat(32),
+      external_workspace_id: '2'.repeat(32),
+    })
+    .onConflict((c) =>
+      c.column('connection_id').doUpdateSet({
+        secret_version: readControls.secretVersion(connection.secret),
+        bot_id: '1'.repeat(32),
+        external_workspace_id: '2'.repeat(32),
+      })
+    )
+    .execute();
   await db
     .updateTable('accounts')
     .set({ status: AccountStatus.Active })
@@ -414,6 +476,7 @@ beforeEach(async () => {
       current.type === 'record'
         ? {
             ...current,
+            publicationId: undefined,
             fields: {
               [keyField]: { type: 'text', value: 'KEY-1' },
               [statusField]: { type: 'text', value: 'Open' },
@@ -437,7 +500,11 @@ async function syncedFixture() {
   const linked = await app.inject({
     method: 'POST',
     url: base + '/sync/link',
-    payload: { runId: run.id, confirmBaselineOnly: true },
+    payload: {
+      runId: run.id,
+      confirmBaselineOnly: true,
+      confirmSourceDelegation: true,
+    },
   });
   expect(linked.statusCode, linked.body).toBe(200);
   const target = await syncTargets.loadSyncTarget(databaseId);
@@ -452,6 +519,162 @@ async function syncRecord() {
   if (attrs.type !== 'record') throw Error('Not a record');
   return attrs;
 }
+
+it('checkpoints a long provider wait, releases the migration lease and coalesces manual retry without another HTTP job', async () => {
+  await syncedFixture();
+  const deadline = Date.now() + 73000;
+  const fault = new NotionRateError(false, deadline, 'workspace');
+  fault.providerResponse = true;
+  const controlled = vi
+    .spyOn(readControls, 'controlledNotionApi')
+    .mockImplementationOnce(() => ({
+      get: async () => {
+        throw fault;
+      },
+      paginate: async function* () {},
+    }));
+  mocks.addJob.mockClear();
+  const result = await nextSync();
+  controlled.mockRestore();
+  expect(result.status).toBe('queued');
+  expect(Date.parse(String(result.config.retryAt))).toBe(deadline);
+  expect(mocks.activeMigrationLocks).toBe(0);
+  expect(mocks.addJob.mock.calls.at(-1)?.[1].delay).toBeGreaterThan(70000);
+  const count = mocks.addJob.mock.calls.length;
+  expect(await syncTargets.requestSync(databaseId, actorId)).toBe(result.id);
+  expect(mocks.addJob.mock.calls.length).toBe(count);
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-1',
+  });
+});
+
+it.each(['record-access', 'grant', 'policy', 'account'] as const)(
+  'stops before the final write when %s changes during the fresh source read',
+  async (kind) => {
+    await syncedFixture();
+    keyValue = 'CHANGED';
+    edited = new Date().toISOString();
+    beforeRowReturn = async () => {
+      if (kind === 'record-access')
+        await nodes.updateNode({
+          workspaceId,
+          userId: actorId,
+          nodeId: recordId,
+          updater: (node) =>
+            node.type === 'record'
+              ? { ...node, publicationId: 'synthetic-read-only' }
+              : null,
+        });
+      if (kind === 'grant')
+        await db
+          .updateTable('notion_sync_targets')
+          .set({ grant_revoked: true })
+          .where('database_id', '=', databaseId)
+          .execute();
+      if (kind === 'policy')
+        await db
+          .updateTable('notion_sync_targets')
+          .set({ version: 99, policy: 'off' })
+          .where('database_id', '=', databaseId)
+          .execute();
+      if (kind === 'account')
+        await db
+          .updateTable('accounts')
+          .set({ status: AccountStatus.Unverified })
+          .where('id', '=', 'synthetic-account')
+          .execute();
+    };
+    const result = await nextSync();
+    expect(result.status).toBe('paused');
+    expect((await syncRecord()).fields[keyField]).toEqual({
+      type: 'text',
+      value: 'KEY-1',
+    });
+  }
+);
+
+it('requires admin source delegation and a verified identity without changing the one-time editor path', async () => {
+  const run = await preview();
+  await app.inject({
+    method: 'POST',
+    url: base + '/runs/' + run.id + '/apply',
+    payload: { planHash: run.plan_hash },
+  });
+  await migration.executeNotionMigration(run.id);
+  const payload = {
+    runId: run.id,
+    confirmBaselineOnly: true,
+    confirmSourceDelegation: true,
+  };
+  role = 'collaborator';
+  expect(
+    (await app.inject({ method: 'POST', url: base + '/sync/link', payload }))
+      .statusCode
+  ).toBe(404);
+  role = 'owner';
+  await db
+    .deleteFrom('notion_connection_identities')
+    .where('connection_id', '=', connectionId)
+    .execute();
+  expect(
+    (await app.inject({ method: 'POST', url: base + '/sync/link', payload }))
+      .statusCode
+  ).toBe(400);
+  expect(
+    await db.selectFrom('notion_sync_targets').selectAll().execute()
+  ).toHaveLength(0);
+});
+
+it('revokes source approval for both modes and rejects actor substitution or token changes before HTTP', async () => {
+  await syncedFixture();
+  api.mockClear();
+  await expect(syncTargets.requestSync(databaseId, memberId)).rejects.toThrow(
+    'sync-source-approval-required'
+  );
+  expect(api).not.toHaveBeenCalled();
+  const revoked = await app.inject({
+    method: 'POST',
+    url: base + '/sync/' + databaseId + '/revoke',
+    payload: { confirm: true },
+  });
+  expect(revoked.statusCode, revoked.body).toBe(200);
+  await expect(syncTargets.requestSync(databaseId, actorId)).rejects.toThrow(
+    'sync-source-approval-required'
+  );
+  await expect(syncTargets.requestSync(databaseId)).rejects.toThrow(
+    'sync-source-approval-required'
+  );
+  expect(api).not.toHaveBeenCalled();
+  await db
+    .updateTable('notion_sync_targets')
+    .set({ grant_revoked: false })
+    .where('database_id', '=', databaseId)
+    .execute();
+  const original = (
+    await db
+      .selectFrom('notion_connections')
+      .select('secret')
+      .where('id', '=', connectionId)
+      .executeTakeFirstOrThrow()
+  ).secret;
+  await db
+    .updateTable('notion_connections')
+    .set({
+      secret: encryptNotionToken('rotated-synthetic', mocks.key, workspaceId),
+    })
+    .where('id', '=', connectionId)
+    .execute();
+  await expect(syncTargets.requestSync(databaseId, actorId)).rejects.toThrow(
+    'sync-source-approval-required'
+  );
+  expect(api).not.toHaveBeenCalled();
+  await db
+    .updateTable('notion_connections')
+    .set({ secret: original })
+    .where('id', '=', connectionId)
+    .execute();
+});
 async function nextSync(dryRun = false) {
   const r = await app.inject({
     method: 'POST',
@@ -724,11 +947,11 @@ it('reconciles a saved row after the write response was lost and keeps determini
   await syncedFixture();
   keyValue = 'KEY-2';
   edited = new Date().toISOString();
-  const original = nodes.updateNode;
+  const original = syncWrite.applySyncRecord;
   const spy = vi
-    .spyOn(nodes, 'updateNode')
-    .mockImplementationOnce(async (input) => {
-      await original(input);
+    .spyOn(syncWrite, 'applySyncRecord')
+    .mockImplementationOnce(async (...args) => {
+      await original(...args);
       throw Error('Simulated lost acknowledgement');
     });
   const first = await nextSync();

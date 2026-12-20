@@ -28,6 +28,9 @@ export type NotionConnection = {
   name: string;
   enabled: boolean;
   updatedAt: string;
+  identityVerified?: boolean;
+  restricted?: boolean;
+  retryAt?: string;
 };
 export type MigrationDifference = {
   code: string;

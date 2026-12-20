@@ -42,14 +42,28 @@ database/Space/parent before adopting them. Client-visible provenance metadata
 This increment neither backfills that metadata nor trusts user-entered IDs as a
 replacement for a verified binding.
 
-Workspace admins manage the interval and master pause. Database editors can
-adopt verified bindings, change that database's policy and request manual sync.
-Background runs use the actor who enabled the target; every source read and
+Workspace admins manage the interval and master pause. An administrator with
+current database editing access must explicitly approve a self/company-managed
+read-only connection, the verified source/destination pair, and themselves as the
+execution actor. The approval covers existing mapped record properties and
+referenced People email lookup only. The setup screen identifies all three IDs;
+new targets start OFF. This first increment deliberately binds the approving
+actor; delegation to another user requires a new reviewed setup. Other database
+editors can stop/remove a setup but cannot substitute themselves as its actor.
+Both manual and background runs use that approved actor; every source read and
 destination write boundary rechecks current membership, database/row editing
 access, publication/lock state, connection state and policy version. A stopped,
 deleted or replaced connection prevents further reads. People are matched by the
 existing unique-email resolver and matched destination members are rechecked.
 An inactive actor account also stops the run even if Workspace membership remains.
+Source approval can be explicitly revoked by an administrator, including for an
+orphaned database. Enabling sync does not restore revoked approval. Replacing the
+token invalidates the saved approval even when the external bot is unchanged;
+remove/recreate the setup and read-only baseline to approve the new credential.
+Legacy/PAT connections without a verified bot/workspace identity retain their
+one-time migration path but cannot start continuous sync. Explicit connection
+revalidation can obtain a now-available identity from `/users/me`; names and
+client-provided IDs are never used to infer an external workspace.
 
 Each managed field has independent source and destination baselines. An unchanged
 source field preserves a local edit. A changed source field updates only an
@@ -63,6 +77,12 @@ destination with a compare-and-swap, and independently reads back the result.
 A lost acknowledgement is reconciled against that intent, preserving node IDs
 and avoiding duplicate values. Manual and periodic calls join one saved run for
 the database. They share the existing PostgreSQL migration lease with enrichment.
+The final attribute write runs in a local transaction that locks the target grant,
+connection identity, run/policy, actor account/membership, group grants and current
+ancestry before checking database and record editing permission again. No HTTP is
+performed inside it. ACL/revocation changes either commit first and are observed,
+or wait for the already-authorized write to commit. Completed prefix writes remain
+committed; pending intent is reconciled on resume.
 
 ## Storage, progress and limits
 
@@ -81,11 +101,27 @@ cursors. Each job processes one batch; it does not load all rows or ZIP contents
 into browser memory. Replays recover row writes before advancing. Conflicts retain
 the last complete window so they can be revisited without a second source edit.
 
-The adapter retries bounded read-only requests on 429/529 and transient server
-errors, respecting a bounded Retry-After. Collection `request_status.type =
+The adapter classifies bounded provider error envelopes without retaining raw
+bodies. `public_api_request_blocked` (and an unclassifiable 429) persists a
+restriction and issues no retry. Automatic/manual resume and ordinary Enable do
+not clear it. Only **Revalidate access** allows one administrator identity probe;
+it still honors shared deadlines, and clears a restriction only after the same
+verified external identity is readable. Registering/replacing an alias does not
+clear a saved restriction.
+
+All server migration/source reads, registration tests and sync requests share
+PostgreSQL rate budgets keyed by verified external bot, external workspace and
+read/query endpoint category. A conservative installation-wide 350ms spacing also
+covers unknown identities and aliases before identity discovery, below 180/min
+without assuming a plan. This modest installation cap intentionally trades peak
+throughput for predictable first-company trials. Short slot waits are bounded
+(about 1.5s, no open rate transaction); longer waits, 429/529 and retryable 5xx
+responses persist the deadline, checkpoint the run and schedule a delayed job,
+releasing the migration lease. Provider retries are bounded per saved run attempt.
+Standalone CLI reads keep their existing interface and bounded read-only retry
+behavior, while blocked responses never retry. Collection `request_status.type =
 incomplete` stops the run even when has_more is false. **Automatic splitting of the
-10,000-result query ceiling, distributed per-connection rate reservations and
-Workspace-wide backpressure remain follow-ups.** A large incomplete window is
+10,000-result query ceiling and adaptive higher-plan throughput remain follow-ups.** A large incomplete window is
 reported and held rather than accepted as a complete inventory. Notion search is
 not used as an inventory.
 
@@ -130,7 +166,7 @@ acceptance proves initial enrichment only.
 - Add Page/DB inheritance and individual overrides with effective-policy display;
   skip body/file reads for disabled subtrees and catch up on re-enable.
 - Split incomplete query windows without dropping equal-timestamp boundaries;
-  add shared connection/endpoint/Workspace cooldown and bounded backpressure.
+  tune shared budget throughput only with verified plan/rate evidence.
 - Reuse existing parent-repair preview/apply and same-Space move for a uniquely
   proved late parent, preserving IDs/body/files/views/links and rechecking ACL,
   cycles, node types, boundaries and human moves. Never auto-delete destinations.

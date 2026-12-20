@@ -13,11 +13,11 @@ import {
   zipMigrationEntry,
   type MigrationRun,
 } from '@colanode/core';
-import { createNotionApi } from '@colanode/notion-migration/notion-api';
 import { database, withMigrationLock } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
 import {
   encryptNotionToken,
+  decryptNotionToken,
   digest,
 } from '@colanode/server/lib/notion-migration-plan';
 import {
@@ -28,6 +28,13 @@ import {
   saveEntry,
   sourceApi,
 } from '@colanode/server/lib/notion-migrations';
+import {
+  probeNotionIdentity,
+  readConnectionIdentity,
+  revalidateNotionIdentity,
+  secretVersion,
+  notionReadStatus,
+} from '@colanode/server/lib/notion-read-controls';
 import { jobService } from '@colanode/server/services/job-service';
 
 import { editableDatabase } from './notion-enrichment';
@@ -110,19 +117,22 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
   instance.register(notionSyncRoutes, { prefix: '/sync' });
 
   instance.get('/connections', { schema: { params } }, async (request) => ({
-    connections: (
-      await database
-        .selectFrom('notion_connections')
-        .select(['id', 'name', 'enabled', 'updated_at'])
-        .where('workspace_id', '=', request.workspace.id)
-        .orderBy('name')
-        .execute()
-    ).map((row) => ({
-      id: row.id,
-      name: row.name,
-      enabled: row.enabled,
-      updatedAt: row.updated_at.toISOString(),
-    })),
+    connections: await Promise.all(
+      (
+        await database
+          .selectFrom('notion_connections')
+          .select(['id', 'name', 'enabled', 'updated_at', 'secret'])
+          .where('workspace_id', '=', request.workspace.id)
+          .orderBy('name')
+          .execute()
+      ).map(async (row) => ({
+        id: row.id,
+        name: row.name,
+        enabled: row.enabled,
+        updatedAt: row.updated_at.toISOString(),
+        ...(await notionReadStatus(row.id, row.secret)),
+      }))
+    ),
     configured: !!config.notionMigration.encryptionKey,
   }));
   instance.post(
@@ -140,20 +150,29 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
               'Configure notionMigration.encryptionKey on the server before registering a connection.'
             )
           );
-      await createNotionApi(request.body.token).get('/users/me');
+      const identity = await probeNotionIdentity(request.body.token);
       const id = newRunId();
+      const secret = encryptNotionToken(
+        request.body.token,
+        key,
+        request.workspace.id
+      );
       await database
         .insertInto('notion_connections')
         .values({
           id,
           workspace_id: request.workspace.id,
           name: request.body.name,
-          secret: encryptNotionToken(
-            request.body.token,
-            key,
-            request.workspace.id
-          ),
+          secret,
           enabled: true,
+        })
+        .execute();
+      await database
+        .insertInto('notion_connection_identities')
+        .values({
+          connection_id: id,
+          secret_version: secretVersion(secret),
+          ...identity,
         })
         .execute();
       return { id };
@@ -176,8 +195,9 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
         return reply.code(403).send(error('Workspace administrator required.'));
       const { token, ...values } = request.body;
       let secret: string | undefined;
+      let identity;
       if (token) {
-        await createNotionApi(token).get('/users/me');
+        identity = await probeNotionIdentity(token);
         secret = encryptNotionToken(
           token,
           config.notionMigration.encryptionKey ?? '',
@@ -189,6 +209,59 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
         .set({ ...values, ...(secret && { secret }), updated_at: new Date() })
         .where('id', '=', request.params.connectionId)
         .where('workspace_id', '=', request.workspace.id)
+        .execute();
+      if (secret && identity)
+        await database
+          .insertInto('notion_connection_identities')
+          .values({
+            connection_id: request.params.connectionId,
+            secret_version: secretVersion(secret),
+            ...identity,
+          })
+          .onConflict((c) =>
+            c.column('connection_id').doUpdateSet({
+              secret_version: secretVersion(secret!),
+              ...identity,
+            })
+          )
+          .execute();
+      return { updated: true };
+    }
+  );
+  instance.post(
+    '/connections/:connectionId/revalidate',
+    { schema: { params: connectionParams } },
+    async (request, reply) => {
+      if (!hasWorkspaceRole(request.workspace.user.role, 'admin'))
+        return reply.code(403).send(error('Workspace administrator required.'));
+      const row = await database
+        .selectFrom('notion_connections')
+        .selectAll()
+        .where('id', '=', request.params.connectionId)
+        .where('workspace_id', '=', request.workspace.id)
+        .executeTakeFirstOrThrow();
+      const token = decryptNotionToken(
+        row.secret,
+        config.notionMigration.encryptionKey ?? '',
+        row.workspace_id
+      );
+      const old = await readConnectionIdentity(row.id, row.secret);
+      const identity = old
+        ? await revalidateNotionIdentity(token, old)
+        : await probeNotionIdentity(token);
+      await database
+        .insertInto('notion_connection_identities')
+        .values({
+          connection_id: row.id,
+          secret_version: secretVersion(row.secret),
+          ...identity,
+        })
+        .onConflict((c) =>
+          c.column('connection_id').doUpdateSet({
+            secret_version: secretVersion(row.secret),
+            ...identity,
+          })
+        )
         .execute();
       return { updated: true };
     }

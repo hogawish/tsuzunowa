@@ -2,6 +2,14 @@ import { sql, type Migration } from 'kysely';
 
 export const createNotionSync: Migration = {
   async up(db) {
+    await sql`CREATE TABLE notion_connection_identities (
+      connection_id varchar(28) PRIMARY KEY REFERENCES notion_connections(id) ON DELETE CASCADE,
+      secret_version text NOT NULL, bot_id text, external_workspace_id text
+    )`.execute(db);
+    await sql`CREATE TABLE notion_read_budgets (
+      id text PRIMARY KEY, next_at timestamptz NOT NULL DEFAULT now(),
+      blocked boolean NOT NULL DEFAULT false
+    )`.execute(db);
     await sql`CREATE TABLE notion_sync_settings (
       workspace_id varchar(30) PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
       enabled boolean NOT NULL DEFAULT true,
@@ -10,6 +18,9 @@ export const createNotionSync: Migration = {
     await sql`CREATE TABLE notion_sync_targets (
       database_id varchar(28) PRIMARY KEY, workspace_id varchar(30) NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
       connection_id varchar(28) NOT NULL, actor_id varchar(30) NOT NULL,
+      approved_by varchar(30) NOT NULL, approved_at timestamptz NOT NULL DEFAULT now(),
+      secret_version text NOT NULL, external_identity text NOT NULL,
+      grant_revoked boolean NOT NULL DEFAULT false,
       source_database_id text NOT NULL, data_source_id text NOT NULL,
       parent_id varchar(28) NOT NULL, config jsonb NOT NULL,
       policy text NOT NULL DEFAULT 'off' CHECK(policy IN ('inherit', 'on', 'off')),
@@ -32,5 +43,7 @@ export const createNotionSync: Migration = {
     await db.schema.dropTable('notion_sync_rows').execute();
     await db.schema.dropTable('notion_sync_targets').execute();
     await db.schema.dropTable('notion_sync_settings').execute();
+    await db.schema.dropTable('notion_connection_identities').execute();
+    await db.schema.dropTable('notion_read_budgets').execute();
   },
 };

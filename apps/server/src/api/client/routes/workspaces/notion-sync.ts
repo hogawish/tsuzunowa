@@ -20,6 +20,7 @@ import {
   linkSyncTarget,
   requestSync,
 } from '@colanode/server/lib/notion-sync-targets';
+import { assertSyncGrant } from '@colanode/server/lib/notion-sync-write';
 
 const params = z.object({ workspaceId: migrationId });
 const targetParams = params.extend({ databaseId: migrationId });
@@ -120,12 +121,16 @@ export const notionSyncRoutes: FastifyPluginCallbackZod = (app, _, done) => {
     async (request, reply) => {
       const run = await loadRun(request.body.runId);
       if (
+        !hasWorkspaceRole(request.workspace.user.role, 'admin') ||
         run.workspace_id !== request.workspace.id ||
         !(await editableDatabase(request.workspace, run.database_id))
       )
         return reply.code(404).send(unavailable);
       const locked = await withMigrationLock(run.database_id, async () =>
-        linkSyncTarget({ ...run, actor_id: request.workspace.user.id })
+        linkSyncTarget(
+          { ...run, actor_id: request.workspace.user.id },
+          request.workspace.user.id
+        )
       );
       if (!locked) return reply.code(409).send(unavailable);
       await requestSync(run.database_id, request.workspace.user.id);
@@ -138,7 +143,8 @@ export const notionSyncRoutes: FastifyPluginCallbackZod = (app, _, done) => {
     scoped.addHook('preHandler', async (request, reply) => {
       const id = (request.params as { databaseId: string }).databaseId;
       if (
-        request.method === 'DELETE' &&
+        (request.method === 'DELETE' ||
+          request.url.split('?')[0]!.endsWith('/revoke')) &&
         hasWorkspaceRole(request.workspace.user.role, 'admin')
       )
         return;
@@ -176,11 +182,15 @@ export const notionSyncRoutes: FastifyPluginCallbackZod = (app, _, done) => {
             message:
               'Finish the read-only baseline before enabling automatic sync.',
           });
+        if (request.body.policy !== 'off') {
+          if (t.actor_id !== request.workspace.user.id)
+            return reply.code(403).send(unavailable);
+          await assertSyncGrant(t);
+        }
         await database
           .updateTable('notion_sync_targets')
           .set({
             policy: request.body.policy,
-            actor_id: request.workspace.user.id,
             version: sql.raw('version + 1'),
             next_at: new Date(),
           })
@@ -189,6 +199,34 @@ export const notionSyncRoutes: FastifyPluginCallbackZod = (app, _, done) => {
           .execute();
         return {
           target: await syncTargetSummary(await loadSyncTarget(t.database_id)),
+        };
+      }
+    );
+    scoped.post(
+      '/:databaseId/revoke',
+      {
+        schema: {
+          params: targetParams,
+          body: z.object({ confirm: z.literal(true) }),
+        },
+      },
+      async (request, reply) => {
+        if (!hasWorkspaceRole(request.workspace.user.role, 'admin'))
+          return reply.code(403).send(unavailable);
+        await database
+          .updateTable('notion_sync_targets')
+          .set({
+            grant_revoked: true,
+            policy: 'off',
+            version: sql.raw('version + 1'),
+          })
+          .where('database_id', '=', request.params.databaseId)
+          .where('workspace_id', '=', request.workspace.id)
+          .execute();
+        return {
+          target: await syncTargetSummary(
+            await loadSyncTarget(request.params.databaseId)
+          ),
         };
       }
     );

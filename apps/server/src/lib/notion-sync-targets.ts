@@ -1,6 +1,10 @@
 import { sql } from 'kysely';
 
-import type { NotionSyncTarget } from '@colanode/core';
+import {
+  AccountStatus,
+  UserStatus,
+  type NotionSyncTarget,
+} from '@colanode/core';
 import { automaticSyncEnabled } from '@colanode/notion-migration/sync';
 import { editableDatabase } from '@colanode/server/api/client/routes/workspaces/notion-enrichment';
 import { database, withMigrationLock } from '@colanode/server/data/database';
@@ -19,6 +23,14 @@ import {
 } from '@colanode/server/lib/notion-migrations';
 import { jobService } from '@colanode/server/services/job-service';
 
+import {
+  assertNotionUnrestricted,
+  externalIdentity,
+  readConnectionIdentity,
+  secretVersion,
+} from './notion-read-controls';
+import { assertSyncGrant } from './notion-sync-write';
+
 export type SyncConfig = {
   fields: Record<string, string>;
   fieldNames: Record<string, string>;
@@ -36,6 +48,8 @@ export type Checkpoint = {
   since?: string;
   dryRun: boolean;
   automatic: boolean;
+  retryAt?: string;
+  providerRetries?: number;
 };
 export type SyncSource = {
   id: string;
@@ -71,6 +85,10 @@ export async function syncTargetSummary(
     databaseId: t.database_id,
     connectionId: t.connection_id,
     sourceDatabaseId: t.source_database_id,
+    actorId: t.actor_id,
+    approvedBy: t.approved_by,
+    approvedAt: t.approved_at.toISOString(),
+    grantRevoked: t.grant_revoked,
     policy: t.policy,
     baselineComplete: t.baseline_complete,
     activeRunId: run?.id ?? null,
@@ -84,11 +102,25 @@ export async function syncTargetSummary(
     ).map(([id, name]) => ({ id, name })),
   };
 }
-export async function linkSyncTarget(run: Run) {
+export async function linkSyncTarget(run: Run, approvedBy: string) {
   if (run.kind !== 'enrich' || run.status !== 'completed' || !run.connection_id)
     throw Error('Completed enrichment required.');
   const workspace = await actorContext(run);
   const target = (await editableDatabase(workspace, run.database_id))!;
+  const connection = await database
+    .selectFrom('notion_connections')
+    .selectAll()
+    .where('id', '=', run.connection_id)
+    .where('workspace_id', '=', run.workspace_id)
+    .where('enabled', '=', true)
+    .executeTakeFirstOrThrow();
+  const identity = await readConnectionIdentity(
+    connection.id,
+    connection.secret
+  );
+  const provider = identity && externalIdentity(identity);
+  if (!identity || !provider) throw Error('sync-source-approval-required');
+  await assertNotionUnrestricted(identity);
   const meta = await migrationEntries(run.id)
     .select('data')
     .where('key', '=', 'metadata')
@@ -148,6 +180,50 @@ export async function linkSyncTarget(run: Run) {
     .executeTakeFirstOrThrow();
   if (Number(count.count) === 0) throw Error('No verified bindings.');
   await database.transaction().execute(async (tx) => {
+    const approval = await tx
+      .selectFrom('users')
+      .innerJoin('accounts', 'accounts.id', 'users.account_id')
+      .select('users.id')
+      .where('users.id', '=', approvedBy)
+      .where('users.workspace_id', '=', run.workspace_id)
+      .where('users.status', '=', UserStatus.Active)
+      .where('accounts.status', '=', AccountStatus.Active)
+      .where('users.role', 'in', ['owner', 'admin'])
+      .forShare(['users', 'accounts'])
+      .executeTakeFirst();
+    if (!approval) throw Error('sync-source-approval-required');
+    const fresh = await tx
+      .selectFrom('notion_connections')
+      .selectAll()
+      .where('id', '=', connection.id)
+      .where('workspace_id', '=', run.workspace_id)
+      .where('enabled', '=', true)
+      .forShare()
+      .executeTakeFirst();
+    if (!fresh || fresh.secret !== connection.secret)
+      throw Error('connection-unavailable');
+    const verified = await tx
+      .selectFrom('notion_connection_identities')
+      .selectAll()
+      .where('connection_id', '=', connection.id)
+      .forShare()
+      .executeTakeFirst();
+    if (
+      !verified ||
+      verified.secret_version !== secretVersion(fresh.secret) ||
+      externalIdentity(verified) !== provider
+    )
+      throw Error('sync-source-approval-required');
+    await assertNotionUnrestricted(verified, tx, true);
+    await tx
+      .insertInto('notion_sync_settings')
+      .values({
+        workspace_id: run.workspace_id,
+        enabled: true,
+        interval_seconds: 300,
+      })
+      .onConflict((c) => c.column('workspace_id').doNothing())
+      .execute();
     await tx
       .insertInto('notion_sync_targets')
       .values({
@@ -155,6 +231,9 @@ export async function linkSyncTarget(run: Run) {
         workspace_id: run.workspace_id,
         connection_id: run.connection_id!,
         actor_id: run.actor_id,
+        approved_by: approvedBy,
+        secret_version: secretVersion(connection.secret),
+        external_identity: provider,
         source_database_id: String(meta.data.sourceDatabaseId),
         data_source_id: dataSourceId,
         parent_id: target.parentId,
@@ -198,11 +277,12 @@ export async function linkSyncTarget(run: Run) {
       .execute();
   });
 }
-export const enqueueSync = (runId: string) =>
+export const enqueueSync = (runId: string, delay = 0) =>
   jobService.addJob(
     { type: 'notion.sync', runId },
     {
       attempts: 3,
+      delay,
       backoff: { type: 'exponential', delay: 5000 },
       removeOnFail: 20,
     }
@@ -215,6 +295,9 @@ export async function requestSync(
   const result = await withMigrationLock(databaseId, async () => {
     const t = await loadSyncTarget(databaseId),
       settings = await syncSettings(t.workspace_id);
+    if (actorId && actorId !== t.actor_id)
+      throw Error('sync-source-approval-required');
+    await assertSyncGrant(t);
     if (
       !actorId &&
       (!t.baseline_complete ||
@@ -227,7 +310,11 @@ export async function requestSync(
         throw Error(
           'A different sync mode is already active. Wait for it to finish.'
         );
-      await enqueueSync(previous.id);
+      if (
+        !previous.config.retryAt ||
+        Date.parse(String(previous.config.retryAt)) <= Date.now()
+      )
+        await enqueueSync(previous.id);
       return previous.id;
     }
     if (previous?.status !== 'paused' || dryRun || previous.config.dryRun)
@@ -303,6 +390,9 @@ export async function requestSync(
   // A worker holding the database lease already owns the active run. Join its
   // identity without trying to acquire that lease or scheduling a second writer.
   const busy = await loadSyncTarget(databaseId);
+  if (actorId && actorId !== busy.actor_id)
+    throw Error('sync-source-approval-required');
+  await assertSyncGrant(busy);
   const active = busy.active_run_id ? await loadRun(busy.active_run_id) : null;
   if (active && ['queued', 'running'].includes(active.status)) {
     if (dryRun !== !!active.config.dryRun)
@@ -325,5 +415,11 @@ export async function scanDueSyncTargets() {
     .orderBy('t.next_at')
     .limit(50)
     .execute();
-  for (const row of rows) await requestSync(row.database_id);
+  for (const row of rows) {
+    try {
+      await requestSync(row.database_id);
+    } catch {
+      /* Revoked targets do not prevent other targets from being scanned. */
+    }
+  }
 }

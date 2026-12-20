@@ -518,6 +518,17 @@ export interface DatabaseSchema {
     enabled: boolean;
     updated_at: ColumnType<Date, Date | undefined, Date>;
   };
+  notion_connection_identities: {
+    connection_id: string;
+    secret_version: string;
+    bot_id: string | null;
+    external_workspace_id: string | null;
+  };
+  notion_read_budgets: {
+    id: string;
+    next_at: ColumnType<Date, Date | undefined, Date>;
+    blocked: ColumnType<boolean, boolean | undefined, boolean>;
+  };
   notion_sync_settings: {
     workspace_id: string;
     enabled: boolean;
@@ -528,6 +539,11 @@ export interface DatabaseSchema {
     workspace_id: string;
     connection_id: string;
     actor_id: string;
+    approved_by: string;
+    approved_at: ColumnType<Date, Date | undefined, Date>;
+    secret_version: string;
+    external_identity: string;
+    grant_revoked: ColumnType<boolean, boolean | undefined, boolean>;
     source_database_id: string;
     data_source_id: string;
     parent_id: string;

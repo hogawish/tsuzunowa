@@ -1,13 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { NotionMigrationInput } from '@colanode/client/mutations';
-import type { MigrationRun, NotionSyncTarget } from '@colanode/core';
+import {
+  hasWorkspaceRole,
+  type MigrationRun,
+  type NotionSyncTarget,
+} from '@colanode/core';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 export const DatabaseNotionSync = () => {
-  const { userId } = useWorkspace();
+  const { userId, role } = useWorkspace();
+  const admin = hasWorkspaceRole(role, 'admin');
+  const [approved, setApproved] = useState(false);
   const db = useDatabase();
   const [target, setTarget] = useState<NotionSyncTarget | null>(null);
   const [runs, setRuns] = useState<MigrationRun[]>([]);
@@ -68,6 +74,7 @@ export const DatabaseNotionSync = () => {
     setExpanded(false);
     setError('');
     setStorage(null);
+    setApproved(false);
   }, [identity]);
   useEffect(() => {
     if (!editable) return;
@@ -136,14 +143,42 @@ export const DatabaseNotionSync = () => {
                 ))}
               </select>
             </label>
+            {selected && (
+              <p>
+                Source database:{' '}
+                {runs.find((run) => run.id === selected)?.sourceDatabaseId ??
+                  'see selected enrichment report'}{' '}
+                · Connection:{' '}
+                {runs.find((run) => run.id === selected)?.connectionId ??
+                  'see report'}{' '}
+                · Destination database: {db.id} · Actor: {userId}.
+              </p>
+            )}
+            <label className="block">
+              <input
+                type="checkbox"
+                checked={approved}
+                disabled={!admin}
+                onChange={(e) => setApproved(e.target.checked)}
+              />{' '}
+              As Workspace administrator, I approve this self/company-managed
+              read-only connection and the selected enrichment's source and
+              destination databases for continuous field sync as my user. This
+              includes the mapped record properties and referenced People email
+              lookup. No Notion content writes are made.
+            </label>
+            {!admin && (
+              <p>A Workspace administrator must approve this sync target.</p>
+            )}
             <Button
-              disabled={busy || !selected}
+              disabled={busy || !selected || !approved || !admin}
               onClick={() =>
                 void act({
                   type: 'notion.migration',
                   userId,
                   action: 'sync.link',
                   runId: selected,
+                  confirmSourceDelegation: true,
                 })
               }
             >
@@ -165,6 +200,8 @@ export const DatabaseNotionSync = () => {
           size="sm"
           disabled={
             busy ||
+            target.grantRevoked ||
+            target.actorId !== userId ||
             (target.dryRun &&
               ['queued', 'running'].includes(target.status ?? ''))
           }
@@ -185,6 +222,8 @@ export const DatabaseNotionSync = () => {
           size="sm"
           disabled={
             busy ||
+            target.grantRevoked ||
+            target.actorId !== userId ||
             !target.baselineComplete ||
             ['queued', 'running'].includes(target.status ?? '')
           }
@@ -205,7 +244,7 @@ export const DatabaseNotionSync = () => {
           <select
             aria-label="Automatic Notion sync"
             value={target.policy}
-            disabled={busy || !target.baselineComplete}
+            disabled={busy || !target.baselineComplete || target.grantRevoked}
             onChange={(e) =>
               void act({
                 type: 'notion.migration',
@@ -217,8 +256,12 @@ export const DatabaseNotionSync = () => {
             }
           >
             <option value="off">Off</option>
-            <option value="inherit">Follow Workspace</option>
-            <option value="on">On</option>
+            <option value="inherit" disabled={target.actorId !== userId}>
+              Follow Workspace
+            </option>
+            <option value="on" disabled={target.actorId !== userId}>
+              On
+            </option>
           </select>
         </label>
         <Button
@@ -245,6 +288,12 @@ export const DatabaseNotionSync = () => {
           <p>
             Existing row fields only. Local edits are held as conflicts. Body,
             attachment, new row/page, view and hierarchy sync are not included.
+          </p>
+          <p>
+            Approved actor: {target.actorId}. Approved {target.approvedAt}.{' '}
+            {target.grantRevoked
+              ? 'Approval revoked. Remove and set up again for a new approval.'
+              : 'Approval is limited to this source, destination and actor. Replacing the connection token requires a new approval.'}
           </p>
           <p>
             Managed columns:{' '}
@@ -312,6 +361,28 @@ export const DatabaseNotionSync = () => {
           >
             Remove sync setup…
           </Button>
+          {admin && !target.grantRevoked && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => {
+                if (
+                  window.confirm(
+                    'Revoke this target’s source approval and stop both manual and automatic sync?'
+                  )
+                )
+                  void act({
+                    type: 'notion.migration',
+                    userId,
+                    action: 'sync.revoke',
+                    databaseId: db.id,
+                  });
+              }}
+            >
+              Revoke source approval…
+            </Button>
+          )}
         </div>
       )}
       {target.error && <p role="status">{target.error}</p>}
