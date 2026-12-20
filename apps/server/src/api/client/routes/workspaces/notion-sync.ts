@@ -1,5 +1,5 @@
 import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
-import { sql } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { z } from 'zod/v4';
 
 import {
@@ -12,6 +12,7 @@ import {
 } from '@colanode/core';
 import { editableDatabase } from '@colanode/server/api/client/routes/workspaces/notion-enrichment';
 import { database, withMigrationLock } from '@colanode/server/data/database';
+import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { loadRun } from '@colanode/server/lib/notion-migrations';
 import {
   syncSettings,
@@ -28,6 +29,23 @@ const unavailable = {
   code: ApiErrorCode.NotFound,
   message: 'Editable sync target unavailable.',
 };
+async function pauseTargetRun(
+  tx: Transaction<DatabaseSchema>,
+  id: string | null
+) {
+  if (id)
+    await tx
+      .updateTable('notion_migration_runs')
+      .set({
+        status: 'paused',
+        error:
+          'Sync policy or source approval changed. Resume explicitly after reviewing the current setup.',
+      })
+      .where('id', '=', id)
+      .where('kind', '=', 'sync')
+      .where('status', 'in', ['queued', 'running'])
+      .execute();
+}
 
 export const notionSyncRoutes: FastifyPluginCallbackZod = (app, _, done) => {
   app.get('/settings', { schema: { params } }, async (request) =>
@@ -187,16 +205,29 @@ export const notionSyncRoutes: FastifyPluginCallbackZod = (app, _, done) => {
             return reply.code(403).send(unavailable);
           await assertSyncGrant(t);
         }
-        await database
-          .updateTable('notion_sync_targets')
-          .set({
-            policy: request.body.policy,
-            version: sql.raw('version + 1'),
-            next_at: new Date(),
-          })
-          .where('database_id', '=', t.database_id)
-          .where('workspace_id', '=', request.workspace.id)
-          .execute();
+        await database.transaction().execute(async (tx) => {
+          const current = await tx
+            .selectFrom('notion_sync_targets')
+            .selectAll()
+            .where('database_id', '=', t.database_id)
+            .where('workspace_id', '=', request.workspace.id)
+            .forUpdate()
+            .executeTakeFirstOrThrow();
+          if (current.version !== t.version) throw Error('sync-policy-changed');
+          if (request.body.policy !== 'off')
+            await assertSyncGrant(current, tx, true);
+          await tx
+            .updateTable('notion_sync_targets')
+            .set({
+              policy: request.body.policy,
+              version: sql.raw('version + 1'),
+              next_at: new Date(),
+            })
+            .where('database_id', '=', t.database_id)
+            .where('workspace_id', '=', request.workspace.id)
+            .execute();
+          await pauseTargetRun(tx, current.active_run_id);
+        });
         return {
           target: await syncTargetSummary(await loadSyncTarget(t.database_id)),
         };
@@ -213,16 +244,26 @@ export const notionSyncRoutes: FastifyPluginCallbackZod = (app, _, done) => {
       async (request, reply) => {
         if (!hasWorkspaceRole(request.workspace.user.role, 'admin'))
           return reply.code(403).send(unavailable);
-        await database
-          .updateTable('notion_sync_targets')
-          .set({
-            grant_revoked: true,
-            policy: 'off',
-            version: sql.raw('version + 1'),
-          })
-          .where('database_id', '=', request.params.databaseId)
-          .where('workspace_id', '=', request.workspace.id)
-          .execute();
+        await database.transaction().execute(async (tx) => {
+          const target = await tx
+            .selectFrom('notion_sync_targets')
+            .selectAll()
+            .where('database_id', '=', request.params.databaseId)
+            .where('workspace_id', '=', request.workspace.id)
+            .forUpdate()
+            .executeTakeFirstOrThrow();
+          await tx
+            .updateTable('notion_sync_targets')
+            .set({
+              grant_revoked: true,
+              policy: 'off',
+              version: sql.raw('version + 1'),
+            })
+            .where('database_id', '=', request.params.databaseId)
+            .where('workspace_id', '=', request.workspace.id)
+            .execute();
+          await pauseTargetRun(tx, target.active_run_id);
+        });
         return {
           target: await syncTargetSummary(
             await loadSyncTarget(request.params.databaseId)
@@ -272,20 +313,31 @@ export const notionSyncRoutes: FastifyPluginCallbackZod = (app, _, done) => {
           return reply.code(404).send(unavailable);
         // Delete only correspondence/checkpoints; never destination content.
         // A running worker observes target removal at the next read/write boundary.
-        await database
-          .updateTable('notion_sync_targets')
-          .set({ policy: 'off', version: sql.raw('version + 1') })
-          .where('database_id', '=', t.database_id)
-          .execute();
+        await database.transaction().execute(async (tx) => {
+          const current = await tx
+            .selectFrom('notion_sync_targets')
+            .selectAll()
+            .where('database_id', '=', t.database_id)
+            .where('workspace_id', '=', request.workspace.id)
+            .forUpdate()
+            .executeTakeFirstOrThrow();
+          await tx
+            .updateTable('notion_sync_targets')
+            .set({ policy: 'off', version: sql.raw('version + 1') })
+            .where('database_id', '=', t.database_id)
+            .execute();
+          await pauseTargetRun(tx, current.active_run_id);
+        });
         const locked = await withMigrationLock(t.database_id, async () => {
-          if (t.active_run_id)
+          const latest = await loadSyncTarget(t.database_id);
+          if (latest.active_run_id)
             await database
               .updateTable('notion_migration_runs')
               .set({
                 status: 'paused',
                 error: 'Sync setup was explicitly removed.',
               })
-              .where('id', '=', t.active_run_id)
+              .where('id', '=', latest.active_run_id)
               .where('status', 'in', ['queued', 'running'])
               .execute();
           await database

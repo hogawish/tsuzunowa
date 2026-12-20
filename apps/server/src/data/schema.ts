@@ -521,6 +521,11 @@ export interface DatabaseSchema {
   notion_connection_identities: {
     connection_id: string;
     secret_version: string;
+    credential_key: ColumnType<
+      string | null,
+      string | null | undefined,
+      string | null
+    >;
     bot_id: string | null;
     external_workspace_id: string | null;
   };
@@ -528,6 +533,13 @@ export interface DatabaseSchema {
     id: string;
     next_at: ColumnType<Date, Date | undefined, Date>;
     blocked: ColumnType<boolean, boolean | undefined, boolean>;
+    version: ColumnType<number, number | undefined, number>;
+    probe_id: ColumnType<
+      string | null,
+      string | null | undefined,
+      string | null
+    >;
+    probe_until: ColumnType<Date | null, Date | null | undefined, Date | null>;
   };
   notion_sync_settings: {
     workspace_id: string;
@@ -567,6 +579,7 @@ export interface DatabaseSchema {
     database_id: string;
     connection_id: string | null;
     actor_id: string;
+    execution: ColumnType<number, number | undefined, number>;
     kind: 'zip' | 'enrich' | 'sync';
     status: string;
     phase: string;

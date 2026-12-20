@@ -2,13 +2,18 @@ import { sql, type Migration } from 'kysely';
 
 export const createNotionSync: Migration = {
   async up(db) {
+    await db.schema
+      .alterTable('notion_migration_runs')
+      .addColumn('execution', 'integer', (c) => c.notNull().defaultTo(0))
+      .execute();
     await sql`CREATE TABLE notion_connection_identities (
       connection_id varchar(28) PRIMARY KEY REFERENCES notion_connections(id) ON DELETE CASCADE,
-      secret_version text NOT NULL, bot_id text, external_workspace_id text
+      secret_version text NOT NULL, credential_key text, bot_id text, external_workspace_id text
     )`.execute(db);
     await sql`CREATE TABLE notion_read_budgets (
       id text PRIMARY KEY, next_at timestamptz NOT NULL DEFAULT now(),
-      blocked boolean NOT NULL DEFAULT false
+      blocked boolean NOT NULL DEFAULT false, version integer NOT NULL DEFAULT 1,
+      probe_id text, probe_until timestamptz
     )`.execute(db);
     await sql`CREATE TABLE notion_sync_settings (
       workspace_id varchar(30) PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
@@ -45,5 +50,9 @@ export const createNotionSync: Migration = {
     await db.schema.dropTable('notion_sync_settings').execute();
     await db.schema.dropTable('notion_connection_identities').execute();
     await db.schema.dropTable('notion_read_budgets').execute();
+    await db.schema
+      .alterTable('notion_migration_runs')
+      .dropColumn('execution')
+      .execute();
   },
 };

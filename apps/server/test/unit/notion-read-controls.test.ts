@@ -24,6 +24,17 @@ beforeAll(async () => {
       c.notNull().defaultTo(new Date(0))
     )
     .addColumn('blocked', 'boolean', (c) => c.notNull().defaultTo(false))
+    .addColumn('version', 'integer', (c) => c.notNull().defaultTo(1))
+    .addColumn('probe_id', 'text')
+    .addColumn('probe_until', 'timestamptz')
+    .execute();
+  await db.schema
+    .createTable('notion_connection_identities')
+    .addColumn('connection_id', 'text', (c) => c.primaryKey())
+    .addColumn('secret_version', 'text')
+    .addColumn('credential_key', 'text')
+    .addColumn('bot_id', 'text')
+    .addColumn('external_workspace_id', 'text')
     .execute();
 });
 beforeEach(async () => {
@@ -61,6 +72,19 @@ it('persists blocked across clients and aliases; enabling or automatic/manual re
     controls.controlledNotionApi('dummy-alias', identity).get('/users/me')
   ).rejects.toMatchObject({ blocked: true });
   expect(request).toHaveBeenCalledTimes(1);
+  await expect(controls.probeNotionIdentity('dummy-one')).rejects.toMatchObject(
+    { blocked: true }
+  );
+  expect(
+    (
+      await controls.notionReadStatus(
+        'missing',
+        'no-secret',
+        controls.credentialKey('dummy-one')
+      )
+    ).restricted
+  ).toBe(true);
+  expect(request).toHaveBeenCalledTimes(1);
   request.mockImplementationOnce(async () =>
     Response.json(
       { additional_data: { rate_limit_reason: 'public_api_request_blocked' } },
@@ -75,6 +99,93 @@ it('persists blocked across clients and aliases; enabling or automatic/manual re
   expect(request).toHaveBeenCalledTimes(3);
   await controls.controlledNotionApi('dummy-alias', identity).get('/pages/a');
   expect(request).toHaveBeenCalledTimes(4);
+});
+
+it('explicitly restores a legacy person/PAT read without inventing a bot workspace identity', async () => {
+  const token = 'synthetic-person-credential';
+  await db
+    .insertInto('notion_read_budgets')
+    .values({ id: controls.credentialKey(token), blocked: true })
+    .execute();
+  await expect(controls.probeNotionIdentity(token)).rejects.toMatchObject({
+    blocked: true,
+  });
+  request.mockImplementationOnce(async () =>
+    Response.json({
+      id: '33333333-3333-4333-8333-333333333333',
+      type: 'person',
+      person: { email: 'private@example.test' },
+    })
+  );
+  const result = await controls.revalidateNotionIdentity(token);
+  expect(controls.externalIdentity(result)).toBeNull();
+  expect(JSON.stringify(result)).not.toContain('@');
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(
+    (
+      await controls.notionReadStatus(
+        'missing',
+        'not-a-secret',
+        controls.credentialKey(token)
+      )
+    ).restricted
+  ).toBe(false);
+});
+
+it('permits one explicit legacy probe and refuses concurrent alias probes or an old success after a newer restriction', async () => {
+  const token = 'legacy-blocked';
+  await db
+    .insertInto('notion_read_budgets')
+    .values({ id: controls.credentialKey(token), blocked: true })
+    .execute();
+  await expect(controls.probeNotionIdentity(token)).rejects.toMatchObject({
+    blocked: true,
+  });
+  expect(request).not.toHaveBeenCalled();
+  const learned = await controls.revalidateNotionIdentity(token);
+  expect(controls.externalIdentity(learned)).toBe(
+    controls.externalIdentity(identity)
+  );
+  expect(request).toHaveBeenCalledTimes(1);
+  const keys = {
+    connection: 'bot/' + identity.bot_id,
+    credential: controls.credentialKey(token),
+    workspace: 'workspace/' + identity.external_workspace_id,
+    endpoint: 'workspace/' + identity.external_workspace_id + '/read',
+    all: [],
+  };
+  await controls.noteNotionRate(keys, {
+    blocked: true,
+    retryAt: 0,
+    scope: 'connection',
+  });
+  let release!: () => void;
+  request.mockImplementationOnce(async () => {
+    await new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    return Response.json(self);
+  });
+  const first = controls.revalidateNotionIdentity(token, identity);
+  await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+  await expect(
+    controls.revalidateNotionIdentity('another-alias-token', identity)
+  ).rejects.toMatchObject({ blocked: false });
+  expect(request).toHaveBeenCalledTimes(2);
+  await controls.noteNotionRate(keys, {
+    blocked: true,
+    retryAt: 0,
+    scope: 'connection',
+  });
+  const stale = expect(first).rejects.toThrow(
+    'connection-revalidation-changed'
+  );
+  release();
+  await stale;
+  await expect(
+    controls.controlledNotionApi(token, identity).get('/pages/a')
+  ).rejects.toMatchObject({ blocked: true });
+  expect(request).toHaveBeenCalledTimes(2);
 });
 
 it('persists long workspace Retry-After and defers aliases and explicit probes without holding a transaction or making HTTP', async () => {

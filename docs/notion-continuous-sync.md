@@ -84,6 +84,16 @@ performed inside it. ACL/revocation changes either commit first and are observed
 or wait for the already-authorized write to commit. Completed prefix writes remain
 committed; pending intent is reconciled on resume.
 
+Every worker claim advances a persisted execution generation. Checkpoints, row
+fingerprints, intent/difference entries, run state and source-window completion
+are written only while that generation still owns the active run and target
+version. Policy changes pause active runs atomically; stale workers cannot replace
+a newer worker's report/cursor. A contended migration lease reschedules the same
+run instead of dropping its queue work. Confirmed prefix writes survive lease
+loss and are reconciled by the next generation. Unchanged People fields are
+preserved even if a previously assigned member has left; only changed People
+assignments require current active members.
+
 ## Storage, progress and limits
 
 Migration 53 adds Workspace settings, opt-in database targets and unique row
@@ -109,6 +119,17 @@ it still honors shared deadlines, and clears a restriction only after the same
 verified external identity is readable. Registering/replacing an alias does not
 clear a saved restriction.
 
+Private credential fingerprints also carry restriction state, so ordinary token
+replacement/alias registration cannot probe the same blocked credential. Legacy
+connections without saved identities have an explicit one-probe recovery path,
+including person/PAT reads, without inventing a bot/workspace identity. Concurrent
+alias revalidations share a leased reservation; a generation/CAS check prevents
+an old successful probe from clearing a more recent restriction. If an unknown
+credential discovers an already restricted bot, its first probe records that
+identity without clearing the unreserved bot restriction; revalidate again to
+verify that bot explicitly. Connection rotation checks ownership before any
+probe, then updates the owned secret and identity together in one transaction.
+
 All server migration/source reads, registration tests and sync requests share
 PostgreSQL rate budgets keyed by verified external bot, external workspace and
 read/query endpoint category. A conservative installation-wide 350ms spacing also
@@ -118,12 +139,20 @@ throughput for predictable first-company trials. Short slot waits are bounded
 (about 1.5s, no open rate transaction); longer waits, 429/529 and retryable 5xx
 responses persist the deadline, checkpoint the run and schedule a delayed job,
 releasing the migration lease. Provider retries are bounded per saved run attempt.
-Standalone CLI reads keep their existing interface and bounded read-only retry
+CLI enrichment/delta reads using the shared adapter keep their interface and bounded read-only retry
 behavior, while blocked responses never retry. Collection `request_status.type =
 incomplete` stops the run even when has_more is false. **Automatic splitting of the
 10,000-result query ceiling and adaptive higher-plan throughput remain follow-ups.** A large incomplete window is
 reported and held rather than accepted as a complete inventory. Notion search is
 not used as an inventory.
+
+One-time enrichment also checkpoints and queues provider waits. Capture stores
+completed source pages and resumes at the saved cursor, safely replaying a partial
+page with the same IDs. Cursor markers and page progress commit atomically. This
+avoids repeatedly restarting a large capture when other targets share its budget.
+Retry exhaustion stops automatic work; explicit resume resets the attempt count
+while preserving provider deadlines. Stopped/busy targets rotate out of scheduler
+pages so more than 50 unavailable targets cannot starve a healthy database.
 
 Records have no automatic expiry. Workspace migration storage can inspect and
 explicitly delete completed reports. Deleting the currently referenced completed

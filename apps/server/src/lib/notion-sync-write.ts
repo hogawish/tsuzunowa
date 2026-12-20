@@ -12,7 +12,7 @@ import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 
-import { notionSnapshotDigest } from './notion-migration-plan';
+import { notionSnapshotDigest, sameValue } from './notion-migration-plan';
 import {
   assertNotionUnrestricted,
   externalIdentity,
@@ -44,6 +44,7 @@ export async function assertSyncGrant(
       'identity.secret_version',
       'identity.bot_id',
       'identity.external_workspace_id',
+      'identity.credential_key',
     ])
     .where('connection.id', '=', t.connection_id)
     .where('connection.workspace_id', '=', t.workspace_id);
@@ -83,7 +84,7 @@ export async function applySyncRecord(
         .executeTakeFirst();
       const run = await trx
         .selectFrom('notion_migration_runs')
-        .select(['status', 'actor_id'])
+        .select(['status', 'actor_id', 'execution'])
         .where('id', '=', runId)
         .forShare()
         .executeTakeFirst();
@@ -92,6 +93,7 @@ export async function applySyncRecord(
         current.version !== cp.version ||
         current.active_run_id !== runId ||
         run?.status !== 'running' ||
+        run.execution !== cp.execution ||
         run.actor_id !== current.actor_id
       )
         throw Error('sync-policy-changed');
@@ -187,6 +189,10 @@ export async function applySyncRecord(
         ...new Set(
           Object.entries(next.fields).flatMap(([key, value]) =>
             parent.fields[key]?.type === 'collaborator' &&
+            !sameValue(
+              item.node.type === 'record' ? item.node.fields[key] : undefined,
+              value
+            ) &&
             value.type === 'string_array'
               ? value.value
               : []

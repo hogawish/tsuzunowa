@@ -56,8 +56,8 @@ export const WorkspaceNotionSyncSettings = () => {
       <h2 className="text-lg font-semibold">Notion automatic field sync</h2>
       <p className="text-sm">
         Applies only to databases with a saved baseline and automatic sync
-        enabled. Workspace pause stops automatic runs; database editors can
-        still sync manually. New setups start OFF.
+        enabled. Workspace pause stops automatic runs; the approved execution
+        user can still sync manually. New setups start OFF.
       </p>
       <label className="flex gap-2">
         <input

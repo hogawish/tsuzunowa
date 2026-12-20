@@ -23,7 +23,7 @@ import { createNotionMigrations } from '@colanode/server/data/migrations/00045-c
 import { createNotionSync } from '@colanode/server/data/migrations/00053-create-notion-sync';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
-import { db, pg } from '../helpers/notion-database';
+import { db, pg, concurrent, raceQuery } from '../helpers/notion-sync-database';
 
 const mocks = vi.hoisted(() => ({
   key: Buffer.alloc(32, 3).toString('base64'),
@@ -34,7 +34,7 @@ const mocks = vi.hoisted(() => ({
   activeMigrationLocks: 0,
 }));
 vi.mock('@colanode/server/data/database', async () => ({
-  database: (await import('../helpers/notion-database')).db,
+  database: (await import('../helpers/notion-sync-database')).db,
   withMigrationLock: async (
     _key: string,
     work: (assertLease: () => Promise<void>) => Promise<unknown>
@@ -388,6 +388,11 @@ afterAll(async () => {
   vi.unstubAllGlobals();
 });
 beforeEach(async () => {
+  await db
+    .updateTable('users')
+    .set({ status: UserStatus.Active })
+    .where('id', '=', memberId)
+    .execute();
   beforeRowReturn = null;
   await db
     .updateTable('users')
@@ -520,6 +525,372 @@ async function syncRecord() {
   return attrs;
 }
 
+it('requeues a contended sync job without losing its run, then completes it when the lease is available', async () => {
+  await syncedFixture();
+  keyValue = 'AFTER-CONTENTION';
+  edited = new Date().toISOString();
+  const id = (await syncTargets.requestSync(databaseId, actorId))!;
+  mocks.busyMigrationLock = true;
+  api.mockClear();
+  mocks.addJob.mockClear();
+  await sync.executeNotionSync(id);
+  expect((await migration.loadRun(id)).status).toBe('queued');
+  expect(api).not.toHaveBeenCalled();
+  expect(mocks.addJob.mock.calls.at(-1)?.[0]).toEqual({
+    type: 'notion.sync',
+    runId: id,
+  });
+  expect(mocks.addJob.mock.calls.at(-1)?.[1].delay).toBeGreaterThan(0);
+  mocks.busyMigrationLock = false;
+  await sync.executeNotionSync(id);
+  expect((await migration.loadRun(id)).status).toBe('completed');
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'AFTER-CONTENTION',
+  });
+});
+
+it('does not let an old execution overwrite a newer worker’s rows, report, cursor or completed status', async () => {
+  await syncedFixture();
+  keyValue = 'NEW-OWNER';
+  edited = new Date().toISOString();
+  const id = (await syncTargets.requestSync(databaseId, actorId))!;
+  let committed: unknown;
+  const snapshot = async () => ({
+    run: await migration.loadRun(id),
+    target: await syncTargets.loadSyncTarget(databaseId),
+    rows: await db.selectFrom('notion_sync_rows').selectAll().execute(),
+    entries: await migration
+      .migrationEntries(id)
+      .selectAll()
+      .orderBy('key')
+      .execute(),
+  });
+  beforeRowReturn = async () => {
+    beforeRowReturn = null;
+    await sync.executeNotionSync(id); // simulate a fresh lease after the first session was lost
+    committed = await snapshot();
+    throw Error('Synthetic response from the old execution');
+  };
+  await sync.executeNotionSync(id);
+  expect((await migration.loadRun(id)).execution).toBe(2);
+  expect((await migration.loadRun(id)).status).toBe('completed');
+  expect(await snapshot()).toEqual(committed);
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'NEW-OWNER',
+  });
+});
+
+it('updates a text field while preserving an unchanged People value whose member is no longer active', async () => {
+  await syncedFixture();
+  const previous = await syncRecord();
+  await db
+    .updateTable('users')
+    .set({ status: UserStatus.Removed })
+    .where('id', '=', memberId)
+    .execute();
+  keyValue = 'INDEPENDENT-TEXT';
+  edited = new Date().toISOString();
+  const run = await nextSync();
+  expect(run.status).toBe('completed');
+  const after = await syncRecord();
+  expect(after.fields[keyField]).toEqual({
+    type: 'text',
+    value: 'INDEPENDENT-TEXT',
+  });
+  for (const [key, value] of Object.entries(previous.fields))
+    if (value.type === 'string_array') expect(after.fields[key]).toEqual(value);
+});
+
+it('automatically checkpoints one-time capture through a provider wait and resumes at the saved source page', async () => {
+  const pages: string[] = [];
+  let deferred = false;
+  const controlled = vi
+    .spyOn(readControls, 'controlledNotionApi')
+    .mockImplementation((token, _identity, beforeRead) => {
+      return {
+        get: async <T>(
+          path: string,
+          options?: { query?: unknown; version?: string }
+        ) => {
+          await beforeRead?.();
+          if (path.endsWith('/query')) {
+            const cursor =
+              (options?.query as { start_cursor?: string } | undefined)
+                ?.start_cursor ?? '';
+            pages.push(cursor);
+            if (!cursor)
+              return {
+                results: [row()],
+                has_more: true,
+                next_cursor: 'second-page',
+              } as T;
+            if (!deferred) {
+              deferred = true;
+              const fault = new NotionRateError(false, Date.now() + 73000);
+              fault.providerResponse = true;
+              throw fault;
+            }
+            return { results: [], has_more: false } as T;
+          }
+          return (
+            await api('https://api.notion.com/v1' + path)
+          ).json() as Promise<T>;
+        },
+        paginate: async function* () {},
+      };
+    });
+  try {
+    const response = await app.inject({
+      method: 'POST',
+      url: base + '/preview',
+      payload: {
+        databaseId,
+        connectionId,
+        dataSourceId: sourceId,
+        matchFields: { [keyField]: 'key' },
+        approximateViews: [],
+      },
+    });
+    const id = response.json().run.id;
+    mocks.busyMigrationLock = true;
+    await migration.executeNotionMigration(id);
+    expect((await migration.loadRun(id)).status).toBe('queued');
+    mocks.busyMigrationLock = false;
+    await migration.executeNotionMigration(id);
+    const waiting = await migration.loadRun(id);
+    expect(waiting.status).toBe('queued');
+    expect((waiting.config.capture as { cursor: string }).cursor).toBe(
+      'second-page'
+    );
+    expect(mocks.activeMigrationLocks).toBe(0);
+    await migration.executeNotionMigration(id);
+    expect(pages).toEqual(['', 'second-page']);
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(Date.parse(String(waiting.config.retryAt)) + 1000);
+    try {
+      await migration.executeNotionMigration(id);
+    } finally {
+      clock.mockRestore();
+    }
+    expect((await migration.loadRun(id)).status).toBe('ready');
+    expect(pages).toEqual(['', 'second-page', 'second-page']);
+    expect(
+      await migration
+        .migrationEntries(id)
+        .select('key')
+        .where('kind', '=', 'source')
+        .execute()
+    ).toHaveLength(1);
+  } finally {
+    controlled.mockRestore();
+  }
+});
+
+it.skipIf(!concurrent).each(['grant', 'record-access'] as const)(
+  'serializes concurrent %s revocation with an already authorized final record write',
+  async (kind) => {
+    await syncedFixture();
+    keyValue = 'AUTHORIZED-PREFIX';
+    edited = new Date().toISOString();
+    let entered!: () => void, release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const continueWrite = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const original = syncWrite.applySyncRecord;
+    const writer = vi
+      .spyOn(syncWrite, 'applySyncRecord')
+      .mockImplementationOnce((t, cp, id, record, lease, updater) =>
+        original(
+          t,
+          cp,
+          id,
+          record,
+          async () => {
+            await lease();
+            entered();
+            await continueWrite;
+          },
+          updater
+        )
+      );
+    const work = nextSync();
+    await held;
+    let revoked = false;
+    const change = (
+      kind === 'grant'
+        ? raceQuery(
+            'UPDATE notion_sync_targets SET grant_revoked=true WHERE database_id=$1',
+            [databaseId]
+          )
+        : raceQuery(
+            "UPDATE nodes SET attributes=jsonb_set(attributes,'{publicationId}',to_jsonb('synthetic-readonly'::text)) WHERE id=$1",
+            [recordId]
+          )
+    ).then(() => {
+      revoked = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(revoked).toBe(false);
+    release();
+    await change;
+    await work;
+    writer.mockRestore();
+    expect((await syncRecord()).fields[keyField]).toEqual({
+      type: 'text',
+      value: 'AUTHORIZED-PREFIX',
+    });
+    if (kind === 'grant')
+      await expect(
+        syncTargets.requestSync(databaseId, actorId)
+      ).rejects.toThrow('sync-source-approval-required');
+  }
+);
+
+it('does not probe or overwrite a connection identity owned by another Workspace or a missing ID', async () => {
+  const foreignWorkspace = generateId(IdType.Workspace),
+    foreignId = generateId(IdType.Job);
+  await db
+    .insertInto('workspaces')
+    .values({
+      id: foreignWorkspace,
+      status: WorkspaceStatus.Active,
+      kind: 'personal',
+    } as never)
+    .execute();
+  await db
+    .insertInto('notion_connections')
+    .values({
+      id: foreignId,
+      workspace_id: foreignWorkspace,
+      name: 'Foreign synthetic',
+      secret: encryptNotionToken('foreign-dummy', mocks.key, foreignWorkspace),
+      enabled: true,
+    })
+    .execute();
+  await db
+    .insertInto('notion_connection_identities')
+    .values({
+      connection_id: foreignId,
+      secret_version: 'private-fixture-version',
+      bot_id: 'e'.repeat(32),
+      external_workspace_id: 'f'.repeat(32),
+    })
+    .execute();
+  const snapshot = await db
+    .selectFrom('notion_connections')
+    .innerJoin('notion_connection_identities', 'connection_id', 'id')
+    .selectAll()
+    .where('id', '=', foreignId)
+    .executeTakeFirstOrThrow();
+  api.mockClear();
+  for (const id of [foreignId, generateId(IdType.Job)]) {
+    const result = await app.inject({
+      method: 'PATCH',
+      url: base + '/connections/' + id,
+      payload: {
+        token: 'attacker-dummy',
+        name: 'Overwrite attempt',
+        enabled: false,
+      },
+    });
+    expect(result.statusCode, result.body).toBe(404);
+  }
+  expect(api).not.toHaveBeenCalled();
+  expect(
+    await db
+      .selectFrom('notion_connections')
+      .innerJoin('notion_connection_identities', 'connection_id', 'id')
+      .selectAll()
+      .where('id', '=', foreignId)
+      .executeTakeFirstOrThrow()
+  ).toEqual(snapshot);
+  await db
+    .deleteFrom('workspaces')
+    .where('id', '=', foreignWorkspace)
+    .execute();
+});
+
+it('shows a credential-only legacy restriction and allows only explicit revalidation to restore it', async () => {
+  await db
+    .deleteFrom('notion_connection_identities')
+    .where('connection_id', '=', connectionId)
+    .execute();
+  await db
+    .insertInto('notion_read_budgets')
+    .values({ id: readControls.credentialKey('fixture-token'), blocked: true })
+    .execute();
+  const listed = await app.inject({
+    method: 'GET',
+    url: base + '/connections',
+  });
+  expect(
+    listed
+      .json()
+      .connections.find((row: { id: string }) => row.id === connectionId)
+      .restricted
+  ).toBe(true);
+  api.mockClear();
+  const normal = await app.inject({
+    method: 'PATCH',
+    url: base + '/connections/' + connectionId,
+    payload: { token: 'fixture-token' },
+  });
+  expect(normal.statusCode).toBe(400);
+  expect(api).not.toHaveBeenCalled();
+  const explicit = await app.inject({
+    method: 'POST',
+    url: base + '/connections/' + connectionId + '/revalidate',
+  });
+  expect(explicit.statusCode, explicit.body).toBe(200);
+  expect(api).toHaveBeenCalledTimes(1);
+  expect(
+    (await app.inject({ method: 'GET', url: base + '/connections' }))
+      .json()
+      .connections.find((row: { id: string }) => row.id === connectionId)
+      .restricted
+  ).toBe(false);
+});
+
+it('rotates more than 50 revoked targets out of the due page so a healthy database still syncs', async () => {
+  const target = await syncedFixture();
+  for (let i = 0; i < 50; i++)
+    await db
+      .insertInto('notion_sync_targets')
+      .values({
+        ...target,
+        config: JSON.stringify(target.config),
+        database_id: generateId(IdType.Database),
+        active_run_id: null,
+        policy: 'on',
+        grant_revoked: true,
+        baseline_complete: true,
+        next_at: new Date(0),
+      })
+      .execute();
+  await db
+    .updateTable('notion_sync_targets')
+    .set({ policy: 'on', next_at: new Date(1) })
+    .where('database_id', '=', databaseId)
+    .execute();
+  keyValue = 'FAIR-SCHEDULE';
+  edited = new Date().toISOString();
+  await syncTargets.scanDueSyncTargets();
+  await syncTargets.scanDueSyncTargets();
+  const fresh = await syncTargets.loadSyncTarget(databaseId);
+  expect(fresh.active_run_id).not.toBe(target.active_run_id);
+  await sync.executeNotionSync(fresh.active_run_id!);
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'FAIR-SCHEDULE',
+  });
+});
+
 it('checkpoints a long provider wait, releases the migration lease and coalesces manual retry without another HTTP job', async () => {
   await syncedFixture();
   const deadline = Date.now() + 73000;
@@ -549,6 +920,69 @@ it('checkpoints a long provider wait, releases the migration lease and coalesces
   });
 });
 
+it('retains the same checkpoint and deadline when delayed queue submission fails, then resumes explicitly', async () => {
+  await syncedFixture();
+  const deadline = Date.now() + 73000;
+  const controlled = vi
+    .spyOn(readControls, 'controlledNotionApi')
+    .mockImplementationOnce(() => ({
+      get: async () => {
+        mocks.addJob.mockRejectedValueOnce(
+          Error('synthetic queue unavailable')
+        );
+        const fault = new NotionRateError(false, deadline);
+        fault.providerResponse = true;
+        throw fault;
+      },
+      paginate: async function* () {},
+    }));
+  const result = await nextSync();
+  controlled.mockRestore();
+  expect(result.status).toBe('paused');
+  expect(Date.parse(String(result.config.retryAt))).toBe(deadline);
+  expect(mocks.activeMigrationLocks).toBe(0);
+  const resumed = await syncTargets.requestSync(databaseId, actorId);
+  expect(resumed).toBe(result.id);
+  expect(mocks.addJob.mock.calls.at(-1)?.[1].delay).toBeGreaterThan(70000);
+});
+
+it('stops automatic retry after the provider attempt cap; explicit resume starts a new attempt without bypassing its deadline', async () => {
+  await syncedFixture();
+  await app.inject({
+    method: 'PATCH',
+    url: base + '/sync/' + databaseId,
+    payload: { policy: 'on' },
+  });
+  const id = (await syncTargets.requestSync(databaseId))!;
+  const run = await migration.loadRun(id);
+  await db
+    .updateTable('notion_migration_runs')
+    .set({ config: JSON.stringify({ ...run.config, providerRetries: 4 }) })
+    .where('id', '=', id)
+    .execute();
+  const deadline = Date.now() + 73000;
+  const controlled = vi
+    .spyOn(readControls, 'controlledNotionApi')
+    .mockImplementationOnce(() => ({
+      get: async () => {
+        const fault = new NotionRateError(false, deadline);
+        fault.providerResponse = true;
+        throw fault;
+      },
+      paginate: async function* () {},
+    }));
+  await sync.executeNotionSync(id);
+  controlled.mockRestore();
+  expect((await migration.loadRun(id)).status).toBe('paused');
+  expect((await syncTargets.loadSyncTarget(databaseId)).policy).toBe('off');
+  mocks.addJob.mockClear();
+  await syncTargets.scanDueSyncTargets();
+  expect(mocks.addJob).not.toHaveBeenCalled();
+  expect(await syncTargets.requestSync(databaseId, actorId)).toBe(id);
+  expect((await migration.loadRun(id)).config.providerRetries).toBe(0);
+  expect(mocks.addJob.mock.calls.at(-1)?.[1].delay).toBeGreaterThan(70000);
+});
+
 it.each(['record-access', 'grant', 'policy', 'account'] as const)(
   'stops before the final write when %s changes during the fresh source read',
   async (kind) => {
@@ -573,11 +1007,15 @@ it.each(['record-access', 'grant', 'policy', 'account'] as const)(
           .where('database_id', '=', databaseId)
           .execute();
       if (kind === 'policy')
-        await db
-          .updateTable('notion_sync_targets')
-          .set({ version: 99, policy: 'off' })
-          .where('database_id', '=', databaseId)
-          .execute();
+        expect(
+          (
+            await app.inject({
+              method: 'PATCH',
+              url: base + '/sync/' + databaseId,
+              payload: { policy: 'off' },
+            })
+          ).statusCode
+        ).toBe(200);
       if (kind === 'account')
         await db
           .updateTable('accounts')
@@ -1208,9 +1646,21 @@ it('lets administrators inspect and remove orphaned baselines without deleting o
   expect(editorStorage.json().storage.rows).toBe(1);
   expect(editorStorage.json().storage.bytes).toBeGreaterThan(0);
   expect(editorStorage.body).not.toContain('KEY-1');
-  // The API under test performs no nested transaction. Roll back the synthetic
-  // database deletion and cleanup so the other regression fixtures stay intact.
-  await pg.exec('BEGIN');
+  const original = await db
+    .selectFrom('nodes')
+    .selectAll()
+    .where('id', '=', databaseId)
+    .executeTakeFirstOrThrow();
+  const paths = await db
+    .selectFrom('node_paths')
+    .selectAll()
+    .where((eb) =>
+      eb.or([
+        eb('ancestor_id', '=', databaseId),
+        eb('descendant_id', '=', databaseId),
+      ])
+    )
+    .execute();
   try {
     await db.deleteFrom('nodes').where('id', '=', databaseId).execute();
     expect(
@@ -1245,7 +1695,27 @@ it('lets administrators inspect and remove orphaned baselines without deleting o
       count
     );
   } finally {
-    await pg.exec('ROLLBACK');
+    await db
+      .insertInto('nodes')
+      .values({
+        id: original.id,
+        workspace_id: original.workspace_id,
+        root_id: original.root_id,
+        revision: original.revision,
+        attributes: JSON.stringify(original.attributes),
+        created_at: original.created_at,
+        created_by: original.created_by,
+        updated_at: original.updated_at,
+        updated_by: original.updated_by,
+      })
+      .execute();
+    await db
+      .insertInto('node_paths')
+      .values(paths)
+      .onConflict((c) =>
+        c.columns(['ancestor_id', 'descendant_id']).doNothing()
+      )
+      .execute();
   }
 });
 
@@ -1263,12 +1733,7 @@ async function preview(approximateViews: string[] = []) {
   });
   expect(response.statusCode, response.body).toBe(200);
   const id = response.json().run.id as string;
-  await db
-    .updateTable('notion_migration_runs')
-    .set({ status: 'running' })
-    .where('id', '=', id)
-    .execute();
-  await migration.captureNotionMigration(await migration.loadRun(id));
+  await migration.executeNotionMigration(id);
   return await migration.loadRun(id);
 }
 
@@ -1739,9 +2204,12 @@ it('stops a stale worker after lock loss, then resumes using the same operation 
     payload: { planHash: run.plan_hash },
   });
   loseLeaseOnRowRead = true;
-  await expect(migration.executeNotionMigration(run.id)).rejects.toThrow(
-    'migration-lock-lost'
-  );
+  await migration.executeNotionMigration(run.id);
+  expect((await migration.loadRun(run.id)).status).toBe('running');
+  expect(mocks.addJob.mock.calls.at(-1)?.[0]).toEqual({
+    type: 'notion.migration',
+    runId: run.id,
+  });
   const record = (await nodes.fetchNode(recordId))!.attributes;
   if (record.type !== 'record') throw new Error('Wrong type');
   expect(

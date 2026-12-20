@@ -5,6 +5,7 @@ import {
   UserStatus,
   type NotionSyncTarget,
 } from '@colanode/core';
+import { NotionRateError } from '@colanode/notion-migration/notion-api';
 import { automaticSyncEnabled } from '@colanode/notion-migration/sync';
 import { editableDatabase } from '@colanode/server/api/client/routes/workspaces/notion-enrichment';
 import { database, withMigrationLock } from '@colanode/server/data/database';
@@ -32,6 +33,7 @@ import {
 import { assertSyncGrant } from './notion-sync-write';
 
 export type SyncConfig = {
+  stopReason?: string;
   fields: Record<string, string>;
   fieldNames: Record<string, string>;
   ignoredFields: string[];
@@ -39,6 +41,7 @@ export type SyncConfig = {
   targetSchema: string;
 };
 export type Checkpoint = {
+  execution?: number;
   dataSourceId: string;
   initial: boolean;
   version: number;
@@ -94,7 +97,7 @@ export async function syncTargetSummary(
     activeRunId: run?.id ?? null,
     status: run?.status ?? null,
     dryRun: !!run?.config.dryRun,
-    error: run?.error ?? null,
+    error: (t.config as SyncConfig).stopReason ?? run?.error ?? null,
     cursor: t.cursor,
     nextAt: t.next_at.toISOString(),
     managedFields: Object.entries(
@@ -335,6 +338,7 @@ export async function requestSync(
         };
     cp.version = t.version;
     cp.automatic = !actorId;
+    if (actorId && previous?.status === 'paused') cp.providerRetries = 0;
     const values = {
       actor_id: actorId ?? t.actor_id,
       status: 'queued',
@@ -367,13 +371,17 @@ export async function requestSync(
         .updateTable('notion_sync_targets')
         .set({
           active_run_id: id,
+          config: JSON.stringify({ ...t.config, stopReason: undefined }),
           next_at: new Date(Date.now() + settings.intervalSeconds * 1000),
         })
         .where('database_id', '=', databaseId)
         .execute();
     });
     try {
-      await enqueueSync(id);
+      await enqueueSync(
+        id,
+        Math.max(0, Date.parse(cp.retryAt ?? '') - Date.now()) || 0
+      );
     } catch {
       await database
         .updateTable('notion_migration_runs')
@@ -405,7 +413,7 @@ export async function scanDueSyncTargets() {
   const rows = await database
     .selectFrom('notion_sync_targets as t')
     .leftJoin('notion_sync_settings as s', 's.workspace_id', 't.workspace_id')
-    .select('t.database_id')
+    .selectAll('t')
     .where('t.policy', '!=', 'off')
     .where('t.baseline_complete', '=', true)
     .where('t.next_at', '<=', new Date())
@@ -418,8 +426,55 @@ export async function scanDueSyncTargets() {
   for (const row of rows) {
     try {
       await requestSync(row.database_id);
-    } catch {
-      /* Revoked targets do not prevent other targets from being scanned. */
+    } catch (cause) {
+      if (
+        (cause instanceof NotionRateError && cause.blocked) ||
+        (cause instanceof Error &&
+          cause.message === 'sync-source-approval-required')
+      )
+        await stopSyncTarget(
+          row,
+          'Automatic sync stopped: source approval or provider access requires explicit review.'
+        );
+    } finally {
+      // Failed, busy, or already active targets must rotate out of the first
+      // limited page, so a large stopped set cannot starve healthy databases.
+      await database
+        .updateTable('notion_sync_targets')
+        .set({ next_at: new Date(Date.now() + 30000) })
+        .where('database_id', '=', row.database_id)
+        .where('next_at', '<=', new Date())
+        .execute();
     }
   }
+}
+
+export async function stopSyncTarget(target: SyncTarget, reason: string) {
+  await database.transaction().execute(async (tx) => {
+    const current = await tx
+      .selectFrom('notion_sync_targets')
+      .select(['version', 'active_run_id'])
+      .where('database_id', '=', target.database_id)
+      .forUpdate()
+      .executeTakeFirst();
+    if (!current || current.version !== target.version) return;
+    await tx
+      .updateTable('notion_sync_targets')
+      .set({
+        policy: 'off',
+        version: sql.raw('version + 1'),
+        config: JSON.stringify({ ...target.config, stopReason: reason }),
+      })
+      .where('database_id', '=', target.database_id)
+      .where('version', '=', target.version)
+      .execute();
+    if (current.active_run_id)
+      await tx
+        .updateTable('notion_migration_runs')
+        .set({ status: 'paused', error: reason })
+        .where('id', '=', current.active_run_id)
+        .where('kind', '=', 'sync')
+        .where('status', 'in', ['queued', 'running'])
+        .execute();
+  });
 }

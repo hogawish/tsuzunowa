@@ -34,6 +34,7 @@ import {
   revalidateNotionIdentity,
   secretVersion,
   notionReadStatus,
+  credentialKey,
 } from '@colanode/server/lib/notion-read-controls';
 import { jobService } from '@colanode/server/services/job-service';
 
@@ -50,11 +51,12 @@ const sourceInput = z.object({
   connectionId: migrationId,
   source: z.string().min(1).max(2000),
 });
-const enqueue = (runId: string) =>
+const enqueue = (runId: string, delay = 0) =>
   jobService.addJob(
     { type: 'notion.migration', runId },
     {
       attempts: 3,
+      delay,
       backoff: { type: 'exponential', delay: 5000 },
       removeOnFail: 20,
     }
@@ -130,7 +132,17 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
         name: row.name,
         enabled: row.enabled,
         updatedAt: row.updated_at.toISOString(),
-        ...(await notionReadStatus(row.id, row.secret)),
+        ...(await notionReadStatus(
+          row.id,
+          row.secret,
+          credentialKey(
+            decryptNotionToken(
+              row.secret,
+              config.notionMigration.encryptionKey ?? '',
+              request.workspace.id
+            )
+          )
+        )),
       }))
     ),
     configured: !!config.notionMigration.encryptionKey,
@@ -194,8 +206,15 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
       if (!hasWorkspaceRole(request.workspace.user.role, 'admin'))
         return reply.code(403).send(error('Workspace administrator required.'));
       const { token, ...values } = request.body;
+      const owned = await database
+        .selectFrom('notion_connections')
+        .select(['id', 'secret'])
+        .where('id', '=', request.params.connectionId)
+        .where('workspace_id', '=', request.workspace.id)
+        .executeTakeFirst();
+      if (!owned) return reply.code(404).send(error('Connection unavailable.'));
       let secret: string | undefined;
-      let identity;
+      let identity: Awaited<ReturnType<typeof probeNotionIdentity>> | undefined;
       if (token) {
         identity = await probeNotionIdentity(token);
         secret = encryptNotionToken(
@@ -204,27 +223,40 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
           request.workspace.id
         );
       }
-      await database
-        .updateTable('notion_connections')
-        .set({ ...values, ...(secret && { secret }), updated_at: new Date() })
-        .where('id', '=', request.params.connectionId)
-        .where('workspace_id', '=', request.workspace.id)
-        .execute();
-      if (secret && identity)
-        await database
-          .insertInto('notion_connection_identities')
-          .values({
-            connection_id: request.params.connectionId,
-            secret_version: secretVersion(secret),
-            ...identity,
-          })
-          .onConflict((c) =>
-            c.column('connection_id').doUpdateSet({
-              secret_version: secretVersion(secret!),
+      await database.transaction().execute(async (tx) => {
+        const current = await tx
+          .selectFrom('notion_connections')
+          .select(['id', 'secret'])
+          .where('id', '=', owned.id)
+          .where('workspace_id', '=', request.workspace.id)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!current || current.secret !== owned.secret)
+          throw Error('connection-unavailable');
+        const updated = await tx
+          .updateTable('notion_connections')
+          .set({ ...values, ...(secret && { secret }), updated_at: new Date() })
+          .where('id', '=', request.params.connectionId)
+          .where('workspace_id', '=', request.workspace.id)
+          .returning('id')
+          .executeTakeFirst();
+        if (!updated) throw Error('connection-unavailable');
+        if (secret && identity)
+          await tx
+            .insertInto('notion_connection_identities')
+            .values({
+              connection_id: request.params.connectionId,
+              secret_version: secretVersion(secret),
               ...identity,
             })
-          )
-          .execute();
+            .onConflict((c) =>
+              c.column('connection_id').doUpdateSet({
+                secret_version: secretVersion(secret!),
+                ...identity,
+              })
+            )
+            .execute();
+      });
       return { updated: true };
     }
   );
@@ -246,23 +278,31 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
         row.workspace_id
       );
       const old = await readConnectionIdentity(row.id, row.secret);
-      const identity = old
-        ? await revalidateNotionIdentity(token, old)
-        : await probeNotionIdentity(token);
-      await database
-        .insertInto('notion_connection_identities')
-        .values({
-          connection_id: row.id,
-          secret_version: secretVersion(row.secret),
-          ...identity,
-        })
-        .onConflict((c) =>
-          c.column('connection_id').doUpdateSet({
+      await revalidateNotionIdentity(token, old, async (tx, identity) => {
+        const current = await tx
+          .selectFrom('notion_connections')
+          .select('secret')
+          .where('id', '=', row.id)
+          .where('workspace_id', '=', request.workspace.id)
+          .forUpdate()
+          .executeTakeFirst();
+        if (!current || current.secret !== row.secret)
+          throw Error('connection-unavailable');
+        await tx
+          .insertInto('notion_connection_identities')
+          .values({
+            connection_id: row.id,
             secret_version: secretVersion(row.secret),
             ...identity,
           })
-        )
-        .execute();
+          .onConflict((c) =>
+            c.column('connection_id').doUpdateSet({
+              secret_version: secretVersion(row.secret),
+              ...identity,
+            })
+          )
+          .execute();
+      });
       return { updated: true };
     }
   );
@@ -512,6 +552,7 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
             actor_id: request.workspace.user.id,
             status: 'queued',
             phase: 'apply',
+            config: JSON.stringify({ ...run.config, providerRetries: 0 }),
             updated_at: new Date(),
           })
           .where('id', '=', run.id)
@@ -521,7 +562,13 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
         if (!queued)
           return reply.code(409).send(error('Run is already active.'));
         try {
-          await enqueue(run.id);
+          await enqueue(
+            run.id,
+            Math.max(
+              0,
+              Date.parse(String(run.config.retryAt ?? '')) - Date.now()
+            ) || 0
+          );
         } catch {
           await database
             .updateTable('notion_migration_runs')
@@ -565,13 +612,20 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
           .set({
             actor_id: request.workspace.user.id,
             status: 'queued',
+            config: JSON.stringify({ ...run.config, providerRetries: 0 }),
             updated_at: new Date(),
           })
           .where('id', '=', run.id)
           .where('status', '=', 'paused')
           .execute();
         try {
-          await enqueue(run.id);
+          await enqueue(
+            run.id,
+            Math.max(
+              0,
+              Date.parse(String(run.config.retryAt ?? '')) - Date.now()
+            ) || 0
+          );
         } catch {
           await database
             .updateTable('notion_migration_runs')
