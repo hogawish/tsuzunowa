@@ -7,10 +7,10 @@ import { Migration, sql } from 'kysely';
  * in the workspace, and the import that needs to ask it a million times
  * cannot.
  *
- * The index covers the metadata alone rather than the whole attributes
- * column, so ordinary edits to a node's name or fields do not touch it, and
- * it holds only the nodes that carry metadata at all. On a workspace where
- * nothing sets any, it stays empty.
+ * The index covers only the metadata expression and contains entries only
+ * for nodes carrying metadata. Building it still scans the existing nodes
+ * table and can block writes during the migration. Attribute updates may
+ * require index maintenance.
  */
 export const createNodesMetadataIndex: Migration = {
   up: async (db) => {
