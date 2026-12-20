@@ -1037,7 +1037,7 @@ export function linkedDatabaseOwner<
     traced++;
     const folderId = notionId(dir(bodyPath).slice(0, -1));
     const foldedId = notionFoldedIds(stem(bodyPath)).at(-1);
-    const known = folderId ?? foldedId;
+    const known = foldedId ?? folderId;
     const namedOwner = known ? archiveOwners?.get(known) : undefined;
     if (namedOwner === null) {
       ambiguous = true;
@@ -1046,16 +1046,15 @@ export function linkedDatabaseOwner<
     const found =
       namedOwner?.kind === 'database'
         ? { owner: namedOwner, match: 'exact' as const, ambiguous: false }
-        : viewFolderOwner(bodyPath, folders);
+        : foldedId && foldedId !== folderId
+          ? { owner: undefined, match: undefined, ambiguous: false }
+          : viewFolderOwner(bodyPath, folders);
     if (found.ambiguous) {
       ambiguous = true;
       continue;
     }
     if (found.owner?.kind !== 'database') continue;
-    if (
-      !body &&
-      (found.match !== 'exact' || !notionId(dir(bodyPath).slice(0, -1)))
-    ) {
+    if (!body && (found.match !== 'exact' || !known)) {
       ambiguous = true;
       continue;
     }

@@ -616,7 +616,12 @@ async function planWithDocument(
     else if (table) harvestedDatabaseOwners.set(id, table.database);
   }
   for (const [id, parent] of notionParents ?? []) {
-    if (parent.kind !== 'database' || harvestedDatabaseOwners.has(id)) continue;
+    if (
+      parent.kind !== 'database' ||
+      !parent.parent ||
+      harvestedDatabaseOwners.has(id)
+    )
+      continue;
     const table = csvById.get(parent.parent);
     if (table !== undefined)
       harvestedDatabaseOwners.set(id, table?.database ?? null);
@@ -859,15 +864,25 @@ async function planWithDocument(
       // other database can show.
       let keepTable = false;
       if (!viewed) {
-        const hasRowIdentity = table.rows
+        const hasRowLink = table.rows
           .slice(1)
-          .some(
-            (row) => row.notionId || row.evidence?.some((cell) => cell.href)
-          );
+          .some((row) => row.evidence?.some((cell) => cell.href));
+        const apiSourceIds = table.rows.slice(1).map((row) => {
+          if (!row.notionId) return undefined;
+          const parent = notionParents?.get(row.notionId);
+          return parent?.kind === 'database'
+            ? parent.parent
+            : harvestedOwners.get(row.notionId);
+        });
+        const firstApiSource = apiSourceIds[0];
+        const missingSource =
+          !!firstApiSource &&
+          apiSourceIds.every((id) => id === firstApiSource) &&
+          !archiveDbById.has(firstApiSource);
         const headings = table.rows[0]?.values ?? [];
         const possibleExisting =
-          !hasRowIdentity &&
-          !ownsRows &&
+          !hasRowLink &&
+          !missingSource &&
           !ownStandalone(item) &&
           [...knownDatabases].some(
             (db) =>

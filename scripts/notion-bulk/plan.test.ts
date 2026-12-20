@@ -2499,18 +2499,70 @@ test('a row ID and folded archive path identify a database despite a remote row 
   );
 });
 
-test('an empty table with a possible existing source stays a table', async () => {
-  const csv = csvFile('Books', 'a'.repeat(32));
+test('a folded source database ID is not shadowed by an outer folder database ID', async () => {
+  const owner = 'a'.repeat(32);
+  const outer = 'c'.repeat(32);
+  const row = 'b'.repeat(32);
+  const csv = csvFile('Other/Books', owner);
+  const outerCsv = csvFile('Outer', outer);
+  const path =
+    'Outer ' + outer + '/Books ' + owner + '_' + rowFile('Dune', row);
   await planZipRows(
     {
-      [csv]: 'Name,Year\nDune,1965',
-      'Shelf.html': shelf(['Name', 'Year'], []),
+      [csv]: 'Name,Year\nDune,1965\nDune,1965',
+      [outerCsv]: 'Name,Year\nOther,2000',
+      [path]: page('<p>Original notes</p>'),
+      'Shelf.html': shelf(
+        ['Name', 'Year'],
+        [{ id: row, cells: [rowLink(path, 'Dune'), '1965'] }]
+      ),
     },
-    (summary, fetch) => {
-      assert.equal(summary.databases, 1);
-      assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
-      assert.equal(summary.linkedDatabaseOwners![0]!.outcome, 'ambiguous');
+    (summary, fetch, body) => {
+      assert.equal(summary.databases, 2);
+      assert(body(fetch('Shelf.html')!).includes(fetch(csv)!.id));
+      assert(!body(fetch('Shelf.html')!).includes(fetch(outerCsv)!.id));
     }
+  );
+});
+
+test('a table with a possible existing source and no ownership evidence stays a table', async () => {
+  const csv = csvFile('Books', 'a'.repeat(32));
+  for (const rows of [[], [{ id: 'b'.repeat(32), cells: ['Dune', '1965'] }]]) {
+    await planZipRows(
+      {
+        [csv]: 'Name,Year\nDune,1965',
+        'Shelf.html': shelf(['Name', 'Year'], rows),
+      },
+      (summary, fetch) => {
+        assert.equal(summary.databases, 1);
+        assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+        assert.equal(summary.linkedDatabaseOwners![0]!.outcome, 'ambiguous');
+      }
+    );
+  }
+});
+
+test('a known missing source is restored even when an unrelated CSV has identical columns', async () => {
+  const owner = 'a'.repeat(32);
+  const row = 'b'.repeat(32);
+  const unrelated = csvFile('Another database', 'c'.repeat(32));
+  await planZipRows(
+    {
+      [unrelated]: 'Name,Year\nOther,2000',
+      'Shelf.html': shelf(
+        ['Name', 'Year'],
+        [{ id: row, cells: ['Dune', '1965'] }]
+      ),
+    },
+    (summary, fetch, body) => {
+      assert.equal(summary.databases, 2);
+      const restored = fetch('Shelf.html#inline-db-0')!;
+      assert.equal(attributes(restored).type, 'database');
+      assert(body(fetch('Shelf.html')!).includes(restored.id));
+      assert(!body(fetch('Shelf.html')!).includes(fetch(unrelated)!.id));
+    },
+    false,
+    new Map([[row, { parent: owner, kind: 'database' }]])
   );
 });
 
