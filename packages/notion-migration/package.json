@@ -6,7 +6,8 @@
   "type": "module",
   "exports": {
     "./database": "./src/database.mjs",
-    "./notion-api": "./src/notion-api.mjs"
+    "./notion-api": "./src/notion-api.mjs",
+    "./sync": "./src/sync.mjs"
   },
   "dependencies": {
     "@colanode/core": "*",

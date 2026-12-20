@@ -17,6 +17,79 @@ export class NotionMigrationHandler extends WorkspaceMutationHandlerBase {
     const base = `v1/workspaces/${workspace.workspaceId}/notion-migrations`;
     try {
       switch (input.action) {
+        case 'sync.settings':
+          return await client.get(base + '/sync/settings').json();
+        case 'sync.settings.update':
+          return await client
+            .put(base + '/sync/settings', { json: input.settings })
+            .json();
+        case 'sync.target':
+          return await client
+            .get(base + '/sync/' + encodeURIComponent(input.databaseId))
+            .json();
+        case 'sync.targets':
+          return await client
+            .get(base + '/sync/targets', {
+              searchParams: input.after ? { after: input.after } : {},
+            })
+            .json();
+        case 'sync.storage':
+          return await client
+            .get(
+              base +
+                '/sync/' +
+                encodeURIComponent(input.databaseId) +
+                '/storage'
+            )
+            .json();
+        case 'sync.link':
+          return await client
+            .post(base + '/sync/link', {
+              json: {
+                runId: input.runId,
+                confirmBaselineOnly: true,
+                confirmSourceDelegation: input.confirmSourceDelegation,
+              },
+            })
+            .json();
+        case 'sync.policy':
+          return await client
+            .patch(base + '/sync/' + encodeURIComponent(input.databaseId), {
+              json: { policy: input.policy },
+            })
+            .json();
+        case 'sync.revoke':
+          return await client
+            .post(
+              base +
+                '/sync/' +
+                encodeURIComponent(input.databaseId) +
+                '/revoke',
+              { json: { confirm: true } }
+            )
+            .json();
+        case 'connection.revalidate':
+          return await client
+            .post(
+              base +
+                '/connections/' +
+                encodeURIComponent(input.connectionId) +
+                '/revalidate'
+            )
+            .json();
+        case 'sync.run':
+          return await client
+            .post(
+              base + '/sync/' + encodeURIComponent(input.databaseId) + '/run',
+              { json: { dryRun: input.dryRun } }
+            )
+            .json();
+        case 'sync.unlink':
+          return await client
+            .delete(base + '/sync/' + encodeURIComponent(input.databaseId), {
+              json: { confirm: true },
+            })
+            .json();
         case 'zip-log.schedule': {
           const job = await this.app.jobs.addJob({
             ...input,
@@ -76,6 +149,7 @@ export class NotionMigrationHandler extends WorkspaceMutationHandlerBase {
               searchParams: {
                 ...(input.databaseId && { databaseId: input.databaseId }),
                 ...(input.after && { after: input.after }),
+                ...(input.completedEnrich && { completedEnrich: 'true' }),
               },
             })
             .json();

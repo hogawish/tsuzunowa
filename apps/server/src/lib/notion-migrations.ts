@@ -7,6 +7,7 @@ import {
   generateFractionalIndex,
   IdType,
   UserStatus,
+  AccountStatus,
   WorkspaceStatus,
   notionSourceId,
   type FieldAttributes,
@@ -20,7 +21,7 @@ import {
   convertExistingView,
 } from '@colanode/notion-migration/database';
 import {
-  createNotionApi,
+  NotionRateError,
   type NotionApi,
 } from '@colanode/notion-migration/notion-api';
 import { editableDatabase } from '@colanode/server/api/client/routes/workspaces/notion-enrichment';
@@ -35,6 +36,10 @@ import {
   updateNode,
   createNode,
 } from '@colanode/server/lib/nodes';
+import {
+  controlledNotionApi,
+  readConnectionIdentity,
+} from '@colanode/server/lib/notion-read-controls';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 import {
@@ -51,6 +56,14 @@ import {
   type SourceProperty,
   type SourceRow,
 } from './notion-migration-plan';
+import {
+  mutateNotionState,
+  notionWorkerContext,
+  claimNotionRun,
+  queueNotionContinuation,
+  retryBusyNotionWorker,
+  enqueueNotionWorker,
+} from './notion-worker-context';
 
 export const migrationRuns = () => database.selectFrom('notion_migration_runs');
 export const migrationEntries = (runId: string) =>
@@ -70,23 +83,29 @@ export async function saveEntry(
   destinationId: string | null = null,
   state = 'pending'
 ) {
-  await database
-    .insertInto('notion_migration_entries')
-    .values({
-      run_id: runId,
-      key,
-      kind,
-      data: JSON.stringify(data),
-      source_id: sourceId,
-      destination_id: destinationId,
-      state,
-    })
-    .onConflict((conflict) =>
-      conflict
-        .columns(['run_id', 'key'])
-        .doUpdateSet({ data: JSON.stringify(data), state })
-    )
-    .execute();
+  const insert = (db: typeof database) =>
+    db
+      .insertInto('notion_migration_entries')
+      .values({
+        run_id: runId,
+        key,
+        kind,
+        data: JSON.stringify(data),
+        source_id: sourceId,
+        destination_id: destinationId,
+        state,
+      })
+      .onConflict((conflict) =>
+        conflict
+          .columns(['run_id', 'key'])
+          .doUpdateSet({ data: JSON.stringify(data), state })
+      )
+      .execute();
+  const owner = notionWorkerContext.getStore();
+  if (owner) {
+    if (owner.id !== runId) throw Error('notion-worker-ownership-lost');
+    await mutateNotionState((tx) => insert(tx));
+  } else await insert(database);
 }
 
 export async function addDifference(
@@ -119,8 +138,10 @@ export async function sourceApi(
   const key = config.notionMigration.encryptionKey;
   if (!row || !key) throw new Error('connection-unavailable');
   try {
-    return createNotionApi(decryptNotionToken(row.secret, key, workspaceId), {
-      beforeRequest: async () => {
+    return controlledNotionApi(
+      decryptNotionToken(row.secret, key, workspaceId),
+      await readConnectionIdentity(connectionId, row.secret),
+      async () => {
         await beforeRead?.();
         const current = await database
           .selectFrom('notion_connections')
@@ -131,8 +152,8 @@ export async function sourceApi(
           .executeTakeFirst();
         if (!current || current.secret !== row.secret)
           throw new Error('connection-unavailable');
-      },
-    });
+      }
+    );
   } catch {
     throw new Error('connection-unavailable');
   }
@@ -142,6 +163,7 @@ export async function actorContext(run: Run): Promise<WorkspaceContext> {
   const user = await database
     .selectFrom('users')
     .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
+    .innerJoin('accounts', 'accounts.id', 'users.account_id')
     .select([
       'users.id',
       'users.role',
@@ -152,6 +174,7 @@ export async function actorContext(run: Run): Promise<WorkspaceContext> {
     .where('users.id', '=', run.actor_id)
     .where('users.workspace_id', '=', run.workspace_id)
     .where('users.status', '=', UserStatus.Active)
+    .where('accounts.status', '=', AccountStatus.Active)
     .executeTakeFirst();
   if (!user || user.role === 'none' || user.status !== WorkspaceStatus.Active)
     throw new Error('destination-unavailable');
@@ -174,7 +197,11 @@ export async function actorContext(run: Run): Promise<WorkspaceContext> {
 async function checkRunning(run: Run) {
   await run.assertLease?.();
   const current = await loadRun(run.id);
-  if (current.status !== 'running' || current.actor_id !== run.actor_id)
+  if (
+    current.status !== 'running' ||
+    current.actor_id !== run.actor_id ||
+    current.execution !== run.execution
+  )
     throw new Error('paused');
   const workspace = await actorContext(current);
   const notion = await sourceApi(
@@ -183,7 +210,11 @@ async function checkRunning(run: Run) {
     async () => {
       await run.assertLease?.();
       const latest = await loadRun(run.id);
-      if (latest.status !== 'running' || latest.actor_id !== run.actor_id)
+      if (
+        latest.status !== 'running' ||
+        latest.actor_id !== run.actor_id ||
+        latest.execution !== run.execution
+      )
         throw new Error('paused');
       await actorContext(latest);
     }
@@ -198,6 +229,7 @@ type SourceDatabase = {
   properties: Record<string, SourceProperty>;
 };
 type CapturedRow = {
+  capturePage?: string;
   matchKey: string | null;
   edited: string;
   values: Record<string, FieldValue>;
@@ -232,7 +264,7 @@ async function* pages(runId: string, kind: string) {
   }
 }
 
-async function peopleValue(
+export async function peopleValue(
   run: Run,
   notion: NotionApi,
   row: SourceRow,
@@ -285,7 +317,8 @@ async function peopleValue(
         }>('/users/' + person.id);
         if (plainId(user.id) === plainId(person.id) && user.type === 'person')
           email = user.person?.email;
-      } catch {
+      } catch (cause) {
+        if (cause instanceof NotionRateError) throw cause;
         complete = false;
         continue;
       }
@@ -331,11 +364,32 @@ export async function captureNotionMigration(run: Run) {
   )
     throw new Error('source-incomplete');
   const target = (await editableDatabase(workspace, run.database_id))!;
-  // Capture can restart freely: it never writes destination data.
-  await database
-    .deleteFrom('notion_migration_entries')
-    .where('run_id', '=', run.id)
-    .execute();
+  type CaptureProgress = { scope: string; cursor?: string; done?: boolean };
+  const scope = notionSnapshotDigest({
+    source: notionSnapshotDigest(source),
+    fields: target.fields,
+    parent: target.parentId,
+    match: input.matchFields,
+  });
+  const progress = (run.config.capture as CaptureProgress | undefined) ?? {
+    scope,
+  };
+  if (progress.scope !== scope) throw Error('source-changed');
+  if (!run.config.capture)
+    await mutateNotionState((tx) =>
+      tx
+        .deleteFrom('notion_migration_entries')
+        .where('run_id', '=', run.id)
+        .execute()
+    );
+  else
+    await mutateNotionState((tx) =>
+      tx
+        .deleteFrom('notion_migration_entries')
+        .where('run_id', '=', run.id)
+        .where('kind', 'in', ['metadata', 'operation', 'target', 'binding'])
+        .execute()
+    );
   const properties = Object.values(source.properties);
   const matchFields = Object.entries(input.matchFields).sort(([a], [b]) =>
     a.localeCompare(b)
@@ -457,10 +511,7 @@ export async function captureNotionMigration(run: Run) {
     parentId: target.parentId,
     fetchedAt: new Date().toISOString(),
   });
-  for await (const row of notion.paginate<SourceRow>(
-    '/data_sources/' + input.dataSourceId + '/query',
-    { query: true }
-  )) {
+  const captureRow = async (row: SourceRow, capturePage: string) => {
     await checkRunning(run);
     if (
       row.object !== 'page' ||
@@ -476,7 +527,7 @@ export async function captureNotionMigration(run: Run) {
         code: 'source-row-archived',
         source: { id: sourceId },
       });
-      continue;
+      return;
     }
     const values: Record<string, FieldValue> = {};
     for (const property of properties) {
@@ -503,6 +554,7 @@ export async function captureNotionMigration(run: Run) {
       }
     }
     const data: CapturedRow = {
+      capturePage,
       matchKey: matchKey(
         matchFields.map(([, sourceId]) =>
           comparableValue(propertyById(row.properties, sourceId))
@@ -511,14 +563,90 @@ export async function captureNotionMigration(run: Run) {
       edited: row.last_edited_time,
       values,
     };
-    if (
-      await migrationEntries(run.id)
-        .select('key')
-        .where('key', '=', 'source/' + sourceId)
-        .executeTakeFirst()
-    )
+    const prior = await migrationEntries(run.id)
+      .select('data')
+      .where('key', '=', 'source/' + sourceId)
+      .executeTakeFirst();
+    if (prior && !sameValue(prior.data, data))
       throw new Error('source-duplicate-row');
     await saveEntry(run.id, 'source/' + sourceId, 'source', data, sourceId);
+  };
+  run.config.capture = progress;
+  const checkpoint = () =>
+    mutateNotionState((tx) =>
+      tx
+        .updateTable('notion_migration_runs')
+        .set({ config: JSON.stringify(run.config) })
+        .where('id', '=', run.id)
+        .execute()
+    );
+  await checkpoint();
+  while (!progress.done) {
+    const page = await notion.get<{
+      results: SourceRow[];
+      has_more: boolean;
+      next_cursor?: string;
+      request_status?: { type?: string; incomplete_reason?: string };
+    }>('/data_sources/' + input.dataSourceId + '/query', {
+      query: {
+        page_size: 100,
+        ...(progress.cursor && { start_cursor: progress.cursor }),
+      },
+    });
+    if (
+      !Array.isArray(page.results) ||
+      typeof page.has_more !== 'boolean' ||
+      page.request_status?.type === 'incomplete' ||
+      page.request_status?.incomplete_reason ||
+      (page.has_more &&
+        (!page.next_cursor || page.next_cursor === progress.cursor))
+    )
+      throw Error('source-incomplete');
+    const pageKey = digest(progress.cursor ?? 'first'),
+      seen = new Set<string>();
+    for (const row of page.results) {
+      const id = plainId(row.id);
+      if (seen.has(id)) throw Error('source-duplicate-row');
+      seen.add(id);
+      await captureRow(row, pageKey);
+    }
+    const next = {
+      ...progress,
+      cursor: page.next_cursor,
+      done: !page.has_more,
+    };
+    await mutateNotionState(async (tx) => {
+      if (page.has_more) {
+        const key = 'capture-cursor/' + digest(page.next_cursor);
+        if (
+          await tx
+            .selectFrom('notion_migration_entries')
+            .select('key')
+            .where('run_id', '=', run.id)
+            .where('key', '=', key)
+            .executeTakeFirst()
+        )
+          throw Error('source-incomplete');
+        await tx
+          .insertInto('notion_migration_entries')
+          .values({
+            run_id: run.id,
+            key,
+            kind: 'checkpoint',
+            state: 'confirmed',
+            data: '{}',
+            source_id: null,
+            destination_id: null,
+          })
+          .execute();
+      }
+      await tx
+        .updateTable('notion_migration_runs')
+        .set({ config: JSON.stringify({ ...run.config, capture: next }) })
+        .where('id', '=', run.id)
+        .execute();
+    });
+    Object.assign(progress, next);
   }
   let after = '';
   let readingTargets = true;
@@ -834,17 +962,19 @@ export async function captureNotionMigration(run: Run) {
   for await (const operation of pages(run.id, 'operation'))
     hash.update(JSON.stringify([operation.key, operation.data]));
   await checkRunning(run);
-  await database
-    .updateTable('notion_migration_runs')
-    .set({
-      status: 'ready',
-      phase: 'plan',
-      plan_hash: hash.digest('hex'),
-      updated_at: new Date(),
-    })
-    .where('id', '=', run.id)
-    .where('status', '=', 'running')
-    .execute();
+  await mutateNotionState((tx) =>
+    tx
+      .updateTable('notion_migration_runs')
+      .set({
+        status: 'ready',
+        phase: 'plan',
+        plan_hash: hash.digest('hex'),
+        updated_at: new Date(),
+      })
+      .where('id', '=', run.id)
+      .where('status', '=', 'running')
+      .execute()
+  );
 }
 
 async function apply(run: Run) {
@@ -868,12 +998,14 @@ async function apply(run: Run) {
     const operation = entry.data as unknown as Operation;
     const markIntent = async () => {
       await checkRunning(run);
-      return database
-        .updateTable('notion_migration_entries')
-        .set({ state: 'intent' })
-        .where('run_id', '=', run.id)
-        .where('key', '=', entry.key)
-        .execute();
+      return mutateNotionState((tx) =>
+        tx
+          .updateTable('notion_migration_entries')
+          .set({ state: 'intent' })
+          .where('run_id', '=', run.id)
+          .where('key', '=', entry.key)
+          .execute()
+      );
     };
     if (entry.state === 'skipped') continue;
     if (entry.state === 'confirmed') {
@@ -1050,12 +1182,14 @@ async function apply(run: Run) {
           source: { id: entry.source_id! },
           destination: { id: entry.destination_id! },
         });
-        await database
-          .updateTable('notion_migration_entries')
-          .set({ state: 'skipped' })
-          .where('run_id', '=', run.id)
-          .where('key', '=', entry.key)
-          .execute();
+        await mutateNotionState((tx) =>
+          tx
+            .updateTable('notion_migration_entries')
+            .set({ state: 'skipped' })
+            .where('run_id', '=', run.id)
+            .where('key', '=', entry.key)
+            .execute()
+        );
         continue;
       }
       const existing = await fetchNode(entry.destination_id!);
@@ -1100,99 +1234,141 @@ async function apply(run: Run) {
         setting: operation.action,
       });
     if (saved)
-      await database
-        .deleteFrom('notion_migration_entries')
+      await mutateNotionState((tx) =>
+        tx
+          .deleteFrom('notion_migration_entries')
+          .where('run_id', '=', run.id)
+          .where('kind', '=', 'difference')
+          .where(sql<string>`data->>'code'`, '=', 'write-unconfirmed')
+          .where('destination_id', '=', entry.destination_id)
+          .execute()
+      );
+    await mutateNotionState((tx) =>
+      tx
+        .updateTable('notion_migration_entries')
+        .set({ state: saved ? 'confirmed' : 'skipped' })
         .where('run_id', '=', run.id)
-        .where('kind', '=', 'difference')
-        .where(sql<string>`data->>'code'`, '=', 'write-unconfirmed')
-        .where('destination_id', '=', entry.destination_id)
-        .execute();
-    await database
-      .updateTable('notion_migration_entries')
-      .set({ state: saved ? 'confirmed' : 'skipped' })
-      .where('run_id', '=', run.id)
-      .where('key', '=', entry.key)
-      .execute();
+        .where('key', '=', entry.key)
+        .execute()
+    );
   }
-  await database
-    .updateTable('notion_migration_runs')
-    .set({ status: 'completed', phase: 'enrich', updated_at: new Date() })
-    .where('id', '=', run.id)
-    .where('status', '=', 'running')
-    .execute();
+  await mutateNotionState((tx) =>
+    tx
+      .updateTable('notion_migration_runs')
+      .set({ status: 'completed', phase: 'enrich', updated_at: new Date() })
+      .where('id', '=', run.id)
+      .where('status', '=', 'running')
+      .execute()
+  );
 }
 
 export async function executeNotionMigration(id: string) {
   const initial = await loadRun(id);
   if (!['queued', 'running'].includes(initial.status)) return;
+  const wait = Date.parse(String(initial.config.retryAt ?? '')) - Date.now();
+  if (wait > 0) {
+    await enqueueNotionWorker(initial, wait);
+    return;
+  }
   const locked = await withMigrationLock(
     initial.database_id,
     async (assertLease) => {
-      const current = await loadRun(id);
-      if (!['queued', 'running'].includes(current.status)) return;
-      await database
-        .updateTable('notion_migration_runs')
-        .set({ status: 'running', error: null, updated_at: new Date() })
-        .where('id', '=', id)
-        .execute();
-      const run: Run = { ...(await loadRun(id)), assertLease };
-      try {
-        if (run.phase === 'capture') await captureNotionMigration(run);
-        else await apply(run);
-      } catch (cause) {
-        await run.assertLease?.();
-        // Source responses and secrets never become logs or report messages.
-        const reasons: Record<string, string> = {
-          'source-changed':
-            'Source changed after preview. Create a new preview; already saved destination changes remain.',
-          'destination-unavailable':
-            'Destination editing permission was revoked or the database is locked. Restore access before resuming.',
-          'connection-unavailable':
-            'The selected Notion connection is stopped, deleted or unavailable. Restore it before resuming.',
-          'destination-moved':
-            'The destination moved after preview. Create a new preview.',
-          'member-unavailable':
-            'A matched Workspace member is no longer active. Create a new preview.',
-          'invalid-match-fields':
-            'The matching columns are unavailable. Select matching columns in a new preview.',
-          paused: 'Paused after the current operation. Resume to continue.',
-        };
-        const message =
-          cause instanceof Error ? reasons[cause.message] : undefined;
-        for await (const entry of pages(id, 'operation'))
-          if (entry.state === 'intent')
-            await addDifference(id, {
-              code: 'write-unconfirmed',
-              source: { id: entry.source_id ?? undefined },
-              destination: { id: entry.destination_id! },
-            });
-        await database
-          .updateTable('notion_migration_runs')
-          .set({
-            status: 'paused',
-            error:
-              message ??
-              'Run stopped. Check source access, destination permissions and changes before resuming.',
-            updated_at: new Date(),
-          })
-          .where('id', '=', id)
-          .where('status', 'in', ['running', 'queued'])
-          .execute();
-      }
+      const run = await claimNotionRun(id, assertLease);
+      if (!run) return;
+      return notionWorkerContext.run(run, async () => {
+        try {
+          if (run.phase === 'capture') await captureNotionMigration(run);
+          else await apply(run);
+        } catch (cause) {
+          try {
+            await mutateNotionState(async () => {});
+          } catch {
+            await retryBusyNotionWorker(id);
+            return;
+          }
+          if (cause instanceof NotionRateError && !cause.blocked) {
+            const retries =
+              Number(run.config.providerRetries ?? 0) +
+              (cause.providerResponse ? 1 : 0);
+            run.config.providerRetries = retries;
+            run.config.retryExhausted = retries >= 5;
+            run.config.retryAt = new Date(
+              Math.max(
+                Date.now() +
+                  (retries >= 5
+                    ? 300000
+                    : cause.providerResponse
+                      ? Math.min(30000, 2 ** Math.max(0, retries - 1) * 1000) +
+                        Math.floor(Math.random() * 250)
+                      : 1000),
+                cause.retryAt
+              )
+            ).toISOString();
+            await mutateNotionState((tx) =>
+              tx
+                .updateTable('notion_migration_runs')
+                .set({
+                  status: 'queued',
+                  config: JSON.stringify(run.config),
+                  error:
+                    retries >= 5
+                      ? 'Temporary Notion read failures. The saved run will retry after a longer cooldown.'
+                      : 'Waiting for the shared Notion read budget.',
+                  updated_at: new Date(),
+                })
+                .where('id', '=', id)
+                .execute()
+            );
+            await queueNotionContinuation(
+              Date.parse(String(run.config.retryAt)) - Date.now()
+            );
+            return;
+          }
+          // Source responses and secrets never become logs or report messages.
+          const reasons: Record<string, string> = {
+            'source-changed':
+              'Source changed after preview. Create a new preview; already saved destination changes remain.',
+            'destination-unavailable':
+              'Destination editing permission was revoked or the database is locked. Restore access before resuming.',
+            'connection-unavailable':
+              'The selected Notion connection is stopped, deleted or unavailable. Restore it before resuming.',
+            'destination-moved':
+              'The destination moved after preview. Create a new preview.',
+            'member-unavailable':
+              'A matched Workspace member is no longer active. Create a new preview.',
+            'invalid-match-fields':
+              'The matching columns are unavailable. Select matching columns in a new preview.',
+            paused: 'Paused after the current operation. Resume to continue.',
+          };
+          const message =
+            cause instanceof Error ? reasons[cause.message] : undefined;
+          for await (const entry of pages(id, 'operation'))
+            if (entry.state === 'intent')
+              await addDifference(id, {
+                code: 'write-unconfirmed',
+                source: { id: entry.source_id ?? undefined },
+                destination: { id: entry.destination_id! },
+              });
+          await mutateNotionState((tx) =>
+            tx
+              .updateTable('notion_migration_runs')
+              .set({
+                status: 'paused',
+                config: JSON.stringify(run.config),
+                error:
+                  message ??
+                  'Run stopped. Check source access, destination permissions and changes before resuming.',
+                updated_at: new Date(),
+              })
+              .where('id', '=', id)
+              .where('status', 'in', ['running', 'queued'])
+              .execute()
+          );
+        }
+      });
     }
   );
-  if (!locked)
-    await database
-      .updateTable('notion_migration_runs')
-      .set({
-        status: 'paused',
-        error:
-          'Another migration is active for this database. Resume after it stops.',
-        updated_at: new Date(),
-      })
-      .where('id', '=', id)
-      .where('status', 'in', ['queued', 'running'])
-      .execute();
+  if (!locked) await retryBusyNotionWorker(id);
 }
 
 export const newRunId = () => generateId(IdType.Job);

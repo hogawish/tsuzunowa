@@ -1,3 +1,18 @@
+export class NotionReadError extends Error {
+  status: number;
+}
+export class NotionRateError extends Error {
+  constructor(blocked: boolean, retryAt: number, scope?: RateAdvice['scope']);
+  blocked: boolean;
+  retryAt: number;
+  scope: RateAdvice['scope'];
+  providerResponse: boolean;
+}
+export type RateAdvice = {
+  blocked: boolean;
+  retryAt: number;
+  scope: 'connection' | 'workspace' | 'endpoint';
+};
 export type NotionApi = {
   // The API adapter intentionally leaves response validation to its callers.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -20,6 +35,7 @@ export function createNotionApi(
   options?: {
     request?: typeof fetch;
     delay?: (ms: number) => Promise<unknown>;
-    beforeRequest?: () => Promise<void>;
+    beforeRequest?: (path: string) => Promise<void>;
+    onRateLimit?: (advice: RateAdvice, path: string) => Promise<void>;
   }
 ): NotionApi;
