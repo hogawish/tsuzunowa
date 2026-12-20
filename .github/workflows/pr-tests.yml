@@ -48,6 +48,9 @@ jobs:
       - name: Test workspace invites
         run: npm run test:invite -w @colanode/scripts
 
+      - name: Test shared Notion sync and read adapter
+        run: node --test packages/notion-migration/test/*.test.mjs
+
       # Turbo compares this PR against main and runs test tasks only for affected packages.
       # `--watch false` prevents web Vitest from staying in interactive watch mode.
       - name: Run affected tests with Turbo

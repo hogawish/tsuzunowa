@@ -1,6 +1,7 @@
 import { LocalDatabaseNode } from '@colanode/client/types';
 import { NodeRole } from '@colanode/core';
 import { Database } from '@colanode/ui/components/databases/database';
+import { DatabaseNotionSync } from '@colanode/ui/components/databases/database-notion-sync';
 import { DatabaseViews } from '@colanode/ui/components/databases/database-views';
 import { PageExport } from '@colanode/ui/components/pages/page-export';
 
@@ -15,6 +16,7 @@ export const DatabaseContainer = ({
 }: DatabaseContainerProps) => {
   return (
     <Database database={database} role={role}>
+      <DatabaseNotionSync />
       <PageExport title={database.name} nodeId={database.id}>
         <DatabaseViews />
       </PageExport>

@@ -3,6 +3,7 @@ import { SquareArrowOutUpRight } from 'lucide-react';
 import React, { Fragment } from 'react';
 
 import { RecordNode } from '@colanode/core';
+import { SharedRecordDialog } from '@colanode/ui/components/databases/shared-record-dialog';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useRecord } from '@colanode/ui/contexts/record';
@@ -60,7 +61,7 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
   const workspace = useWorkspace();
   const [isEditing, setIsEditing] = React.useState(false);
 
-  const canOpen = !useDatabase().shared;
+  const shared = !!useDatabase().shared;
   const canEdit = useRecord().canEdit;
   const hasName = record.name && record.name.length > 0;
 
@@ -77,6 +78,21 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
 
     setIsEditing(false);
   };
+
+  if (shared)
+    return (
+      <SharedRecordDialog
+        recordId={record.id}
+        className="flex h-full w-full items-center gap-1 p-1 text-left text-sm hover:bg-accent"
+      >
+        {hasName ? (
+          <span className="truncate">{record.name}</span>
+        ) : (
+          <span className="text-muted-foreground">Unnamed</span>
+        )}
+        <SquareArrowOutUpRight className="ml-auto size-4 shrink-0 text-muted-foreground" />
+      </SharedRecordDialog>
+    );
 
   return (
     <div className="group relative flex h-full w-full items-center">
@@ -98,16 +114,14 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
               <span className="text-muted-foreground">Unnamed</span>
             )}
           </div>
-          {canOpen && (
-            <Link
-              from="/workspace/$userId/$nodeId"
-              to="modal/$modalNodeId"
-              params={{ modalNodeId: record.id }}
-              className="absolute right-2 flex h-6 cursor-pointer flex-row items-center gap-1 rounded-md border p-1 text-sm text-muted-foreground opacity-0 hover:bg-accent group-hover:opacity-100"
-            >
-              <SquareArrowOutUpRight className="mr-1 size-4" /> <p>Open</p>
-            </Link>
-          )}
+          <Link
+            from="/workspace/$userId/$nodeId"
+            to="modal/$modalNodeId"
+            params={{ modalNodeId: record.id }}
+            className="absolute right-2 flex h-6 cursor-pointer flex-row items-center gap-1 rounded-md border p-1 text-sm text-muted-foreground opacity-0 hover:bg-accent group-hover:opacity-100"
+          >
+            <SquareArrowOutUpRight className="mr-1 size-4" /> <p>Open</p>
+          </Link>
         </Fragment>
       )}
     </div>

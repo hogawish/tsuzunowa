@@ -28,6 +28,10 @@ export type NotionConnection = {
   name: string;
   enabled: boolean;
   updatedAt: string;
+  identityVerified?: boolean;
+  restricted?: boolean;
+  credentialsUnavailable?: boolean;
+  retryAt?: string;
 };
 export type MigrationDifference = {
   code: string;
@@ -42,7 +46,7 @@ export type MigrationRun = {
   sourceDatabaseId?: string | null;
   id: string;
   databaseId: string;
-  kind: 'zip' | 'enrich';
+  kind: 'zip' | 'enrich' | 'sync';
   status: string;
   phase: string;
   createdAt: string;

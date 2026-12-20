@@ -11,6 +11,22 @@ import { SharedFileBlock } from '@colanode/ui/components/pages/shared-file';
 import * as notionExports from '@colanode/ui/lib/notion-page-export';
 import * as exports from '@colanode/ui/lib/page-export';
 
+it('keeps shared record card content while omitting action buttons from HTML export', async () => {
+  const source = document.createElement('div');
+  source.innerHTML =
+    '<button data-export-preserve-content><span>Green card</span><span>Ready</span></button><button>Delete record</button>';
+  document.body.appendChild(source);
+  try {
+    const html = await exports.buildPageExport(source, 'Gallery');
+    expect(html).toContain('Green card');
+    expect(html).toContain('Ready');
+    expect(html).not.toContain('Delete record');
+    expect(html).not.toContain('data-export-preserve-content');
+  } finally {
+    source.remove();
+  }
+});
+
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ userId: 'reader', workspaceId: 'workspace' }),
 }));

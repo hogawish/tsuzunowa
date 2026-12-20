@@ -36,6 +36,7 @@ import {
   cyclicPaths,
   exactFolderParent,
   folderIndex,
+  linkedDatabaseOwner,
   linkedNotionId,
   matchLinkedDatabase,
   notionCsvFolderStem,
@@ -218,6 +219,30 @@ export type PlanSummary = {
   linkedDatabaseDifferences?: {
     path: string;
     code: LinkedDatabaseDifference;
+  }[];
+  /** Embedded tables shown as the whole database they belong to. */
+  wholeDatabaseViews: number;
+  /** How the database behind an otherwise unmatched embedded table was read. */
+  linkedDatabaseOwners?: {
+    path: string;
+    outcome:
+      | 'database'
+      | 'spread'
+      | 'ambiguous'
+      | 'conflict'
+      | 'untraced'
+      | 'owns-rows';
+    rows: number;
+    traced: number;
+    resolved: number;
+    databasePath?: string;
+    /** Each place the rows are stored, when a table's rows are spread. */
+    spreadPaths?: string[];
+    match?: 'exact' | 'shortened';
+    /** What the strict reading objected to, when it objected. */
+    code?: string;
+    /** The table carried a column the database has no place for. */
+    extraColumns?: boolean;
   }[];
   attachments: number;
   attachmentBytes: number;
@@ -431,7 +456,9 @@ async function planWithDocument(
     records: 0,
     tableViews: 0,
     linkedDatabaseViews: 0,
+    wholeDatabaseViews: 0,
     linkedDatabaseDifferences: [],
+    linkedDatabaseOwners: [],
     attachments: 0,
     attachmentBytes: 0,
     rewrittenLinks: 0,
@@ -575,7 +602,38 @@ async function planWithDocument(
       );
     }
   }
-  const boundByDb = new Map<string, Map<string, CollectionRow>>();
+  const harvestedDatabaseOwners = new Map<string, Item | null>();
+  for (const [id, owner] of harvestedOwners) {
+    const parent = notionParents?.get(id);
+    const table = owner ? csvById.get(owner) : null;
+    if (
+      table === null ||
+      (table &&
+        parent &&
+        (parent.kind !== 'database' || parent.parent !== owner))
+    )
+      harvestedDatabaseOwners.set(id, null);
+    else if (table) harvestedDatabaseOwners.set(id, table.database);
+  }
+  for (const [id, parent] of notionParents ?? []) {
+    if (
+      parent.kind !== 'database' ||
+      !parent.parent ||
+      harvestedDatabaseOwners.has(id)
+    )
+      continue;
+    const table = csvById.get(parent.parent);
+    if (table !== undefined)
+      harvestedDatabaseOwners.set(id, table?.database ?? null);
+  }
+  const boundByDb = new Map<
+    string,
+    ReturnType<typeof bindRows<CollectionRow>>
+  >();
+  // Bodies placed on a row the export does not single out. They are placed
+  // all the same, and named here so that afterwards they can be found
+  // again without reading the whole archive a second time.
+  const weaklyPaired: RowBodyDifference[] = [];
   function resolveApiRow(body: Item, difference: RowBodyDifference) {
     const id = notionId(stem(body.path));
     if (!id || bodiesByNotionId.get(id) !== body) return;
@@ -601,17 +659,34 @@ async function planWithDocument(
         difference.databasePath !== table.database.path)
     )
       return null;
-    let bound = boundByDb.get(owner);
-    if (!bound) {
-      bound = bindRows(
+    let pairing = boundByDb.get(owner);
+    if (!pairing) {
+      pairing = bindRows(
         source.rows,
         table.rows.slice(1),
-        table.rows[0]?.values ?? []
+        table.rows[0]?.values ?? [],
+        new Set(
+          Object.entries(source.fields)
+            .filter(
+              ([, field]) =>
+                field.type === 'created_time' ||
+                field.type === 'last_edited_time'
+            )
+            .map(([name]) => name)
+        )
       );
-      boundByDb.set(owner, bound);
+      boundByDb.set(owner, pairing);
     }
-    const row = bound.get(id);
-    return row ? { row, table } : null;
+    const row = pairing.bound.get(id);
+    if (!row) return null;
+    const settled = pairing.settled.get(id);
+    if (settled === 'order')
+      weaklyPaired.push({
+        code: 'row-body-row-chosen-by-order',
+        path: body.path,
+        databasePath: table.database.path,
+      });
+    return { row, table };
   }
   // Gather and resolve every body claim before changing any item to a record.
   const folders = folderIndex(items);
@@ -627,8 +702,23 @@ async function planWithDocument(
         resolveApiRow: notionRows && resolveApiRow,
       }
     );
-  totals.rowBodyDifferences = differences;
+  const assignedBodyPaths = new Set(
+    [...bodies.values()].map(({ path }) => path)
+  );
+  totals.rowBodyDifferences = [
+    ...differences,
+    // Only where the body went on to become a record. A claim the run
+    // dropped is already named among the differences above.
+    ...weaklyPaired.filter(({ path }) => assignedBodyPaths.has(path)),
+  ];
   totals.notionBoundRows = notionBound;
+  const orderedBodies = totals.rowBodyDifferences.filter(
+    ({ code }) => code === 'row-body-row-chosen-by-order'
+  ).length;
+  if (orderedBodies)
+    warnings.add(
+      `Assigned ${orderedBodies} row bodies to compatible, non-unique CSV rows. The difference report identifies assignments that may belong to another row.`
+    );
   totals.titlePairedRows = titled;
   if (titled)
     warnings.add(
@@ -704,30 +794,139 @@ async function planWithDocument(
   let partialViews = 0;
   let mixedViews = 0;
   let differentColumnViews = 0;
-  for (const item of [...items.values()]) {
+  let spreadTables = 0;
+  let heldBackTables = 0;
+  const archiveDbById = new Map(
+    [...csvById].map(([id, table]) => [id, table?.database ?? null])
+  );
+  const knownDatabases = new Set(csvTables.map(({ database }) => database));
+  const ownStandalone = (item: Item) => {
+    const id = notionId(stem(item.path));
+    return (
+      !!id &&
+      (item.collections?.some(
+        (table) => table.standalone && (!table.ownerId || table.ownerId === id)
+      ) ??
+        false)
+    );
+  };
+  const tableItems = [...items.values()].sort(
+    (a, b) => Number(ownStandalone(b)) - Number(ownStandalone(a))
+  );
+  for (const item of tableItems) {
     if (item.kind === 'database') continue;
     for (const table of item.collections ?? []) {
       // A page that is nothing but one table is the database's own page, so
       // it becomes that database rather than a view of another one.
       const standalone =
         table.standalone && item.kind === 'page' && !heldBodies.has(item.path);
-      const linked = standalone
-        ? undefined
-        : matchLinkedDatabase(table, references, items, true);
+      const linked = matchLinkedDatabase(table, references, items, true);
       const tablePath = item.path + '#inline-db-' + table.index;
       if (linked?.code)
         totals.linkedDatabaseDifferences!.push({
           path: tablePath,
           code: linked.code,
         });
-      if (linked?.code === 'linked-db-row-coverage') partialViews++;
-      if (linked?.code === 'linked-db-row-owners') mixedViews++;
-      if (linked?.code === 'linked-db-columns') differentColumnViews++;
-      const viewed = linked?.database;
+      // Showing a view needs the database the table belongs to, not the
+      // identity of every row. Where the rows cannot all be matched, the
+      // archive still says which database they are stored under, so show
+      // that database whole instead of copying it.
+      const declaration = table.ownerId
+        ? archiveDbById.get(table.ownerId)
+        : undefined;
+      const declared = declaration ?? undefined;
+      const ownsRows = table.rows.slice(1).some((row) => bodies.has(row));
+      const owner = linkedDatabaseOwner(
+        table,
+        item.path,
+        items,
+        folders,
+        references,
+        declared,
+        harvestedDatabaseOwners,
+        archiveDbById,
+        bodiesByNotionId
+      );
+      let viewed = linked?.database;
+      if (
+        viewed &&
+        (declaration === null ||
+          owner.kind !== 'database' ||
+          owner.database !== viewed)
+      )
+        viewed = undefined;
+      let whole = false;
+      // A view kept as a copy is the outcome people cannot live with: a
+      // second database whose cells are links out to the real records. So
+      // the database is shown wherever the archive can name it, and what
+      // the exported table carried beyond it is reported instead of kept.
+      // The one table left as it is holds row bodies of its own, which no
+      // other database can show.
+      let keepTable = false;
+      if (!viewed) {
+        const apiSourceIds = table.rows.slice(1).map((row) => {
+          if (!row.notionId) return undefined;
+          const parent = notionParents?.get(row.notionId);
+          return parent?.kind === 'database'
+            ? parent.parent
+            : harvestedOwners.get(row.notionId);
+        });
+        const firstApiSource = apiSourceIds[0];
+        const missingSource =
+          !!owner.missingSourceId ||
+          (!!firstApiSource &&
+            apiSourceIds.every((id) => id === firstApiSource) &&
+            !archiveDbById.has(firstApiSource));
+        const headings = table.rows[0]?.values ?? [];
+        const possibleExisting =
+          !missingSource &&
+          !ownStandalone(item) &&
+          [...knownDatabases].some(
+            (db) =>
+              db &&
+              ((table.name && cleanName(db.path) === table.name) ||
+                (headings.length > 0 &&
+                  headings.every((column) => db.columns?.includes(column))))
+          );
+        // Preserve ordinary page content if the archive contains conflicting
+        // evidence of an existing database. If the source is missing, restore
+        // the data available in the exported table as a new database.
+        const linkedEvidence =
+          !!linked?.code ||
+          declaration !== undefined ||
+          owner.kind !== 'untraced' ||
+          possibleExisting;
+        keepTable =
+          declaration === null || (owner.kind !== 'database' && linkedEvidence);
+        totals.linkedDatabaseOwners!.push({
+          path: tablePath,
+          outcome:
+            declaration === null ||
+            (possibleExisting && owner.kind === 'untraced')
+              ? 'ambiguous'
+              : owner.kind === 'untraced' && ownsRows
+                ? 'owns-rows'
+                : owner.kind,
+          rows: owner?.rows ?? table.rows.length - 1,
+          traced: owner?.traced ?? 0,
+          resolved: owner?.resolved ?? 0,
+          ...(owner?.databasePath && { databasePath: owner.databasePath }),
+          ...(owner?.spreadPaths && { spreadPaths: owner.spreadPaths }),
+          ...(owner?.match && { match: owner.match }),
+          ...(owner?.extraColumns && { extraColumns: true }),
+          // Why the strict reading refused, for a repair that comes later.
+          ...(linked?.code && { code: linked.code }),
+        });
+        if (owner.kind === 'database' && !keepTable) {
+          viewed = owner.database;
+          whole = true;
+        } else if (keepTable && owner?.kind === 'spread') spreadTables++;
+        else if (keepTable) heldBackTables++;
+      }
       if (viewed) {
         item.inline ??= new Map();
         item.inlineViews ??= new Set();
-        if (linked.projection) {
+        if (!whole && linked?.projection) {
           const path = tablePath + '#linked-view';
           const views = viewsByDatabase.get(viewed.path) ?? [];
           projectedViews.set(path, {
@@ -743,8 +942,13 @@ async function planWithDocument(
         } else item.inline.set(table.index, viewed.path);
         item.inlineViews.add(table.index);
         totals.linkedDatabaseViews++;
+        if (whole) totals.wholeDatabaseViews++;
         continue;
       }
+      if (keepTable) continue;
+      if (linked?.code === 'linked-db-row-coverage') partialViews++;
+      else if (linked?.code === 'linked-db-row-owners') mixedViews++;
+      else if (linked?.code === 'linked-db-columns') differentColumnViews++;
       const database: Item = standalone
         ? item
         : {
@@ -758,6 +962,11 @@ async function planWithDocument(
       attachRows(database, table.rows);
       database.widths = table.widths;
       if (table.ownerId) database.sourceId = table.ownerId;
+      if (standalone && ownStandalone(item)) {
+        const id = notionId(stem(item.path))!;
+        archiveDbById.set(id, database);
+        knownDatabases.add(database);
+      }
       if (database !== item) {
         items.set(database.path, database);
         item.inline ??= new Map();
@@ -771,11 +980,23 @@ async function planWithDocument(
     );
   if (mixedViews)
     warnings.add(
-      `Copied ${mixedViews} embedded ${mixedViews === 1 ? 'table' : 'tables'} whose rows did not all belong to one other database.`
+      `Copied ${mixedViews} embedded ${mixedViews === 1 ? 'table' : 'tables'} whose rows could not all be traced to one other database.`
     );
   if (differentColumnViews)
     warnings.add(
       `Copied ${differentColumnViews} embedded ${differentColumnViews === 1 ? 'table' : 'tables'} that showed different columns from the source database.`
+    );
+  if (totals.wholeDatabaseViews)
+    warnings.add(
+      `Showed ${totals.wholeDatabaseViews} embedded ${totals.wholeDatabaseViews === 1 ? 'table' : 'tables'} as the whole database the rows are stored under. Any filter, column choice and sort order the view had were not restored.`
+    );
+  if (spreadTables)
+    warnings.add(
+      `Kept ${spreadTables} embedded ${spreadTables === 1 ? 'table' : 'tables'} as ordinary tables without creating duplicate databases, because their row links reached more than one candidate database.`
+    );
+  if (heldBackTables)
+    warnings.add(
+      `Kept ${heldBackTables} embedded ${heldBackTables === 1 ? 'table' : 'tables'} as ordinary tables without creating duplicate databases, because the database behind them could not be settled. linkedDatabaseOwners gives the reason for each.`
     );
 
   if (!items.size) throw new Error('No documents found in the archive.');
