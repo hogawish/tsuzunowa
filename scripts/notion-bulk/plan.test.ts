@@ -66,8 +66,7 @@ async function planZipRows(
         );
         const fetch = (path: string) =>
           db.prepare('SELECT * FROM nodes WHERE path=?').get(path) as
-            | PlannedNode
-            | undefined;
+            PlannedNode | undefined;
         const body = (node: PlannedNode) =>
           JSON.stringify(
             new YDoc(
@@ -257,6 +256,205 @@ test('keeps raw column types and destination bindings, including unsupported and
   );
 });
 
+test('a database written inside a page keeps its rows instead of losing them', async () => {
+  // Notion exports a database that lives in a page as
+  // "<block> <blockId>_<name> <databaseId>.csv" and writes its row pages
+  // under "<block>/<name>/". The table in the page carries the block's id,
+  // not the database's, so nothing in the export reads as owning those
+  // rows unless the folded name is read on both sides.
+  const page_ = 'Cuts ' + '1'.repeat(32) + '.html';
+  const block = '2'.repeat(32);
+  const database = '3'.repeat(32);
+  const ids = ['4', '5'].map((char) => char.repeat(32));
+  const titles = ['Shot A', 'Shot B'];
+  const folder = 'Cuts/Untitled/Shots/';
+  const bodies = ids.map(
+    (id, index) => folder + titles[index] + ' ' + id + '.html'
+  );
+  const csv = 'Cuts/Untitled ' + block + '_Shots ' + database + '.csv';
+  const href = (path: string) =>
+    path.split('/').map(encodeURIComponent).join('/');
+  const files: Record<string, string> = {
+    [csv]: 'Name,State\nShot A,Red\nShot B,Blue',
+    [page_]: page(
+      '<p>Notes</p>' +
+        exportedTable(
+          block,
+          'Shots',
+          ['Name', 'State'],
+          ids.map((id, index) => ({
+            id,
+            cells: [
+              '<a href="' +
+                href(bodies[index]!) +
+                '">' +
+                titles[index] +
+                '</a>',
+              index ? 'Blue' : 'Red',
+            ],
+          }))
+        )
+    ),
+  };
+  for (const [index, path] of bodies.entries())
+    files[path] = page('<p>Body ' + index + '</p>');
+  await planZipRows(files, (summary, fetch, body) => {
+    const owner = fetch(csv);
+    assert(owner, 'the CSV should have become a database');
+    assert.equal(attributes(owner).type, 'database');
+    for (const [index, path] of bodies.entries()) {
+      const node = fetch(path);
+      assert(node, path);
+      const attrs = attributes(node);
+      assert.equal(
+        attrs.type,
+        'record',
+        path + ' should be a row of its database'
+      );
+      assert.equal(
+        attrs.parentId,
+        owner.id,
+        path + ' belongs to the database in the page'
+      );
+      assert.match(body(node), new RegExp('Body ' + index));
+    }
+    // One database, its own two rows, and a view of it left in the page:
+    // nothing is copied and nothing is left loose.
+    assert.equal(summary.databases, 1);
+    assert.equal(summary.records, 2);
+    assert.equal(summary.linkedDatabaseViews, 1);
+    assert.deepEqual(summary.unresolvedParents, []);
+    assert.match(body(fetch(page_)!), new RegExp(owner.id));
+  });
+});
+
+test('folded inline CSV and its HTML companion share one canonical database', async () => {
+  const block = '2'.repeat(32);
+  const database = '3'.repeat(32);
+  const rowId = '4'.repeat(32);
+  const stem = 'Cuts/Untitled ' + block + '_Shots ' + database;
+  const companion = stem + '.html';
+  const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
+  const pagePath = 'Cuts ' + '1'.repeat(32) + '.html';
+  const href = row.split('/').map(encodeURIComponent).join('/');
+  for (const csv of [stem + '.csv', stem + '_all.csv']) {
+    const files = {
+      [csv]: 'Name,State\nShot A,Red',
+      [companion]: page('<p>Database notes</p>'),
+      [pagePath]: page(
+        '<p>Notes</p>' +
+          exportedTable(block, 'Shots', ['Name', 'State'], [
+            { id: rowId, cells: ['<a href="' + href + '">Shot A</a>', 'Red'] },
+          ])
+      ),
+      [row]: page('<p>Original row body</p>'),
+    };
+    for (const reverse of [false, true]) {
+      await planZipRows(files, (summary, fetch, body) => {
+        const owner = fetch(companion)!;
+        const record = fetch(row)!;
+        assert.equal(attributes(owner).type, 'database');
+        assert.equal(summary.databases, 1);
+        assert.equal(summary.records, 1);
+        assert.equal(attributes(record).type, 'record');
+        assert.equal(record.parent_id, owner.id);
+        assert.match(body(record), /Original row body/);
+        assert.equal(summary.linkedDatabaseViews, 1);
+        assert.match(body(fetch(pagePath)!), new RegExp(owner.id));
+      }, reverse);
+    }
+  }
+});
+
+test('a competing folded and ordinary DB folder needs independent ownership evidence', async () => {
+  const foldedId = '3'.repeat(32);
+  const ordinaryId = '5'.repeat(32);
+  const rowId = '4'.repeat(32);
+  const folded = 'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
+  const ordinary = 'Cuts/Untitled/Shots ' + ordinaryId + '.csv';
+  const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
+  const href = row.split('/').map(encodeURIComponent).join('/');
+  for (const ownerId of ['6'.repeat(32), ordinaryId, foldedId]) {
+    const files = {
+      [folded]: 'Name,State\nShot A,Red',
+      [ordinary]: 'Name,State\nShot A,Red',
+      'Board.html': page('<p>Board</p>' +
+        exportedTable(ownerId, 'Shots', ['Name', 'State'], [
+          { id: rowId, cells: ['<a href="' + href + '">Shot A</a>', 'Red'] },
+        ])),
+      [row]: page('<p>Original row body</p>'),
+    };
+    for (const reverse of [false, true]) {
+      await planZipRows(files, (summary, fetch, body) => {
+        const record = fetch(row)!;
+        const foldedNode = fetch(folded)!;
+        const ordinaryNode = fetch(ordinary)!;
+        const board = body(fetch('Board.html')!);
+        // No duplicate DB or lost document, regardless of archive order.
+        assert.equal(summary.databases, 2);
+        assert.match(body(record), /Original row body/);
+        if (ownerId !== ordinaryId && ownerId !== foldedId) {
+          assert.equal(attributes(record).type, 'page');
+          assert.equal(summary.linkedDatabaseViews, 0);
+          assert(!board.includes(foldedNode.id));
+          assert(!board.includes(ordinaryNode.id));
+          return;
+        }
+        const correct = ownerId === ordinaryId ? ordinaryNode : foldedNode;
+        const other = ownerId === ordinaryId ? foldedNode : ordinaryNode;
+        assert.equal(attributes(record).type, 'record');
+        assert.equal(record.parent_id, correct.id);
+        assert.equal(summary.linkedDatabaseViews, 1);
+        assert(board.includes(correct.id));
+        assert(!board.includes(other.id));
+      }, reverse);
+    }
+  }
+});
+
+test('an ID-less CSV exact folder cannot bypass a competing folded alias', async () => {
+  const foldedId = '3'.repeat(32);
+  const rowId = '4'.repeat(32);
+  const folded = 'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
+  const direct = 'Cuts/Untitled/Shots.csv';
+  const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
+  const href = row.split('/').map(encodeURIComponent).join('/');
+  for (const ownerId of ['6'.repeat(32), foldedId]) {
+    const files = {
+      [folded]: 'Name,State\nShot A,Red',
+      [direct]: 'Name,State\nShot A,Red',
+      'Board.html': page(
+        '<p>Board</p>' +
+          exportedTable(ownerId, 'Shots', ['Name', 'State'], [
+            { id: rowId, cells: ['<a href="' + href + '">Shot A</a>', 'Red'] },
+          ])
+      ),
+      [row]: page('<p>Original row body</p>'),
+    };
+    for (const reverse of [false, true]) {
+      await planZipRows(files, (summary, fetch, body) => {
+        const record = fetch(row)!;
+        const foldedNode = fetch(folded)!;
+        const directNode = fetch(direct)!;
+        const board = body(fetch('Board.html')!);
+        assert.equal(summary.databases, 2);
+        assert.match(body(record), /Original row body/);
+        assert(!board.includes(directNode.id));
+        if (ownerId === foldedId) {
+          assert.equal(attributes(record).type, 'record');
+          assert.equal(record.parent_id, foldedNode.id);
+          assert.equal(summary.linkedDatabaseViews, 1);
+          assert(board.includes(foldedNode.id));
+        } else {
+          assert.equal(attributes(record).type, 'page');
+          assert.equal(summary.linkedDatabaseViews, 0);
+          assert(!board.includes(foldedNode.id));
+        }
+      }, reverse);
+    }
+  }
+});
+
 test('a second plan on one checkpoint replaces the first, once it is cleared', async () => {
   // What Notion has to answer for is only known once a plan has been
   // drawn, and the answers move things, so the plan is drawn again on the
@@ -318,8 +516,7 @@ test('a second plan on one checkpoint replaces the first, once it is cleared', a
           );
         const fetch = (path: string) =>
           db.prepare('SELECT * FROM nodes WHERE path=?').get(path) as
-            | PlannedNode
-            | undefined;
+            PlannedNode | undefined;
         const count = () =>
           (
             db.prepare('SELECT COUNT(*) AS n FROM nodes').get() as {
