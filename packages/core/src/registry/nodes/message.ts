@@ -6,9 +6,11 @@ import { hasNodeRole } from '@colanode/core/lib/permissions';
 import { extractBlockTexts } from '@colanode/core/lib/texts';
 import { blockSchema } from '@colanode/core/registry/block';
 import { NodeModel } from '@colanode/core/registry/nodes/core';
+import { nodeMetadataSchema } from '@colanode/core/registry/nodes/metadata';
 
 export const messageAttributesSchema = z.object({
   type: z.literal('message'),
+  metadata: nodeMetadataSchema.optional(),
   subtype: z.enum(['standard', 'question', 'answer']),
   name: z.string().optional(),
   parentId: z.string(),

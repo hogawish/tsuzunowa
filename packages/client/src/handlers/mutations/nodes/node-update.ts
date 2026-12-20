@@ -17,10 +17,13 @@ export class NodeUpdateMutationHandler
       // The generic editor operates on complete snapshots from the UI.
       // A concurrent move may have changed the parent since that snapshot.
       // Parent changes are performed by the dedicated move operation.
-      if ('parentId' in current && 'parentId' in input.attributes) {
-        return { ...input.attributes, parentId: current.parentId };
+      // Ordinary editors do not expose metadata. Preserve the current record
+      // even when an older editor snapshot omitted it or has stale values.
+      const attributes = { ...input.attributes, metadata: current.metadata };
+      if ('parentId' in current && 'parentId' in attributes) {
+        return { ...attributes, parentId: current.parentId };
       }
-      return input.attributes;
+      return attributes;
     });
 
     return {
