@@ -1045,7 +1045,7 @@ export function linkedDatabaseOwner<
     }
     const found =
       namedOwner?.kind === 'database'
-        ? { owner: namedOwner, match: 'exact' as const }
+        ? { owner: namedOwner, match: 'exact' as const, ambiguous: false }
         : viewFolderOwner(bodyPath, folders);
     if (found.ambiguous) {
       ambiguous = true;
