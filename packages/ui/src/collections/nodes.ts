@@ -56,13 +56,13 @@ export const createNodesCollection = (userId: string) => {
           .executeQuery({
             type: 'node.list',
             userId,
-            filters: [
-              {
-                field: ['type'],
-                operator: 'in',
-                value: ['space', 'chat', 'database', 'channel'],
-              },
-            ],
+            // What the sidebar shows while nothing is expanded. Everything
+            // below a space is asked for when a row is mounted, and the open
+            // page's own node by its id, so loading the whole tree here only
+            // delayed both. Spaces stay: they are the roots the rest hangs
+            // from, and what is in this collection when it opens has to be
+            // something that can be said in a sentence.
+            filters: [{ field: ['type'], operator: 'eq', value: 'space' }],
             sorts: [],
           })
           .then((nodes) => {
