@@ -16,18 +16,18 @@ export const GallerySettings = ({ view }: { view: LocalDatabaseViewNode }) => {
           className="rounded-md border bg-background p-1"
           value={view.galleryCover ?? 'first-image'}
           disabled={!database.canEdit || database.isLocked}
-          onChange={(event) =>
+          onChange={(event) => {
+            const value = event.target.value;
             workspace.collections.nodes.update(view.id, (draft) => {
               if (draft.type !== 'database_view') return;
-              const value = event.target.value;
               if (
                 value === 'none' ||
                 value === 'first-image' ||
                 value === 'page-cover'
               )
                 draft.galleryCover = value;
-            })
-          }
+            });
+          }}
         >
           <option value="first-image">First attached image</option>
           <option value="page-cover">Page cover</option>
@@ -41,18 +41,18 @@ export const GallerySettings = ({ view }: { view: LocalDatabaseViewNode }) => {
             className="rounded-md border bg-background p-1"
             value={view.galleryCoverSize ?? 'medium'}
             disabled={!database.canEdit || database.isLocked}
-            onChange={(event) =>
+            onChange={(event) => {
+              const value = event.target.value;
               workspace.collections.nodes.update(view.id, (draft) => {
                 if (draft.type !== 'database_view') return;
-                const value = event.target.value;
                 if (
                   value === 'small' ||
                   value === 'medium' ||
                   value === 'large'
                 )
                   draft.galleryCoverSize = value;
-              })
-            }
+              });
+            }}
           >
             <option value="small">Small</option>
             <option value="medium">Medium</option>
@@ -65,16 +65,14 @@ export const GallerySettings = ({ view }: { view: LocalDatabaseViewNode }) => {
             className="rounded-md border bg-background p-1"
             value={view.galleryCoverAspect ?? 'cover'}
             disabled={!database.canEdit || database.isLocked}
-            onChange={(event) =>
+            onChange={(event) => {
+              const value = event.target.value;
               workspace.collections.nodes.update(view.id, (draft) => {
                 if (draft.type !== 'database_view') return;
-                if (
-                  event.target.value === 'contain' ||
-                  event.target.value === 'cover'
-                )
-                  draft.galleryCoverAspect = event.target.value;
-              })
-            }
+                if (value === 'contain' || value === 'cover')
+                  draft.galleryCoverAspect = value;
+              });
+            }}
           >
             <option value="cover">Fill</option>
             <option value="contain">Fit</option>
@@ -86,16 +84,14 @@ export const GallerySettings = ({ view }: { view: LocalDatabaseViewNode }) => {
             className="rounded-md border bg-background p-1"
             value={view.galleryCardLayout ?? 'list'}
             disabled={!database.canEdit || database.isLocked}
-            onChange={(event) =>
+            onChange={(event) => {
+              const value = event.target.value;
               workspace.collections.nodes.update(view.id, (draft) => {
                 if (draft.type !== 'database_view') return;
-                if (
-                  event.target.value === 'list' ||
-                  event.target.value === 'compact'
-                )
-                  draft.galleryCardLayout = event.target.value;
-              })
-            }
+                if (value === 'list' || value === 'compact')
+                  draft.galleryCardLayout = value;
+              });
+            }}
           >
             <option value="list">List</option>
             <option value="compact">Compact</option>
