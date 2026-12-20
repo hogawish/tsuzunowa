@@ -66,7 +66,8 @@ async function planZipRows(
         );
         const fetch = (path: string) =>
           db.prepare('SELECT * FROM nodes WHERE path=?').get(path) as
-            PlannedNode | undefined;
+            | PlannedNode
+            | undefined;
         const body = (node: PlannedNode) =>
           JSON.stringify(
             new YDoc(
@@ -389,7 +390,8 @@ test('a second plan on one checkpoint replaces the first, once it is cleared', a
           );
         const fetch = (path: string) =>
           db.prepare('SELECT * FROM nodes WHERE path=?').get(path) as
-            PlannedNode | undefined;
+            | PlannedNode
+            | undefined;
         const count = () =>
           (
             db.prepare('SELECT COUNT(*) AS n FROM nodes').get() as {
@@ -908,6 +910,84 @@ test('binds a repeated body to the exact owning CSV row regardless of export ord
       reverse
     );
   }
+});
+
+test('two views of one database keep the rows they both list', async () => {
+  // Notion exports every view of a database as its own table, and each
+  // table carries the database's id. A body listed by more than one of
+  // them is not a contested body: the views mirror the database, they do
+  // not own its rows. The CSV row still has to come out unique.
+  const owner = 'a'.repeat(32);
+  const first = 'b'.repeat(32);
+  const second = 'c'.repeat(32);
+  const csv = csvFile('Tasks', owner);
+  const bodies = [rowFile('Alpha', first), rowFile('Beta', second)];
+  const rows = [
+    { id: first, cells: [rowLink(bodies[0]!, 'Alpha'), 'Open'] },
+    { id: second, cells: [rowLink(bodies[1]!, 'Beta'), 'Done'] },
+  ];
+  await planZipRows(
+    {
+      'Board.html': page(
+        '<p>Board</p>' +
+          exportedTable(owner, 'By status', ['Name', 'Status'], rows) +
+          exportedTable(owner, 'By date', ['Name', 'Status'], rows)
+      ),
+      [csv]: 'Name,Status\nAlpha,Open\nBeta,Done',
+      [bodies[0]!]: page('<p>Alpha body</p>'),
+      [bodies[1]!]: page('<p>Beta body</p>'),
+    },
+    (summary, fetch, body) => {
+      const texts = ['Alpha body', 'Beta body'];
+      for (const [index, path] of bodies.entries()) {
+        const node = fetch(path)!;
+        assert.equal(attributes(node).type, 'record');
+        assert.equal(node.parent_id, fetch(csv)!.id);
+        assert(body(node).includes(texts[index]!));
+      }
+      assert.equal(summary.records, 2);
+      assert.equal(summary.linkedDatabaseViews, 2);
+      assert.deepEqual(summary.rowBodyDifferences, []);
+    }
+  );
+});
+
+test('two views that disagree about a body leave it where it was', async () => {
+  // The views agree on the database but not on the row, so the row is
+  // still unsettled and the body keeps its own place.
+  const owner = 'a'.repeat(32);
+  const first = 'b'.repeat(32);
+  const csv = csvFile('Tasks', owner);
+  const shared = rowFile('Alpha', first);
+  await planZipRows(
+    {
+      'Board.html': page(
+        exportedTable(
+          owner,
+          'By status',
+          ['Name', 'Status'],
+          [{ id: first, cells: [rowLink(shared, 'Alpha'), 'Open'] }]
+        ) +
+          exportedTable(
+            owner,
+            'By date',
+            ['Name', 'Status'],
+            [{ id: first, cells: [rowLink(shared, 'Alpha'), 'Done'] }]
+          )
+      ),
+      [csv]: 'Name,Status\nAlpha,Open\nAlpha,Done',
+      [shared]: page('<p>Alpha body</p>'),
+    },
+    (summary, fetch, body) => {
+      const node = fetch(shared)!;
+      assert.equal(attributes(node).type, 'page');
+      assert(body(node).includes('Alpha body'));
+      assert.deepEqual(
+        summary.rowBodyDifferences.map(({ code }) => code),
+        ['row-body-csv-row-unconfirmed']
+      );
+    }
+  );
 });
 
 test('retains bodies when the owner or exact CSV row cannot be determined', async () => {
