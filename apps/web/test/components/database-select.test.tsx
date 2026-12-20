@@ -27,14 +27,14 @@ vi.mock('@colanode/ui/components/avatars/avatar', () => ({
   Avatar: () => null,
 }));
 
-const load = (names: string[]) => {
+const load = (names: string[], ids?: string[]) => {
   fixture.nodes = createCollection(
     localOnlyCollectionOptions<LocalDatabaseNode>({
       getKey: (node) => node.id,
       initialData: names.map(
         (name, index) =>
           ({
-            id: `d${String(index).padStart(3, '0')}`,
+            id: ids?.[index] ?? `d${String(index).padStart(3, '0')}`,
             name,
             type: 'database',
           }) as LocalDatabaseNode
@@ -283,5 +283,46 @@ describe('telling namesakes apart', () => {
     await openList();
 
     expect(screen.queryAllByRole('option')[0]?.textContent).toContain('d000');
+  });
+
+  it('shows stable identifiers for namesakes across pages and searches', async () => {
+    load([
+      'Books',
+      ...Array.from({ length: 49 }, (_, i) => `Unique ${i}`),
+      'Books',
+    ]);
+    const chosen: string[] = [];
+    await openList((id) => chosen.push(id));
+    expect(drawnNames()[0]).toContain('d000');
+
+    next();
+    await waitFor(() => expect(drawnNames()).toHaveLength(1));
+    expect(drawnNames()[0]).toContain('d050');
+
+    type('d050');
+    await waitFor(() => expect(drawnNames()).toEqual(['Booksd050']));
+    fireEvent.click(screen.getByRole('option'));
+    expect(chosen).toEqual(['d050']);
+  });
+
+  it('uses the full ID when two namesakes share a suffix', async () => {
+    load(['Books', 'Books'], ['alpha-abcdef', 'beta-abcdef']);
+    await openList();
+    expect(drawnNames()).toEqual(['Booksalpha-abcdef', 'Booksbeta-abcdef']);
+    type('abcdef');
+    await waitFor(() => expect(drawnNames()).toHaveLength(2));
+    expect(drawnNames()).toEqual(['Booksalpha-abcdef', 'Booksbeta-abcdef']);
+  });
+
+  it('shows the same identifier for the selected database', async () => {
+    load(['Books', 'Books'], ['alpha-123456', 'beta-654321']);
+    render(<DatabaseSelect id="beta-654321" onChange={() => {}} />);
+    await waitFor(() =>
+      expect(screen.getByRole('combobox').textContent).toContain('654321')
+    );
+    fireEvent.click(screen.getByRole('combobox'));
+    await waitFor(() => expect(drawnNames()).toHaveLength(2));
+    type('654321');
+    await waitFor(() => expect(drawnNames()).toEqual(['Books654321']));
   });
 });

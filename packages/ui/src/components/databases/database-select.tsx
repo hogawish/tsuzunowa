@@ -35,6 +35,8 @@ const labelOf = (database: LocalDatabaseNode): string => {
   return name && name.length > 0 ? name : UNTITLED;
 };
 
+const idSuffix = (id: string): string => id.slice(-6);
+
 interface DatabaseSelectProps {
   id: string | null | undefined;
   onChange: (id: string) => void;
@@ -78,8 +80,7 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
     const partial: LocalDatabaseNode[] = [];
 
     for (const database of databases) {
-      // An id is exact or it is nothing, and it outranks a name: a name can
-      // be anything, including another database's id.
+      // A full ID outranks a name, which can be another database's ID.
       if (database.id === search.trim() || database.id.toLowerCase() === term) {
         byId.push(database);
         continue;
@@ -88,7 +89,10 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
       const name = labelOf(database).toLowerCase();
       if (name === term) {
         byName.push(database);
-      } else if (name.includes(term)) {
+      } else if (
+        name.includes(term) ||
+        database.id.toLowerCase().includes(term)
+      ) {
         partial.push(database);
       }
     }
@@ -103,25 +107,31 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
   const firstOnPage = currentPage * PAGE_SIZE;
   const visible = matches.slice(firstOnPage, firstOnPage + PAGE_SIZE);
 
-  // Two rows reading the same thing cannot be told apart, so those rows --
-  // and the ones with no name at all -- carry the end of their id. Only the
-  // drawn rows are counted, which is work on fifty, not on thousands.
-  const ambiguous = useMemo(() => {
-    const seen = new Map<string, number>();
-    for (const database of visible) {
-      const label = labelOf(database);
-      seen.set(label, (seen.get(label) ?? 0) + 1);
+  // Count names across the entire workspace, once per change in the query
+  // results. A namesake on another page or outside the search still matters.
+  const identifiers = useMemo(() => {
+    const names = new Map<string, number>();
+    const suffixes = new Map<string, number>();
+    for (const database of databases) {
+      const label = labelOf(database).toLowerCase();
+      const suffix = idSuffix(database.id).toLowerCase();
+      names.set(label, (names.get(label) ?? 0) + 1);
+      suffixes.set(suffix, (suffixes.get(suffix) ?? 0) + 1);
     }
 
-    return new Set(
-      visible
-        .filter((database) => {
-          const label = labelOf(database);
-          return label === UNTITLED || (seen.get(label) ?? 0) > 1;
-        })
-        .map((database) => database.id)
-    );
-  }, [visible]);
+    const result = new Map<string, string>();
+    for (const database of databases) {
+      const label = labelOf(database).toLowerCase();
+      if (label !== UNTITLED.toLowerCase() && (names.get(label) ?? 0) < 2)
+        continue;
+      const suffix = idSuffix(database.id);
+      result.set(
+        database.id,
+        (suffixes.get(suffix.toLowerCase()) ?? 0) > 1 ? database.id : suffix
+      );
+    }
+    return result;
+  }, [databases]);
 
   const changeOpen = (next: boolean) => {
     setOpen(next);
@@ -152,14 +162,22 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
         >
           {selectedDatabase ? (
             <Fragment>
-              <span className="flex flex-row items-center gap-1">
+              <span className="flex min-w-0 flex-row items-center gap-1">
                 <Avatar
                   id={selectedDatabase.id}
                   name={selectedDatabase.name}
                   avatar={selectedDatabase.avatar}
                   className="size-4"
                 />
-                {labelOf(selectedDatabase)}
+                <span className="truncate">{labelOf(selectedDatabase)}</span>
+                {identifiers.has(selectedDatabase.id) && (
+                  <span
+                    className="min-w-0 break-all text-xs text-muted-foreground"
+                    title={selectedDatabase.id}
+                  >
+                    {identifiers.get(selectedDatabase.id)}
+                  </span>
+                )}
               </span>
             </Fragment>
           ) : (
@@ -207,9 +225,12 @@ export const DatabaseSelect = ({ id, onChange }: DatabaseSelectProps) => {
                           className="size-4"
                         />
                         <p>{labelOf(database)}</p>
-                        {ambiguous.has(database.id) && (
-                          <span className="text-xs text-muted-foreground">
-                            {database.id.slice(-6)}
+                        {identifiers.has(database.id) && (
+                          <span
+                            className="break-all text-xs text-muted-foreground"
+                            title={database.id}
+                          >
+                            {identifiers.get(database.id)}
                           </span>
                         )}
                         <Check
