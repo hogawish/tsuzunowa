@@ -452,6 +452,45 @@ export function selectRowBodies<T extends Item>(
     const names = new Map<string, number>();
     for (const row of companion?.rows.slice(1) ?? [])
       group(named, normalized(row.values[0]), row);
+    // A title that repeats used to end the search for the row's body, and
+    // titles repeat often. The table exported beside the CSV holds the same
+    // rows in the same words, written by the same export, so the columns
+    // either of them also shows separate what the title does not. A CSV row
+    // takes the table row it alone fits, and only where that row fits it
+    // alone in return, so no body is claimed by two rows.
+    const byCells = new Map<CollectionRow, CollectionRow>();
+    if (companion) {
+      const visible = (companion.rows[0]?.values ?? []).map(normalized);
+      const fits = (csv: CollectionRow, shown: CollectionRow) =>
+        !!shown.evidence &&
+        columns.every((column, index) => {
+          const header = normalized(column);
+          const position = visible.indexOf(header);
+          return (
+            header === 'Body page' ||
+            position < 0 ||
+            position !== visible.lastIndexOf(header) ||
+            (csv.values[index] !== undefined &&
+              matchesCell(
+                normalized(csv.values[index]!),
+                shown.evidence![position]!
+              ))
+          );
+        });
+      const sharingName = new Map<string, CollectionRow[]>();
+      for (const row of rows.slice(1))
+        group(sharingName, normalized(row.values[0]), row);
+      for (const [name, sharing] of sharingName) {
+        const shown = named.get(name);
+        if (!shown || (sharing.length === 1 && shown.length === 1)) continue;
+        for (const row of sharing) {
+          const only = shown.filter((candidate) => fits(row, candidate));
+          if (only.length !== 1) continue;
+          const back = sharing.filter((other) => fits(other, only[0]!));
+          if (back.length === 1) byCells.set(row, only[0]!);
+        }
+      }
+    }
     for (const row of rows.slice(1)) {
       const name = normalized(row.values[0]);
       names.set(name, (names.get(name) ?? 0) + 1);
@@ -472,7 +511,7 @@ export function selectRowBodies<T extends Item>(
       const companionRow =
         companion && name && names.get(name) === 1 && namedRows?.length === 1
           ? namedRows[0]
-          : undefined;
+          : byCells.get(row);
       const explicit = row.values[bodyColumn];
       if (
         !explicit &&

@@ -349,6 +349,44 @@ test('harvested row IDs place every body and keep ZIP and API column types disti
   );
 });
 
+test('a repeated title is settled by the columns the table also shows', async () => {
+  const open = 'Review aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html';
+  const done = 'Review bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html';
+  await planZipRows(
+    {
+      'Tasks.csv': 'Name,Status\nReview,Open\nReview,Done',
+      'Tasks.html': page(
+        '<table class="collection-content"><tr><th>Name</th><th>Status</th></tr>' +
+          '<tr><td><a href="Review%20aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html">Review</a></td><td>Open</td></tr>' +
+          '<tr><td><a href="Review%20bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html">Review</a></td><td>Done</td></tr></table>'
+      ),
+      [open]: page('<p>Still being reviewed</p>'),
+      [done]: page('<p>Review finished</p>'),
+    },
+    (summary, fetch, body) => {
+      // Both rows are called Review. The status each body sits beside in the
+      // exported table says which row it is, so neither is left as a page.
+      assert.equal(summary.rowBodyDifferences.length, 0);
+      for (const [path, status, text] of [
+        [open, 'Open', 'Still being reviewed'],
+        [done, 'Done', 'Review finished'],
+      ] as const) {
+        const node = fetch(path)!;
+        const record = attributes(node);
+        assert(record.type === 'record', path);
+        assert.equal(node.parent_id, fetch('Tasks.html')!.id);
+        assert(
+          Object.values(record.fields).some(
+            (field) => field.value === status
+          ),
+          path
+        );
+        assert(body(node).includes(text));
+      }
+    }
+  );
+});
+
 test('pairs a flat CSV row through its database HTML and retains title-only pages', async () => {
   const entry = 'Install aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html';
   const other = 'Install cccccccccccccccccccccccccccccccc.html';
