@@ -195,7 +195,8 @@ export function readAgentCredential(
 export async function activeMember(
   tx: Tx,
   accountId: string,
-  workspaceId: string
+  workspaceId: string,
+  lockWorkspace = false
 ) {
   const row = await tx
     .selectFrom('users')
@@ -208,7 +209,9 @@ export async function activeMember(
     .where('users.role', '!=', 'none')
     .where('accounts.status', '=', AccountStatus.Active)
     .where('workspaces.status', '=', WorkspaceStatus.Active)
-    .forShare(['users', 'accounts', 'workspaces'])
+    .forShare(['users', 'accounts'])
+    .$if(lockWorkspace, (q) => q.forUpdate('workspaces'))
+    .$if(!lockWorkspace, (q) => q.forShare('workspaces'))
     .executeTakeFirst();
   if (!row) return undefined;
   // The user row is held under a share lock. Member removal advances this
@@ -225,9 +228,10 @@ export async function activeMember(
 export async function agentContext(
   tx: Tx,
   accountId: string,
-  workspaceId: string
+  workspaceId: string,
+  lockWorkspace = false
 ): Promise<(WorkspaceContext & { membershipVersion: number }) | null> {
-  const member = await activeMember(tx, accountId, workspaceId);
+  const member = await activeMember(tx, accountId, workspaceId, lockWorkspace);
   if (!member?.agent_access_enabled) return null;
   return {
     id: workspaceId,
@@ -253,9 +257,15 @@ export async function agentContextForKey(
     Selectable<DatabaseSchema['agent_keys']>,
     'account_id' | 'workspace_id' | 'membership_version'
   >,
-  workspaceId: string
+  workspaceId: string,
+  lockWorkspace = false
 ) {
-  const context = await agentContext(tx, key.account_id, workspaceId);
+  const context = await agentContext(
+    tx,
+    key.account_id,
+    workspaceId,
+    lockWorkspace
+  );
   // Generated Workspaces are new memberships at version zero. A key never
   // attaches a generated grant to an existing Workspace.
   const expected =
@@ -363,7 +373,8 @@ export async function withAgentKey<T>(
     workspace: WorkspaceContext,
     scopes: AgentScopes,
     keyId: string
-  ) => Promise<T>
+  ) => Promise<T>,
+  lockWorkspace = false
 ): Promise<T | null> {
   const credential = readAgentCredential(authorization);
   if (!credential) return null;
@@ -372,7 +383,12 @@ export async function withAgentKey<T>(
     if (!key) return null;
     if (workspaceId === key.workspace_id && key.primary_scope_revoked_at)
       return null;
-    const workspace = await agentContextForKey(tx, key, workspaceId);
+    const workspace = await agentContextForKey(
+      tx,
+      key,
+      workspaceId,
+      lockWorkspace
+    );
     if (!workspace) return null;
     const effective =
       workspaceId === key.workspace_id

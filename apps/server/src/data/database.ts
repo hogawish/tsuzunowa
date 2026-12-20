@@ -40,6 +40,14 @@ const dialect = nodeCreateDialect({ pool: new pg.Pool(postgresOptions) });
 const uploadLockPool = new pg.Pool({
   ...postgresOptions,
   allowExitOnIdle: true,
+  max: 16,
+  connectionTimeoutMillis: 3000,
+});
+
+// Migration leases do not compete with ordinary long-running file streams.
+const migrationLockPool = new pg.Pool({
+  ...postgresOptions,
+  allowExitOnIdle: true,
   max: 4,
   connectionTimeoutMillis: 3000,
 });
@@ -48,7 +56,17 @@ export const withUploadFileLock = async <T>(
   fileId: string,
   work: () => Promise<T>
 ) => {
-  const client = await uploadLockPool.connect();
+  let client: pg.PoolClient;
+  try {
+    client = await uploadLockPool.connect();
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.includes('timeout exceeded when trying to connect')
+    )
+      return null;
+    throw error;
+  }
   try {
     await client.query('begin');
     const result = await client.query<{ locked: boolean }>(
@@ -76,7 +94,7 @@ export const withMigrationLock = async <T>(
   databaseId: string,
   work: (assertLease: () => Promise<void>) => Promise<T>
 ) => {
-  const client = await uploadLockPool.connect();
+  const client = await migrationLockPool.connect();
   let lost = false;
   const onError = () => {
     lost = true;

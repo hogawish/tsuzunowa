@@ -19,9 +19,24 @@ export const fileAttributesSchema = z.object({
   size: z.number(),
   version: z.string(),
   status: z.number(),
+  uploadSha256: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
 });
 
 export type FileAttributes = z.infer<typeof fileAttributesSchema>;
+
+// The digest belongs to one immutable upload version rather than an editor's
+// attribute snapshot. Ordinary version replacement starts a new binding.
+export const preserveFileUploadDigest = (
+  current: FileAttributes,
+  next: FileAttributes
+): FileAttributes => {
+  const uploadSha256 =
+    current.version === next.version ? current.uploadSha256 : undefined;
+  return next.uploadSha256 === uploadSha256 ? next : { ...next, uploadSha256 };
+};
 
 export const fileModel: NodeModel = {
   type: 'file',

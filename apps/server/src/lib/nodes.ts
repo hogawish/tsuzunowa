@@ -20,6 +20,7 @@ import {
   nodeCatchUpUpdateLimit,
   nodeCatchUpByteLimit,
   nodeMetadataSchema,
+  preserveFileUploadDigest,
   UpdateNodeMutationData,
 } from '@colanode/core';
 import { decodeState, encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
@@ -290,10 +291,15 @@ export const tryUpdateNode = async (
   }
 
   const currentAttributes = ydoc.getObject<NodeAttributes>();
-  const updatedAttributes = input.updater(cloneDeep(currentAttributes));
+  let updatedAttributes = input.updater(cloneDeep(currentAttributes));
   if (!updatedAttributes) {
     return { type: 'error', error: 'Failed to update node' };
   }
+  if (currentAttributes.type === 'file' && updatedAttributes.type === 'file')
+    updatedAttributes = preserveFileUploadDigest(
+      currentAttributes,
+      updatedAttributes
+    );
 
   if (!(await canWriteNodeAttributes(input.workspaceId, updatedAttributes))) {
     return { type: 'error', error: 'Chat is disabled' };
@@ -596,7 +602,8 @@ const tryUpdateNodeFromMutation = async (
     ydoc.applyUpdate(nodeUpdate.data);
   }
 
-  const previousMetadata = ydoc.getObject<NodeAttributes>().metadata;
+  const previousAttributes = ydoc.getObject<NodeAttributes>();
+  const previousMetadata = previousAttributes.metadata;
   let update = decodeState(mutation.data);
   ydoc.applyUpdate(update);
 
@@ -613,6 +620,17 @@ const tryUpdateNodeFromMutation = async (
     });
     if (restored) update = mergeUpdates([update, restored]);
     attributes = ydoc.getObject<NodeAttributes>();
+  }
+  if (previousAttributes.type === 'file' && attributes.type === 'file') {
+    const preserved = preserveFileUploadDigest(previousAttributes, attributes);
+    if (preserved !== attributes) {
+      const restored = ydoc.update(
+        getNodeModel('file').attributesSchema,
+        preserved
+      );
+      if (restored) update = mergeUpdates([update, restored]);
+      attributes = ydoc.getObject<NodeAttributes>();
+    }
   }
   // Parent changes must use the authorized subtree move transaction.
   if (
