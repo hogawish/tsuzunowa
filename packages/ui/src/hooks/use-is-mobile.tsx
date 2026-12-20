@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useSyncExternalStore } from 'react';
 
 import { useApp } from '@colanode/ui/contexts/app';
 
@@ -7,11 +7,26 @@ const mobileDeviceRegex =
 
 export const useIsMobile = (): boolean => {
   const app = useApp();
-  if (app.type === 'mobile') {
-    return true;
-  }
+  const narrowViewport = useSyncExternalStore(
+    subscribeToViewport,
+    isNarrowViewport,
+    () => false
+  );
 
-  return useMemo(() => {
-    return mobileDeviceRegex.test(navigator.userAgent);
-  }, []);
+  return (
+    app.type === 'mobile' ||
+    narrowViewport ||
+    mobileDeviceRegex.test(navigator.userAgent)
+  );
 };
+
+const mobileViewportQuery = '(max-width: 767px)';
+
+const subscribeToViewport = (onChange: () => void) => {
+  const media = window.matchMedia(mobileViewportQuery);
+  media.addEventListener('change', onChange);
+  return () => media.removeEventListener('change', onChange);
+};
+
+const isNarrowViewport = () =>
+  window.matchMedia(mobileViewportQuery).matches;
