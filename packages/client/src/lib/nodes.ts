@@ -81,12 +81,18 @@ const buildColumnFilter = (
   return `n.${column} ${operator} ${value}`;
 };
 
+const jsonPathExpression = (jsonPath: string): string => {
+  // A field path is data -- a record's field id arrives by sync -- so it is
+  // quoted like any other value rather than spliced into the statement.
+  return `json_extract(n.attributes, ${escapeValue('$.' + jsonPath)})`;
+};
+
 const buildJsonFilter = (
   jsonPath: string,
   operator: SqliteOperator,
   value: string
 ): string => {
-  return `json_extract(n.attributes, '$.${jsonPath}') ${operator} ${value}`;
+  return `${jsonPathExpression(jsonPath)} ${operator} ${value}`;
 };
 
 const operatorToSqlite = (operator: string): SqliteOperator | null => {
@@ -190,14 +196,15 @@ export const buildNodeFiltersQuery = (
 
 const buildSingleSort = (sort: ParsedOrderBy): string | null => {
   const fieldPath = fieldPathToString(sort.field);
-  const direction = sort.direction.toUpperCase();
+  // Spliced into the statement, so it is one of two words or nothing.
+  const direction = sort.direction === 'desc' ? 'DESC' : 'ASC';
   const nullsOrder = sort.nulls === 'first' ? 'NULLS FIRST' : 'NULLS LAST';
 
   if (isColumnField(fieldPath)) {
     return `n.${getColumnName(fieldPath)} ${direction} ${nullsOrder}`;
   }
 
-  return `json_extract(n.attributes, '$.${fieldPath}') ${direction} ${nullsOrder}`;
+  return `${jsonPathExpression(fieldPath)} ${direction} ${nullsOrder}`;
 };
 
 export const buildNodeSortsQuery = (sorts: Array<ParsedOrderBy>): string => {

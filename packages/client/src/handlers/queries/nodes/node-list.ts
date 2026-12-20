@@ -47,8 +47,9 @@ export class NodeListQueryHandler
       suffix += ` ORDER BY ${sortQuery}`;
     }
 
-    if (input.limit !== undefined && input.limit > 0) {
-      suffix += ` LIMIT ${input.limit}`;
+    const limit = Number(input.limit);
+    if (Number.isSafeInteger(limit) && limit > 0) {
+      suffix += ` LIMIT ${limit}`;
     }
 
     const query = sql<SelectNode>`

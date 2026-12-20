@@ -118,3 +118,35 @@ describe('what a page of a view asks the local database for', () => {
     ).toEqual({ filters: ['type eq'], sorts: ['name'], limit: undefined });
   });
 });
+
+describe('a field name that is not a plain name', () => {
+  // A field id arrives by sync. Quoting keeps it out of the statement, and
+  // this keeps it from pointing at some other place in the attributes: a
+  // filter believed complete takes the page limit with it, and a limit over
+  // the wrong rows hides the right ones.
+  it('gives up the limit rather than send a path it cannot vouch for', async () => {
+    expect(
+      await askedFor((q, nodes) =>
+        q
+          .from({ nodes })
+          .where(({ nodes: n }: Rows) =>
+            eq(n.fields["x' OR 1=1 --"]?.value, 'a')
+          )
+          .orderBy(({ nodes: n }: Rows) => n.name, 'asc')
+          .limit(100)
+      )
+    ).toEqual({ filters: [], sorts: ['name'], limit: undefined });
+  });
+
+  it('gives up the limit when the sort points somewhere odd', async () => {
+    expect(
+      await askedFor((q, nodes) =>
+        q
+          .from({ nodes })
+          .where(({ nodes: n }: Rows) => eq(n.type, 'record'))
+          .orderBy(({ nodes: n }: Rows) => n.fields['a.b']?.value, 'asc')
+          .limit(100)
+      )
+    ).toEqual({ filters: ['type eq'], sorts: [], limit: undefined });
+  });
+});

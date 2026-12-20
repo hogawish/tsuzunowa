@@ -82,3 +82,35 @@ describe('what a view asks SQL for', () => {
     ).toEqual(['r1', 'r3', 'r6']);
   });
 });
+
+describe('a field name that tries to be SQL', () => {
+  // A record's field id arrives by sync, so it is data. Spliced into the
+  // statement it would end the JSON path literal and leave the rest to be
+  // read as SQL. What matters is that the statement never becomes true for
+  // every row -- failing outright is acceptable, answering with the whole
+  // table is not.
+  const hostile = "x' OR 1=1 --";
+
+  it('cannot turn a filter into one that matches everything', () => {
+    let outcome: string[] | 'rejected';
+    try {
+      outcome = idsFor([
+        { field: ['fields', hostile, 'value'], operator: 'eq', value: 'a' },
+      ] as Filter[]);
+    } catch {
+      outcome = 'rejected';
+    }
+
+    expect(outcome).not.toEqual(RECORDS.map((record) => record.id));
+    if (outcome !== 'rejected') expect(outcome).toEqual([]);
+  });
+
+  it('puts the name inside a quoted value, not into the statement', () => {
+    const where = buildNodeFiltersQuery([
+      { field: ['fields', hostile, 'value'], operator: 'eq', value: 'a' },
+    ] as Filter[]);
+
+    expect(where).toContain("''");
+    expect(where).not.toContain("$.fields.x' OR");
+  });
+});

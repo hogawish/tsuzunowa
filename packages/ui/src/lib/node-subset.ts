@@ -5,6 +5,11 @@ type Expression = NonNullable<NonNullable<SubsetOptions>['where']>;
 
 // The local SQL adapter accepts a flat AND of simple comparisons. Keep only
 // necessary conjuncts here; the live query still evaluates the complete filter.
+const unsafeInPath = /['"$[\]*.\\]/;
+
+const pathIsPlain = (path: readonly (string | number)[]): boolean =>
+  path.every((segment) => !unsafeInPath.test(String(segment)));
+
 const supportedOperators = new Set([
   'eq',
   'not_eq',
@@ -47,6 +52,7 @@ const asPatternFilter = (expression: Expression): Comparison | null => {
     value?: unknown;
   }[];
   if (left?.type !== 'ref' || !left.path) return null;
+  if (!pathIsPlain(left.path)) return null;
   if (right?.type !== 'val') return null;
   if (!foldsTheSameInSqlite(right.value)) return null;
 
@@ -74,7 +80,8 @@ export const parseNodeSubset = (options: SubsetOptions) => {
       const parsed = parseLoadSubsetOptions({ where: expression }).filters;
       if (parsed.length === 0) complete = false;
       for (const filter of parsed) {
-        if (supportedOperators.has(filter.operator)) filters.push(filter);
+        if (supportedOperators.has(filter.operator) && pathIsPlain(filter.field))
+          filters.push(filter);
         else complete = false;
       }
     } catch {
@@ -86,6 +93,10 @@ export const parseNodeSubset = (options: SubsetOptions) => {
   let sorts: ReturnType<typeof parseLoadSubsetOptions>['sorts'] = [];
   try {
     sorts = parseLoadSubsetOptions({ orderBy: options?.orderBy }).sorts;
+    if (!sorts.every((sort) => pathIsPlain(sort.field))) {
+      sorts = [];
+      complete = false;
+    }
   } catch {
     complete = false;
   }
