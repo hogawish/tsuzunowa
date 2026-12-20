@@ -197,8 +197,7 @@ export const IMPORT_RESERVATION = 'import.reservation';
  * in a companion CSV whose name carries the database's own id with _all
  * after it, so that suffix is not part of the id.
  */
-export const archiveSourceId = (path: string) =>
-  notionId(stem(path).replace(/_all$/i, ''));
+export const archiveSourceId = archiveDatabaseId;
 
 export type PlanDifference = {
   code: string;
@@ -1054,7 +1053,16 @@ async function planWithDocument(
     // Where a node came from is knowable only here, while the archive path
     // is still in hand. Once the node is in the workspace the path is gone,
     // and with it every way back to the page it was made from.
-    const source = sourceId ?? archiveSourceId(path);
+    // Generated views and attachments do not identify Notion pages, even
+    // if their synthetic paths happen to contain an ID. Prefer the export
+    // path, as the existing API enrichment does; an inline database can use
+    // its archived owner ID when its path has none.
+    const source =
+      attrs.type === 'page' ||
+      attrs.type === 'record' ||
+      attrs.type === 'database'
+        ? (archiveSourceId(path) ?? (sourceId && notionId(sourceId)))
+        : undefined;
     const planned: NodeAttributes = source
       ? {
           ...attrs,

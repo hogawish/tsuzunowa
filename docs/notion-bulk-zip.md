@@ -100,6 +100,17 @@ its checkpoint. Keep the env file out of the checkout and agent context.
 
 Planning and read-back save the [local migration reports](notion-migration-report.md).
 
+New plans also carry source identifiers (`notion.id`, `notion.url`) on
+pages, databases and records when the export identifies them. Saved
+projections, generated holders and anonymous CSV-only records have no
+invented source identifier. For unresolved items with a planned node,
+`import.reservation` records the difference codes from the migration report.
+These properties are visible to readers of the node and may be edited by
+authorized writers. A later sync must resolve identities uniquely and verify
+the source before writing. Existing checkpoints and imported nodes are not
+retroactively annotated by this change. Keep the same checkpoint when
+resuming an existing run.
+
 To keep one imported database up to date while moving to Tsuzunowa, see
 [the one-way Notion sync preview](#sync-one-verified-database-from-notion).
 

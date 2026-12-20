@@ -17,6 +17,7 @@ import {
 } from './checkpoint';
 import type { RowsFile } from './notion-rows';
 import { buildPlan, type DatabaseColumnTypes, type NotionParent } from './plan';
+import { creation } from './transfer';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
 const page = (body: string) => '<div class="page-body">' + body + '</div>';
@@ -1520,6 +1521,7 @@ test('an ancestor the export left out gets a page to stand in for it', async () 
       assert.equal(summary.notionStandInParents, 1);
       assert.match(JSON.stringify(stand.attrs), /Missing middle/);
       assert.match(body(stand), /notion\.so/);
+      assert.equal(attributes(stand).metadata?.['notion.id'], id('2'));
       assert.deepEqual(summary.unresolvedParents, []);
     },
     false,
@@ -1809,6 +1811,10 @@ test('an inline database keeps the ID the archive marks it with', async () => {
       assert.equal(attributes(database).type, 'database');
       // Stored the way the rest of the plan spells a Notion ID.
       assert.equal(database.source_id, owner.replaceAll('-', ''));
+      assert.equal(
+        attributes(database).metadata?.['notion.id'],
+        owner.replaceAll('-', '')
+      );
       // The page it sits in is not a database and claims no source of its own.
       assert.equal(attributes(page).type, 'page');
       assert.equal(page.source_id, null);
@@ -2178,5 +2184,38 @@ test('a database and the view made for it are told apart by what they came from'
     );
     // The view is this application's own, not a page anyone exported.
     assert.equal(attributes(fetch(db + '#table-view')!).metadata, undefined);
+    // A CSV-only row without a source identifier must remain unbound.
+    assert.equal(attributes(fetch(db + '#row-0')!).metadata, undefined);
+    const planned = fetch(db)!;
+    const mutation = creation(planned);
+    assert.equal(mutation.type, 'node.create');
+    if (mutation.type === 'node.create') {
+      const doc = new YDoc(mutation.data.data);
+      assert.deepEqual(doc.getObject(), attributes(planned));
+    }
   });
+});
+
+test('an exported database path takes precedence over an embedded owner marker', async () => {
+  const path = exported('Tasks', '6');
+  const marker = '7'.repeat(32);
+  await planZipRows(
+    {
+      [path]: page(
+        '<div id="' +
+          marker +
+          '"><table class="collection-content">' +
+          '<tr><th>Name</th></tr><tr><td>Task</td></tr></table></div>'
+      ),
+    },
+    (_summary, fetch) => {
+      const database = fetch(path)!;
+      assert.equal(attributes(database).type, 'database');
+      assert.equal(database.source_id, marker);
+      assert.equal(
+        attributes(database).metadata?.['notion.id'],
+        '6'.repeat(32)
+      );
+    }
+  );
 });
