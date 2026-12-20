@@ -4,7 +4,6 @@ import {
   Kysely,
   Migration,
   Migrator,
-  PostgresDialect,
   UpdateResult,
 } from 'kysely';
 import pg from 'pg';
@@ -13,6 +12,7 @@ import { databaseMigrations } from '@colanode/server/data/migrations';
 import { DatabaseSchema } from '@colanode/server/data/schema';
 import { config } from '@colanode/server/lib/config';
 import { createLogger } from '@colanode/server/lib/logger';
+import { nodeCreateDialect } from '@colanode/server/lib/node-create-timing';
 
 const logger = createLogger('server:database');
 
@@ -33,11 +33,19 @@ const postgresOptions = {
       : undefined,
 };
 
-const dialect = new PostgresDialect({ pool: new pg.Pool(postgresOptions) });
+const dialect = nodeCreateDialect({ pool: new pg.Pool(postgresOptions) });
 
 // File operations can wait for storage or a client stream. Keep their locks
 // off the ordinary query pool so finalizing uploads cannot exhaust it.
 const uploadLockPool = new pg.Pool({
+  ...postgresOptions,
+  allowExitOnIdle: true,
+  max: 16,
+  connectionTimeoutMillis: 3000,
+});
+
+// Migration leases do not compete with ordinary long-running file streams.
+const migrationLockPool = new pg.Pool({
   ...postgresOptions,
   allowExitOnIdle: true,
   max: 4,
@@ -48,7 +56,17 @@ export const withUploadFileLock = async <T>(
   fileId: string,
   work: () => Promise<T>
 ) => {
-  const client = await uploadLockPool.connect();
+  let client: pg.PoolClient;
+  try {
+    client = await uploadLockPool.connect();
+  } catch (error) {
+    if (
+      error instanceof Error &&
+      error.message.includes('timeout exceeded when trying to connect')
+    )
+      return null;
+    throw error;
+  }
   try {
     await client.query('begin');
     const result = await client.query<{ locked: boolean }>(
@@ -76,7 +94,7 @@ export const withMigrationLock = async <T>(
   databaseId: string,
   work: (assertLease: () => Promise<void>) => Promise<T>
 ) => {
-  const client = await uploadLockPool.connect();
+  const client = await migrationLockPool.connect();
   let lost = false;
   const onError = () => {
     lost = true;

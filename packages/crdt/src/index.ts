@@ -148,6 +148,10 @@ export class YDoc {
     return update;
   }
 
+  public hasRecord(key: string): boolean {
+    return this.doc.getMap('object').get(key) instanceof Y.Map;
+  }
+
   public getObject<T>(): T {
     const objectMap = this.doc.getMap('object');
     const object = objectMap.toJSON() as T;

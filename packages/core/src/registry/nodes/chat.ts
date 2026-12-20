@@ -2,9 +2,11 @@ import { z } from 'zod/v4';
 
 import { hasWorkspaceRole } from '@colanode/core/lib/permissions';
 import { NodeModel, nodeRoleEnum } from '@colanode/core/registry/nodes/core';
+import { nodeMetadataSchema } from '@colanode/core/registry/nodes/metadata';
 
 export const chatAttributesSchema = z.object({
   type: z.literal('chat'),
+  metadata: nodeMetadataSchema.optional(),
   collaborators: z.record(z.string(), nodeRoleEnum),
 });
 

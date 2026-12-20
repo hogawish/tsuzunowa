@@ -1,7 +1,8 @@
 import { PGlite } from '@electric-sql/pglite';
-import { Kysely, PostgresDialect } from 'kysely';
+import { Kysely, type PostgresDialect } from 'kysely';
 
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { nodeCreateDialect } from '@colanode/server/lib/node-create-timing';
 
 export const pg = new PGlite();
 const client = {
@@ -28,7 +29,7 @@ const pool = {
   },
 };
 export const db = new Kysely<DatabaseSchema>({
-  dialect: new PostgresDialect({
+  dialect: nodeCreateDialect({
     pool: pool as unknown as ConstructorParameters<
       typeof PostgresDialect
     >[0]['pool'],

@@ -4,9 +4,11 @@ import { extractNodeRole } from '@colanode/core/lib/nodes';
 import { hasNodeRole } from '@colanode/core/lib/permissions';
 import { NodeAttributes } from '@colanode/core/registry/nodes';
 import { NodeModel } from '@colanode/core/registry/nodes/core';
+import { nodeMetadataSchema } from '@colanode/core/registry/nodes/metadata';
 
 export const channelAttributesSchema = z.object({
   type: z.literal('channel'),
+  metadata: nodeMetadataSchema.optional(),
   name: z.string(),
   avatar: z.string().nullable().optional(),
   parentId: z.string(),

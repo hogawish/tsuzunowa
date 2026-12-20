@@ -19,6 +19,8 @@ import {
   NodeCatchUpUpdate,
   nodeCatchUpUpdateLimit,
   nodeCatchUpByteLimit,
+  nodeMetadataSchema,
+  preserveFileUploadDigest,
   UpdateNodeMutationData,
 } from '@colanode/core';
 import { decodeState, encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
@@ -43,6 +45,10 @@ import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { canSyncRoot } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
+import {
+  nodeTiming,
+  nodeTimingEnabled,
+} from '@colanode/server/lib/node-create-timing';
 import { storage } from '@colanode/server/lib/storage';
 import { jobService } from '@colanode/server/services/job-service';
 import { WorkspaceContext } from '@colanode/server/types/api';
@@ -60,6 +66,11 @@ const canWriteNodeAttributes = async (
   workspaceId: string,
   attributes: NodeAttributes
 ): Promise<boolean> => {
+  if (
+    attributes.metadata !== undefined &&
+    !nodeMetadataSchema.safeParse(attributes.metadata).success
+  )
+    return false;
   if (config.chat.enabled) return true;
   if (attributes.type === 'chat' || attributes.type === 'channel') return false;
   if (!('parentId' in attributes) || !attributes.parentId) return true;
@@ -280,10 +291,15 @@ export const tryUpdateNode = async (
   }
 
   const currentAttributes = ydoc.getObject<NodeAttributes>();
-  const updatedAttributes = input.updater(cloneDeep(currentAttributes));
+  let updatedAttributes = input.updater(cloneDeep(currentAttributes));
   if (!updatedAttributes) {
     return { type: 'error', error: 'Failed to update node' };
   }
+  if (currentAttributes.type === 'file' && updatedAttributes.type === 'file')
+    updatedAttributes = preserveFileUploadDigest(
+      currentAttributes,
+      updatedAttributes
+    );
 
   if (!(await canWriteNodeAttributes(input.workspaceId, updatedAttributes))) {
     return { type: 'error', error: 'Chat is disabled' };
@@ -393,14 +409,19 @@ export const createNodeFromMutation = async (
   workspace: WorkspaceContext,
   mutation: CreateNodeMutationData
 ): Promise<MutationStatus> => {
+  const lap = nodeTimingEnabled ? nodeTiming.getStore()?.laps() : undefined;
   const existingNode = await fetchNode(mutation.nodeId);
+  lap?.('existing');
   if (existingNode) {
     return MutationStatus.OK;
   }
 
   const ydoc = new YDoc(mutation.data);
   const attributes = ydoc.getObject<NodeAttributes>();
-  if (!(await canWriteNodeAttributes(workspace.id, attributes))) {
+  lap?.('decode');
+  const allowed = await canWriteNodeAttributes(workspace.id, attributes);
+  lap?.('writePolicy');
+  if (!allowed) {
     return MutationStatus.FORBIDDEN;
   }
   const model = getNodeModel(attributes.type);
@@ -412,6 +433,7 @@ export const createNodeFromMutation = async (
   }
 
   const tree = parentId ? await fetchNodeTree(parentId) : [];
+  lap?.('ancestors');
   const canCreateNodeContext: CanCreateNodeContext = {
     user: {
       id: workspace.user.id,
@@ -441,13 +463,17 @@ export const createNodeFromMutation = async (
   }));
 
   try {
+    lap?.('authorize');
     const result = await database.transaction().execute(async (trx) => {
+      lap?.('transactionStart');
       if (
         attributes.type === 'space' &&
         !(await canCreateSpace(workspace, trx))
       ) {
         return null;
       }
+      const data = ydoc.getState();
+      lap?.('encode');
       const createdNodeUpdate = await trx
         .insertInto('node_updates')
         .returningAll()
@@ -456,12 +482,13 @@ export const createNodeFromMutation = async (
           node_id: mutation.nodeId,
           root_id: rootId,
           workspace_id: workspace.id,
-          data: ydoc.getState(),
+          data,
           created_at: new Date(mutation.createdAt),
           created_by: workspace.user.id,
         })
         .executeTakeFirst();
 
+      lap?.('insertUpdate');
       if (!createdNodeUpdate) {
         throw new Error('Failed to create node update');
       }
@@ -480,6 +507,7 @@ export const createNodeFromMutation = async (
         })
         .executeTakeFirst();
 
+      lap?.('insertNode');
       if (!createdNode) {
         throw new Error('Failed to create node');
       }
@@ -497,6 +525,7 @@ export const createNodeFromMutation = async (
       return { createdCollaborations };
     });
 
+    lap?.('transactionEnd');
     if (!result) return MutationStatus.FORBIDDEN;
     const { createdCollaborations } = result;
 
@@ -516,6 +545,7 @@ export const createNodeFromMutation = async (
       });
     }
 
+    lap?.('publish');
     return MutationStatus.CREATED;
   } catch (error) {
     logger.error(error, `Failed to create node transaction`);
@@ -572,12 +602,35 @@ const tryUpdateNodeFromMutation = async (
     ydoc.applyUpdate(nodeUpdate.data);
   }
 
-  const update = decodeState(mutation.data);
+  const previousAttributes = ydoc.getObject<NodeAttributes>();
+  const previousMetadata = previousAttributes.metadata;
+  let update = decodeState(mutation.data);
   ydoc.applyUpdate(update);
 
-  const attributes = ydoc.getObject<NodeAttributes>();
+  let attributes = ydoc.getObject<NodeAttributes>();
   if (!(await canWriteNodeAttributes(workspace.id, attributes))) {
     return { type: 'success', output: MutationStatus.FORBIDDEN };
+  }
+  // Older clients treat unknown fields as plain values or omit them from
+  // editor snapshots. Preserve independent metadata changes during such edits.
+  if (previousMetadata !== undefined && !ydoc.hasRecord('metadata')) {
+    const restored = ydoc.update(getNodeModel(node.type).attributesSchema, {
+      ...attributes,
+      metadata: previousMetadata,
+    });
+    if (restored) update = mergeUpdates([update, restored]);
+    attributes = ydoc.getObject<NodeAttributes>();
+  }
+  if (previousAttributes.type === 'file' && attributes.type === 'file') {
+    const preserved = preserveFileUploadDigest(previousAttributes, attributes);
+    if (preserved !== attributes) {
+      const restored = ydoc.update(
+        getNodeModel('file').attributesSchema,
+        preserved
+      );
+      if (restored) update = mergeUpdates([update, restored]);
+      attributes = ydoc.getObject<NodeAttributes>();
+    }
   }
   // Parent changes must use the authorized subtree move transaction.
   if (
