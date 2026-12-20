@@ -187,6 +187,25 @@ function describeColumns(
   };
 }
 
+/** Where a node came from, and what the import could not settle about it. */
+export const NOTION_ID = 'notion.id';
+export const NOTION_URL = 'notion.url';
+export const IMPORT_RESERVATION = 'import.reservation';
+
+/**
+ * The Notion page an archive path was made from. A database's rows arrive
+ * in a companion CSV whose name carries the database's own id with _all
+ * after it, so that suffix is not part of the id.
+ */
+export const archiveSourceId = archiveDatabaseId;
+
+export type PlanDifference = {
+  code: string;
+  source?: { path: string };
+  setting?: string;
+  message?: string;
+};
+
 export type PlanSummary = {
   rootId: string;
   archiveEntries: number;
@@ -224,6 +243,8 @@ export type PlanSummary = {
   rowBodyDifferences: RowBodyDifference[];
   ambiguousFolderParents: string[];
   unresolvedParents: string[];
+  /** Nodes that carry a reservation the plan could not settle. */
+  reservedNodes?: number;
   /** Parents taken from the Notion API instead of the archive layout. */
   notionApiParents: number;
   /** Unplaced items whose immediate API parent is a database. */
@@ -270,6 +291,90 @@ function viewFor(
     manualRowOrder: database.records ?? [],
     ...(database.widths?.[0] ? { nameWidth: database.widths[0] } : {}),
   };
+}
+
+/**
+ * Everything the plan could not settle, in one list. The report prints it
+ * and the nodes carry it, so the two are read from here and cannot drift: a
+ * reservation the report names and the page does not is one nobody looking
+ * at the page will ever find.
+ */
+export function planDifferences(plan: PlanSummary): PlanDifference[] {
+  return [
+    ...plan.unresolvedParents.map((path) => ({
+      code: 'parent-unresolved',
+      source: { path },
+    })),
+    ...plan.ambiguousFolderParents.map((path) => ({
+      code: 'folder-parent-ambiguous',
+      source: { path },
+    })),
+    ...plan.rowBodyDifferences.map(({ code, path, databasePath }) => ({
+      code,
+      source: { path },
+      ...(databasePath && { setting: databasePath }),
+    })),
+    ...plan.fieldFallbacks.map(({ path, name }) => ({
+      code: 'zip-field-kept-as-text',
+      source: { path },
+      setting: name,
+    })),
+    ...plan.oversizedFiles.map(({ path }) => ({
+      code: 'oversized-attachment',
+      source: { path },
+    })),
+    ...plan.largeDocuments
+      .filter(({ status }) => status === 'blocked')
+      .map(({ path }) => ({
+        code: 'blocked-document',
+        source: { path },
+      })),
+    ...plan.nestingFailures.map(({ path, message }) => ({
+      code: 'blocked-document-nesting',
+      source: { path },
+      message,
+    })),
+    ...(plan.linkedDatabaseDifferences ?? []).map(({ code, path }) => ({
+      code,
+      source: { path },
+    })),
+    ...plan.warnings.map((message) => ({ code: 'zip-warning', message })),
+  ];
+}
+
+/**
+ * Writes each reservation onto the node it is about. A warning with no path
+ * belongs to the run rather than to any one node, and a path that named no
+ * node - a row body, say, that was folded into the record above it - has
+ * nowhere to go; both stay in the report alone.
+ */
+function recordReservations(db: DatabaseSync, plan: PlanSummary) {
+  const held = new Map<string, Set<string>>();
+  for (const { code, source } of planDifferences(plan)) {
+    if (!source) continue;
+    const codes = held.get(source.path) ?? new Set<string>();
+    codes.add(code);
+    held.set(source.path, codes);
+  }
+
+  const read = db.prepare('SELECT attrs FROM nodes WHERE path=?');
+  const write = db.prepare('UPDATE nodes SET attrs=? WHERE path=?');
+  let written = 0;
+  for (const [path, codes] of held) {
+    const row = read.get(path) as { attrs: string } | undefined;
+    if (!row) continue;
+    const attrs = JSON.parse(row.attrs) as NodeAttributes;
+    const planned = {
+      ...attrs,
+      metadata: {
+        ...attrs.metadata,
+        [IMPORT_RESERVATION]: [...codes].sort().join(' '),
+      },
+    } as NodeAttributes;
+    write.run(JSON.stringify(planned), path);
+    written++;
+  }
+  return written;
 }
 
 export async function buildPlan(
@@ -945,11 +1050,34 @@ async function planWithDocument(
   ) => {
     if (!('parentId' in attrs) || !attrs.parentId)
       throw new Error('Invalid planned parent.');
+    // Where a node came from is knowable only here, while the archive path
+    // is still in hand. Once the node is in the workspace the path is gone,
+    // and with it every way back to the page it was made from.
+    // Generated views and attachments do not identify Notion pages, even
+    // if their synthetic paths happen to contain an ID. Prefer the export
+    // path, as the existing API enrichment does; an inline database can use
+    // its archived owner ID when its path has none.
+    const source =
+      attrs.type === 'page' ||
+      attrs.type === 'record' ||
+      attrs.type === 'database'
+        ? (archiveSourceId(path) ?? (sourceId && notionId(sourceId)))
+        : undefined;
+    const planned: NodeAttributes = source
+      ? {
+          ...attrs,
+          metadata: {
+            ...attrs.metadata,
+            [NOTION_ID]: source,
+            [NOTION_URL]: 'https://www.notion.so/' + source,
+          },
+        }
+      : attrs;
     insert.run(
       id,
       path,
       attrs.parentId,
-      JSON.stringify(attrs),
+      JSON.stringify(planned),
       sourceId ?? null
     );
   };
@@ -1252,6 +1380,7 @@ async function planWithDocument(
         'Some document bodies exceed the nesting or parser limit. Their source paths are listed in nestingFailures. Apply is blocked, and the other document plans have been retained.'
       );
     totals.warnings = [...warnings];
+    totals.reservedNodes = recordReservations(db, totals);
     putMeta(db, 'database-column-types', columnTypes);
     putMeta(db, 'summary', totals);
     db.exec('COMMIT');
