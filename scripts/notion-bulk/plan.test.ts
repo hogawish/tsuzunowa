@@ -2404,6 +2404,41 @@ test('a linked row with an absent body still points to its existing _all CSV dat
   );
 });
 
+test('an API-identified source database is reused even if the export has no row bodies or hrefs', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const databasePath = csvFile('Books', owner);
+  await planZipRows(
+    {
+      [databasePath]: 'Name,Year\nDune,1965',
+      'Shelf.html': shelf(
+        ['Name', 'Year'],
+        [{ id: dune, cells: ['Dune', '1965'] }]
+      ),
+    },
+    (summary, fetch, body) => {
+      assert.equal(summary.databases, 1);
+      assert.equal(summary.linkedDatabaseViews, 1);
+      assert(body(fetch('Shelf.html')!).includes(fetch(databasePath)!.id));
+      assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+    },
+    false,
+    undefined,
+    false,
+    {
+      format: 1,
+      fetchedAt: '2026-12-20T00:00:00Z',
+      missing: [],
+      databases: {
+        [owner]: {
+          fields: { Name: { type: 'title' } },
+          rows: [{ id: dune, title: 'Dune', values: { Name: 'Dune' } }],
+        },
+      },
+    }
+  );
+});
+
 test('a table whose rows are stored under two databases is kept as it is', async () => {
   const books = 'a'.repeat(32);
   const films = 'f'.repeat(32);

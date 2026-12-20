@@ -602,6 +602,25 @@ async function planWithDocument(
       );
     }
   }
+  const harvestedDatabaseOwners = new Map<string, Item | null>();
+  for (const [id, owner] of harvestedOwners) {
+    const parent = notionParents?.get(id);
+    const table = owner ? csvById.get(owner) : null;
+    if (
+      table === null ||
+      (table &&
+        parent &&
+        (parent.kind !== 'database' || parent.parent !== owner))
+    )
+      harvestedDatabaseOwners.set(id, null);
+    else if (table) harvestedDatabaseOwners.set(id, table.database);
+  }
+  for (const [id, parent] of notionParents ?? []) {
+    if (parent.kind !== 'database' || harvestedDatabaseOwners.has(id)) continue;
+    const table = csvById.get(parent.parent);
+    if (table !== undefined)
+      harvestedDatabaseOwners.set(id, table?.database ?? null);
+  }
   const boundByDb = new Map<
     string,
     ReturnType<typeof bindRows<CollectionRow>>
@@ -778,8 +797,19 @@ async function planWithDocument(
         ? csvById.get(table.ownerId)
         : undefined;
       const declared = declaration?.database;
+      const apiOwners = table.rows.slice(1).flatMap((row) => {
+        const owner = row.notionId
+          ? harvestedDatabaseOwners.get(row.notionId)
+          : undefined;
+        return owner === undefined ? [] : [owner];
+      });
       let viewed = linked?.database;
-      if (viewed && (declaration === null || (declared && viewed !== declared)))
+      if (
+        viewed &&
+        (declaration === null ||
+          (declared && viewed !== declared) ||
+          apiOwners.some((owner) => owner !== viewed))
+      )
         viewed = undefined;
       let whole = false;
       // A view kept as a copy is the outcome people cannot live with: a
@@ -796,7 +826,7 @@ async function planWithDocument(
           .slice(1)
           .some((row) => bodies.has(row as CollectionRow));
         const owner =
-          ownsRows && declaration === undefined
+          ownsRows && declaration === undefined && !apiOwners.length
             ? undefined
             : linkedDatabaseOwner(
                 table,
@@ -804,7 +834,8 @@ async function planWithDocument(
                 items,
                 folders,
                 references,
-                declared
+                declared,
+                harvestedDatabaseOwners
               );
         // Preserve ordinary page content if the archive contains conflicting
         // evidence of an existing database. If the source is missing, restore

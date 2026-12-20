@@ -956,7 +956,8 @@ export function linkedDatabaseOwner<
   items: ReadonlyMap<string, T>,
   folders: FolderIndex<T>,
   references?: ReadonlyMap<CollectionRow, string>,
-  declared?: T
+  declared?: T,
+  apiOwners?: ReadonlyMap<string, T | null>
 ): LinkedDatabaseOwner<T> {
   const rows = table.rows.slice(1);
   const columns = table.rows[0]?.values ?? [];
@@ -976,6 +977,9 @@ export function linkedDatabaseOwner<
     const assigned = references?.get(row);
     const parent = assigned ? items.get(assigned)?.parent : undefined;
     if (parent) confirmed.add(parent);
+    const apiOwner = row.notionId ? apiOwners?.get(row.notionId) : undefined;
+    if (apiOwner === null) ambiguous = true;
+    else if (apiOwner) confirmed.add(apiOwner.path);
   }
   for (const row of rows) {
     // A first cell that is one link may be the row's own page or a relation
@@ -1012,6 +1016,13 @@ export function linkedDatabaseOwner<
       continue;
     }
     if (found.owner?.kind !== 'database') continue;
+    if (
+      !body &&
+      (found.match !== 'exact' || !notionId(dir(bodyPath).slice(0, -1)))
+    ) {
+      ambiguous = true;
+      continue;
+    }
     resolved++;
     owners.add(found.owner);
     match = found.match;
