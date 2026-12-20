@@ -61,6 +61,28 @@ export const GalleryView = ({
           const role =
             extractNodeRole(record, workspace.userId, workspace.groupRoles) ??
             database.role;
+          const details = (
+            <div className="p-3">
+              <p className="font-medium break-words">
+                {record.name || 'Unnamed'}
+              </p>
+              {view.fields.length > 0 && (
+                <div
+                  className={
+                    viewNode.galleryCardLayout === 'compact'
+                      ? 'mt-2 flex flex-wrap gap-2 text-sm'
+                      : 'mt-2 flex flex-col gap-1 text-sm'
+                  }
+                >
+                  {view.fields.map(({ field }) => (
+                    <div key={field.id}>
+                      <RecordFieldValue field={field} readOnly />
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
           return (
             <InView key={record.id} rootMargin="300px">
               {({ ref, inView }) => (
@@ -69,38 +91,37 @@ export const GalleryView = ({
                   className="min-h-36 overflow-hidden rounded-md border"
                 >
                   <RecordProvider record={record} role={role}>
-                    <GalleryCover
-                      record={record}
-                      mode={cover}
-                      size={viewNode.galleryCoverSize ?? 'medium'}
-                      aspect={viewNode.galleryCoverAspect ?? 'cover'}
-                      active={inView}
-                    />
-                    <DatabaseRecordLink
-                      recordId={record.id}
-                      className="block h-full hover:bg-accent"
-                    >
-                      <div className="p-3">
-                        <p className="font-medium break-words">
-                          {record.name || 'Unnamed'}
-                        </p>
-                        {view.fields.length > 0 && (
-                          <div
-                            className={
-                              viewNode.galleryCardLayout === 'compact'
-                                ? 'mt-2 flex flex-wrap gap-2 text-sm'
-                                : 'mt-2 flex flex-col gap-1 text-sm'
-                            }
-                          >
-                            {view.fields.map(({ field }) => (
-                              <div key={field.id}>
-                                <RecordFieldValue field={field} readOnly />
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    </DatabaseRecordLink>
+                    {database.shared ? (
+                      <DatabaseRecordLink
+                        recordId={record.id}
+                        className="block w-full text-left hover:bg-accent"
+                      >
+                        <GalleryCover
+                          record={record}
+                          mode={cover}
+                          size={viewNode.galleryCoverSize ?? 'medium'}
+                          aspect={viewNode.galleryCoverAspect ?? 'cover'}
+                          active={inView}
+                        />
+                        {details}
+                      </DatabaseRecordLink>
+                    ) : (
+                      <>
+                        <GalleryCover
+                          record={record}
+                          mode={cover}
+                          size={viewNode.galleryCoverSize ?? 'medium'}
+                          aspect={viewNode.galleryCoverAspect ?? 'cover'}
+                          active={inView}
+                        />
+                        <DatabaseRecordLink
+                          recordId={record.id}
+                          className="block h-full hover:bg-accent"
+                        >
+                          {details}
+                        </DatabaseRecordLink>
+                      </>
+                    )}
                   </RecordProvider>
                 </div>
               )}
