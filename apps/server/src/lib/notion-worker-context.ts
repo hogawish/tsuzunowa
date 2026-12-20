@@ -58,11 +58,17 @@ export async function claimNotionRun(
     )
       return null;
     await assertLease();
+    const config =
+      run.config.retryExhausted &&
+      Date.parse(String(run.config.retryAt ?? '')) <= Date.now()
+        ? { ...run.config, providerRetries: 0, retryExhausted: false }
+        : run.config;
     const claimed = await tx
       .updateTable('notion_migration_runs')
       .set({
         execution: sql.raw('execution + 1'),
         status: 'running',
+        config: JSON.stringify(config),
         error: null,
         updated_at: new Date(),
       })

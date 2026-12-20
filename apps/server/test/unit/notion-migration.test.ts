@@ -1037,7 +1037,7 @@ it('retains the same checkpoint and deadline when delayed queue submission fails
   expect(mocks.addJob.mock.calls.at(-1)?.[1].delay).toBeGreaterThan(70000);
 });
 
-it('stops automatic retry after the provider attempt cap; explicit resume starts a new attempt without bypassing its deadline', async () => {
+it('bounds a temporary failure burst with a longer cooldown and automatically resumes the same run without human action', async () => {
   await syncedFixture();
   await app.inject({
     method: 'PATCH',
@@ -1064,14 +1064,68 @@ it('stops automatic retry after the provider attempt cap; explicit resume starts
     }));
   await sync.executeNotionSync(id);
   controlled.mockRestore();
-  expect((await migration.loadRun(id)).status).toBe('paused');
-  expect((await syncTargets.loadSyncTarget(databaseId)).policy).toBe('off');
+  const waiting = await migration.loadRun(id);
+  expect(waiting.status).toBe('queued');
+  expect(waiting.config.retryExhausted).toBe(true);
+  expect(
+    Date.parse(String(waiting.config.retryAt)) - Date.now()
+  ).toBeGreaterThan(299000);
+  expect((await syncTargets.loadSyncTarget(databaseId)).policy).toBe('on');
   mocks.addJob.mockClear();
   await syncTargets.scanDueSyncTargets();
   expect(mocks.addJob).not.toHaveBeenCalled();
-  expect(await syncTargets.requestSync(databaseId, actorId)).toBe(id);
-  expect((await migration.loadRun(id)).config.providerRetries).toBe(0);
-  expect(mocks.addJob.mock.calls.at(-1)?.[1].delay).toBeGreaterThan(70000);
+  keyValue = 'AUTOMATIC-RECOVERY';
+  edited = new Date(Date.parse(String(run.config.through)) - 1).toISOString();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(Date.parse(String(waiting.config.retryAt)) + 1000);
+    await syncTargets.scanDueSyncTargets();
+    expect(mocks.addJob.mock.calls.at(-1)?.[0]).toEqual({
+      type: 'notion.sync',
+      runId: id,
+    });
+    await sync.executeNotionSync(id);
+    expect((await migration.loadRun(id)).status).toBe('completed');
+    expect((await migration.loadRun(id)).config.providerRetries).toBe(0);
+    expect((await syncTargets.loadSyncTarget(databaseId)).policy).toBe('on');
+    expect((await syncRecord()).fields[keyField]).toEqual({
+      type: 'text',
+      value: 'AUTOMATIC-RECOVERY',
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('keeps provider-blocked sync stopped after time passes while temporary failures can recover automatically', async () => {
+  await syncedFixture();
+  await app.inject({
+    method: 'PATCH',
+    url: base + '/sync/' + databaseId,
+    payload: { policy: 'on' },
+  });
+  const id = (await syncTargets.requestSync(databaseId))!;
+  await db
+    .insertInto('notion_read_budgets')
+    .values({ id: 'bot/' + '1'.repeat(32), blocked: true })
+    .execute();
+  api.mockClear();
+  await sync.executeNotionSync(id);
+  expect((await migration.loadRun(id)).status).toBe('paused');
+  expect((await syncTargets.loadSyncTarget(databaseId)).policy).toBe('off');
+  mocks.addJob.mockClear();
+  vi.useFakeTimers({ toFake: ['Date'] });
+  try {
+    vi.setSystemTime(Date.now() + 86400000);
+    await syncTargets.scanDueSyncTargets();
+    expect(mocks.addJob).not.toHaveBeenCalled();
+    await expect(
+      syncTargets.requestSync(databaseId, actorId)
+    ).rejects.toMatchObject({ blocked: true });
+    expect(api).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each(['record-access', 'grant', 'policy', 'account'] as const)(

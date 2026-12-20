@@ -150,8 +150,11 @@ One-time enrichment also checkpoints and queues provider waits. Capture stores
 completed source pages and resumes at the saved cursor, safely replaying a partial
 page with the same IDs. Cursor markers and page progress commit atomically. This
 avoids repeatedly restarting a large capture when other targets share its budget.
-Retry exhaustion stops automatic work; explicit resume resets the attempt count
-while preserving provider deadlines. Stopped/busy targets rotate out of scheduler
+Temporary failures use bounded retry bursts with exponential backoff and a longer
+cooldown after exhaustion, then automatically resume the same saved run. Blocked
+and denied access stop automatic work and need explicit review; they never use
+that recovery path. Explicit resume also resets the attempt count while preserving
+provider deadlines. Stopped/busy targets rotate out of scheduler
 pages so more than 50 unavailable targets cannot starve a healthy database.
 
 Records have no automatic expiry. Workspace migration storage can inspect and

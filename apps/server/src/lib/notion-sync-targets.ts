@@ -53,6 +53,7 @@ export type Checkpoint = {
   automatic: boolean;
   retryAt?: string;
   providerRetries?: number;
+  retryExhausted?: boolean;
 };
 export type SyncSource = {
   id: string;

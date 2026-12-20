@@ -1291,27 +1291,38 @@ export async function executeNotionMigration(id: string) {
               Number(run.config.providerRetries ?? 0) +
               (cause.providerResponse ? 1 : 0);
             run.config.providerRetries = retries;
+            run.config.retryExhausted = retries >= 5;
             run.config.retryAt = new Date(
-              Math.max(Date.now() + 1000, cause.retryAt)
+              Math.max(
+                Date.now() +
+                  (retries >= 5
+                    ? 300000
+                    : cause.providerResponse
+                      ? Math.min(30000, 2 ** Math.max(0, retries - 1) * 1000) +
+                        Math.floor(Math.random() * 250)
+                      : 1000),
+                cause.retryAt
+              )
             ).toISOString();
-            if (retries < 5) {
-              await mutateNotionState((tx) =>
-                tx
-                  .updateTable('notion_migration_runs')
-                  .set({
-                    status: 'queued',
-                    config: JSON.stringify(run.config),
-                    error: 'Waiting for the shared Notion read budget.',
-                    updated_at: new Date(),
-                  })
-                  .where('id', '=', id)
-                  .execute()
-              );
-              await queueNotionContinuation(
-                Date.parse(String(run.config.retryAt)) - Date.now()
-              );
-              return;
-            }
+            await mutateNotionState((tx) =>
+              tx
+                .updateTable('notion_migration_runs')
+                .set({
+                  status: 'queued',
+                  config: JSON.stringify(run.config),
+                  error:
+                    retries >= 5
+                      ? 'Temporary Notion read failures. The saved run will retry after a longer cooldown.'
+                      : 'Waiting for the shared Notion read budget.',
+                  updated_at: new Date(),
+                })
+                .where('id', '=', id)
+                .execute()
+            );
+            await queueNotionContinuation(
+              Date.parse(String(run.config.retryAt)) - Date.now()
+            );
+            return;
           }
           // Source responses and secrets never become logs or report messages.
           const reasons: Record<string, string> = {

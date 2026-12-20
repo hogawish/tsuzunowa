@@ -644,20 +644,30 @@ export async function executeNotionSync(runId: string) {
             cp.providerRetries = (cp.providerRetries ?? 0) + 1;
           if (cause instanceof NotionRateError && !cause.blocked)
             cp.retryAt = new Date(
-              Math.max(Date.now() + 1000, cause.retryAt)
+              Math.max(
+                Date.now() +
+                  ((cp.providerRetries ?? 0) >= 5
+                    ? 300000
+                    : cause.providerResponse
+                      ? Math.min(
+                          30000,
+                          2 ** Math.max(0, (cp.providerRetries ?? 1) - 1) * 1000
+                        ) + Math.floor(Math.random() * 250)
+                      : 1000),
+                cause.retryAt
+              )
             ).toISOString();
-          if (
-            cause instanceof NotionRateError &&
-            !cause.blocked &&
-            (cp.providerRetries ?? 0) < 5
-          ) {
+          if (cause instanceof NotionRateError && !cause.blocked) {
+            cp.retryExhausted = (cp.providerRetries ?? 0) >= 5;
             await mutateNotionState(async (tx) => {
               await tx
                 .updateTable('notion_migration_runs')
                 .set({
                   status: 'queued',
                   config: JSON.stringify(cp),
-                  error: 'Waiting for the shared Notion read budget.',
+                  error: cp.retryExhausted
+                    ? 'Temporary Notion read failures. The saved run will retry after a longer cooldown.'
+                    : 'Waiting for the shared Notion read budget.',
                   updated_at: new Date(),
                 })
                 .where('id', '=', run.id)
@@ -690,8 +700,7 @@ export async function executeNotionSync(runId: string) {
                 : 'sync-interrupted';
           await addDifference(run.id, { code });
           const haltAutomatic =
-            (cause instanceof NotionRateError &&
-              (cause.blocked || (cp.providerRetries ?? 0) >= 5)) ||
+            (cause instanceof NotionRateError && cause.blocked) ||
             (cause instanceof NotionReadError &&
               [401, 403, 404].includes(cause.status));
           await mutateNotionState(async (tx) => {
