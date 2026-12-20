@@ -225,9 +225,19 @@ export type PlanSummary = {
   /** How the database behind an otherwise unmatched embedded table was read. */
   linkedDatabaseOwners?: {
     path: string;
-    outcome: 'database' | 'spread' | 'ambiguous' | 'conflict' | 'untraced';
+    outcome:
+      | 'database'
+      | 'spread'
+      | 'ambiguous'
+      | 'conflict'
+      | 'untraced'
+      | 'extra-columns'
+      | 'owns-rows';
     rows: number;
     traced: number;
+    resolved: number;
+    databasePath?: string;
+    match?: 'exact' | 'shortened';
   }[];
   attachments: number;
   attachmentBytes: number;
@@ -717,8 +727,7 @@ async function planWithDocument(
   let mixedViews = 0;
   let differentColumnViews = 0;
   let spreadTables = 0;
-  let ambiguousOwnerTables = 0;
-  let conflictingOwnerTables = 0;
+  let heldBackTables = 0;
   for (const item of [...items.values()]) {
     if (item.kind === 'database') continue;
     for (const table of item.collections ?? []) {
@@ -741,26 +750,36 @@ async function planWithDocument(
       // that database whole instead of copying it.
       let viewed = linked?.database;
       let whole = false;
-      if (!viewed && !standalone) {
-        const owner = linkedDatabaseOwner(
-          table,
-          item.path,
-          items,
-          folders,
-          references
-        );
+      // Only a failure to trace the rows is worth a second look. A column or
+      // value that disagrees means the table carried something the database
+      // does not, and showing the database would drop it.
+      const tracingFailed =
+        !linked?.code ||
+        linked.code === 'linked-db-row-owners' ||
+        linked.code === 'linked-db-row-coverage';
+      if (!viewed && !standalone && tracingFailed) {
+        // A table that holds bodies of its own is not a view of somewhere
+        // else, whatever its rows link to.
+        const ownsRows = table.rows
+          .slice(1)
+          .some((row) => bodies.has(row as CollectionRow));
+        const owner = ownsRows
+          ? undefined
+          : linkedDatabaseOwner(table, item.path, items, folders, references);
         totals.linkedDatabaseOwners!.push({
           path: tablePath,
-          outcome: owner.kind,
-          rows: owner.rows,
-          traced: owner.traced,
+          outcome: owner?.kind ?? 'owns-rows',
+          rows: owner?.rows ?? table.rows.length - 1,
+          traced: owner?.traced ?? 0,
+          resolved: owner?.resolved ?? 0,
+          ...(owner?.databasePath && { databasePath: owner.databasePath }),
+          ...(owner?.match && { match: owner.match }),
         });
-        if (owner.kind === 'database') {
+        if (owner?.kind === 'database') {
           viewed = owner.database;
           whole = true;
-        } else if (owner.kind === 'spread') spreadTables++;
-        else if (owner.kind === 'ambiguous') ambiguousOwnerTables++;
-        else if (owner.kind === 'conflict') conflictingOwnerTables++;
+        } else if (owner?.kind === 'spread') spreadTables++;
+        else heldBackTables++;
       }
       if (viewed) {
         item.inline ??= new Map();
@@ -813,7 +832,7 @@ async function planWithDocument(
     );
   if (mixedViews)
     warnings.add(
-      `Copied ${mixedViews} embedded ${mixedViews === 1 ? 'table' : 'tables'} whose rows did not all belong to one other database.`
+      `Copied ${mixedViews} embedded ${mixedViews === 1 ? 'table' : 'tables'} whose rows could not all be traced to one other database.`
     );
   if (differentColumnViews)
     warnings.add(
@@ -825,15 +844,11 @@ async function planWithDocument(
     );
   if (spreadTables)
     warnings.add(
-      `Kept ${spreadTables} embedded ${spreadTables === 1 ? 'table' : 'tables'} whose rows are stored under more than one database.`
+      `Kept ${spreadTables} embedded ${spreadTables === 1 ? 'table' : 'tables'} as exported, because their row links reached more than one candidate database.`
     );
-  if (ambiguousOwnerTables)
+  if (heldBackTables)
     warnings.add(
-      `Kept ${ambiguousOwnerTables} embedded ${ambiguousOwnerTables === 1 ? 'table' : 'tables'} whose rows sit in a folder more than one database could own.`
-    );
-  if (conflictingOwnerTables)
-    warnings.add(
-      `Kept ${conflictingOwnerTables} embedded ${conflictingOwnerTables === 1 ? 'table' : 'tables'} where the folder and a confirmed row assignment named different databases.`
+      `Kept ${heldBackTables} embedded ${heldBackTables === 1 ? 'table' : 'tables'} as exported, because the database behind them could not be settled. linkedDatabaseOwners gives the reason for each.`
     );
 
   if (!items.size) throw new Error('No documents found in the archive.');

@@ -2265,8 +2265,11 @@ test('rows that cannot all be matched still show the database they are stored un
         {
           path: 'Shelf.html#inline-db-0',
           outcome: 'database',
+          databasePath: folder + '.html',
+          match: 'exact',
           rows: 3,
           traced: 2,
+          resolved: 2,
         },
       ]);
     }
@@ -2402,6 +2405,174 @@ test('a link in another column does not change which database is shown', async (
       // Only the row's own body link decides the owner.
       assert.equal(owners[0]!.outcome, 'database');
       assert.equal(owners[0]!.traced, 1);
+    }
+  );
+});
+
+const books = (owner: string, rows: { id?: string; cells: string[] }[]) =>
+  page(exportedTable(owner, 'Books', ['Name', 'Year'], rows));
+
+test('a table that holds a body of its own is not replaced by a database', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const mine = 'c'.repeat(32);
+  const folder = 'Books ' + owner;
+  const dunePage = folder + '/' + rowFile('Dune', dune);
+  const minePage = rowFile('Mine', mine);
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]: 'Name,Year\nDune,1965',
+      [folder + '.html']: books(owner, [
+        { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+      ]),
+      'Shelf.html': shelf(
+        ['Name', 'Year'],
+        [
+          { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+          { id: mine, cells: [rowLink(minePage, 'Mine'), '1999'] },
+        ]
+      ),
+      [dunePage]: page('<p>Spice</p>'),
+      [minePage]: page('<p>Only here</p>'),
+    },
+    (summary, fetch) => {
+      assert.equal(summary.wholeDatabaseViews, 0);
+      // The exported rows and their values stay where they were.
+      assert(fetch('Shelf.html#inline-db-0'));
+      assert.equal(summary.linkedDatabaseOwners![0]!.outcome, 'owns-rows');
+    }
+  );
+});
+
+test('a row that names one page while its cell links to another is held back', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const elsewhere = 'c'.repeat(32);
+  const folder = 'Books ' + owner;
+  const dunePage = folder + '/' + rowFile('Dune', dune);
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]: 'Name,Year\nDune,1965',
+      [folder + '.html']: books(owner, [
+        { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+      ]),
+      'Shelf.html': shelf(['Name', 'Year'], [
+        { id: elsewhere, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+      ]),
+      [dunePage]: page('<p>Spice</p>'),
+    },
+    (summary, fetch) => {
+      assert.equal(summary.wholeDatabaseViews, 0);
+      assert(fetch('Shelf.html#inline-db-0'));
+      assert.equal(summary.linkedDatabaseOwners![0]!.outcome, 'conflict');
+    }
+  );
+});
+
+test('a first column that only relates to another page is not the row itself', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const folder = 'Books ' + owner;
+  const dunePage = folder + '/' + rowFile('Dune', dune);
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]: 'Name,Year\nDune,1965',
+      [folder + '.html']: books(owner, [
+        { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+      ]),
+      'Shelf.html': page(
+        '<p>Reading</p>' +
+          exportedTable('e'.repeat(32), 'Shelf', ['Related', 'Notes'], [
+            { cells: [rowLink(dunePage, 'Dune'), 'to read'] },
+          ])
+      ),
+      [dunePage]: page('<p>Spice</p>'),
+    },
+    (summary, fetch) => {
+      assert.equal(summary.wholeDatabaseViews, 0);
+      assert(fetch('Shelf.html#inline-db-0'));
+      const owners = summary.linkedDatabaseOwners!;
+      assert.equal(owners[0]!.outcome, 'untraced');
+      assert.equal(owners[0]!.traced, 0);
+    }
+  );
+});
+
+test('a value the exported table alone carries is never dropped for a database', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const folder = 'Books ' + owner;
+  const dunePage = folder + '/' + rowFile('Dune', dune);
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]: 'Name,Year\nDune,1965',
+      [folder + '.html']: books(owner, [
+        { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+      ]),
+      'Shelf.html': shelf(['Name', 'Year'], [
+        { id: dune, cells: [rowLink(dunePage, 'Dune'), '2025'] },
+      ]),
+      [dunePage]: page('<p>Spice</p>'),
+    },
+    (summary, fetch) => {
+      assert.equal(summary.wholeDatabaseViews, 0);
+      assert(fetch('Shelf.html#inline-db-0'));
+      // A disagreement over values never reaches the folder reading.
+      assert.deepEqual(summary.linkedDatabaseOwners, []);
+      assert.deepEqual(summary.linkedDatabaseDifferences, [
+        { path: 'Shelf.html#inline-db-0', code: 'linked-db-row-values' },
+      ]);
+    }
+  );
+});
+
+test('a folder Notion shortened still names the database when only one can own it', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const dunePage = 'Books/' + rowFile('Dune', dune);
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]: 'Name,Year\nDune,1965',
+      ['Books ' + owner + '.html']: books(owner, [
+        { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+      ]),
+      'Shelf.html': shelf(['Name', 'Year'], [
+        { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+        { cells: ['Missing', ''] },
+      ]),
+      [dunePage]: page('<p>Spice</p>'),
+    },
+    (summary) => {
+      assert.equal(summary.wholeDatabaseViews, 1);
+      const owners = summary.linkedDatabaseOwners!;
+      assert.equal(owners[0]!.outcome, 'database');
+      assert.equal(owners[0]!.match, 'shortened');
+    }
+  );
+});
+
+test('a shortened folder two databases could own is held back', async () => {
+  const owner = 'a'.repeat(32);
+  const rival = 'f'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const dunePage = 'Books/' + rowFile('Dune', dune);
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]: 'Name,Year\nDune,1965',
+      [csvFile('Books', rival)]: 'Name,Year\nOther,1970',
+      ['Books ' + owner + '.html']: books(owner, [
+        { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+      ]),
+      'Shelf.html': shelf(['Name', 'Year'], [
+        { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+        { cells: ['Missing', ''] },
+      ]),
+      [dunePage]: page('<p>Spice</p>'),
+    },
+    (summary, fetch) => {
+      assert.equal(summary.wholeDatabaseViews, 0);
+      assert(fetch('Shelf.html#inline-db-0'));
+      assert.equal(summary.linkedDatabaseOwners![0]!.outcome, 'ambiguous');
     }
   );
 });

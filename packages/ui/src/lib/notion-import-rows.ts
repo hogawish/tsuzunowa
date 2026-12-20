@@ -849,20 +849,51 @@ export function exactFolderParent<T extends Item>(
   }
 }
 
-// The archive says where a row's own body page is stored, and a database
-// owns the folder its row pages sit in. That placement is fixed when the
+// A view shows one database. The archive says which: a database owns the
+// folder its row pages are stored in, and that placement is fixed when the
 // export is written, so it survives a row-body assignment that stays
-// unconfirmed. Use it to name the database a linked view shows, which is a
-// separate question from which record each row is.
-export type LinkedDatabaseOwner<T> =
-  | { kind: 'database'; database: T; rows: number; traced: number }
-  | { kind: 'spread'; rows: number; traced: number; folders: string[] }
-  | { kind: 'ambiguous'; rows: number; traced: number }
-  | { kind: 'conflict'; rows: number; traced: number }
-  | { kind: 'untraced'; rows: number; traced: number };
+// unconfirmed. Naming the database is a separate question from saying which
+// record each row is, and only the first is answered here.
+export type LinkedDatabaseOwner<T> = {
+  kind:
+    | 'database'
+    | 'spread'
+    | 'ambiguous'
+    | 'conflict'
+    | 'untraced'
+    | 'extra-columns';
+  database?: T;
+  databasePath?: string;
+  /** Exact folder name, or a name Notion shortened when it wrote the export. */
+  match?: 'exact' | 'shortened';
+  rows: number;
+  /** Rows whose own body link could be confirmed as theirs. */
+  traced: number;
+  /** Rows whose confirmed link reached a database. */
+  resolved: number;
+};
+
+// Only the folder a row page sits in directly. An ancestor further up owns
+// the pages between, not this row, and claiming it would attach the view to
+// the wrong database.
+function viewFolderOwner<T extends Item>(path: string, folders: FolderIndex<T>) {
+  const key = dir(path).slice(0, -1);
+  if (!key) return {};
+  if (folders.exact.has(key)) {
+    const owner = folders.exact.get(key);
+    return owner ? { owner, match: 'exact' as const } : { ambiguous: true };
+  }
+  // Notion shortens a long name when it writes the folder. Accept it only
+  // when one database can own it.
+  if (folders.shortened.has(key)) {
+    const owner = folders.shortened.get(key);
+    return owner ? { owner, match: 'shortened' as const } : { ambiguous: true };
+  }
+  return {};
+}
 
 export function linkedDatabaseOwner<
-  T extends Item & { parent?: string; records?: string[] },
+  T extends Item & { parent?: string; columns?: string[] },
 >(
   table: Collection,
   source: string,
@@ -871,42 +902,76 @@ export function linkedDatabaseOwner<
   references?: ReadonlyMap<CollectionRow, string>
 ): LinkedDatabaseOwner<T> {
   const rows = table.rows.slice(1);
+  const bodyColumn = table.rows[0]?.values.indexOf('Body page') ?? -1;
   const owners = new Set<T>();
   const spread = new Set<string>();
   let traced = 0;
+  let resolved = 0;
   let ambiguous = false;
   let conflict = false;
+  let match: 'exact' | 'shortened' | undefined;
+  // Every row's confirmed owner counts, including rows this pass cannot
+  // trace. A row with no link of its own still says which database it
+  // belongs to when its body was assigned.
+  const confirmed = new Set<string>();
   for (const row of rows) {
-    // Only the row's own body link counts. A relation cell points at another
-    // database without saying anything about where this row lives.
-    const href = row.evidence?.[0]?.href;
+    const assigned = references?.get(row);
+    const parent = assigned ? items.get(assigned)?.parent : undefined;
+    if (parent) confirmed.add(parent);
+  }
+  for (const row of rows) {
+    // A first cell that is one link may be the row's own page or a relation
+    // to someone else's. Take it as the row's own only where the row ID or
+    // an explicit Body page column says so.
+    const explicit = bodyColumn >= 0 ? row.values[bodyColumn] : undefined;
+    const href = explicit || row.evidence?.[0]?.href;
     const path = href ? localPath(source, href) : null;
     // A confirmed assignment has already turned the body into a record, so
     // the kind says whether the row matched, not where the archive put it.
     const body = path ? items.get(path) : undefined;
     if (!body || body.kind === 'database') continue;
+    const target = notionId(stem(body.path));
+    if (row.notionId && target && row.notionId !== target) {
+      // The row names one page and the cell links to another.
+      conflict = true;
+      continue;
+    }
+    if (!explicit && !(row.notionId && target === row.notionId)) continue;
     traced++;
-    const owner = exactFolderParent(body.path, folders);
-    if (owner === null) {
+    const found = viewFolderOwner(body.path, folders);
+    if (found.ambiguous) {
       ambiguous = true;
       continue;
     }
-    if (owner?.kind !== 'database') continue;
-    owners.add(owner);
+    if (found.owner?.kind !== 'database') continue;
+    resolved++;
+    owners.add(found.owner);
+    match = found.match;
     spread.add(dir(body.path));
-    // A confirmed assignment that names a different database outranks the
-    // folder. An assignment that stayed unconfirmed says nothing either way.
-    const assigned = references?.get(row);
-    const parent = assigned ? items.get(assigned)?.parent : undefined;
-    if (parent && parent !== owner.path) conflict = true;
   }
+  const counted = { rows: rows.length, traced, resolved };
   if (owners.size > 1)
-    return { kind: 'spread', rows: rows.length, traced, folders: [...spread] };
-  if (conflict) return { kind: 'conflict', rows: rows.length, traced };
-  if (ambiguous) return { kind: 'ambiguous', rows: rows.length, traced };
+    return { kind: 'spread', ...counted, databasePath: [...spread].join(' ') };
   const [database] = owners;
-  if (!database) return { kind: 'untraced', rows: rows.length, traced };
-  return { kind: 'database', database, rows: rows.length, traced };
+  if (database && [...confirmed].some((path) => path !== database.path))
+    return { kind: 'conflict', ...counted };
+  if (conflict) return { kind: 'conflict', ...counted };
+  if (ambiguous) return { kind: 'ambiguous', ...counted };
+  if (!database) return { kind: 'untraced', ...counted };
+  // Showing the database instead of the table must not drop a column the
+  // table carried values in.
+  const held = new Set((database.columns ?? []).map(normalized));
+  const extra = (table.rows[0]?.values ?? []).some(
+    (name) => !held.has(normalized(name))
+  );
+  if (extra) return { kind: 'extra-columns', ...counted };
+  return {
+    kind: 'database',
+    database,
+    databasePath: database.path,
+    match,
+    ...counted,
+  };
 }
 
 export function readCollections(
