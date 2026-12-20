@@ -288,7 +288,15 @@ test('harvested row IDs place every body and keep ZIP and API column types disti
       // of its own rather than being left beside the database as a page.
       assert.equal(summary.notionBoundRows, 4);
       assert.equal(summary.titlePairedRows, 0);
-      assert.equal(summary.rowBodyDifferences.length, 0);
+      assert.deepEqual(
+        summary.rowBodyDifferences
+          .map(({ code, path }) => ({ code, path }))
+          .sort((a, b) => a.path.localeCompare(b.path)),
+        paths
+          .slice(2)
+          .sort()
+          .map((path) => ({ code: 'row-body-row-chosen-by-order', path }))
+      );
       for (const [index, path] of paths.entries()) {
         const node = fetch(path)!;
         const attrs = attributes(node);
@@ -2439,6 +2447,105 @@ test('an API-identified source database is reused even if the export has no row 
   );
 });
 
+test('a linked view does not adopt an unmatched body from a CSV-only source database', async () => {
+  const owner = 'a'.repeat(32),
+    row = 'b'.repeat(32);
+  const csv = csvFile('Books', owner);
+  const bodyPath = 'Books ' + owner + '/' + rowFile('Dune', row);
+  await planZipRows(
+    {
+      [csv]: 'Name,Year\nDune,1965\nDune,1965',
+      [bodyPath]: page('<p>Original notes</p>'),
+      'Shelf.html': shelf(
+        ['Name', 'Year'],
+        [{ id: row, cells: [rowLink(bodyPath, 'Dune'), '1965'] }]
+      ),
+    },
+    (summary, fetch, body) => {
+      assert.equal(summary.databases, 1);
+      assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+      assert(body(fetch('Shelf.html')!).includes(fetch(csv)!.id));
+      assert(body(fetch(bodyPath)!).includes('Original notes'));
+    }
+  );
+});
+
+test('a row ID and folded archive path identify a database despite a remote row URL', async () => {
+  const owner = 'a'.repeat(32),
+    row = 'b'.repeat(32);
+  const csv = csvFile('Other/Books', owner);
+  const bodyPath = 'Books ' + owner + '_' + rowFile('Dune', row);
+  await planZipRows(
+    {
+      [csv]: 'Name,Year\nDune,1965\nDune,1965',
+      [bodyPath]: page('<p>Original notes</p>'),
+      'Shelf.html': shelf(
+        ['Name', 'Year'],
+        [
+          {
+            id: row,
+            cells: [
+              '<a href="https://app.notion.com/p/' + row + '">Dune</a>',
+              '1965',
+            ],
+          },
+        ]
+      ),
+    },
+    (summary, fetch, body) => {
+      assert.equal(summary.databases, 1);
+      assert(body(fetch('Shelf.html')!).includes(fetch(csv)!.id));
+    }
+  );
+});
+
+test('an empty table with a possible existing source stays a table', async () => {
+  const csv = csvFile('Books', 'a'.repeat(32));
+  await planZipRows(
+    {
+      [csv]: 'Name,Year\nDune,1965',
+      'Shelf.html': shelf(['Name', 'Year'], []),
+    },
+    (summary, fetch) => {
+      assert.equal(summary.databases, 1);
+      assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+      assert.equal(summary.linkedDatabaseOwners![0]!.outcome, 'ambiguous');
+    }
+  );
+});
+
+test('an HTML-only database is restored before its linked views in either entry order', async () => {
+  const owner = 'a'.repeat(32),
+    row = 'b'.repeat(32);
+  const source = rowFile('Books', owner);
+  const bodyPath = 'Books ' + owner + '/' + rowFile('Dune', row);
+  for (const reverse of [false, true]) {
+    await planZipRows(
+      {
+        'Shelf.html': shelf(
+          ['Name', 'Year'],
+          [{ id: row, cells: [rowLink(bodyPath, 'Dune'), '2025'] }]
+        ),
+        [source]: page(
+          exportedTable(
+            owner,
+            'Books',
+            ['Name', 'Year'],
+            [{ id: row, cells: [rowLink(bodyPath, 'Dune'), '1965'] }]
+          )
+        ),
+        [bodyPath]: page('<p>Original notes</p>'),
+      },
+      (summary, fetch, body) => {
+        assert.equal(summary.databases, 1);
+        assert.equal(attributes(fetch(source)!).type, 'database');
+        assert(body(fetch('Shelf.html')!).includes(fetch(source)!.id));
+      },
+      reverse
+    );
+  }
+});
+
 test('a table whose rows are stored under two databases is kept as it is', async () => {
   const books = 'a'.repeat(32);
   const films = 'f'.repeat(32);
@@ -2520,7 +2627,7 @@ test('the database is chosen by where the rows sit, not by its name', async () =
       ),
       'Shelf.html': shelf(
         ['Name', 'Year'],
-        [...rows, { cells: ['Missing', ''] }]
+        [{ id: dune, cells: [rowLink(dunePage, 'Dune'), '2025'] }]
       ),
       [dunePage]: page('<p>Spice</p>'),
       [otherPage]: page('<p>Elsewhere</p>'),
@@ -2576,13 +2683,16 @@ test('a link in another column does not change which database is shown', async (
         )
       ),
       'Shelf.html': shelf(
-        ['Name', 'Adapted'],
+        ['Name', 'Adapted', 'Extra'],
         [
           {
             id: dune,
-            cells: [rowLink(dunePage, 'Dune'), rowLink(solarisPage, 'Solaris')],
+            cells: [
+              rowLink(dunePage, 'Dune'),
+              rowLink(solarisPage, 'Solaris'),
+              'Extra',
+            ],
           },
-          { cells: ['Missing', ''] },
         ]
       ),
       [dunePage]: page('<p>Spice</p>'),
@@ -2601,7 +2711,7 @@ test('a link in another column does not change which database is shown', async (
 const books = (owner: string, rows: { id?: string; cells: string[] }[]) =>
   page(exportedTable(owner, 'Books', ['Name', 'Year'], rows));
 
-test('a table that holds a body of its own is not replaced by a database', async () => {
+test('a table with both an existing database row and an unrelated body is held back', async () => {
   const owner = 'a'.repeat(32);
   const dune = 'b'.repeat(32);
   const mine = 'c'.repeat(32);
@@ -2624,11 +2734,12 @@ test('a table that holds a body of its own is not replaced by a database', async
       [dunePage]: page('<p>Spice</p>'),
       [minePage]: page('<p>Only here</p>'),
     },
-    (summary, fetch) => {
+    (summary, fetch, body) => {
       assert.equal(summary.wholeDatabaseViews, 0);
-      // The exported rows and their values stay where they were.
-      assert(fetch('Shelf.html#inline-db-0'));
-      assert.equal(summary.linkedDatabaseOwners![0]!.outcome, 'owns-rows');
+      assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+      assert.equal(summary.linkedDatabaseOwners![0]!.outcome, 'conflict');
+      assert(body(fetch(minePage)!).includes('Only here'));
+      assert(body(fetch('Shelf.html')!).includes('Mine'));
     }
   );
 });
@@ -2738,10 +2849,7 @@ test('a folder Notion shortened still names the database when only one can own i
       ]),
       'Shelf.html': shelf(
         ['Name', 'Year'],
-        [
-          { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
-          { cells: ['Missing', ''] },
-        ]
+        [{ id: dune, cells: [rowLink(dunePage, 'Dune'), '2025'] }]
       ),
       [dunePage]: page('<p>Spice</p>'),
     },

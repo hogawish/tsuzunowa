@@ -325,6 +325,11 @@ test('a CSV cell is read as agreeing with a mark, never rewritten to match it', 
   ])
     assert(cellAgrees('days:2024-12-11', written), written);
   assert(!cellAgrees('days:2024-12-11', 'December 12, 2024'));
+  for (const type of ['created_time', 'last_edited_time'])
+    assert.equal(
+      distinguishing({ type, [type]: '2024-12-11T23:30:00Z' }),
+      undefined
+    );
 
   assert.equal(
     distinguishing({ type: 'checkbox', checkbox: true }),

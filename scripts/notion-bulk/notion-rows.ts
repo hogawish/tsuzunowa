@@ -150,12 +150,8 @@ export function distinguishing(property: unknown): string | undefined {
       return days.length ? 'days:' + [...new Set(days)].join(',') : '';
     }
     case 'created_time':
-    case 'last_edited_time': {
-      const at = value[value.type];
-      return typeof at === 'string' && at.length >= 10
-        ? 'days:' + at.slice(0, 10)
-        : '';
-    }
+    case 'last_edited_time':
+      return undefined;
     case 'people':
       return 'names:' + names(value.people).sort().join('|');
     case 'created_by':
@@ -452,7 +448,8 @@ export type Settled =
 export function bindRows<Row extends { values: readonly string[] }>(
   rows: readonly NotionRow[],
   csvRows: readonly Row[],
-  columns: readonly string[]
+  columns: readonly string[],
+  ignoredMarkColumns: ReadonlySet<string> = new Set()
 ) {
   const bound = new Map<string, Row>();
   const settled = new Map<string, Settled>();
@@ -491,6 +488,7 @@ export function bindRows<Row extends { values: readonly string[] }>(
       const index = markIndex.get(name);
       return (
         index === undefined ||
+        ignoredMarkColumns.has(name) ||
         (csv.values[index] !== undefined &&
           cellAgrees(mark, csv.values[index]!))
       );

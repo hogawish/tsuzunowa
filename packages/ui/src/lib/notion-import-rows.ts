@@ -2,6 +2,7 @@ import {
   cleanName,
   dir,
   localPath,
+  notionFoldedIds,
   notionId,
   stem,
 } from './notion-import-html';
@@ -957,7 +958,9 @@ export function linkedDatabaseOwner<
   folders: FolderIndex<T>,
   references?: ReadonlyMap<CollectionRow, string>,
   declared?: T,
-  apiOwners?: ReadonlyMap<string, T | null>
+  apiOwners?: ReadonlyMap<string, T | null>,
+  archiveOwners?: ReadonlyMap<string, T | null>,
+  archiveBodies?: ReadonlyMap<string, T | null>
 ): LinkedDatabaseOwner<T> {
   const rows = table.rows.slice(1);
   const columns = table.rows[0]?.values ?? [];
@@ -973,13 +976,20 @@ export function linkedDatabaseOwner<
   // trace. A row with no link of its own still says which database it
   // belongs to when its body was assigned.
   const confirmed = new Set<string>();
+  const confirmedRows = new Set<CollectionRow>();
   for (const row of rows) {
     const assigned = references?.get(row);
     const parent = assigned ? items.get(assigned)?.parent : undefined;
-    if (parent) confirmed.add(parent);
+    if (parent) {
+      confirmed.add(parent);
+      confirmedRows.add(row);
+    }
     const apiOwner = row.notionId ? apiOwners?.get(row.notionId) : undefined;
     if (apiOwner === null) ambiguous = true;
-    else if (apiOwner) confirmed.add(apiOwner.path);
+    else if (apiOwner) {
+      confirmed.add(apiOwner.path);
+      confirmedRows.add(row);
+    }
   }
   for (const row of rows) {
     // A first cell that is one link may be the row's own page or a relation
@@ -996,12 +1006,27 @@ export function linkedDatabaseOwner<
       : 0;
     const href = explicit || row.evidence?.[titleColumn]?.href;
     const path = href ? localPath(source, href) : null;
+    const linkId = path
+      ? notionId(stem(path))
+      : href
+        ? linkedNotionId(href)
+        : undefined;
+    if (row.notionId && linkId && row.notionId !== linkId) {
+      conflict = true;
+      continue;
+    }
     // A confirmed assignment has already turned the body into a record, so
     // the kind says whether the row matched, not where the archive put it.
-    const body = path ? items.get(path) : undefined;
-    if (!path || body?.kind === 'database' || !/\.(html?|md)$/i.test(path))
-      continue;
+    const byId = row.notionId ? archiveBodies?.get(row.notionId) : undefined;
+    if (byId === null) ambiguous = true;
+    const body = (path ? items.get(path) : undefined) ?? byId;
     const bodyPath = body?.path ?? path;
+    if (
+      !bodyPath ||
+      body?.kind === 'database' ||
+      !/\.(html?|md)$/i.test(bodyPath)
+    )
+      continue;
     const target = notionId(stem(bodyPath));
     if (row.notionId && target && row.notionId !== target) {
       // The row names one page and the cell links to another.
@@ -1010,7 +1035,18 @@ export function linkedDatabaseOwner<
     }
     if (!explicit && !(row.notionId && target === row.notionId)) continue;
     traced++;
-    const found = viewFolderOwner(bodyPath, folders);
+    const folderId = notionId(dir(bodyPath).slice(0, -1));
+    const foldedId = notionFoldedIds(stem(bodyPath)).at(-1);
+    const known = folderId ?? foldedId;
+    const namedOwner = known ? archiveOwners?.get(known) : undefined;
+    if (namedOwner === null) {
+      ambiguous = true;
+      continue;
+    }
+    const found =
+      namedOwner?.kind === 'database'
+        ? { owner: namedOwner, match: 'exact' as const }
+        : viewFolderOwner(bodyPath, folders);
     if (found.ambiguous) {
       ambiguous = true;
       continue;
@@ -1024,6 +1060,7 @@ export function linkedDatabaseOwner<
       continue;
     }
     resolved++;
+    confirmedRows.add(row);
     owners.add(found.owner);
     match = found.match;
     spread.add(dir(bodyPath));
@@ -1045,6 +1082,13 @@ export function linkedDatabaseOwner<
   if (conflict) return { kind: 'conflict', ...counted };
   if (ambiguous) return { kind: 'ambiguous', ...counted };
   if (database?.kind !== 'database') return { kind: 'untraced', ...counted };
+  if (
+    (!declared && confirmedRows.size !== rows.length) ||
+    (confirmedRows.size > 0 &&
+      traced > resolved &&
+      confirmedRows.size !== rows.length)
+  )
+    return { kind: 'conflict', ...counted };
   // A column the database has no place for is named in the report. Showing
   // the view as a view matters more than keeping the exported copy, and a
   // copy nobody can tell from a database is the worse outcome.
