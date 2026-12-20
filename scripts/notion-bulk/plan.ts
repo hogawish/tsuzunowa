@@ -647,12 +647,9 @@ async function planWithDocument(
     const row = pairing.bound.get(id);
     if (!row) return null;
     const settled = pairing.settled.get(id);
-    if (settled === 'unmarked' || settled === 'order')
+    if (settled === 'order')
       weaklyPaired.push({
-        code:
-          settled === 'unmarked'
-            ? 'row-body-row-against-its-marks'
-            : 'row-body-row-chosen-by-order',
+        code: 'row-body-row-chosen-by-order',
         path: body.path,
         databasePath: table.database.path,
       });
@@ -766,9 +763,7 @@ async function planWithDocument(
       // it becomes that database rather than a view of another one.
       const standalone =
         table.standalone && item.kind === 'page' && !heldBodies.has(item.path);
-      const linked = standalone
-        ? undefined
-        : matchLinkedDatabase(table, references, items, true);
+      const linked = matchLinkedDatabase(table, references, items, true);
       const tablePath = item.path + '#inline-db-' + table.index;
       if (linked?.code)
         totals.linkedDatabaseDifferences!.push({
@@ -779,7 +774,13 @@ async function planWithDocument(
       // identity of every row. Where the rows cannot all be matched, the
       // archive still says which database they are stored under, so show
       // that database whole instead of copying it.
+      const declaration = table.ownerId
+        ? csvById.get(table.ownerId)
+        : undefined;
+      const declared = declaration?.database;
       let viewed = linked?.database;
+      if (viewed && (declaration === null || (declared && viewed !== declared)))
+        viewed = undefined;
       let whole = false;
       // A view kept as a copy is the outcome people cannot live with: a
       // second database whose cells are links out to the real records. So
@@ -787,18 +788,38 @@ async function planWithDocument(
       // the exported table carried beyond it is reported instead of kept.
       // The one table left as it is holds row bodies of its own, which no
       // other database can show.
-      if (!viewed && !standalone) {
+      let keepTable = false;
+      if (!viewed) {
         // A table that holds bodies of its own is not a view of somewhere
         // else, whatever its rows link to.
         const ownsRows = table.rows
           .slice(1)
           .some((row) => bodies.has(row as CollectionRow));
-        const owner = ownsRows
-          ? undefined
-          : linkedDatabaseOwner(table, item.path, items, folders, references);
+        const owner =
+          ownsRows && declaration === undefined
+            ? undefined
+            : linkedDatabaseOwner(
+                table,
+                item.path,
+                items,
+                folders,
+                references,
+                declared
+              );
+        // Preserve ordinary page content if the archive contains conflicting
+        // evidence of an existing database. If the source is missing, restore
+        // the data available in the exported table as a new database.
+        const linkedEvidence =
+          !!linked?.code ||
+          declaration !== undefined ||
+          (!!owner && owner.kind !== 'untraced');
+        keepTable =
+          declaration === null ||
+          (!!owner && owner.kind !== 'database' && linkedEvidence);
         totals.linkedDatabaseOwners!.push({
           path: tablePath,
-          outcome: owner?.kind ?? 'owns-rows',
+          outcome:
+            declaration === null ? 'ambiguous' : (owner?.kind ?? 'owns-rows'),
           rows: owner?.rows ?? table.rows.length - 1,
           traced: owner?.traced ?? 0,
           resolved: owner?.resolved ?? 0,
@@ -809,16 +830,16 @@ async function planWithDocument(
           // Why the strict reading refused, for a repair that comes later.
           ...(linked?.code && { code: linked.code }),
         });
-        if (owner?.kind === 'database') {
+        if (owner?.kind === 'database' && !keepTable) {
           viewed = owner.database;
           whole = true;
-        } else if (owner?.kind === 'spread') spreadTables++;
-        else heldBackTables++;
+        } else if (keepTable && owner?.kind === 'spread') spreadTables++;
+        else if (keepTable) heldBackTables++;
       }
       if (viewed) {
         item.inline ??= new Map();
         item.inlineViews ??= new Set();
-        if (linked?.projection) {
+        if (!whole && linked?.projection) {
           const path = tablePath + '#linked-view';
           const views = viewsByDatabase.get(viewed.path) ?? [];
           projectedViews.set(path, {
@@ -837,6 +858,7 @@ async function planWithDocument(
         if (whole) totals.wholeDatabaseViews++;
         continue;
       }
+      if (keepTable) continue;
       if (linked?.code === 'linked-db-row-coverage') partialViews++;
       else if (linked?.code === 'linked-db-row-owners') mixedViews++;
       else if (linked?.code === 'linked-db-columns') differentColumnViews++;
@@ -878,11 +900,11 @@ async function planWithDocument(
     );
   if (spreadTables)
     warnings.add(
-      `Kept ${spreadTables} embedded ${spreadTables === 1 ? 'table' : 'tables'} as exported, because their row links reached more than one candidate database.`
+      `Kept ${spreadTables} embedded ${spreadTables === 1 ? 'table' : 'tables'} as ordinary tables without creating duplicate databases, because their row links reached more than one candidate database.`
     );
   if (heldBackTables)
     warnings.add(
-      `Kept ${heldBackTables} embedded ${heldBackTables === 1 ? 'table' : 'tables'} as exported, because the database behind them could not be settled. linkedDatabaseOwners gives the reason for each.`
+      `Kept ${heldBackTables} embedded ${heldBackTables === 1 ? 'table' : 'tables'} as ordinary tables without creating duplicate databases, because the database behind them could not be settled. linkedDatabaseOwners gives the reason for each.`
     );
 
   if (!items.size) throw new Error('No documents found in the archive.');

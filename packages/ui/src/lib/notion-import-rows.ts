@@ -476,7 +476,8 @@ export function selectRowBodies<T extends Item>(
             header === 'Body page' ||
             position < 0 ||
             position !== visible.lastIndexOf(header) ||
-            (csv.values[index] !== undefined &&
+            (shown.evidence?.[position] !== undefined &&
+              csv.values[index] !== undefined &&
               matchesCell(
                 normalized(csv.values[index]!),
                 shown.evidence![position]!
@@ -900,12 +901,7 @@ export function exactFolderParent<T extends Item>(
 // unconfirmed. Naming the database is a separate question from saying which
 // record each row is, and only the first is answered here.
 export type LinkedDatabaseOwner<T> = {
-  kind:
-    | 'database'
-    | 'spread'
-    | 'ambiguous'
-    | 'conflict'
-    | 'untraced';
+  kind: 'database' | 'spread' | 'ambiguous' | 'conflict' | 'untraced';
   database?: T;
   databasePath?: string;
   /**
@@ -927,12 +923,21 @@ export type LinkedDatabaseOwner<T> = {
 // Only the folder a row page sits in directly. An ancestor further up owns
 // the pages between, not this row, and claiming it would attach the view to
 // the wrong database.
-function viewFolderOwner<T extends Item>(path: string, folders: FolderIndex<T>) {
+function viewFolderOwner<T extends Item>(
+  path: string,
+  folders: FolderIndex<T>
+) {
   const key = dir(path).slice(0, -1);
   if (!key) return {};
   if (folders.exact.has(key)) {
     const owner = folders.exact.get(key);
     return owner ? { owner, match: 'exact' as const } : { ambiguous: true };
+  }
+  if (notionId(key) && folders.exact.has(key + '_all')) {
+    const owner = folders.exact.get(key + '_all');
+    if (!owner) return { ambiguous: true };
+    if (notionCsvFolderStem(owner.path) === key)
+      return { owner, match: 'exact' as const };
   }
   // Notion shortens a long name when it writes the folder. Accept it only
   // when one database can own it.
@@ -950,10 +955,12 @@ export function linkedDatabaseOwner<
   source: string,
   items: ReadonlyMap<string, T>,
   folders: FolderIndex<T>,
-  references?: ReadonlyMap<CollectionRow, string>
+  references?: ReadonlyMap<CollectionRow, string>,
+  declared?: T
 ): LinkedDatabaseOwner<T> {
   const rows = table.rows.slice(1);
-  const bodyColumn = table.rows[0]?.values.indexOf('Body page') ?? -1;
+  const columns = table.rows[0]?.values ?? [];
+  const bodyColumn = columns.indexOf('Body page');
   const owners = new Set<T>();
   const spread = new Set<string>();
   let traced = 0;
@@ -974,14 +981,24 @@ export function linkedDatabaseOwner<
     // A first cell that is one link may be the row's own page or a relation
     // to someone else's. Take it as the row's own only where the row ID or
     // an explicit Body page column says so.
-    const explicit = bodyColumn >= 0 ? row.values[bodyColumn] : undefined;
-    const href = explicit || row.evidence?.[0]?.href;
+    const explicit =
+      bodyColumn >= 0 &&
+      bodyColumn === columns.lastIndexOf('Body page') &&
+      row.evidence?.[bodyColumn]
+        ? row.evidence[bodyColumn]?.href || row.values[bodyColumn]
+        : undefined;
+    const titleColumn = declared?.columns?.[0]
+      ? columns.indexOf(declared.columns[0])
+      : 0;
+    const href = explicit || row.evidence?.[titleColumn]?.href;
     const path = href ? localPath(source, href) : null;
     // A confirmed assignment has already turned the body into a record, so
     // the kind says whether the row matched, not where the archive put it.
     const body = path ? items.get(path) : undefined;
-    if (!body || body.kind === 'database') continue;
-    const target = notionId(stem(body.path));
+    if (!path || body?.kind === 'database' || !/\.(html?|md)$/i.test(path))
+      continue;
+    const bodyPath = body?.path ?? path;
+    const target = notionId(stem(bodyPath));
     if (row.notionId && target && row.notionId !== target) {
       // The row names one page and the cell links to another.
       conflict = true;
@@ -989,7 +1006,7 @@ export function linkedDatabaseOwner<
     }
     if (!explicit && !(row.notionId && target === row.notionId)) continue;
     traced++;
-    const found = viewFolderOwner(body.path, folders);
+    const found = viewFolderOwner(bodyPath, folders);
     if (found.ambiguous) {
       ambiguous = true;
       continue;
@@ -998,17 +1015,25 @@ export function linkedDatabaseOwner<
     resolved++;
     owners.add(found.owner);
     match = found.match;
-    spread.add(dir(body.path));
+    spread.add(dir(bodyPath));
   }
   const counted = { rows: rows.length, traced, resolved };
   if (owners.size > 1)
     return { kind: 'spread', ...counted, spreadPaths: [...spread] };
-  const [database] = owners;
+  const [fromFolders] = owners;
+  const [confirmedPath] = confirmed;
+  const fromReferences =
+    confirmed.size === 1 && confirmedPath
+      ? items.get(confirmedPath)
+      : undefined;
+  const database = fromFolders ?? fromReferences ?? declared;
+  if (confirmed.size > 1 || (declared && database && declared !== database))
+    return { kind: 'conflict', ...counted };
   if (database && [...confirmed].some((path) => path !== database.path))
     return { kind: 'conflict', ...counted };
   if (conflict) return { kind: 'conflict', ...counted };
   if (ambiguous) return { kind: 'ambiguous', ...counted };
-  if (!database) return { kind: 'untraced', ...counted };
+  if (database?.kind !== 'database') return { kind: 'untraced', ...counted };
   // A column the database has no place for is named in the report. Showing
   // the view as a view matters more than keeping the exported copy, and a
   // copy nobody can tell from a database is the worse outcome.

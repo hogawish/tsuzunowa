@@ -1,7 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { bindRows, cellAgrees, distinguishing, comparable, harvestRows } from './notion-rows';
+import {
+  bindRows,
+  cellAgrees,
+  distinguishing,
+  comparable,
+  harvestRows,
+} from './notion-rows';
 
 const id = (digit: string) => digit.repeat(32);
 
@@ -282,10 +288,16 @@ test('a CSV cell is read as agreeing with a mark, never rewritten to match it', 
   );
   // A CSV writes a relation as a title and a link; the link carries the ID.
   assert(
-    cellAgrees('ids:' + page, 'Some title (https://app.notion.com/p/' + page + ')')
+    cellAgrees(
+      'ids:' + page,
+      'Some title (https://app.notion.com/p/' + page + ')'
+    )
   );
   assert(
-    !cellAgrees('ids:' + page, 'Some title (https://app.notion.com/p/' + other + ')')
+    !cellAgrees(
+      'ids:' + page,
+      'Some title (https://app.notion.com/p/' + other + ')'
+    )
   );
   assert(!cellAgrees('ids:' + page, ''));
   // The link is a path, so the folders above the page put their own IDs in
@@ -412,12 +424,41 @@ test('how each row came by its CSV row is reported', () => {
   ];
   const { bound, settled } = bindRows(rows, csvRows, ['Name', 'Due']);
   // One CSV row carried the text; the marks picked out one of two; and the
-  // last row's mark agreed with neither, so it took what was left.
+  // last row's mark agreed with neither, so its body must stay unpaired.
   assert.equal(settled.get(id('1')), 'alone');
   assert.equal(settled.get(id('2')), 'mark');
-  assert.equal(settled.get(id('3')), 'unmarked');
+  assert.equal(settled.get(id('3')), undefined);
   assert.equal(bound.get(id('2')), csvRows[1]);
-  assert.equal(bound.get(id('3')), csvRows[2]);
+  assert.equal(bound.get(id('3')), undefined);
+});
+
+test('compatible assignments do not change when a broad candidate competes with a narrow one', () => {
+  const rows = [
+    { id: id('1'), title: 'Same', values: { Name: 'Same' } },
+    {
+      id: id('2'),
+      title: 'Same',
+      values: { Name: 'Same' },
+      marks: { Due: 'days:2024-03-04' },
+    },
+    {
+      id: id('3'),
+      title: 'Same',
+      values: { Name: 'Same' },
+      marks: { Due: 'days:2030-01-01' },
+    },
+  ];
+  const a = { values: ['Same', 'March 4, 2024'] };
+  const b = { values: ['Same', 'January 2, 2024'] };
+  for (const csvRows of [
+    [a, b],
+    [b, a],
+  ]) {
+    const { bound } = bindRows(rows, csvRows, ['Name', 'Due']);
+    assert.equal(bound.get(id('1')), b);
+    assert.equal(bound.get(id('2')), a);
+    assert.equal(bound.has(id('3')), false);
+  }
 });
 
 test('rows no mark can separate still take one CSV row each', () => {

@@ -433,25 +433,20 @@ export async function harvestRows({
 
 // Decide, for one database, which CSV row each Notion row is. The text both
 // sides write the same way groups the candidates; a mark settles a group
-// when one candidate fits it and no other does. A group a mark cannot
-// settle is handed out in order, one CSV row per Notion row, so which of
-// those rows a body joins follows the order of the file. They are rows the
-// run has nothing left to tell apart, not rows that are alike: a column
-// the harvest did not keep may still differ between them.
+// when one candidate fits it and no other row claims that candidate. Give
+// each compatible body a distinct row where possible, recording assignments
+// that are not independently unique. Never assign a contradicted candidate.
 /**
  * How a row came by the CSV row it joined. Only 'alone' and 'mark' rest on
- * something the export says; the other two are the run doing the best it
- * can with rows it cannot tell apart, and they are reported so that the
- * bodies they placed can be found again.
+ * something the export says; 'order' is a compatible assignment that is
+ * not independently unique, reported so its body can be found again.
  */
 export type Settled =
   /** One CSV row carried this row's text, and no other did. */
   | 'alone'
   /** Several did, and the marks left exactly one of them. */
   | 'mark'
-  /** Several did, and the marks ruled out every one. */
-  | 'unmarked'
-  /** Several did, the marks ruled out some, and order chose among the rest. */
+  /** The remaining compatible assignments were not independently unique. */
   | 'order';
 
 export function bindRows<Row extends { values: readonly string[] }>(
@@ -480,13 +475,6 @@ export function bindRows<Row extends { values: readonly string[] }>(
     JSON.stringify(shared.map(({ name }) => row.values[name]));
   const csvKey = (row: Row) =>
     JSON.stringify(shared.map(({ index }) => row.values[index] ?? null));
-  // Rows that agree on every comparable column cannot be told apart by
-  // anything the archive holds, so which of them a body joins is not a
-  // question the export can answer. Giving each row one of its own keeps
-  // every body with its database and never puts two bodies on one row,
-  // which is what refusing the whole group used to cost. Columns a CSV
-  // and the API write differently are not compared, so two rows paired
-  // this way may still differ in a date, a person or a file.
   const csvByKey = new Map<string, Row[]>();
   for (const row of csvRows) {
     const key = csvKey(row);
@@ -494,39 +482,103 @@ export function bindRows<Row extends { values: readonly string[] }>(
     if (waiting) waiting.push(row);
     else csvByKey.set(key, [row]);
   }
-  // Where the text alone leaves several rows together, the marks are asked
-  // next: the date, the relation, the people and the rest that a CSV writes
-  // its own way. One row of the group that could have been written from
-  // this row's marks, and no other, settles it. Anything less goes back to
-  // handing out the group in order.
+  // Narrow each group using additional evidence before assigning any row.
   const markIndex = new Map<string, number>();
   for (const [index, name] of columns.entries())
     if (counts.get(name) === 1) markIndex.set(name, index);
   const couldBe = (row: NotionRow, csv: Row) =>
     Object.entries(row.marks ?? {}).every(([name, mark]) => {
       const index = markIndex.get(name);
-      return index === undefined || cellAgrees(mark, csv.values[index] ?? '');
+      return (
+        index === undefined ||
+        (csv.values[index] !== undefined &&
+          cellAgrees(mark, csv.values[index]!))
+      );
     });
+  const byKey = new Map<string, NotionRow[]>();
   for (const row of rows) {
-    const waiting = csvByKey.get(notionKey(row));
-    if (!waiting?.length) continue;
-    // Narrowing three candidates to two is still better ground than taking
-    // whichever came first, so the choice is made among the rows the marks
-    // allow wherever they allow any at all. Where they allow none the row
-    // takes what is left regardless, and says so.
-    const fits = row.marks
-      ? waiting.filter((csv) => couldBe(row, csv))
-      : waiting;
-    let at = 0;
-    let how: Settled;
-    if (!fits.length) how = 'unmarked';
-    else {
-      at = waiting.indexOf(fits[0]!);
-      how =
-        waiting.length === 1 ? 'alone' : fits.length === 1 ? 'mark' : 'order';
+    const key = notionKey(row);
+    const group = byKey.get(key);
+    if (group) group.push(row);
+    else byKey.set(key, [row]);
+  }
+  for (const [key, group] of byKey) {
+    const candidates = csvByKey.get(key);
+    if (!candidates?.length) continue;
+    const first = candidates[0]!;
+    const equivalent = candidates.every(
+      (csv) =>
+        csv.values.length === first.values.length &&
+        csv.values.every((value, index) => value === first.values[index])
+    );
+    // Very large groups of identical exported values need no dense graph.
+    if (equivalent) {
+      const eligible = group.filter((row) => couldBe(row, first));
+      for (
+        let index = 0;
+        index < Math.min(eligible.length, candidates.length);
+        index++
+      ) {
+        const row = eligible[index]!;
+        bound.set(row.id, candidates[index]!);
+        settled.set(
+          row.id,
+          candidates.length === 1 && group.length === 1 ? 'alone' : 'order'
+        );
+      }
+      continue;
     }
-    bound.set(row.id, waiting.splice(at, 1)[0]!);
-    settled.set(row.id, how);
+    const fits = new Map(
+      group.map((row) => [row, candidates.filter((csv) => couldBe(row, csv))])
+    );
+    const claims = new Map<Row, number>();
+    for (const choices of fits.values())
+      for (const csv of choices) claims.set(csv, (claims.get(csv) ?? 0) + 1);
+    const assigned = new Map<Row, NotionRow>();
+    // Prefer a row with fewer compatible choices. If necessary, move an
+    // earlier ambiguous match to another compatible row, never to a row
+    // contradicted by its own marks. Unique matches cannot be displaced.
+    const ordered = [...group].sort(
+      (left, right) => fits.get(left)!.length - fits.get(right)!.length
+    );
+    for (const row of ordered) {
+      const pending = [row];
+      const via = new Map<NotionRow, Row>();
+      const from = new Map<Row, NotionRow>();
+      let free: Row | undefined;
+      for (let i = 0; i < pending.length && !free; i++) {
+        const claimant = pending[i]!;
+        for (const candidate of fits.get(claimant)!) {
+          if (from.has(candidate)) continue;
+          from.set(candidate, claimant);
+          const owner = assigned.get(candidate);
+          if (!owner) {
+            free = candidate;
+            break;
+          }
+          if (!via.has(owner) && owner !== row) {
+            via.set(owner, candidate);
+            pending.push(owner);
+          }
+        }
+      }
+      while (free) {
+        const claimant = from.get(free)!;
+        assigned.set(free, claimant);
+        free = via.get(claimant);
+      }
+    }
+    for (const [csv, row] of assigned) {
+      bound.set(row.id, csv);
+      settled.set(
+        row.id,
+        fits.get(row)!.length === 1 && claims.get(csv) === 1
+          ? candidates.length === 1 && group.length === 1
+            ? 'alone'
+            : 'mark'
+          : 'order'
+      );
+    }
   }
   return pairing;
 }
