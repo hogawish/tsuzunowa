@@ -3,6 +3,7 @@ import {
   localOnlyCollectionOptions,
 } from '@tanstack/react-db';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { LocalDatabaseNode } from '@colanode/client/types';
@@ -128,14 +129,17 @@ describe('finding one among many that read alike', () => {
     type('d051');
 
     await waitFor(() => expect(drawnNames()).toHaveLength(1));
-    expect(drawnNames()[0]).toBe('Untitled');
+    expect(drawnNames()[0]).toContain('Untitled');
   });
 
   it('names a database that has no name', async () => {
     load(['', '   ', 'Real one']);
     await openList();
 
-    expect(drawnNames()).toEqual(['Untitled', 'Untitled', 'Real one']);
+    const rows = drawnNames();
+    expect(rows[0]).toContain('Untitled');
+    expect(rows[1]).toContain('Untitled');
+    expect(rows[2]).toBe('Real one');
   });
 });
 
@@ -193,5 +197,91 @@ describe('what the list does between uses', () => {
     previous();
 
     await waitFor(() => expect(screen.getByText('1–50 of 400')).toBeTruthy());
+  });
+});
+
+describe('turning the page with the keyboard', () => {
+  // The paging buttons once sat inside the command palette, where Enter
+  // reached the palette instead of the button: the page did not turn, a
+  // database was chosen, and the list closed. Pressing a button must do
+  // what the button says and nothing else.
+  it.each(['{Enter}', ' '])('turns the page on %s and chooses nothing', async (key) => {
+    const chosen: string[] = [];
+    const user = userEvent.setup();
+    render(<DatabaseSelect id={null} onChange={(id) => chosen.push(id)} />);
+    await user.click(screen.getByRole('combobox'));
+    await waitFor(() => expect(screen.getByRole('listbox')).toBeTruthy());
+
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByLabelText('More databases'));
+    await user.keyboard(key);
+
+    await waitFor(() => expect(screen.getByText('51–100 of 400')).toBeTruthy());
+    expect(chosen).toEqual([]);
+    expect(screen.getByRole('listbox')).toBeTruthy();
+  });
+
+  it('comes back a page on Enter without choosing anything', async () => {
+    const chosen: string[] = [];
+    const user = userEvent.setup();
+    render(<DatabaseSelect id={null} onChange={(id) => chosen.push(id)} />);
+    await user.click(screen.getByRole('combobox'));
+    await waitFor(() => expect(screen.getByRole('listbox')).toBeTruthy());
+    next();
+    await waitFor(() => expect(screen.getByText('51–100 of 400')).toBeTruthy());
+
+    await user.click(screen.getByPlaceholderText('Search databases...'));
+    await user.keyboard('{ArrowDown}');
+    // On a later page the back button is live, so it is the first stop.
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByLabelText('Previous databases'));
+    await user.keyboard('{Enter}');
+
+    await waitFor(() => expect(screen.getByText('1–50 of 400')).toBeTruthy());
+    expect(chosen).toEqual([]);
+  });
+
+  it('still chooses from the list when the list itself is used', async () => {
+    const chosen: string[] = [];
+    const user = userEvent.setup();
+    render(<DatabaseSelect id={null} onChange={(id) => chosen.push(id)} />);
+    await user.click(screen.getByRole('combobox'));
+    await waitFor(() => expect(screen.getByRole('listbox')).toBeTruthy());
+
+    await user.type(screen.getByPlaceholderText('Search databases...'), 'Table 123');
+    await waitFor(() => expect(drawnNames()).toHaveLength(1));
+    await user.keyboard('{Enter}');
+
+    expect(chosen).toEqual(['d123']);
+  });
+});
+
+describe('telling namesakes apart', () => {
+  it('ranks an id typed in full above a name that looks like one', async () => {
+    load(['d002', 'Alpha', 'Books']);
+    await openList();
+    type('d002');
+
+    await waitFor(() => expect(screen.queryAllByRole('option').length).toBeGreaterThan(0));
+    const chosen: string[] = [];
+    expect(screen.queryAllByRole('option')[0]?.textContent).toContain('Books');
+    expect(chosen).toEqual([]);
+  });
+
+  it('shows the end of the id when two rows read the same', async () => {
+    load(['Books', 'Books', 'Alpha']);
+    await openList();
+
+    const rows = screen.queryAllByRole('option').map((o) => o.textContent ?? '');
+    expect(rows[0]).toContain('d000');
+    expect(rows[1]).toContain('d001');
+    expect(rows[2]).toBe('Alpha');
+  });
+
+  it('shows the end of the id on an untitled one', async () => {
+    load(['', 'Alpha']);
+    await openList();
+
+    expect(screen.queryAllByRole('option')[0]?.textContent).toContain('d000');
   });
 });
