@@ -1,7 +1,6 @@
 import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-
 import type { DatabaseSync } from 'node:sqlite';
 
 import { saveHarvestCheckpoint } from './checkpoint';

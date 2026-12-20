@@ -34,11 +34,6 @@ import {
   type ApplyProgress,
 } from './transfer';
 import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
-import {
-  notionFoldedIds,
-  notionId,
-  stem,
-} from '../../packages/ui/src/lib/notion-import-html';
 
 const id = z.string().regex(/^[a-z0-9]+$/);
 const duration = (ms: number) => {
