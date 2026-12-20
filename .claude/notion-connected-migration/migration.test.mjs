@@ -256,9 +256,10 @@ test('API and plugin carry typed records and view settings, and record each unsu
   for (const [mode, readPage] of [['api', api], ['plugin', plugin]]) {
     const output = await fixtureDirectory(t);
     const plan = await planMigration({ output, root: rootId, target, mode, readPage });
-    assert.deepEqual([plan.pages, plan.databases, plan.records, plan.views, plan.insideLinks], [1, 1, 4, 2, 5]);
+    assert.deepEqual([plan.pages, plan.databases, plan.records, plan.views, plan.insideLinks], [1, 1, 4, 3, 5]);
     const database = await readJson(join(output, 'pages', databaseId + '.json'));
-    const [table, board] = database.database.views.map((view) => view.settings);
+    const [table, board, gallery] = database.database.views.map((view) => view.settings);
+    assert.equal(gallery.layout, 'gallery');
     const fields = Object.values(database.database.settings.fields);
     const idOf = (name) => fields.find((field) => field.name === name).id;
     assert.equal(board.groupBy, idOf('Status'));
@@ -270,7 +271,7 @@ test('API and plugin carry typed records and view settings, and record each unsu
     assert.deepEqual(database.details, [
       { code: 'database-field-type', setting: 'Formula (formula)' },
       { code: 'view-group', setting: 'secondary group', view: 'By status' },
-      { code: 'view-type', setting: 'gallery', view: 'Covers' },
+      { code: 'view-presentation', setting: 'cover source was not supplied', view: 'Covers' },
     ]);
     const oldBridge = bridgeFixture();
     await assert.rejects(transfer({ output, root: rootId, target, bridge: oldBridge.bridge,
@@ -289,7 +290,7 @@ test('owned databases inside a nested callout or original synced block can be pl
     const fixture = nestedDatabaseFixture({ synced });
     const plan = await planMigration({ output, root: rootId, target, mode: 'api',
       readPage: createNotionReader('fixture', fixture) });
-    assert.deepEqual([plan.pages, plan.databases, plan.records, plan.views, plan.insideLinks], [1, 1, 4, 2, 5]);
+    assert.deepEqual([plan.pages, plan.databases, plan.records, plan.views, plan.insideLinks], [1, 1, 4, 3, 5]);
     const saved = await readJson(join(output, 'plan.json'));
     assert.equal(saved.inventory.find(({ id }) => id === databaseId).parent, rootId);
     assert.equal(plan.differences[synced ? 'block:synced_block' : 'block:callout'], 1);
@@ -311,7 +312,7 @@ test('resume refreshes a cached page from a pre-fix interrupted database plan', 
   await assert.rejects(planMigration({ ...args, readPage: previous }), /Old planner stopped/);
   const { runId } = await readJson(join(output, 'source.json'));
   const plan = await planMigration({ ...args, readPage: current });
-  assert.deepEqual([plan.databases, plan.records, plan.views], [1, 4, 2]);
+  assert.deepEqual([plan.databases, plan.records, plan.views], [1, 4, 3]);
   assert.equal((await readJson(join(output, 'plan.json'))).runId, runId);
   assert.equal(fixture.routes.filter((path) => path === '/v1/pages/' + rootId).length, 2);
 });
@@ -390,7 +391,7 @@ test('a page plan lists each database with no data sources and continues with it
   const args = { output, root: rootId, target };
   const plan = await planMigration({ ...args, mode: 'api', readPage });
   assert.deepEqual([plan.databases, plan.records, plan.views, plan.outsideLinks, plan.unavailableDatabases],
-    [1, 4, 2, 2, 2]);
+    [1, 4, 3, 2, 2]);
   assert.equal(plan.differences['database-source-unavailable'], 1);
   const expected = unavailableIds.map((id) => ({
     id, parentId: rootId, sourceBlockId: fixture.container, title: 'Untitled',
