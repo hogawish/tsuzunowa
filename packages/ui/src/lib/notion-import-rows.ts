@@ -328,10 +328,12 @@ function indexCsvRows(rows: CollectionRow[]) {
 type FolderIndex<T extends Item> = {
   exact: ReadonlyMap<string, T | null>;
   shortened: ReadonlyMap<string, T | null>;
+  folded: ReadonlyMap<string, ReadonlySet<T | null>>;
 };
 
 export function folderIndex<T extends Item>(
-  items: ReadonlyMap<string, T>
+  items: ReadonlyMap<string, T>,
+  csvTables: readonly CsvTable<T>[]
 ): FolderIndex<T> {
   const exact = new Map<string, T | null>();
   const shortened = new Map<string, T | null>();
@@ -342,13 +344,51 @@ export function folderIndex<T extends Item>(
     if (short !== full)
       shortened.set(short, shortened.has(short) ? null : item);
   }
-  return { exact, shortened };
+  // A CSV and its HTML companion are one database. Register aliases from
+  // the actual CSV paths, then point them at the canonical database item.
+  const folded = new Map<string, Set<T | null>>();
+  for (const { path, database } of csvTables) {
+    const inline = inlineFolderStem(path);
+    if (!inline) continue;
+    const candidates = folded.get(inline) ?? new Set<T | null>();
+    candidates.add(database);
+    folded.set(inline, candidates);
+  }
+  for (const [path, candidates] of folded) {
+    // An unfolded name is inferred from the export. It cannot overrule
+    // a different database claiming the same exact or shortened folder.
+    for (const index of [exact, shortened]) {
+      if (index.has(path)) candidates.add(index.get(path)!);
+    }
+    exact.set(path, candidates.size === 1 ? [...candidates][0]! : null);
+  }
+  return { exact, shortened, folded };
 }
 function shortStem(path: string) {
   const base = stem(path);
   return /\.csv$/i.test(path)
     ? base.replace(/ [a-f\d]{32}(?:_all)?$/i, '')
     : base.replace(/ [a-f\d]{32}$/i, '');
+}
+
+/**
+ * The folder a database written inside a page stores its rows in.
+ *
+ * Notion folds the owning block into such a database's file name, as
+ * "<block> <blockId>_<name> <databaseId>.csv", but writes the row pages
+ * under "<block>/<name>/". Neither the name nor the shortened name is
+ * that folder, so without unfolding it the rows sit in a folder no
+ * database owns and are kept as loose pages.
+ */
+function inlineFolderStem(path: string) {
+  if (!/\.csv$/i.test(path)) return undefined;
+  const base = stem(path).replace(/_all$/i, '');
+  if (!notionId(base)) return undefined;
+  const directory = dir(base);
+  const folded = base.slice(directory.length).split(/ [a-f\d]{32}_/i);
+  if (folded.length < 2) return undefined;
+  const own = folded.at(-1)!.replace(/ [a-f\d]{32}$/i, '');
+  return directory + [...folded.slice(0, -1), own].join('/');
 }
 
 // Notion may export only the _all CSV while keeping the database ID in
@@ -438,6 +478,8 @@ export function selectRowBodies<T extends Item>(
   for (const table of csvTables) {
     const { path, database, rows } = table;
     const full = stem(path);
+    const useDirect =
+      !folders.folded.has(full) || folders.exact.get(full) === database;
     const alternate = notionCsvFolderStem(path);
     const databaseId = notionId(alternate);
     const useAlternate =
@@ -446,6 +488,10 @@ export function selectRowBodies<T extends Item>(
       csvById.get(databaseId) === table &&
       (!folders.exact.has(alternate) ||
         folders.exact.get(alternate) === database);
+    // A database written inside a page keeps its rows under the unfolded
+    // name, which is neither the file's name nor the shortened one.
+    const unfolded = inlineFolderStem(path);
+    const useUnfolded = !!unfolded && folders.exact.get(unfolded) === database;
     const short = shortStem(path);
     const columns = rows[0]?.values ?? [];
     const bodyColumn = columns.indexOf('Body page');
@@ -505,15 +551,30 @@ export function selectRowBodies<T extends Item>(
     }
     for (const row of rows.slice(1)) {
       const name = normalized(row.values[0]);
-      const direct = folderBodies.get(full + '/\0' + name) ?? [];
+      const direct = useDirect
+        ? (folderBodies.get(full + '/\0' + name) ?? [])
+        : [];
       const alternateBodies = useAlternate
         ? folderBodies.get(alternate + '/\0' + name)
         : undefined;
-      const inFolder = alternateBodies
-        ? [...new Set([...direct, ...alternateBodies])]
-        : direct;
+      const unfoldedBodies = useUnfolded
+        ? folderBodies.get(unfolded + '/\0' + name)
+        : undefined;
+      const inFolder =
+        alternateBodies || unfoldedBodies
+          ? [
+              ...new Set([
+                ...direct,
+                ...(alternateBodies ?? []),
+                ...(unfoldedBodies ?? []),
+              ]),
+            ]
+          : direct;
       const folderBody = inFolder.length === 1 ? inFolder[0] : undefined;
-      if (inFolder.length > 1 && alternateBodies?.length)
+      if (
+        inFolder.length > 1 &&
+        (alternateBodies?.length || (unfoldedBodies?.length && direct.length))
+      )
         for (const body of inFolder) contested.add(body);
       const namedRows = named.get(name);
       const companionRow =
@@ -650,16 +711,16 @@ export function selectRowBodies<T extends Item>(
         defer(body);
         continue;
       }
+      // Notion writes every view of a database as its own table, each
+      // carrying the database's id, so one body is commonly listed by
+      // several of them. That is the same database saying the same thing
+      // twice, not two claims on the body: the views mirror the rows, they
+      // do not own them. A view that cannot identify a CSV row supplies
+      // no row claim. Every confirmed match must still identify the same
+      // single source row.
       const ownedViews = observed.filter(
         (view) => view.csv === owner && view.hasIdentity
       );
-      if (
-        !csvClaims.length &&
-        new Set(ownedViews.map(({ table }) => table)).size > 1
-      ) {
-        defer(body);
-        continue;
-      }
       if (mismatched.has(body)) {
         defer(body, owner);
         continue;
@@ -921,6 +982,8 @@ export type LinkedDatabaseOwner<T> = {
   resolved: number;
   /** All rows identify the same source ID, but the archive has no such DB. */
   missingSourceId?: string;
+  /** At least one identified row uses an unfolded inline database folder. */
+  foldedFolder?: boolean;
 };
 
 // Only the folder a row page sits in directly. An ancestor further up owns
@@ -928,12 +991,21 @@ export type LinkedDatabaseOwner<T> = {
 // the wrong database.
 function viewFolderOwner<T extends Item>(
   path: string,
-  folders: FolderIndex<T>
+  folders: FolderIndex<T>,
+  confirmedOwner?: T
 ) {
   const key = dir(path).slice(0, -1);
   if (!key) return {};
   if (folders.exact.has(key)) {
     const owner = folders.exact.get(key);
+    // When a folded alias collides, an independently confirmed record
+    // owner may resolve the folder. The alias alone must never choose it.
+    if (
+      !owner &&
+      confirmedOwner?.kind === 'database' &&
+      folders.folded.get(key)?.has(confirmedOwner)
+    )
+      return { owner: confirmedOwner, match: 'shortened' as const };
     return owner ? { owner, match: 'exact' as const } : { ambiguous: true };
   }
   if (notionId(key) && folders.exact.has(key + '_all')) {
@@ -973,6 +1045,7 @@ export function linkedDatabaseOwner<
   let resolved = 0;
   let ambiguous = false;
   let conflict = false;
+  let foldedFolder = false;
   let match: 'exact' | 'shortened' | undefined;
   // Every row's confirmed owner counts, including rows this pass cannot
   // trace. A row with no link of its own still says which database it
@@ -1014,13 +1087,18 @@ export function linkedDatabaseOwner<
       : href
         ? linkedNotionId(href)
         : undefined;
+    const byId = row.notionId ? archiveBodies?.get(row.notionId) : undefined;
     if (row.notionId && linkId && row.notionId !== linkId) {
+      if (
+        (path && folders.folded.has(dir(path).slice(0, -1))) ||
+        (byId && folders.folded.has(dir(byId.path).slice(0, -1)))
+      )
+        foldedFolder = true;
       conflict = true;
       continue;
     }
     // A confirmed assignment has already turned the body into a record, so
     // the kind says whether the row matched, not where the archive put it.
-    const byId = row.notionId ? archiveBodies?.get(row.notionId) : undefined;
     if (byId === null) ambiguous = true;
     const body = (path ? items.get(path) : undefined) ?? byId;
     const bodyPath = body?.path ?? path;
@@ -1033,12 +1111,16 @@ export function linkedDatabaseOwner<
     const target = notionId(stem(bodyPath));
     if (row.notionId && target && row.notionId !== target) {
       // The row names one page and the cell links to another.
+      if (folders.folded.has(dir(bodyPath).slice(0, -1)))
+        foldedFolder = true;
       conflict = true;
       continue;
     }
     if (!explicit && !(row.notionId && target === row.notionId)) continue;
     traced++;
-    const folderId = notionId(dir(bodyPath).slice(0, -1));
+    const folder = dir(bodyPath).slice(0, -1);
+    if (folders.folded.has(folder)) foldedFolder = true;
+    const folderId = notionId(folder);
     const foldedId = notionFoldedIds(stem(bodyPath)).at(-1);
     const known = foldedId ?? folderId;
     const namedOwner = known ? archiveOwners?.get(known) : undefined;
@@ -1046,12 +1128,21 @@ export function linkedDatabaseOwner<
       ambiguous = true;
       continue;
     }
+    const assigned = references?.get(row);
+    const assignedParent = assigned ? items.get(assigned)?.parent : undefined;
+    const assignedOwner = assignedParent ? items.get(assignedParent) : undefined;
+    const apiOwner = row.notionId ? apiOwners?.get(row.notionId) : undefined;
+    const confirmedOwner =
+      apiOwner === null ||
+      (assignedOwner && apiOwner && assignedOwner !== apiOwner)
+        ? undefined
+        : (apiOwner ?? assignedOwner);
     const found =
       namedOwner?.kind === 'database'
         ? { owner: namedOwner, match: 'exact' as const, ambiguous: false }
         : foldedId && foldedId !== folderId
           ? { owner: undefined, match: undefined, ambiguous: false }
-          : viewFolderOwner(bodyPath, folders);
+          : viewFolderOwner(bodyPath, folders, confirmedOwner);
     if (found.ambiguous) {
       ambiguous = true;
       continue;
@@ -1071,7 +1162,12 @@ export function linkedDatabaseOwner<
     match = found.match;
     spread.add(dir(bodyPath));
   }
-  const counted = { rows: rows.length, traced, resolved };
+  const counted = {
+    rows: rows.length,
+    traced,
+    resolved,
+    ...(foldedFolder && { foldedFolder: true }),
+  };
   if (owners.size > 1)
     return { kind: 'spread', ...counted, spreadPaths: [...spread] };
   const [fromFolders] = owners;

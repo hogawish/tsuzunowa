@@ -815,3 +815,118 @@ it('uses a database HTML companion and _all CSV as one database', () => {
   expect(record).toMatchObject({ path: row, parent: database + '.html' });
   expect(JSON.stringify(record?.body)).toContain('Companion body');
 });
+
+it('restores a folded inline CSV with its HTML companion and links the view to it', () => {
+  const block = '2'.repeat(32);
+  const database = '3'.repeat(32);
+  const rowId = '4'.repeat(32);
+  const stem = 'Cuts/Untitled ' + block + '_Shots ' + database;
+  const companion = stem + '.html';
+  const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
+  const href = row.split('/').map(encodeURIComponent).join('/');
+  const plan = previewNotionZip(
+    archive({
+      [stem + '_all.csv']: 'Name,State\nShot A,Red',
+      [companion]: '<p>Database notes</p>',
+      'Cuts.html': '<p>Notes</p><div id="' + block + '">' +
+        '<table class="collection-content"><tr><th>Name</th><th>State</th></tr>' +
+        '<tr id="' + rowId + '"><td><a href="' + href + '">Shot A</a></td><td>Red</td></tr></table></div>',
+      [row]: '<p>Original row body</p>',
+    })
+  );
+  expect(plan.items.filter((item) => item.kind === 'database')).toHaveLength(1);
+  expect(plan.items.filter((item) => item.kind === 'record')).toHaveLength(1);
+  const record = plan.items.find((item) => item.path === row);
+  expect(record).toMatchObject({ kind: 'record', parent: companion });
+  expect(JSON.stringify(record?.body)).toContain('Original row body');
+  expect(plan.linkedDatabaseViews).toBe(1);
+  expect(JSON.stringify(plan.items.find((item) => item.path === 'Cuts.html')?.body))
+    .toContain(companion);
+});
+
+it.each(['unconfirmed', 'folded', 'ordinary', 'contradictory'] as const)(
+  'does not create an extra database for an inline folder collision with %s ownership',
+  (owner) => {
+    const foldedId = '3'.repeat(32);
+    const ordinaryId = '5'.repeat(32);
+    const rowId = '4'.repeat(32);
+    const folded = 'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
+    const ordinary = 'Cuts/Untitled/Shots ' + ordinaryId + '.csv';
+    const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
+    const href = row.split('/').map(encodeURIComponent).join('/');
+    const ownerId =
+      owner === 'folded'
+        ? foldedId
+        : owner === 'unconfirmed'
+          ? '6'.repeat(32)
+          : ordinaryId;
+    const viewRowId = owner === 'contradictory' ? '7'.repeat(32) : rowId;
+    const plan = previewNotionZip(
+      archive({
+        [folded]: 'Name,State\nShot A,Red',
+        [ordinary]: 'Name,State\nShot A,Red',
+        'Board.html': '<p>Board</p><div id="' + ownerId + '">' +
+          '<table class="collection-content"><tr><th>Name</th><th>State</th></tr>' +
+          '<tr id="' + viewRowId + '"><td><a href="' + href + '">Shot A</a></td><td>Red</td></tr></table></div>',
+        [row]: '<p>Original row body</p>',
+      })
+    );
+    const record = plan.items.find((item) => item.path === row);
+    const board = JSON.stringify(plan.items.find((item) => item.path === 'Board.html')?.body);
+    expect(plan.items.filter((item) => item.kind === 'database')).toHaveLength(2);
+    expect(JSON.stringify(record?.body)).toContain('Original row body');
+    if (owner === 'unconfirmed' || owner === 'contradictory') {
+      expect(record?.kind).toBe('page');
+      expect(plan.linkedDatabaseViews).toBe(0);
+      expect(board).not.toContain(folded);
+      expect(board).not.toContain(ordinary);
+      expect(plan.warnings).toContain(
+        'An inline database view with unclear ownership was kept as an ordinary table.'
+      );
+    } else {
+      const correct = owner === 'folded' ? folded : ordinary;
+      const other = owner === 'folded' ? ordinary : folded;
+      expect(record).toMatchObject({ kind: 'record', parent: correct });
+      expect(plan.linkedDatabaseViews).toBe(1);
+      expect(board).toContain(correct);
+      expect(board).not.toContain(other);
+    }
+  }
+);
+
+it.each(['unconfirmed', 'folded'] as const)(
+  'does not claim an ID-less exact folder over a folded alias with %s ownership',
+  (owner) => {
+    const foldedId = '3'.repeat(32);
+    const rowId = '4'.repeat(32);
+    const folded = 'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
+    const direct = 'Cuts/Untitled/Shots.csv';
+    const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
+    const href = row.split('/').map(encodeURIComponent).join('/');
+    const ownerId = owner === 'folded' ? foldedId : '6'.repeat(32);
+    const plan = previewNotionZip(
+      archive({
+        [folded]: 'Name,State\nShot A,Red',
+        [direct]: 'Name,State\nShot A,Red',
+        'Board.html': '<p>Board</p><div id="' + ownerId + '">' +
+          '<table class="collection-content"><tr><th>Name</th><th>State</th></tr>' +
+          '<tr id="' + rowId + '"><td><a href="' + href + '">Shot A</a></td><td>Red</td></tr></table></div>',
+        [row]: '<p>Original row body</p>',
+      })
+    );
+    const record = plan.items.find((item) => item.path === row);
+    const board = JSON.stringify(plan.items.find((item) => item.path === 'Board.html')?.body);
+    expect(plan.items.filter((item) => item.kind === 'database')).toHaveLength(2);
+    expect(JSON.stringify(record?.body)).toContain('Original row body');
+    expect(board).not.toContain(direct);
+    if (owner === 'folded') {
+      expect(record).toMatchObject({ kind: 'record', parent: folded });
+      expect(plan.linkedDatabaseViews).toBe(1);
+      expect(board).toContain(folded);
+    } else {
+      expect(record?.kind).toBe('page');
+      expect(plan.linkedDatabaseViews).toBe(0);
+      expect(board).not.toContain(folded);
+    }
+  }
+);
