@@ -419,9 +419,13 @@ export async function harvestRows({
   return result;
 }
 
-// Decide, for one database, which CSV row each Notion row is. A row is only
-// bound when the comparable columns single it out in both directions: one
-// CSV row fits this Notion row, and no other Notion row fits that CSV row.
+// Decide, for one database, which CSV row each Notion row is. The text both
+// sides write the same way groups the candidates; a mark settles a group
+// when one candidate fits it and no other does. A group a mark cannot
+// settle is handed out in order, one CSV row per Notion row, so which of
+// those rows a body joins follows the order of the file. They are rows the
+// run has nothing left to tell apart, not rows that are alike: a column
+// the harvest did not keep may still differ between them.
 export function bindRows<Row extends { values: readonly string[] }>(
   rows: readonly NotionRow[],
   csvRows: readonly Row[],
