@@ -1240,8 +1240,13 @@ test('retains bodies when the owner or exact CSV row cannot be determined', asyn
           code: 'row-body-csv-row-unconfirmed',
           path: duplicatePage,
           databasePath: alphaPath,
+          reason: 'no-row-matched',
         },
-        { code: 'row-body-owner-unconfirmed', path: samePage },
+        {
+          code: 'row-body-owner-unconfirmed',
+          path: samePage,
+          reason: 'several-owners',
+        },
       ]);
       const view = attributes(fetch(alphaPath + '#table-view')!);
       assert(view.type === 'database_view');
@@ -1585,6 +1590,7 @@ test('compares a present empty cell without guessing values for malformed HTML r
                   code: 'row-body-csv-row-unconfirmed',
                   path: bodyPath,
                   databasePath: csv,
+                  reason: 'no-row-matched',
                 },
               ],
           label

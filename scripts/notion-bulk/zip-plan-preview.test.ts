@@ -48,6 +48,8 @@ test('reused ZIP checks can only produce a preview until a strict replan succeed
   const first = await cli('plan', '--reuse-zip-checks');
   assert.equal(first.phase, 'preview');
   assert.equal(first.requiresStrictPlan, true);
+  assert.equal(first.stages.outcome, 'new-plan');
+  assert.equal(first.stages.hash.taken, true);
   assert.match(await contents(), /AAA/);
 
   const receiptPath = join(output, 'zip-checks.json');
@@ -66,6 +68,9 @@ test('reused ZIP checks can only produce a preview until a strict replan succeed
   await withCheckpoint(output, async (db) => clearPlan(db));
   const preview = await cli('plan', '--reuse-zip-checks');
   assert.equal(preview.phase, 'preview');
+  assert.equal(preview.stages.hash.reused, true);
+  assert.equal(preview.stages.partsReused.count, 1);
+  assert.equal(preview.stages.partsKept.count, 0);
   assert.match(await contents(), /BBB/);
   assert.equal((await cli('status')).requiresStrictPlan, true);
   for (const action of ['apply', 'verify', 'sync', 'enrich', 'harvest'])
@@ -82,6 +87,12 @@ test('reused ZIP checks can only produce a preview until a strict replan succeed
   await writeFile(source, original);
   const verified = await cli('plan');
   assert.equal(verified.phase, 'planned');
+  assert.equal(verified.stages.outcome, 'strict-preview-replaced');
+  assert.equal(verified.stages.hash.taken, true);
+  assert.equal(verified.stages.partsReused.count, 0);
+  const returned = await cli('plan');
+  assert.equal(returned.stages.outcome, 'existing-plan-returned');
+  assert.equal(returned.rootId, verified.rootId);
   assert.notEqual(verified.rootId, preview.rootId);
   assert.match(await contents(), /AAA/);
   assert.doesNotMatch(await contents(), /BBB/);

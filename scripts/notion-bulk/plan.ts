@@ -205,6 +205,7 @@ export type PlanDifference = {
   source?: { path: string };
   setting?: string;
   message?: string;
+  reason?: RowBodyDifference['reason'];
 };
 
 export type PlanSummary = {
@@ -334,10 +335,11 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
       code: 'folder-parent-ambiguous',
       source: { path },
     })),
-    ...plan.rowBodyDifferences.map(({ code, path, databasePath }) => ({
+    ...plan.rowBodyDifferences.map(({ code, path, databasePath, reason }) => ({
       code,
       source: { path },
       ...(databasePath && { setting: databasePath }),
+      ...(reason && { reason }),
     })),
     ...plan.fieldFallbacks.map(({ path, name }) => ({
       code: 'zip-field-kept-as-text',

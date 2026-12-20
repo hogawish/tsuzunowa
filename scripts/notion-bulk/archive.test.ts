@@ -15,7 +15,7 @@ import test from 'node:test';
 
 import Zip from 'adm-zip';
 
-import { fingerprintZip, withArchive } from './archive';
+import { archiveTiming, fingerprintZip, withArchive } from './archive';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
 
@@ -267,4 +267,41 @@ test('a source or part that moved is checked again despite saved checks', async 
   const second = await fingerprintZip(path, undefined, work);
   assert.notEqual(second.sha256, first.source.sha256);
   assert.equal(second.sha256, (await fingerprintZip(path)).sha256);
+});
+
+test('archive timing distinguishes checks, extraction, and receipt reuse', async (t) => {
+  const work = await mkdtemp(join(tmpdir(), 'tsuzunowa-archive-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const path = await wrappedExport(work);
+  const source = await stat(path);
+  const first = archiveTiming();
+  await withArchive(path, work, limits, async () => 'read', true, first);
+  assert.equal(first.hash.taken, true);
+  assert.equal(first.hash.bytes, source.size);
+  assert.equal(first.open.entries, 1);
+  assert.equal(first.partsWritten.count, 1);
+  assert.equal(first.partsKept.count, 0);
+  assert.equal(first.partsReused.count, 0);
+
+  const reused = archiveTiming();
+  await withArchive(path, work, limits, async () => 'read', true, reused);
+  assert.equal(reused.hash.taken, false);
+  assert.equal(reused.hash.reused, true);
+  assert.equal(reused.hash.bytes, 0);
+  assert.equal(reused.partsKept.count, 0);
+  assert.equal(reused.partsReused.count, 1);
+  assert.equal(reused.partsReused.bytesAvoided, first.partsWritten.bytes);
+
+  const strict = archiveTiming();
+  await withArchive(path, work, limits, async () => 'read', false, strict);
+  assert.equal(strict.hash.taken, true);
+  assert.equal(strict.partsKept.count, 1);
+  assert.equal(strict.partsWritten.count, 0);
+  assert.equal(strict.partsKept.bytes, first.partsWritten.bytes);
+  assert.equal(strict.partsReused.count, 0);
+
+  const given = archiveTiming();
+  await withArchive(await fingerprintZip(path), work, limits, async () => '', false, given);
+  assert.equal(given.hash.taken, false);
+  assert.equal(given.hash.ms, 0);
 });
