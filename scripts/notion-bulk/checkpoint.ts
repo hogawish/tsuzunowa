@@ -271,6 +271,10 @@ export function requireCompletedPlan(db: DatabaseSync) {
     throw new Error(
       'Plan with harvest is incomplete. Resume plan --harvest with the same ZIP, configuration and output.'
     );
+  if (meta(db, 'unverifiedZipPlan'))
+    throw new Error(
+      'The ZIP plan reused integrity checks and is preview-only. Run plan without --reuse-zip-checks before applying or preparing repairs.'
+    );
 }
 
 export function meta<T>(db: DatabaseSync, name: string): T | undefined {

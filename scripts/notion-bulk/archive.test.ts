@@ -15,7 +15,7 @@ import test from 'node:test';
 
 import Zip from 'adm-zip';
 
-import { fingerprintZip, withArchive } from './archive';
+import { archiveTiming, fingerprintZip, withArchive } from './archive';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
 
@@ -40,15 +40,22 @@ const wrappedExport = async (
 
 const read = (
   path: string | Awaited<ReturnType<typeof fingerprintZip>>,
-  work: string
+  work: string,
+  reuseChecks = false
 ) =>
-  withArchive(path, work, limits, async (files) => {
-    const file = files.get('page.html');
-    assert.ok(file, 'the wrapped page should be readable');
-    const chunks: Buffer[] = [];
-    for await (const chunk of await file.stream()) chunks.push(chunk);
-    return Buffer.concat(chunks).toString('utf8');
-  });
+  withArchive(
+    path,
+    work,
+    limits,
+    async (files) => {
+      const file = files.get('page.html');
+      assert.ok(file, 'the wrapped page should be readable');
+      const chunks: Buffer[] = [];
+      for await (const chunk of await file.stream()) chunks.push(chunk);
+      return Buffer.concat(chunks).toString('utf8');
+    },
+    reuseChecks
+  );
 
 async function cachedPart(path: string, work: string) {
   const source = await fingerprintZip(path);
@@ -189,4 +196,112 @@ test('an archive changed after its fingerprint was computed is rejected', async 
 
   await assert.rejects(read(source, work), /The ZIP changed/);
   assert.equal(await read(path, work), '<p>BBB</p>');
+});
+
+test('saved checks are not taken again, and are only saved when asked for', async (t) => {
+  const work = await mkdtemp(join(tmpdir(), 'tsuzunowa-archive-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const path = await wrappedExport(work, '<p>AAA</p>');
+  const checks = join(work, 'zip-checks.json');
+
+  // A plain run leaves nothing behind to trust.
+  assert.equal(await read(path, work), '<p>AAA</p>');
+  assert.equal(
+    await readFile(checks, 'utf8').catch(() => undefined),
+    undefined
+  );
+
+  assert.equal(await read(path, work, true), '<p>AAA</p>');
+  const saved = JSON.parse(await readFile(checks, 'utf8')) as {
+    source: { path: string; sha256: string };
+    parts: Record<string, { crc32: number }>;
+  };
+  assert.equal(saved.source.path, path);
+  assert.equal(saved.source.sha256, (await fingerprintZip(path)).sha256);
+  assert.equal(Object.keys(saved.parts).length, 1);
+
+  // What the saved checks buy, and what they cost: the part is taken on
+  // the file system's word, so bytes swapped underneath it are read as
+  // they are. Without the checks the same part is read and rejected.
+  const part = await cachedPart(path, work);
+  const original = await readFile(part);
+  const replacement = innerZip('<p>BBB</p>');
+  assert.equal(replacement.length, original.length);
+  await writeFile(part, replacement);
+  const swapped = await stat(part);
+  const name = Object.keys(saved.parts)[0]!;
+  saved.parts[name] = {
+    ...saved.parts[name]!,
+    size: swapped.size,
+    mtimeMs: swapped.mtimeMs,
+    ctimeMs: swapped.ctimeMs,
+    ino: swapped.ino,
+    dev: swapped.dev,
+  };
+  await writeFile(checks, JSON.stringify(saved));
+
+  assert.equal(await read(path, work, true), '<p>BBB</p>');
+  assert.equal(await read(path, work), '<p>AAA</p>');
+});
+
+test('a source or part that moved is checked again despite saved checks', async (t) => {
+  const work = await mkdtemp(join(tmpdir(), 'tsuzunowa-archive-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const path = await wrappedExport(work, '<p>AAA</p>');
+  const checks = join(work, 'zip-checks.json');
+
+  assert.equal(await read(path, work, true), '<p>AAA</p>');
+  const first = JSON.parse(await readFile(checks, 'utf8')) as {
+    source: { sha256: string };
+  };
+  const part = await cachedPart(path, work);
+
+  // A part of the wrong length is written out again, saved checks or not.
+  const whole = (await stat(part)).size;
+  await truncate(part, whole - 10);
+  assert.equal(await read(path, work, true), '<p>AAA</p>');
+  assert.equal((await stat(part)).size, whole);
+
+  // A source of a different size is hashed again.
+  await writeFile(path, Buffer.concat([await readFile(path), Buffer.of(0)]));
+  const second = await fingerprintZip(path, undefined, work);
+  assert.notEqual(second.sha256, first.source.sha256);
+  assert.equal(second.sha256, (await fingerprintZip(path)).sha256);
+});
+
+test('archive timing distinguishes checks, extraction, and receipt reuse', async (t) => {
+  const work = await mkdtemp(join(tmpdir(), 'tsuzunowa-archive-'));
+  t.after(() => rm(work, { recursive: true, force: true }));
+  const path = await wrappedExport(work);
+  const source = await stat(path);
+  const first = archiveTiming();
+  await withArchive(path, work, limits, async () => 'read', true, first);
+  assert.equal(first.hash.taken, true);
+  assert.equal(first.hash.bytes, source.size);
+  assert.equal(first.open.entries, 1);
+  assert.equal(first.partsWritten.count, 1);
+  assert.equal(first.partsKept.count, 0);
+  assert.equal(first.partsReused.count, 0);
+
+  const reused = archiveTiming();
+  await withArchive(path, work, limits, async () => 'read', true, reused);
+  assert.equal(reused.hash.taken, false);
+  assert.equal(reused.hash.reused, true);
+  assert.equal(reused.hash.bytes, 0);
+  assert.equal(reused.partsKept.count, 0);
+  assert.equal(reused.partsReused.count, 1);
+  assert.equal(reused.partsReused.bytesAvoided, first.partsWritten.bytes);
+
+  const strict = archiveTiming();
+  await withArchive(path, work, limits, async () => 'read', false, strict);
+  assert.equal(strict.hash.taken, true);
+  assert.equal(strict.partsKept.count, 1);
+  assert.equal(strict.partsWritten.count, 0);
+  assert.equal(strict.partsKept.bytes, first.partsWritten.bytes);
+  assert.equal(strict.partsReused.count, 0);
+
+  const given = archiveTiming();
+  await withArchive(await fingerprintZip(path), work, limits, async () => '', false, given);
+  assert.equal(given.hash.taken, false);
+  assert.equal(given.hash.ms, 0);
 });
