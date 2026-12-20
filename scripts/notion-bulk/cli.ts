@@ -104,8 +104,8 @@ const configSchema = z.strictObject({
   overlapZipHash: z
     .strictObject({
       isolatedTarget: targetSchema,
-      confirmIsolated: z.literal(true),
-      acceptPartialNodes: z.literal(true),
+      confirmIsolated: z.boolean().default(false),
+      acceptPartialNodes: z.boolean().default(false),
     })
     .optional(),
   batchSize: z.number().int().min(1).max(100).default(25),
@@ -214,6 +214,11 @@ async function main() {
     assert(
       config.overlapZipHash,
       '--overlap-zip-hash requires explicit overlapZipHash approval for an isolated test target.'
+    );
+    assert(
+      config.overlapZipHash.confirmIsolated === true &&
+        config.overlapZipHash.acceptPartialNodes === true,
+      '--overlap-zip-hash requires confirmIsolated and acceptPartialNodes to both be true.'
     );
     assert.deepEqual(
       config.overlapZipHash.isolatedTarget,
