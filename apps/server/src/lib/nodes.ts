@@ -45,6 +45,10 @@ import { canCreateSpace } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { canSyncRoot } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
+import {
+  nodeTiming,
+  nodeTimingEnabled,
+} from '@colanode/server/lib/node-create-timing';
 import { storage } from '@colanode/server/lib/storage';
 import { jobService } from '@colanode/server/services/job-service';
 import { WorkspaceContext } from '@colanode/server/types/api';
@@ -405,14 +409,19 @@ export const createNodeFromMutation = async (
   workspace: WorkspaceContext,
   mutation: CreateNodeMutationData
 ): Promise<MutationStatus> => {
+  const lap = nodeTimingEnabled ? nodeTiming.getStore()?.laps() : undefined;
   const existingNode = await fetchNode(mutation.nodeId);
+  lap?.('existing');
   if (existingNode) {
     return MutationStatus.OK;
   }
 
   const ydoc = new YDoc(mutation.data);
   const attributes = ydoc.getObject<NodeAttributes>();
-  if (!(await canWriteNodeAttributes(workspace.id, attributes))) {
+  lap?.('decode');
+  const allowed = await canWriteNodeAttributes(workspace.id, attributes);
+  lap?.('writePolicy');
+  if (!allowed) {
     return MutationStatus.FORBIDDEN;
   }
   const model = getNodeModel(attributes.type);
@@ -424,6 +433,7 @@ export const createNodeFromMutation = async (
   }
 
   const tree = parentId ? await fetchNodeTree(parentId) : [];
+  lap?.('ancestors');
   const canCreateNodeContext: CanCreateNodeContext = {
     user: {
       id: workspace.user.id,
@@ -453,13 +463,17 @@ export const createNodeFromMutation = async (
   }));
 
   try {
+    lap?.('authorize');
     const result = await database.transaction().execute(async (trx) => {
+      lap?.('transactionStart');
       if (
         attributes.type === 'space' &&
         !(await canCreateSpace(workspace, trx))
       ) {
         return null;
       }
+      const data = ydoc.getState();
+      lap?.('encode');
       const createdNodeUpdate = await trx
         .insertInto('node_updates')
         .returningAll()
@@ -468,12 +482,13 @@ export const createNodeFromMutation = async (
           node_id: mutation.nodeId,
           root_id: rootId,
           workspace_id: workspace.id,
-          data: ydoc.getState(),
+          data,
           created_at: new Date(mutation.createdAt),
           created_by: workspace.user.id,
         })
         .executeTakeFirst();
 
+      lap?.('insertUpdate');
       if (!createdNodeUpdate) {
         throw new Error('Failed to create node update');
       }
@@ -492,6 +507,7 @@ export const createNodeFromMutation = async (
         })
         .executeTakeFirst();
 
+      lap?.('insertNode');
       if (!createdNode) {
         throw new Error('Failed to create node');
       }
@@ -509,6 +525,7 @@ export const createNodeFromMutation = async (
       return { createdCollaborations };
     });
 
+    lap?.('transactionEnd');
     if (!result) return MutationStatus.FORBIDDEN;
     const { createdCollaborations } = result;
 
@@ -528,6 +545,7 @@ export const createNodeFromMutation = async (
       });
     }
 
+    lap?.('publish');
     return MutationStatus.CREATED;
   } catch (error) {
     logger.error(error, `Failed to create node transaction`);

@@ -4,7 +4,6 @@ import {
   Kysely,
   Migration,
   Migrator,
-  PostgresDialect,
   UpdateResult,
 } from 'kysely';
 import pg from 'pg';
@@ -13,6 +12,7 @@ import { databaseMigrations } from '@colanode/server/data/migrations';
 import { DatabaseSchema } from '@colanode/server/data/schema';
 import { config } from '@colanode/server/lib/config';
 import { createLogger } from '@colanode/server/lib/logger';
+import { nodeCreateDialect } from '@colanode/server/lib/node-create-timing';
 
 const logger = createLogger('server:database');
 
@@ -33,7 +33,7 @@ const postgresOptions = {
       : undefined,
 };
 
-const dialect = new PostgresDialect({ pool: new pg.Pool(postgresOptions) });
+const dialect = nodeCreateDialect({ pool: new pg.Pool(postgresOptions) });
 
 // File operations can wait for storage or a client stream. Keep their locks
 // off the ordinary query pool so finalizing uploads cannot exhaust it.
