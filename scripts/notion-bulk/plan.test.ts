@@ -2527,7 +2527,25 @@ test('a folded source database ID is not shadowed by an outer folder database ID
 
 test('a table with a possible existing source and no ownership evidence stays a table', async () => {
   const csv = csvFile('Books', 'a'.repeat(32));
-  for (const rows of [[], [{ id: 'b'.repeat(32), cells: ['Dune', '1965'] }]]) {
+  for (const rows of [
+    [],
+    [{ id: 'b'.repeat(32), cells: ['Dune', '1965'] }],
+    [
+      {
+        id: 'b'.repeat(32),
+        cells: [
+          '<a href="https://app.notion.com/p/' + 'b'.repeat(32) + '">Dune</a>',
+          '1965',
+        ],
+      },
+    ],
+    [
+      {
+        id: 'b'.repeat(32),
+        cells: ['<a href="https://example.com/books">Dune</a>', '1965'],
+      },
+    ],
+  ]) {
     await planZipRows(
       {
         [csv]: 'Name,Year\nDune,1965',
@@ -2546,24 +2564,39 @@ test('a known missing source is restored even when an unrelated CSV has identica
   const owner = 'a'.repeat(32);
   const row = 'b'.repeat(32);
   const unrelated = csvFile('Another database', 'c'.repeat(32));
-  await planZipRows(
-    {
-      [unrelated]: 'Name,Year\nOther,2000',
-      'Shelf.html': shelf(
-        ['Name', 'Year'],
-        [{ id: row, cells: ['Dune', '1965'] }]
-      ),
-    },
-    (summary, fetch, body) => {
-      assert.equal(summary.databases, 2);
-      const restored = fetch('Shelf.html#inline-db-0')!;
-      assert.equal(attributes(restored).type, 'database');
-      assert(body(fetch('Shelf.html')!).includes(restored.id));
-      assert(!body(fetch('Shelf.html')!).includes(fetch(unrelated)!.id));
-    },
-    false,
-    new Map([[row, { parent: owner, kind: 'database' }]])
-  );
+  for (const api of [true, false]) {
+    await planZipRows(
+      {
+        [unrelated]: 'Name,Year\nOther,2000',
+        'Shelf.html': shelf(
+          ['Name', 'Year'],
+          [
+            {
+              id: row,
+              cells: [
+                api
+                  ? 'Dune'
+                  : rowLink(
+                      'Books ' + owner + '/' + rowFile('Dune', row),
+                      'Dune'
+                    ),
+                '1965',
+              ],
+            },
+          ]
+        ),
+      },
+      (summary, fetch, body) => {
+        assert.equal(summary.databases, 2);
+        const restored = fetch('Shelf.html#inline-db-0')!;
+        assert.equal(attributes(restored).type, 'database');
+        assert(body(fetch('Shelf.html')!).includes(restored.id));
+        assert(!body(fetch('Shelf.html')!).includes(fetch(unrelated)!.id));
+      },
+      false,
+      api ? new Map([[row, { parent: owner, kind: 'database' }]]) : undefined
+    );
+  }
 });
 
 test('an HTML-only database is restored before its linked views in either entry order', async () => {

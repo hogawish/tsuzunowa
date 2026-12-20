@@ -919,6 +919,8 @@ export type LinkedDatabaseOwner<T> = {
   traced: number;
   /** Rows whose confirmed link reached a database. */
   resolved: number;
+  /** All rows identify the same source ID, but the archive has no such DB. */
+  missingSourceId?: string;
 };
 
 // Only the folder a row page sits in directly. An ancestor further up owns
@@ -977,6 +979,7 @@ export function linkedDatabaseOwner<
   // belongs to when its body was assigned.
   const confirmed = new Set<string>();
   const confirmedRows = new Set<CollectionRow>();
+  const absentSourceIds = new Map<CollectionRow, string>();
   for (const row of rows) {
     const assigned = references?.get(row);
     const parent = assigned ? items.get(assigned)?.parent : undefined;
@@ -1053,7 +1056,11 @@ export function linkedDatabaseOwner<
       ambiguous = true;
       continue;
     }
-    if (found.owner?.kind !== 'database') continue;
+    if (found.owner?.kind !== 'database') {
+      if (known && !found.owner && archiveOwners && !archiveOwners.has(known))
+        absentSourceIds.set(row, known);
+      continue;
+    }
     if (!body && (found.match !== 'exact' || !known)) {
       ambiguous = true;
       continue;
@@ -1080,7 +1087,14 @@ export function linkedDatabaseOwner<
     return { kind: 'conflict', ...counted };
   if (conflict) return { kind: 'conflict', ...counted };
   if (ambiguous) return { kind: 'ambiguous', ...counted };
-  if (database?.kind !== 'database') return { kind: 'untraced', ...counted };
+  if (database?.kind !== 'database') {
+    const missingIds = new Set(absentSourceIds.values());
+    const missingSourceId =
+      absentSourceIds.size === rows.length && missingIds.size === 1
+        ? [...missingIds][0]
+        : undefined;
+    return { kind: 'untraced', ...counted, missingSourceId };
+  }
   if (
     (!declared && confirmedRows.size !== rows.length) ||
     (confirmedRows.size > 0 &&

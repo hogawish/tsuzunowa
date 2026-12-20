@@ -864,9 +864,6 @@ async function planWithDocument(
       // other database can show.
       let keepTable = false;
       if (!viewed) {
-        const hasRowLink = table.rows
-          .slice(1)
-          .some((row) => row.evidence?.some((cell) => cell.href));
         const apiSourceIds = table.rows.slice(1).map((row) => {
           if (!row.notionId) return undefined;
           const parent = notionParents?.get(row.notionId);
@@ -876,12 +873,12 @@ async function planWithDocument(
         });
         const firstApiSource = apiSourceIds[0];
         const missingSource =
-          !!firstApiSource &&
-          apiSourceIds.every((id) => id === firstApiSource) &&
-          !archiveDbById.has(firstApiSource);
+          !!owner.missingSourceId ||
+          (!!firstApiSource &&
+            apiSourceIds.every((id) => id === firstApiSource) &&
+            !archiveDbById.has(firstApiSource));
         const headings = table.rows[0]?.values ?? [];
         const possibleExisting =
-          !hasRowLink &&
           !missingSource &&
           !ownStandalone(item) &&
           [...knownDatabases].some(
