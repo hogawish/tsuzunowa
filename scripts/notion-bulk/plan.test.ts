@@ -2134,3 +2134,49 @@ test('keeps record bodies in ID-bearing folders beside an _all CSV', async () =>
     }
   );
 });
+
+test('a node carries the Notion page it was made from, and what the import could not settle', async () => {
+  const top = exported('Top', '1');
+  const loose = exported('Nowhere/Adrift', '2');
+  await planZipRows(
+    {
+      [top]: page('top'),
+      [loose]: page('unmatched'),
+    },
+    (summary, fetch) => {
+      // The identifier the archive path carries, and a way back to the page.
+      assert.deepEqual(attributes(fetch(top)!).metadata, {
+        'notion.id': '1'.repeat(32),
+        'notion.url': 'https://www.notion.so/' + '1'.repeat(32),
+      });
+
+      // A page the import could not place says so, on the page itself.
+      assert(summary.unresolvedParents.includes(loose));
+      assert.deepEqual(attributes(fetch(loose)!).metadata, {
+        'notion.id': '2'.repeat(32),
+        'notion.url': 'https://www.notion.so/' + '2'.repeat(32),
+        'import.reservation': 'parent-unresolved',
+      });
+      assert.equal(summary.reservedNodes, 1);
+
+      // The pages the import made itself came from no Notion page.
+      assert.equal(attributes(fetch('#root')!).metadata, undefined);
+      assert.equal(
+        attributes(fetch('#unresolved-parents')!).metadata,
+        undefined
+      );
+    }
+  );
+});
+
+test('a database and the view made for it are told apart by what they came from', async () => {
+  const db = exported('Tasks', '3', 'csv');
+  await planZipRows({ [db]: 'Name,State\nTask,Open' }, (_summary, fetch) => {
+    assert.equal(
+      attributes(fetch(db)!).metadata?.['notion.id'],
+      '3'.repeat(32)
+    );
+    // The view is this application's own, not a page anyone exported.
+    assert.equal(attributes(fetch(db + '#table-view')!).metadata, undefined);
+  });
+});
