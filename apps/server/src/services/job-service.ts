@@ -91,6 +91,15 @@ class JobService {
     await this.initDocumentUpdatesMergeRecurringJob();
     await this.initCleanupRecurringJob();
     await this.jobQueue?.upsertJobScheduler(
+      'notion.sync.scan',
+      { every: 30000 },
+      {
+        name: 'notion.sync.scan',
+        data: { type: 'notion.sync.scan' } satisfies JobInput,
+        opts: { removeOnFail: 20 },
+      }
+    );
+    await this.jobQueue?.upsertJobScheduler(
       'body.search.refresh',
       { every: 2000 },
       {

@@ -518,13 +518,40 @@ export interface DatabaseSchema {
     enabled: boolean;
     updated_at: ColumnType<Date, Date | undefined, Date>;
   };
+  notion_sync_settings: {
+    workspace_id: string;
+    enabled: boolean;
+    interval_seconds: number;
+  };
+  notion_sync_targets: {
+    database_id: string;
+    workspace_id: string;
+    connection_id: string;
+    actor_id: string;
+    source_database_id: string;
+    data_source_id: string;
+    parent_id: string;
+    config: JSONColumnType<Record<string, unknown>>;
+    policy: 'inherit' | 'on' | 'off';
+    version: number;
+    baseline_complete: boolean;
+    cursor: string | null;
+    active_run_id: string | null;
+    next_at: ColumnType<Date, Date | undefined, Date>;
+  };
+  notion_sync_rows: {
+    database_id: string;
+    source_id: string;
+    destination_id: string;
+    data: JSONColumnType<Record<string, unknown> | null>;
+  };
   notion_migration_runs: {
     id: string;
     workspace_id: string;
     database_id: string;
     connection_id: string | null;
     actor_id: string;
-    kind: 'zip' | 'enrich';
+    kind: 'zip' | 'enrich' | 'sync';
     status: string;
     phase: string;
     config: JSONColumnType<Record<string, unknown>>;

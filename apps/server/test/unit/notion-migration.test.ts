@@ -18,6 +18,7 @@ import { createNodesTable } from '@colanode/server/data/migrations/00005-create-
 import { createNodeUpdatesTable } from '@colanode/server/data/migrations/00006-create-node-updates-table';
 import { createNodePathsTable } from '@colanode/server/data/migrations/00010-create-node-paths-table';
 import { createNotionMigrations } from '@colanode/server/data/migrations/00045-create-notion-migrations';
+import { createNotionSync } from '@colanode/server/data/migrations/00053-create-notion-sync';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 import { db, pg } from '../helpers/notion-database';
@@ -69,6 +70,8 @@ vi.mock('@colanode/server/lib/groups', () => ({
 const { notionMigrationRoutes } =
   await import('@colanode/server/api/client/routes/workspaces/notion-migrations');
 const migration = await import('@colanode/server/lib/notion-migrations');
+const sync = await import('@colanode/server/lib/notion-sync');
+const syncTargets = await import('@colanode/server/lib/notion-sync-targets');
 const nodes = await import('@colanode/server/lib/nodes');
 const { encryptNotionToken, decryptNotionToken, matchKey } =
   await import('@colanode/server/lib/notion-migration-plan');
@@ -93,6 +96,13 @@ let loseWriteReply = false;
 let revokeOnRowRead = false;
 let loseLeaseOnRowRead = false;
 let unsupportedFilter = false;
+let keyValue = 'KEY-1';
+let queryIncomplete = false;
+let sourceOffline = false;
+let stopConnectionOnQuery = false;
+let hideRichText = false;
+let sourceTitle: string | null = null;
+let extraFormula = false;
 const connectionId = generateId(IdType.Job);
 const app = Fastify();
 app.setSerializerCompiler(serializerCompiler);
@@ -123,7 +133,15 @@ const sourceDatabase = () => ({
   object: 'data_source',
   id: sourceId,
   parent: { database_id: sourceDb },
-  properties: propertyDefinitions,
+  properties: {
+    ...propertyDefinitions,
+    ...(sourceTitle !== null && {
+      Title: { id: 'title', name: 'Task', type: 'title' },
+    }),
+    ...(extraFormula && {
+      Computed: { id: 'computed', name: 'Computed', type: 'formula' },
+    }),
+  },
 });
 const row = (id = sourceRow) => ({
   object: 'page',
@@ -131,7 +149,18 @@ const row = (id = sourceRow) => ({
   last_edited_time: edited,
   parent: { data_source_id: sourceId },
   properties: {
-    Key: { id: 'key', type: 'rich_text', rich_text: [{ plain_text: 'KEY-1' }] },
+    ...(sourceTitle !== null && {
+      Title: {
+        id: 'title',
+        type: 'title',
+        title: [{ plain_text: sourceTitle }],
+      },
+    }),
+    Key: {
+      id: 'key',
+      type: 'rich_text',
+      ...(!hideRichText && { rich_text: [{ plain_text: keyValue }] }),
+    },
     Status: {
       id: 'status',
       type: 'status',
@@ -162,6 +191,11 @@ const view = () => ({
 });
 const api = vi.fn(async (url: string | URL | Request) => {
   const path = new URL(String(url)).pathname;
+  if (sourceOffline && path.startsWith('/v1/data_sources/'))
+    return new Response(
+      'private upstream response fixture-token member@example.test',
+      { status: 403 }
+    );
   let result: Record<string, unknown>;
   if (path === '/v1/users/me') result = { id: 'bot', type: 'bot' };
   else if (path === '/v1/databases/' + sourceDb)
@@ -170,12 +204,19 @@ const api = vi.fn(async (url: string | URL | Request) => {
       data_sources: [{ id: sourceId, name: 'Test source' }],
     };
   else if (path === '/v1/data_sources/' + sourceId) result = sourceDatabase();
-  else if (path === '/v1/data_sources/' + sourceId + '/query')
+  else if (path === '/v1/data_sources/' + sourceId + '/query') {
+    if (stopConnectionOnQuery)
+      await db
+        .updateTable('notion_connections')
+        .set({ enabled: false })
+        .where('id', '=', connectionId)
+        .execute();
     result = {
       results: duplicate ? [row(), row('f'.repeat(32))] : [row()],
       has_more: false,
+      ...(queryIncomplete && { request_status: { type: 'incomplete' } }),
     };
-  else if (path === '/v1/views')
+  } else if (path === '/v1/views')
     result = { results: [{ id: sourceView }], has_more: false };
   else if (path === '/v1/views/' + sourceView) result = view();
   else if (path === '/v1/pages/' + sourceRow) {
@@ -205,6 +246,7 @@ beforeAll(async () => {
   await createNodeUpdatesTable.up!(db);
   await createNodePathsTable.up!(db);
   await createNotionMigrations.up!(db);
+  await createNotionSync.up!(db);
   await db
     .insertInto('workspaces')
     .values({
@@ -302,6 +344,13 @@ afterAll(async () => {
   vi.unstubAllGlobals();
 });
 beforeEach(async () => {
+  keyValue = 'KEY-1';
+  queryIncomplete = false;
+  sourceOffline = false;
+  stopConnectionOnQuery = false;
+  hideRichText = false;
+  sourceTitle = null;
+  extraFormula = false;
   mocks.lostLease = false;
   loseLeaseOnRowRead = false;
   unsupportedFilter = false;
@@ -312,6 +361,8 @@ beforeEach(async () => {
   edited = '2026-12-15T00:00:00.000Z';
   vi.stubGlobal('fetch', api);
   api.mockClear();
+  await db.deleteFrom('notion_sync_targets').execute();
+  await db.deleteFrom('notion_sync_settings').execute();
   await db.deleteFrom('notion_migration_runs').execute();
   await db
     .updateTable('notion_connections')
@@ -356,6 +407,506 @@ beforeEach(async () => {
         : null,
   });
   await db.deleteFrom('nodes').where('type', '=', 'database_view').execute();
+});
+
+async function syncedFixture() {
+  sourceTitle = 'Notion baseline title';
+  const run = await preview();
+  await app.inject({
+    method: 'POST',
+    url: base + '/runs/' + run.id + '/apply',
+    payload: { planHash: run.plan_hash },
+  });
+  await migration.executeNotionMigration(run.id);
+  const linked = await app.inject({
+    method: 'POST',
+    url: base + '/sync/link',
+    payload: { runId: run.id, confirmBaselineOnly: true },
+  });
+  expect(linked.statusCode, linked.body).toBe(200);
+  const target = await syncTargets.loadSyncTarget(databaseId);
+  await sync.executeNotionSync(target.active_run_id!);
+  expect((await syncTargets.loadSyncTarget(databaseId)).baseline_complete).toBe(
+    true
+  );
+  return target;
+}
+async function syncRecord() {
+  const attrs = (await nodes.fetchNode(recordId))!.attributes;
+  if (attrs.type !== 'record') throw Error('Not a record');
+  return attrs;
+}
+async function nextSync(dryRun = false) {
+  const r = await app.inject({
+    method: 'POST',
+    url: base + '/sync/' + databaseId + '/run',
+    payload: { dryRun },
+  });
+  expect(r.statusCode, r.body).toBe(200);
+  const id = r.json().runId as string;
+  await sync.executeNotionSync(id);
+  return migration.loadRun(id);
+}
+it('adopts verified row mappings without writes, previews changes, then applies manual sync with auto OFF', async () => {
+  const before = await syncRecord();
+  await syncedFixture();
+  const baseline = await syncTargets.loadSyncTarget(databaseId);
+  expect(baseline.policy).toBe('off');
+  const savedBaseline = await db
+    .selectFrom('notion_sync_rows')
+    .select('data')
+    .where('database_id', '=', databaseId)
+    .executeTakeFirstOrThrow();
+  expect(JSON.stringify(savedBaseline.data)).not.toContain('KEY-1');
+  expect(JSON.stringify(savedBaseline.data)).not.toContain(
+    'Notion baseline title'
+  );
+  expect(JSON.stringify(savedBaseline.data)).not.toContain(memberEmail);
+  expect((await syncRecord()).fields[keyField]).toEqual(
+    before.fields[keyField]
+  );
+  expect(await syncTargets.requestSync(databaseId)).toBeNull();
+  keyValue = 'KEY-2';
+  sourceTitle = 'Updated in Notion';
+  edited = new Date().toISOString();
+  const previewRun = await nextSync(true);
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-1',
+  });
+  expect((await syncTargets.loadSyncTarget(databaseId)).cursor).toBe(
+    baseline.cursor
+  );
+  const planned = await migration
+    .migrationEntries(previewRun.id)
+    .selectAll()
+    .where('kind', '=', 'operation')
+    .execute();
+  expect(planned.map((x) => x.state)).toEqual(['planned']);
+  const applied = await nextSync();
+  expect(applied.status).toBe('completed');
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-2',
+  });
+  expect((await syncRecord()).fields[ownerField]).toEqual({
+    type: 'text',
+    value: 'original text',
+  });
+  expect((await syncRecord()).name).toBe('Updated in Notion');
+  const report = await app.inject({
+    url: base + '/runs/' + applied.id + '/report',
+  });
+  expect(report.json()).toMatchObject({
+    mode: 'api',
+    phase: 'sync',
+    status: 'verified',
+    counts: { records: 1 },
+  });
+  expect(report.body).not.toContain('fixture-token');
+  expect(report.body).not.toContain(memberEmail);
+  const again = await nextSync();
+  expect(
+    await migration
+      .migrationEntries(again.id)
+      .selectAll()
+      .where('kind', '=', 'operation')
+      .execute()
+  ).toHaveLength(0);
+});
+
+it('preserves a local edit, reports a conflict and retains the source window for later repair', async () => {
+  await syncedFixture();
+  const cursor = (await syncTargets.loadSyncTarget(databaseId)).cursor;
+  await nodes.updateNode({
+    workspaceId,
+    userId: actorId,
+    nodeId: recordId,
+    updater: (r) =>
+      r.type === 'record'
+        ? {
+            ...r,
+            fields: {
+              ...r.fields,
+              [keyField]: { type: 'text', value: 'LOCAL' },
+            },
+          }
+        : null,
+  });
+  keyValue = 'KEY-2';
+  edited = new Date().toISOString();
+  const result = await nextSync();
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'LOCAL',
+  });
+  expect((await syncTargets.loadSyncTarget(databaseId)).cursor).toBe(cursor);
+  expect(
+    (
+      await migration
+        .migrationEntries(result.id)
+        .select('data')
+        .where('kind', '=', 'difference')
+        .execute()
+    ).some((x) => x.data.code === 'sync-destination-changed')
+  ).toBe(true);
+  // A human can resolve a conflict to the source value; the next scan confirms
+  // it without an automatic overwrite or a second Notion edit.
+  await nodes.updateNode({
+    workspaceId,
+    userId: actorId,
+    nodeId: recordId,
+    updater: (r) =>
+      r.type === 'record'
+        ? {
+            ...r,
+            fields: {
+              ...r.fields,
+              [keyField]: { type: 'text', value: 'KEY-2' },
+            },
+          }
+        : null,
+  });
+  const repaired = await nextSync();
+  expect(
+    await migration
+      .migrationEntries(repaired.id)
+      .selectAll()
+      .where('kind', '=', 'difference')
+      .execute()
+  ).toHaveLength(0);
+  expect((await syncTargets.loadSyncTarget(databaseId)).cursor).not.toBe(
+    cursor
+  );
+});
+
+it('coalesces manual and automatic requests, respects workspace stop and validates interval bounds', async () => {
+  await syncedFixture();
+  const policy = await app.inject({
+    method: 'PATCH',
+    url: base + '/sync/' + databaseId,
+    payload: { policy: 'inherit' },
+  });
+  expect(policy.statusCode).toBe(200);
+  const id = await syncTargets.requestSync(databaseId);
+  expect(id).toBeTruthy();
+  expect(await syncTargets.requestSync(databaseId, actorId)).toBe(id);
+  await sync.executeNotionSync(id!);
+  const invalid = await app.inject({
+    method: 'PUT',
+    url: base + '/sync/settings',
+    payload: { enabled: true, intervalSeconds: 1 },
+  });
+  expect(invalid.statusCode).toBe(400);
+  role = 'collaborator';
+  expect(
+    (
+      await app.inject({
+        method: 'PUT',
+        url: base + '/sync/settings',
+        payload: { enabled: false, intervalSeconds: 60 },
+      })
+    ).statusCode
+  ).toBe(403);
+  role = 'owner';
+  expect(
+    (
+      await app.inject({
+        method: 'PUT',
+        url: base + '/sync/settings',
+        payload: { enabled: false, intervalSeconds: 600 },
+      })
+    ).statusCode
+  ).toBe(200);
+  expect(await syncTargets.requestSync(databaseId)).toBeNull();
+  expect((await nextSync()).status).toBe('completed');
+});
+
+it('pauses on source failure and resumes the same run without exposing the upstream response', async () => {
+  await syncedFixture();
+  keyValue = 'KEY-2';
+  edited = new Date().toISOString();
+  sourceOffline = true;
+  const failed = await nextSync();
+  expect(failed.status).toBe('paused');
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-1',
+  });
+  expect(failed.error).not.toContain('fixture-token');
+  sourceOffline = false;
+  const resumed = await nextSync();
+  expect(resumed.id).toBe(failed.id);
+  expect(resumed.status).toBe('completed');
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-2',
+  });
+});
+
+it('holds an incomplete large query even when has_more is false, with no writes or cursor advance', async () => {
+  await syncedFixture();
+  const cursor = (await syncTargets.loadSyncTarget(databaseId)).cursor;
+  keyValue = 'KEY-2';
+  edited = new Date().toISOString();
+  queryIncomplete = true;
+  const failed = await nextSync();
+  expect(failed.status).toBe('paused');
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-1',
+  });
+  expect((await syncTargets.loadSyncTarget(databaseId)).cursor).toBe(cursor);
+  expect(
+    (
+      await migration
+        .migrationEntries(failed.id)
+        .select('data')
+        .where('kind', '=', 'difference')
+        .execute()
+    ).some((x) => x.data.code === 'sync-source-incomplete')
+  ).toBe(true);
+});
+
+it('rechecks a stopped connection and destination ACL before updating any row', async () => {
+  await syncedFixture();
+  keyValue = 'KEY-2';
+  edited = new Date().toISOString();
+  stopConnectionOnQuery = true;
+  const stopped = await nextSync();
+  expect(stopped.status).toBe('paused');
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-1',
+  });
+  stopConnectionOnQuery = false;
+  await db
+    .updateTable('notion_connections')
+    .set({ enabled: true })
+    .where('id', '=', connectionId)
+    .execute();
+  revokeOnRowRead = true;
+  const revoked = await nextSync();
+  expect(revoked.status).toBe('paused');
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-1',
+  });
+  revokeOnRowRead = false;
+  await nodes.updateNode({
+    workspaceId,
+    userId: actorId,
+    nodeId: rootId,
+    updater: (r) =>
+      r.type === 'space'
+        ? { ...r, collaborators: { [actorId]: 'editor' } }
+        : null,
+  });
+});
+
+it('reconciles a saved row after the write response was lost and keeps deterministic node IDs', async () => {
+  await syncedFixture();
+  keyValue = 'KEY-2';
+  edited = new Date().toISOString();
+  const original = nodes.updateNode;
+  const spy = vi
+    .spyOn(nodes, 'updateNode')
+    .mockImplementationOnce(async (input) => {
+      await original(input);
+      throw Error('Simulated lost acknowledgement');
+    });
+  const first = await nextSync();
+  spy.mockRestore();
+  expect(first.status).toBe('paused');
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-2',
+  });
+  const retry = await nextSync();
+  expect(retry.id).toBe(first.id);
+  expect(retry.status).toBe('completed');
+  expect(
+    (
+      await migration
+        .migrationEntries(retry.id)
+        .selectAll()
+        .where('kind', '=', 'operation')
+        .execute()
+    ).map((x) => x.state)
+  ).toEqual(['confirmed']);
+  expect(
+    await db
+      .selectFrom('nodes')
+      .select('id')
+      .where('parent_id', '=', databaseId)
+      .where('type', '=', 'record')
+      .execute()
+  ).toEqual([{ id: recordId }]);
+});
+
+it('keeps resumed adoption read-only and refuses incomplete initial evidence', async () => {
+  await syncedFixture();
+  // A partially captured initial run must remain a capture even when some row
+  // states already exist. Later source edits cannot turn it into an apply.
+  await db
+    .updateTable('notion_sync_targets')
+    .set({ baseline_complete: false, cursor: null })
+    .where('database_id', '=', databaseId)
+    .execute();
+  keyValue = 'KEY-2';
+  edited = new Date().toISOString();
+  const resumed = await nextSync();
+  expect(resumed.phase).toBe('sync');
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-1',
+  });
+  await db
+    .updateTable('notion_sync_targets')
+    .set({ baseline_complete: false, cursor: null })
+    .where('database_id', '=', databaseId)
+    .execute();
+  await db
+    .updateTable('notion_sync_rows')
+    .set({ data: null })
+    .where('database_id', '=', databaseId)
+    .execute();
+  hideRichText = true;
+  await nextSync();
+  expect((await syncTargets.loadSyncTarget(databaseId)).baseline_complete).toBe(
+    false
+  );
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-1',
+  });
+  hideRichText = false;
+  await nextSync();
+  expect((await syncTargets.loadSyncTarget(databaseId)).baseline_complete).toBe(
+    true
+  );
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-1',
+  });
+});
+
+it('reports new source rows without silently creating or duplicating destination rows', async () => {
+  await syncedFixture();
+  edited = new Date().toISOString();
+  duplicate = true;
+  const run = await nextSync();
+  expect(
+    (
+      await migration
+        .migrationEntries(run.id)
+        .select('data')
+        .where('kind', '=', 'difference')
+        .execute()
+    ).some((x) => x.data.code === 'sync-new-row-not-supported')
+  ).toBe(true);
+  expect(
+    await db
+      .selectFrom('nodes')
+      .select('id')
+      .where('parent_id', '=', databaseId)
+      .where('type', '=', 'record')
+      .execute()
+  ).toEqual([{ id: recordId }]);
+});
+
+it('can delete a completed report independently of live sync baselines and remove the setup without deleting content', async () => {
+  await syncedFixture();
+  const first = await nextSync();
+  const removeReport = await app.inject({
+    method: 'DELETE',
+    url: base + '/runs/' + first.id,
+    payload: { confirm: true },
+  });
+  expect(removeReport.statusCode, removeReport.body).toBe(200);
+  expect(
+    (await syncTargets.loadSyncTarget(databaseId)).active_run_id
+  ).toBeNull();
+  keyValue = 'KEY-2';
+  edited = new Date().toISOString();
+  expect((await nextSync()).status).toBe('completed');
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-2',
+  });
+  const removeSetup = await app.inject({
+    method: 'DELETE',
+    url: base + '/sync/' + databaseId,
+    payload: { confirm: true },
+  });
+  expect(removeSetup.statusCode, removeSetup.body).toBe(200);
+  expect(
+    await db
+      .selectFrom('notion_sync_rows')
+      .selectAll()
+      .where('database_id', '=', databaseId)
+      .execute()
+  ).toHaveLength(0);
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-2',
+  });
+});
+
+it('never rolls a row back when a source response predates its saved baseline', async () => {
+  await syncedFixture();
+  keyValue = 'Version 2';
+  edited = new Date(Date.now() - 100).toISOString();
+  await nextSync();
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'Version 2',
+  });
+  keyValue = 'KEY-1';
+  edited = new Date(Date.now() - 1000).toISOString();
+  const stale = await nextSync();
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'Version 2',
+  });
+  expect(
+    (
+      await migration
+        .migrationEntries(stale.id)
+        .select('data')
+        .where('kind', '=', 'difference')
+        .execute()
+    ).some((x) => x.data.code === 'sync-source-older-than-baseline')
+  ).toBe(true);
+});
+
+it('reports unsupported properties without blocking the supported field window', async () => {
+  extraFormula = true;
+  await syncedFixture();
+  const before = (await syncTargets.loadSyncTarget(databaseId)).cursor;
+  keyValue = 'KEY-2';
+  edited = new Date().toISOString();
+  const run = await nextSync();
+  expect((await syncRecord()).fields[keyField]).toEqual({
+    type: 'text',
+    value: 'KEY-2',
+  });
+  expect((await syncTargets.loadSyncTarget(databaseId)).cursor).not.toBe(
+    before
+  );
+  expect(
+    (
+      await migration
+        .migrationEntries(run.id)
+        .select('data')
+        .where('kind', '=', 'difference')
+        .execute()
+    ).some(
+      (x) =>
+        x.data.code === 'sync-field-not-supported' &&
+        x.data.setting === 'computed'
+    )
+  ).toBe(true);
 });
 
 async function preview(approximateViews: string[] = []) {

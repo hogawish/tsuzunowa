@@ -232,7 +232,7 @@ async function* pages(runId: string, kind: string) {
   }
 }
 
-async function peopleValue(
+export async function peopleValue(
   run: Run,
   notion: NotionApi,
   row: SourceRow,

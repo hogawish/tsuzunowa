@@ -42,7 +42,7 @@ export type MigrationRun = {
   sourceDatabaseId?: string | null;
   id: string;
   databaseId: string;
-  kind: 'zip' | 'enrich';
+  kind: 'zip' | 'enrich' | 'sync';
   status: string;
   phase: string;
   createdAt: string;

@@ -42,9 +42,14 @@ export function createNotionApi(
         return response.json().catch(() => {
           throw new Error('Notion returned an invalid response');
         });
-      if (response.status !== 429 || attempt === 4)
+      if (
+        ![429, 500, 502, 503, 504, 529].includes(response.status) ||
+        attempt === 4
+      )
         throw new NotionReadError(response.status);
-      const seconds = Number(response.headers.get('retry-after') ?? 1);
+      const seconds = Number(
+        response.headers.get('retry-after') ?? Math.min(30, 2 ** attempt)
+      );
       assert(
         Number.isFinite(seconds) && seconds >= 0 && seconds <= 600,
         'Notion requested a long pause. Resume this plan later.'
@@ -67,7 +72,8 @@ export function createNotionApi(
         ? await get(path, { query: input, version })
         : await get(path + '?' + new URLSearchParams(input), { version });
       assert(
-        !result.request_status?.incomplete_reason,
+        result.request_status?.type !== 'incomplete' &&
+          !result.request_status?.incomplete_reason,
         'Notion returned only part of the requested collection'
       );
       assert(

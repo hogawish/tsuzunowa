@@ -31,6 +31,7 @@ import {
 import { jobService } from '@colanode/server/services/job-service';
 
 import { editableDatabase } from './notion-enrichment';
+import { notionSyncRoutes } from './notion-sync';
 import { editableRecord } from './records';
 
 const params = z.object({ workspaceId: migrationId });
@@ -106,6 +107,7 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
         )
       )
   );
+  instance.register(notionSyncRoutes, { prefix: '/sync' });
 
   instance.get('/connections', { schema: { params } }, async (request) => ({
     connections: (
@@ -316,6 +318,7 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
         querystring: z.object({
           databaseId: migrationId.optional(),
           after: migrationId.optional(),
+          completedEnrich: z.literal('true').optional(),
         }),
       },
     },
@@ -335,9 +338,19 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
         .selectAll()
         .where('workspace_id', '=', request.workspace.id);
       if (databaseId) query = query.where('database_id', '=', databaseId);
+      if (databaseId) query = query.where('kind', '!=', 'sync');
+      const completedEnrich = request.query.completedEnrich === 'true';
+      if (completedEnrich)
+        query = query
+          .where('kind', '=', 'enrich')
+          .where('status', '=', 'completed');
       const rows = await query
-        .where('id', '>', request.query.after ?? '')
-        .orderBy('id')
+        .where(
+          'id',
+          completedEnrich ? '<' : '>',
+          request.query.after ?? (completedEnrich ? 'z'.repeat(28) : '')
+        )
+        .orderBy('id', completedEnrich ? 'desc' : 'asc')
         .limit(50)
         .execute();
       return {
@@ -517,6 +530,11 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
         const locked = await withMigrationLock(run.database_id, async () => {
           await database.transaction().execute(async (trx) => {
             await trx
+              .updateTable('notion_sync_targets')
+              .set({ active_run_id: null })
+              .where('active_run_id', '=', run.id)
+              .execute();
+            await trx
               .insertInto('notion_migration_tombstones')
               .values({ id: run.id, workspace_id: run.workspace_id })
               .onConflict((conflict) => conflict.column('id').doNothing())
@@ -567,12 +585,19 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
           .executeTakeFirst();
         const report = {
           schemaVersion: 1,
-          mode: 'zip',
+          mode: run.kind === 'sync' ? 'api' : 'zip',
           runner: 'browser',
-          phase: run.kind === 'zip' ? 'plan' : 'enrich',
+          phase:
+            run.kind === 'sync'
+              ? 'sync'
+              : run.kind === 'zip'
+                ? 'plan'
+                : 'enrich',
           status:
             run.status === 'completed'
-              ? 'verified'
+              ? run.kind === 'sync' && run.config.dryRun
+                ? 'planned'
+                : 'verified'
               : run.status === 'ready' || run.status === 'recorded'
                 ? 'planned'
                 : 'incomplete',
@@ -588,6 +613,15 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
             differences.map((row) => [row.code, Number(row.count)])
           ),
           runId: run.id,
+          ...(run.kind === 'sync' && {
+            sync: {
+              dryRun: run.config.dryRun,
+              baselineOnly: run.config.initial,
+              automatic: run.config.automatic,
+              since: run.config.since,
+              through: run.config.through,
+            },
+          }),
         };
         async function* output() {
           yield JSON.stringify(report).slice(0, -1) + ',"differences":[';
@@ -614,7 +648,7 @@ export const notionMigrationRoutes: FastifyPluginCallbackZod = (
           .type('application/json')
           .header(
             'Content-Disposition',
-            `attachment; filename="migration-report.${run.kind === 'zip' ? 'plan' : 'enrich'}.json"`
+            `attachment; filename="migration-report.${run.kind === 'sync' ? 'sync' : run.kind === 'zip' ? 'plan' : 'enrich'}.json"`
           )
           .send(Readable.from(output()));
       }
