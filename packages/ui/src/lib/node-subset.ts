@@ -18,12 +18,56 @@ const supportedOperators = new Set([
   'not_isNull',
 ]);
 
+// SQLite folds case for ASCII only, so a pattern like 'CAFÉ' would match in
+// the view and not in SQL, and the row would vanish under the limit. A
+// character is safe when SQLite can treat it the same way: ASCII, or a
+// character with no case of its own, which is most writing systems.
+const foldsTheSameInSqlite = (value: unknown): boolean => {
+  if (typeof value !== 'string') return false;
+  for (const character of value) {
+    if (character.codePointAt(0)! < 128) continue;
+    if (character.toLowerCase() !== character.toUpperCase()) return false;
+  }
+  return true;
+};
+
+// The shared parser refuses to look at a pattern match, so this reads that
+// one shape itself: the local database understands LIKE, and a view whose
+// filter is "contains" is common enough that giving up its page limit means
+// reading every record of the database to show fifty of them.
+type Comparison = ReturnType<typeof parseLoadSubsetOptions>['filters'][number];
+
+const asPatternFilter = (expression: Expression): Comparison | null => {
+  if (expression.type !== 'func') return null;
+  if (expression.name !== 'ilike' && expression.name !== 'like') return null;
+
+  const [left, right] = expression.args as {
+    type?: string;
+    path?: string[];
+    value?: unknown;
+  }[];
+  if (left?.type !== 'ref' || !left.path) return null;
+  if (right?.type !== 'val') return null;
+  if (!foldsTheSameInSqlite(right.value)) return null;
+
+  return {
+    field: left.path,
+    operator: expression.name,
+    value: right.value,
+  } as Comparison;
+};
+
 export const parseNodeSubset = (options: SubsetOptions) => {
   const filters: ReturnType<typeof parseLoadSubsetOptions>['filters'] = [];
   let complete = true;
   const visit = (expression: Expression) => {
     if (expression.type === 'func' && expression.name === 'and') {
       expression.args.forEach((arg) => visit(arg as Expression));
+      return;
+    }
+    const pattern = asPatternFilter(expression);
+    if (pattern) {
+      filters.push(pattern);
       return;
     }
     try {
