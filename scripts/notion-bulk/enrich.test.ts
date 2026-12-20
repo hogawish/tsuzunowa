@@ -304,7 +304,7 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         notion
       );
       assert.equal(writes, 0);
-      assert.equal(dryRun.wouldAdd, 4);
+      assert.equal(dryRun.wouldAdd, 5);
       await assert.rejects(
         enrichDatabase(checkpoint, client, target, config, dir, false, notion),
         /lost view response/
@@ -333,13 +333,25 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         [replay.fieldsAdded, replay.assignmentsAdded, replay.viewsAdded],
         [0, 0, 0]
       );
-      assert.equal(destination.views.length, 3);
+      assert.equal(destination.views.length, 4);
       const table = destination.views.find(
         ({ attributes }) => attributes.name === 'table'
       )!.attributes;
       const board = destination.views.find(
         ({ attributes }) => attributes.layout === 'board'
       )!.attributes as DatabaseViewAttributes;
+      const gallery = destination.views.find(
+        ({ attributes }) => attributes.layout === 'gallery'
+      )!.attributes as DatabaseViewAttributes;
+      assert.equal(gallery.name, 'gallery');
+      assert.equal(gallery.fields?.[labels.id]?.display, true);
+      assert.deepEqual(
+        Object.values(gallery.sorts ?? {}).map(({ fieldId, direction }) => [
+          fieldId,
+          direction,
+        ]),
+        [['name', 'asc']]
+      );
       assert.equal(board.groupBy, labels.id);
       assert.deepEqual(
         Object.values(table.filters ?? {}).map((filter) =>
@@ -382,7 +394,6 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
       assert.deepEqual(report.differenceCounts, {
         'people-email-unavailable': 1,
         'people-email-unmatched': 1,
-        'view-type': 1,
       });
       assert(!reportText.includes('@example.invalid'));
     });
