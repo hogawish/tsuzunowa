@@ -28,6 +28,20 @@ If the original Notion pages are still reachable, run `harvest` after a first
 unresolved archive items and `notion-rows.json` for the databases that may
 own their row bodies. Set `parents` and `rows` to those files' absolute
 paths and run `plan` again with a new empty `output`.
+
+For iterative inspection of a large archive, `plan --reuse-zip-checks`
+can reuse the locally saved source SHA-256 and wrapped-part CRC receipts
+when file identity and metadata match. This is an opt-in **preview**:
+those metadata do not prove the bytes are unchanged. Its checkpoint and
+report are marked as requiring a strict plan, and apply, verify, harvest,
+sync, enrichment and repair operations cannot consume it. Cache receipts
+are updated under the migration checkpoint lock.
+
+When the preview is ready, run ordinary `plan` (optionally with
+`--harvest`) using the same ZIP, target and output. It verifies the source
+and parts, replaces the preview without existing migration writes, and
+only releases the hold after a complete strict plan. If the replan fails,
+the hold remains. Use the same or a later CLI version for this workflow.
 Harvest retries timeouts, transient HTTP failures and rate limits.
 Harvest writes complete parents periodically and complete databases as
 local JSON checkpoints. Rerun the same harvest to resume after an
