@@ -281,6 +281,7 @@ export function createDatabaseConverter(generateNKeysBetween) {
       } else if (cover === null) {
         attributes.galleryCover = 'none';
       } else if (!Object.hasOwn(configuration, 'cover')) {
+        attributes.galleryCover = 'none';
         note('view-presentation', 'cover source was not supplied');
       } else if (cover?.type === 'page_cover') {
         attributes.galleryCover = 'page-cover';
@@ -299,6 +300,9 @@ export function createDatabaseConverter(generateNKeysBetween) {
       } else if (cover?.type) {
         attributes.galleryCover = 'none';
         note('view-presentation', 'cover: ' + cover.type);
+      } else {
+        attributes.galleryCover = 'none';
+        note('view-presentation', 'cover source is invalid');
       }
       if (['small', 'medium', 'large'].includes(configuration.cover_size))
         attributes.galleryCoverSize = configuration.cover_size;

@@ -66,8 +66,11 @@ test('explicitly cleared and omitted covers remain distinct', () => {
   const missing = view(undefined);
   delete missing.configuration.cover;
   const unknown = convertExistingView('db-1', missing, properties, fields);
-  assert.equal(unknown.settings?.galleryCover, undefined);
+  assert.equal(unknown.settings?.galleryCover, 'none');
   assert(unknown.details.some(({ setting }) => setting.includes('not supplied')));
+  const invalid = convertExistingView('db-1', view({}), properties, fields);
+  assert.equal(invalid.settings?.galleryCover, 'none');
+  assert(invalid.details.some(({ setting }) => setting.includes('invalid')));
   const legacy = convertExistingView(
     'db-1',
     view({ type: 'page_content_first' }),

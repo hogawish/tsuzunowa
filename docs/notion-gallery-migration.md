@@ -18,11 +18,11 @@ updates the same source view rather than creating a duplicate.
 
 The official Views API uses `cover.type = page_content`, `page_cover`, or
 `property`; `cover: null` explicitly clears the cover. A missing cover value is
-unknown and stays unset. `page_content_first` is accepted for older snapshots.
+unknown and maps to no preview, with a difference reported. `page_content_first` is accepted for older snapshots.
 The first attached image can differ from the original first image in the body,
 so that mapping is marked as an approximation in the difference report. API
 enrichment does not copy Notion page-cover image bytes or file-property images;
-those missing sources are reported. Existing body and attachment content is
+those missing sources are reported. The ZIP parser tracks body image references and attachment bytes, but it has no unambiguous source-page-cover identity or durable mapping from the API cover URL to an imported attachment; matching by filename or order would risk selecting the wrong file. Existing body and attachment content is
 not replaced by view enrichment.
 
 References:
