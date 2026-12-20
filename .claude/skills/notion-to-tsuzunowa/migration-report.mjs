@@ -13,6 +13,8 @@ import { join } from 'node:path';
  *   destination: { workspaceId: string, parentId: string, rootId?: string, url?: string },
  *   counts: { pages: number, databases: number, records: number, attachments?: number },
  *   differences: Difference[],
+ *   integrity?: { verified: boolean,
+ *     skipped?: { format: number, sourceHash: number | null, parts: number | null } },
  *   rowBodyAssignments?: { notionApi: number, title: number },
  *   databaseColumnTypes?: { source: ItemReference, destination: ItemReference,
  *     notionApi?: { databaseId: string, fetchedAt: string }, columns: {

@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import type { Mutation, NodeAttributes } from '@colanode/core';
@@ -92,23 +92,30 @@ export async function withCheckpoint<T>(
   }
 }
 
-async function runCheckpoint<T>(
-  directory: string,
-  run: (db: DatabaseSync) => Promise<T>
+/**
+ * Take a PID lock file, recovering one a departed process left behind. The
+ * caller writes its own PID into the returned handle and removes the file
+ * when it is done with it.
+ */
+export async function claimLock(
+  lockPath: string,
+  labels: { subject: string; taken: string } = {
+    subject: 'This run',
+    taken: 'Another run took this checkpoint. Try again.',
+  }
 ) {
-  const lockPath = join(directory, 'migration.lock');
+  const name = basename(lockPath);
   const claim = () => open(lockPath, 'wx', 0o600);
   const retryClaim = () =>
     claim().catch((again: NodeJS.ErrnoException) => {
-      if (again.code === 'EEXIST')
-        throw new Error('Another run took this checkpoint. Try again.');
+      if (again.code === 'EEXIST') throw new Error(labels.taken);
       throw again;
     });
   // A run that is stopped leaves its lock behind, and every run after it is
   // refused until somebody clears the file by hand. The lock names the
   // process that took it: once that process is gone, so is the reason to
   // refuse. A lock that names no process is left for a person to judge.
-  const lock = await claim().catch(async (error: NodeJS.ErrnoException) => {
+  return claim().catch(async (error: NodeJS.ErrnoException) => {
     if (error.code !== 'EEXIST') throw error;
     let held: string;
     try {
@@ -126,17 +133,31 @@ async function runCheckpoint<T>(
       pid > 0x7fffffff
     )
       throw new Error(
-        'This run is locked, and migration.lock does not say by which process. Verify no other run is going before removing it.'
+        labels.subject +
+          ' is locked, and ' +
+          name +
+          ' does not say by which process. Verify no other run is going before removing it.'
       );
     if (!processExited(pid))
       throw new Error(
-        'This run is locked by process ' + pid + ', which is still running.'
+        labels.subject +
+          ' is locked by process ' +
+          pid +
+          ', which is still running.'
       );
     await unlink(lockPath).catch((removal: NodeJS.ErrnoException) => {
       if (removal.code !== 'ENOENT') throw removal;
     });
     return retryClaim();
   });
+}
+
+async function runCheckpoint<T>(
+  directory: string,
+  run: (db: DatabaseSync) => Promise<T>
+) {
+  const lockPath = join(directory, 'migration.lock');
+  const lock = await claimLock(lockPath);
   let db: DatabaseSync | undefined;
   try {
     await lock.writeFile(String(process.pid) + '\n');
@@ -278,6 +299,33 @@ export function putMeta(db: DatabaseSync, name: string, value: unknown) {
   db.prepare('INSERT OR REPLACE INTO meta VALUES (?, ?)').run(
     name,
     JSON.stringify(value)
+  );
+}
+
+/** What a plan skipped, as its checkpoint records it. null means unknown. */
+export type SkippedZipChecks = {
+  format: number;
+  sourceHash: number | null;
+  parts: number | null;
+};
+
+const skippedCount = (value: number | null) =>
+  value === null ? 'unknown' : String(value);
+
+/**
+ * A plan built on reused checks may be read and compared, never written
+ * from. The mark lives in the checkpoint, so removing the JSON cache does
+ * not turn such a plan back into an applicable one.
+ */
+export function requireVerifiedZipChecks(db: DatabaseSync) {
+  const skipped = meta<SkippedZipChecks>(db, 'unverifiedChecks');
+  if (!skipped) return;
+  throw new Error(
+    'This plan reused recorded ZIP checks instead of making them (source hash: ' +
+      skippedCount(skipped.sourceHash) +
+      ', wrapped parts: ' +
+      skippedCount(skipped.parts) +
+      '). It can be inspected with status, and compared, but nothing may be written from it. Plan again into a new output directory without --reuse-zip-checks.'
   );
 }
 

@@ -8,6 +8,19 @@ import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
 
+import {
+  flushZipCache,
+  identityOf,
+  keptPart,
+  keptSourceHash,
+  partKey,
+  recordPart,
+  recordSourceHash,
+  sameFile,
+  withZipCacheLock,
+  type Identity,
+  type ZipCache,
+} from './zip-cache';
 import { archivePath } from '../../packages/ui/src/lib/notion-import-html';
 
 type ZipEntry = {
@@ -55,23 +68,29 @@ export type PendingZip = Omit<FingerprintedZip, 'sha256'> & {
 };
 
 async function assertUnchanged(source: FingerprintedZip | PendingZip) {
-  const before = source.identity;
   const after = await stat(source.path);
   assert(
-    before.size === after.size &&
-      before.mtimeMs === after.mtimeMs &&
-      before.ctimeMs === after.ctimeMs &&
-      before.ino === after.ino &&
-      before.dev === after.dev,
+    sameFile(identityOf(source.identity), identityOf(after)),
     'The ZIP changed while being read.'
   );
 }
 
-export async function fingerprintZip(path: string, identity?: Stats) {
+export async function fingerprintZip(
+  path: string,
+  identity?: Stats,
+  cache?: ZipCache
+) {
   const before = identity ?? (await stat(path));
   assert(before.isFile(), 'ZIP must be a regular file.');
+  const now = identityOf(before);
+  // Hashing a large export costs a quarter of an hour. A run may be told to
+  // take the cache's word for an untouched file instead.
+  const kept = keptSourceHash(cache, path, now);
+  if (kept) return { path, sha256: kept, identity: before };
   const source = { path, sha256: await zipHash(path), identity: before };
   await assertUnchanged(source);
+  recordSourceHash(cache, path, source.sha256, now);
+  await flushZipCache(cache);
   return source;
 }
 
@@ -80,12 +99,20 @@ async function cacheDirectory(path: string) {
   assert((await lstat(path)).isDirectory(), 'Invalid ZIP cache directory.');
 }
 
-async function validPart(path: string, entry: ZipEntry) {
+/**
+ * The identity of the part on disk, when it is the entry's bytes. The file
+ * is stat'd on both sides of the read: what is recorded then describes the
+ * very bytes that passed the check, not a file replaced while it was read.
+ */
+async function validPart(
+  path: string,
+  entry: ZipEntry
+): Promise<Identity | undefined> {
   const kept = await lstat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
     return undefined;
   });
-  if (!kept?.isFile() || kept.size !== entry.uncompressedSize) return false;
+  if (!kept?.isFile() || kept.size !== entry.uncompressedSize) return undefined;
 
   let checksum = 0;
   let bytes = 0;
@@ -93,15 +120,43 @@ async function validPart(path: string, entry: ZipEntry) {
     checksum = crc32(chunk, checksum);
     bytes += chunk.length;
   }
-  return bytes === entry.uncompressedSize && checksum === entry.crc32;
+  if (bytes !== entry.uncompressedSize || checksum !== entry.crc32)
+    return undefined;
+  const before = identityOf(kept);
+  return sameFile(before, identityOf(await lstat(path))) ? before : undefined;
 }
 
-async function extractPart(zip: Zip, entry: ZipEntry, part: string) {
-  // Only publish a complete part. The run's checkpoint lock excludes other
-  // writers; a forced stop may leave a partial file for the next run to remove.
+async function extractPart(
+  zip: Zip,
+  entry: ZipEntry,
+  part: string,
+  key: string,
+  cache?: ZipCache
+) {
+  // Reading a part back costs as much as the source hash. A run may be told
+  // to take the cache's word for a part it recorded, before any lock: this
+  // is the fast path a second plan takes, and it writes nothing.
+  if (await keptPart(cache, key, part, entry)) return;
+  // Only publish a complete part. Other writers are excluded by the run's
+  // checkpoint lock, or, when the parts are shared between output
+  // directories, by the cache lock taken here; a forced stop may leave a
+  // partial file for the next run to remove.
+  const publish = async () => {
+    const identity = await extractPartLocked(zip, entry, part);
+    recordPart(cache, key, entry, identity);
+  };
+  await (cache ? withZipCacheLock(cache, publish) : publish());
+}
+
+async function extractPartLocked(
+  zip: Zip,
+  entry: ZipEntry,
+  part: string
+): Promise<Identity> {
   const partial = part + '.partial';
   await rm(partial, { force: true });
-  if (await validPart(part, entry)) return;
+  const already = await validPart(part, entry);
+  if (already) return already;
   let checksum = 0;
   let bytes = 0;
   const integrity = new Transform({
@@ -122,6 +177,7 @@ async function extractPart(zip: Zip, entry: ZipEntry, part: string) {
       'ZIP part failed its integrity check: ' + entry.fileName
     );
     await rename(partial, part);
+    return identityOf(await lstat(part));
   } finally {
     await rm(partial, { force: true });
   }
@@ -131,10 +187,13 @@ export async function withArchive<T>(
   input: string | FingerprintedZip | PendingZip,
   workDirectory: string,
   limits: { maxEntries: number; maxExpandedBytes: number },
-  run: (files: ReadonlyMap<string, ArchiveFile>) => Promise<T>
+  run: (files: ReadonlyMap<string, ArchiveFile>) => Promise<T>,
+  cache?: ZipCache
 ): Promise<T> {
   const source =
-    typeof input === 'string' ? await fingerprintZip(input) : input;
+    typeof input === 'string'
+      ? await fingerprintZip(input, undefined, cache)
+      : input;
   const cacheOnly = 'expectedSha256' in source;
   const cacheKey = cacheOnly ? source.expectedSha256 : source.sha256;
   assert(/^[a-f0-9]{64}$/.test(cacheKey), 'Invalid ZIP fingerprint.');
@@ -186,7 +245,10 @@ export async function withArchive<T>(
       // Cache only parts of the exact source ZIP. Each full wrapper entry
       // path has its own filename, independent of traversal order.
       if (scratch === undefined) {
-        const root = join(workDirectory, 'zip-parts');
+        // The parts belong to the ZIP, not to one plan's output directory.
+        // A named shared cache lets the next plan, in its own directory,
+        // find the ones this run wrote.
+        const root = join(cache?.directory ?? workDirectory, 'zip-parts');
         await cacheDirectory(root);
         scratch = join(root, cacheKey);
         await cacheDirectory(scratch);
@@ -203,7 +265,7 @@ export async function withArchive<T>(
             'Missing or invalid cached ZIP part. Run apply without --overlap-zip-hash.'
           );
         } else {
-          await extractPart(zip, entry, part);
+          await extractPart(zip, entry, part, partKey(cacheKey, key), cache);
         }
         await visit(part, entryPath);
       }
@@ -226,6 +288,8 @@ export async function withArchive<T>(
       '--overlap-zip-hash requires a wrapped ZIP with cached parts. Run ordinary apply.'
     );
     await assertUnchanged(source);
+    // Hand on what this run checked only once every part is in place.
+    await flushZipCache(cache);
     return await run(files);
   } finally {
     // Release all archive descriptors, including cached parts on Windows.

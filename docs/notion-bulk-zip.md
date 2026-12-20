@@ -87,6 +87,12 @@ uploads storage for the referenced files.
 }
 ```
 
+Optionally set `zipCache` to a private directory of its own, outside every
+`output` directory. It holds the nested ZIP parts and a record of the
+integrity checks made on the archive, so a later plan in a new output
+directory finds them instead of writing the parts out again. See
+[Reuse the checks made on an unchanged ZIP](#reuse-the-checks-made-on-an-unchanged-zip).
+
 Use the origin of the Tsuzunowa API (HTTPS, or HTTP for localhost). For a
 server that shares the Web address and serves the API under `/api`, use the
 shared origin, such as `https://tsuzunowa.example.com`. The CLI reads
@@ -225,13 +231,61 @@ manually removing an unidentifiable `migration.lock`. Keep the run directory
 on local storage and use a single host and PID namespace for all resumes.
 Stop all older runners before upgrading the CLI for an existing run.
 Extracted nested ZIP parts are kept in
-`zip-parts/<source-sha256>/` inside the private run directory. On resume, the
+`zip-parts/<source-sha256>/` inside the private run directory, or inside
+`zipCache` when one is configured. On resume, the
 CLI checks each cached part against the original ZIP entry's size and CRC-32;
 missing, incomplete or corrupt parts are extracted again. Parts from a
 different source ZIP are not reused. The cache can be deleted after a run
 has stopped to reclaim local disk space; it is rebuilt if needed. Keep the
 SQLite checkpoint. Older `zip-parts-*` scratch directories can also be removed
 once their previous process has exited.
+
+### Reuse the checks made on an unchanged ZIP
+
+Every plan reads the whole archive twice over: once to hash the source ZIP,
+and once more to read each extracted part back and check its CRC-32. On a
+131 GB export that is about 17.5 minutes and 18.4 minutes of a 60-minute
+plan, and both answer the same question about the same untouched bytes each
+time a plan is drawn again.
+
+Set `zipCache` to a private directory of its own and the checks, along with
+the parts, are kept there instead of in the run directory. Nothing is
+reused unless a plan asks for it:
+
+```sh
+npm run notion:bulk -w scripts -- plan /absolute/private/location/run.json --reuse-zip-checks
+npm run notion:bulk -w scripts -- plan /absolute/private/location/run.json --reuse-zip-checks=all
+```
+
+`--reuse-zip-checks` (the same as `=parts`) accepts the recorded CRC-32 of
+each extracted part and still hashes the source ZIP, so every plan proves
+the export itself has not changed. `=all` also accepts the recorded source
+hash, and then nothing reads the original ZIP at all.
+
+A reused check trusts what the file system reports about a file: its size,
+modification and creation times, the time its metadata last changed, and its
+inode and device. A record is accepted only when all of them still match,
+the recorded CRC-32 and length still describe the wrapper entry, and, for a
+part, the record was made from the same source fingerprint. Damage that
+leaves every one of those untouched is not noticed. **A file on a network
+share, or one another process may rewrite in place, does not qualify.**
+
+The cache file carries a format version; a file of another format, or a
+damaged one, is ignored and written again. Runs sharing the cache exclude
+one another with `zip-checks.lock` while the cache is written, which is the
+only time any of them writes it, and the file is replaced whole, never
+edited in place.
+
+**A plan that reused a check cannot be applied.** Its checkpoint records
+what it skipped and how many of each, and `apply`, `sync` and `enrich`
+refuse to run from it, as do the repair commands; deleting the JSON cache
+does not lift the refusal, because the mark is in the SQLite checkpoint.
+`status`, `plan` and `verify` still work, and the plan report records
+`integrity.verified: false` with the counts. Use such a plan to see what a
+changed configuration would do; to import, draw the plan again into a new
+output directory without the flag. That plan reads the parts back and
+checks them, as it always did, but it does not write them out again: the
+cache keeps them for every plan that follows.
 
 ### Overlap the outer ZIP check with node creation
 

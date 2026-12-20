@@ -7,7 +7,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import { commit, meta, withCheckpoint } from './checkpoint';
+import {
+  commit,
+  meta,
+  putMeta,
+  requireVerifiedZipChecks,
+  withCheckpoint,
+} from './checkpoint';
 
 const temporaryCheckpoint = async (t: {
   after: (f: () => Promise<void>) => void;
@@ -83,6 +89,32 @@ test('a batch that throws leaves the checkpoint as it was', async (t) => {
       .prepare('SELECT count(*) sent FROM nodes WHERE created=1')
       .get() as { sent: number };
     assert.equal(after.sent, 1);
+  });
+});
+
+test('a plan that reused recorded ZIP checks says so, however it is read', async (t) => {
+  await withCheckpoint(await temporaryCheckpoint(t), async (db) => {
+    requireVerifiedZipChecks(db);
+    putMeta(db, 'unverifiedChecks', {
+      format: 1,
+      sourceHash: 0,
+      parts: 4,
+    });
+    assert.throws(
+      () => requireVerifiedZipChecks(db),
+      /source hash: 0, wrapped parts: 4/
+    );
+    // A run stopped between the plan starting and its counts being known
+    // records no number, and is refused just the same.
+    putMeta(db, 'unverifiedChecks', {
+      format: 1,
+      sourceHash: null,
+      parts: null,
+    });
+    assert.throws(
+      () => requireVerifiedZipChecks(db),
+      /source hash: unknown, wrapped parts: unknown/
+    );
   });
 });
 
