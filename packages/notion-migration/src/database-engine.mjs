@@ -267,12 +267,56 @@ export function createDatabaseConverter(generateNKeysBetween) {
   }
 
   function mapView(view, fields, makeId, note) {
-    if (!['table', 'board'].includes(view.type)) {
+    if (!['table', 'board', 'gallery'].includes(view.type)) {
       note('view-type', view.type);
       return null;
     }
     const configuration = view.configuration ?? {};
     const attributes = { layout: view.type };
+    if (view.type === 'gallery') {
+      const cover = configuration.cover;
+      if (cover?.type === 'page_content' || cover?.type === 'page_content_first') {
+        attributes.galleryCover = 'first-image';
+        note('view-presentation', `${cover.type} image order may differ`);
+      } else if (cover === null) {
+        attributes.galleryCover = 'none';
+      } else if (!Object.hasOwn(configuration, 'cover')) {
+        attributes.galleryCover = 'none';
+        note('view-presentation', 'cover source was not supplied');
+      } else if (cover?.type === 'page_cover') {
+        attributes.galleryCover = 'page-cover';
+        note(
+          'view-presentation',
+          'page cover images are unavailable in this import'
+        );
+      } else if (cover?.type === 'property') {
+        attributes.galleryCover = 'none';
+        const field = fields.get(cover.property_id);
+        // File properties are not represented as record field values yet.
+        note(
+          'view-presentation',
+          field?.source.name ?? cover.property_id ?? 'cover property'
+        );
+      } else if (cover?.type) {
+        attributes.galleryCover = 'none';
+        note('view-presentation', 'cover: ' + cover.type);
+      } else {
+        attributes.galleryCover = 'none';
+        note('view-presentation', 'cover source is invalid');
+      }
+      if (['small', 'medium', 'large'].includes(configuration.cover_size))
+        attributes.galleryCoverSize = configuration.cover_size;
+      else if (configuration.cover_size)
+        note('view-presentation', 'cover_size');
+      if (['contain', 'cover'].includes(configuration.cover_aspect))
+        attributes.galleryCoverAspect = configuration.cover_aspect;
+      else if (configuration.cover_aspect)
+        note('view-presentation', 'cover_aspect');
+      if (['list', 'compact'].includes(configuration.card_layout))
+        attributes.galleryCardLayout = configuration.card_layout;
+      else if (configuration.card_layout)
+        note('view-presentation', 'card_layout');
+    }
     const filters = viewFilters(view.filter, fields, makeId, note);
     if (filters) attributes.filters = filters;
     if (Array.isArray(view.sorts) && view.sorts.length) {
@@ -384,14 +428,14 @@ export function createDatabaseConverter(generateNKeysBetween) {
     if (view.quick_filters && Object.keys(view.quick_filters).length)
       note('view-presentation', 'quick filters');
     for (const key of [
-      'cover',
+      ...(view.type === 'gallery' ? [] : ['cover']),
       'subtasks',
       'frozen_column_index',
       'wrap_cells',
       'show_vertical_lines',
-      'cover_size',
-      'cover_aspect',
-      'card_layout',
+      ...(view.type === 'gallery'
+        ? []
+        : ['cover_size', 'cover_aspect', 'card_layout']),
     ]) {
       if (
         configuration[key] != null &&

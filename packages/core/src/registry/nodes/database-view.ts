@@ -67,7 +67,7 @@ export const databaseViewAttributesSchema = z.object({
   type: z.literal('database_view'),
   metadata: nodeMetadataSchema.optional(),
   parentId: z.string(),
-  layout: z.enum(['table', 'board', 'calendar', 'canvas']),
+  layout: z.enum(['table', 'board', 'calendar', 'canvas', 'gallery']),
   name: z.string(),
   avatar: z.string().nullable().optional(),
   index: z.string(),
@@ -95,12 +95,21 @@ export const databaseViewAttributesSchema = z.object({
     .optional(),
   canvas: databaseCanvasSchema.optional(),
   nameWidth: z.number().nullable().optional(),
+  galleryCover: z.enum(['none', 'first-image', 'page-cover']).optional(),
+  galleryCoverSize: z.enum(['small', 'medium', 'large']).optional(),
+  galleryCoverAspect: z.enum(['contain', 'cover']).optional(),
+  galleryCardLayout: z.enum(['list', 'compact']).optional(),
 });
 
 export type DatabaseViewAttributes = z.infer<
   typeof databaseViewAttributesSchema
 >;
-export type DatabaseViewLayout = 'table' | 'board' | 'calendar' | 'canvas';
+export type DatabaseViewLayout =
+  | 'table'
+  | 'board'
+  | 'calendar'
+  | 'canvas'
+  | 'gallery';
 
 export const databaseViewModel: NodeModel = {
   type: 'database_view',

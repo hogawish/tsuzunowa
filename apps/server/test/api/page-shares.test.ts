@@ -3,7 +3,7 @@ import { afterAll, expect, it } from 'vitest';
 import { IdType, UserStatus, generateId } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { createDocument } from '@colanode/server/lib/documents';
-import { createNode } from '@colanode/server/lib/nodes';
+import { createNode, updateNode } from '@colanode/server/lib/nodes';
 
 import { buildTestApp } from '../helpers/app';
 import {
@@ -129,6 +129,7 @@ it('shares a single page and its children and attachments until access is remove
   const sourceViewId = generateId(IdType.DatabaseView);
   const recordId = generateId(IdType.Record);
   const viewId = generateId(IdType.DatabaseView);
+  const galleryViewId = generateId(IdType.DatabaseView);
   for (const [nodeId, parentId] of [
     [dbId, pageId],
     [unrelatedDb, siblingId],
@@ -185,6 +186,20 @@ it('shares a single page and its children and attachments until access is remove
       },
     })
   ).toBeTruthy();
+  expect(
+    await createNode({
+      ...fixture,
+      nodeId: galleryViewId,
+      attributes: {
+        type: 'database_view',
+        name: 'Gallery',
+        parentId: dbId,
+        index: 'a1',
+        layout: 'gallery',
+        galleryCover: 'page-cover',
+      },
+    })
+  ).toBeTruthy();
   await createDocument({
     ...fixture,
     nodeId: pageId,
@@ -231,12 +246,21 @@ it('shares a single page and its children and attachments until access is remove
 
   const endpoint = `/client/v1/workspaces/${workspace.id}`;
   const payload = Buffer.from('attachment content');
-  const addAttachment = async (parentId: string, name: string) => {
+  const addAttachment = async (
+    parentId: string,
+    name: string,
+    image = false
+  ) => {
     const fileId = await createFileNode({
       ...fixture,
       parentId,
       name,
       size: payload.length,
+      ...(image && {
+        subtype: 'image' as const,
+        mimeType: 'image/png',
+        extension: '.png',
+      }),
     });
     const created = await app.inject({
       method: 'POST',
@@ -265,6 +289,20 @@ it('shares a single page and its children and attachments until access is remove
   };
   const childFile = await addAttachment(childId, 'Child.txt');
   const undoneFile = await addAttachment(childId, 'Undone.txt');
+  const recordCover = await addAttachment(recordId, 'Cover.png', true);
+  const unselectedRecordFile = await addAttachment(recordId, 'Other.png', true);
+  const nonImageRecordFile = await addAttachment(recordId, 'Document.txt');
+  expect(
+    await updateNode({
+      nodeId: recordId,
+      workspaceId: workspace.id,
+      userId: admin.id,
+      updater: (current) =>
+        current.type === 'record'
+          ? { ...current, coverFileId: recordCover }
+          : null,
+    })
+  ).toBeTruthy();
   await createDocument({
     ...fixture,
     nodeId: childId,
@@ -417,8 +455,41 @@ it('shares a single page and its children and attachments until access is remove
     nodes: expect.arrayContaining([
       expect.objectContaining({ id: recordId, name: 'Example record' }),
       expect.objectContaining({ id: viewId, layout: 'table' }),
+      expect.objectContaining({ id: recordCover, type: 'file' }),
     ]),
   });
+  expect(sharedDatabase.json().nodes).not.toContainEqual(
+    expect.objectContaining({ id: unselectedRecordFile })
+  );
+  expect((await download(recordCover)).statusCode).toBe(200);
+  expect((await download(unselectedRecordFile)).statusCode).toBe(403);
+  expect(
+    await updateNode({
+      nodeId: recordId,
+      workspaceId: workspace.id,
+      userId: admin.id,
+      updater: (current) =>
+        current.type === 'record'
+          ? { ...current, coverFileId: nonImageRecordFile }
+          : null,
+    })
+  ).toBeTruthy();
+  expect((await download(nonImageRecordFile)).statusCode).toBe(403);
+  expect(
+    await updateNode({
+      nodeId: recordId,
+      workspaceId: workspace.id,
+      userId: admin.id,
+      updater: (current) =>
+        current.type === 'record'
+          ? { ...current, coverFileId: undefined }
+          : null,
+    })
+  ).toBeTruthy();
+  expect((await download(recordCover)).statusCode).toBe(403);
+  expect((await readDatabase(dbId)).json().nodes).not.toContainEqual(
+    expect.objectContaining({ id: recordCover })
+  );
   expect((await readDatabase(dbId, outsideHeaders)).statusCode).toBe(404);
   expect((await readDatabase(unrelatedDb)).statusCode).toBe(404);
   expect((await readLinkedDatabase()).statusCode).toBe(404);
