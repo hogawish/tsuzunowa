@@ -1,12 +1,17 @@
-import { afterAll, expect, it, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
+
 import { sql } from 'kysely';
+import { afterAll, expect, it, vi } from 'vitest';
+
 import { AccountStatus, generateId, IdType } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { agentProvisioning } from '@colanode/server/data/migrations/00051-agent-provisioning';
 import { config } from '@colanode/server/lib/config';
+import { eventBus } from '@colanode/server/lib/event-bus';
+import * as nodeLibrary from '@colanode/server/lib/nodes';
 import { createNode } from '@colanode/server/lib/nodes';
 import { jobService } from '@colanode/server/services/job-service';
+
 import { buildTestApp } from '../helpers/app';
 import {
   buildAuthHeader,
@@ -113,6 +118,28 @@ it('honors explicit creation capabilities, live membership and policy, and persi
     (await create(rw, ws.id, hidden, { type: 'page', name: 'denied' }))
       .statusCode
   ).toBe(403);
+  for (const [headers, parentId] of [
+    [ro, space],
+    [rw, hidden],
+  ] as const) {
+    expect(
+      (
+        await create(headers, ws.id, parentId, {
+          type: 'database',
+          name: 'denied database',
+        })
+      ).statusCode
+    ).toBe(403);
+    expect(
+      await database
+        .selectFrom('nodes')
+        .select('id')
+        .where('workspace_id', '=', ws.id)
+        .where('root_id', '=', parentId)
+        .where('type', 'in', ['database', 'database_view'])
+        .execute()
+    ).toEqual([]);
+  }
   expect(
     (
       await request(rw, 'POST', `${workspaces}/${unrelated.id}/spaces`, {
@@ -211,6 +238,42 @@ it('honors explicit creation capabilities, live membership and policy, and persi
       await request(rw, 'GET', `${workspaces}/${newWs}/nodes/${dbId}`)
     ).json();
     const fieldId = Object.keys(dbData.fields)[0]!;
+    expect(dbData.fields[fieldId]).toMatchObject({
+      type: 'text',
+      name: 'Notes',
+    });
+    const views = await database
+      .selectFrom('nodes')
+      .select(['id', 'root_id', 'created_by', 'attributes', 'revision'])
+      .where('workspace_id', '=', newWs)
+      .where('parent_id', '=', dbId)
+      .where('type', '=', 'database_view')
+      .execute();
+    expect(views).toHaveLength(1);
+    expect(views[0]).toMatchObject({
+      root_id: root,
+      attributes: {
+        type: 'database_view',
+        parentId: dbId,
+        name: 'Default',
+        layout: 'table',
+        index: expect.any(String),
+      },
+    });
+    expect(
+      await database
+        .selectFrom('node_updates')
+        .select(['root_id', 'created_by', 'revision'])
+        .where('workspace_id', '=', newWs)
+        .where('node_id', '=', views[0]!.id)
+        .execute()
+    ).toEqual([
+      {
+        root_id: root,
+        created_by: views[0]!.created_by,
+        revision: views[0]!.revision,
+      },
+    ]);
     expect(
       (
         await create(rw, newWs, dbId, {
@@ -353,6 +416,86 @@ it('honors explicit creation capabilities, live membership and policy, and persi
     config.workspace.creation = before;
     config.workspace.allowedCreatorAccountIds = allowlist;
   }
+});
+
+it('rolls back the database and its creation event when the default view cannot be saved', async () => {
+  const account = await createAccount();
+  const client = await auth(account.id);
+  const workspace = await createWorkspace({ createdBy: account.id });
+  const member = await createUser({
+    workspaceId: workspace.id,
+    account,
+    role: 'owner',
+  });
+  const space = await createSpaceNode({
+    workspaceId: workspace.id,
+    userId: member.id,
+  });
+  const issue = await request(client, 'POST', keyPath, {
+    workspaceId: workspace.id,
+    name: 'database creation',
+    expiresAt: expiry(),
+    scopes: { [space]: 'write' },
+  });
+  expect(issue.statusCode).toBe(201);
+  const headers = buildAuthHeader(issue.json().token);
+  const path = `${workspaces}/${workspace.id}/nodes/${space}/children`;
+  const beforeUpdates = await database
+    .selectFrom('node_updates')
+    .select('id')
+    .where('workspace_id', '=', workspace.id)
+    .execute();
+  const original = nodeLibrary.persistNodeCreation;
+  const persist = vi.spyOn(nodeLibrary, 'persistNodeCreation');
+  // Allow the database insert, then fail the view insert in the same transaction.
+  persist.mockImplementationOnce(original);
+  persist.mockRejectedValueOnce(new Error('Synthetic view creation failure'));
+  const publish = vi.spyOn(eventBus, 'publish');
+  try {
+    const failed = await request(headers, 'POST', path, {
+      type: 'database',
+      name: 'rolled back database',
+      textFields: ['Notes'],
+    });
+    expect(failed.statusCode).toBe(500);
+    expect(
+      persist.mock.calls.map(([, input]) => input.attributes.type)
+    ).toEqual(['database', 'database_view']);
+    expect(
+      await database
+        .selectFrom('nodes')
+        .select('id')
+        .where('workspace_id', '=', workspace.id)
+        .where('type', 'in', ['database', 'database_view'])
+        .execute()
+    ).toEqual([]);
+    expect(
+      await database
+        .selectFrom('node_updates')
+        .select('id')
+        .where('workspace_id', '=', workspace.id)
+        .execute()
+    ).toEqual(beforeUpdates);
+    expect(publish.mock.calls).toEqual([]);
+  } finally {
+    persist.mockRestore();
+    publish.mockRestore();
+  }
+  const retried = await request(headers, 'POST', path, {
+    type: 'database',
+    name: 'rolled back database',
+    textFields: ['Notes'],
+  });
+  expect(retried.statusCode).toBe(201);
+  expect(
+    await database
+      .selectFrom('nodes')
+      .select('id')
+      .where('workspace_id', '=', workspace.id)
+      .where('parent_id', '=', retried.json().id)
+      .where('type', '=', 'database_view')
+      .execute()
+  ).toHaveLength(1);
 });
 
 it('revokes locally restricted credentials during a rollback to a schema without scope markers', async () => {
