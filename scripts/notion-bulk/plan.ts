@@ -205,6 +205,7 @@ export type PlanDifference = {
   source?: { path: string };
   setting?: string;
   message?: string;
+  reason?: RowBodyDifference['reason'];
 };
 
 export type PlanSummary = {
@@ -690,7 +691,7 @@ async function planWithDocument(
     return { row, table };
   }
   // Gather and resolve every body claim before changing any item to a record.
-  const folders = folderIndex(items);
+  const folders = folderIndex(items, csvTables);
   const { bodies, references, differences, titled, notionBound } =
     selectRowBodies(
       items,

@@ -155,6 +155,12 @@ async function main() {
   // says which pages and rows Notion still has to answer for. Asking
   // while the archive is still open spares a second reading of it.
   const harvestFlag = '--harvest';
+  // Hashing the source and reading every cached part back ask the same
+  // question of the same untouched bytes on every replanning run, and
+  // together they are most of a plan's hour. Reusing their answers trusts
+  // what the file system reports about the files, so it is asked for.
+  const reuseFlag = '--reuse-zip-checks';
+  const reuseZipChecks = flags.includes(reuseFlag);
   const deferUploadVerification = flags.includes(deferFlag);
   const overlap = flags.includes('--overlap-zip-hash');
   const recover = flags.includes('--confirm-zip-recovery');
@@ -187,7 +193,11 @@ async function main() {
         flags.length === 1 &&
         flags[0] === '--dry-run'
       ) &&
-      !(action === 'plan' && flags.length === 1 && flags[0] === harvestFlag) &&
+      !(
+        action === 'plan' &&
+        new Set(flags).size === flags.length &&
+        flags.every((flag) => flag === harvestFlag || flag === reuseFlag)
+      ) &&
       !(
         action === 'apply' &&
         new Set(flags).size === flags.length &&
@@ -201,7 +211,7 @@ async function main() {
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--dry-run] [--approve=SHA256]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--reuse-zip-checks] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--dry-run] [--approve=SHA256]'
     );
   }
 
@@ -244,20 +254,12 @@ async function main() {
   const options = { selection, sha256: '' };
   let archiveSource: FingerprintedZip | undefined;
   let pendingSource: Omit<PendingZip, 'expectedSha256'> | undefined;
-  if (action === 'plan' || action === 'apply' || repairAction) {
+  if (repairAction) {
     const source = await realpath(zip);
     const before = await stat(source);
     assert(before.isFile(), 'ZIP must be a regular file.');
-    // Reading the archive end to end takes a quarter of an hour on a large
-    // export. A destination that will not let us in should be found out
-    // before that wait, not after it.
-    if (action === 'apply') await withClient(target, true, async () => {});
-    if (overlap) {
-      pendingSource = { path: source, identity: before };
-    } else {
-      archiveSource = await fingerprintZip(source, before, timing);
-      options.sha256 = archiveSource.sha256;
-    }
+    archiveSource = await fingerprintZip(source, before);
+    options.sha256 = archiveSource.sha256;
   }
 
   if (repairAction) {
@@ -411,7 +413,8 @@ async function main() {
     const pendingZipCheck = meta<string>(db, 'pendingZipCheck');
     if (recover) assert(pendingZipCheck, 'No ZIP check requires recovery.');
     else if (action !== 'status') requireCheckedZip(db);
-    const pendingHarvestPlan = meta<boolean>(db, 'pendingHarvestPlan') === true;
+    let pendingHarvestPlan = meta<boolean>(db, 'pendingHarvestPlan') === true;
+    const previewPlan = meta<boolean>(db, 'unverifiedZipPlan') === true;
     const wantsHarvest = flags.includes(harvestFlag);
     if (
       pendingHarvestPlan &&
@@ -419,8 +422,10 @@ async function main() {
       !(action === 'plan' && wantsHarvest)
     )
       requireCompletedPlan(db);
+    if (previewPlan && action !== 'plan' && action !== 'status')
+      requireCompletedPlan(db);
     const originalSummary = meta<PlanSummary>(db, 'summary');
-    const summary = originalSummary && {
+    let summary = originalSummary && {
       ...originalSummary,
       largeDocuments: originalSummary.largeDocuments ?? [],
       oversizedFiles: originalSummary.oversizedFiles ?? [],
@@ -433,21 +438,58 @@ async function main() {
       unresolvedParents: originalSummary.unresolvedParents ?? [],
       blockedDocuments: originalSummary.blockedDocuments ?? 0,
     };
+    // Cache receipts and the plan which consumes them are protected by
+    // the same checkpoint lock. An existing verified plan stays verified.
+    const useReuse =
+      action === 'plan' &&
+      reuseZipChecks &&
+      (previewPlan || (!summary && !pendingHarvestPlan));
+    const replacePreview =
+      action === 'plan' && previewPlan && !reuseZipChecks;
+    if (action === 'plan' || action === 'apply') {
+      const source = await realpath(zip);
+      const before = await stat(source);
+      assert(before.isFile(), 'ZIP must be a regular file.');
+      // Check the destination before spending time hashing a large export,
+      // but reject a preview before either network access or hashing.
+      if (action === 'apply') await withClient(target, true, async () => {});
+      if (overlap) pendingSource = { path: source, identity: before };
+      else {
+        archiveSource = await fingerprintZip(
+          source,
+          before,
+          useReuse ? output : undefined,
+          action === 'plan' ? timing : undefined
+        );
+        options.sha256 = archiveSource.sha256;
+      }
+    }
     const saved = meta<typeof options>(db, 'binding');
-    if (summary || pendingHarvestPlan || action !== 'plan') {
-      assert(saved && (summary || pendingHarvestPlan), 'Run plan first.');
+    if (summary || pendingHarvestPlan || previewPlan || action !== 'plan') {
+      assert(saved && (summary || pendingHarvestPlan || previewPlan), 'Run plan first.');
       assert.deepEqual(
         saved.selection,
         selection,
         'ZIP selection or destination changed. Use the original configuration.'
       );
-      if (options.sha256)
+      if (options.sha256 && !replacePreview)
         assert.equal(
           options.sha256,
           saved.sha256,
           'The ZIP changed since planning.'
         );
     }
+    if (action === 'status' && previewPlan)
+      return write({
+        phase: 'preview',
+        requiresStrictPlan: true,
+        ...(pendingHarvestPlan && { pendingHarvestPlan: true }),
+        pendingZipCheck,
+        ...(summary && { rootId: summary.rootId }),
+        ...progress(db),
+        complete: false,
+        verification: null,
+      });
     if (summary && !pendingHarvestPlan)
       assert(
         db.prepare('SELECT 1 FROM nodes WHERE id=?').get(summary.rootId),
@@ -473,7 +515,7 @@ async function main() {
         status:
           phase === 'verify'
             ? 'verified'
-            : plan.blockedDocuments
+            : plan.blockedDocuments || meta(db, 'unverifiedZipPlan')
               ? 'blocked'
               : 'planned',
         mode: 'zip',
@@ -498,10 +540,26 @@ async function main() {
           notionApi: plan.notionBoundRows ?? 0,
           title: plan.titlePairedRows ?? 0,
         },
-        differences: planDifferences(plan),
+        differences: [
+          ...planDifferences(plan),
+          ...(meta(db, 'unverifiedZipPlan')
+            ? [{
+                code: 'zip-plan-preview',
+                message: 'Run plan without --reuse-zip-checks before applying this preview.',
+              }]
+            : []),
+        ],
       });
 
     if (action === 'plan') {
+      if (replacePreview) {
+        // A strict replan must read the real archive again and replace
+        // every preview-derived node. Keep the hold until it completes.
+        clearPlan(db);
+        db.exec("DELETE FROM meta WHERE name='pendingHarvestPlan'");
+        pendingHarvestPlan = false;
+        summary = undefined;
+      }
       if (summary && !pendingHarvestPlan) {
         // Nothing was planned here: the archive is never opened, so a
         // second run on one output says nothing about how long planning
@@ -509,7 +567,8 @@ async function main() {
         const reported = performance.now();
         await report(summary, 'plan', options.sha256);
         return write({
-          phase: 'planned',
+          phase: previewPlan ? 'preview' : 'planned',
+          ...(previewPlan && { requiresStrictPlan: true }),
           zipSha256: options.sha256,
           stages: {
             outcome: 'existing-plan-returned' as const,
@@ -542,6 +601,7 @@ async function main() {
       if (!pendingHarvestPlan)
         commit(db, () => {
           putMeta(db, 'binding', options);
+          if (useReuse) putMeta(db, 'unverifiedZipPlan', true);
           if (wantsHarvest) putMeta(db, 'pendingHarvestPlan', true);
         });
       const result = await withArchive(
@@ -591,19 +651,27 @@ async function main() {
           secondPlanMs = since(againStarted);
           return again;
         },
+        useReuse,
         timing
       );
       // Do not expose the first pass (or a cleared/failed replacement) as an
       // applicable plan. Only release the hold after the final plan is saved.
       if (wantsHarvest)
         db.exec("DELETE FROM meta WHERE name='pendingHarvestPlan'");
+      if (!useReuse)
+        db.exec("DELETE FROM meta WHERE name='unverifiedZipPlan'");
       const reported = performance.now();
       await report(result, 'plan', options.sha256);
       return write({
-        phase: 'planned',
+        phase: useReuse ? 'preview' : 'planned',
+        ...(useReuse && { requiresStrictPlan: true }),
         zipSha256: options.sha256,
         stages: {
-          outcome: summary ? 'resumed-plan' : ('new-plan' as const),
+          outcome: replacePreview
+            ? 'strict-preview-replaced'
+            : summary
+              ? 'resumed-plan'
+              : 'new-plan',
           ...timing,
           firstPlan: { ms: firstPlanMs },
           harvest: { ms: harvestMs },
