@@ -24,6 +24,10 @@ import {
 
 const debug = createDebugger('desktop:service:account');
 
+// Raised when a sign-in cannot be applied to this device. The message is
+// meant for the person signing in, so callers may surface it as it is.
+export class SessionApplyError extends Error {}
+
 export class AccountService {
   public readonly account: Account;
   public readonly socket: AccountSocket;
@@ -112,35 +116,74 @@ export class AccountService {
     this.account.deviceId = account.deviceId;
   }
 
-  public async requireReauthentication(token: string): Promise<void> {
-    if (!token || token !== this.token) return;
+  public async requireReauthentication(
+    token: string,
+    revision = this.app.accountSessions.capture()
+  ): Promise<void> {
+    await this.app.accountSessions.run(this.id, async () => {
+      if (
+        !token ||
+        token !== this.token ||
+        this.app.getAccount(this.id) !== this ||
+        !this.app.accountSessions.isCurrent(this.id, revision)
+      )
+        return;
 
-    // The empty token records a signed-out session without deleting its
-    // workspace databases or queued edits. It survives an app restart.
-    const updated = await this.app.database
-      .updateTable('accounts')
-      .where('id', '=', this.id)
-      .where('token', '=', token)
-      .set({ token: '' })
-      .returningAll()
-      .executeTakeFirst();
-    if (!updated || token !== this.token) return;
+      // The empty token records a signed-out session without deleting its
+      // workspace databases or queued edits. It survives an app restart.
+      const updated = await this.app.database
+        .updateTable('accounts')
+        .where('id', '=', this.id)
+        .where('token', '=', token)
+        .set({ token: '' })
+        .returningAll()
+        .executeTakeFirst();
+      if (!updated || token !== this.token) return;
 
-    const account = mapAccount(updated);
-    this.updateAccount(account);
-    this.socket.close();
-    eventBus.publish({ type: 'account.connection.closed', accountId: this.id });
-    eventBus.publish({ type: 'account.updated', account });
+      this.app.accountSessions.advance(this.id);
+      const account = mapAccount(updated);
+      this.updateAccount(account);
+      this.socket.close();
+      eventBus.publish({
+        type: 'account.connection.closed',
+        accountId: this.id,
+      });
+      eventBus.publish({ type: 'account.updated', account });
+    });
   }
 
+  /**
+   * Signs back in after the session was invalidated. The signed-out state is
+   * required here, so a stale response cannot replace a live session.
+   */
   public async restoreSession(login: LoginSuccessOutput): Promise<void> {
-    if (this.token || login.account.id !== this.id) {
-      throw new Error('Sign in with the original account.');
+    await this.applyLogin(login, true);
+  }
+
+  /** Replaces an existing session while the caller holds its account lock. */
+  public async replaceSession(login: LoginSuccessOutput): Promise<void> {
+    await this.applyLogin(login, false);
+  }
+
+  private async applyLogin(
+    login: LoginSuccessOutput,
+    requireSignedOut: boolean
+  ): Promise<void> {
+    if (login.account.id !== this.id || (requireSignedOut && this.token)) {
+      throw new SessionApplyError('Sign in with the original account.');
     }
-    await this.applySnapshot(login, '', {
+
+    const applied = await this.applySnapshot(login, this.token, {
       token: login.token,
       deviceId: login.deviceId,
     });
+
+    if (!applied) {
+      throw new SessionApplyError(
+        'Another sign-in finished first. Please try again.'
+      );
+    }
+
     this.socket.reconnect();
     const authorizedUsers = new Set(
       login.workspaces.map((workspace) => workspace.user.id)
@@ -159,7 +202,31 @@ export class AccountService {
     }
   }
 
-  public async logout(): Promise<void> {
+  public async logout(
+    expectedToken?: string,
+    revision?: number
+  ): Promise<void> {
+    await this.app.accountSessions.run(this.id, async () => {
+      if (
+        this.app.getAccount(this.id) !== this ||
+        (expectedToken !== undefined && this.token !== expectedToken) ||
+        (revision !== undefined &&
+          !this.app.accountSessions.isCurrent(this.id, revision))
+      )
+        return;
+      // Leave a revision behind even after removing the AccountService.
+      this.app.accountSessions.advance(this.id);
+      await this.deleteAccount();
+    });
+  }
+
+  public dispose(): void {
+    this.socket.close();
+    eventBus.unsubscribe(this.eventSubscriptionId);
+  }
+
+  private async deleteAccount(): Promise<void> {
+    let removed = false;
     try {
       const workspaces = this.app
         .getWorkspaces()
@@ -177,6 +244,7 @@ export class AccountService {
       if (!deletedAccount) {
         throw new Error('Failed to delete account');
       }
+      removed = true;
 
       const deletedMetadata = await this.app.database
         .deleteFrom('metadata')
@@ -208,16 +276,15 @@ export class AccountService {
       }
 
       await this.app.jobs.removeJobSchedule(this.accountSyncJobScheduleId);
-
-      this.socket.close();
-      eventBus.unsubscribe(this.eventSubscriptionId);
-
-      eventBus.publish({
-        type: 'account.deleted',
-        account: this.account,
-      });
     } catch (error) {
       debug(`Error logging out of account ${this.account.id}: ${error}`);
+    } finally {
+      // Once the row is gone, retire its service even if ancillary cleanup
+      // failed. A later explicit login must be able to create it again.
+      if (removed) {
+        this.dispose();
+        eventBus.publish({ type: 'account.deleted', account: this.account });
+      }
     }
   }
 
@@ -235,17 +302,34 @@ export class AccountService {
 
   public async sync(): Promise<void> {
     const token = this.token;
-    if (!token || !this.server.isAvailable) return;
+    if (
+      !token ||
+      !this.server.isAvailable ||
+      this.app.getAccount(this.id) !== this
+    )
+      return;
+    const revision = this.app.accountSessions.capture();
 
     try {
       const response = await this.client
         .post('v1/accounts/sync', syncMetrics?.httpOptions('accountSync'))
         .json<AccountSyncOutput>();
-      if (this.token !== token) return;
-      await this.applySnapshot(response, token);
-      this.socket.checkConnection();
+      await this.app.accountSessions.run(this.id, async () => {
+        if (
+          this.app.getAccount(this.id) !== this ||
+          this.token !== token ||
+          !this.app.accountSessions.isCurrent(this.id, revision)
+        )
+          return;
+        if (await this.applySnapshot(response, token))
+          this.socket.checkConnection();
+      });
     } catch (error) {
-      if (this.token !== token) return;
+      if (
+        this.token !== token ||
+        !this.app.accountSessions.isCurrent(this.id, revision)
+      )
+        return;
       const { code } = await parseApiError(error);
       if (
         code === ApiErrorCode.SessionExpired ||
@@ -253,20 +337,24 @@ export class AccountService {
         code === ApiErrorCode.TokenMissing ||
         code === ApiErrorCode.DeviceNotFound
       ) {
-        await this.requireReauthentication(token);
+        await this.requireReauthentication(token, revision);
       } else if (code === ApiErrorCode.AccountNotFound) {
-        if (this.token === token) await this.logout();
+        await this.logout(token, revision);
       } else {
         debug(`Failed to sync account ${this.account.email}: ${error}`);
       }
     }
   }
 
+  /**
+   * Returns false when the session changed while the write was in flight, so
+   * callers do not treat a sign-in that lost the race as a success.
+   */
   private async applySnapshot(
     response: AccountSyncOutput,
     expectedToken: string,
     session?: { token: string; deviceId: string }
-  ): Promise<void> {
+  ): Promise<boolean> {
     const hasChanges =
       response.account.name !== this.account.name ||
       response.account.avatar !== this.account.avatar;
@@ -296,7 +384,7 @@ export class AccountService {
           .executeTakeFirst();
 
         if (!updatedAccount) {
-          throw new Error('The local session changed. Please try again.');
+          return null;
         }
 
         const createdWorkspaces: SelectWorkspace[] = [];
@@ -383,7 +471,7 @@ export class AccountService {
         };
       });
 
-    if (this.token !== expectedToken) return;
+    if (!result || this.token !== expectedToken) return false;
     const account = mapAccount(result.updatedAccount);
     for (const deletedWorkspace of result.deletedWorkspaces) {
       eventBus.publish({
@@ -412,5 +500,7 @@ export class AccountService {
         }
       }
     }
+
+    return true;
   }
 }

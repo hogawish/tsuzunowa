@@ -6,9 +6,7 @@ import { AppService } from '@colanode/client/services/app-service';
 import { Account } from '@colanode/client/types/accounts';
 import { Event } from '@colanode/client/types/events';
 
-export class AccountListQueryHandler
-  implements QueryHandler<AccountListQueryInput>
-{
+export class AccountListQueryHandler implements QueryHandler<AccountListQueryInput> {
   private readonly app: AppService;
 
   constructor(app: AppService) {
@@ -25,25 +23,14 @@ export class AccountListQueryHandler
     _: AccountListQueryInput,
     output: Account[]
   ): Promise<ChangeCheckResult<AccountListQueryInput>> {
-    if (event.type === 'account.created') {
-      const newAccounts = [...output, event.account];
+    if (event.type === 'account.created' || event.type === 'account.updated') {
+      const updated = event.account;
+      const exists = output.some((item) => item.id === updated.id);
       return {
         hasChanges: true,
-        result: newAccounts,
-      };
-    }
-
-    if (event.type === 'account.updated') {
-      const updatedAccounts = [...output].map((account) => {
-        if (account.id === event.account.id) {
-          return event.account;
-        }
-        return account;
-      });
-
-      return {
-        hasChanges: true,
-        result: updatedAccounts,
+        result: exists
+          ? output.map((item) => (item.id === updated.id ? updated : item))
+          : [...output, updated],
       };
     }
 

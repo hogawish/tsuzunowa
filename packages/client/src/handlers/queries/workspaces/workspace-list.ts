@@ -6,9 +6,7 @@ import { AppService } from '@colanode/client/services/app-service';
 import { Event } from '@colanode/client/types/events';
 import { Workspace } from '@colanode/client/types/workspaces';
 
-export class WorkspaceListQueryHandler
-  implements QueryHandler<WorkspaceListQueryInput>
-{
+export class WorkspaceListQueryHandler implements QueryHandler<WorkspaceListQueryInput> {
   private readonly app: AppService;
 
   constructor(app: AppService) {
@@ -25,31 +23,25 @@ export class WorkspaceListQueryHandler
     input: WorkspaceListQueryInput,
     output: Workspace[]
   ): Promise<ChangeCheckResult<WorkspaceListQueryInput>> {
-    if (event.type === 'workspace.created') {
-      const newWorkspaces = [...output, event.workspace];
+    if (
+      event.type === 'workspace.created' ||
+      event.type === 'workspace.updated'
+    ) {
+      const updated = event.workspace;
+      const exists = output.some((item) => item.userId === updated.userId);
       return {
         hasChanges: true,
-        result: newWorkspaces,
-      };
-    }
-
-    if (event.type === 'workspace.updated') {
-      const updatedWorkspaces = output.map((workspace) => {
-        if (workspace.workspaceId === event.workspace.workspaceId) {
-          return event.workspace;
-        }
-        return workspace;
-      });
-
-      return {
-        hasChanges: true,
-        result: updatedWorkspaces,
+        result: exists
+          ? output.map((item) =>
+              item.userId === updated.userId ? updated : item
+            )
+          : [...output, updated],
       };
     }
 
     if (event.type === 'workspace.deleted') {
       const activeWorkspaces = output.filter(
-        (workspace) => workspace.workspaceId !== event.workspace.workspaceId
+        (workspace) => workspace.userId !== event.workspace.userId
       );
 
       return {
