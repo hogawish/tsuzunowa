@@ -234,16 +234,15 @@ it('waits for an in-flight prefix query before observing the next page', async (
   await waitFor(() => expect(rows()).toEqual(['record-250']));
 });
 
-it('reads 25 rows first, then a wider page, and resets when local or view settings change', async () => {
+it('reads the number of rows it was told to, and resets when local or view settings change', async () => {
   fixture.defaultRows = undefined;
   fixture.matches = new Set(fixture.order);
   loadRows();
   const rendered = render(<TableViewBody />);
   await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 25)));
   await enterViewport();
-  // The first page is paid by every table on the page at once; this one is
-  // not, so asking again reads a wider page than the setting.
-  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 125)));
+  // Every page is the size that was asked for, this one included.
+  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 50)));
   fixture.defaultRows = 100;
   rendered.rerender(<TableViewBody />);
   await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 100)));

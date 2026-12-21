@@ -14,10 +14,7 @@ import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useOrderedRecordsQuery } from '@colanode/ui/hooks/use-ordered-records-query';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
-import {
-  laterRowsPerPage,
-  useRowsPerPage,
-} from '@colanode/ui/hooks/use-rows-per-page';
+import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
 
 /**
  * How many pages a table reads on its own before it stops and waits. A table
@@ -48,22 +45,10 @@ export const TableViewBody = () => {
 
 const SortedTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
   const view = useDatabaseView();
-  // The first page is paid by every table on the page at once. Once the
-  // reader is scrolling this one, they are reading it alone, so widen the
-  // page rather than making them ask another forty times.
-  const [pageSize, setPageSize] = useState(rowsPerPage);
-  const later = laterRowsPerPage(rowsPerPage);
-  const query = useRecordsQuery(view.filters, view.sorts, pageSize);
-  const readMore = () => {
-    if (pageSize < later) setPageSize(later);
-    else query.fetchNextPage();
-  };
-  return (
-    <SelectableTableBody
-      query={{ ...query, fetchNextPage: readMore }}
-      paginationKey={String(pageSize)}
-    />
-  );
+  // Every page is the size the reader asked for. A table that reads more
+  // than it was told to is the thing they notice first.
+  const query = useRecordsQuery(view.filters, view.sorts, rowsPerPage);
+  return <SelectableTableBody query={query} />;
 };
 
 const EMPTY_ORDER: readonly string[] = [];
@@ -74,7 +59,7 @@ const ManualTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
   const database = useDatabase();
   const order = view.manualRowOrder ?? EMPTY_ORDER;
   const [shown, setShown] = useState(rowsPerPage);
-  const step = laterRowsPerPage(rowsPerPage);
+  const step = rowsPerPage;
   const query = useOrderedRecordsQuery(
     view.filters,
     view.sorts,
