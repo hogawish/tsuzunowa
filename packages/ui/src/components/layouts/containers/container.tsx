@@ -64,7 +64,16 @@ export const Container = ({
           </div>
         </div>
         <ScrollArea ref={scrollAreaRef} className="overflow-hidden h-full">
-          <ScrollViewport ref={scrollViewportRef} className="h-full">
+          <ScrollViewport
+            ref={scrollViewportRef}
+            // The scroll area wraps its children in a display:table box, which
+            // grows to the widest thing on the page. Everything sized to the
+            // page then follows that width: a view's toolbar lands at the far
+            // right of the widest table, and a narrow table carries the wide
+            // one's blank space beside it. Hold the page to the width of the
+            // viewport, and let wide content scroll in its own frame.
+            className="h-full [&>div]:block! [&>div]:w-full!"
+          >
             <div className="lg:px-10 px-4 min-h-0 flex-1 h-full">
               {children}
             </div>
