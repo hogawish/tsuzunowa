@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { InView } from 'react-intersection-observer';
 import { toast } from 'sonner';
 
@@ -33,25 +33,47 @@ const SortedTableBody = () => {
 
 const EMPTY_ORDER: readonly string[] = [];
 
+/**
+ * A saved order is read a page at a time, like any other row. An imported
+ * view carries one entry per record of its database, and asking for all of
+ * them at once put every row of the database on screen before the page had
+ * drawn anything.
+ */
+const ORDERED_ROWS_PER_PAGE = 100;
+
 const ManualTableBody = () => {
   const view = useDatabaseView();
   const workspace = useWorkspace();
   const database = useDatabase();
   const order = view.manualRowOrder ?? EMPTY_ORDER;
+  const [shown, setShown] = useState(ORDERED_ROWS_PER_PAGE);
+  const visibleOrder = useMemo(
+    () => (shown >= order.length ? order : order.slice(0, shown)),
+    [order, shown]
+  );
+  const moreOrdered = visibleOrder.length < order.length;
   // Fetch saved rows separately so a row moved above page one stays there
   // after reload, even when the property sort would put it on a later page.
-  const ranked = useRecordsQuery(view.filters, view.sorts, order.length + 1, {
-    mode: 'include',
-    values: order,
-  });
+  const ranked = useRecordsQuery(
+    view.filters,
+    view.sorts,
+    visibleOrder.length + 1,
+    { mode: 'include', values: visibleOrder }
+  );
   const unranked = useRecordsQuery(view.filters, view.sorts, undefined, {
     mode: 'exclude',
     values: order,
   });
   const byId = new Map(ranked.data.map((record) => [record.id, record]));
   const records = [
-    ...orderRecordIds([...byId.keys()], order).map((id) => byId.get(id)!),
-    ...unranked.data.filter((record) => !byId.has(record.id)),
+    ...orderRecordIds([...byId.keys()], visibleOrder).map(
+      (id) => byId.get(id)!
+    ),
+    // Rows outside the saved order come after it, so they are held back
+    // until the whole order has been read.
+    ...(moreOrdered
+      ? []
+      : unranked.data.filter((record) => !byId.has(record.id))),
   ];
   const reorder = async (
     recordIds: string[],
@@ -83,6 +105,10 @@ const ManualTableBody = () => {
       query={{
         ...unranked,
         data: records,
+        hasNextPage: moreOrdered || unranked.hasNextPage,
+        fetchNextPage: moreOrdered
+          ? () => setShown((count) => count + ORDERED_ROWS_PER_PAGE)
+          : unranked.fetchNextPage,
         isLoading: ranked.isLoading || unranked.isLoading,
         isReady: ranked.isReady && unranked.isReady,
         isError: ranked.isError || unranked.isError,
