@@ -701,8 +701,8 @@ test('MCP filter bar rules reach the view and an unconverted view setting is rep
           propertyType: 'checkbox', operator: 'checkbox_is_not', value: { type: 'exact', value: true } } }],
         advancedFilter: { type: 'property', property: 'Status', propertyType: 'select',
           operator: 'enum_is', value: { type: 'exact', value: 'Done' } },
-        // No converter reads this one. It must be reported, not ignored.
-        cardSize: 'large',
+        // No converter reads this one. A setting Notion adds later lands here too.
+        someNewNotionSetting: 'large',
       } }],
       rows: { has_more: false, results: [{ url: notion(outside), Task: 'Example',
         Status: 'Done', Archived: '__NO__' }] },
@@ -717,5 +717,5 @@ test('MCP filter bar rules reach the view and an unconverted view setting is rep
   // The filter bar rule is lost silently when only the advanced filter is read.
   assert.deepEqual(Object.values(settings.filters).map(({ operator }) => operator).sort(),
     ['is_false', 'is_in']);
-  assert.deepEqual(page.details, [{ code: 'view-setting', setting: 'cardSize', view: 'Open work' }]);
+  assert.deepEqual(page.details, [{ code: 'view-setting', setting: 'someNewNotionSetting', view: 'Open work' }]);
 });

@@ -40,7 +40,7 @@ function convertGroup(group) {
 // had. Add a key here only together with the code that converts it.
 const readViewKeys = new Set(['dataSourceUrl', 'name', 'type', 'displayProperties', 'columnWidths',
   'wrapProperties', 'simpleFilters', 'advancedFilter', 'sorts', 'quickFilters', 'groupBy', 'subGroupBy',
-  'cover', 'cardLayoutMode']);
+  'cover', 'cardSize', 'coverAspect', 'cardLayoutMode']);
 
 const emptyValue = (value) => value == null || value === false ||
   (Array.isArray(value) && value.length === 0) ||
@@ -76,6 +76,7 @@ function convertView({ url, state }, schema, sourceUrl, note = () => {}) {
     configuration: {
       type: state.type, properties, group_by: convertGroup(state.groupBy), sub_group_by: convertGroup(state.subGroupBy),
       cover: state.cover, card_layout: state.cardLayoutMode === 'default' ? null : state.cardLayoutMode,
+      cover_size: state.cardSize, cover_aspect: state.coverAspect,
     },
   };
 }
@@ -154,8 +155,9 @@ export function normalizeMcpDatabase(database) {
     Array.isArray(mcp.views) && rows?.has_more === false && Array.isArray(rows.results),
   'The Notion MCP database needs its schema, view results and a complete row list');
   const entries = Object.entries(source.schema);
-  const title = entries.find(([, definition]) => definition.type === 'title')?.[0];
-  assert(title, 'Notion MCP did not return the database title property');
+  const titleEntry = entries.find(([, definition]) => definition.type === 'title');
+  assert(titleEntry, 'Notion MCP did not return the database title property');
+  const title = titleEntry[0];
   const properties = Object.fromEntries(entries.map(([name, definition]) => [
     name, propertyDefinition(name, definition),
   ]));
