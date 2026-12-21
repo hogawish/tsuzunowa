@@ -289,8 +289,11 @@ const SelectableTableBody = ({
           }}
         ></InView>
         {/* A page that adds no rows is the moment this matters most, so it
-            shows while a saved order is still being looked through too. */}
-        {isReady && !isError && (records.length > 0 || !!savedOrder) && (
+            shows while a saved order is still being looked through too.
+            It does not wait for the query to call itself ready: rows are on
+            screen, and the controls below are the only way to go on. A table
+            that stops with nothing under it cannot be asked for more. */}
+        {!isError && (records.length > 0 || !!savedOrder) && (
           <div
             role="status"
             className="flex flex-wrap items-center justify-center gap-2 border-t p-3 text-sm text-muted-foreground"
