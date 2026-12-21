@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { InView } from 'react-intersection-observer';
 import { toast } from 'sonner';
 
@@ -18,6 +18,16 @@ import {
   laterRowsPerPage,
   useRowsPerPage,
 } from '@colanode/ui/hooks/use-rows-per-page';
+
+/**
+ * How many pages a table reads on its own before it stops and waits. A table
+ * that keeps reading while the reader scrolls never arrives anywhere: there
+ * is always more under the cursor. After this it asks.
+ */
+const AUTO_PAGES_AFTER_FIRST = 3;
+
+/** A guard against a query that never reports the end. */
+const READ_ALL_LIMIT = 1000;
 
 export const TableViewBody = () => {
   const view = useDatabaseView();
@@ -150,6 +160,31 @@ const SelectableTableBody = ({
     serial: number;
   } | null>(null);
   const anchor = useRef<string | null>(null);
+  const [autoPages, setAutoPages] = useState(0);
+  const [readingAll, setReadingAll] = useState(false);
+  const [pass, setPass] = useState(0);
+  const waiting = hasNextPage && autoPages >= AUTO_PAGES_AFTER_FIRST;
+  // Keeping this in a ref lets the effect below run off the query's state
+  // alone. The function itself is made afresh on every render.
+  const fetchRef = useRef(fetchNextPage);
+  fetchRef.current = fetchNextPage;
+
+  useEffect(() => {
+    if (!readingAll) return;
+    if (isError || pass > READ_ALL_LIMIT) {
+      setReadingAll(false);
+      return;
+    }
+    if (!isReady || isFetchingNextPage) return;
+    if (!hasNextPage) {
+      setReadingAll(false);
+      return;
+    }
+    fetchRef.current();
+    // A local query can answer without ever reporting itself as fetching,
+    // so nothing else would bring this effect back for the next page.
+    setPass((count) => count + 1);
+  }, [readingAll, pass, isReady, isError, hasNextPage, isFetchingNextPage]);
   const selectedRecords = records.filter((record) => selected.has(record.id));
   const selectedIds = selectedRecords.map((record) => record.id);
   const toggle = (record: LocalRecordNode, shift = false) => {
@@ -244,7 +279,14 @@ const SelectableTableBody = ({
           // consuming a saved-order page, even if the sentinel never left
           // the viewport. Wait for the query to settle before observing.
           key={paginationKey}
-          skip={!isReady || isError || !hasNextPage || isFetchingNextPage}
+          skip={
+            !isReady ||
+            isError ||
+            !hasNextPage ||
+            isFetchingNextPage ||
+            readingAll ||
+            waiting
+          }
           rootMargin="200px"
           onChange={(inView) => {
             if (
@@ -252,8 +294,11 @@ const SelectableTableBody = ({
               isReady &&
               !isError &&
               hasNextPage &&
-              !isFetchingNextPage
+              !isFetchingNextPage &&
+              !readingAll &&
+              !waiting
             ) {
+              setAutoPages((count) => count + 1);
               fetchNextPage();
             }
           }}
@@ -275,10 +320,44 @@ const SelectableTableBody = ({
                     ? `${records.length} rows · looked through ${lookedThrough} of ${savedOrder} in the saved order`
                     : `${records.length} rows so far`}
                 </span>
-                {readAll && (
-                  <button type="button" className="underline" onClick={readAll}>
-                    {`Read to the end (${savedOrder} in the saved order)`}
+                {readingAll ? (
+                  <button
+                    type="button"
+                    className="underline"
+                    onClick={() => setReadingAll(false)}
+                  >
+                    Stop reading
                   </button>
+                ) : (
+                  <>
+                    {waiting && (
+                      <button
+                        type="button"
+                        className="underline"
+                        onClick={() => {
+                          setAutoPages(0);
+                          fetchNextPage();
+                        }}
+                      >
+                        Load more
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="underline"
+                      onClick={() => {
+                        // A saved order can be jumped in one step, since its
+                        // length is known. Anything after it is read page by
+                        // page like any other table.
+                        readAll?.();
+                        setReadingAll(true);
+                      }}
+                    >
+                      {savedOrder
+                        ? `Read to the end (${savedOrder} in the saved order)`
+                        : 'Read to the end'}
+                    </button>
+                  </>
                 )}
               </>
             ) : (

@@ -175,7 +175,7 @@ async function enterViewport(repeat = false) {
   });
 }
 
-it('continues through empty filtered pages until matching rows and the unranked tail are reached', async () => {
+it('continues through empty filtered pages, then stops and waits to be asked', async () => {
   fixture.matches.add('record-250');
   loadRows();
   render(<TableViewBody />);
@@ -191,7 +191,12 @@ it('continues through empty filtered pages until matching rows and the unranked 
   expect(fixture.sizes.at(-1)).toBe(300);
   expect(fixture.tailSizes).toEqual([]);
   await waitFor(() => expect(rows()).toEqual(['record-250']));
-  await enterViewport();
+  // A table that keeps reading while the reader scrolls never arrives. It
+  // stops on its own and says so, and the reader decides whether to go on.
+  await waitFor(() => expect(observations.size).toBe(0));
+  await act(async () =>
+    screen.getByRole('button', { name: 'Load more' }).click()
+  );
   expect(fixture.sizes.at(-1)).toBe(350);
   expect(fixture.tailSizes.at(-1)).toBe(50);
   await waitFor(() => expect(rows()).toEqual(['record-250', 'tail-record']));
@@ -319,4 +324,22 @@ it('says where the table ends instead of leaving the reader guessing', async () 
     expect(screen.getByText(/End of table · 10 rows/)).toBeVisible()
   );
   expect(screen.queryByRole('button', { name: /Read to the end/ })).toBeNull();
+});
+
+it('stops reading on its own once the reader has had a few pages', async () => {
+  fixture.order = Array.from({ length: 1000 }, (_, index) => 'record-' + index);
+  fixture.matches = new Set(fixture.order);
+  loadRows();
+  render(<TableViewBody />);
+  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 100)));
+  for (let page = 0; page < 3; page++) await enterViewport();
+  // Three pages in, the table stops asking and hands the choice over.
+  await waitFor(() => expect(observations.size).toBe(0));
+  expect(screen.getByRole('button', { name: 'Load more' })).toBeVisible();
+  expect(screen.getByRole('button', { name: /Read to the end/ })).toBeVisible();
+  const loaded = rows().length;
+  await act(async () =>
+    screen.getByRole('button', { name: 'Load more' }).click()
+  );
+  await waitFor(() => expect(rows().length).toBeGreaterThan(loaded));
 });
