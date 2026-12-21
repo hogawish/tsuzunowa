@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
+import type { DatabaseSync } from 'node:sqlite';
 
 import { z } from 'zod/v4';
 
@@ -18,6 +19,7 @@ import {
 import {
   clearPlan,
   commit,
+  hasMigrationWrites,
   meta,
   putMeta,
   requireCheckedZip,
@@ -25,6 +27,7 @@ import {
   withCheckpoint,
 } from './checkpoint';
 import { deltaSchema, syncDelta } from './delta';
+import { bindDestination, portablePlan } from './destination';
 import { enrichDatabase, enrichmentSchema } from './enrich';
 import { harvestForPlan } from './harvest';
 import { parentsFileSchema } from './notion-parents';
@@ -444,8 +447,7 @@ async function main() {
       action === 'plan' &&
       reuseZipChecks &&
       (previewPlan || (!summary && !pendingHarvestPlan));
-    const replacePreview =
-      action === 'plan' && previewPlan && !reuseZipChecks;
+    const replacePreview = action === 'plan' && previewPlan && !reuseZipChecks;
     if (action === 'plan' || action === 'apply') {
       const source = await realpath(zip);
       const before = await stat(source);
@@ -466,12 +468,31 @@ async function main() {
     }
     const saved = meta<typeof options>(db, 'binding');
     if (summary || pendingHarvestPlan || previewPlan || action !== 'plan') {
-      assert(saved && (summary || pendingHarvestPlan || previewPlan), 'Run plan first.');
-      assert.deepEqual(
-        saved.selection,
-        selection,
-        'ZIP selection or destination changed. Use the original configuration.'
+      assert(
+        saved && (summary || pendingHarvestPlan || previewPlan),
+        'Run plan first.'
       );
+      assert.deepEqual(
+        { ...saved.selection, target: null },
+        { ...selection, target: null },
+        'ZIP selection changed. Use the original configuration.'
+      );
+      // A plan describes the export, not where it goes, so a portable one may
+      // be sent anywhere - until a run names a destination. From the first
+      // write on, the rest of that run belongs to the same place; a second
+      // destination gets its own output directory and its own copy of the
+      // plan.
+      const pinned =
+        meta<typeof target>(db, 'destination') ??
+        (!pendingHarvestPlan && portablePlan(db) && !hasMigrationWrites(db)
+          ? undefined
+          : saved.selection.target);
+      if (pinned)
+        assert.deepEqual(
+          target,
+          pinned,
+          'Destination changed. Finish this run where it started, or use a copy of the plan made before its first apply.'
+        );
       if (options.sha256 && !replacePreview)
         assert.equal(
           options.sha256,
@@ -543,10 +564,13 @@ async function main() {
         differences: [
           ...planDifferences(plan),
           ...(meta(db, 'unverifiedZipPlan')
-            ? [{
-                code: 'zip-plan-preview',
-                message: 'Run plan without --reuse-zip-checks before applying this preview.',
-              }]
+            ? [
+                {
+                  code: 'zip-plan-preview',
+                  message:
+                    'Run plan without --reuse-zip-checks before applying this preview.',
+                },
+              ]
             : []),
         ],
       });
@@ -616,8 +640,6 @@ async function main() {
             buildPlan(
               db,
               archive,
-              target.workspaceId,
-              target.parentId,
               title,
               maxFileBytes,
               parents,
@@ -658,8 +680,7 @@ async function main() {
       // applicable plan. Only release the hold after the final plan is saved.
       if (wantsHarvest)
         db.exec("DELETE FROM meta WHERE name='pendingHarvestPlan'");
-      if (!useReuse)
-        db.exec("DELETE FROM meta WHERE name='unverifiedZipPlan'");
+      if (!useReuse) db.exec("DELETE FROM meta WHERE name='unverifiedZipPlan'");
       const reported = performance.now();
       await report(result, 'plan', options.sha256);
       return write({
@@ -826,6 +847,7 @@ async function main() {
           ? { ...pendingSource, expectedSha256: saved!.sha256 }
           : archiveSource;
         assert(source, 'Missing ZIP fingerprint.');
+        bindDestination(db, target);
         const done = await withArchive(
           source,
           output,

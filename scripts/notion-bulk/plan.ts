@@ -51,6 +51,11 @@ import {
 } from '../../packages/ui/src/lib/notion-import-rows';
 import { documentText, type ArchiveFile } from './archive';
 import { putMeta } from './checkpoint';
+import {
+  DESTINATION_LINK_ATTRIBUTE,
+  PLACEHOLDER_PARENT_ID,
+  plannedHref,
+} from './destination';
 import { MUTATION_LIMIT, planDocument } from './document-updates';
 import type { ParentsFile } from './notion-parents';
 import {
@@ -407,8 +412,6 @@ function recordReservations(db: DatabaseSync, plan: PlanSummary) {
 export async function buildPlan(
   db: DatabaseSync,
   archive: ReadonlyMap<string, ArchiveFile>,
-  workspaceId: string,
-  parentId: string,
   rootName: string,
   maxFileBytes?: number,
   notionParents?: ReadonlyMap<string, NotionParent>,
@@ -421,8 +424,6 @@ export async function buildPlan(
       db,
       dom.window.document,
       archive,
-      workspaceId,
-      parentId,
       rootName,
       maxFileBytes,
       notionParents,
@@ -438,8 +439,6 @@ async function planWithDocument(
   db: DatabaseSync,
   document: Document,
   archive: ReadonlyMap<string, ArchiveFile>,
-  workspaceId: string,
-  parentId: string,
   rootName: string,
   maxFileBytes?: number,
   notionParents?: ReadonlyMap<string, NotionParent>,
@@ -1265,6 +1264,9 @@ async function planWithDocument(
   const insertBody = db.prepare(
     'INSERT INTO body_updates(node_id, position, payload) VALUES (?, ?, ?)'
   );
+  const insertLinkDocument = db.prepare(
+    'INSERT INTO destination_links(node_id) VALUES(?)'
+  );
   const add = (
     id: string,
     path: string,
@@ -1547,7 +1549,10 @@ async function planWithDocument(
             if (mark.type !== 'link' || !href.startsWith('import:')) continue;
             const id = byPath.get(href.slice(7))?.id;
             if (!id) throw new Error('Missing target: ' + href);
-            mark.attrs = { href: '/' + workspaceId + '/' + id };
+            mark.attrs = {
+              href: plannedHref(id),
+              [DESTINATION_LINK_ATTRIBUTE]: id,
+            };
             totals.rewrittenLinks++;
           }
           if (block.content) resolveBlocks(block.content);
@@ -1555,7 +1560,16 @@ async function planWithDocument(
       }
       resolveBlocks(content);
       const body = mapContentsToBlocks(item.id, content, new Map());
+      const hasDestinationLinks = Object.values(body).some((block) =>
+        block.content?.some((leaf) =>
+          leaf.marks?.some(
+            (mark) =>
+              mark.type === 'link' && mark.attrs?.[DESTINATION_LINK_ATTRIBUTE]
+          )
+        )
+      );
       const plan = planDocument(item.id, body);
+      if (hasDestinationLinks && !plan.blocked) insertLinkDocument.run(item.id);
       if (plan.bytes > MUTATION_LIMIT) {
         totals.largeDocuments.push({
           path: item.path,
@@ -1584,7 +1598,13 @@ async function planWithDocument(
 
   db.exec('BEGIN');
   try {
-    add(rootId, '#root', { type: 'page', name: rootName, parentId });
+    // The destination parent, like the workspace a link points into, is
+    // apply's to fill in.
+    add(rootId, '#root', {
+      type: 'page',
+      name: rootName,
+      parentId: PLACEHOLDER_PARENT_ID,
+    });
     if (unresolved.size)
       add(unresolvedId, unresolvedNotionParentPage.path, {
         type: 'page',
@@ -1605,6 +1625,7 @@ async function planWithDocument(
     totals.warnings = [...warnings];
     totals.reservedNodes = recordReservations(db, totals);
     putMeta(db, 'database-column-types', columnTypes);
+    putMeta(db, 'portableDestination', true);
     putMeta(db, 'summary', totals);
     db.exec('COMMIT');
     return totals;
