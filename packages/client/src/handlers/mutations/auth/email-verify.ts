@@ -30,7 +30,7 @@ export class EmailVerifyMutationHandler
         otp: input.otp,
       };
 
-      const generations = this.captureSessions(server);
+      const revision = this.captureSessionRevision();
       const response = await this.app.client
         .post(`${server.httpBaseUrl}/v1/auth/email/verify`, {
           json: body,
@@ -44,10 +44,11 @@ export class EmailVerifyMutationHandler
         );
       }
 
-      await this.handleLoginSuccess(response, server, generations);
+      await this.handleLoginSuccess(response, server, revision);
 
       return response;
     } catch (error) {
+      if (error instanceof MutationError) throw error;
       const apiError = await parseApiError(error);
       throw new MutationError(MutationErrorCode.ApiError, apiError.message);
     }

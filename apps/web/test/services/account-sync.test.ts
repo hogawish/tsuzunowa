@@ -6,6 +6,7 @@ import { SharedPagesListQueryHandler } from '@colanode/client/handlers/queries/n
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapAccount } from '@colanode/client/lib/mappers';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
+import { AccountSessions } from '@colanode/client/services/accounts/account-sessions';
 import type { AppService } from '@colanode/client/services/app-service';
 import type { ServerService } from '@colanode/client/services/server-service';
 
@@ -71,6 +72,7 @@ it.each([
     let service: AccountService;
     let initialized = false;
     const app = {
+      accountSessions: new AccountSessions(),
       client: {
         extend: () => ({
           post: (url: string) => ({

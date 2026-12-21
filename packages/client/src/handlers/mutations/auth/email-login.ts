@@ -25,7 +25,7 @@ export class EmailLoginMutationHandler
     }
 
     try {
-      const generations = this.captureSessions(server);
+      const revision = this.captureSessionRevision();
       const body: EmailLoginInput = {
         email: input.email,
         password: input.password,
@@ -50,7 +50,7 @@ export class EmailLoginMutationHandler
             'Sign in with the original account.'
           );
         }
-        await this.handleRestoreSession(account, response, generations);
+        await this.handleRestoreSession(account, response, revision);
         return response;
       }
 
@@ -58,7 +58,7 @@ export class EmailLoginMutationHandler
         return response;
       }
 
-      await this.handleLoginSuccess(response, server, generations);
+      await this.handleLoginSuccess(response, server, revision);
 
       return response;
     } catch (error) {

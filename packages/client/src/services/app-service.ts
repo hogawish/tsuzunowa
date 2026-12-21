@@ -12,6 +12,7 @@ import { Mediator } from '@colanode/client/handlers';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapAccount, mapWorkspace } from '@colanode/client/lib/mappers';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
+import { AccountSessions } from '@colanode/client/services/accounts/account-sessions';
 import { AppMeta } from '@colanode/client/services/app-meta';
 import { AssetService } from '@colanode/client/services/asset-service';
 import { FileSystem } from '@colanode/client/services/file-system';
@@ -75,6 +76,7 @@ export class AppService {
   >();
   private readonly eventSubscriptionId: string;
 
+  public readonly accountSessions = new AccountSessions();
   public readonly meta: AppMeta;
   public readonly fs: FileSystem;
   public readonly path: PathService;
@@ -256,7 +258,12 @@ export class AppService {
     }
 
     const accountService = new AccountService(account, server, this);
-    await accountService.init();
+    try {
+      await accountService.init();
+    } catch (error) {
+      accountService.dispose();
+      throw error;
+    }
 
     this.accounts.set(account.id, accountService);
     return accountService;
