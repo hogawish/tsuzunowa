@@ -1,5 +1,6 @@
 import { useNavigate } from '@tanstack/react-router';
 
+import { StartupRetry } from '@colanode/ui/components/app/startup-retry';
 import { Button } from '@colanode/ui/components/ui/button';
 
 export const WorkspaceUnavailable = ({
@@ -18,10 +19,9 @@ export const WorkspaceUnavailable = ({
           : 'Could not open this workspace'}
       </h1>
       <p role="alert" className="max-w-md text-sm text-muted-foreground">
-        Your saved workspace data is still on this device. Reload to try opening
-        it again.
+        Your saved workspace data is kept. Try opening it again.
       </p>
-      <Button onClick={() => window.location.reload()}>Try again</Button>
+      <StartupRetry />
       <Button
         variant="outline"
         onClick={() =>

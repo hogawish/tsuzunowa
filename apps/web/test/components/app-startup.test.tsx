@@ -1,4 +1,4 @@
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
@@ -80,4 +80,24 @@ it('turns a stalled startup into a visible retry and can still finish later', as
     complete('success');
   });
   expect(screen.getByText('Ready workspace')).toBeVisible();
+});
+
+it('uses a native desktop restart after an initialization error', async () => {
+  state.init.mockResolvedValue('error');
+  const restart = vi.fn(async () => undefined);
+  Object.assign(window.colanode, { restart });
+  render(<AppProvider type="desktop" />);
+  const button = await screen.findByRole('button', { name: 'Restart app' });
+  fireEvent.click(button);
+  expect(restart).toHaveBeenCalledTimes(1);
+  expect(state.init).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole('button', { name: 'Reload page' })).toBeNull();
+});
+it('offers a full restart instruction on mobile rather than reloading its webview', async () => {
+  state.init.mockResolvedValue('error');
+  render(<AppProvider type="mobile" />);
+  expect(
+    await screen.findByText('Quit and reopen the app to try again.')
+  ).toBeVisible();
+  expect(screen.queryByRole('button', { name: 'Reload page' })).toBeNull();
 });

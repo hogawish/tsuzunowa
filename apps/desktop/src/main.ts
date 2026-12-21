@@ -33,6 +33,7 @@ import { DesktopKyselyService } from '@colanode/desktop/main/kysely-service';
 import { DesktopPathService } from '@colanode/desktop/main/path-service';
 import { preservePreviewProfile } from '@colanode/desktop/main/profile';
 import { handleLocalRequest } from '@colanode/desktop/main/protocols';
+import { createDesktopStartup } from '@colanode/desktop/main/startup';
 
 const appMeta: AppMeta = {
   type: 'desktop',
@@ -228,9 +229,9 @@ electronApp.on('activate', () => {
 
 // In this file you can include the rest of your app's specific main process
 // code. You can also put them in separate files and import them here.
-ipcMain.handle('init', async () => {
-  return initApp();
-});
+const startup = createDesktopStartup(initApp, electronApp);
+ipcMain.handle('init', startup.init);
+ipcMain.handle('restart', startup.restart);
 
 ipcMain.handle('reset', async () => {
   await fs.promises.rm(pathService.app, { recursive: true, force: true });

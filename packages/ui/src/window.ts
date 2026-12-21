@@ -8,7 +8,12 @@ interface SaveDialogOptions {
 }
 
 export type NodeVisit = { userId: string; pageId?: string; rootId?: string };
-export type DocumentReadOutcome = 'hit' | 'noLocalEvidence' | 'miss' | 'pending' | 'error';
+export type DocumentReadOutcome =
+  | 'hit'
+  | 'noLocalEvidence'
+  | 'miss'
+  | 'pending'
+  | 'error';
 
 export interface ColanodeWindowApi {
   recordNodeVisit?: (visit: NodeVisit) => void;
@@ -27,6 +32,7 @@ export interface ColanodeWindowApi {
   ) => void;
   init: () => Promise<AppInitOutput>;
   reset: () => Promise<void>;
+  restart?: () => Promise<void>;
   executeMutation: <T extends MutationInput>(
     input: T
   ) => Promise<MutationResult<T>>;
