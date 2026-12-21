@@ -34,6 +34,7 @@ vi.mock('sonner', () => ({
   },
 }));
 
+import { hasCriticalInitialLoadFailure } from '@colanode/ui/collections/initial-load';
 import { createAccountsCollection } from '@colanode/ui/collections/accounts';
 import { createMetadataCollection } from '@colanode/ui/collections/metadata';
 import { createServersCollection } from '@colanode/ui/collections/servers';
@@ -194,4 +195,87 @@ describe('when several of the lists fail at once', () => {
     expect(toasts).toHaveLength(0);
     for (const collection of opened) await collection.cleanup();
   });
+});
+
+it('keeps a failed critical list blocked until its actual retry succeeds', async () => {
+  answer = () => Promise.reject(new Error('database gone'));
+  const accounts = createAccountsCollection();
+  const tempFiles = createTempFilesCollection();
+  await Promise.all([settle(accounts), settle(tempFiles)]);
+  expect(hasCriticalInitialLoadFailure()).toBe(true);
+
+  let resolveAccounts!: (rows: Row[]) => void;
+  answer = (type) =>
+    type === 'account.list'
+      ? new Promise((resolve) => {
+          resolveAccounts = resolve;
+        })
+      : Promise.reject(new Error('temp files unavailable'));
+  toasts[0]!.retry!();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(hasCriticalInitialLoadFailure()).toBe(true);
+  resolveAccounts(lists['account.list']!);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(hasCriticalInitialLoadFailure()).toBe(false);
+  expect(toasts).toHaveLength(1);
+  await accounts.cleanup();
+  await tempFiles.cleanup();
+});
+
+it('reconciles live metadata updates and deletes with a stale retry snapshot', async () => {
+  let emit!: (event: unknown) => void;
+  window.eventBus.subscribe = ((callback: (event: unknown) => void) => {
+    emit = callback;
+    return 'subscription';
+  }) as typeof window.eventBus.subscribe;
+  answer = () => Promise.reject(new Error('database gone'));
+  const collection = createMetadataCollection();
+  await settle(collection);
+  emit({
+    type: 'metadata.updated',
+    metadata: { namespace: 'app', key: 'workspace', value: 'early' },
+  });
+  expect(collection.get('app.workspace')?.value).toBe('early');
+
+  let resolve!: (rows: Row[]) => void;
+  answer = () =>
+    new Promise((reply) => {
+      resolve = reply;
+    });
+  toasts[0]!.retry!();
+  emit({
+    type: 'metadata.updated',
+    metadata: { namespace: 'app', key: 'workspace', value: 'new' },
+  });
+  emit({
+    type: 'metadata.deleted',
+    metadata: { namespace: 'app', key: 'deleted', value: 'old' },
+  });
+  resolve([
+    { namespace: 'app', key: 'workspace', value: 'old' },
+    { namespace: 'app', key: 'deleted', value: 'old' },
+  ]);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(collection.get('app.workspace')?.value).toBe('new');
+  expect(collection.has('app.deleted')).toBe(false);
+  expect(collection.size).toBe(1);
+  expect(toasts).toHaveLength(0);
+  await collection.cleanup();
+});
+
+it('applies account events even after a failed initial read while retaining the failure gate', async () => {
+  let emit!: (event: unknown) => void;
+  window.eventBus.subscribe = ((callback: (event: unknown) => void) => {
+    emit = callback;
+    return 'subscription';
+  }) as typeof window.eventBus.subscribe;
+  answer = () => Promise.reject(new Error('database gone'));
+  const collection = createAccountsCollection();
+  await settle(collection);
+  emit({ type: 'account.updated', account: { id: 'a1', name: 'Ada' } });
+  expect(collection.get('a1')?.localAvailable).toBe(true);
+  expect(hasCriticalInitialLoadFailure()).toBe(true);
+  emit({ type: 'account.deleted', account: { id: 'a1' } });
+  expect(collection.has('a1')).toBe(false);
+  await collection.cleanup();
 });

@@ -1,8 +1,13 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 
 import { AppInitOutput, AppType } from '@colanode/client/types';
 import { build } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
+import {
+  hasCriticalInitialLoadFailure,
+  retryInitialLoads,
+  subscribeInitialLoadState,
+} from '@colanode/ui/collections/initial-load';
 import { AppAssets } from '@colanode/ui/components/app/app-assets';
 import { AppLayout } from '@colanode/ui/components/app/app-layout';
 import { AppLoading } from '@colanode/ui/components/app/app-loading';
@@ -22,6 +27,13 @@ interface AppProviderProps {
 
 export const AppProvider = ({ type }: AppProviderProps) => {
   const [initOutput, setInitOutput] = useState<AppInitOutput | null>(null);
+
+  const criticalFailure = useSyncExternalStore(
+    subscribeInitialLoadState,
+    hasCriticalInitialLoadFailure
+  );
+  const displayOutput =
+    initOutput === 'success' && criticalFailure ? 'error' : initOutput;
 
   useEffect(() => {
     console.log(`Tsuzunowa | Version: ${build.version} | SHA: ${build.sha}`);
@@ -60,22 +72,27 @@ export const AppProvider = ({ type }: AppProviderProps) => {
 
   return (
     <AppContext.Provider value={{ type }}>
-      <AppThemeProvider init={initOutput}>
+      <AppThemeProvider init={displayOutput}>
         <AppAssets />
-        {type === 'web' && (initOutput === null || initOutput === 'error') && (
-          <div className="absolute inset-x-0 top-0 z-20">
-            <SyncStatusBar>
-              <SyncStatus
-                connection="checking"
-                workspaceState={initOutput === null ? 'opening' : 'failed'}
-              />
-            </SyncStatusBar>
-          </div>
+        {type === 'web' &&
+          (displayOutput === null || displayOutput === 'error') && (
+            <div className="absolute inset-x-0 top-0 z-20">
+              <SyncStatusBar>
+                <SyncStatus
+                  connection="checking"
+                  workspaceState={displayOutput === null ? 'opening' : 'failed'}
+                />
+              </SyncStatusBar>
+            </div>
+          )}
+        {displayOutput === null && <AppLoading />}
+        {displayOutput === 'reset' && <AppReset />}
+        {displayOutput === 'error' && (
+          <AppStartupError
+            retry={criticalFailure ? retryInitialLoads : undefined}
+          />
         )}
-        {initOutput === null && <AppLoading />}
-        {initOutput === 'reset' && <AppReset />}
-        {initOutput === 'error' && <AppStartupError />}
-        {initOutput === 'success' && (
+        {displayOutput === 'success' && (
           <RadarProvider>
             <AppLayout type={type} />
           </RadarProvider>

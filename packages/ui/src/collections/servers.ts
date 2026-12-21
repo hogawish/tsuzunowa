@@ -1,7 +1,7 @@
 import { BasicIndex, createCollection } from '@tanstack/react-db';
 
 import { Server } from '@colanode/client/types';
-import { startInitialLoad } from '@colanode/ui/collections/initial-load';
+import { initialListSync } from '@colanode/ui/collections/initial-load';
 
 export const createServersCollection = () => {
   return createCollection<Server, string>({
@@ -11,45 +11,24 @@ export const createServersCollection = () => {
     defaultIndexType: BasicIndex,
     autoIndex: 'eager',
     sync: {
-      sync({ begin, write, commit, markReady }) {
-        const load = startInitialLoad({
-          subject: 'your servers',
-          read: () => window.colanode.executeQuery({ type: 'server.list' }),
-          apply: (servers) => {
-            begin();
-
-            for (const server of servers) {
-              write({ type: 'insert', value: server });
-            }
-
-            commit();
-          },
-          markReady,
-        });
-
-        const subscriptionId = window.eventBus.subscribe((event) => {
-          if (event.type === 'server.created') {
-            begin();
-            write({ type: 'insert', value: event.server });
-            commit();
-          } else if (event.type === 'server.updated') {
-            begin();
-            write({ type: 'update', value: event.server });
-            commit();
-          } else if (event.type === 'server.deleted') {
-            begin();
-            write({ type: 'delete', value: event.server });
-            commit();
+      sync: initialListSync<Server>({
+        subject: 'your servers',
+        critical: true,
+        read: () => window.colanode.executeQuery({ type: 'server.list' }),
+        key: (item) => item.domain,
+        event: (event) => {
+          if (
+            event.type === 'server.created' ||
+            event.type === 'server.updated' ||
+            event.type === 'server.deleted'
+          ) {
+            return {
+              item: event.server,
+              deleted: event.type === 'server.deleted',
+            };
           }
-        });
-
-        return {
-          cleanup: () => {
-            load.cancel();
-            window.eventBus.unsubscribe(subscriptionId);
-          },
-        };
-      },
+        },
+      }),
     },
   });
 };

@@ -1,7 +1,7 @@
 import { BasicIndex, createCollection } from '@tanstack/react-db';
 
 import { Tab } from '@colanode/client/types';
-import { startInitialLoad } from '@colanode/ui/collections/initial-load';
+import { initialListSync } from '@colanode/ui/collections/initial-load';
 
 export const createTabsCollection = () => {
   return createCollection<Tab, string>({
@@ -11,45 +11,21 @@ export const createTabsCollection = () => {
     defaultIndexType: BasicIndex,
     autoIndex: 'eager',
     sync: {
-      sync({ begin, write, commit, markReady }) {
-        const load = startInitialLoad({
-          subject: 'your open tabs',
-          read: () => window.colanode.executeQuery({ type: 'tabs.list' }),
-          apply: (tabs) => {
-            begin();
-
-            for (const tab of tabs) {
-              write({ type: 'insert', value: tab });
-            }
-
-            commit();
-          },
-          markReady,
-        });
-
-        const subscriptionId = window.eventBus.subscribe((event) => {
-          if (event.type === 'tab.created') {
-            begin();
-            write({ type: 'insert', value: event.tab });
-            commit();
-          } else if (event.type === 'tab.updated') {
-            begin();
-            write({ type: 'update', value: event.tab });
-            commit();
-          } else if (event.type === 'tab.deleted') {
-            begin();
-            write({ type: 'delete', value: event.tab });
-            commit();
+      sync: initialListSync<Tab>({
+        subject: 'your open tabs',
+        critical: true,
+        read: () => window.colanode.executeQuery({ type: 'tabs.list' }),
+        key: (item) => item.id,
+        event: (event) => {
+          if (
+            event.type === 'tab.created' ||
+            event.type === 'tab.updated' ||
+            event.type === 'tab.deleted'
+          ) {
+            return { item: event.tab, deleted: event.type === 'tab.deleted' };
           }
-        });
-
-        return {
-          cleanup: () => {
-            load.cancel();
-            window.eventBus.unsubscribe(subscriptionId);
-          },
-        };
-      },
+        },
+      }),
     },
     onInsert: async ({ transaction }) => {
       const tab = transaction.mutations[0].modified;
