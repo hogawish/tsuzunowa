@@ -14,6 +14,7 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
+import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
 
 export const TableViewBody = () => {
   const view = useDatabaseView();
@@ -33,20 +34,17 @@ const SortedTableBody = () => {
 
 const EMPTY_ORDER: readonly string[] = [];
 
-/**
- * A saved order is read a page at a time, like any other row. An imported
- * view carries one entry per record of its database, and asking for all of
- * them at once put every row of the database on screen before the page had
- * drawn anything.
- */
-const ORDERED_ROWS_PER_PAGE = 100;
-
 const ManualTableBody = () => {
   const view = useDatabaseView();
   const workspace = useWorkspace();
   const database = useDatabase();
+  // A saved order is read a page at a time, like any other row. An imported
+  // view carries one entry per record of its database, and asking for all of
+  // them at once put every row of the database on screen before the page had
+  // drawn anything.
+  const rowsPerPage = useRowsPerPage();
   const order = view.manualRowOrder ?? EMPTY_ORDER;
-  const [shown, setShown] = useState(ORDERED_ROWS_PER_PAGE);
+  const [shown, setShown] = useState(rowsPerPage);
   const visibleOrder = useMemo(
     () => (shown >= order.length ? order : order.slice(0, shown)),
     [order, shown]
@@ -109,7 +107,7 @@ const ManualTableBody = () => {
         fetchNextPage: moreOrdered
           ? () =>
               setShown((count) =>
-                Math.max(count, visibleOrder.length + ORDERED_ROWS_PER_PAGE)
+                Math.max(count, visibleOrder.length + rowsPerPage)
               )
           : unranked.fetchNextPage,
         isLoading: ranked.isLoading || unranked.isLoading,

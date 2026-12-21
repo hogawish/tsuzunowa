@@ -79,6 +79,7 @@ export const View = ({ view }: ViewProps) => {
         manualSort: view.layout === 'table' && view.manualSort,
         manualRowOrder: view.manualRowOrder,
         recordIds: view.recordIds,
+        rowsPerPage: view.rowsPerPage,
         nameWidth: view.nameWidth ?? getDefaultNameWidth(),
         isSearchBarOpened: isSearchBarOpened || openedFieldFilters.length > 0,
         isSortsOpened,

@@ -13,6 +13,11 @@ import {
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
+import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import {
+  ROWS_PER_PAGE_OPTIONS,
+  useDefaultRowsPerPage,
+} from '@colanode/ui/hooks/use-rows-per-page';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface ViewSettingsProps {
@@ -23,6 +28,8 @@ interface ViewSettingsProps {
 export const ViewSettings = ({ children, className }: ViewSettingsProps) => {
   const database = useDatabase();
   const view = useDatabaseView();
+  const workspace = useWorkspace();
+  const defaultRowsPerPage = useDefaultRowsPerPage();
   const [open, setOpen] = useState(false);
   const [openDelete, setOpenDelete] = useState(false);
   const readOnly = !database.canEdit || database.isLocked;
@@ -61,6 +68,30 @@ export const ViewSettings = ({ children, className }: ViewSettingsProps) => {
               <Separator />
               <div className="flex flex-col gap-2 text-sm">
                 <p className="my-1 font-semibold">Settings</p>
+                <label className="flex flex-col gap-1">
+                  Rows read at a time
+                  <select
+                    className="rounded-md border bg-background p-1"
+                    value={view.rowsPerPage ?? ''}
+                    disabled={readOnly}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      workspace.collections.nodes.update(view.id, (draft) => {
+                        if (draft.type !== 'database_view') return;
+                        draft.rowsPerPage = value === '' ? null : Number(value);
+                      });
+                    }}
+                  >
+                    <option value="">
+                      {`My default (${defaultRowsPerPage})`}
+                    </option>
+                    {ROWS_PER_PAGE_OPTIONS.map((option) => (
+                      <option key={option} value={option}>
+                        {option}
+                      </option>
+                    ))}
+                  </select>
+                </label>
                 <button
                   type="button"
                   className="flex cursor-pointer items-center gap-1 rounded-md p-0.5 text-left hover:bg-accent"

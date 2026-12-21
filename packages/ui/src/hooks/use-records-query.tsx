@@ -31,8 +31,7 @@ import {
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-
-const RECORDS_PER_PAGE = 100;
+import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
 
 type BooleanExpression = ReturnType<typeof eq>;
 type RecordRef = Ref<LocalRecordNode>;
@@ -78,7 +77,8 @@ export const useRecordsQuery = (
   const database = useDatabase();
   const { recordIds } = useDatabaseView();
 
-  const pageSize = count ?? RECORDS_PER_PAGE;
+  const rowsPerPage = useRowsPerPage();
+  const pageSize = count ?? rowsPerPage;
   const fieldsById = useMemo(
     () => buildFieldsById(database.fields ?? []),
     [database.fields]
