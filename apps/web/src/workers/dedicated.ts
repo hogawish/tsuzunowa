@@ -49,6 +49,10 @@ let app: AppService | null = null;
 let appInitOutput: AppInitOutput | null = null;
 let leaderId: string | undefined;
 let initialization: Promise<AppInitOutput> | undefined;
+let owning = false;
+let takingOver = false;
+const queuedForOwnership = new AbortController();
+const takeoverCooldown = 30_000;
 
 const canReportStartup =
   typeof self !== 'undefined' &&
@@ -114,6 +118,7 @@ function setPending(id: string, pending: PendingPromise) {
       );
       error.name = workerDeadline;
       takePending(id)?.reject(error);
+      takeOverFromSilentOwner();
     }, 25_000)
   );
 }
@@ -703,16 +708,46 @@ function reportStartupFailure() {
   self.postMessage({ type: 'local_database_worker_failed' });
 }
 
+const ownLocalDatabase = async () => {
+  owning = true;
+  recordStartupStage('lock-acquired');
+  try {
+    if (!(await initializeOwner())) return;
+  } catch {
+    // Keep the lock until the parent terminates this worker and releases OPFS.
+    reportStartupFailure();
+  }
+  await new Promise(() => {});
+};
+
+/**
+ * Take the local database away from a tab that holds it but has stopped
+ * answering. A tab the browser froze keeps the lock while it sleeps, and
+ * nothing it is waiting for can wake it, so every other tab would wait on
+ * it for good. The tab that is in front, and whose reads have run out of
+ * time, is the one that needs it.
+ */
+function takeOverFromSilentOwner() {
+  // Only an owner we have heard from can have gone quiet. While the first
+  // one is still opening the database it says nothing, and taking it from
+  // there would only start that work over in another tab.
+  if (owning || takingOver || !leaderId) return;
+  takingOver = true;
+  setTimeout(() => {
+    takingOver = false;
+  }, takeoverCooldown);
+  recordStartupStage('takeover-requested');
+  // Our place in the queue is behind the owner we are about to replace.
+  queuedForOwnership.abort();
+  void navigator.locks
+    .request('colanode', { steal: true }, ownLocalDatabase)
+    .catch(reportStartupFailure);
+}
+
 recordStartupStage('lock-requested');
 void navigator.locks
-  .request('colanode', async () => {
-    recordStartupStage('lock-acquired');
-    try {
-      if (!(await initializeOwner())) return;
-    } catch {
-      // Keep the lock until the parent terminates this worker and releases OPFS.
-      reportStartupFailure();
-    }
-    await new Promise(() => {});
-  })
-  .catch(reportStartupFailure);
+  .request('colanode', { signal: queuedForOwnership.signal }, ownLocalDatabase)
+  .catch(() => {
+    // Leaving the queue to steal the lock is not a startup failure.
+    if (!queuedForOwnership.signal.aborted) reportStartupFailure();
+  });

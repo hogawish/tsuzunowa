@@ -61,6 +61,8 @@ async function loadWorker({ supportsDiagnostics = false } = {}) {
   const publish = vi.fn();
   let receive!: (message: { data: Record<string, unknown> }) => void;
   let takeOwnership!: () => Promise<void>;
+  let stealOwnership!: () => Promise<void>;
+  const lockRequests: Array<{ steal: boolean }> = [];
   let receiveDiagnostics:
     | ((event: { data: { type: string } }) => void)
     | undefined;
@@ -82,8 +84,17 @@ async function loadWorker({ supportsDiagnostics = false } = {}) {
   vi.stubGlobal('navigator', {
     userAgent: 'test',
     locks: {
-      request: (_name: string, callback: () => Promise<void>) => {
-        takeOwnership = callback;
+      request: (
+        _name: string,
+        options: unknown,
+        callback?: () => Promise<void>
+      ) => {
+        const run = (callback ?? options) as () => Promise<void>;
+        const steal =
+          callback !== undefined && (options as { steal?: boolean }).steal;
+        lockRequests.push({ steal: steal === true });
+        if (steal) stealOwnership = run;
+        else takeOwnership = run;
         return new Promise(() => {});
       },
     },
@@ -106,7 +117,9 @@ async function loadWorker({ supportsDiagnostics = false } = {}) {
     messages,
     publish,
     receive,
+    lockRequests,
     takeOwnership,
+    steal: () => stealOwnership(),
     enableDiagnostics: () => {
       receiveDiagnostics?.({ data: { type: 'tsuzunowa:diagnostics-enable' } });
     },
@@ -254,4 +267,55 @@ it('expires an unanswered read and only replays live reads on a new owner', asyn
     },
   });
   await expect(read).resolves.toEqual([]);
+});
+
+it('takes the local database from an owner that stopped answering', async () => {
+  vi.useFakeTimers();
+  mocks.executeQuery.mockResolvedValue([]);
+  const worker = await loadWorker();
+  worker.receive({
+    data: { type: 'init_result', leaderId: 'owner', result: 'success' },
+  });
+  const expired = expect(
+    worker.api.executeQuery({ type: 'workspace.list' })
+  ).rejects.toThrow('did not respond');
+  await vi.advanceTimersByTimeAsync(25_000);
+  await expired;
+  expect(worker.lockRequests).toEqual([{ steal: false }, { steal: true }]);
+  const init = worker.api.init();
+  void worker.steal();
+  await expect(init).resolves.toBe('success');
+  await expect(
+    worker.api.executeQuery({ type: 'workspace.list' })
+  ).resolves.toEqual([]);
+});
+
+it('asks for the local database once while a takeover is recent', async () => {
+  vi.useFakeTimers();
+  const worker = await loadWorker();
+  worker.receive({
+    data: { type: 'init_result', leaderId: 'owner', result: 'success' },
+  });
+  const first = expect(
+    worker.api.executeQuery({ type: 'workspace.list' })
+  ).rejects.toThrow('did not respond');
+  await vi.advanceTimersByTimeAsync(25_000);
+  await first;
+  const second = expect(
+    worker.api.executeQuery({ type: 'workspace.list' })
+  ).rejects.toThrow('did not respond');
+  await vi.advanceTimersByTimeAsync(25_000);
+  await second;
+  expect(worker.lockRequests.filter(({ steal }) => steal)).toHaveLength(1);
+});
+
+it('waits while the first tab is still opening the local database', async () => {
+  vi.useFakeTimers();
+  const worker = await loadWorker();
+  const expired = expect(
+    worker.api.executeQuery({ type: 'workspace.list' })
+  ).rejects.toThrow('did not respond');
+  await vi.advanceTimersByTimeAsync(25_000);
+  await expired;
+  expect(worker.lockRequests).toEqual([{ steal: false }]);
 });
