@@ -6,6 +6,12 @@ import { Container } from '@colanode/ui/components/layouts/containers/container'
 import { Button } from '@colanode/ui/components/ui/button';
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
+import {
+  DEFAULT_ROWS_PER_PAGE,
+  METADATA_ROWS_PER_PAGE_KEY,
+  ROWS_PER_PAGE_OPTIONS,
+  isRowsPerPage,
+} from '@colanode/ui/hooks/use-rows-per-page';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface ThemeModeOption {
@@ -54,6 +60,10 @@ const themeColorOptions = [
 export const AppAppearanceContainer = () => {
   const [themeMode, setThemeMode] = useMetadata('app', 'theme.mode');
   const [themeColor, setThemeColor] = useMetadata('app', 'theme.color');
+  const [rowsPerPage, setRowsPerPage] = useMetadata<number>(
+    'app',
+    METADATA_ROWS_PER_PAGE_KEY
+  );
 
   return (
     <Container type="full" breadcrumb={<AppAppearanceBreadcrumb />}>
@@ -131,6 +141,47 @@ export const AppAppearanceContainer = () => {
               </Button>
             );
           })}
+        </div>
+
+        <div>
+          <h2 className="text-2xl font-semibold tracking-tight">Rows</h2>
+          <Separator className="mt-3" />
+        </div>
+        <div className="max-w-2xl space-y-2">
+          <p className="text-sm text-muted-foreground">
+            How many rows a database view reads before you scroll for more. A
+            page can hold several views, so a smaller number opens it sooner. A
+            view can be set to its own number from its settings.
+          </p>
+          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+            {ROWS_PER_PAGE_OPTIONS.map((option) => {
+              const isActive = isRowsPerPage(rowsPerPage)
+                ? rowsPerPage === option
+                : option === DEFAULT_ROWS_PER_PAGE;
+
+              return (
+                <Button
+                  key={option}
+                  variant="outline"
+                  onClick={() => {
+                    setRowsPerPage(
+                      option === DEFAULT_ROWS_PER_PAGE ? undefined : option
+                    );
+                  }}
+                  className={cn(
+                    'h-10 justify-start gap-3 text-left relative',
+                    isActive && 'ring-1 ring-ring border-primary'
+                  )}
+                  title={`${option} rows`}
+                >
+                  {option}
+                  {isActive && (
+                    <Check className="size-5 absolute -top-2 -right-2 text-background bg-primary rounded-full p-0.5" />
+                  )}
+                </Button>
+              );
+            })}
+          </div>
         </div>
       </div>
     </Container>

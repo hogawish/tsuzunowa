@@ -94,6 +94,9 @@ export const databaseViewAttributesSchema = z.object({
     .record(z.string(), z.array(z.string()).readonly())
     .optional(),
   canvas: databaseCanvasSchema.optional(),
+  // How many rows the view reads before the reader asks for more. Left out
+  // when the view follows each reader's own default.
+  rowsPerPage: z.number().int().positive().nullable().optional(),
   nameWidth: z.number().nullable().optional(),
   galleryCover: z.enum(['none', 'first-image', 'page-cover']).optional(),
   galleryCoverSize: z.enum(['small', 'medium', 'large']).optional(),

@@ -21,6 +21,7 @@ interface DatabaseViewContext {
   manualSort?: boolean;
   manualRowOrder?: readonly string[];
   recordIds?: readonly string[];
+  rowsPerPage?: number | null;
   nameWidth: number;
   isSearchBarOpened: boolean;
   isSortsOpened: boolean;

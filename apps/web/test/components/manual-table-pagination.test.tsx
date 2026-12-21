@@ -11,6 +11,8 @@ import { TableViewBody } from '@colanode/ui/components/databases/tables/table-vi
 
 const fixture = vi.hoisted(() => ({
   order: Array.from({ length: 350 }, (_, index) => 'record-' + index),
+  defaultRows: 100 as number | undefined,
+  viewRows: undefined as number | undefined,
   matches: new Set<string>(),
   nodes: null as unknown,
   filters: [
@@ -25,6 +27,7 @@ const fixture = vi.hoisted(() => ({
   sorts: [],
   fields: [],
   sizes: [] as number[],
+  tailSizes: [] as number[],
   ready: true,
   blockAfter: 0,
   tail: ['tail-record'],
@@ -37,11 +40,15 @@ vi.mock('@colanode/client/lib', () => ({
 vi.mock('@colanode/ui/contexts/database-view', () => ({
   useDatabaseView: () => ({
     id: 'view',
+    rowsPerPage: fixture.viewRows,
     manualSort: true,
     manualRowOrder: fixture.order,
     filters: fixture.filters,
     sorts: fixture.sorts,
   }),
+}));
+vi.mock('@colanode/ui/hooks/use-metadata', () => ({
+  useMetadata: () => [fixture.defaultRows, vi.fn()],
 }));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({
@@ -75,7 +82,8 @@ vi.mock('@colanode/ui/hooks/use-records-query', async (importOriginal) => {
     useRecordsQuery: (...args: Parameters<typeof actual.useRecordsQuery>) => {
       const result = actual.useRecordsQuery(...args);
       const ids = args[3];
-      if (ids?.mode === 'include') {
+      if (ids?.mode === 'exclude') fixture.tailSizes.push(args[2] ?? 0);
+      if (ids?.mode === 'include' && ids.values.length > 0) {
         fixture.sizes.push(ids.values.length);
         if (!fixture.ready && ids.values.length >= fixture.blockAfter) {
           return { ...result, data: [], isLoading: true, isReady: false };
@@ -137,8 +145,12 @@ class Observer {
 }
 
 beforeEach(() => {
+  fixture.order = Array.from({ length: 350 }, (_, index) => 'record-' + index);
+  fixture.defaultRows = 100;
+  fixture.viewRows = undefined;
   fixture.matches = new Set();
   fixture.sizes = [];
+  fixture.tailSizes = [];
   fixture.ready = true;
   fixture.blockAfter = 0;
   fixture.tail = ['tail-record'];
@@ -168,6 +180,7 @@ it('continues through empty filtered pages until matching rows and the unranked 
   loadRows();
   render(<TableViewBody />);
   expect(fixture.sizes.at(-1)).toBe(100);
+  expect(fixture.tailSizes).toEqual([]);
   expect(rows()).toEqual([]);
   expect(screen.queryByText('No records')).not.toBeInTheDocument();
   await enterViewport(true);
@@ -176,9 +189,11 @@ it('continues through empty filtered pages until matching rows and the unranked 
   // Still visible, but the newly observed sentinel gives an initial event.
   await enterViewport();
   expect(fixture.sizes.at(-1)).toBe(300);
+  expect(fixture.tailSizes).toEqual([]);
   await waitFor(() => expect(rows()).toEqual(['record-250']));
   await enterViewport();
   expect(fixture.sizes.at(-1)).toBe(350);
+  expect(fixture.tailSizes.at(-1)).toBe(50);
   await waitFor(() => expect(rows()).toEqual(['record-250', 'tail-record']));
   expect(observations.size).toBe(0);
 });
@@ -212,4 +227,54 @@ it('waits for an in-flight prefix query before observing the next page', async (
   rendered.rerender(<TableViewBody />);
   await enterViewport();
   await waitFor(() => expect(rows()).toEqual(['record-250']));
+});
+
+it('uses 25 rows by default and immediately resets an open table when local or view settings change', async () => {
+  fixture.defaultRows = undefined;
+  fixture.matches = new Set(fixture.order);
+  loadRows();
+  const rendered = render(<TableViewBody />);
+  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 25)));
+  await enterViewport();
+  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 50)));
+  fixture.defaultRows = 100;
+  rendered.rerender(<TableViewBody />);
+  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 100)));
+  fixture.viewRows = 25;
+  rendered.rerender(<TableViewBody />);
+  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 25)));
+  expect(fixture.sizes.at(-1)).toBe(25);
+});
+
+it('keeps the unranked tail reachable when saved order ends exactly at the page boundary', async () => {
+  fixture.defaultRows = undefined;
+  fixture.order = fixture.order.slice(0, 25);
+  fixture.matches = new Set(fixture.order);
+  loadRows();
+  render(<TableViewBody />);
+  await waitFor(() => expect(rows()).toEqual(fixture.order));
+  await enterViewport();
+  await waitFor(() =>
+    expect(rows()).toEqual([...fixture.order, 'tail-record'])
+  );
+  await waitFor(() => expect(observations.size).toBe(0));
+});
+
+it('fills only the remaining first-page slots with unranked rows', async () => {
+  fixture.defaultRows = undefined;
+  fixture.order = fixture.order.slice(0, 3);
+  fixture.matches = new Set(fixture.order);
+  fixture.tail = Array.from(
+    { length: 35 },
+    (_, i) => 'tail-' + String(i).padStart(2, '0')
+  );
+  loadRows();
+  render(<TableViewBody />);
+  await waitFor(() =>
+    expect(rows()).toEqual([...fixture.order, ...fixture.tail.slice(0, 22)])
+  );
+  await enterViewport();
+  await waitFor(() =>
+    expect(rows()).toEqual([...fixture.order, ...fixture.tail])
+  );
 });
