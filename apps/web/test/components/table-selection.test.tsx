@@ -39,6 +39,9 @@ vi.mock('@colanode/ui/contexts/database-view', () => ({
     nameWidth: 300,
   }),
 }));
+vi.mock('@colanode/ui/hooks/use-metadata', () => ({
+  useMetadata: () => [undefined, vi.fn()],
+}));
 vi.mock('@colanode/ui/hooks/use-records-query', () => ({
   useRecordsQuery: (
     _filters: unknown,

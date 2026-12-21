@@ -16,6 +16,9 @@ const manual = vi.hoisted(() => ({
   ranked: { isReady: false, isError: false },
   unranked: { isReady: false, isError: false },
 }));
+vi.mock('@colanode/ui/hooks/use-metadata', () => ({
+  useMetadata: () => [undefined, vi.fn()],
+}));
 vi.mock('@colanode/ui/hooks/use-records-query', () => ({
   useRecordsQuery: (
     _filters: unknown,

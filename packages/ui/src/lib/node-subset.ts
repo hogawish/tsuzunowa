@@ -30,7 +30,17 @@ export const parseNodeSubset = (options: SubsetOptions) => {
       const parsed = parseLoadSubsetOptions({ where: expression }).filters;
       if (parsed.length === 0) complete = false;
       for (const filter of parsed) {
-        if (supportedOperators.has(filter.operator)) filters.push(filter);
+        // IDs are non-null strings, so NOT IN on an explicit ID list has
+        // the same meaning in SQLite and the live query. This lets an
+        // ordered view request a limited unsaved tail without reading all rows.
+        const excludesIds =
+          filter.operator === 'not_in' &&
+          filter.field.length === 1 &&
+          filter.field[0] === 'id' &&
+          Array.isArray(filter.value) &&
+          filter.value.every((value) => typeof value === 'string');
+        if (supportedOperators.has(filter.operator) || excludesIds)
+          filters.push(filter);
         else complete = false;
       }
     } catch {

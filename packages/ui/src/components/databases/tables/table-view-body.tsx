@@ -1,8 +1,7 @@
-import { useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { InView } from 'react-intersection-observer';
 import { toast } from 'sonner';
 
-import { orderRecordIds } from '@colanode/client/lib';
 import type { LocalRecordNode } from '@colanode/client/types';
 import { TableBulkActions } from '@colanode/ui/components/databases/tables/table-bulk-actions';
 import { TableSelectionContext } from '@colanode/ui/components/databases/tables/table-selection';
@@ -13,14 +12,22 @@ import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useOrderedRecordsQuery } from '@colanode/ui/hooks/use-ordered-records-query';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
 
 export const TableViewBody = () => {
   const view = useDatabaseView();
-  const key = JSON.stringify([view.id, view.filters, view.sorts]);
+  const rowsPerPage = useRowsPerPage();
+  const key = JSON.stringify([
+    view.id,
+    view.filters,
+    view.sorts,
+    view.recordIds,
+    rowsPerPage,
+  ]);
   return view.manualSort ? (
-    <ManualTableBody key={key} />
+    <ManualTableBody key={key} rowsPerPage={rowsPerPage} />
   ) : (
     <SortedTableBody key={key} />
   );
@@ -34,45 +41,20 @@ const SortedTableBody = () => {
 
 const EMPTY_ORDER: readonly string[] = [];
 
-const ManualTableBody = () => {
+const ManualTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
   const view = useDatabaseView();
   const workspace = useWorkspace();
   const database = useDatabase();
-  // A saved order is read a page at a time, like any other row. An imported
-  // view carries one entry per record of its database, and asking for all of
-  // them at once put every row of the database on screen before the page had
-  // drawn anything.
-  const rowsPerPage = useRowsPerPage();
   const order = view.manualRowOrder ?? EMPTY_ORDER;
   const [shown, setShown] = useState(rowsPerPage);
-  const visibleOrder = useMemo(
-    () => (shown >= order.length ? order : order.slice(0, shown)),
-    [order, shown]
-  );
-  const moreOrdered = visibleOrder.length < order.length;
-  // Fetch saved rows separately so a row moved above page one stays there
-  // after reload, even when the property sort would put it on a later page.
-  const ranked = useRecordsQuery(
+  const query = useOrderedRecordsQuery(
     view.filters,
     view.sorts,
-    visibleOrder.length + 1,
-    { mode: 'include', values: visibleOrder }
+    order,
+    shown,
+    () => setShown((count) => Math.max(count, shown + rowsPerPage))
   );
-  const unranked = useRecordsQuery(view.filters, view.sorts, undefined, {
-    mode: 'exclude',
-    values: order,
-  });
-  const byId = new Map(ranked.data.map((record) => [record.id, record]));
-  const records = [
-    ...orderRecordIds([...byId.keys()], visibleOrder).map(
-      (id) => byId.get(id)!
-    ),
-    // Rows outside the saved order come after it, so they are held back
-    // until the whole order has been read.
-    ...(moreOrdered
-      ? []
-      : unranked.data.filter((record) => !byId.has(record.id))),
-  ];
+  const records = query.data;
   const reorder = async (
     recordIds: string[],
     anchorId: string,
@@ -100,28 +82,8 @@ const ManualTableBody = () => {
   };
   return (
     <SelectableTableBody
-      query={{
-        ...unranked,
-        data: records,
-        hasNextPage: moreOrdered || unranked.hasNextPage,
-        fetchNextPage: moreOrdered
-          ? () =>
-              setShown((count) =>
-                Math.max(count, visibleOrder.length + rowsPerPage)
-              )
-          : unranked.fetchNextPage,
-        isLoading: ranked.isLoading || unranked.isLoading,
-        isFetchingNextPage:
-          ranked.isFetchingNextPage ||
-          (moreOrdered ? ranked.isLoading : unranked.isFetchingNextPage),
-        isReady: ranked.isReady && unranked.isReady,
-        isError: ranked.isError || unranked.isError,
-      }}
-      paginationKey={
-        moreOrdered
-          ? 'order-' + visibleOrder.length
-          : 'tail-' + unranked.data.length
-      }
+      query={query}
+      paginationKey={String(shown)}
       onReorder={database.canEdit && !database.isLocked ? reorder : undefined}
     />
   );

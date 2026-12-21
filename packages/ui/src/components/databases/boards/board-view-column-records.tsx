@@ -1,38 +1,118 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
-import { boardColumnOrderKey, orderRecordIds } from '@colanode/client/lib';
-import { extractNodeRole } from '@colanode/core';
+import { boardColumnOrderKey } from '@colanode/client/lib';
+import {
+  extractNodeRole,
+  type DatabaseViewFilterAttributes,
+} from '@colanode/core';
 import { BoardViewRecordCard } from '@colanode/ui/components/databases/boards/board-view-record-card';
 import { BoardViewRecordCreateCard } from '@colanode/ui/components/databases/boards/board-view-record-create-card';
+import { Button } from '@colanode/ui/components/ui/button';
 import { RecordProvider } from '@colanode/ui/components/records/record-provider';
 import { useBoardView } from '@colanode/ui/contexts/board-view';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useOrderedRecordsQuery } from '@colanode/ui/hooks/use-ordered-records-query';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
+import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
 
 export const BoardViewColumnRecords = () => {
-  const workspace = useWorkspace();
-  const database = useDatabase();
   const view = useDatabaseView();
   const boardView = useBoardView();
-
+  const rowsPerPage = useRowsPerPage();
   const filters = useMemo(
     () => [...view.filters, boardView.filter],
     [view.filters, boardView.filter]
   );
+  const key = JSON.stringify([
+    view.id,
+    boardView.field.id,
+    boardView.columnValue,
+    filters,
+    view.sorts,
+    view.recordIds,
+    rowsPerPage,
+  ]);
+  return (
+    <PagedBoardColumn key={key} filters={filters} rowsPerPage={rowsPerPage} />
+  );
+};
 
-  const { data } = useRecordsQuery(filters, view.sorts);
+const PagedBoardColumn = ({
+  filters,
+  rowsPerPage,
+}: {
+  filters: DatabaseViewFilterAttributes[];
+  rowsPerPage: number;
+}) => {
+  const view = useDatabaseView();
+  const boardView = useBoardView();
+  const [shown, setShown] = useState(rowsPerPage);
   const key = boardColumnOrderKey(boardView.field.id, boardView.columnValue);
-  const savedOrder = view.boardCardOrder?.[key];
-  const records = useMemo(() => {
-    if (!savedOrder?.length) return data;
-    const byId = new Map(data.map((record) => [record.id, record]));
-    return orderRecordIds([...byId.keys()], savedOrder).map(
-      (id) => byId.get(id)!
-    );
-  }, [data, savedOrder]);
+  const order = view.boardCardOrder?.[key];
+  // Keep the current page budget when a first drag creates a saved order.
+  const loadMore = () =>
+    setShown((count) => Math.max(count, shown + rowsPerPage));
+  return order?.length ? (
+    <OrderedBoardColumn
+      filters={filters}
+      shown={shown}
+      loadMore={loadMore}
+      order={order}
+    />
+  ) : (
+    <SortedBoardColumn filters={filters} shown={shown} loadMore={loadMore} />
+  );
+};
+
+type BoardPageProps = {
+  filters: DatabaseViewFilterAttributes[];
+  shown: number;
+  loadMore: () => void;
+};
+
+const SortedBoardColumn = ({ filters, shown, loadMore }: BoardPageProps) => {
+  const view = useDatabaseView();
+  const result = useRecordsQuery(filters, view.sorts, shown);
+  return (
+    <BoardColumnCards
+      filters={filters}
+      query={{ ...result, fetchNextPage: loadMore }}
+    />
+  );
+};
+
+const OrderedBoardColumn = ({
+  filters,
+  shown,
+  loadMore,
+  order,
+}: BoardPageProps & { order: readonly string[] }) => {
+  const view = useDatabaseView();
+  const query = useOrderedRecordsQuery(
+    filters,
+    view.sorts,
+    order,
+    shown,
+    loadMore
+  );
+  return <BoardColumnCards filters={filters} query={query} />;
+};
+
+const BoardColumnCards = ({
+  filters,
+  query,
+}: {
+  filters: DatabaseViewFilterAttributes[];
+  query: ReturnType<typeof useRecordsQuery>;
+}) => {
+  const workspace = useWorkspace();
+  const database = useDatabase();
+  const view = useDatabaseView();
+  const boardView = useBoardView();
+  const records = query.data;
 
   const reorder = async (
     recordId: string,
@@ -73,12 +153,37 @@ export const BoardViewColumnRecords = () => {
           <RecordProvider key={record.id} record={record} role={role}>
             <BoardViewRecordCard
               onReorder={
-                database.canEdit && !database.isLocked ? reorder : undefined
+                database.canEdit &&
+                !database.isLocked &&
+                query.isReady &&
+                !query.isError &&
+                !query.isFetchingNextPage
+                  ? reorder
+                  : undefined
               }
             />
           </RecordProvider>
         );
       })}
+      {query.isError ? (
+        <p role="alert" className="px-2 text-sm text-muted-foreground">
+          Could not load cards.
+        </p>
+      ) : !query.isReady ? (
+        <p role="status" className="px-2 text-sm text-muted-foreground">
+          Loading cards…
+        </p>
+      ) : null}
+      {query.hasNextPage && !query.isError && (
+        <Button
+          type="button"
+          variant="outline"
+          disabled={!query.isReady || query.isFetchingNextPage}
+          onClick={() => query.fetchNextPage()}
+        >
+          Load more cards
+        </Button>
+      )}
       <BoardViewRecordCreateCard filters={filters} />
     </div>
   );

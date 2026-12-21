@@ -16,6 +16,8 @@ import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
   ROWS_PER_PAGE_OPTIONS,
+  isRowCount,
+  isRowsPerPage,
   useDefaultRowsPerPage,
 } from '@colanode/ui/hooks/use-rows-per-page';
 import { cn } from '@colanode/ui/lib/utils';
@@ -30,6 +32,7 @@ export const ViewSettings = ({ children, className }: ViewSettingsProps) => {
   const view = useDatabaseView();
   const workspace = useWorkspace();
   const defaultRowsPerPage = useDefaultRowsPerPage();
+  const rowCount = isRowCount(view.rowsPerPage) ? view.rowsPerPage : null;
   const [open, setOpen] = useState(false);
   const [openDelete, setOpenDelete] = useState(false);
   const readOnly = !database.canEdit || database.isLocked;
@@ -69,22 +72,29 @@ export const ViewSettings = ({ children, className }: ViewSettingsProps) => {
               <div className="flex flex-col gap-2 text-sm">
                 <p className="my-1 font-semibold">Settings</p>
                 <label className="flex flex-col gap-1">
-                  Rows read at a time
+                  {view.layout === 'calendar'
+                    ? 'Undated records read at a time'
+                    : 'Rows read at a time'}
                   <select
                     className="rounded-md border bg-background p-1"
-                    value={view.rowsPerPage ?? ''}
+                    value={rowCount ?? ''}
                     disabled={readOnly}
                     onChange={(event) => {
                       const value = event.target.value;
+                      const count = value === '' ? null : Number(value);
+                      if (count !== null && !isRowCount(count)) return;
                       workspace.collections.nodes.update(view.id, (draft) => {
                         if (draft.type !== 'database_view') return;
-                        draft.rowsPerPage = value === '' ? null : Number(value);
+                        draft.rowsPerPage = count;
                       });
                     }}
                   >
                     <option value="">
                       {`My default (${defaultRowsPerPage})`}
                     </option>
+                    {rowCount !== null && !isRowsPerPage(rowCount) && (
+                      <option value={rowCount}>{rowCount}</option>
+                    )}
                     {ROWS_PER_PAGE_OPTIONS.map((option) => (
                       <option key={option} value={option}>
                         {option}

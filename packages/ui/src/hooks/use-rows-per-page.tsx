@@ -16,8 +16,8 @@ export const isRowsPerPage = (value: unknown): value is number =>
   typeof value === 'number' &&
   (ROWS_PER_PAGE_OPTIONS as readonly number[]).includes(value);
 
-const isRowCount = (value: unknown): value is number =>
-  typeof value === 'number' && Number.isInteger(value) && value > 0;
+export const isRowCount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
 
 /**
  * The reader's own default. It is kept on this device rather than on the

@@ -1,6 +1,6 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ComponentProps } from 'react';
-import { expect, it, vi } from 'vitest';
+import { beforeEach, expect, it, vi } from 'vitest';
 
 import type { LocalNode } from '@colanode/client/types';
 import type { DatabaseViewFilterAttributes } from '@colanode/core';
@@ -10,6 +10,13 @@ import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 
 vi.mock('@colanode/ui/lib/nodes', () => ({ applyNodeTransaction: vi.fn() }));
+const preferences = vi.hoisted(() => ({ rows: 100 as number | undefined }));
+vi.mock('@colanode/ui/hooks/use-metadata', () => ({
+  useMetadata: () => [preferences.rows, vi.fn()],
+}));
+beforeEach(() => {
+  preferences.rows = 100;
+});
 
 type BackendFilter = { field: string[]; operator: string; value: unknown };
 type BackendQuery = { filters: BackendFilter[]; limit?: number };
@@ -47,7 +54,8 @@ const record = (id: string, done?: boolean, databaseId = 'db'): LocalNode =>
 const mount = (
   rows: LocalNode[],
   deferred = false,
-  ids?: { mode: 'include' | 'exclude'; values: readonly string[] }
+  ids?: { mode: 'include' | 'exclude'; values: readonly string[] },
+  initialFilters = filters
 ) => {
   let release!: () => void;
   const gate = deferred
@@ -104,7 +112,7 @@ const mount = (
   const count = ids?.mode === 'include' ? ids.values.length + 1 : undefined;
   const hook = renderHook(
     ({ currentFilters }) => useRecordsQuery(currentFilters, sorts, count, ids),
-    { wrapper, initialProps: { currentFilters: filters } }
+    { wrapper, initialProps: { currentFilters: initialFilters } }
   );
   return { ...hook, executeQuery, release };
 };
@@ -199,9 +207,57 @@ it('loads saved rows beyond the first page and excludes them from the remaining 
 
   const unranked = mount(rows, false, { mode: 'exclude', values });
   await waitFor(() => expect(unranked.result.current.data).toHaveLength(100));
-  unranked.result.current.fetchNextPage();
+  await act(async () => {
+    unranked.result.current.fetchNextPage();
+  });
   await waitFor(() => expect(unranked.result.current.data).toHaveLength(130));
   expect(
     unranked.result.current.data.every((row) => row.id.startsWith('task-'))
   ).toBe(true);
+});
+
+it('uses 25 on a cold view with no preference and can read all rows across pages', async () => {
+  preferences.rows = undefined;
+  const rows = Array.from({ length: 42 }, (_, i) =>
+    record('item-' + String(i).padStart(2, '0'), false)
+  );
+  const hook = mount(rows);
+  await waitFor(() => expect(hook.result.current.data).toHaveLength(25));
+  expect(hook.result.current.hasNextPage).toBe(true);
+  await act(async () => {
+    hook.result.current.fetchNextPage();
+  });
+  await waitFor(() =>
+    expect(hook.result.current.data.map((row) => row.id)).toEqual(
+      rows.map((row) => row.id)
+    )
+  );
+  expect(hook.result.current.hasNextPage).toBe(false);
+});
+
+it('pushes a non-null saved ID exclusion and the page limit to a cold database query', async () => {
+  preferences.rows = undefined;
+  const rows = Array.from({ length: 65 }, (_, i) =>
+    record('item-' + String(i).padStart(2, '0'), false)
+  );
+  const excluded = rows.slice(0, 10).map((row) => row.id);
+  const hook = mount(rows, false, { mode: 'exclude', values: excluded }, []);
+  await waitFor(() =>
+    expect(hook.result.current.data.map((row) => row.id)).toEqual(
+      rows.slice(10, 35).map((row) => row.id)
+    )
+  );
+  const request = hook.executeQuery.mock.calls
+    .map(([query]) => query)
+    .find((query) =>
+      query.filters.some(
+        (filter) => filter.field[0] === 'id' && filter.operator === 'not_in'
+      )
+    );
+  expect(request?.filters).toContainEqual({
+    field: ['id'],
+    operator: 'not_in',
+    value: excluded,
+  });
+  expect(request?.limit).toBe(26);
 });
