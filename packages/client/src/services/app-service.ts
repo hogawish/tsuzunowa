@@ -36,6 +36,35 @@ import {
 
 const debug = createDebugger('desktop:service:app');
 
+/**
+ * Raised when every account or workspace on this device failed to start.
+ * Having none and failing on all of them are different states: the first is
+ * a device with nothing on it yet, the second is a fault worth retrying, so
+ * it must not pass for an empty device.
+ */
+export class AppStartupFailure extends Error {}
+
+/**
+ * Starts each entry on its own, so one that fails does not keep the rest
+ * from opening. Returns how many were tried and how many failed.
+ */
+const initEach = async <T>(
+  entries: T[],
+  describe: (entry: T) => string,
+  init: (entry: T) => Promise<unknown>
+): Promise<{ attempted: number; failed: number }> => {
+  let failed = 0;
+  for (const entry of entries) {
+    try {
+      await init(entry);
+    } catch (error) {
+      failed += 1;
+      debug(`Could not start ${describe(entry)}`, error);
+    }
+  }
+  return { attempted: entries.length, failed };
+};
+
 export class AppService {
   private readonly servers: Map<string, ServerService> = new Map();
   private readonly accounts: Map<string, AccountService> = new Map();
@@ -179,13 +208,21 @@ export class AppService {
   }
 
   private async initAccounts(): Promise<void> {
+    // A failure to read the table at all is a fault of the database itself,
+    // not of one account, and is left to propagate.
     const accounts = await this.database
       .selectFrom('accounts')
       .selectAll()
       .execute();
 
-    for (const account of accounts) {
-      await this.initAccount(mapAccount(account));
+    const { attempted, failed } = await initEach(
+      accounts,
+      (account) => `account ${account.id}`,
+      (account) => this.initAccount(mapAccount(account))
+    );
+
+    if (attempted > 0 && failed === attempted) {
+      throw new AppStartupFailure('No account on this device could be opened.');
     }
   }
 
@@ -195,8 +232,16 @@ export class AppService {
       .selectAll()
       .execute();
 
-    for (const workspace of workspaces) {
-      await this.initWorkspace(workspace);
+    const { attempted, failed } = await initEach(
+      workspaces,
+      (workspace) => `workspace ${workspace.user_id}`,
+      (workspace) => this.initWorkspace(workspace)
+    );
+
+    if (attempted > 0 && failed === attempted) {
+      throw new AppStartupFailure(
+        'No workspace on this device could be opened.'
+      );
     }
   }
 
