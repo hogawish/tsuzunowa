@@ -1,0 +1,5 @@
+interface:
+  display_name: "Notion ZIP migration"
+  short_description: "Import a Notion HTML ZIP into Tsuzunowa"
+policy:
+  allow_implicit_invocation: false

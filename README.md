@@ -196,6 +196,7 @@ local migration runners.
 | `notion-to-tsuzunowa-api` | User-configured read-only Notion API | [Connected migration](.claude/notion-connected-migration/RUN.md#via-notion-api) |
 | `notion-to-tsuzunowa-plugin` | Authorized Notion MCP connection | [MCP migration](.claude/notion-connected-migration/RUN.md#via-notion-plugin) |
 
+Start migration workflows by explicitly selecting a skill, as in Claude Code.
 In Codex, select a skill with `$notion-to-tsuzunowa`, for example. In Claude
 Code or Antigravity, use the corresponding slash command. The connected
 variants require Tsuzunowa Bridge; the MCP variant also requires an authorized
