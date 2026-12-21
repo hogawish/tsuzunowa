@@ -35,7 +35,8 @@ async function planZipRows(
   reverseEntries = false,
   notionParents?: ReadonlyMap<string, NotionParent>,
   pairRowsByTitle = false,
-  notionRows?: RowsFile
+  notionRows?: RowsFile,
+  archiveLimits = limits
 ) {
   const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-notion-rows-'));
   try {
@@ -53,7 +54,7 @@ async function planZipRows(
       zip.writeZip(path);
     }
     await withCheckpoint(temporary, (db) =>
-      withArchive(path, temporary, limits, async (archive) => {
+      withArchive(path, temporary, archiveLimits, async (archive) => {
         const summary = await buildPlan(
           db,
           reverseEntries ? new Map([...archive].reverse()) : archive,
@@ -2824,6 +2825,165 @@ test('a refused table whose rows all trace is shown as those rows', async () => 
       assert.deepEqual(view.recordIds, [duneRecord.id, solarisRecord.id]);
       assert(!view.recordIds!.includes(lostRecord.id));
     }
+  );
+});
+
+test('a traced row body retained as a page leaves the source database view unrestricted', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const other = 'c'.repeat(32);
+  const folder = 'Books ' + owner;
+  const dunePage = folder + '/' + rowFile('Dune', dune);
+  const otherPage = folder + '/' + rowFile('Other', other);
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]: 'Name,Year\nDune,1965\nOther,1972',
+      [folder + '.html']: page(
+        exportedTable(
+          owner,
+          'Books',
+          ['Name', 'Year'],
+          [
+            { id: dune, cells: [rowLink(dunePage, 'Dune'), '2025'] },
+            { id: other, cells: [rowLink(otherPage, 'Other'), '1972'] },
+          ]
+        )
+      ),
+      'Shelf.html': shelf(
+        ['Name', 'Year'],
+        [{ id: dune, cells: [rowLink(dunePage, 'Dune'), '2025'] }]
+      ),
+      [dunePage]: page('<p>Spice</p>'),
+      [otherPage]: page('<p>Other</p>'),
+    },
+    (summary, fetch, body) => {
+      const database = fetch(folder + '.html')!;
+      assert.equal(summary.databases, 1);
+      assert.equal(summary.records, 2);
+      assert.equal(summary.wholeDatabaseViews, 1);
+      assert.equal(summary.restoredViews, 0);
+      assert.equal(fetch('Shelf.html#inline-db-0#linked-view'), undefined);
+      assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+      assert(body(fetch('Shelf.html')!).includes(database.id));
+      assert.equal(attributes(fetch(dunePage)!).type, 'page');
+      assert(body(fetch(dunePage)!).includes('Spice'));
+      assert.equal(fetch(otherPage)!.parent_id, database.id);
+      assert(
+        summary.rowBodyDifferences.some(
+          (difference) =>
+            difference.path === dunePage &&
+            difference.code === 'row-body-csv-row-unconfirmed'
+        )
+      );
+    }
+  );
+});
+
+test('a repeated record reference leaves the source database view unrestricted', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const other = 'c'.repeat(32);
+  const folder = 'Books ' + owner;
+  const dunePage = folder + '/' + rowFile('Dune', dune);
+  const otherPage = folder + '/' + rowFile('Other', other);
+  const duneRow = { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] };
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]: 'Name,Year\nDune,1965\nOther,1972',
+      [folder + '.html']: page(
+        exportedTable(
+          owner,
+          'Books',
+          ['Name', 'Year'],
+          [duneRow, { id: other, cells: [rowLink(otherPage, 'Other'), '1972'] }]
+        )
+      ),
+      'Shelf.html': shelf(['Name', 'Year'], [duneRow, duneRow]),
+      [dunePage]: page('<p>Spice</p>'),
+      [otherPage]: page('<p>Other</p>'),
+    },
+    (summary, fetch, body) => {
+      const database = fetch(folder + '.html')!;
+      assert.equal(summary.databases, 1);
+      assert.equal(summary.records, 2);
+      assert.equal(summary.wholeDatabaseViews, 1);
+      assert.equal(summary.restoredViews, 0);
+      assert.equal(fetch('Shelf.html#inline-db-0#linked-view'), undefined);
+      assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+      assert(body(fetch('Shelf.html')!).includes(database.id));
+      assert.equal(fetch(dunePage)!.parent_id, database.id);
+      assert.equal(fetch(otherPage)!.parent_id, database.id);
+    }
+  );
+});
+
+test('fallback projections stop restricting rows at the 1000-row export limit', async () => {
+  const owner = 'a'.repeat(32);
+  const folder = 'Books ' + owner;
+  const rows = Array.from({ length: 1001 }, (_, index) => {
+    const name = 'Book ' + index;
+    const id = (index + 1).toString(16).padStart(32, '0');
+    const path = folder + '/' + rowFile(name, id);
+    return { path, name, id, cells: [rowLink(path, name), String(index)] };
+  });
+  const subset = (count: number) =>
+    rows
+      .slice(0, count)
+      .map((row, index) =>
+        index === 0 ? { ...row, cells: [row.cells[0]!, '2025'] } : row
+      );
+  const files = {
+    [csvFile('Books', owner)]:
+      'Name,Year\n' +
+      rows.map((row, index) => row.name + ',' + index).join('\n'),
+    [folder + '.html']: page(
+      exportedTable(owner, 'Books', ['Name', 'Year'], rows)
+    ),
+    'Shelf 999.html': page(
+      '<p>Reading</p>' +
+        exportedTable(
+          'e'.repeat(32),
+          'Shelf 999',
+          ['Name', 'Year'],
+          subset(999)
+        )
+    ),
+    'Shelf 1000.html': page(
+      '<p>Reading</p>' +
+        exportedTable(
+          'f'.repeat(32),
+          'Shelf 1000',
+          ['Name', 'Year'],
+          subset(1000)
+        )
+    ),
+    ...Object.fromEntries(rows.map((row) => [row.path, page('<p>Body</p>')])),
+  };
+  await planZipRows(
+    files,
+    (summary, fetch, body) => {
+      const database = fetch(folder + '.html')!;
+      assert.equal(summary.databases, 1);
+      assert.equal(summary.records, 1001);
+      assert.equal(summary.restoredViews, 1);
+      assert.equal(summary.wholeDatabaseViews, 1);
+      const below = attributes(
+        fetch('Shelf 999.html#inline-db-0#linked-view')!
+      );
+      assert(below.type === 'database_view');
+      assert.equal(below.parentId, database.id);
+      assert.deepEqual(
+        below.recordIds,
+        rows.slice(0, 999).map((row) => fetch(row.path)!.id)
+      );
+      assert.equal(fetch('Shelf 1000.html#inline-db-0#linked-view'), undefined);
+      assert(body(fetch('Shelf 1000.html')!).includes(database.id));
+    },
+    false,
+    undefined,
+    false,
+    undefined,
+    { maxEntries: 1100, maxExpandedBytes: 8 * 1024 ** 2 }
   );
 });
 

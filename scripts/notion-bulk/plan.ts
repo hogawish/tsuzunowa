@@ -230,8 +230,8 @@ export type PlanSummary = {
   wholeDatabaseViews: number;
   /**
    * Embedded tables the strict reading refused, shown as the rows they
-   * listed because every one of those rows was traced to a page of the
-   * database behind the table.
+   * listed because every one of those rows became a distinct record in
+   * the database behind the table.
    */
   restoredViews: number;
   /** How the database behind an otherwise unmatched embedded table was read. */
@@ -936,20 +936,27 @@ async function planWithDocument(
         if (owner.kind === 'database' && !keepTable) {
           viewed = owner.database;
           whole = true;
-          // Every row of the table reached a page of this database, so the
-          // table does say which rows the view showed, even though the
-          // strict reading refused it. Show those rows instead of the
-          // database whole. A table that stopped at the export's own row
-          // limit is left whole: the rows on hand are then the rows the
+          // The row links identify distinct pages, but a page may still
+          // be retained separately when its CSV row is unconfirmed. Only
+          // restrict the view when every path became a record of this DB.
+          // A table that stopped at the export's own row limit is left
+          // whole: the rows on hand are then the rows the
           // export had room for, not the rows the view showed.
           // An empty selection is not a selection: a view restricted to no
           // rows shows nothing at all, which is further from the table than
           // the database whole is.
           const paths = owner.recordPaths;
           if (
+            owner.databasePath &&
             paths?.length &&
             paths.length < exportedRowLimit &&
-            paths.every((path) => items.has(path))
+            paths.every((path) => {
+              const record = items.get(path);
+              return (
+                record?.kind === 'record' &&
+                record.parent === owner.databasePath
+              );
+            })
           ) {
             ownerProjection = { recordPaths: paths, restrictRecords: true };
             whole = false;
@@ -1030,7 +1037,7 @@ async function planWithDocument(
     );
   if (totals.restoredViews)
     warnings.add(
-      `Showed ${totals.restoredViews} embedded ${totals.restoredViews === 1 ? 'table' : 'tables'} as the rows they listed rather than as their database whole. Every row of each table was traced to a page of that database, but the strict reading of the table refused it. linkedDatabaseOwners gives the reason for each.`
+      `Showed ${totals.restoredViews} embedded ${totals.restoredViews === 1 ? 'table' : 'tables'} as the rows they listed rather than as their database whole. Every row of each table became a distinct record of that database, but the strict reading of the table refused it. linkedDatabaseOwners gives the reason for each.`
     );
   if (spreadTables)
     warnings.add(

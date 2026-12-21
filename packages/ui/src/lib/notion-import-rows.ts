@@ -1041,8 +1041,9 @@ export type LinkedDatabaseOwner<T> = {
   resolved: number;
   /**
    * The body page each resolved row reached, in the order the table lists
-   * its rows. Present only when every row resolved, so a caller can show
-   * the table as those records and not as the database whole.
+   * its rows. Present only when every row resolves to a distinct page.
+   * The caller must still confirm these pages became records in the
+   * selected database before using them as a view restriction.
    */
   recordPaths?: string[];
   /** All rows identify the same source ID, but the archive has no such DB. */
@@ -1279,9 +1280,13 @@ export function linkedDatabaseOwner<
   // of this database. One row short and the set would be a quieter kind of
   // wrong than the database whole: the table would look complete and hide
   // the row nobody could place.
-  const recordPaths =
+  const candidates =
     resolvedBodies.size === rows.length
       ? rows.map((row) => resolvedBodies.get(row)!)
+      : undefined;
+  const recordPaths =
+    candidates && new Set(candidates).size === rows.length
+      ? candidates
       : undefined;
   return {
     kind: 'database',
