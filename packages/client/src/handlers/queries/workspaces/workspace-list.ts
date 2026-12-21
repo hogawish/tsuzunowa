@@ -15,7 +15,10 @@ export class WorkspaceListQueryHandler implements QueryHandler<WorkspaceListQuer
 
   public async handleQuery(): Promise<Workspace[]> {
     const rows = await this.fetchWorkspaces();
-    return rows.map(mapWorkspace);
+    return rows.map((row) => ({
+      ...mapWorkspace(row),
+      localAvailable: this.app.getWorkspace(row.user_id) !== null,
+    }));
   }
 
   public async checkForChanges(
@@ -27,7 +30,7 @@ export class WorkspaceListQueryHandler implements QueryHandler<WorkspaceListQuer
       event.type === 'workspace.created' ||
       event.type === 'workspace.updated'
     ) {
-      const updated = event.workspace;
+      const updated = { ...event.workspace, localAvailable: true };
       const exists = output.some((item) => item.userId === updated.userId);
       return {
         hasChanges: true,

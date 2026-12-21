@@ -19,6 +19,8 @@ export const workspaceRedirectRoute = createRoute({
       throw notFound({ throw: true });
     }
 
+    if (workspace.localAvailable === false) return;
+
     const metadataKey = buildMetadataKey(workspace.userId, 'location');
     const metadataValue = collections.metadata.get(metadataKey)?.value;
     const lastLocation = metadataValue ? JSON.parse(metadataValue) : undefined;

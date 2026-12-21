@@ -190,7 +190,8 @@ export class WorkspaceService {
       },
     });
 
-    await migrator.migrateToLatest();
+    const { error } = await migrator.migrateToLatest();
+    if (error) throw error;
   }
 
   /**
@@ -230,11 +231,22 @@ export class WorkspaceService {
     }
   }
 
+  // Close only this local service. Retain saved data and unsent changes.
+  public async dispose(): Promise<void> {
+    try {
+      this.synchronizer.destroy();
+    } finally {
+      try {
+        this.radar.destroy();
+      } finally {
+        await this.database.destroy();
+      }
+    }
+  }
+
   public async delete(): Promise<void> {
     try {
-      this.database.destroy();
-      this.synchronizer.destroy();
-      this.radar.destroy();
+      await this.dispose();
 
       const databasePath = this.account.app.path.workspaceDatabase(
         this.workspace.userId

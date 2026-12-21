@@ -16,13 +16,18 @@ export const workspaceCreateRoute = createRoute({
   path: '/create',
   component: Component,
   beforeLoad: () => {
-    const accountsCount = collections.accounts.size;
-    if (accountsCount === 0) {
+    if (
+      !collections.accounts
+        .map((account) => account)
+        .some((account) => account.localAvailable !== false && account.token)
+    ) {
       throw redirect({ to: '/auth/login', replace: true });
     }
   },
   loader: () => {
-    const accounts = collections.accounts.map((account) => account);
+    const accounts = collections.accounts
+      .map((account) => account)
+      .filter((account) => account.localAvailable !== false && account.token);
     const workspaces = collections.workspaces.map((workspace) => workspace);
 
     const metadataKey = buildMetadataKey('app', 'workspace');
@@ -33,7 +38,10 @@ export const workspaceCreateRoute = createRoute({
         (workspace) => workspace.userId === userId
       );
 
-      if (workspace) {
+      if (
+        workspace &&
+        accounts.some((account) => account.id === workspace.accountId)
+      ) {
         return {
           accountId: workspace.accountId,
         };

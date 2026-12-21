@@ -1,4 +1,6 @@
 export type Account = {
+  /** Whether the local service for this saved entry could be opened. */
+  localAvailable?: boolean;
   id: string;
   name: string;
   email: string;

@@ -1,6 +1,8 @@
 import { WorkspaceRole, WorkspaceStatus } from '@colanode/core';
 
 export type Workspace = {
+  /** Whether the local service for this saved entry could be opened. */
+  localAvailable?: boolean;
   userId: string;
   workspaceId: string;
   name: string;

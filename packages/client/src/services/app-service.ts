@@ -38,7 +38,7 @@ import {
 const debug = createDebugger('desktop:service:app');
 
 /**
- * Raised when every account or workspace on this device failed to start.
+ * Raised when no stored account can be opened, or stored workspaces fail with no usable account.
  * Having none and failing on all of them are different states: the first is
  * a device with nothing on it yet, the second is a fault worth retrying, so
  * it must not pass for an empty device.
@@ -144,7 +144,8 @@ export class AppService {
       },
     });
 
-    await migrator.migrateToLatest();
+    const { error } = await migrator.migrateToLatest();
+    if (error) throw error;
   }
 
   public getAccount(id: string): AccountService | null {
@@ -240,7 +241,7 @@ export class AppService {
       (workspace) => this.initWorkspace(workspace)
     );
 
-    if (attempted > 0 && failed === attempted) {
+    if (attempted > 0 && failed === attempted && this.accounts.size === 0) {
       throw new AppStartupFailure(
         'No workspace on this device could be opened.'
       );
@@ -300,10 +301,23 @@ export class AppService {
       mapWorkspace(workspace),
       account
     );
-    const initialization = workspaceService.init().then(() => {
-      this.workspaces.set(userId, workspaceService);
-      return workspaceService;
-    });
+    const initialization = workspaceService
+      .init()
+      .then(() => {
+        this.workspaces.set(userId, workspaceService);
+        return workspaceService;
+      })
+      .catch(async (error: unknown) => {
+        try {
+          await workspaceService.dispose();
+        } catch (cleanupError) {
+          debug(
+            'Could not dispose failed workspace initialization',
+            cleanupError
+          );
+        }
+        throw error;
+      });
     this.workspaceInitializations.set(userId, initialization);
     try {
       return await initialization;

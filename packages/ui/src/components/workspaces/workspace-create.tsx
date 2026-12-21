@@ -31,11 +31,14 @@ export const WorkspaceCreate = ({ accountId }: WorkspaceCreateProps) => {
         .where(({ workspaces }) => eq(workspaces.accountId, accountId))
         .select(({ workspaces }) => ({
           userId: workspaces.userId,
+          localAvailable: workspaces.localAvailable,
         })),
     [accountId]
   );
 
-  const workspaces = workspacesQuery.data ?? [];
+  const workspaces = (workspacesQuery.data ?? []).filter(
+    (workspace) => workspace.localAvailable !== false
+  );
   const handleCancel = router.history.canGoBack()
     ? () => router.history.back()
     : workspaces.length > 0

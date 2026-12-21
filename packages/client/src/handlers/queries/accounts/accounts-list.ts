@@ -15,7 +15,10 @@ export class AccountListQueryHandler implements QueryHandler<AccountListQueryInp
 
   public async handleQuery(_: AccountListQueryInput): Promise<Account[]> {
     const rows = await this.fetchAccounts();
-    return rows.map(mapAccount);
+    return rows.map((row) => ({
+      ...mapAccount(row),
+      localAvailable: this.app.getAccount(row.id) !== null,
+    }));
   }
 
   public async checkForChanges(
@@ -24,7 +27,7 @@ export class AccountListQueryHandler implements QueryHandler<AccountListQueryInp
     output: Account[]
   ): Promise<ChangeCheckResult<AccountListQueryInput>> {
     if (event.type === 'account.created' || event.type === 'account.updated') {
-      const updated = event.account;
+      const updated = { ...event.account, localAvailable: true };
       const exists = output.some((item) => item.id === updated.id);
       return {
         hasChanges: true,

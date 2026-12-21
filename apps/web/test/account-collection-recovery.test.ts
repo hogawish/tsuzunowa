@@ -61,10 +61,14 @@ it('contains rebuilt accounts even when their first create event was never publi
       account: account('removed', 'old-token'),
     });
     // The snapshot was taken before the recovery and removal.
-    f.resolve([account('a', 'stale-token'), account('removed', 'old-token')]);
+    f.resolve([
+      { ...account('a', 'stale-token'), localAvailable: false },
+      account('removed', 'old-token'),
+    ]);
     await ready;
     expect(collection.size).toBe(1);
     expect(collection.get('a')?.token).toBe('new-token');
+    expect(collection.get('a')?.localAvailable).toBe(true);
     expect(collection.get('removed')).toBeUndefined();
 
     f.emit({
@@ -102,12 +106,13 @@ it('makes rebuilt workspaces visible and distinguishes memberships in the same w
       workspace: workspace('removed', 'removed'),
     });
     f.resolve([
-      workspace('member-a', 'stale'),
+      { ...workspace('member-a', 'stale'), localAvailable: false },
       workspace('removed', 'removed'),
     ]);
     await ready;
     expect(collection.size).toBe(1);
     expect(collection.get('member-a')?.name).toBe('recovered');
+    expect(collection.get('member-a')?.localAvailable).toBe(true);
     f.emit({
       type: 'workspace.updated',
       workspace: workspace('member-b', 'second membership'),
