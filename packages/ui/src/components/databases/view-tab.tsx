@@ -13,7 +13,7 @@ export const ViewTab = ({ view, isActive, onClick }: ViewTabProps) => {
     <div
       role="presentation"
       className={cn(
-        'inline-flex cursor-pointer flex-row items-center gap-1 border-b-2 p-1 pl-0 text-sm',
+        'inline-flex shrink-0 cursor-pointer flex-row items-center gap-1 border-b-2 p-1 pl-0 text-sm whitespace-nowrap',
         isActive ? 'border-border' : 'border-transparent'
       )}
       onClick={() => onClick()}

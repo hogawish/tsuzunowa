@@ -24,7 +24,7 @@ export const CalendarView = () => {
     <Fragment>
       <div className="flex flex-row justify-between border-b">
         <ViewTabs />
-        <div className="invisible flex flex-row items-center justify-end group-hover/database:visible">
+        <div className="invisible flex shrink-0 flex-row items-center justify-end group-hover/database:visible">
           {groupByField && <CalendarViewNoValueCount field={groupByField} />}
           <ViewFullscreenButton />
           <CalendarViewSettings />

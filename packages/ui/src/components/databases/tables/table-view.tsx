@@ -13,7 +13,7 @@ export const TableView = () => {
     <Fragment>
       <div className="flex flex-row justify-between border-b">
         <ViewTabs />
-        <div className="invisible flex flex-row items-center justify-end group-hover/database:visible">
+        <div className="invisible flex shrink-0 flex-row items-center justify-end group-hover/database:visible">
           <ViewFullscreenButton />
           <TableViewSettings />
           <ViewSortButton />
