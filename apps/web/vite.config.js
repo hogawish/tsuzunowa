@@ -51,7 +51,7 @@ export default defineConfig({
       srcDir: 'src/workers',
       filename: 'service.ts',
       strategies: 'injectManifest',
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
       injectManifest: {
         minify: false,
         enableWorkboxModulesLogs: true,

@@ -75,8 +75,54 @@ export const downloadIcons = async () => {
   }
 };
 
+// A waiting worker changes the controller for every existing app tab.
+// Collect explicit per-client approval before requesting that transition.
+const approvals = new Set<string>();
+let updateQueue = Promise.resolve();
+let activating = false;
+
+self.addEventListener('message', (event: ExtendableMessageEvent) => {
+  if (
+    event.data?.type !== 'SKIP_WAITING' &&
+    event.data?.type !== 'CANCEL_UPDATE'
+  )
+    return;
+  const client = event.source;
+  if (!client || !('id' in client) || client.type !== 'window') return;
+
+  const approve = event.data.type === 'SKIP_WAITING';
+  if (approve) approvals.add(client.id);
+  else approvals.delete(client.id);
+
+  updateQueue = updateQueue
+    .catch(() => {})
+    .then(async () => {
+      if (!approve || activating) return;
+      const windows = await self.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      });
+      const appTabs = windows.filter((window) =>
+        window.url.startsWith(self.registration.scope)
+      );
+      if (
+        !appTabs.length ||
+        !appTabs.every((window) => approvals.has(window.id))
+      )
+        return;
+      activating = true;
+      try {
+        await self.skipWaiting();
+      } catch (error) {
+        activating = false;
+        throw error;
+      }
+    });
+  event.waitUntil(updateQueue);
+});
+
 self.addEventListener('install', (event: ExtendableEvent) => {
-  event.waitUntil(Promise.all([downloadDbs(), self.skipWaiting()]));
+  event.waitUntil(downloadDbs());
 });
 
 self.addEventListener('activate', (event: ExtendableEvent) => {
