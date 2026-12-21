@@ -34,6 +34,7 @@ const TableReadingBar = ({
   lookedThrough,
   hasNextPage,
   readingAll,
+  paused,
   busy,
   onLoadMore,
   onReadToEnd,
@@ -45,6 +46,7 @@ const TableReadingBar = ({
   lookedThrough?: number;
   hasNextPage: boolean;
   readingAll: boolean;
+  paused: boolean;
   busy: boolean;
   onLoadMore: () => void;
   onReadToEnd: () => void;
@@ -59,44 +61,48 @@ const TableReadingBar = ({
     )}
   >
     <span>
-      {!hasNextPage
-        ? `End of table · ${loaded} rows`
-        : savedOrder
-          ? // A saved row order carries one entry per record, and an entry
-            // the filters rule out still takes a turn. Say so, or reading on
-            // looks like nothing happening.
-            `${loaded} rows · looked through ${lookedThrough} of ${savedOrder} in the saved order`
-          : `${loaded} rows so far`}
+      {busy
+        ? `${loaded} rows · Reading…`
+        : !hasNextPage
+          ? `End of table · ${loaded} rows`
+          : savedOrder
+            ? // A saved row order carries one entry per record, and an entry
+              // the filters rule out still takes a turn. Say so, or reading on
+              // looks like nothing happening.
+              `${loaded} rows · looked through ${lookedThrough} of ${savedOrder} in the saved order`
+            : `${loaded} rows so far`}
     </span>
-    {hasNextPage &&
-      (readingAll ? (
-        <button type="button" className="underline" onClick={onStop}>
-          Stop reading
-        </button>
-      ) : (
-        <>
-          {/* Reading again before the page in hand has settled would skip
+    {paused && hasNextPage && (
+      <span>Reading paused. Choose Read to the end to continue.</span>
+    )}
+    {readingAll ? (
+      <button type="button" className="underline" onClick={onStop}>
+        Stop reading
+      </button>
+    ) : hasNextPage ? (
+      <>
+        {/* Reading again before the page in hand has settled would skip
               over slots of the saved order. */}
-          <button
-            type="button"
-            className="underline disabled:no-underline disabled:opacity-60"
-            disabled={busy}
-            onClick={onLoadMore}
-          >
-            Load more
-          </button>
-          <button
-            type="button"
-            className="underline disabled:no-underline disabled:opacity-60"
-            disabled={busy}
-            onClick={onReadToEnd}
-          >
-            {savedOrder
-              ? `Read to the end (${savedOrder} in the saved order)`
-              : 'Read to the end'}
-          </button>
-        </>
-      ))}
+        <button
+          type="button"
+          className="underline disabled:no-underline disabled:opacity-60"
+          disabled={busy}
+          onClick={onLoadMore}
+        >
+          Load more
+        </button>
+        <button
+          type="button"
+          className="underline disabled:no-underline disabled:opacity-60"
+          disabled={busy}
+          onClick={onReadToEnd}
+        >
+          {savedOrder
+            ? `Read to the end (${savedOrder} in the saved order)`
+            : 'Read to the end'}
+        </button>
+      </>
+    ) : null}
   </div>
 );
 
@@ -172,13 +178,6 @@ const ManualTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
       query={query}
       savedOrder={order.length}
       lookedThrough={Math.min(shown, order.length)}
-      readAll={
-        shown < order.length
-          ? // Past the saved order lie the records it never covered. The end
-            // of the table is after those, not at the end of the order.
-            () => setShown(order.length + step)
-          : undefined
-      }
       onReorder={database.canEdit && !database.isLocked ? reorder : undefined}
     />
   );
@@ -188,13 +187,11 @@ const SelectableTableBody = ({
   query,
   savedOrder,
   lookedThrough,
-  readAll,
   onReorder,
 }: {
   query: ReturnType<typeof useRecordsQuery>;
   savedOrder?: number;
   lookedThrough?: number;
-  readAll?: () => void;
   onReorder?: (
     recordIds: string[],
     anchorId: string,
@@ -217,27 +214,40 @@ const SelectableTableBody = ({
   } | null>(null);
   const anchor = useRef<string | null>(null);
   const [readingAll, setReadingAll] = useState(false);
+  const [paused, setPaused] = useState(false);
   const [pass, setPass] = useState(0);
-  // Keeping this in a ref lets the effect below run off the query's state
-  // alone. The function itself is made afresh on every render.
   const fetchRef = useRef(fetchNextPage);
   fetchRef.current = fetchNextPage;
 
+  const startReadingAll = () => {
+    setPass(0);
+    setPaused(false);
+    setReadingAll(true);
+  };
+
+  // Read an ordinary page at a time so a large saved order does not open
+  // one huge query. Yield between pages so the browser can paint and the
+  // reader can stop. A new run has its own safety budget.
   useEffect(() => {
     if (!readingAll) return;
-    if (isError || pass > READ_ALL_LIMIT) {
+    if (isError) {
       setReadingAll(false);
       return;
     }
     if (!isReady || isFetchingNextPage) return;
-    if (!hasNextPage) {
-      setReadingAll(false);
-      return;
-    }
-    fetchRef.current();
-    // A local query can answer without ever reporting itself as fetching,
-    // so nothing else would bring this effect back for the next page.
-    setPass((count) => count + 1);
+
+    const timer = setTimeout(() => {
+      if (!hasNextPage) {
+        setReadingAll(false);
+      } else if (pass >= READ_ALL_LIMIT) {
+        setPaused(true);
+        setReadingAll(false);
+      } else {
+        fetchRef.current();
+        setPass((count) => count + 1);
+      }
+    }, 16);
+    return () => clearTimeout(timer);
   }, [readingAll, pass, isReady, isError, hasNextPage, isFetchingNextPage]);
   const selectedRecords = records.filter((record) => selected.has(record.id));
   const selectedIds = selectedRecords.map((record) => record.id);
@@ -284,7 +294,7 @@ const SelectableTableBody = ({
           )
         }
       />
-      {hasNextPage && (
+      {!isError && (hasNextPage || readingAll) && (
         <TableReadingBar
           edge="top"
           loaded={records.length}
@@ -292,14 +302,10 @@ const SelectableTableBody = ({
           lookedThrough={lookedThrough}
           hasNextPage={hasNextPage}
           readingAll={readingAll}
+          paused={paused}
           busy={!isReady || isFetchingNextPage}
           onLoadMore={fetchNextPage}
-          onReadToEnd={() => {
-            // A saved order can be jumped in one step, since its length is
-            // known. Anything after it is read page by page like any other.
-            readAll?.();
-            setReadingAll(true);
-          }}
+          onReadToEnd={startReadingAll}
           onStop={() => setReadingAll(false)}
         />
       )}
@@ -332,9 +338,13 @@ const SelectableTableBody = ({
             <p role="alert" className="p-4 text-sm text-muted-foreground">
               Could not load records.
             </p>
-          ) : !isReady || (records.length === 0 && hasNextPage) ? (
+          ) : !isReady || isFetchingNextPage ? (
             <p role="status" className="p-4 text-sm text-muted-foreground">
               Loading records…
+            </p>
+          ) : records.length === 0 && hasNextPage ? (
+            <p role="status" className="p-4 text-sm text-muted-foreground">
+              No matching records in this part. Load more to continue.
             </p>
           ) : records.length === 0 ? (
             <TableViewEmptyPlaceholder />
@@ -353,7 +363,7 @@ const SelectableTableBody = ({
       </div>
       {/* Reading further is always a choice made here. The table reads the
           page it was asked for and then holds still. */}
-      {!isError && (records.length > 0 || !!savedOrder) && (
+      {!isError && (isReady || records.length > 0 || !!savedOrder) && (
         <TableReadingBar
           edge="bottom"
           loaded={records.length}
@@ -361,12 +371,10 @@ const SelectableTableBody = ({
           lookedThrough={lookedThrough}
           hasNextPage={hasNextPage}
           readingAll={readingAll}
+          paused={paused}
           busy={!isReady || isFetchingNextPage}
           onLoadMore={fetchNextPage}
-          onReadToEnd={() => {
-            readAll?.();
-            setReadingAll(true);
-          }}
+          onReadToEnd={startReadingAll}
           onStop={() => setReadingAll(false)}
         />
       )}

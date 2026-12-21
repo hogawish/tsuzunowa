@@ -111,3 +111,21 @@ it('ignores a stored active view that belongs to another page embed', () => {
   expect(screen.getByText('Imported table is active')).toBeInTheDocument();
   expect(tabs()).toEqual(['Imported table']);
 });
+
+it('keeps the embed tab available when the reader selects another view', () => {
+  const { rerender } = render(content('inline-2'));
+  state.activeViewId = 'table-1';
+  rerender(content('inline-2'));
+  expect(screen.getByText('Imported table is active')).toBeInTheDocument();
+  expect(tabs()).toEqual(['Imported table', 'Imported view 2']);
+  state.activeViewId = 'inline-2';
+  rerender(content('inline-2'));
+  expect(screen.getByText('Imported view 2 is active')).toBeInTheDocument();
+});
+
+it('does not select a page embed when the database has no view of its own', () => {
+  state.views = state.views.filter((view) => view.inline);
+  render(content());
+  expect(screen.queryByText(/is active/)).toBeNull();
+  expect(screen.queryAllByRole('presentation')).toHaveLength(0);
+});

@@ -48,17 +48,11 @@ export const DatabaseViews = ({
   // the embed still shows exactly what it showed before.
   const reachable = (view: LocalDatabaseViewNode) =>
     !view.inline || view.id === initialViewId;
+  const tabViews = views.filter(reachable);
   const activeView =
-    views.find((view) => view.id === activeViewId && reachable(view)) ??
-    views.find((view) => view.id === initialViewId) ??
-    views.find((view) => !view.inline) ??
-    views[0];
-
-  // The tab row carries the database's own views, plus the one the embed is
-  // showing, so an embed keeps its own tab and loses everyone else's.
-  const tabViews = views.filter(
-    (view) => !view.inline || view.id === activeView?.id
-  );
+    tabViews.find((view) => view.id === activeViewId) ??
+    tabViews.find((view) => view.id === initialViewId) ??
+    tabViews[0];
 
   return (
     <DatabaseViewsContext.Provider
