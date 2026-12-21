@@ -19,6 +19,7 @@ vi.mock('workbox-strategies', () => ({
 }));
 
 describe('Service Worker', () => {
+  let clients: { id: string; type: string; url: string }[];
   let mockRoot: MockFileSystemDirectoryHandle;
   let path: WebPathService;
   let fs: WebFileSystem;
@@ -33,6 +34,10 @@ describe('Service Worker', () => {
   };
 
   beforeEach(async () => {
+    clients = [
+      { id: 'a', type: 'window', url: 'https://example.com/a' },
+      { id: 'b', type: 'window', url: 'https://example.com/b' },
+    ];
     installHandler = null;
     messageHandler = null;
     mockRoot = new MockFileSystemDirectoryHandle('root');
@@ -64,6 +69,8 @@ describe('Service Worker', () => {
         }
       }),
       skipWaiting: vi.fn().mockResolvedValue(undefined),
+      registration: { scope: 'https://example.com/' },
+      clients: { matchAll: vi.fn(async () => clients) },
     });
   });
 
@@ -176,16 +183,36 @@ describe('Service Worker', () => {
     expect(iconsExist).toBe(true);
   });
 
-  it('lets a waiting version in once a tab asks for it', async () => {
-    await importWorker();
-    expect(messageHandler).toBeTruthy();
+  const message = async (type: string, clientId: string) => {
+    const waitUntil = vi.fn();
     messageHandler?.({
-      data: { type: 'SKIP_WAITING' },
+      data: { type },
+      source: { id: clientId, type: 'window' },
+      waitUntil,
     } as unknown as ExtendableMessageEvent);
-    const worker = globalThis.self as unknown as {
-      skipWaiting: ReturnType<typeof vi.fn>;
-    };
-    expect(worker.skipWaiting).toHaveBeenCalledTimes(1);
+    await waitUntil.mock.calls[0]?.[0];
+  };
+
+  it('waits for every open tab to approve instead of activating on one approval', async () => {
+    await importWorker();
+    await message('SKIP_WAITING', 'a');
+    expect(self.skipWaiting).not.toHaveBeenCalled();
+    await message('CANCEL_UPDATE', 'a');
+    await message('SKIP_WAITING', 'b');
+    expect(self.skipWaiting).not.toHaveBeenCalled();
+    await message('SKIP_WAITING', 'a');
+    expect(self.skipWaiting).toHaveBeenCalledTimes(1);
+    await message('SKIP_WAITING', 'b');
+    expect(self.skipWaiting).toHaveBeenCalledTimes(1);
+  });
+
+  it('allows an approved tab to proceed once other tabs have closed', async () => {
+    await importWorker();
+    await message('SKIP_WAITING', 'a');
+    expect(self.skipWaiting).not.toHaveBeenCalled();
+    clients = clients.filter((client) => client.id === 'a');
+    await message('SKIP_WAITING', 'a');
+    expect(self.skipWaiting).toHaveBeenCalledTimes(1);
   });
 
   it('ignores a message that does not ask for the new version', async () => {

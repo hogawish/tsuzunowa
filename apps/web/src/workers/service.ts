@@ -75,12 +75,50 @@ export const downloadIcons = async () => {
   }
 };
 
-// Taking over on our own would reload every open tab without asking, and a
-// reload throws away whatever has been typed but not sent yet. Wait here
-// until a tab says its reader agreed, and keep serving the version they are
-// already running until then.
+// A waiting worker changes the controller for every existing app tab.
+// Collect explicit per-client approval before requesting that transition.
+const approvals = new Set<string>();
+let updateQueue = Promise.resolve();
+let activating = false;
+
 self.addEventListener('message', (event: ExtendableMessageEvent) => {
-  if (event.data?.type === 'SKIP_WAITING') void self.skipWaiting();
+  if (
+    event.data?.type !== 'SKIP_WAITING' &&
+    event.data?.type !== 'CANCEL_UPDATE'
+  )
+    return;
+  const client = event.source;
+  if (!client || !('id' in client) || client.type !== 'window') return;
+
+  const approve = event.data.type === 'SKIP_WAITING';
+  if (approve) approvals.add(client.id);
+  else approvals.delete(client.id);
+
+  updateQueue = updateQueue
+    .catch(() => {})
+    .then(async () => {
+      if (!approve || activating) return;
+      const windows = await self.clients.matchAll({
+        type: 'window',
+        includeUncontrolled: true,
+      });
+      const appTabs = windows.filter((window) =>
+        window.url.startsWith(self.registration.scope)
+      );
+      if (
+        !appTabs.length ||
+        !appTabs.every((window) => approvals.has(window.id))
+      )
+        return;
+      activating = true;
+      try {
+        await self.skipWaiting();
+      } catch (error) {
+        activating = false;
+        throw error;
+      }
+    });
+  event.waitUntil(updateQueue);
 });
 
 self.addEventListener('install', (event: ExtendableEvent) => {

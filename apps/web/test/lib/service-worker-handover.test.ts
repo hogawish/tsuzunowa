@@ -15,6 +15,6 @@ it('leaves the moment of the update to the reader', () => {
 
 it('lets a waiting version in only when a tab asks for it', () => {
   const worker = read('src/workers/service.ts');
-  expect(worker).toContain("event.data?.type === 'SKIP_WAITING'");
+  expect(worker).toContain("event.data.type === 'SKIP_WAITING'");
   expect(worker).not.toMatch(/install'[\s\S]*?skipWaiting/);
 });
