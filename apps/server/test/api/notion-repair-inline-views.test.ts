@@ -101,34 +101,47 @@ async function fixture() {
     });
   const ownView = await view('Imported table', 'a0');
   const embeddedView = await view('Imported view 1', 'a1');
+  const otherEmbeddedView = await view('Imported view 2', 'a2');
   const pageId = await node(IdType.Page, {
     type: 'page',
     parentId: rootId,
     name: 'Rigging',
   });
-  const block: Block = {
+  const embed = (viewId: string, index: string): Block => ({
     type: 'database',
     id: generateId(IdType.Block),
     parentId: pageId,
-    index: 'a0',
+    index,
     attrs: {
       inline: true,
       sourceDatabaseId: databaseId,
-      sourceViewId: embeddedView,
+      sourceViewId: viewId,
     },
-  };
+  });
+  const blocks = [embed(embeddedView, 'a0'), embed(otherEmbeddedView, 'a1')];
+  const blockOf = new Map([
+    [embeddedView, blocks[0]!.id],
+    [otherEmbeddedView, blocks[1]!.id],
+  ]);
   await createDocument({
     ...scope,
     nodeId: pageId,
     content: {
       type: 'rich_text',
-      blocks: { [block.id]: block },
+      blocks: Object.fromEntries(blocks.map((block) => [block.id, block])),
     },
   });
 
-  const candidate = (viewId: string): NotionRepairFollowupInput => ({
+  // A view the page does not embed is named with the first block, which is
+  // how the server comes to see that the block does not show it.
+  const candidate = (...viewIds: string[]): NotionRepairFollowupInput => ({
     kind: 'inline-views',
-    views: [{ pageId, blockId: block.id, viewId, databaseId }],
+    views: viewIds.map((viewId) => ({
+      pageId,
+      blockId: blockOf.get(viewId) ?? blocks[0]!.id,
+      viewId,
+      databaseId,
+    })),
   });
 
   return {
@@ -140,8 +153,9 @@ async function fixture() {
     databaseId,
     ownView,
     embeddedView,
+    otherEmbeddedView,
     pageId,
-    block,
+    blocks,
   };
 }
 
@@ -181,7 +195,12 @@ describe('Marking the views that exist for a page embed', () => {
     const previewed = await f.preview(f.candidate(f.ownView));
     expect(previewed.status).toBe('blocked');
     expect(previewed.details.reason).toBe('unverified-views');
-    expect(previewed.details.refused).toEqual([
+    expect(previewed.details).toMatchObject({
+      refused: 1,
+      refusedByReason: { 'block-does-not-show-view': 1 },
+      marked: 0,
+    });
+    expect(previewed.details.refusedViews).toEqual([
       { viewId: f.ownView, reason: 'block-does-not-show-view' },
     ]);
     expect((await f.saved(f.ownView)).stored.inline).toBeUndefined();
@@ -195,9 +214,41 @@ describe('Marking the views that exist for a page embed', () => {
 
     const previewed = await f.preview(f.candidate(f.embeddedView));
     expect(previewed.status).toBe('blocked');
-    expect(previewed.details.refused).toEqual([
+    // A repair run under another account refuses everything for this one
+    // reason. The preview has to say so in its own right.
+    expect(previewed.details.reason).toBe('views-made-by-somebody-else');
+    expect(previewed.details).toMatchObject({
+      selected: 1,
+      madeBySomebodyElse: 1,
+      refusedByReason: { 'made-by-somebody-else': 1 },
+      marked: 0,
+    });
+    expect(previewed.details.refusedViews).toEqual([
       { viewId: f.embeddedView, reason: 'made-by-somebody-else' },
     ]);
     expect((await f.saved(f.embeddedView)).stored.inline).toBeUndefined();
+  });
+
+  it('marks nothing in a batch that holds one view it cannot verify', async () => {
+    const f = await fixture();
+    await sql`update nodes set created_by = ${generateId(
+      IdType.User
+    )} where id = ${f.otherEmbeddedView}`.execute(database);
+
+    const previewed = await f.preview(
+      f.candidate(f.embeddedView, f.otherEmbeddedView)
+    );
+    expect(previewed.status).toBe('blocked');
+    expect(previewed.details).toMatchObject({
+      selected: 2,
+      // One view was ready to mark, and it is left alone with the other.
+      toMark: 1,
+      marked: 0,
+      refused: 1,
+      madeBySomebodyElse: 1,
+    });
+    expect(previewed.approval).toBeUndefined();
+    expect((await f.saved(f.embeddedView)).stored.inline).toBeUndefined();
+    expect((await f.saved(f.otherEmbeddedView)).stored.inline).toBeUndefined();
   });
 });

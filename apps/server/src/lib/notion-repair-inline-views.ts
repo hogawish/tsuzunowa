@@ -66,6 +66,11 @@ export async function previewInlineViewRepair(
     }
     // The import created these views. A view somebody else made is theirs,
     // and stays a tab of the database however it is embedded.
+    //
+    // A repair run under a different account than the import refuses every
+    // view for this reason alone. That is the one way this repair can do
+    // nothing at all while looking like it ran, so the count below names
+    // it on its own and the batch stops rather than reporting a quiet zero.
     if (view.row.created_by !== ctx.user.id) {
       refuse('made-by-somebody-else');
       continue;
@@ -90,19 +95,38 @@ export async function previewInlineViewRepair(
     marked.push({ row: view.row, attributes: next });
   }
 
+  const refusedByReason: Record<string, number> = {};
+  for (const { reason } of refused)
+    refusedByReason[reason] = (refusedByReason[reason] ?? 0) + 1;
+  const madeBySomebodyElse = refusedByReason['made-by-somebody-else'] ?? 0;
   const details = {
     pages: bodies.size,
     selected: candidate.views.length,
     toMark: marked.length,
     alreadyMarked: already,
-    ...(refused.length && { refused }),
+    refused: refused.length,
+    ...(refused.length && {
+      refusedByReason,
+      // Enough identifiers to find the first few in the workspace without
+      // carrying a list of two hundred back to the operator.
+      refusedViews: refused.slice(0, 20),
+    }),
+    ...(madeBySomebodyElse && { madeBySomebodyElse }),
   };
 
   if (refused.length)
     return {
       status: 'blocked',
       version: null,
-      details: { ...details, reason: 'unverified-views' },
+      details: {
+        ...details,
+        // One unverified view stops the batch, so the operator reads a
+        // refusal rather than a partial success they have to reconcile.
+        marked: 0,
+        reason: madeBySomebodyElse
+          ? 'views-made-by-somebody-else'
+          : 'unverified-views',
+      },
     };
   if (!marked.length)
     return { status: 'already-applied', version: null, details };
