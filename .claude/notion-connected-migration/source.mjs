@@ -334,6 +334,7 @@ export function createPluginReader(snapshot) {
       assert(databaseId && !databases.has(databaseId) && Array.isArray(database.records) &&
         database.incomplete !== true, 'Invalid, duplicate or incomplete plugin database capture');
       const converted = convertDatabase(databaseId, database);
+      converted.details.push(...(database.mcpDetails ?? []));
       if (!database.views.length)
         converted.details.push({ code: 'view-unavailable', setting: 'plugin did not return full view settings' });
       databases.set(databaseId, { input: database, converted, parent: id });

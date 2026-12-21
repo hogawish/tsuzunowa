@@ -35,9 +35,35 @@ function convertGroup(group) {
     group_by: typeof group.groupBy === 'string' ? group.groupBy : group.groupBy?.type };
 }
 
-function convertView({ url, state }, schema, sourceUrl) {
+// Every key this converter reads. A key outside this set is reported rather
+// than ignored: a setting nobody converts must not look like a setting nobody
+// had. Add a key here only together with the code that converts it.
+const readViewKeys = new Set(['dataSourceUrl', 'name', 'type', 'displayProperties', 'columnWidths',
+  'wrapProperties', 'simpleFilters', 'advancedFilter', 'sorts', 'quickFilters', 'groupBy', 'subGroupBy',
+  'cover', 'cardLayoutMode']);
+
+const emptyValue = (value) => value == null || value === false ||
+  (Array.isArray(value) && value.length === 0) ||
+  (typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0);
+
+// Notion keeps the filter bar and the advanced builder apart. Both narrow the
+// same view, so both have to reach the converter; dropping either one leaves a
+// view that opens cleanly and shows the wrong records.
+function composeFilter(state) {
+  const simple = Array.isArray(state.simpleFilters)
+    ? state.simpleFilters.map((entry) => entry?.filter ?? entry) : [];
+  const rules = [...simple, ...(state.advancedFilter ? [state.advancedFilter] : [])];
+  if (!rules.length) return null;
+  if (rules.length === 1) return convertFilter(rules[0]);
+  return { and: rules.map(convertFilter) };
+}
+
+function convertView({ url, state }, schema, sourceUrl, note = () => {}) {
   assert(/^view:\/\/[a-f0-9-]+$/i.test(url) && state?.dataSourceUrl === sourceUrl &&
     typeof state.name === 'string' && typeof state.type === 'string', 'Invalid or unrelated Notion MCP view');
+  for (const key of Object.keys(state))
+    if (!readViewKeys.has(key) && !emptyValue(state[key]))
+      note('view-setting', key, state.name);
   const display = state.displayProperties;
   const properties = Array.isArray(display) ? [...new Set([...display, ...Object.keys(schema)])].map((name) => ({
     property_id: name, visible: display.includes(name),
@@ -45,7 +71,7 @@ function convertView({ url, state }, schema, sourceUrl) {
     ...(state.wrapProperties?.includes(name) && { wrap: true }),
   })) : undefined;
   return {
-    id: url, name: state.name, type: state.type, filter: convertFilter(state.advancedFilter), sorts: state.sorts,
+    id: url, name: state.name, type: state.type, filter: composeFilter(state), sorts: state.sorts,
     quick_filters: state.quickFilters,
     configuration: {
       type: state.type, properties, group_by: convertGroup(state.groupBy), sub_group_by: convertGroup(state.subGroupBy),
@@ -120,6 +146,8 @@ function propertyDefinition(name, definition) {
 export function normalizeMcpDatabase(database) {
   const mcp = database.mcp;
   if (!mcp) return database;
+  const details = [];
+  const note = (code, setting, view) => details.push({ code, setting, ...(view && { view }) });
   const source = mcp.dataSource;
   const rows = mcp.rows;
   assert(source?.schema && typeof source.url === 'string' && source.url.startsWith('collection://') &&
@@ -142,5 +170,6 @@ export function normalizeMcpDatabase(database) {
     }));
     return { url: row.url, title: row[title], properties: values, markdown };
   });
-  return { ...database, properties, views: mcp.views.map((view) => convertView(view, source.schema, source.url)), records };
+  const views = mcp.views.map((view) => convertView(view, source.schema, source.url, note));
+  return { ...database, properties, views, records, mcpDetails: details };
 }

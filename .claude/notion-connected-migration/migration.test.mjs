@@ -683,3 +683,39 @@ test('plugin snapshots use the same link and save checks and reject incomplete c
   const forward = rootBlocks[1].content.find((run) => run.text === 'forward');
   assert.equal(forward.marks[0].attrs.href, receipt.pages[child].destinationUrl);
 });
+
+test('MCP filter bar rules reach the view and an unconverted view setting is reported', async (t) => {
+  const output = await fixtureDirectory(t);
+  const sourceUrl = 'collection://' + 'b'.repeat(32);
+  const snapshot = { pages: [{
+    url: notion(root), title: 'Parent', children: [], differences: [], markdown: '',
+    databases: [{ url: notion(databaseId), title: 'Tasks', mcp: {
+      dataSource: { url: sourceUrl, schema: {
+        Task: { type: 'title' }, Archived: { type: 'checkbox' },
+        Status: { type: 'select', options: [{ name: 'Done', color: 'green' }] },
+      } },
+      views: [{ url: 'view://' + 'e'.repeat(32), state: {
+        name: 'Open work', type: 'table', dataSourceUrl: sourceUrl, displayProperties: ['Task', 'Status'],
+        // Notion keeps the filter bar apart from the advanced builder. Both narrow the view.
+        simpleFilters: [{ id: 'f1', filter: { type: 'property', property: 'Archived',
+          propertyType: 'checkbox', operator: 'checkbox_is_not', value: { type: 'exact', value: true } } }],
+        advancedFilter: { type: 'property', property: 'Status', propertyType: 'select',
+          operator: 'enum_is', value: { type: 'exact', value: 'Done' } },
+        // No converter reads this one. It must be reported, not ignored.
+        cardSize: 'large',
+      } }],
+      rows: { has_more: false, results: [{ url: notion(outside), Task: 'Example',
+        Status: 'Done', Archived: '__NO__' }] },
+      recordMarkdown: { [notion(outside)]: 'Example body' },
+    } }],
+  }] };
+  const plan = await planMigration({ output, root, target, mode: 'plugin',
+    readPage: createPluginReader(snapshot) });
+  assert.deepEqual([plan.databases, plan.views], [1, 1]);
+  const page = await readJson(join(output, 'pages', databaseId + '.json'));
+  const settings = page.database.views[0].settings;
+  // The filter bar rule is lost silently when only the advanced filter is read.
+  assert.deepEqual(Object.values(settings.filters).map(({ operator }) => operator).sort(),
+    ['is_false', 'is_in']);
+  assert.deepEqual(page.details, [{ code: 'view-setting', setting: 'cardSize', view: 'Open work' }]);
+});
