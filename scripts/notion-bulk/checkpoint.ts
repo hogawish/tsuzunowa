@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import type { Mutation, NodeAttributes } from '@colanode/core';
 
@@ -68,47 +69,69 @@ export async function withCheckpoint<T>(
   run: (db: DatabaseSync) => Promise<T>
 ) {
   await mkdir(directory, { recursive: true, mode: 0o700 });
-  // SQLite holds a process-lifetime write lock on a separate, stable file.
-  // Keep it across recovery, migration and cleanup. A crashed process loses
-  // the OS lock automatically, and competing recovery attempts cannot remove
-  // one another's newly claimed PID file. Never delete the guard database.
-  const guard = new DatabaseSync(join(directory, 'migration.guard.sqlite'), {
-    timeout: 0,
-  });
+  return withSqliteGuard(
+    join(directory, 'migration.guard.sqlite'),
+    'This run is locked by another migration process.',
+    () => runCheckpoint(directory, run)
+  );
+}
+
+/**
+ * Hold a stable OS-backed lock from before PID recovery until after cleanup.
+ * Never delete the guard database, even if a previous process was stopped.
+ */
+export async function withSqliteGuard<T>(
+  path: string,
+  lockedMessage: string,
+  run: () => Promise<T>,
+  { waitForLock = false }: { waitForLock?: boolean } = {}
+) {
+  const guard = new DatabaseSync(path, { timeout: 0 });
   try {
-    try {
-      guard.exec('BEGIN IMMEDIATE');
-    } catch (error) {
-      if (
-        (error as { errcode?: number }).errcode === 5 ||
-        (error as { errcode?: number }).errcode === 6
-      )
-        throw new Error('This run is locked by another migration process.');
-      throw error;
+    while (true) {
+      try {
+        guard.exec('BEGIN IMMEDIATE');
+        break;
+      } catch (error) {
+        const code = (error as { errcode?: number }).errcode;
+        if (code !== 5 && code !== 6) throw error;
+        if (!waitForLock) throw new Error(lockedMessage);
+        // A shared cache may take time to publish a very large ZIP part.
+        // Waiting asynchronously lets another task in this process finish
+        // its filesystem work and release the SQLite guard.
+        await delay(100);
+      }
     }
-    return await runCheckpoint(directory, run);
+    return await run();
   } finally {
     guard.close();
   }
 }
 
-async function runCheckpoint<T>(
-  directory: string,
-  run: (db: DatabaseSync) => Promise<T>
+/**
+ * Take a PID lock file, recovering one a departed process left behind. The
+ * caller writes its own PID into the returned handle and removes the file
+ * when it is done with it.
+ */
+export async function claimLock(
+  lockPath: string,
+  labels: { subject: string; taken: string } = {
+    subject: 'This run',
+    taken: 'Another run took this checkpoint. Try again.',
+  }
 ) {
-  const lockPath = join(directory, 'migration.lock');
+  const name = basename(lockPath);
   const claim = () => open(lockPath, 'wx', 0o600);
   const retryClaim = () =>
     claim().catch((again: NodeJS.ErrnoException) => {
-      if (again.code === 'EEXIST')
-        throw new Error('Another run took this checkpoint. Try again.');
+      if (again.code === 'EEXIST') throw new Error(labels.taken);
       throw again;
     });
   // A run that is stopped leaves its lock behind, and every run after it is
   // refused until somebody clears the file by hand. The lock names the
   // process that took it: once that process is gone, so is the reason to
   // refuse. A lock that names no process is left for a person to judge.
-  const lock = await claim().catch(async (error: NodeJS.ErrnoException) => {
+  return claim().catch(async (error: NodeJS.ErrnoException) => {
     if (error.code !== 'EEXIST') throw error;
     let held: string;
     try {
@@ -126,17 +149,31 @@ async function runCheckpoint<T>(
       pid > 0x7fffffff
     )
       throw new Error(
-        'This run is locked, and migration.lock does not say by which process. Verify no other run is going before removing it.'
+        labels.subject +
+          ' is locked, and ' +
+          name +
+          ' does not say by which process. Verify no other run is going before removing it.'
       );
     if (!processExited(pid))
       throw new Error(
-        'This run is locked by process ' + pid + ', which is still running.'
+        labels.subject +
+          ' is locked by process ' +
+          pid +
+          ', which is still running.'
       );
     await unlink(lockPath).catch((removal: NodeJS.ErrnoException) => {
       if (removal.code !== 'ENOENT') throw removal;
     });
     return retryClaim();
   });
+}
+
+async function runCheckpoint<T>(
+  directory: string,
+  run: (db: DatabaseSync) => Promise<T>
+) {
+  const lockPath = join(directory, 'migration.lock');
+  const lock = await claimLock(lockPath);
   let db: DatabaseSync | undefined;
   try {
     await lock.writeFile(String(process.pid) + '\n');
@@ -273,10 +310,7 @@ export function requireCompletedPlan(db: DatabaseSync) {
     throw new Error(
       'Plan with harvest is incomplete. Resume plan --harvest with the same ZIP, configuration and output.'
     );
-  if (meta(db, 'unverifiedZipPlan'))
-    throw new Error(
-      'The ZIP plan reused integrity checks and is preview-only. Run plan without --reuse-zip-checks before applying or preparing repairs.'
-    );
+  requireVerifiedZipChecks(db);
 }
 
 export function meta<T>(db: DatabaseSync, name: string): T | undefined {
@@ -288,6 +322,48 @@ export function putMeta(db: DatabaseSync, name: string, value: unknown) {
   db.prepare('INSERT OR REPLACE INTO meta VALUES (?, ?)').run(
     name,
     JSON.stringify(value)
+  );
+}
+
+/**
+ * What a plan took from the ZIP cache rather than checking itself, as its
+ * checkpoint records it. null means the run stopped before it knew.
+ */
+export type SkippedZipChecks = {
+  format: number;
+  sourceHash: number | null;
+  parts: number | null;
+};
+
+/** Older previews recorded only the hold, so their skipped counts are unknown. */
+export function unverifiedZipChecks(
+  db: DatabaseSync
+): SkippedZipChecks | undefined {
+  return (
+    meta<SkippedZipChecks>(db, 'unverifiedChecks') ??
+    (meta(db, 'unverifiedZipPlan')
+      ? { format: 1, sourceHash: null, parts: null }
+      : undefined)
+  );
+}
+
+const skippedCount = (value: number | null) =>
+  value === null ? 'unknown' : String(value);
+
+/**
+ * A preview-only plan may be read and compared, never written from. The
+ * mark lives in the checkpoint, so removing the JSON cache does not turn
+ * such a plan back into an applicable one.
+ */
+export function requireVerifiedZipChecks(db: DatabaseSync) {
+  const skipped = unverifiedZipChecks(db);
+  if (!skipped) return;
+  throw new Error(
+    'This plan was drawn with --reuse-zip-checks and is preview-only. Checks taken from the cache instead of made — source hash: ' +
+      skippedCount(skipped.sourceHash) +
+      ', wrapped parts: ' +
+      skippedCount(skipped.parts) +
+      '. Run plan without --reuse-zip-checks before applying or preparing repairs.'
   );
 }
 

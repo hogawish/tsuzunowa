@@ -12,6 +12,11 @@ uses `migration-report.sync.json` for each batch's counts and conflicts.
 the executable in `runner`, and the step in `phase`.
 `status` describes the check. A report marked `verified` can still contain
 known conversion differences, such as unavailable Notion views.
+`integrity.verified` says whether the plan made every integrity check on the
+ZIP itself. When it is `false`, `integrity.skipped` counts the checks it
+accepted from the
+[shared ZIP cache](notion-bulk-zip.md#reuse-the-checks-made-on-an-unchanged-zip)
+instead, by kind. Nothing may be imported from such a plan.
 `counts.pages` excludes a synthetic import container. The API and Plugin
 reports omit the attachment count because those routes do not migrate
 attachments.

@@ -26,6 +26,7 @@ import {
   attributes,
   bodyMutations,
   commit,
+  requireVerifiedZipChecks,
   type BodyMutation,
   type PlannedFile,
   type PlannedNode,
@@ -789,6 +790,9 @@ export async function applyPlan(
   retryDelays: readonly number[] = RETRY_DELAYS,
   beforeAttachments?: () => Promise<void>
 ) {
+  // Nothing is written from a plan whose ZIP checks were reused. The CLI
+  // refuses such a run earlier; this is the gate on the writes themselves.
+  requireVerifiedZipChecks(db);
   bindDestination(db, client.target);
   let operations = 0;
   // One report per phase per interval, read through the connection that is

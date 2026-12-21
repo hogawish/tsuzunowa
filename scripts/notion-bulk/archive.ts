@@ -1,22 +1,27 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream, createWriteStream, type Stats } from 'node:fs';
-import {
-  lstat,
-  mkdir,
-  readFile,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from 'node:fs/promises';
+import { lstat, mkdir, rename, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { Transform, type Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
 
+import {
+  flushZipCache,
+  identityOf,
+  keptPart,
+  keptSourceHash,
+  partKey,
+  recordPart,
+  recordSourceHash,
+  sameFile,
+  withZipCacheLock,
+  type Identity,
+  type ZipCache,
+} from './zip-cache';
 import { archivePath } from '../../packages/ui/src/lib/notion-import-html';
 
 type ZipEntry = {
@@ -82,112 +87,27 @@ export type PendingZip = Omit<FingerprintedZip, 'sha256'> & {
 };
 
 async function assertUnchanged(source: FingerprintedZip | PendingZip) {
-  const before = source.identity;
   const after = await stat(source.path);
   assert(
-    before.size === after.size &&
-      before.mtimeMs === after.mtimeMs &&
-      before.ctimeMs === after.ctimeMs &&
-      before.ino === after.ino &&
-      before.dev === after.dev,
+    sameFile(identityOf(source.identity), identityOf(after)),
     'The ZIP changed while being read.'
   );
-}
-
-/**
- * What the file system says about a file, as the integrity checks already
- * read it: the same fields assertUnchanged compares while a ZIP is open.
- */
-type Identity = {
-  size: number;
-  mtimeMs: number;
-  ctimeMs: number;
-  ino: number;
-  dev: number;
-};
-
-const identityOf = ({ size, mtimeMs, ctimeMs, ino, dev }: Stats): Identity => ({
-  size,
-  mtimeMs,
-  ctimeMs,
-  ino,
-  dev,
-});
-
-const sameFile = (kept: Identity | undefined, now: Identity) =>
-  !!kept &&
-  (['size', 'mtimeMs', 'ctimeMs', 'ino', 'dev'] as const).every(
-    (field) => kept[field] === now[field]
-  );
-
-/**
- * Checks a run may hand to the next one. Hashing the source and reading
- * every cached part back costs the better part of an hour on a real
- * export, and both answer the same question each time while nothing is
- * touched. Reusing them trusts what the file system reports: a file
- * damaged without its size, times or inode changing is not noticed. So
- * the caller has to ask for it, and nothing writes this file unless it
- * does.
- */
-type ZipChecks = {
-  source?: Identity & { path: string; sha256: string };
-  parts?: Record<
-    string,
-    Identity & { crc32: number; uncompressedSize: number }
-  >;
-};
-
-const CHECKS_FILE = 'zip-checks.json';
-
-async function readChecks(directory: string): Promise<ZipChecks> {
-  const text = await readFile(join(directory, CHECKS_FILE), 'utf8').catch(
-    (error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-      return undefined;
-    }
-  );
-  if (text === undefined) return {};
-  try {
-    const value: unknown = JSON.parse(text);
-    if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-    const checks = value as ZipChecks;
-    return {
-      ...(checks.source &&
-        typeof checks.source === 'object' &&
-        typeof checks.source.sha256 === 'string' &&
-        /^[a-f0-9]{64}$/.test(checks.source.sha256) && {
-          source: checks.source,
-        }),
-      ...(checks.parts &&
-        typeof checks.parts === 'object' &&
-        !Array.isArray(checks.parts) && { parts: checks.parts }),
-    };
-  } catch {
-    // A half-written or hand-edited file costs only the checks it saved.
-    return {};
-  }
-}
-
-async function writeChecks(directory: string, checks: ZipChecks) {
-  const file = join(directory, CHECKS_FILE);
-  const partial = file + '.partial';
-  await rm(partial, { force: true });
-  await writeFile(partial, JSON.stringify(checks), { mode: 0o600 });
-  await rename(partial, file);
 }
 
 export async function fingerprintZip(
   path: string,
   identity?: Stats,
-  reuseFrom?: string,
+  cache?: ZipCache,
   timing?: ArchiveTiming
 ) {
   const before = identity ?? (await stat(path));
   assert(before.isFile(), 'ZIP must be a regular file.');
   const now = identityOf(before);
-  const kept = reuseFrom ? (await readChecks(reuseFrom)).source : undefined;
-  if (kept && kept.path === path && sameFile(kept, now)) {
-    const source = { path, sha256: kept.sha256, identity: before };
+  // Hashing a large export costs a quarter of an hour. A run may be told to
+  // take the cache's word for an untouched file instead.
+  const kept = keptSourceHash(cache, path, now);
+  if (kept) {
+    const source = { path, sha256: kept, identity: before };
     await assertUnchanged(source);
     if (timing) timing.hash.reused = true;
     return source;
@@ -202,11 +122,8 @@ export async function fingerprintZip(
       reused: false,
     };
   await assertUnchanged(source);
-  if (reuseFrom)
-    await writeChecks(reuseFrom, {
-      ...(await readChecks(reuseFrom)),
-      source: { path, sha256: source.sha256, ...now },
-    });
+  recordSourceHash(cache, path, source.sha256, now);
+  await flushZipCache(cache);
   return source;
 }
 
@@ -215,12 +132,20 @@ async function cacheDirectory(path: string) {
   assert((await lstat(path)).isDirectory(), 'Invalid ZIP cache directory.');
 }
 
-async function validPart(path: string, entry: ZipEntry) {
+/**
+ * The identity of the part on disk, when it is the entry's bytes. The file
+ * is stat'd on both sides of the read: what is recorded then describes the
+ * very bytes that passed the check, not a file replaced while it was read.
+ */
+async function validPart(
+  path: string,
+  entry: ZipEntry
+): Promise<Identity | undefined> {
   const kept = await lstat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
     return undefined;
   });
-  if (!kept?.isFile() || kept.size !== entry.uncompressedSize) return false;
+  if (!kept?.isFile() || kept.size !== entry.uncompressedSize) return undefined;
 
   let checksum = 0;
   let bytes = 0;
@@ -228,49 +153,51 @@ async function validPart(path: string, entry: ZipEntry) {
     checksum = crc32(chunk, checksum);
     bytes += chunk.length;
   }
-  return bytes === entry.uncompressedSize && checksum === entry.crc32;
+  if (bytes !== entry.uncompressedSize || checksum !== entry.crc32)
+    return undefined;
+  const before = identityOf(kept);
+  return sameFile(before, identityOf(await lstat(path))) ? before : undefined;
 }
 
 async function extractPart(
   zip: Zip,
   entry: ZipEntry,
   part: string,
-  checks?: ZipChecks,
+  key: string,
+  cache?: ZipCache,
   timing?: ArchiveTiming
 ) {
-  // Only publish a complete part. The run's checkpoint lock excludes other
-  // writers; a forced stop may leave a partial file for the next run to remove.
+  // Reading a part back costs as much as the source hash. A run may be told
+  // to take the cache's word for a part it recorded, before any lock: this
+  // is the fast path a replanning run takes, and it writes nothing.
+  const checkingStarted = performance.now();
+  if (await keptPart(cache, key, part, entry)) {
+    if (timing) {
+      timing.partsReused.ms += performance.now() - checkingStarted;
+      timing.partsReused.count++;
+      timing.partsReused.bytesAvoided += entry.uncompressedSize;
+    }
+    return;
+  }
+  // Other writers are excluded by the run's checkpoint lock, or, when the
+  // parts are shared between output directories, by the cache lock taken
+  // here. Nothing is published, or recorded, outside one of the two.
+  const publish = () => extractPartLocked(zip, entry, part, timing);
+  const identity = await (cache ? withZipCacheLock(cache, publish) : publish());
+  recordPart(cache, key, entry, identity);
+}
+
+async function extractPartLocked(
+  zip: Zip,
+  entry: ZipEntry,
+  part: string,
+  timing?: ArchiveTiming
+): Promise<Identity> {
+  // Only publish a complete part. A forced stop may leave a partial file
+  // for the next run to remove.
   const partial = part + '.partial';
   await rm(partial, { force: true });
-  const remember = async () => {
-    if (!checks) return;
-    const written = await lstat(part);
-    (checks.parts ??= {})[basename(part)] = {
-      crc32: entry.crc32,
-      uncompressedSize: entry.uncompressedSize,
-      ...identityOf(written),
-    };
-  };
-  const kept = checks?.parts?.[basename(part)];
   const checkingStarted = performance.now();
-  if (
-    kept &&
-    kept.crc32 === entry.crc32 &&
-    kept.uncompressedSize === entry.uncompressedSize
-  ) {
-    const now = await lstat(part).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== 'ENOENT') throw error;
-      return undefined;
-    });
-    if (now?.isFile() && sameFile(kept, identityOf(now))) {
-      if (timing) {
-        timing.partsReused.ms += performance.now() - checkingStarted;
-        timing.partsReused.count++;
-        timing.partsReused.bytesAvoided += entry.uncompressedSize;
-      }
-      return;
-    }
-  }
   const valid = await validPart(part, entry);
   if (timing) {
     timing.partsKept.ms += performance.now() - checkingStarted;
@@ -279,7 +206,7 @@ async function extractPart(
       timing.partsKept.bytes += entry.uncompressedSize;
     }
   }
-  if (valid) return remember();
+  if (valid) return valid;
   const writingStarted = performance.now();
   let checksum = 0;
   let bytes = 0;
@@ -301,12 +228,12 @@ async function extractPart(
       'ZIP part failed its integrity check: ' + entry.fileName
     );
     await rename(partial, part);
-    await remember();
     if (timing) {
       timing.partsWritten.ms += performance.now() - writingStarted;
       timing.partsWritten.count++;
       timing.partsWritten.bytes += entry.uncompressedSize;
     }
+    return identityOf(await lstat(part));
   } finally {
     await rm(partial, { force: true });
   }
@@ -317,20 +244,14 @@ export async function withArchive<T>(
   workDirectory: string,
   limits: { maxEntries: number; maxExpandedBytes: number },
   run: (files: ReadonlyMap<string, ArchiveFile>) => Promise<T>,
-  reuseChecks = false,
+  cache?: ZipCache,
   timing?: ArchiveTiming
 ): Promise<T> {
   const source =
     typeof input === 'string'
-      ? await fingerprintZip(
-          input,
-          undefined,
-          reuseChecks ? workDirectory : undefined,
-          timing
-        )
+      ? await fingerprintZip(input, undefined, cache, timing)
       : input;
   const openingStarted = performance.now();
-  const checks = reuseChecks ? await readChecks(workDirectory) : undefined;
   const cacheOnly = 'expectedSha256' in source;
   const cacheKey = cacheOnly ? source.expectedSha256 : source.sha256;
   assert(/^[a-f0-9]{64}$/.test(cacheKey), 'Invalid ZIP fingerprint.');
@@ -382,7 +303,10 @@ export async function withArchive<T>(
       // Cache only parts of the exact source ZIP. Each full wrapper entry
       // path has its own filename, independent of traversal order.
       if (scratch === undefined) {
-        const root = join(workDirectory, 'zip-parts');
+        // The parts belong to the ZIP, not to one plan's output directory.
+        // A named shared cache lets the next plan, in its own directory,
+        // find the ones this run wrote.
+        const root = join(cache?.directory ?? workDirectory, 'zip-parts');
         await cacheDirectory(root);
         scratch = join(root, cacheKey);
         await cacheDirectory(scratch);
@@ -399,7 +323,14 @@ export async function withArchive<T>(
             'Missing or invalid cached ZIP part. Run apply without --overlap-zip-hash.'
           );
         } else {
-          await extractPart(zip, entry, part, checks, timing);
+          await extractPart(
+            zip,
+            entry,
+            part,
+            partKey(cacheKey, key + '.zip'),
+            cache,
+            timing
+          );
         }
         await visit(part, entryPath);
       }
@@ -422,7 +353,8 @@ export async function withArchive<T>(
       '--overlap-zip-hash requires a wrapped ZIP with cached parts. Run ordinary apply.'
     );
     await assertUnchanged(source);
-    if (checks) await writeChecks(workDirectory, checks);
+    // Hand on what this run checked only once every part is in place.
+    await flushZipCache(cache);
     if (timing)
       timing.open = {
         ms: performance.now() - openingStarted,

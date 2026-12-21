@@ -16,8 +16,17 @@ import test from 'node:test';
 import Zip from 'adm-zip';
 
 import { archiveTiming, fingerprintZip, withArchive } from './archive';
+import { openZipCache, type ZipCache } from './zip-cache';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
+
+/** A cache in the run's own directory, allowed to answer for both checks. */
+const reusing = (work: string) =>
+  openZipCache(work, { sourceHash: true, parts: true });
+
+/** A cache that records what it checks and reuses nothing. */
+const recording = (work: string) =>
+  openZipCache(work, { sourceHash: false, parts: false });
 
 const innerZip = (body: string) => {
   const inner = new Zip();
@@ -41,7 +50,7 @@ const wrappedExport = async (
 const read = (
   path: string | Awaited<ReturnType<typeof fingerprintZip>>,
   work: string,
-  reuseChecks = false
+  cache?: ZipCache
 ) =>
   withArchive(
     path,
@@ -54,7 +63,7 @@ const read = (
       for await (const chunk of await file.stream()) chunks.push(chunk);
       return Buffer.concat(chunks).toString('utf8');
     },
-    reuseChecks
+    cache
   );
 
 async function cachedPart(path: string, work: string) {
@@ -204,20 +213,21 @@ test('saved checks are not taken again, and are only saved when asked for', asyn
   const path = await wrappedExport(work, '<p>AAA</p>');
   const checks = join(work, 'zip-checks.json');
 
-  // A plain run leaves nothing behind to trust.
+  // A run with no cache at all leaves nothing behind to trust.
   assert.equal(await read(path, work), '<p>AAA</p>');
   assert.equal(
     await readFile(checks, 'utf8').catch(() => undefined),
     undefined
   );
 
-  assert.equal(await read(path, work, true), '<p>AAA</p>');
+  assert.equal(await read(path, work, await reusing(work)), '<p>AAA</p>');
   const saved = JSON.parse(await readFile(checks, 'utf8')) as {
-    source: { path: string; sha256: string };
+    sources: Record<string, { path: string; sha256: string }>;
     parts: Record<string, { crc32: number }>;
   };
-  assert.equal(saved.source.path, path);
-  assert.equal(saved.source.sha256, (await fingerprintZip(path)).sha256);
+  const source = Object.values(saved.sources)[0]!;
+  assert.equal(source.path, path);
+  assert.equal(source.sha256, (await fingerprintZip(path)).sha256);
   assert.equal(Object.keys(saved.parts).length, 1);
 
   // What the saved checks buy, and what they cost: the part is taken on
@@ -235,12 +245,13 @@ test('saved checks are not taken again, and are only saved when asked for', asyn
     size: swapped.size,
     mtimeMs: swapped.mtimeMs,
     ctimeMs: swapped.ctimeMs,
+    birthtimeMs: swapped.birthtimeMs,
     ino: swapped.ino,
     dev: swapped.dev,
   };
   await writeFile(checks, JSON.stringify(saved));
 
-  assert.equal(await read(path, work, true), '<p>BBB</p>');
+  assert.equal(await read(path, work, await reusing(work)), '<p>BBB</p>');
   assert.equal(await read(path, work), '<p>AAA</p>');
 });
 
@@ -250,22 +261,23 @@ test('a source or part that moved is checked again despite saved checks', async 
   const path = await wrappedExport(work, '<p>AAA</p>');
   const checks = join(work, 'zip-checks.json');
 
-  assert.equal(await read(path, work, true), '<p>AAA</p>');
-  const first = JSON.parse(await readFile(checks, 'utf8')) as {
-    source: { sha256: string };
+  assert.equal(await read(path, work, await reusing(work)), '<p>AAA</p>');
+  const saved = JSON.parse(await readFile(checks, 'utf8')) as {
+    sources: Record<string, { sha256: string }>;
   };
+  const first = Object.values(saved.sources)[0]!;
   const part = await cachedPart(path, work);
 
   // A part of the wrong length is written out again, saved checks or not.
   const whole = (await stat(part)).size;
   await truncate(part, whole - 10);
-  assert.equal(await read(path, work, true), '<p>AAA</p>');
+  assert.equal(await read(path, work, await reusing(work)), '<p>AAA</p>');
   assert.equal((await stat(part)).size, whole);
 
   // A source of a different size is hashed again.
   await writeFile(path, Buffer.concat([await readFile(path), Buffer.of(0)]));
-  const second = await fingerprintZip(path, undefined, work);
-  assert.notEqual(second.sha256, first.source.sha256);
+  const second = await fingerprintZip(path, undefined, await reusing(work));
+  assert.notEqual(second.sha256, first.sha256);
   assert.equal(second.sha256, (await fingerprintZip(path)).sha256);
 });
 
@@ -275,7 +287,14 @@ test('archive timing distinguishes checks, extraction, and receipt reuse', async
   const path = await wrappedExport(work);
   const source = await stat(path);
   const first = archiveTiming();
-  await withArchive(path, work, limits, async () => 'read', true, first);
+  await withArchive(
+    path,
+    work,
+    limits,
+    async () => 'read',
+    await reusing(work),
+    first
+  );
   assert.equal(first.hash.taken, true);
   assert.equal(first.hash.bytes, source.size);
   assert.equal(first.open.entries, 1);
@@ -284,7 +303,14 @@ test('archive timing distinguishes checks, extraction, and receipt reuse', async
   assert.equal(first.partsReused.count, 0);
 
   const reused = archiveTiming();
-  await withArchive(path, work, limits, async () => 'read', true, reused);
+  await withArchive(
+    path,
+    work,
+    limits,
+    async () => 'read',
+    await reusing(work),
+    reused
+  );
   assert.equal(reused.hash.taken, false);
   assert.equal(reused.hash.reused, true);
   assert.equal(reused.hash.bytes, 0);
@@ -293,7 +319,14 @@ test('archive timing distinguishes checks, extraction, and receipt reuse', async
   assert.equal(reused.partsReused.bytesAvoided, first.partsWritten.bytes);
 
   const strict = archiveTiming();
-  await withArchive(path, work, limits, async () => 'read', false, strict);
+  await withArchive(
+    path,
+    work,
+    limits,
+    async () => 'read',
+    await recording(work),
+    strict
+  );
   assert.equal(strict.hash.taken, true);
   assert.equal(strict.partsKept.count, 1);
   assert.equal(strict.partsWritten.count, 0);
@@ -301,7 +334,14 @@ test('archive timing distinguishes checks, extraction, and receipt reuse', async
   assert.equal(strict.partsReused.count, 0);
 
   const given = archiveTiming();
-  await withArchive(await fingerprintZip(path), work, limits, async () => '', false, given);
+  await withArchive(
+    await fingerprintZip(path),
+    work,
+    limits,
+    async () => '',
+    undefined,
+    given
+  );
   assert.equal(given.hash.taken, false);
   assert.equal(given.hash.ms, 0);
 });

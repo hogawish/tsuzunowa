@@ -30,12 +30,14 @@ own their row bodies. Set `parents` and `rows` to those files' absolute
 paths and run `plan` again with a new empty `output`.
 
 For iterative inspection of a large archive, `plan --reuse-zip-checks`
-can reuse the locally saved source SHA-256 and wrapped-part CRC receipts
-when file identity and metadata match. This is an opt-in **preview**:
-those metadata do not prove the bytes are unchanged. Its checkpoint and
-report are marked as requiring a strict plan, and apply, verify, harvest,
-sync, enrichment and repair operations cannot consume it. Cache receipts
-are updated under the migration checkpoint lock.
+can reuse the recorded wrapped-part CRC-32 checks, and with
+`--reuse-zip-checks=all` the recorded source SHA-256 as well, when file
+identity and metadata match. This is an opt-in **preview**: those metadata
+do not prove the bytes are unchanged. Its checkpoint and report are marked
+as requiring a strict plan, and apply, verify, harvest, sync, enrichment
+and repair operations cannot consume it. Set `zipCache` to share those
+records and the extracted parts between output directories; see
+[Reuse the checks made on an unchanged ZIP](#reuse-the-checks-made-on-an-unchanged-zip).
 
 When the preview is ready, run ordinary `plan` (optionally with
 `--harvest`) using the same ZIP, target and output. It verifies the source
@@ -100,6 +102,12 @@ uploads storage for the referenced files.
   "progressSeconds": 30
 }
 ```
+
+Optionally set `zipCache` to a private directory of its own, outside every
+`output` directory. It holds the nested ZIP parts and a record of the
+integrity checks made on the archive, so a later plan in a new output
+directory finds them instead of writing the parts out again. See
+[Reuse the checks made on an unchanged ZIP](#reuse-the-checks-made-on-an-unchanged-zip).
 
 Use the origin of the Tsuzunowa API (HTTPS, or HTTP for localhost). For a
 server that shares the Web address and serves the API under `/api`, use the
@@ -243,13 +251,69 @@ manually removing an unidentifiable `migration.lock`. Keep the run directory
 on local storage and use a single host and PID namespace for all resumes.
 Stop all older runners before upgrading the CLI for an existing run.
 Extracted nested ZIP parts are kept in
-`zip-parts/<source-sha256>/` inside the private run directory. On resume, the
+`zip-parts/<source-sha256>/` inside the private run directory, or inside
+`zipCache` when one is configured. On resume, the
 CLI checks each cached part against the original ZIP entry's size and CRC-32;
 missing, incomplete or corrupt parts are extracted again. Parts from a
 different source ZIP are not reused. The cache can be deleted after a run
 has stopped to reclaim local disk space; it is rebuilt if needed. Keep the
 SQLite checkpoint. Older `zip-parts-*` scratch directories can also be removed
 once their previous process has exited.
+
+### Reuse the checks made on an unchanged ZIP
+
+Every plan reads the whole archive twice over: once to hash the source ZIP,
+and once more to read each extracted part back and check its CRC-32. On a
+131 GB export that is about 17.5 minutes and 18.4 minutes of a 60-minute
+plan, and both answer the same question about the same untouched bytes each
+time a plan is drawn again.
+
+Left to itself, the CLI keeps those records and the parts in the run's own
+output directory, where only another plan into the same directory can find
+them. Set `zipCache` to a private directory of its own and they are kept
+there instead, so a plan in a fresh output directory — which is what a new
+plan uses — finds the parts already written out. Nothing is reused unless
+a plan asks for it:
+
+```sh
+npm run notion:bulk -w scripts -- plan /absolute/private/location/run.json --reuse-zip-checks
+npm run notion:bulk -w scripts -- plan /absolute/private/location/run.json --reuse-zip-checks=all
+```
+
+`--reuse-zip-checks` (the same as `=parts`) accepts the recorded CRC-32 of
+each extracted part and still hashes the source ZIP, so every plan proves
+the export itself has not changed. `=all` also accepts the recorded source
+hash, and then nothing reads the original ZIP at all.
+
+A reused check trusts what the file system reports about a file: its size,
+modification and creation times, the time its metadata last changed, and its
+inode and device. A record is accepted only when all of them still match,
+the recorded CRC-32 and length still describe the wrapper entry, and, for a
+part, the record was made from the same source fingerprint. Damage that
+leaves every one of those untouched is not noticed. **A file on a network
+share, or one another process may rewrite in place, does not qualify.**
+
+The cache file carries a format version; a file of another format, or a
+damaged one, is ignored and written again. Runs sharing the cache exclude
+one another with an OS-backed SQLite guard, `zip-checks.guard.sqlite`,
+through PID-lock recovery, writes and cleanup. Keep the guard file in the
+cache directory. Concurrent cache writers wait for their turn, and the OS
+releases the lock automatically on process exit. The
+`zip-checks.lock` PID file is also maintained for compatibility. Cache
+receipts are replaced whole.
+
+**A plan drawn with the flag is preview-only, whether or not it found
+anything to reuse.** Its checkpoint records how many checks of each kind it
+took from the cache, and every command that writes refuses it; deleting the
+JSON cache does not lift the refusal, because the mark is in the SQLite
+checkpoint. `status` and `plan` still work, the plan reports
+`integrity.verified: false` with the counts, and `status` and the plan
+return them as `reusedChecks`. Earlier previews which recorded only their
+preview hold report the counts as unknown. Run `plan` again without the flag, into the
+same output directory or a new one, to replace the preview with a plan that
+checked everything itself. That plan reads the parts back and checks them,
+as it always did, but it does not write them out again: the cache keeps
+them for every plan that follows.
 
 ### Overlap the outer ZIP check with node creation
 
