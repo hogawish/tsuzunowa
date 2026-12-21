@@ -1,0 +1,5 @@
+interface:
+  display_name: "Notion MCP migration"
+  short_description: "Migrate with an authorized Notion MCP connection"
+policy:
+  allow_implicit_invocation: false
