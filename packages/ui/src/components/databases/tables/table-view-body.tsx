@@ -363,21 +363,22 @@ const SelectableTableBody = ({
       </div>
       {/* Reading further is always a choice made here. The table reads the
           page it was asked for and then holds still. */}
-      {!isError && (isReady || records.length > 0 || !!savedOrder) && (
-        <TableReadingBar
-          edge="bottom"
-          loaded={records.length}
-          savedOrder={savedOrder}
-          lookedThrough={lookedThrough}
-          hasNextPage={hasNextPage}
-          readingAll={readingAll}
-          paused={paused}
-          busy={!isReady || isFetchingNextPage}
-          onLoadMore={fetchNextPage}
-          onReadToEnd={startReadingAll}
-          onStop={() => setReadingAll(false)}
-        />
-      )}
+      {!isError &&
+        (records.length > 0 || (hasNextPage && !!savedOrder) || readingAll) && (
+          <TableReadingBar
+            edge="bottom"
+            loaded={records.length}
+            savedOrder={savedOrder}
+            lookedThrough={lookedThrough}
+            hasNextPage={hasNextPage}
+            readingAll={readingAll}
+            paused={paused}
+            busy={!isReady || isFetchingNextPage}
+            onLoadMore={fetchNextPage}
+            onReadToEnd={startReadingAll}
+            onStop={() => setReadingAll(false)}
+          />
+        )}
     </TableSelectionContext.Provider>
   );
 };
