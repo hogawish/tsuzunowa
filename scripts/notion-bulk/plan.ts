@@ -228,6 +228,12 @@ export type PlanSummary = {
   }[];
   /** Embedded tables shown as the whole database they belong to. */
   wholeDatabaseViews: number;
+  /**
+   * Embedded tables the strict reading refused, shown as the rows they
+   * listed because every one of those rows became a distinct record in
+   * the database behind the table.
+   */
+  restoredViews: number;
   /** How the database behind an otherwise unmatched embedded table was read. */
   linkedDatabaseOwners?: {
     path: string;
@@ -291,6 +297,13 @@ export type PlanSummary = {
   /** Row bodies bound to their row by the ID Notion holds for it. */
   notionBoundRows: number;
 };
+
+/**
+ * Notion stops an exported linked view at this many rows. A table that
+ * reaches it was cut by the export, so its rows are not the rows the view
+ * showed and cannot stand for the selection.
+ */
+const exportedRowLimit = 1000;
 
 function viewFor(
   database: Pick<Item, 'id' | 'widths' | 'records'>,
@@ -458,6 +471,7 @@ async function planWithDocument(
     tableViews: 0,
     linkedDatabaseViews: 0,
     wholeDatabaseViews: 0,
+    restoredViews: 0,
     linkedDatabaseDifferences: [],
     linkedDatabaseOwners: [],
     attachments: 0,
@@ -857,6 +871,7 @@ async function planWithDocument(
       )
         viewed = undefined;
       let whole = false;
+      let ownerProjection: LinkedDatabaseProjection | undefined;
       // A view kept as a copy is the outcome people cannot live with: a
       // second database whose cells are links out to the real records. So
       // the database is shown wherever the archive can name it, and what
@@ -921,20 +936,49 @@ async function planWithDocument(
         if (owner.kind === 'database' && !keepTable) {
           viewed = owner.database;
           whole = true;
+          // The row links identify distinct pages, but a page may still
+          // be retained separately when its CSV row is unconfirmed. Only
+          // restrict the view when every path became a record of this DB.
+          // A table that stopped at the export's own row limit is left
+          // whole: the rows on hand are then the rows the
+          // export had room for, not the rows the view showed.
+          // An empty selection is not a selection: a view restricted to no
+          // rows shows nothing at all, which is further from the table than
+          // the database whole is.
+          const paths = owner.recordPaths;
+          if (
+            owner.databasePath &&
+            paths?.length &&
+            paths.length < exportedRowLimit &&
+            paths.every((path) => {
+              const record = items.get(path);
+              return (
+                record?.kind === 'record' &&
+                record.parent === owner.databasePath
+              );
+            })
+          ) {
+            ownerProjection = { recordPaths: paths, restrictRecords: true };
+            whole = false;
+            totals.restoredViews++;
+          }
         } else if (keepTable && owner?.kind === 'spread') spreadTables++;
         else if (keepTable) heldBackTables++;
       }
+      const projection = whole
+        ? undefined
+        : (ownerProjection ?? linked?.projection);
       if (viewed) {
         item.inline ??= new Map();
         item.inlineViews ??= new Set();
-        if (!whole && linked?.projection) {
+        if (projection) {
           const path = tablePath + '#linked-view';
           const views = viewsByDatabase.get(viewed.path) ?? [];
           projectedViews.set(path, {
             id: generateId(IdType.DatabaseView),
             name: table.name || 'Imported view ' + (views.length + 1),
             widths: table.widths,
-            projection: linked.projection,
+            projection,
           });
           views.push(path);
           viewsByDatabase.set(viewed.path, views);
@@ -990,6 +1034,10 @@ async function planWithDocument(
   if (totals.wholeDatabaseViews)
     warnings.add(
       `Showed ${totals.wholeDatabaseViews} embedded ${totals.wholeDatabaseViews === 1 ? 'table' : 'tables'} as the whole database the rows are stored under. Any filter, column choice and sort order the view had were not restored.`
+    );
+  if (totals.restoredViews)
+    warnings.add(
+      `Showed ${totals.restoredViews} embedded ${totals.restoredViews === 1 ? 'table' : 'tables'} as the rows they listed rather than as their database whole. Every row of each table became a distinct record of that database, but the strict reading of the table refused it. linkedDatabaseOwners gives the reason for each.`
     );
   if (spreadTables)
     warnings.add(
@@ -1346,7 +1394,8 @@ async function planWithDocument(
         const recordIds = recordPaths.map(
           (recordPath) => items.get(recordPath)!.id
         );
-        const visibleFields = columnIndices.map((column) => fields[column]!);
+        const visibleFields =
+          columnIndices?.map((column) => fields[column]!) ?? fields;
         const savedView = viewFor(
           { id: item.id, records: recordIds, widths: projected.widths },
           visibleFields

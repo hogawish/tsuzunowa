@@ -460,6 +460,7 @@ async function main() {
       rowBodyDifferences: originalSummary.rowBodyDifferences ?? [],
       fieldFallbacks: originalSummary.fieldFallbacks ?? [],
       notionBoundRows: originalSummary.notionBoundRows ?? 0,
+      restoredViews: originalSummary.restoredViews ?? 0,
       ambiguousFolderParents: originalSummary.ambiguousFolderParents ?? [],
       unresolvedParents: originalSummary.unresolvedParents ?? [],
       blockedDocuments: originalSummary.blockedDocuments ?? 0,
