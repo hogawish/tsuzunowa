@@ -107,12 +107,23 @@ const ManualTableBody = () => {
         data: records,
         hasNextPage: moreOrdered || unranked.hasNextPage,
         fetchNextPage: moreOrdered
-          ? () => setShown((count) => count + ORDERED_ROWS_PER_PAGE)
+          ? () =>
+              setShown((count) =>
+                Math.max(count, visibleOrder.length + ORDERED_ROWS_PER_PAGE)
+              )
           : unranked.fetchNextPage,
         isLoading: ranked.isLoading || unranked.isLoading,
+        isFetchingNextPage:
+          ranked.isFetchingNextPage ||
+          (moreOrdered ? ranked.isLoading : unranked.isFetchingNextPage),
         isReady: ranked.isReady && unranked.isReady,
         isError: ranked.isError || unranked.isError,
       }}
+      paginationKey={
+        moreOrdered
+          ? 'order-' + visibleOrder.length
+          : 'tail-' + unranked.data.length
+      }
       onReorder={database.canEdit && !database.isLocked ? reorder : undefined}
     />
   );
@@ -120,9 +131,11 @@ const ManualTableBody = () => {
 
 const SelectableTableBody = ({
   query,
+  paginationKey,
   onReorder,
 }: {
   query: ReturnType<typeof useRecordsQuery>;
+  paginationKey?: string;
   onReorder?: (
     recordIds: string[],
     anchorId: string,
@@ -217,7 +230,7 @@ const SelectableTableBody = ({
           <p role="alert" className="p-4 text-sm text-muted-foreground">
             Could not load records.
           </p>
-        ) : !isReady ? (
+        ) : !isReady || (records.length === 0 && hasNextPage) ? (
           <p role="status" className="p-4 text-sm text-muted-foreground">
             Loading records…
           </p>
@@ -234,9 +247,20 @@ const SelectableTableBody = ({
           />
         ))}
         <InView
+          // A filtered page can add zero visible rows. Re-observe after
+          // consuming a saved-order page, even if the sentinel never left
+          // the viewport. Wait for the query to settle before observing.
+          key={paginationKey}
+          skip={!isReady || isError || !hasNextPage || isFetchingNextPage}
           rootMargin="200px"
           onChange={(inView) => {
-            if (inView && hasNextPage && !isFetchingNextPage) {
+            if (
+              inView &&
+              isReady &&
+              !isError &&
+              hasNextPage &&
+              !isFetchingNextPage
+            ) {
               fetchNextPage();
             }
           }}
