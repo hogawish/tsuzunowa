@@ -33,6 +33,7 @@ export class EmailRegisterMutationHandler
         password: input.password,
       };
 
+      const generations = this.captureSessions(server);
       const response = await this.app.client
         .post(`${server.httpBaseUrl}/v1/auth/email/register`, {
           json: body,
@@ -43,7 +44,7 @@ export class EmailRegisterMutationHandler
         return response;
       }
 
-      await this.handleLoginSuccess(response, server);
+      await this.handleLoginSuccess(response, server, generations);
 
       return response;
     } catch (error) {

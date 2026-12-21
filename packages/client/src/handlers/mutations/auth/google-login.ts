@@ -32,6 +32,7 @@ export class GoogleLoginMutationHandler
         code: input.code,
       };
 
+      const generations = this.captureSessions(server);
       const response = await this.app.client
         .post(`${server.httpBaseUrl}/v1/auth/google/login`, {
           json: body,
@@ -42,7 +43,7 @@ export class GoogleLoginMutationHandler
         return response;
       }
 
-      await this.handleLoginSuccess(response, server);
+      await this.handleLoginSuccess(response, server, generations);
 
       return response;
     } catch (error) {

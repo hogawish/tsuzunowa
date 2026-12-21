@@ -24,12 +24,21 @@ import {
 
 const debug = createDebugger('desktop:service:account');
 
+// Raised when a sign-in cannot be applied to this device. The message is
+// meant for the person signing in, so callers may surface it as it is.
+export class SessionApplyError extends Error {}
+
 export class AccountService {
   public readonly account: Account;
   public readonly socket: AccountSocket;
   private authenticatedClient: KyInstance;
   public readonly app: AppService;
   public readonly server: ServerService;
+
+  // Counts the sessions this account has had on this device. A sign-in
+  // captures it before its request and checks it again before applying,
+  // so a slow response cannot overwrite a session that started later.
+  private sessionGenerationValue = 0;
 
   private readonly accountSyncJobScheduleId: string;
   private readonly eventSubscriptionId: string;
@@ -80,6 +89,10 @@ export class AccountService {
     });
   }
 
+  public get sessionGeneration(): number {
+    return this.sessionGenerationValue;
+  }
+
   public get deviceId(): string {
     return this.account.deviceId;
   }
@@ -126,6 +139,7 @@ export class AccountService {
       .executeTakeFirst();
     if (!updated || token !== this.token) return;
 
+    this.sessionGenerationValue += 1;
     const account = mapAccount(updated);
     this.updateAccount(account);
     this.socket.close();
@@ -133,14 +147,71 @@ export class AccountService {
     eventBus.publish({ type: 'account.updated', account });
   }
 
-  public async restoreSession(login: LoginSuccessOutput): Promise<void> {
-    if (this.token || login.account.id !== this.id) {
-      throw new Error('Sign in with the original account.');
+  /**
+   * Signs back in after the session was invalidated. The signed-out state is
+   * required here, so a stale response cannot replace a live session.
+   */
+  public async restoreSession(
+    login: LoginSuccessOutput,
+    expectedGeneration?: number
+  ): Promise<void> {
+    await this.applyLogin(login, {
+      requireSignedOut: true,
+      expectedGeneration,
+    });
+  }
+
+  /**
+   * Signs in again on an account this device already holds, whether or not it
+   * still has a token. Without this a repeat sign-in would try to create the
+   * account a second time and break on the primary key.
+   */
+  public async replaceSession(
+    login: LoginSuccessOutput,
+    expectedGeneration?: number
+  ): Promise<void> {
+    await this.applyLogin(login, {
+      requireSignedOut: false,
+      expectedGeneration,
+    });
+  }
+
+  private async applyLogin(
+    login: LoginSuccessOutput,
+    options: { requireSignedOut: boolean; expectedGeneration?: number }
+  ): Promise<void> {
+    if (login.account.id !== this.id) {
+      throw new SessionApplyError('Sign in with the original account.');
     }
-    await this.applySnapshot(login, '', {
+
+    if (options.requireSignedOut && this.token) {
+      throw new SessionApplyError('Sign in with the original account.');
+    }
+
+    if (
+      options.expectedGeneration !== undefined &&
+      options.expectedGeneration !== this.sessionGenerationValue
+    ) {
+      throw new SessionApplyError(
+        'Another sign-in finished first. Please try again.'
+      );
+    }
+
+    // Fixed here, from the value the checks above read, so the write detects
+    // anything that changes the session between now and the update.
+    const expectedToken = this.token;
+    const applied = await this.applySnapshot(login, expectedToken, {
       token: login.token,
       deviceId: login.deviceId,
     });
+
+    if (!applied) {
+      throw new SessionApplyError(
+        'Another sign-in finished first. Please try again.'
+      );
+    }
+
+    this.sessionGenerationValue += 1;
     this.socket.reconnect();
     const authorizedUsers = new Set(
       login.workspaces.map((workspace) => workspace.user.id)
@@ -177,6 +248,8 @@ export class AccountService {
       if (!deletedAccount) {
         throw new Error('Failed to delete account');
       }
+
+      this.sessionGenerationValue += 1;
 
       const deletedMetadata = await this.app.database
         .deleteFrom('metadata')
@@ -262,11 +335,15 @@ export class AccountService {
     }
   }
 
+  /**
+   * Returns false when the session changed while the write was in flight, so
+   * callers do not treat a sign-in that lost the race as a success.
+   */
   private async applySnapshot(
     response: AccountSyncOutput,
     expectedToken: string,
     session?: { token: string; deviceId: string }
-  ): Promise<void> {
+  ): Promise<boolean> {
     const hasChanges =
       response.account.name !== this.account.name ||
       response.account.avatar !== this.account.avatar;
@@ -383,7 +460,7 @@ export class AccountService {
         };
       });
 
-    if (this.token !== expectedToken) return;
+    if (this.token !== expectedToken) return false;
     const account = mapAccount(result.updatedAccount);
     for (const deletedWorkspace of result.deletedWorkspaces) {
       eventBus.publish({
@@ -412,5 +489,7 @@ export class AccountService {
         }
       }
     }
+
+    return true;
   }
 }
