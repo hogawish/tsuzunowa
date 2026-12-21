@@ -1409,6 +1409,9 @@ async function planWithDocument(
           ...savedView,
           index: viewIndex,
           name: projected.name,
+          // The view exists for one embedded block on one page. It is not a
+          // tab the database offers everyone who opens it.
+          inline: true,
           ...(restrictRecords && { recordIds }),
         });
         totals.tableViews++;

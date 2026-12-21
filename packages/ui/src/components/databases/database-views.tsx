@@ -43,15 +43,27 @@ export const DatabaseViews = ({
   const views = databaseViewListQuery.data.map(
     (node) => node as LocalDatabaseViewNode
   );
+  // A view marked inline belongs to one embedded block on one page, which
+  // names it through initialViewId. It is resolved from the whole list, so
+  // the embed still shows exactly what it showed before.
+  const reachable = (view: LocalDatabaseViewNode) =>
+    !view.inline || view.id === initialViewId;
   const activeView =
-    views.find((view) => view.id === activeViewId) ??
+    views.find((view) => view.id === activeViewId && reachable(view)) ??
     views.find((view) => view.id === initialViewId) ??
+    views.find((view) => !view.inline) ??
     views[0];
+
+  // The tab row carries the database's own views, plus the one the embed is
+  // showing, so an embed keeps its own tab and loses everyone else's.
+  const tabViews = views.filter(
+    (view) => !view.inline || view.id === activeView?.id
+  );
 
   return (
     <DatabaseViewsContext.Provider
       value={{
-        views,
+        views: tabViews,
         activeViewId: activeView?.id ?? '',
         onActiveViewChange: setActiveViewId,
         inline,
