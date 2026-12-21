@@ -61,7 +61,6 @@ async function loadWorker({ supportsDiagnostics = false } = {}) {
   const publish = vi.fn();
   let receive!: (message: { data: Record<string, unknown> }) => void;
   let takeOwnership!: () => Promise<void>;
-  let stealOwnership!: () => Promise<void>;
   const lockRequests: Array<{ steal: boolean }> = [];
   let receiveDiagnostics:
     | ((event: { data: { type: string } }) => void)
@@ -93,8 +92,7 @@ async function loadWorker({ supportsDiagnostics = false } = {}) {
         const steal =
           callback !== undefined && (options as { steal?: boolean }).steal;
         lockRequests.push({ steal: steal === true });
-        if (steal) stealOwnership = run;
-        else takeOwnership = run;
+        takeOwnership = run;
         return new Promise(() => {});
       },
     },
@@ -119,7 +117,6 @@ async function loadWorker({ supportsDiagnostics = false } = {}) {
     receive,
     lockRequests,
     takeOwnership,
-    steal: () => stealOwnership(),
     enableDiagnostics: () => {
       receiveDiagnostics?.({ data: { type: 'tsuzunowa:diagnostics-enable' } });
     },
@@ -269,53 +266,164 @@ it('expires an unanswered read and only replays live reads on a new owner', asyn
   await expect(read).resolves.toEqual([]);
 });
 
-it('takes the local database from an owner that stopped answering', async () => {
+const handoffs = (messages: Array<Record<string, unknown>>) =>
+  messages.filter((message) => message.type === 'owner.handoff.request');
+
+it('asks a previously known owner to hand off on a read deadline and retains the ordinary lock request', async () => {
   vi.useFakeTimers();
   mocks.executeQuery.mockResolvedValue([]);
-  const worker = await loadWorker();
-  worker.receive({
+  const follower = await loadWorker();
+  follower.receive({
     data: { type: 'init_result', leaderId: 'owner', result: 'success' },
   });
   const expired = expect(
-    worker.api.executeQuery({ type: 'workspace.list' })
+    follower.api.executeQuery({ type: 'workspace.list' })
   ).rejects.toThrow('did not respond');
   await vi.advanceTimersByTimeAsync(25_000);
   await expired;
-  expect(worker.lockRequests).toEqual([{ steal: false }, { steal: true }]);
-  const init = worker.api.init();
-  void worker.steal();
+  expect(handoffs(follower.messages)).toEqual([
+    {
+      type: 'owner.handoff.request',
+      leaderId: 'owner',
+      requesterId: await follower.api.getWindowId(),
+    },
+  ]);
+  expect(follower.lockRequests).toEqual([{ steal: false }]);
+  // Simulate the browser granting the ordinary lock after the old worker
+  // has exited. The follower does not open OPFS ahead of that grant.
+  expect(mocks.initialize).not.toHaveBeenCalled();
+  const init = follower.api.init();
+  void follower.takeOwnership();
   await expect(init).resolves.toBe('success');
   await expect(
-    worker.api.executeQuery({ type: 'workspace.list' })
+    follower.api.executeQuery({ type: 'workspace.list' })
   ).resolves.toEqual([]);
 });
 
-it('asks for the local database once while a takeover is recent', async () => {
+it('coalesces repeated read timeouts for the same known owner', async () => {
   vi.useFakeTimers();
-  const worker = await loadWorker();
-  worker.receive({
+  const follower = await loadWorker();
+  follower.receive({
     data: { type: 'init_result', leaderId: 'owner', result: 'success' },
   });
-  const first = expect(
-    worker.api.executeQuery({ type: 'workspace.list' })
-  ).rejects.toThrow('did not respond');
-  await vi.advanceTimersByTimeAsync(25_000);
-  await first;
-  const second = expect(
-    worker.api.executeQuery({ type: 'workspace.list' })
-  ).rejects.toThrow('did not respond');
-  await vi.advanceTimersByTimeAsync(25_000);
-  await second;
-  expect(worker.lockRequests.filter(({ steal }) => steal)).toHaveLength(1);
+  for (let i = 0; i < 2; i++) {
+    const expired = expect(
+      follower.api.executeQuery({ type: 'workspace.list' })
+    ).rejects.toThrow('did not respond');
+    await vi.advanceTimersByTimeAsync(25_000);
+    await expired;
+  }
+  expect(handoffs(follower.messages)).toHaveLength(1);
+  expect(follower.lockRequests).toEqual([{ steal: false }]);
 });
 
-it('waits while the first tab is still opening the local database', async () => {
+it('never requests handoff for an uncertain write result', async () => {
   vi.useFakeTimers();
-  const worker = await loadWorker();
+  const follower = await loadWorker();
+  follower.receive({
+    data: { type: 'init_result', leaderId: 'owner', result: 'success' },
+  });
   const expired = expect(
-    worker.api.executeQuery({ type: 'workspace.list' })
+    follower.api.executeMutation({
+      type: 'metadata.update',
+      namespace: 'app',
+      key: 'dummy',
+      value: '1',
+    })
+  ).rejects.toThrow('unknown');
+  await vi.advanceTimersByTimeAsync(25_000);
+  await expired;
+  expect(handoffs(follower.messages)).toEqual([]);
+  expect(follower.lockRequests).toEqual([{ steal: false }]);
+});
+
+it('does not ask the new owner to yield because an older owner timed out', async () => {
+  vi.useFakeTimers();
+  const follower = await loadWorker();
+  follower.receive({
+    data: { type: 'init_result', leaderId: 'old', result: 'success' },
+  });
+  const expired = expect(
+    follower.api.executeQuery({ type: 'workspace.list' })
+  ).rejects.toThrow('did not respond');
+  follower.receive({
+    data: { type: 'init_result', leaderId: 'new', result: 'success' },
+  });
+  await vi.advanceTimersByTimeAsync(25_000);
+  await expired;
+  expect(handoffs(follower.messages)).toEqual([]);
+});
+
+it('does not try to replace the initial owner before it has answered', async () => {
+  vi.useFakeTimers();
+  const follower = await loadWorker();
+  const expired = expect(
+    follower.api.executeQuery({ type: 'workspace.list' })
   ).rejects.toThrow('did not respond');
   await vi.advanceTimersByTimeAsync(25_000);
   await expired;
-  expect(worker.lockRequests).toEqual([{ steal: false }]);
+  expect(handoffs(follower.messages)).toEqual([]);
+  expect(follower.lockRequests).toEqual([{ steal: false }]);
+});
+
+it('accepts at most one cooperative handoff from competing tabs and stops accepting work until termination', async () => {
+  const owner = await loadWorker();
+  const initialized = owner.api.init();
+  void owner.takeOwnership();
+  await initialized;
+  const leaderId = await owner.api.getWindowId();
+  owner.receive({
+    data: { type: 'owner.handoff.request', leaderId, requesterId: 'follower1' },
+  });
+  owner.receive({
+    data: { type: 'owner.handoff.request', leaderId, requesterId: 'follower2' },
+  });
+  expect(
+    owner.publish.mock.calls.filter(
+      ([m]) => m.type === 'local_database_worker_failed'
+    )
+  ).toHaveLength(1);
+  await expect(
+    owner.api.executeMutation({
+      type: 'metadata.update',
+      namespace: 'app',
+      key: 'dummy',
+      value: '1',
+    })
+  ).rejects.toThrow('connection changed');
+  expect(mocks.executeMutation).not.toHaveBeenCalled();
+  expect(owner.lockRequests).toEqual([{ steal: false }]);
+});
+
+it('does not relinquish the owner while a remote or local edit is executing', async () => {
+  const owner = await loadWorker();
+  const initialized = owner.api.init();
+  void owner.takeOwnership();
+  await initialized;
+  const leaderId = await owner.api.getWindowId();
+  let finish!: (value: unknown) => void;
+  mocks.executeMutation.mockReturnValue(
+    new Promise((resolve) => {
+      finish = resolve;
+    })
+  );
+  const operation = owner.api.executeMutation({
+    type: 'metadata.update',
+    namespace: 'app',
+    key: 'dummy',
+    value: '1',
+  });
+  const request = {
+    data: { type: 'owner.handoff.request', leaderId, requesterId: 'follower' },
+  };
+  owner.receive(request);
+  expect(owner.publish).not.toHaveBeenCalled();
+  finish({ success: true });
+  await operation;
+  owner.receive(request);
+  expect(
+    owner.publish.mock.calls.filter(
+      ([m]) => m.type === 'local_database_worker_failed'
+    )
+  ).toHaveLength(1);
 });
