@@ -528,15 +528,7 @@ test('a second plan on one checkpoint replaces the first, once it is cleared', a
     await withCheckpoint(temporary, (db) =>
       withArchive(path, temporary, limits, async (archive) => {
         const draw = (rows?: RowsFile) =>
-          buildPlan(
-            db,
-            archive,
-            'Migration',
-            undefined,
-            parents,
-            false,
-            rows
-          );
+          buildPlan(db, archive, 'Migration', undefined, parents, false, rows);
         const fetch = (path: string) =>
           db.prepare('SELECT * FROM nodes WHERE path=?').get(path) as
             | PlannedNode
@@ -1396,11 +1388,7 @@ test('ZIP parts share one page-ID map and preserve the exported table shape', as
 
     await withCheckpoint(temporary, (db) =>
       withArchive(path, temporary, limits, async (archive) => {
-        const summary = await buildPlan(
-          db,
-          archive,
-          'Migration'
-        );
+        const summary = await buildPlan(db, archive, 'Migration');
         assert.equal(summary.rewrittenLinks, 3);
         assert.equal(summary.records, 2);
         assert.equal(summary.attachments, 1);
@@ -1482,12 +1470,7 @@ test('attachments above the configured limit are listed and kept as text', async
 
     await withCheckpoint(temporary, (db) =>
       withArchive(path, temporary, limits, async (archive) => {
-        const summary = await buildPlan(
-          db,
-          archive,
-          'Migration',
-          1024
-        );
+        const summary = await buildPlan(db, archive, 'Migration', 1024);
         assert.equal(summary.attachments, 1);
         assert.equal(summary.attachmentBytes, 3);
         assert.deepEqual(summary.oversizedFiles, [
@@ -2786,6 +2769,64 @@ const shelf = (columns: string[], rows: { id?: string; cells: string[] }[]) =>
     '<p>Reading</p>' + exportedTable('e'.repeat(32), 'Shelf', columns, rows)
   );
 
+test('a refused table whose rows all trace is shown as those rows', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const solaris = 'c'.repeat(32);
+  const lost = 'd'.repeat(32);
+  const folder = 'Books ' + owner;
+  const dunePage = folder + '/' + rowFile('Dune', dune);
+  const solarisPage = folder + '/' + rowFile('Solaris', solaris);
+  const lostPage = folder + '/' + rowFile('Lost', lost);
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]:
+        'Name,Year\nDune,1965\nSolaris,1961\nLost,1972',
+      [folder + '.html']: page(
+        exportedTable(
+          owner,
+          'Books',
+          ['Name', 'Year'],
+          [
+            { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+            { id: solaris, cells: [rowLink(solarisPage, 'Solaris'), '1961'] },
+            { id: lost, cells: [rowLink(lostPage, 'Lost'), '1972'] },
+          ]
+        )
+      ),
+      // The strict reading refuses this table: one cell disagrees with the
+      // source. Both rows still reach pages of that database, so the view
+      // is shown as those two rows and not as the database whole.
+      'Shelf.html': shelf(
+        ['Name', 'Year'],
+        [
+          { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+          { id: solaris, cells: [rowLink(solarisPage, 'Solaris'), '2025'] },
+        ]
+      ),
+      [dunePage]: page('<p>Spice</p>'),
+      [solarisPage]: page('<p>Ocean</p>'),
+      [lostPage]: page('<p>Gone</p>'),
+    },
+    (summary, fetch) => {
+      assert.equal(summary.wholeDatabaseViews, 0);
+      assert.equal(summary.restoredViews, 1);
+      assert.equal(
+        summary.linkedDatabaseOwners![0]!.code,
+        'linked-db-row-values'
+      );
+      const view = attributes(fetch('Shelf.html#inline-db-0#linked-view')!);
+      assert.equal(view.type, 'database_view');
+      assert(view.type === 'database_view');
+      const duneRecord = fetch(dunePage)!;
+      const solarisRecord = fetch(solarisPage)!;
+      const lostRecord = fetch(lostPage)!;
+      assert.deepEqual(view.recordIds, [duneRecord.id, solarisRecord.id]);
+      assert(!view.recordIds!.includes(lostRecord.id));
+    }
+  );
+});
+
 test('rows that cannot all be matched still show the database they are stored under', async () => {
   const owner = 'a'.repeat(32);
   const dune = 'b'.repeat(32);
@@ -3230,13 +3271,17 @@ test('the database is chosen by where the rows sit, not by its name', async () =
       [otherPage]: page('<p>Elsewhere</p>'),
     },
     (summary, fetch, body) => {
-      assert.equal(summary.wholeDatabaseViews, 1);
+      // The row was traced, so the table is shown as that row rather than
+      // as the database whole. Which database it belongs to is the point.
+      assert.equal(summary.wholeDatabaseViews, 0);
+      assert.equal(summary.restoredViews, 1);
       const mineDb =
         fetch(myFolder + '.html') ?? fetch(csvFile('Studio/Books', mine))!;
       const theirsDb =
         fetch(theirFolder + '.html') ?? fetch(csvFile('Guest/Books', theirs))!;
+      const view = attributes(fetch('Shelf.html#inline-db-0#linked-view')!);
+      assert.equal(view.type === 'database_view' && view.parentId, mineDb.id);
       const shown = body(fetch('Shelf.html')!);
-      assert(shown.includes(mineDb.id));
       assert(!shown.includes(theirsDb.id));
     }
   );
@@ -3421,7 +3466,8 @@ test('a value only the exported table carried is reported, not kept as a copy', 
     (summary, fetch) => {
       // The view is shown as a view. The value the table alone held is
       // named in the report so it can be put back later.
-      assert.equal(summary.wholeDatabaseViews, 1);
+      assert.equal(summary.wholeDatabaseViews, 0);
+      assert.equal(summary.restoredViews, 1);
       assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
       assert.equal(
         summary.linkedDatabaseOwners![0]!.code,
@@ -3451,7 +3497,8 @@ test('a folder Notion shortened still names the database when only one can own i
       [dunePage]: page('<p>Spice</p>'),
     },
     (summary) => {
-      assert.equal(summary.wholeDatabaseViews, 1);
+      assert.equal(summary.wholeDatabaseViews, 0);
+      assert.equal(summary.restoredViews, 1);
       const owners = summary.linkedDatabaseOwners!;
       assert.equal(owners[0]!.outcome, 'database');
       assert.equal(owners[0]!.match, 'shortened');

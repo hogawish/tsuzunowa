@@ -38,7 +38,12 @@ export type LinkedDatabaseDifference =
 
 export type LinkedDatabaseProjection = {
   recordPaths: string[];
-  columnIndices: number[];
+  /**
+   * The source column each shown column stands for. Left out when the
+   * exported columns could not be read against the database, and the view
+   * then shows every column the database has.
+   */
+  columnIndices?: number[];
   restrictRecords: boolean;
 };
 
@@ -1034,6 +1039,12 @@ export type LinkedDatabaseOwner<T> = {
   traced: number;
   /** Rows whose confirmed link reached a database. */
   resolved: number;
+  /**
+   * The body page each resolved row reached, in the order the table lists
+   * its rows. Present only when every row resolved, so a caller can show
+   * the table as those records and not as the database whole.
+   */
+  recordPaths?: string[];
   /** All rows identify the same source ID, but the archive has no such DB. */
   missingSourceId?: string;
   /** At least one identified row uses an unfolded inline database folder. */
@@ -1106,6 +1117,9 @@ export function linkedDatabaseOwner<
   // belongs to when its body was assigned.
   const confirmed = new Set<string>();
   const confirmedRows = new Set<CollectionRow>();
+  // The page each row was shown to be, so a table whose rows all resolved
+  // can be restored as those rows instead of as its database whole.
+  const resolvedBodies = new Map<CollectionRow, string>();
   const absentSourceIds = new Map<CollectionRow, string>();
   for (const row of rows) {
     const assigned = references?.get(row);
@@ -1165,8 +1179,7 @@ export function linkedDatabaseOwner<
     const target = notionId(stem(bodyPath));
     if (row.notionId && target && row.notionId !== target) {
       // The row names one page and the cell links to another.
-      if (folders.folded.has(dir(bodyPath).slice(0, -1)))
-        foldedFolder = true;
+      if (folders.folded.has(dir(bodyPath).slice(0, -1))) foldedFolder = true;
       conflict = true;
       continue;
     }
@@ -1184,7 +1197,9 @@ export function linkedDatabaseOwner<
     }
     const assigned = references?.get(row);
     const assignedParent = assigned ? items.get(assigned)?.parent : undefined;
-    const assignedOwner = assignedParent ? items.get(assignedParent) : undefined;
+    const assignedOwner = assignedParent
+      ? items.get(assignedParent)
+      : undefined;
     const apiOwner = row.notionId ? apiOwners?.get(row.notionId) : undefined;
     const confirmedOwner =
       apiOwner === null ||
@@ -1215,6 +1230,7 @@ export function linkedDatabaseOwner<
     owners.add(found.owner);
     match = found.match;
     spread.add(dir(bodyPath));
+    resolvedBodies.set(row, bodyPath);
   }
   const counted = {
     rows: rows.length,
@@ -1259,12 +1275,21 @@ export function linkedDatabaseOwner<
   const extraColumns = (table.rows[0]?.values ?? []).some(
     (name) => !held.has(normalized(name))
   );
+  // Row identity is only offered when every row of the table reached a page
+  // of this database. One row short and the set would be a quieter kind of
+  // wrong than the database whole: the table would look complete and hide
+  // the row nobody could place.
+  const recordPaths =
+    resolvedBodies.size === rows.length
+      ? rows.map((row) => resolvedBodies.get(row)!)
+      : undefined;
   return {
     kind: 'database',
     database,
     databasePath: database.path,
     match,
     ...(extraColumns && { extraColumns: true }),
+    ...(recordPaths && { recordPaths }),
     ...counted,
   };
 }
