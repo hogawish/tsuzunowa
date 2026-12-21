@@ -1,6 +1,7 @@
 import { BasicIndex, createCollection } from '@tanstack/react-db';
 
 import { TempFile } from '@colanode/client/types';
+import { initialListSync } from '@colanode/ui/collections/initial-load';
 
 export const createTempFilesCollection = () => {
   return createCollection<TempFile, string>({
@@ -10,40 +11,23 @@ export const createTempFilesCollection = () => {
     defaultIndexType: BasicIndex,
     autoIndex: 'eager',
     sync: {
-      sync({ begin, write, commit, markReady }) {
-        window.colanode
-          .executeQuery({
-            type: 'temp.file.list',
-          })
-          .then((tempFiles) => {
-            begin();
-
-            for (const tempFile of tempFiles) {
-              write({ type: 'insert', value: tempFile });
-            }
-
-            commit();
-            markReady();
-          });
-
-        const subscriptionId = window.eventBus.subscribe((event) => {
-          if (event.type === 'temp.file.created') {
-            begin();
-            write({ type: 'insert', value: event.tempFile });
-            commit();
-          } else if (event.type === 'temp.file.deleted') {
-            begin();
-            write({ type: 'delete', value: event.tempFile });
-            commit();
+      sync: initialListSync<TempFile>({
+        subject: 'temporary files',
+        critical: false,
+        read: () => window.colanode.executeQuery({ type: 'temp.file.list' }),
+        key: (item) => item.id,
+        event: (event) => {
+          if (
+            event.type === 'temp.file.created' ||
+            event.type === 'temp.file.deleted'
+          ) {
+            return {
+              item: event.tempFile,
+              deleted: event.type === 'temp.file.deleted',
+            };
           }
-        });
-
-        return {
-          cleanup: () => {
-            window.eventBus.unsubscribe(subscriptionId);
-          },
-        };
-      },
+        },
+      }),
     },
   });
 };

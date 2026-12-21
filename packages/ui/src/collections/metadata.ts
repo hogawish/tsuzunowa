@@ -1,6 +1,7 @@
 import { BasicIndex, createCollection } from '@tanstack/react-db';
 
 import { Metadata } from '@colanode/client/types';
+import { initialListSync } from '@colanode/ui/collections/initial-load';
 
 export const buildMetadataKey = (namespace: string, key: string) => {
   return `${namespace}.${key}`;
@@ -14,52 +15,23 @@ export const createMetadataCollection = () => {
     defaultIndexType: BasicIndex,
     autoIndex: 'eager',
     sync: {
-      sync({ begin, write, commit, markReady, collection }) {
-        window.colanode
-          .executeQuery({
-            type: 'metadata.list',
-          })
-          .then((metadata) => {
-            begin();
-
-            for (const item of metadata) {
-              write({ type: 'insert', value: item });
-            }
-
-            commit();
-            markReady();
-          });
-
-        const subscriptionId = window.eventBus.subscribe((event) => {
-          if (event.type === 'metadata.updated') {
-            const metadata = event.metadata;
-            const metadataKey = buildMetadataKey(
-              metadata.namespace,
-              metadata.key
-            );
-            const existing = collection.get(metadataKey);
-            if (existing) {
-              begin();
-              write({ type: 'update', value: metadata });
-              commit();
-            } else {
-              begin();
-              write({ type: 'insert', value: metadata });
-              commit();
-            }
-          } else if (event.type === 'metadata.deleted') {
-            begin();
-            write({ type: 'delete', value: event.metadata });
-            commit();
+      sync: initialListSync<Metadata>({
+        subject: 'your settings',
+        critical: true,
+        read: () => window.colanode.executeQuery({ type: 'metadata.list' }),
+        key: (item) => buildMetadataKey(item.namespace, item.key),
+        event: (event) => {
+          if (
+            event.type === 'metadata.updated' ||
+            event.type === 'metadata.deleted'
+          ) {
+            return {
+              item: event.metadata,
+              deleted: event.type === 'metadata.deleted',
+            };
           }
-        });
-
-        return {
-          cleanup: () => {
-            window.eventBus.unsubscribe(subscriptionId);
-          },
-        };
-      },
+        },
+      }),
     },
     onInsert: async ({ transaction }) => {
       const metadata = transaction.mutations[0].modified;
