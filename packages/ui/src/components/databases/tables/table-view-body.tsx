@@ -14,7 +14,10 @@ import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useOrderedRecordsQuery } from '@colanode/ui/hooks/use-ordered-records-query';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
-import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
+import {
+  laterRowsPerPage,
+  useRowsPerPage,
+} from '@colanode/ui/hooks/use-rows-per-page';
 
 export const TableViewBody = () => {
   const view = useDatabaseView();
@@ -29,14 +32,28 @@ export const TableViewBody = () => {
   return view.manualSort ? (
     <ManualTableBody key={key} rowsPerPage={rowsPerPage} />
   ) : (
-    <SortedTableBody key={key} />
+    <SortedTableBody key={key} rowsPerPage={rowsPerPage} />
   );
 };
 
-const SortedTableBody = () => {
+const SortedTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
   const view = useDatabaseView();
-  const query = useRecordsQuery(view.filters, view.sorts);
-  return <SelectableTableBody query={query} />;
+  // The first page is paid by every table on the page at once. Once the
+  // reader is scrolling this one, they are reading it alone, so widen the
+  // page rather than making them ask another forty times.
+  const [pageSize, setPageSize] = useState(rowsPerPage);
+  const later = laterRowsPerPage(rowsPerPage);
+  const query = useRecordsQuery(view.filters, view.sorts, pageSize);
+  const readMore = () => {
+    if (pageSize < later) setPageSize(later);
+    else query.fetchNextPage();
+  };
+  return (
+    <SelectableTableBody
+      query={{ ...query, fetchNextPage: readMore }}
+      paginationKey={String(pageSize)}
+    />
+  );
 };
 
 const EMPTY_ORDER: readonly string[] = [];
@@ -47,12 +64,13 @@ const ManualTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
   const database = useDatabase();
   const order = view.manualRowOrder ?? EMPTY_ORDER;
   const [shown, setShown] = useState(rowsPerPage);
+  const step = laterRowsPerPage(rowsPerPage);
   const query = useOrderedRecordsQuery(
     view.filters,
     view.sorts,
     order,
     shown,
-    () => setShown((count) => Math.max(count, shown + rowsPerPage))
+    () => setShown((count) => Math.max(count, shown + step))
   );
   const records = query.data;
   const reorder = async (
@@ -84,6 +102,15 @@ const ManualTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
     <SelectableTableBody
       query={query}
       paginationKey={String(shown)}
+      savedOrder={order.length}
+      lookedThrough={Math.min(shown, order.length)}
+      readAll={
+        shown < order.length
+          ? // Past the saved order lie the records it never covered. The end
+            // of the table is after those, not at the end of the order.
+            () => setShown(order.length + step)
+          : undefined
+      }
       onReorder={database.canEdit && !database.isLocked ? reorder : undefined}
     />
   );
@@ -92,10 +119,16 @@ const ManualTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
 const SelectableTableBody = ({
   query,
   paginationKey,
+  savedOrder,
+  lookedThrough,
+  readAll,
   onReorder,
 }: {
   query: ReturnType<typeof useRecordsQuery>;
   paginationKey?: string;
+  savedOrder?: number;
+  lookedThrough?: number;
+  readAll?: () => void;
   onReorder?: (
     recordIds: string[],
     anchorId: string,
@@ -225,6 +258,34 @@ const SelectableTableBody = ({
             }
           }}
         ></InView>
+        {/* A page that adds no rows is the moment this matters most, so it
+            shows while a saved order is still being looked through too. */}
+        {isReady && !isError && (records.length > 0 || !!savedOrder) && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-center gap-2 border-t p-3 text-sm text-muted-foreground"
+          >
+            {hasNextPage ? (
+              <>
+                <span>
+                  {/* A saved row order carries one entry per record, and an
+                      entry the filters rule out still takes a turn. Say so,
+                      or reading on looks like nothing happening. */}
+                  {savedOrder
+                    ? `${records.length} rows · looked through ${lookedThrough} of ${savedOrder} in the saved order`
+                    : `${records.length} rows so far`}
+                </span>
+                {readAll && (
+                  <button type="button" className="underline" onClick={readAll}>
+                    {`Read to the end (${savedOrder} in the saved order)`}
+                  </button>
+                )}
+              </>
+            ) : (
+              <span>{`End of table · ${records.length} rows`}</span>
+            )}
+          </div>
+        )}
       </div>
     </TableSelectionContext.Provider>
   );

@@ -229,14 +229,16 @@ it('waits for an in-flight prefix query before observing the next page', async (
   await waitFor(() => expect(rows()).toEqual(['record-250']));
 });
 
-it('uses 25 rows by default and immediately resets an open table when local or view settings change', async () => {
+it('reads 25 rows first, then a wider page, and resets when local or view settings change', async () => {
   fixture.defaultRows = undefined;
   fixture.matches = new Set(fixture.order);
   loadRows();
   const rendered = render(<TableViewBody />);
   await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 25)));
   await enterViewport();
-  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 50)));
+  // The first page is paid by every table on the page at once; this one is
+  // not, so asking again reads a wider page than the setting.
+  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 125)));
   fixture.defaultRows = 100;
   rendered.rerender(<TableViewBody />);
   await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 100)));
@@ -277,4 +279,44 @@ it('fills only the remaining first-page slots with unranked rows', async () => {
   await waitFor(() =>
     expect(rows()).toEqual([...fixture.order, ...fixture.tail])
   );
+});
+
+it('reaches the last row in one go when the reader asks to read to the end', async () => {
+  fixture.defaultRows = undefined;
+  fixture.matches = new Set(fixture.order);
+  loadRows();
+  render(<TableViewBody />);
+  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 25)));
+  const readAll = screen.getByRole('button', { name: /Read to the end/ });
+  await act(async () => readAll.click());
+  await waitFor(() =>
+    expect(rows()).toEqual([...fixture.order, 'tail-record'])
+  );
+});
+
+it('says how far it has looked, so a page that adds no rows is not silence', async () => {
+  fixture.defaultRows = undefined;
+  fixture.matches.add('record-250');
+  loadRows();
+  render(<TableViewBody />);
+  await waitFor(() =>
+    expect(
+      screen.getByText(/looked through 25 of 350 in the saved order/)
+    ).toBeVisible()
+  );
+  expect(rows()).toEqual([]);
+});
+
+it('says where the table ends instead of leaving the reader guessing', async () => {
+  fixture.defaultRows = undefined;
+  fixture.matches = new Set(fixture.order);
+  fixture.order = fixture.order.slice(0, 10);
+  fixture.tail = [];
+  loadRows();
+  render(<TableViewBody />);
+  await waitFor(() => expect(rows()).toEqual(fixture.order));
+  await waitFor(() =>
+    expect(screen.getByText(/End of table · 10 rows/)).toBeVisible()
+  );
+  expect(screen.queryByRole('button', { name: /Read to the end/ })).toBeNull();
 });

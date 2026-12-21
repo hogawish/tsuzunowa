@@ -10,6 +10,17 @@ export const ROWS_PER_PAGE_OPTIONS = [10, 25, 50, 100] as const;
 
 export const DEFAULT_ROWS_PER_PAGE = 25;
 
+/**
+ * How many rows each later page reads. Only the first page is paid by every
+ * table on the page at once, which is what the setting above is for. Once a
+ * reader is scrolling one table, they are reading that table alone, and a
+ * small page here only means asking many more times to reach the end.
+ */
+export const LATER_ROWS_PER_PAGE = 100;
+
+export const laterRowsPerPage = (first: number): number =>
+  Math.max(first, LATER_ROWS_PER_PAGE);
+
 export const METADATA_ROWS_PER_PAGE_KEY = 'database.rowsPerPage';
 
 export const isRowsPerPage = (value: unknown): value is number =>
