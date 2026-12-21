@@ -2574,6 +2574,14 @@ for (const projection of [
         const view = attributes(viewNode);
         assert.equal(view.type, 'database_view');
         assert.equal(view.parentId, database.id);
+        // The view exists for the block on Shelf.html, so it is marked and
+        // stays out of the database's own tabs. The table view the database
+        // owns is not marked.
+        assert.equal(view.inline, true);
+        assert.equal(
+          attributes(fetch(databasePath + '#table-view')!).inline,
+          undefined
+        );
         const ids =
           projection === 'subset'
             ? [duneId]

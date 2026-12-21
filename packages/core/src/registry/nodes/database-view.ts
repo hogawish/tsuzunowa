@@ -88,6 +88,11 @@ export const databaseViewAttributesSchema = z.object({
   manualRowOrder: z.array(z.string()).readonly().optional(),
   // Imported views can show an exact selection of source records.
   recordIds: z.array(z.string()).readonly().optional(),
+  // Marks a view that exists only to render an embedded block on a page.
+  // The database does not own it as one of its own tabs: the block on the
+  // page is the only way in, so it is left out of the tab row and of the
+  // view list in the sidebar.
+  inline: z.boolean().optional(),
   // Each column order is replaced as a whole by the CRDT. Concurrent edits
   // to a column converge on one sequence instead of merging array positions.
   boardCardOrder: z

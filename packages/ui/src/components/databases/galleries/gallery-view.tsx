@@ -38,7 +38,7 @@ export const GalleryView = ({
     <>
       <div className="flex flex-wrap justify-between border-b">
         <ViewTabs />
-        <div className="flex flex-wrap items-center justify-end">
+        <div className="flex shrink-0 flex-wrap items-center justify-end">
           <ViewFullscreenButton />
           <GallerySettings view={viewNode} />
           <ViewSortButton />

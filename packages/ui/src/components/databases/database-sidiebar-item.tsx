@@ -39,7 +39,11 @@ export const DatabaseSidebarItem = ({ database }: DatabaseSidebarItemProps) => {
     [workspace.userId, database.id]
   );
 
-  const views = (viewsQuery.data ?? []) as LocalDatabaseViewNode[];
+  // Views marked inline exist for one embedded block on one page. They are
+  // not views of the database, so they are left out here as in the tab row.
+  const views = ((viewsQuery.data ?? []) as LocalDatabaseViewNode[]).filter(
+    (view) => !view.inline
+  );
   const hasViews = views.length > 0;
 
   return (

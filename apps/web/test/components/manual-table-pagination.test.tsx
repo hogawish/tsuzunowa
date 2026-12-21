@@ -11,6 +11,7 @@ import { TableViewBody } from '@colanode/ui/components/databases/tables/table-vi
 
 const fixture = vi.hoisted(() => ({
   order: Array.from({ length: 350 }, (_, index) => 'record-' + index),
+  manualSort: true,
   defaultRows: 100 as number | undefined,
   viewRows: undefined as number | undefined,
   matches: new Set<string>(),
@@ -41,7 +42,7 @@ vi.mock('@colanode/ui/contexts/database-view', () => ({
   useDatabaseView: () => ({
     id: 'view',
     rowsPerPage: fixture.viewRows,
-    manualSort: true,
+    manualSort: fixture.manualSort,
     manualRowOrder: fixture.order,
     filters: fixture.filters,
     sorts: fixture.sorts,
@@ -146,6 +147,7 @@ class Observer {
 
 beforeEach(() => {
   fixture.order = Array.from({ length: 350 }, (_, index) => 'record-' + index);
+  fixture.manualSort = true;
   fixture.defaultRows = 100;
   fixture.viewRows = undefined;
   fixture.matches = new Set();
@@ -161,21 +163,26 @@ beforeEach(() => {
 const rows = () =>
   screen.queryAllByTestId('record').map((row) => row.textContent);
 
-async function enterViewport(repeat = false) {
-  await waitFor(() => expect(observations.size).toBe(1));
-  const [target, { callback, observer }] = [...observations.entries()][0]!;
-  await act(async () => {
-    const entry = {
-      target,
-      isIntersecting: true,
-      intersectionRatio: 1,
-    } as IntersectionObserverEntry;
-    callback([entry], observer);
-    if (repeat) callback([entry], observer);
+// Reaching the end of the rows no longer reads anything: the table holds
+// still until it is asked. Asking is a click, and the control is drawn both
+// above and below the rows, so take the first one.
+async function readMore() {
+  const button = await waitFor(() => {
+    const [enabled] = screen
+      .queryAllByRole('button', { name: 'Load more' })
+      .filter((item) => !(item as HTMLButtonElement).disabled);
+    expect(enabled).toBeDefined();
+    return enabled!;
   });
+  await act(async () => button.click());
 }
 
-it('continues through empty filtered pages until matching rows and the unranked tail are reached', async () => {
+const canReadMore = () =>
+  screen
+    .queryAllByRole('button', { name: 'Load more' })
+    .some((item) => !(item as HTMLButtonElement).disabled);
+
+it('continues through empty filtered pages, then stops and waits to be asked', async () => {
   fixture.matches.add('record-250');
   loadRows();
   render(<TableViewBody />);
@@ -183,19 +190,19 @@ it('continues through empty filtered pages until matching rows and the unranked 
   expect(fixture.tailSizes).toEqual([]);
   expect(rows()).toEqual([]);
   expect(screen.queryByText('No records')).not.toBeInTheDocument();
-  await enterViewport(true);
+  await readMore();
   expect(fixture.sizes.at(-1)).toBe(200);
   expect(rows()).toEqual([]);
   // Still visible, but the newly observed sentinel gives an initial event.
-  await enterViewport();
+  await readMore();
   expect(fixture.sizes.at(-1)).toBe(300);
   expect(fixture.tailSizes).toEqual([]);
   await waitFor(() => expect(rows()).toEqual(['record-250']));
-  await enterViewport();
+  await readMore();
   expect(fixture.sizes.at(-1)).toBe(350);
   expect(fixture.tailSizes.at(-1)).toBe(50);
   await waitFor(() => expect(rows()).toEqual(['record-250', 'tail-record']));
-  expect(observations.size).toBe(0);
+  expect(canReadMore()).toBe(false);
 });
 
 it('shows only the first saved-order page until scrolling and preserves order across pages', async () => {
@@ -203,11 +210,11 @@ it('shows only the first saved-order page until scrolling and preserves order ac
   loadRows();
   render(<TableViewBody />);
   await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 100)));
-  await enterViewport();
+  await readMore();
   await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 200)));
-  await enterViewport();
+  await readMore();
   await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 300)));
-  await enterViewport();
+  await readMore();
   await waitFor(() =>
     expect(rows()).toEqual([...fixture.order, 'tail-record'])
   );
@@ -219,23 +226,24 @@ it('waits for an in-flight prefix query before observing the next page', async (
   fixture.blockAfter = 200;
   loadRows();
   const rendered = render(<TableViewBody />);
-  await enterViewport();
+  await readMore();
   expect(fixture.sizes.at(-1)).toBe(200);
-  expect(observations.size).toBe(0);
+  expect(canReadMore()).toBe(false);
   expect(screen.getByText('Loading records…')).toBeVisible();
   fixture.ready = true;
   rendered.rerender(<TableViewBody />);
-  await enterViewport();
+  await readMore();
   await waitFor(() => expect(rows()).toEqual(['record-250']));
 });
 
-it('uses 25 rows by default and immediately resets an open table when local or view settings change', async () => {
+it('reads the number of rows it was told to, and resets when local or view settings change', async () => {
   fixture.defaultRows = undefined;
   fixture.matches = new Set(fixture.order);
   loadRows();
   const rendered = render(<TableViewBody />);
   await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 25)));
-  await enterViewport();
+  await readMore();
+  // Every page is the size that was asked for, this one included.
   await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 50)));
   fixture.defaultRows = 100;
   rendered.rerender(<TableViewBody />);
@@ -253,11 +261,11 @@ it('keeps the unranked tail reachable when saved order ends exactly at the page 
   loadRows();
   render(<TableViewBody />);
   await waitFor(() => expect(rows()).toEqual(fixture.order));
-  await enterViewport();
+  await readMore();
   await waitFor(() =>
     expect(rows()).toEqual([...fixture.order, 'tail-record'])
   );
-  await waitFor(() => expect(observations.size).toBe(0));
+  await waitFor(() => expect(canReadMore()).toBe(false));
 });
 
 it('fills only the remaining first-page slots with unranked rows', async () => {
@@ -273,8 +281,144 @@ it('fills only the remaining first-page slots with unranked rows', async () => {
   await waitFor(() =>
     expect(rows()).toEqual([...fixture.order, ...fixture.tail.slice(0, 22)])
   );
-  await enterViewport();
+  await readMore();
   await waitFor(() =>
     expect(rows()).toEqual([...fixture.order, ...fixture.tail])
+  );
+});
+
+it('reaches the last row in one go when the reader asks to read to the end', async () => {
+  fixture.defaultRows = undefined;
+  fixture.matches = new Set(fixture.order);
+  loadRows();
+  render(<TableViewBody />);
+  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 25)));
+  const [readAll] = screen.getAllByRole('button', { name: /Read to the end/ });
+  await act(async () => readAll!.click());
+  await waitFor(
+    () => expect(rows()).toEqual([...fixture.order, 'tail-record']),
+    { timeout: 5000 }
+  );
+  expect(
+    Math.max(
+      ...fixture.sizes.map((n, index) =>
+        index ? n - fixture.sizes[index - 1]! : n
+      )
+    )
+  ).toBeLessThanOrEqual(25);
+});
+
+it('says how far it has looked, so a page that adds no rows is not silence', async () => {
+  fixture.defaultRows = undefined;
+  fixture.matches.add('record-250');
+  loadRows();
+  render(<TableViewBody />);
+  await waitFor(() =>
+    expect(
+      screen.getAllByText(/looked through 25 of 350 in the saved order/)[0]
+    ).toBeVisible()
+  );
+  expect(rows()).toEqual([]);
+});
+
+it('says where the table ends instead of leaving the reader guessing', async () => {
+  fixture.defaultRows = undefined;
+  fixture.matches = new Set(fixture.order);
+  fixture.order = fixture.order.slice(0, 10);
+  fixture.tail = [];
+  loadRows();
+  render(<TableViewBody />);
+  await waitFor(() => expect(rows()).toEqual(fixture.order));
+  await waitFor(() =>
+    expect(screen.getAllByText(/End of table · 10 rows/)[0]).toBeVisible()
+  );
+  expect(
+    screen.queryAllByRole('button', { name: /Read to the end/ })
+  ).toHaveLength(0);
+});
+
+it('reads nothing more until it is asked, however far the reader scrolls', async () => {
+  fixture.order = Array.from({ length: 1000 }, (_, index) => 'record-' + index);
+  fixture.matches = new Set(fixture.order);
+  fixture.defaultRows = undefined;
+  loadRows();
+  render(<TableViewBody />);
+  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 25)));
+  const requests = fixture.sizes.length;
+  // Whatever happens on screen, a table left alone asks for nothing more.
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+  expect(fixture.sizes.length).toBe(requests);
+  expect(rows()).toEqual(fixture.order.slice(0, 25));
+  expect(canReadMore()).toBe(true);
+  await readMore();
+  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 50)));
+});
+
+it('keeps the controls out of the frame the table scrolls in, and above the rows', async () => {
+  fixture.order = Array.from({ length: 1000 }, (_, index) => 'record-' + index);
+  fixture.matches = new Set(fixture.order);
+  fixture.defaultRows = undefined;
+  loadRows();
+  const { container } = render(<TableViewBody />);
+  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 25)));
+
+  const frame = container.querySelector('.overflow-auto');
+  expect(frame).not.toBeNull();
+  const buttons = screen.getAllByRole('button', { name: 'Load more' });
+  // Inside the frame, a wide table carries the controls off to the side.
+  for (const button of buttons) expect(frame!.contains(button)).toBe(false);
+  // Rows are added above whatever follows them, so a control placed only
+  // under the table is pushed away as fast as the reader approaches it.
+  expect(
+    buttons[0]!.compareDocumentPosition(frame!) &
+      Node.DOCUMENT_POSITION_FOLLOWING
+  ).toBeTruthy();
+});
+
+it('stops a read-to-end while waiting for a page, and can start again', async () => {
+  fixture.defaultRows = undefined;
+  fixture.matches = new Set(fixture.order);
+  fixture.ready = false;
+  fixture.blockAfter = 50;
+  loadRows();
+  const rendered = render(<TableViewBody />);
+  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 25)));
+  const [start] = screen.getAllByRole('button', { name: /Read to the end/ });
+  await act(async () => start!.click());
+  await waitFor(() => expect(fixture.sizes.at(-1)).toBe(50));
+  const [stop] = screen.getAllByRole('button', { name: 'Stop reading' });
+  await act(async () => stop!.click());
+  fixture.ready = true;
+  rendered.rerender(<TableViewBody />);
+  await waitFor(() => expect(rows()).toEqual(fixture.order.slice(0, 50)));
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  });
+  expect(fixture.sizes.at(-1)).toBe(50);
+  const [resume] = screen.getAllByRole('button', { name: /Read to the end/ });
+  await act(async () => resume!.click());
+  await waitFor(
+    () => expect(rows()).toEqual([...fixture.order, 'tail-record']),
+    { timeout: 5000 }
+  );
+});
+
+it('reads an ordinary sorted table to its actual end', async () => {
+  fixture.manualSort = false;
+  fixture.defaultRows = undefined;
+  fixture.order = fixture.order.slice(0, 73);
+  fixture.matches = new Set(fixture.order);
+  fixture.tail = [];
+  loadRows();
+  render(<TableViewBody />);
+  await waitFor(() => expect(rows()).toHaveLength(25));
+  const [start] = screen.getAllByRole('button', { name: 'Read to the end' });
+  await act(async () => start!.click());
+  await waitFor(() => expect(rows()).toHaveLength(73), { timeout: 5000 });
+  expect(new Set(rows()).size).toBe(73);
+  await waitFor(() =>
+    expect(screen.getByText('End of table · 73 rows')).toBeVisible()
   );
 });

@@ -24,7 +24,7 @@ export const CanvasView = ({
     <>
       <div className="flex flex-row justify-between border-b">
         <ViewTabs />
-        <div className="flex items-center justify-end">
+        <div className="flex shrink-0 items-center justify-end">
           <ViewSettings />
           <ViewFilterButton />
         </div>
