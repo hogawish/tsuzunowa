@@ -2,15 +2,15 @@
 
 | Route                                                  | Source and body data                                                                                                                                                                                         |
 | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `/notion-to-tsuzunowa-api`                             | Uses a read-only Notion connection to move a page tree or a database, including records and supported view settings. The runner processes content locally and returns counts and difference codes to Claude. |
-| `/notion-to-tsuzunowa-plugin`                          | Uses your existing Notion connection in Claude Code. Fetched content enters Claude's context. A complete structured database capture can use the same view converter.                                        |
+| `/notion-to-tsuzunowa-api`                             | Uses a read-only Notion connection to move a page tree or a database, including records and supported view settings. The runner processes content locally and returns counts and difference codes to the agent. |
+| `/notion-to-tsuzunowa-plugin`                          | Uses the agent's authorized Notion MCP connection. Fetched content enters the agent's context. A complete structured database capture can use the same view converter.                                        |
 | [HTML ZIP skill](../skills/notion-to-tsuzunowa/RUN.md) | Moves pages, database rows and attachments from a ZIP. A current Tsuzunowa build keeps the exported table's row and column order.                                                                            |
 
 The two connected variants write through Tsuzunowa Bridge. The imported copy uses the destination's Tsuzunowa permissions. Open the destination's sharing settings in Tsuzunowa and review who can read it before applying a migration.
 
 ## Set up Tsuzunowa
 
-1. Install Node.js 22 or later. Use a Tsuzunowa checkout that contains this guide, or extract the connected migration skill ZIP at your Claude Code project's root. From that directory run `npm ci --prefix .claude/notion-connected-migration`, then open Claude Code there.
+1. Install Node.js 22 or later. Open a Tsuzunowa checkout in Claude Code, Codex, or Antigravity. Claude Code uses `.claude/skills/`; Codex and Antigravity use `.agents/skills/`. Run `npm ci --prefix .claude/notion-connected-migration` from the checkout root. If using an older standalone Claude Code skill ZIP, extract it at that project's root.
 2. Follow the [Tsuzunowa Bridge guide](https://github.com/hogawish/tsuzunowa-bridge) to connect a Tsuzunowa account. Database migration and the optional Workspace ledger require a Bridge build with `GET /v1/migration/capabilities` returning `database_nodes: 1`. Bridge `v0.1.0-alpha.1` supports the page-only flow. Select the destination Workspace in Bridge Admin and choose an editable Space or page. Use a disposable destination for the first run.
 3. Put the Bridge key in `TSUZUNOWA_MIGRATION_BRIDGE_KEY` in your shell or a local environment file outside the repository. In Bridge REST, `/v1/health` identifies the Bridge account and `/v1/workspaces` provides the Workspace and user IDs. Use the node ID from the destination link.
 4. Save the run configuration outside the repository. Set `output` to a private directory for this run. It contains page bodies under `pages/` and a receipt with source URLs, destination URLs and difference reasons. The plugin capture also holds page bodies.
@@ -35,10 +35,10 @@ at `.claude/skills/notion-to-tsuzunowa/migration-report.mjs`.
 
 ## Via Notion API
 
-1. In [Notion's connections dashboard](https://www.notion.so/my-integrations), create an internal connection for the company's Workspace. Enable **Read content**. Ask the Workspace owner to set up the connection if your role cannot create it.
+1. In [Notion's connections dashboard](https://www.notion.so/my-integrations), create an internal connection for the selected Notion Workspace. Enable **Read content**. Ask the Workspace owner to set up the connection if your role cannot create it.
 2. On the Notion root page use **••• → Connections → Add connection** and select that connection. The preview only follows actual child pages it can read. A URL pointing elsewhere does not expand the import scope.
-3. Put the connection's internal token in `NOTION_MIGRATION_TOKEN` in the local environment. Keep the token out of Claude prompts, the run JSON, and version control.
-4. In Claude Code run `/notion-to-tsuzunowa-api /absolute/path/to/run.json`, or run the API plan command below. Pagination and Notion's `Retry-After` response are handled by the local script. A successful source snapshot is reused when resuming the same plan.
+3. Put the connection's internal token in `NOTION_MIGRATION_TOKEN` in the local environment. Keep the token out of agent prompts, the run JSON, and version control.
+4. Invoke the `notion-to-tsuzunowa-api` skill with the run configuration path, or run the API plan command below. Pagination and Notion's `Retry-After` response are handled by the local script. A successful source snapshot is reused when resuming the same plan.
 
 The API path keeps column order and supported blocks within each column. The destination uses equal widths and reports custom widths as a difference.
 
@@ -52,7 +52,7 @@ If you use a local environment file, set `NOTION_MIGRATION_TOKEN` and `TSUZUNOWA
 
 ## Via Notion plugin
 
-Install the [official Notion plugin for Claude Code](https://developers.notion.com/guides/mcp/get-started-with-mcp#option-2-install-the-notion-plugin), or follow the manual MCP setup on that page. Use Claude Code's `/mcp` to authorize the intended Notion Workspace. Run `/notion-to-tsuzunowa-plugin /absolute/path/to/run.json`. This variant uses the existing Notion connection.
+Set up the [official Notion MCP connection](https://developers.notion.com/guides/mcp/get-started-with-mcp) in your agent and authorize the intended Notion Workspace. Claude Code can use the official Notion plugin. Codex and Antigravity can use their respective MCP connection settings. The available tools must support fetching pages; database capture also requires the relevant structured data and complete row queries. Invoke the `notion-to-tsuzunowa-plugin` skill with the run configuration path. If required data is unavailable, record the limitation or use the read-only API route.
 
 The skill writes a local snapshot with one entry per fetched page. `children` contains actual subpages only, with a separate snapshot entry for each. Put the contents of the fetch result's `<content>` element in `markdown`. Keep ordinary links, native child tags, and column groups as returned. Mark a truncated fetch with `"incomplete": true` so the plan stops. Add short reason codes for unsupported material, such as `database-unavailable` or `file`. Remove temporary file URLs and keep attachment captions as text.
 

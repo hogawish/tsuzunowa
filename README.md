@@ -183,13 +183,26 @@ supplementation through an administrator-registered read-only connection.
 [Browser supplementation and retained migration records](docs/notion-browser-enrichment.md)
 describes permissions, setup, explicit deletion and the initial release scope.
 
-To preview migration of a Notion HTML export into Tsuzunowa with Claude Code, use
-[`/notion-to-tsuzunowa`](.claude/skills/notion-to-tsuzunowa/RUN.md). The guide
-walks through setup, saved link checks, and the optional migration ledger.
+### Agent-assisted Notion migration
 
-For a connected migration preview, use
-[`/notion-to-tsuzunowa-api` or `/notion-to-tsuzunowa-plugin`](.claude/notion-connected-migration/RUN.md).
-They copy page trees and links from Notion through Tsuzunowa Bridge.
+Open a Tsuzunowa checkout in Claude Code, Codex, or Google Antigravity.
+Claude Code discovers the skills in `.claude/skills/`. Codex and Antigravity
+discover the same three workflows in `.agents/skills/`. All use the same
+local migration runners.
+
+| Skill | Source | Guide |
+| --- | --- | --- |
+| `notion-to-tsuzunowa` | Notion HTML ZIP | [ZIP migration](.claude/skills/notion-to-tsuzunowa/RUN.md) |
+| `notion-to-tsuzunowa-api` | User-configured read-only Notion API | [Connected migration](.claude/notion-connected-migration/RUN.md#via-notion-api) |
+| `notion-to-tsuzunowa-plugin` | Authorized Notion MCP connection | [MCP migration](.claude/notion-connected-migration/RUN.md#via-notion-plugin) |
+
+Start migration workflows by explicitly selecting a skill, as in Claude Code.
+In Codex, select a skill with `$notion-to-tsuzunowa`, for example. In Claude
+Code or Antigravity, use the corresponding slash command. The connected
+variants require Tsuzunowa Bridge; the MCP variant also requires an authorized
+Notion MCP connection with the necessary source-reading tools. Keep the full
+checkout because the skills reference bundled runners, guides and shared
+libraries. The same runners can also be used directly from a terminal.
 
 ## Development
 

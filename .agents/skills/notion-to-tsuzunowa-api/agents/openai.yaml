@@ -1,0 +1,5 @@
+interface:
+  display_name: "Notion API migration"
+  short_description: "Migrate via a read-only Notion API connection"
+policy:
+  allow_implicit_invocation: false

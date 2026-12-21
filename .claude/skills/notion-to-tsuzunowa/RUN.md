@@ -1,10 +1,10 @@
 # Move a Notion page to Tsuzunowa
 
-Use `/notion-to-tsuzunowa` in Claude Code to import a Notion HTML ZIP, check what arrived, and optionally record the differences in Tsuzunowa. The same commands work in a terminal. The skill uses the running Tsuzunowa Web app's **Import from Notion** dialog and its existing permissions.
+Use the `notion-to-tsuzunowa` skill to import a Notion HTML ZIP, check what arrived, and optionally record the differences in Tsuzunowa. The same commands work in a terminal. The skill uses the running Tsuzunowa Web app's **Import from Notion** dialog and its existing permissions.
 
 ## Install the skill
 
-Open Claude Code in a Tsuzunowa checkout that contains this skill. If you downloaded the standalone skill ZIP, extract it at the root of your Claude Code project so the file lands at `.claude/skills/notion-to-tsuzunowa/SKILL.md`.
+Open a Tsuzunowa checkout in your agent. Claude Code discovers `.claude/skills/notion-to-tsuzunowa/SKILL.md`; Codex and Antigravity discover `.agents/skills/notion-to-tsuzunowa/SKILL.md`. Keep the checkout intact so the skill can access the shared runner. If you downloaded an older standalone Claude Code skill ZIP, extract it at the root of the Claude Code project.
 
 The skill is a preview. The import and verification commands were tested with the published [Tsuzunowa `v0.2.0-alpha.3`](https://github.com/hogawish/tsuzunowa/releases/tag/v0.2.0-alpha.3) Web and API containers. Use the [self-hosted setup](https://github.com/hogawish/tsuzunowa#try-the-alpha) to start them if you need a destination.
 
@@ -13,7 +13,7 @@ The skill is a preview. The import and verification commands were tested with th
 1. In Notion, open the page's **••• → Export** menu. Choose **HTML** and turn on **Include subpages** for the whole tree. Keep the ZIP intact.
 2. In Tsuzunowa, choose a saved destination page you can edit. Start with a disposable page for your first run. If you want a migration ledger, create and save a separate page to hold it.
 3. Use Node.js 22 or later. In `.claude/skills/notion-to-tsuzunowa`, run `npm ci`. The default browser is Microsoft Edge on Windows. On other platforms, install Chromium with `npx playwright install chromium`. Set `NOTION_MIGRATION_BROWSER` to a Playwright channel to choose a different browser.
-4. Set `NOTION_MIGRATION_EMAIL` and `NOTION_MIGRATION_PASSWORD` in the shell that will run the commands. Use the Tsuzunowa sign-in for the destination. Keep these values in your local credential source and out of Claude prompts and files.
+4. Set `NOTION_MIGRATION_EMAIL` and `NOTION_MIGRATION_PASSWORD` in the shell that will run the commands. Use the Tsuzunowa sign-in for the destination. Keep these values in your local credential source and out of agent prompts and files.
 
 ## Create a run configuration
 
@@ -40,7 +40,7 @@ You can also add:
 
 ## Import and verify
 
-Open Claude Code in the repository and enter `/notion-to-tsuzunowa`, or run these commands from the skill directory:
+Select `notion-to-tsuzunowa` in your agent, or run these commands from the runner directory `.claude/skills/notion-to-tsuzunowa`:
 
 ```sh
 node run.mjs plan /absolute/path/to/migration.json
@@ -56,7 +56,7 @@ node run.mjs verify /absolute/path/to/migration.json
 
 Each output directory is for one import attempt. The local receipt preserves the new root and the state of the attempt. If a run was interrupted or reports `awaiting-server` or `partial`, check the destination and run `verify` when the receipt has a root ID. Starting another import into a new output directory can create another copy.
 
-The script handles the ZIP and detailed receipts locally. Claude needs the compact summaries and the comparison image when layout matters.
+The script handles the ZIP and detailed receipts locally. Give the agent compact summaries and the comparison image when layout matters.
 
 The output directory also gets `migration-report.plan.json` and
 `migration-report.verify.json` in the same format as the large ZIP, API, and
