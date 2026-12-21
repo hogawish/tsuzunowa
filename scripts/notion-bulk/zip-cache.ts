@@ -177,7 +177,8 @@ export async function withZipCacheLock<T>(
           });
         }
       }
-    }
+    },
+    { waitForLock: true }
   );
 }
 

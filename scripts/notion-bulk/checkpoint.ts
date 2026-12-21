@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, open, readFile, rename, unlink } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import type { Mutation, NodeAttributes } from '@colanode/core';
 
@@ -82,19 +83,24 @@ export async function withCheckpoint<T>(
 export async function withSqliteGuard<T>(
   path: string,
   lockedMessage: string,
-  run: () => Promise<T>
+  run: () => Promise<T>,
+  { waitForLock = false }: { waitForLock?: boolean } = {}
 ) {
   const guard = new DatabaseSync(path, { timeout: 0 });
   try {
-    try {
-      guard.exec('BEGIN IMMEDIATE');
-    } catch (error) {
-      if (
-        (error as { errcode?: number }).errcode === 5 ||
-        (error as { errcode?: number }).errcode === 6
-      )
-        throw new Error(lockedMessage);
-      throw error;
+    while (true) {
+      try {
+        guard.exec('BEGIN IMMEDIATE');
+        break;
+      } catch (error) {
+        const code = (error as { errcode?: number }).errcode;
+        if (code !== 5 && code !== 6) throw error;
+        if (!waitForLock) throw new Error(lockedMessage);
+        // A shared cache may take time to publish a very large ZIP part.
+        // Waiting asynchronously lets another task in this process finish
+        // its filesystem work and release the SQLite guard.
+        await delay(100);
+      }
     }
     return await run();
   } finally {

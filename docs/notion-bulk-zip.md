@@ -297,7 +297,8 @@ The cache file carries a format version; a file of another format, or a
 damaged one, is ignored and written again. Runs sharing the cache exclude
 one another with an OS-backed SQLite guard, `zip-checks.guard.sqlite`,
 through PID-lock recovery, writes and cleanup. Keep the guard file in the
-cache directory. It releases its lock automatically on process exit. The
+cache directory. Concurrent cache writers wait for their turn, and the OS
+releases the lock automatically on process exit. The
 `zip-checks.lock` PID file is also maintained for compatibility. Cache
 receipts are replaced whole.
 

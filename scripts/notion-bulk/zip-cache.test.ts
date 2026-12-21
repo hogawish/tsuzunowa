@@ -18,6 +18,9 @@ import Zip from 'adm-zip';
 
 import { fingerprintZip, withArchive } from './archive';
 import {
+  flushZipCache,
+  identityOf,
+  recordSourceHash,
   openZipCache,
   withZipCacheLock,
   ZIP_CACHE_FORMAT,
@@ -225,7 +228,7 @@ test('a cache another live process holds is not written behind its back', async 
   await assert.rejects(stat(checksFile(cache)));
 });
 
-test('simultaneous recoveries of a stale shared cache lock have just one owner', async (t) => {
+test('simultaneous recoveries of a stale shared cache lock take turns', async (t) => {
   const root = await temporary(t);
   const directory = join(root, 'shared-cache');
   const cache = await openZipCache(directory, {
@@ -253,14 +256,124 @@ test('simultaneous recoveries of a stale shared cache lock have just one owner',
   );
   assert.equal(
     results.filter((result) => result.status === 'fulfilled').length,
-    1
+    24
   );
   assert.equal(peak, 1);
-  for (const result of results) {
-    if (result.status === 'rejected')
-      assert.match(String(result.reason), /cache is locked/);
-  }
   await assert.rejects(stat(join(directory, 'zip-checks.lock')));
   assert((await stat(join(directory, 'zip-checks.guard.sqlite'))).isFile());
   await withZipCacheLock(cache, async () => assert.equal(active, 0));
 });
+
+test('simultaneous receipt flushes retain every source without discarding any waiter', async (t) => {
+  const root = await temporary(t);
+  const directory = join(root, 'shared-cache');
+  const source = await wrappedExport(root);
+  const identity = identityOf(await stat(source));
+  const caches = await Promise.all(
+    Array.from({ length: 12 }, () =>
+      openZipCache(directory, { sourceHash: false, parts: false })
+    )
+  );
+  for (const [i, cache] of caches.entries()) {
+    recordSourceHash(
+      cache,
+      source + '.' + i,
+      i.toString(16).padStart(64, '0'),
+      identity
+    );
+  }
+  await Promise.all(caches.map(flushZipCache));
+  const written = JSON.parse(await readFile(checksFile(directory), 'utf8')) as {
+    sources: Record<string, { path: string; sha256: string }>;
+  };
+  assert.equal(Object.keys(written.sources).length, caches.length);
+  for (const [i] of caches.entries()) {
+    assert(
+      Object.values(written.sources).some(
+        (receipt) =>
+          receipt.path === source + '.' + i &&
+          receipt.sha256 === i.toString(16).padStart(64, '0')
+      )
+    );
+  }
+});
+
+test(
+  'two independent cache writers wait for an active guard and preserve both receipts',
+  { timeout: 15000 },
+  async (t) => {
+    const root = await temporary(t);
+    const directory = join(root, 'shared-cache');
+    const source = await wrappedExport(root);
+    const cache = await openZipCache(directory, {
+      sourceHash: false,
+      parts: false,
+    });
+    const workerScript = `
+import { stat } from 'node:fs/promises';
+import { openZipCache, recordSourceHash, identityOf, flushZipCache } from ${JSON.stringify(new URL('./zip-cache.ts', import.meta.url).href)};
+const [directory, source, index] = process.argv.slice(1);
+const cache = await openZipCache(directory, {sourceHash:false, parts:false});
+recordSourceHash(cache, source + '.' + index, index.padStart(64,'0'), identityOf(await stat(source)));
+process.send('ready');
+await new Promise(resolve => process.once('message', resolve));
+await flushZipCache(cache);
+process.disconnect();
+`;
+    const workers = [];
+    await withZipCacheLock(cache, async () => {
+      for (const i of ['1', '2']) {
+        const child = spawn(
+          process.execPath,
+          [
+            '--import',
+            'tsx',
+            '--input-type=module',
+            '-e',
+            workerScript,
+            directory,
+            source,
+            i,
+          ],
+          { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }
+        );
+        const exited = once(child, 'exit');
+        t.after(async () => {
+          if (child.exitCode === null && child.signalCode === null)
+            child.kill();
+          await exited;
+        });
+        workers.push({
+          child,
+          exited,
+          ready: Promise.race([
+            once(child, 'message').then(([message]) => message),
+            exited.then(([code]) => {
+              throw Error('cache writer exited before ready: ' + code);
+            }),
+          ]),
+        });
+      }
+      assert.deepEqual(
+        await Promise.all(workers.map((worker) => worker.ready)),
+        ['ready', 'ready']
+      );
+      for (const { child } of workers) child.send('start');
+      await delay(300);
+      for (const { child } of workers) assert.equal(child.exitCode, null);
+      await assert.rejects(stat(checksFile(directory)));
+    });
+    const outcomes = await Promise.all(workers.map((worker) => worker.exited));
+    assert.deepEqual(
+      outcomes.map(([code]) => code),
+      [0, 0]
+    );
+    const written = JSON.parse(await readFile(checksFile(directory), 'utf8'));
+    assert.deepEqual(
+      Object.values(written.sources)
+        .map((receipt) => receipt.path)
+        .sort(),
+      [source + '.1', source + '.2']
+    );
+  }
+);
