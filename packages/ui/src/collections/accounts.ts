@@ -24,7 +24,7 @@ export const createAccountsCollection = () => {
             event.type !== 'account.deleted'
           )
             return;
-          const item = event.account;
+          const item = { ...event.account, localAvailable: true };
           const key = item.id;
           const deleted = event.type === 'account.deleted';
           if (!ready) {

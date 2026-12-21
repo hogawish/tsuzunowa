@@ -24,7 +24,7 @@ export const createWorkspacesCollection = () => {
             event.type !== 'workspace.deleted'
           )
             return;
-          const item = event.workspace;
+          const item = { ...event.workspace, localAvailable: true };
           const key = item.userId;
           const deleted = event.type === 'workspace.deleted';
           if (!ready) {

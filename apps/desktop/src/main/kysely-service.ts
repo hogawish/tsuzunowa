@@ -18,8 +18,14 @@ export class DesktopKyselyService implements KyselyService {
       readonly: options.readonly,
     });
 
-    if (!options.readonly) {
-      database.pragma('journal_mode = WAL');
+    try {
+      if (!options.readonly) {
+        database.pragma('journal_mode = WAL');
+      }
+    } catch (error) {
+      // The workspace service has not received a database handle yet.
+      database.close();
+      throw error;
     }
 
     return new Kysely<T>({

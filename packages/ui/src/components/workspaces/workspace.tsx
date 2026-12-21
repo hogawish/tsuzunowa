@@ -11,6 +11,7 @@ import {
 import { WorkspaceLayout } from '@colanode/ui/components/workspaces/workspace-layout';
 import { WorkspaceLocationTracker } from '@colanode/ui/components/workspaces/workspace-location-tracker';
 import { WorkspaceNotFound } from '@colanode/ui/components/workspaces/workspace-not-found';
+import { WorkspaceUnavailable } from '@colanode/ui/components/workspaces/workspace-unavailable';
 import { useApp } from '@colanode/ui/contexts/app';
 import { PageLinkPreferenceProvider } from '@colanode/ui/contexts/page-link-preference';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
@@ -31,6 +32,7 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
           userId: workspaces.userId,
           workspaceId: workspaces.workspaceId,
           role: workspaces.role,
+          localAvailable: workspaces.localAvailable,
           accountId: workspaces.accountId,
         }))
         .findOne(),
@@ -49,6 +51,7 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
           email: accounts.email,
           server: accounts.server,
           token: accounts.token,
+          localAvailable: accounts.localAvailable,
         }))
         .findOne(),
     [workspaceQuery.data?.accountId]
@@ -61,6 +64,12 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
 
   if (!workspaceId || !accountId || !account || !role) {
     return <WorkspaceNotFound />;
+  }
+  if (
+    workspaceQuery.data?.localAvailable === false ||
+    account.localAvailable === false
+  ) {
+    return <WorkspaceUnavailable />;
   }
   if (!account.token) {
     return (

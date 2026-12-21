@@ -2,9 +2,10 @@ import { collections } from '@colanode/ui/collections';
 import { buildMetadataKey } from '@colanode/ui/collections/metadata';
 
 export const getDefaultWorkspaceUserId = () => {
-  const workspaceUserIds = collections.workspaces.map(
-    (workspace) => workspace.userId
-  );
+  const workspaceUserIds = collections.workspaces
+    .map((workspace) => workspace)
+    .filter((workspace) => workspace.localAvailable !== false)
+    .map((workspace) => workspace.userId);
 
   const metadataKey = buildMetadataKey('app', 'workspace');
   const metadataValue = collections.metadata.get(metadataKey)?.value;
@@ -19,19 +20,24 @@ export const getDefaultWorkspaceUserId = () => {
 };
 
 export const getWorkspaceUserId = (workspaceId: string) => {
+  let unavailableUserId: string | undefined;
   for (const [userId, workspace] of collections.workspaces.entries()) {
     if (workspace.workspaceId === workspaceId) {
-      return userId;
+      if (workspace.localAvailable !== false) return userId;
+      unavailableUserId ??= userId;
     }
   }
 
-  return undefined;
+  return unavailableUserId;
 };
 
 export const getAccountWorkspaceUserId = (accountId: string) => {
   const allWorkspaces = collections.workspaces.values();
   const workspaceUserIds = Array.from(allWorkspaces)
-    .filter((workspace) => workspace.accountId === accountId)
+    .filter(
+      (workspace) =>
+        workspace.accountId === accountId && workspace.localAvailable !== false
+    )
     .map((workspace) => workspace.userId);
 
   const metadataKey = buildMetadataKey(accountId, 'workspace');

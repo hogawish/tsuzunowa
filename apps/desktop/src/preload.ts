@@ -14,6 +14,7 @@ const windowId = generateId(IdType.Window);
 contextBridge.exposeInMainWorld('colanode', {
   init: () => ipcRenderer.invoke('init'),
   reset: () => ipcRenderer.invoke('reset'),
+  restart: () => ipcRenderer.invoke('restart'),
 
   executeMutation: <T extends MutationInput>(
     input: T
