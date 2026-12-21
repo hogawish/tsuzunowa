@@ -107,7 +107,7 @@ it('reconnects active reads and never replays an ambiguous write', async () => {
 
 it('leaves a slow reader alone while the database lock is held', async () => {
   vi.useFakeTimers();
-  const { bridge, workers } = setup();
+  const { bridge, workers, notify } = setup();
   const locks = vi.fn(async () => ({
     held: [{ name: 'colanode' }],
     pending: [],
@@ -124,6 +124,10 @@ it('leaves a slow reader alone while the database lock is held', async () => {
   expect(locks).toHaveBeenCalledTimes(1);
   expect(workers).toHaveLength(1);
   expect(workers[0]!.terminate).not.toHaveBeenCalled();
+  expect(notify).toHaveBeenLastCalledWith('failed');
+  await expect(bridge.retry()).resolves.toBe('success');
+  expect(notify).toHaveBeenLastCalledWith('ready');
+  expect(workers).toHaveLength(1);
 });
 
 it('registers new subscriptions once and skips cancellations during recovery', async () => {
@@ -146,4 +150,22 @@ it('registers new subscriptions once and skips cancellations during recovery', a
   expect(publish.mock.calls).toEqual([
     [{ type: 'query.result.updated', id: 'restored', result: 2 }],
   ]);
+});
+
+it('does not enter failed read recovery or replace the worker for an unknown write result', async () => {
+  vi.useFakeTimers();
+  const { bridge, workers, notify } = setup();
+  vi.stubGlobal('navigator', {
+    locks: {
+      query: async () => ({ held: [{ name: 'colanode' }], pending: [] }),
+    },
+  });
+  await bridge.connect();
+  const write = expect(
+    bridge.call(() => new Promise(() => {}), true)
+  ).rejects.toThrow('unknown');
+  await vi.advanceTimersByTimeAsync(30_000);
+  await write;
+  expect(notify).toHaveBeenLastCalledWith('ready');
+  expect(workers[0]!.terminate).not.toHaveBeenCalled();
 });

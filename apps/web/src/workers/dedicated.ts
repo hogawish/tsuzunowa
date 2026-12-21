@@ -49,6 +49,11 @@ let app: AppService | null = null;
 let appInitOutput: AppInitOutput | null = null;
 let leaderId: string | undefined;
 let initialization: Promise<AppInitOutput> | undefined;
+let yielding = false;
+let activeRequests = 0;
+let requestedHandoffFor: string | undefined;
+let handoffDeadline = 0;
+const takeoverCooldown = 30_000;
 
 const canReportStartup =
   typeof self !== 'undefined' &&
@@ -103,6 +108,7 @@ function takePending(id: string) {
 }
 
 function setPending(id: string, pending: PendingPromise) {
+  const requestLeader = leaderId;
   pendingPromises.set(id, pending);
   deadlines.set(
     id,
@@ -110,10 +116,13 @@ function setPending(id: string, pending: PendingPromise) {
       const error = new Error(
         pending.type === 'mutation'
           ? 'The result of this change is unknown. Check the data before trying again.'
-          : 'The local database did not respond. Try the request again.'
+          : 'The local database did not respond. Try again or close an unresponsive tab.'
       );
       error.name = workerDeadline;
       takePending(id)?.reject(error);
+      if (pending.type === 'query' || pending.type === 'query_and_subscribe') {
+        requestOwnerHandoff(requestLeader);
+      }
     }, 25_000)
   );
 }
@@ -206,16 +215,22 @@ async function settleTakeoverRequest(
         pending.resolve('success');
         break;
       case 'query':
-        pending.resolve(await owner.mediator.executeQuery(pending.input));
+        pending.resolve(
+          await withOwnerRequest(() =>
+            owner.mediator.executeQuery(pending.input)
+          )
+        );
         break;
       case 'query_and_subscribe':
         if (subscriptions.get(pending.key) !== pending.input)
           throw new Error('The local subscription was cancelled.');
         pending.resolve(
-          await owner.mediator.executeQueryAndSubscribe(
-            pending.key,
-            pending.windowId,
-            pending.input
+          await withOwnerRequest(() =>
+            owner.mediator.executeQueryAndSubscribe(
+              pending.key,
+              pending.windowId,
+              pending.input
+            )
           )
         );
         if (!subscriptions.has(pending.key))
@@ -296,6 +311,24 @@ const replayPendingReads = () => {
 };
 
 const handleMessage = async (message: BroadcastMessage) => {
+  if (yielding) return;
+  if (message.type === 'owner.handoff.request') {
+    // A timeout does not prove the owner is dead: it may be importing or
+    // applying an edit. The current owner alone can agree to stop, while
+    // its ordinary lock is still held until the parent terminates it.
+    if (
+      message.leaderId === windowId &&
+      message.requesterId !== windowId &&
+      app &&
+      appInitOutput === 'success' &&
+      activeRequests === 0
+    ) {
+      yielding = true;
+      recordStartupStage('handoff-requested');
+      reportStartupFailure();
+    }
+    return;
+  }
   if (
     (message.type === 'query_result' ||
       message.type === 'query_and_subscribe_result' ||
@@ -434,9 +467,19 @@ const handleMessage = async (message: BroadcastMessage) => {
   }
 };
 
+async function withOwnerRequest<T>(execute: () => Promise<T>): Promise<T> {
+  if (yielding) throw new Error('The local database connection changed.');
+  activeRequests++;
+  try {
+    return await execute();
+  } finally {
+    activeRequests--;
+  }
+}
+
 async function respond(id: string, execute: () => Promise<BroadcastMessage>) {
   try {
-    broadcastMessage(await execute());
+    broadcastMessage(await withOwnerRequest(execute));
   } catch {
     broadcastMessage({
       type: 'request_error',
@@ -451,7 +494,10 @@ const subscribeToQuery: ColanodeWorkerApi['executeQueryAndSubscribe'] = async (
   input
 ) => {
   if (app && appInitOutput === 'success') {
-    return app.mediator.executeQueryAndSubscribe(key, windowId, input);
+    const owner = app;
+    return withOwnerRequest(() =>
+      owner.mediator.executeQueryAndSubscribe(key, windowId, input)
+    );
   }
 
   const queryId = generateId(IdType.Query);
@@ -503,6 +549,7 @@ const api: ColanodeWorkerApi = {
     return windowId;
   },
   async init() {
+    if (yielding) throw new Error('The local database connection changed.');
     if (appInitOutput) return appInitOutput;
     if (!initialization) {
       initialization = new Promise<AppInitOutput>((resolve, reject) => {
@@ -516,9 +563,10 @@ const api: ColanodeWorkerApi = {
     return initialization;
   },
   async reset() {
-    await fs.reset();
+    await withOwnerRequest(() => fs.reset());
   },
   async executeMutation(input) {
+    if (yielding) throw new Error('The local database connection changed.');
     if (!appInitOutput) {
       const mutationId = generateId(IdType.Mutation);
       const message: BroadcastMutationMessage = {
@@ -548,9 +596,11 @@ const api: ColanodeWorkerApi = {
       return Promise.reject(new Error('App not initialized'));
     }
 
-    return app.mediator.executeMutation(input);
+    const owner = app;
+    return withOwnerRequest(() => owner.mediator.executeMutation(input));
   },
   async executeQuery(input) {
+    if (yielding) throw new Error('The local database connection changed.');
     if (!appInitOutput) {
       const queryId = generateId(IdType.Query);
       const message: BroadcastQueryMessage = {
@@ -580,9 +630,11 @@ const api: ColanodeWorkerApi = {
       return Promise.reject(new Error('App not initialized'));
     }
 
-    return app.mediator.executeQuery(input);
+    const owner = app;
+    return withOwnerRequest(() => owner.mediator.executeQuery(input));
   },
   async executeQueryAndSubscribe(key, input) {
+    if (yielding) throw new Error('The local database connection changed.');
     if (appInitOutput === 'reset') {
       return Promise.reject(new Error('App not initialized'));
     }
@@ -622,70 +674,72 @@ const api: ColanodeWorkerApi = {
     eventBus.publish(event);
   },
   async saveTempFile(file) {
-    const id = generateId(IdType.TempFile);
-    const extension = path.extension(file.name);
-    const mimeType = file.type;
-    const subtype = extractFileSubtype(mimeType);
-    const filePath = path.tempFile(id + extension);
+    return withOwnerRequest(async () => {
+      const id = generateId(IdType.TempFile);
+      const extension = path.extension(file.name);
+      const mimeType = file.type;
+      const subtype = extractFileSubtype(mimeType);
+      const filePath = path.tempFile(id + extension);
 
-    const arrayBuffer = await file.arrayBuffer();
-    const fileData = new Uint8Array(arrayBuffer);
+      const arrayBuffer = await file.arrayBuffer();
+      const fileData = new Uint8Array(arrayBuffer);
 
-    await fs.writeFile(filePath, fileData);
-    const input: TempFileCreateMutationInput = {
-      type: 'temp.file.create',
-      id,
-      name: file.name,
-      size: file.size,
-      mimeType,
-      subtype,
-      extension,
-      path: filePath,
-    };
-
-    if (app && appInitOutput === 'success') {
-      await app.mediator.executeMutation(input);
-    } else {
-      const mutationId = generateId(IdType.Mutation);
-      const message: BroadcastMutationMessage = {
-        type: 'mutation',
-        leaderId,
-        mutationId,
-        input,
+      await fs.writeFile(filePath, fileData);
+      const input: TempFileCreateMutationInput = {
+        type: 'temp.file.create',
+        id,
+        name: file.name,
+        size: file.size,
+        mimeType,
+        subtype,
+        extension,
+        path: filePath,
       };
 
-      const promise = new Promise<MutationResult<MutationInput>>(
-        (resolve, reject) => {
-          setPending(mutationId, {
-            type: 'mutation',
-            mutationId,
-            input,
-            resolve,
-            reject,
-          });
-        }
-      );
+      if (app && appInitOutput === 'success') {
+        await app.mediator.executeMutation(input);
+      } else {
+        const mutationId = generateId(IdType.Mutation);
+        const message: BroadcastMutationMessage = {
+          type: 'mutation',
+          leaderId,
+          mutationId,
+          input,
+        };
 
-      broadcastMessage(message);
-      await promise;
-    }
+        const promise = new Promise<MutationResult<MutationInput>>(
+          (resolve, reject) => {
+            setPending(mutationId, {
+              type: 'mutation',
+              mutationId,
+              input,
+              resolve,
+              reject,
+            });
+          }
+        );
 
-    const url = await fs.url(filePath);
-    if (!url) {
-      await fs.delete(filePath);
-      return Promise.reject(new Error('Failed to save temp file'));
-    }
+        broadcastMessage(message);
+        await promise;
+      }
 
-    return {
-      id,
-      name: file.name,
-      size: file.size,
-      mimeType,
-      subtype,
-      path: filePath,
-      extension,
-      url,
-    };
+      const url = await fs.url(filePath);
+      if (!url) {
+        await fs.delete(filePath);
+        return Promise.reject(new Error('Failed to save temp file'));
+      }
+
+      return {
+        id,
+        name: file.name,
+        size: file.size,
+        mimeType,
+        subtype,
+        path: filePath,
+        extension,
+        url,
+      };
+    });
   },
 };
 
@@ -701,6 +755,28 @@ function reportStartupFailure() {
   for (const id of pendingPromises.keys())
     takePending(id)?.reject(new Error('Could not open the local database.'));
   self.postMessage({ type: 'local_database_worker_failed' });
+}
+
+// Only a read aimed at the currently known owner may request a handoff.
+// A different owner could already be opening the OPFS database. Never steal
+// a lock: a frozen worker can retain file handles and resume executing.
+function requestOwnerHandoff(expectedLeader: string | undefined) {
+  if (
+    yielding ||
+    appInitOutput ||
+    !expectedLeader ||
+    leaderId !== expectedLeader
+  )
+    return;
+  const now = Date.now();
+  if (requestedHandoffFor === expectedLeader && now < handoffDeadline) return;
+  requestedHandoffFor = expectedLeader;
+  handoffDeadline = now + takeoverCooldown;
+  broadcastMessage({
+    type: 'owner.handoff.request',
+    leaderId: expectedLeader,
+    requesterId: windowId,
+  });
 }
 
 recordStartupStage('lock-requested');

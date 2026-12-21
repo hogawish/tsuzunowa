@@ -29,6 +29,7 @@ export class LocalDatabaseConnection {
   private session?: Session;
   private connecting?: Promise<AppInitOutput>;
   private unavailable = false;
+  private waitingForOwner = false;
   private opened = false;
   private readonly subscriptions = new Map<string, Subscription>();
 
@@ -49,9 +50,32 @@ export class LocalDatabaseConnection {
     return this.connecting;
   }
 
-  public retry() {
+  public retry(): Promise<AppInitOutput> {
     this.unavailable = false;
-    return this.connect();
+    if (this.connecting) return this.connecting;
+    const session = this.session;
+    if (!session?.output || !this.waitingForOwner) return this.connect();
+
+    // Recheck the existing connection. Closing or stealing an owner's
+    // lock merely because a reader is slow risks interrupting a write.
+    this.notify('connecting');
+    this.connecting = this.request(session, () => session.api.init())
+      .then((output) => {
+        if (output !== 'success')
+          throw new Error('The local database could not open.');
+        this.waitingForOwner = false;
+        this.notify('ready');
+        this.restoreSubscriptions(session);
+        return output;
+      })
+      .catch((error) => {
+        if (this.session === session) this.notify('failed');
+        throw error;
+      })
+      .finally(() => {
+        this.connecting = undefined;
+      });
+    return this.connecting;
   }
 
   private async open(): Promise<AppInitOutput> {
@@ -82,6 +106,7 @@ export class LocalDatabaseConnection {
           this.opened = true;
           this.restoreSubscriptions(session);
         }
+        this.waitingForOwner = false;
         this.notify('ready');
         return output;
       } catch {
@@ -154,6 +179,19 @@ export class LocalDatabaseConnection {
     }
   }
 
+  private markReadTimeout(session: Session, write: boolean) {
+    if (
+      !write &&
+      this.session === session &&
+      session.output &&
+      !this.waitingForOwner
+    ) {
+      this.waitingForOwner = true;
+      this.notify('failed');
+    }
+    void this.recoverIfOwnerMissing(session);
+  }
+
   private request<T>(
     session: Session,
     execute: () => Promise<T>,
@@ -178,7 +216,7 @@ export class LocalDatabaseConnection {
         error.name = workerDeadline;
         cleanup();
         reject(error);
-        void this.recoverIfOwnerMissing(session);
+        this.markReadTimeout(session, write);
       }, readTimeout);
       const cleanup = () => {
         clearTimeout(timer);
@@ -199,7 +237,7 @@ export class LocalDatabaseConnection {
           (error: unknown) => {
             cleanup();
             if (error instanceof Error && error.name === workerDeadline) {
-              void this.recoverIfOwnerMissing(session);
+              this.markReadTimeout(session, write);
             }
             reject(error);
           }

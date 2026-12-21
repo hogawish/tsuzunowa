@@ -115,6 +115,7 @@ export type BroadcastMessage =
   | BroadcastQueryAndSubscribeResultMessage
   | BroadcastQueryUnsubscribeMessage
   | BroadcastEventMessage
+  | { type: 'owner.handoff.request'; leaderId: string; requesterId: string }
   | { type: 'request_error'; requestId: string; leaderId: string }
   | { type: 'window.closed'; windowId: string };
 
