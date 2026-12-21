@@ -35,11 +35,6 @@ export class AccountService {
   public readonly app: AppService;
   public readonly server: ServerService;
 
-  // Counts the sessions this account has had on this device. A sign-in
-  // captures it before its request and checks it again before applying,
-  // so a slow response cannot overwrite a session that started later.
-  private sessionGenerationValue = 0;
-
   private readonly accountSyncJobScheduleId: string;
   private readonly eventSubscriptionId: string;
 
@@ -89,10 +84,6 @@ export class AccountService {
     });
   }
 
-  public get sessionGeneration(): number {
-    return this.sessionGenerationValue;
-  }
-
   public get deviceId(): string {
     return this.account.deviceId;
   }
@@ -125,82 +116,64 @@ export class AccountService {
     this.account.deviceId = account.deviceId;
   }
 
-  public async requireReauthentication(token: string): Promise<void> {
-    if (!token || token !== this.token) return;
+  public async requireReauthentication(
+    token: string,
+    revision = this.app.accountSessions.capture()
+  ): Promise<void> {
+    await this.app.accountSessions.run(this.id, async () => {
+      if (
+        !token ||
+        token !== this.token ||
+        this.app.getAccount(this.id) !== this ||
+        !this.app.accountSessions.isCurrent(this.id, revision)
+      )
+        return;
 
-    // The empty token records a signed-out session without deleting its
-    // workspace databases or queued edits. It survives an app restart.
-    const updated = await this.app.database
-      .updateTable('accounts')
-      .where('id', '=', this.id)
-      .where('token', '=', token)
-      .set({ token: '' })
-      .returningAll()
-      .executeTakeFirst();
-    if (!updated || token !== this.token) return;
+      // The empty token records a signed-out session without deleting its
+      // workspace databases or queued edits. It survives an app restart.
+      const updated = await this.app.database
+        .updateTable('accounts')
+        .where('id', '=', this.id)
+        .where('token', '=', token)
+        .set({ token: '' })
+        .returningAll()
+        .executeTakeFirst();
+      if (!updated || token !== this.token) return;
 
-    this.sessionGenerationValue += 1;
-    const account = mapAccount(updated);
-    this.updateAccount(account);
-    this.socket.close();
-    eventBus.publish({ type: 'account.connection.closed', accountId: this.id });
-    eventBus.publish({ type: 'account.updated', account });
+      this.app.accountSessions.advance(this.id);
+      const account = mapAccount(updated);
+      this.updateAccount(account);
+      this.socket.close();
+      eventBus.publish({
+        type: 'account.connection.closed',
+        accountId: this.id,
+      });
+      eventBus.publish({ type: 'account.updated', account });
+    });
   }
 
   /**
    * Signs back in after the session was invalidated. The signed-out state is
    * required here, so a stale response cannot replace a live session.
    */
-  public async restoreSession(
-    login: LoginSuccessOutput,
-    expectedGeneration?: number
-  ): Promise<void> {
-    await this.applyLogin(login, {
-      requireSignedOut: true,
-      expectedGeneration,
-    });
+  public async restoreSession(login: LoginSuccessOutput): Promise<void> {
+    await this.applyLogin(login, true);
   }
 
-  /**
-   * Signs in again on an account this device already holds, whether or not it
-   * still has a token. Without this a repeat sign-in would try to create the
-   * account a second time and break on the primary key.
-   */
-  public async replaceSession(
-    login: LoginSuccessOutput,
-    expectedGeneration?: number
-  ): Promise<void> {
-    await this.applyLogin(login, {
-      requireSignedOut: false,
-      expectedGeneration,
-    });
+  /** Replaces an existing session while the caller holds its account lock. */
+  public async replaceSession(login: LoginSuccessOutput): Promise<void> {
+    await this.applyLogin(login, false);
   }
 
   private async applyLogin(
     login: LoginSuccessOutput,
-    options: { requireSignedOut: boolean; expectedGeneration?: number }
+    requireSignedOut: boolean
   ): Promise<void> {
-    if (login.account.id !== this.id) {
+    if (login.account.id !== this.id || (requireSignedOut && this.token)) {
       throw new SessionApplyError('Sign in with the original account.');
     }
 
-    if (options.requireSignedOut && this.token) {
-      throw new SessionApplyError('Sign in with the original account.');
-    }
-
-    if (
-      options.expectedGeneration !== undefined &&
-      options.expectedGeneration !== this.sessionGenerationValue
-    ) {
-      throw new SessionApplyError(
-        'Another sign-in finished first. Please try again.'
-      );
-    }
-
-    // Fixed here, from the value the checks above read, so the write detects
-    // anything that changes the session between now and the update.
-    const expectedToken = this.token;
-    const applied = await this.applySnapshot(login, expectedToken, {
+    const applied = await this.applySnapshot(login, this.token, {
       token: login.token,
       deviceId: login.deviceId,
     });
@@ -211,7 +184,6 @@ export class AccountService {
       );
     }
 
-    this.sessionGenerationValue += 1;
     this.socket.reconnect();
     const authorizedUsers = new Set(
       login.workspaces.map((workspace) => workspace.user.id)
@@ -230,7 +202,31 @@ export class AccountService {
     }
   }
 
-  public async logout(): Promise<void> {
+  public async logout(
+    expectedToken?: string,
+    revision?: number
+  ): Promise<void> {
+    await this.app.accountSessions.run(this.id, async () => {
+      if (
+        this.app.getAccount(this.id) !== this ||
+        (expectedToken !== undefined && this.token !== expectedToken) ||
+        (revision !== undefined &&
+          !this.app.accountSessions.isCurrent(this.id, revision))
+      )
+        return;
+      // Leave a revision behind even after removing the AccountService.
+      this.app.accountSessions.advance(this.id);
+      await this.deleteAccount();
+    });
+  }
+
+  public dispose(): void {
+    this.socket.close();
+    eventBus.unsubscribe(this.eventSubscriptionId);
+  }
+
+  private async deleteAccount(): Promise<void> {
+    let removed = false;
     try {
       const workspaces = this.app
         .getWorkspaces()
@@ -248,8 +244,7 @@ export class AccountService {
       if (!deletedAccount) {
         throw new Error('Failed to delete account');
       }
-
-      this.sessionGenerationValue += 1;
+      removed = true;
 
       const deletedMetadata = await this.app.database
         .deleteFrom('metadata')
@@ -281,16 +276,15 @@ export class AccountService {
       }
 
       await this.app.jobs.removeJobSchedule(this.accountSyncJobScheduleId);
-
-      this.socket.close();
-      eventBus.unsubscribe(this.eventSubscriptionId);
-
-      eventBus.publish({
-        type: 'account.deleted',
-        account: this.account,
-      });
     } catch (error) {
       debug(`Error logging out of account ${this.account.id}: ${error}`);
+    } finally {
+      // Once the row is gone, retire its service even if ancillary cleanup
+      // failed. A later explicit login must be able to create it again.
+      if (removed) {
+        this.dispose();
+        eventBus.publish({ type: 'account.deleted', account: this.account });
+      }
     }
   }
 
@@ -308,17 +302,34 @@ export class AccountService {
 
   public async sync(): Promise<void> {
     const token = this.token;
-    if (!token || !this.server.isAvailable) return;
+    if (
+      !token ||
+      !this.server.isAvailable ||
+      this.app.getAccount(this.id) !== this
+    )
+      return;
+    const revision = this.app.accountSessions.capture();
 
     try {
       const response = await this.client
         .post('v1/accounts/sync', syncMetrics?.httpOptions('accountSync'))
         .json<AccountSyncOutput>();
-      if (this.token !== token) return;
-      await this.applySnapshot(response, token);
-      this.socket.checkConnection();
+      await this.app.accountSessions.run(this.id, async () => {
+        if (
+          this.app.getAccount(this.id) !== this ||
+          this.token !== token ||
+          !this.app.accountSessions.isCurrent(this.id, revision)
+        )
+          return;
+        if (await this.applySnapshot(response, token))
+          this.socket.checkConnection();
+      });
     } catch (error) {
-      if (this.token !== token) return;
+      if (
+        this.token !== token ||
+        !this.app.accountSessions.isCurrent(this.id, revision)
+      )
+        return;
       const { code } = await parseApiError(error);
       if (
         code === ApiErrorCode.SessionExpired ||
@@ -326,9 +337,9 @@ export class AccountService {
         code === ApiErrorCode.TokenMissing ||
         code === ApiErrorCode.DeviceNotFound
       ) {
-        await this.requireReauthentication(token);
+        await this.requireReauthentication(token, revision);
       } else if (code === ApiErrorCode.AccountNotFound) {
-        if (this.token === token) await this.logout();
+        await this.logout(token, revision);
       } else {
         debug(`Failed to sync account ${this.account.email}: ${error}`);
       }
@@ -373,7 +384,7 @@ export class AccountService {
           .executeTakeFirst();
 
         if (!updatedAccount) {
-          throw new Error('The local session changed. Please try again.');
+          return null;
         }
 
         const createdWorkspaces: SelectWorkspace[] = [];
@@ -460,7 +471,7 @@ export class AccountService {
         };
       });
 
-    if (this.token !== expectedToken) return false;
+    if (!result || this.token !== expectedToken) return false;
     const account = mapAccount(result.updatedAccount);
     for (const deletedWorkspace of result.deletedWorkspaces) {
       eventBus.publish({

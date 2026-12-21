@@ -16,44 +16,53 @@ export abstract class AuthMutationHandlerBase {
     this.app = app;
   }
 
-  /**
-   * Records the session each account on this server is on, before the request
-   * goes out. A sign-in that takes longer than another one started after it
-   * must not overwrite the newer session, and the account id is only known
-   * once the response arrives, so every candidate is captured up front.
-   */
-  protected captureSessions(server: ServerService): Map<string, number> {
-    const generations = new Map<string, number>();
-    for (const account of this.app.getAccounts()) {
-      if (account.server.domain === server.domain) {
-        generations.set(account.id, account.sessionGeneration);
-      }
-    }
-    return generations;
+  protected captureSessionRevision(): number {
+    return this.app.accountSessions.capture();
   }
 
   protected async handleLoginSuccess(
     login: LoginSuccessOutput,
     server: ServerService,
-    generations?: Map<string, number>
+    revision: number
   ): Promise<void> {
-    try {
-      await this.persistLogin(login, server, generations);
-    } catch (error) {
-      throw this.toLoginError(error);
-    }
+    await this.applyLogin(login.account.id, revision, () =>
+      this.persistLogin(login, server)
+    );
   }
 
-  /**
-   * Signs back in on an account whose session was invalidated.
-   */
+  /** Signs back in on an account whose session was invalidated. */
   protected async handleRestoreSession(
     account: AccountService,
     login: LoginSuccessOutput,
-    generations?: Map<string, number>
+    revision: number
+  ): Promise<void> {
+    await this.applyLogin(account.id, revision, async () => {
+      if (
+        this.app.getAccount(account.id) !== account ||
+        account.token ||
+        login.account.id !== account.id
+      ) {
+        throw new SessionApplyError('Sign in with the original account.');
+      }
+      this.app.accountSessions.advance(account.id);
+      await account.restoreSession(login);
+    });
+  }
+
+  private async applyLogin(
+    accountId: string,
+    revision: number,
+    apply: () => Promise<void>
   ): Promise<void> {
     try {
-      await account.restoreSession(login, generations?.get(account.id));
+      await this.app.accountSessions.run(accountId, async () => {
+        if (!this.app.accountSessions.isCurrent(accountId, revision)) {
+          throw new SessionApplyError(
+            'The session changed while signing in. Please try again.'
+          );
+        }
+        await apply();
+      });
     } catch (error) {
       throw this.toLoginError(error);
     }
@@ -82,10 +91,8 @@ export abstract class AuthMutationHandlerBase {
 
   private async persistLogin(
     login: LoginSuccessOutput,
-    server: ServerService,
-    generations?: Map<string, number>
+    server: ServerService
   ): Promise<void> {
-    const expectedGeneration = generations?.get(login.account.id);
     const existing = this.app.getAccount(login.account.id);
     if (existing) {
       if (existing.server.domain !== server.domain) {
@@ -98,7 +105,8 @@ export abstract class AuthMutationHandlerBase {
       // Reached whether or not the session still has a token. Creating the
       // account again would break on its primary key and surface as an
       // unexplained failure.
-      await existing.replaceSession(login, expectedGeneration);
+      this.app.accountSessions.advance(login.account.id);
+      await existing.replaceSession(login);
       return;
     }
 
@@ -119,11 +127,15 @@ export abstract class AuthMutationHandlerBase {
         );
       }
 
+      this.app.accountSessions.advance(login.account.id);
       const rebuilt = await this.app.initAccount(mapAccount(stored));
-      await rebuilt.replaceSession(login, expectedGeneration);
+      await rebuilt.replaceSession(login);
       return;
     }
 
+    // Reserve this revision before writing the first account row. A second
+    // response cannot replace it even while service initialization is pending.
+    this.app.accountSessions.advance(login.account.id);
     const { createdAccount, createdWorkspaces } = await this.app.database
       .transaction()
       .execute(async (trx) => {
