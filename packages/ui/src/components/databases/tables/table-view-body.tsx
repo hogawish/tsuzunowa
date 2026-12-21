@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react';
-import { InView } from 'react-intersection-observer';
 import { toast } from 'sonner';
 
 import type { LocalRecordNode } from '@colanode/client/types';
@@ -7,6 +6,7 @@ import { TableBulkActions } from '@colanode/ui/components/databases/tables/table
 import { TableSelectionContext } from '@colanode/ui/components/databases/tables/table-selection';
 import { TableViewEmptyPlaceholder } from '@colanode/ui/components/databases/tables/table-view-empty-placeholder';
 import { TableViewHeader } from '@colanode/ui/components/databases/tables/table-view-header';
+import { TableViewRecordCreateRow } from '@colanode/ui/components/databases/tables/table-view-record-create-row';
 import { TableViewRow } from '@colanode/ui/components/databases/tables/table-view-row';
 import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import { useDatabase } from '@colanode/ui/contexts/database';
@@ -15,16 +15,90 @@ import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useOrderedRecordsQuery } from '@colanode/ui/hooks/use-ordered-records-query';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
-
-/**
- * How many pages a table reads on its own before it stops and waits. A table
- * that keeps reading while the reader scrolls never arrives anywhere: there
- * is always more under the cursor. After this it asks.
- */
-const AUTO_PAGES_AFTER_FIRST = 3;
+import { cn } from '@colanode/ui/lib/utils';
 
 /** A guard against a query that never reports the end. */
 const READ_ALL_LIMIT = 1000;
+
+/**
+ * What the table has, and how to ask for more.
+ *
+ * It sits outside the frame the table scrolls in, so a wide table cannot
+ * carry it off to the side, and it is drawn above the rows as well as below
+ * them: rows are added above whatever follows them, so anything under a
+ * growing table is pushed down out of reach as fast as it is approached.
+ */
+const TableReadingBar = ({
+  loaded,
+  savedOrder,
+  lookedThrough,
+  hasNextPage,
+  readingAll,
+  busy,
+  onLoadMore,
+  onReadToEnd,
+  onStop,
+  edge,
+}: {
+  loaded: number;
+  savedOrder?: number;
+  lookedThrough?: number;
+  hasNextPage: boolean;
+  readingAll: boolean;
+  busy: boolean;
+  onLoadMore: () => void;
+  onReadToEnd: () => void;
+  onStop: () => void;
+  edge: 'top' | 'bottom';
+}) => (
+  <div
+    role="status"
+    className={cn(
+      'flex flex-wrap items-center gap-2 px-2 py-1.5 text-sm text-muted-foreground',
+      edge === 'top' ? 'border-b' : 'mt-2 border-t'
+    )}
+  >
+    <span>
+      {!hasNextPage
+        ? `End of table · ${loaded} rows`
+        : savedOrder
+          ? // A saved row order carries one entry per record, and an entry
+            // the filters rule out still takes a turn. Say so, or reading on
+            // looks like nothing happening.
+            `${loaded} rows · looked through ${lookedThrough} of ${savedOrder} in the saved order`
+          : `${loaded} rows so far`}
+    </span>
+    {hasNextPage &&
+      (readingAll ? (
+        <button type="button" className="underline" onClick={onStop}>
+          Stop reading
+        </button>
+      ) : (
+        <>
+          {/* Reading again before the page in hand has settled would skip
+              over slots of the saved order. */}
+          <button
+            type="button"
+            className="underline disabled:no-underline disabled:opacity-60"
+            disabled={busy}
+            onClick={onLoadMore}
+          >
+            Load more
+          </button>
+          <button
+            type="button"
+            className="underline disabled:no-underline disabled:opacity-60"
+            disabled={busy}
+            onClick={onReadToEnd}
+          >
+            {savedOrder
+              ? `Read to the end (${savedOrder} in the saved order)`
+              : 'Read to the end'}
+          </button>
+        </>
+      ))}
+  </div>
+);
 
 export const TableViewBody = () => {
   const view = useDatabaseView();
@@ -96,7 +170,6 @@ const ManualTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
   return (
     <SelectableTableBody
       query={query}
-      paginationKey={String(shown)}
       savedOrder={order.length}
       lookedThrough={Math.min(shown, order.length)}
       readAll={
@@ -113,14 +186,12 @@ const ManualTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
 
 const SelectableTableBody = ({
   query,
-  paginationKey,
   savedOrder,
   lookedThrough,
   readAll,
   onReorder,
 }: {
   query: ReturnType<typeof useRecordsQuery>;
-  paginationKey?: string;
   savedOrder?: number;
   lookedThrough?: number;
   readAll?: () => void;
@@ -145,10 +216,8 @@ const SelectableTableBody = ({
     serial: number;
   } | null>(null);
   const anchor = useRef<string | null>(null);
-  const [autoPages, setAutoPages] = useState(0);
   const [readingAll, setReadingAll] = useState(false);
   const [pass, setPass] = useState(0);
-  const waiting = hasNextPage && autoPages >= AUTO_PAGES_AFTER_FIRST;
   // Keeping this in a ref lets the effect below run off the query's state
   // alone. The function itself is made afresh on every render.
   const fetchRef = useRef(fetchNextPage);
@@ -215,145 +284,92 @@ const SelectableTableBody = ({
           )
         }
       />
-      <TableViewHeader
-        showDragHandle={!!onReorder}
-        selection={
-          <Checkbox
-            aria-label="Select loaded rows"
-            checked={
-              records.length > 0 && selectedRecords.length === records.length
-                ? true
-                : selectedRecords.length > 0
-                  ? 'indeterminate'
-                  : false
-            }
-            disabled={records.length === 0}
-            onCheckedChange={(checked) =>
-              setSelected(
-                checked
-                  ? new Set(records.map((record) => record.id))
-                  : new Set()
-              )
-            }
-          />
-        }
-      />
-      <div className="border-t">
-        {isError ? (
-          <p role="alert" className="p-4 text-sm text-muted-foreground">
-            Could not load records.
-          </p>
-        ) : !isReady || (records.length === 0 && hasNextPage) ? (
-          <p role="status" className="p-4 text-sm text-muted-foreground">
-            Loading records…
-          </p>
-        ) : records.length === 0 ? (
-          <TableViewEmptyPlaceholder />
-        ) : null}
-        {records.map((record, index) => (
-          <TableViewRow
-            key={record.id}
-            index={index}
-            record={record}
-            onReorder={onReorder}
-            selectedIds={selected.has(record.id) ? selectedIds : undefined}
-          />
-        ))}
-        <InView
-          // A filtered page can add zero visible rows. Re-observe after
-          // consuming a saved-order page, even if the sentinel never left
-          // the viewport. Wait for the query to settle before observing.
-          key={paginationKey}
-          skip={
-            !isReady ||
-            isError ||
-            !hasNextPage ||
-            isFetchingNextPage ||
-            readingAll ||
-            waiting
-          }
-          rootMargin="200px"
-          onChange={(inView) => {
-            if (
-              inView &&
-              isReady &&
-              !isError &&
-              hasNextPage &&
-              !isFetchingNextPage &&
-              !readingAll &&
-              !waiting
-            ) {
-              setAutoPages((count) => count + 1);
-              fetchNextPage();
-            }
+      {hasNextPage && (
+        <TableReadingBar
+          edge="top"
+          loaded={records.length}
+          savedOrder={savedOrder}
+          lookedThrough={lookedThrough}
+          hasNextPage={hasNextPage}
+          readingAll={readingAll}
+          busy={!isReady || isFetchingNextPage}
+          onLoadMore={fetchNextPage}
+          onReadToEnd={() => {
+            // A saved order can be jumped in one step, since its length is
+            // known. Anything after it is read page by page like any other.
+            readAll?.();
+            setReadingAll(true);
           }}
-        ></InView>
-        {/* A page that adds no rows is the moment this matters most, so it
-            shows while a saved order is still being looked through too.
-            It does not wait for the query to call itself ready: rows are on
-            screen, and the controls below are the only way to go on. A table
-            that stops with nothing under it cannot be asked for more. */}
-        {!isError && (records.length > 0 || !!savedOrder) && (
-          <div
-            role="status"
-            className="flex flex-wrap items-center justify-center gap-2 border-t p-3 text-sm text-muted-foreground"
-          >
-            {hasNextPage ? (
-              <>
-                <span>
-                  {/* A saved row order carries one entry per record, and an
-                      entry the filters rule out still takes a turn. Say so,
-                      or reading on looks like nothing happening. */}
-                  {savedOrder
-                    ? `${records.length} rows · looked through ${lookedThrough} of ${savedOrder} in the saved order`
-                    : `${records.length} rows so far`}
-                </span>
-                {readingAll ? (
-                  <button
-                    type="button"
-                    className="underline"
-                    onClick={() => setReadingAll(false)}
-                  >
-                    Stop reading
-                  </button>
-                ) : (
-                  <>
-                    {waiting && (
-                      <button
-                        type="button"
-                        className="underline"
-                        onClick={() => {
-                          setAutoPages(0);
-                          fetchNextPage();
-                        }}
-                      >
-                        Load more
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="underline"
-                      onClick={() => {
-                        // A saved order can be jumped in one step, since its
-                        // length is known. Anything after it is read page by
-                        // page like any other table.
-                        readAll?.();
-                        setReadingAll(true);
-                      }}
-                    >
-                      {savedOrder
-                        ? `Read to the end (${savedOrder} in the saved order)`
-                        : 'Read to the end'}
-                    </button>
-                  </>
-                )}
-              </>
-            ) : (
-              <span>{`End of table · ${records.length} rows`}</span>
-            )}
-          </div>
-        )}
+          onStop={() => setReadingAll(false)}
+        />
+      )}
+      <div className="mt-2 w-full min-w-full max-w-full overflow-auto pr-5">
+        <TableViewHeader
+          showDragHandle={!!onReorder}
+          selection={
+            <Checkbox
+              aria-label="Select loaded rows"
+              checked={
+                records.length > 0 && selectedRecords.length === records.length
+                  ? true
+                  : selectedRecords.length > 0
+                    ? 'indeterminate'
+                    : false
+              }
+              disabled={records.length === 0}
+              onCheckedChange={(checked) =>
+                setSelected(
+                  checked
+                    ? new Set(records.map((record) => record.id))
+                    : new Set()
+                )
+              }
+            />
+          }
+        />
+        <div className="border-t">
+          {isError ? (
+            <p role="alert" className="p-4 text-sm text-muted-foreground">
+              Could not load records.
+            </p>
+          ) : !isReady || (records.length === 0 && hasNextPage) ? (
+            <p role="status" className="p-4 text-sm text-muted-foreground">
+              Loading records…
+            </p>
+          ) : records.length === 0 ? (
+            <TableViewEmptyPlaceholder />
+          ) : null}
+          {records.map((record, index) => (
+            <TableViewRow
+              key={record.id}
+              index={index}
+              record={record}
+              onReorder={onReorder}
+              selectedIds={selected.has(record.id) ? selectedIds : undefined}
+            />
+          ))}
+        </div>
+        <TableViewRecordCreateRow />
       </div>
+      {/* Reading further is always a choice made here. The table reads the
+          page it was asked for and then holds still. */}
+      {!isError && (records.length > 0 || !!savedOrder) && (
+        <TableReadingBar
+          edge="bottom"
+          loaded={records.length}
+          savedOrder={savedOrder}
+          lookedThrough={lookedThrough}
+          hasNextPage={hasNextPage}
+          readingAll={readingAll}
+          busy={!isReady || isFetchingNextPage}
+          onLoadMore={fetchNextPage}
+          onReadToEnd={() => {
+            readAll?.();
+            setReadingAll(true);
+          }}
+          onStop={() => setReadingAll(false)}
+        />
+      )}
     </TableSelectionContext.Provider>
   );
 };
