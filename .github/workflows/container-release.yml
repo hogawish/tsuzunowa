@@ -75,7 +75,10 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: ${{ steps.source.outputs.prefix }}-server:ci-${{ steps.source.outputs.commit }}
-          build-args: SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+            TSUZUNOWA_BUILD_VERSION=${{ steps.source.outputs.version }}
+            TSUZUNOWA_BUILD_SHA=${{ steps.source.outputs.commit }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
@@ -95,7 +98,10 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: ${{ steps.source.outputs.prefix }}-web:ci-${{ steps.source.outputs.commit }}
-          build-args: SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+            TSUZUNOWA_BUILD_VERSION=${{ steps.source.outputs.version }}
+            TSUZUNOWA_BUILD_SHA=${{ steps.source.outputs.commit }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
@@ -150,12 +156,16 @@ jobs:
         run: docker compose -f hosting/docker/release.yaml -f hosting/docker/ci-smoke.yaml up -d --wait --wait-timeout 180
 
       - name: Verify API non-root, storage, native image processing and HTTP
-        run: docker compose -f hosting/docker/release.yaml -f hosting/docker/ci-smoke.yaml exec -T server node --input-type=module < hosting/docker/runtime-smoke.mjs
+        env:
+          EXPECTED_BUILD_VERSION: ${{ steps.source.outputs.version }}
+          EXPECTED_BUILD_SHA: ${{ steps.source.outputs.commit }}
+        run: docker compose -f hosting/docker/release.yaml -f hosting/docker/ci-smoke.yaml exec -T -e EXPECTED_BUILD_VERSION -e EXPECTED_BUILD_SHA server node --input-type=module < hosting/docker/runtime-smoke.mjs
 
       - name: Verify Web non-root and HTTP behavior
         run: |
           test "$(docker compose -f hosting/docker/release.yaml -f hosting/docker/ci-smoke.yaml exec -T web id -u)" != 0
           node hosting/docker/web-smoke.mjs
+          docker compose -f hosting/docker/release.yaml -f hosting/docker/ci-smoke.yaml exec -T web sh -c 'grep -rlF -- "$1" /usr/share/nginx/html/assets >/dev/null && grep -rlF -- "$2" /usr/share/nginx/html/assets >/dev/null' sh "${{ steps.source.outputs.version }}" "${{ steps.source.outputs.commit }}"
 
       - name: Log in to GHCR after checks pass
         if: steps.source.outputs.publish == 'true'
@@ -185,7 +195,10 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: ${{ steps.source.outputs.prefix }}-server:${{ steps.source.outputs.version }}
-          build-args: SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+            TSUZUNOWA_BUILD_VERSION=${{ steps.source.outputs.version }}
+            TSUZUNOWA_BUILD_SHA=${{ steps.source.outputs.commit }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
@@ -207,7 +220,10 @@ jobs:
           platforms: linux/amd64
           push: true
           tags: ${{ steps.source.outputs.prefix }}-web:${{ steps.source.outputs.version }}
-          build-args: SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+            TSUZUNOWA_BUILD_VERSION=${{ steps.source.outputs.version }}
+            TSUZUNOWA_BUILD_SHA=${{ steps.source.outputs.commit }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.source.outputs.commit }}

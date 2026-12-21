@@ -33,7 +33,10 @@ COPY ../../tsconfig.base.json ./
 
 # Build packages
 ARG VITE_WORKSPACE_READ_MODE
-RUN npm run build -w @colanode/core && \
+ARG TSUZUNOWA_BUILD_VERSION=local
+ARG TSUZUNOWA_BUILD_SHA=local
+RUN node scripts/stamp-build.mjs && \
+    npm run build -w @colanode/core && \
     npm run build -w @colanode/crdt && \
     npm run build -w @colanode/client && \
     npm run build -w @colanode/ui && \

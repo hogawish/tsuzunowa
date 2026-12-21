@@ -1,7 +1,7 @@
 import semver from 'semver';
 
 export const isServerOutdated = (version: string) => {
-  if (version === 'local') {
+  if (version === 'local' || /^ci-[a-f0-9]{40}$/.test(version)) {
     return false;
   }
 
