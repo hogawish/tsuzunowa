@@ -25,6 +25,7 @@ describe('Service Worker', () => {
   let mockFetch: ReturnType<typeof vi.fn>;
   let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
   let installHandler: ((event: ExtendableEvent) => void) | null = null;
+  let messageHandler: ((event: ExtendableMessageEvent) => void) | null = null;
 
   const importWorker = async () => {
     vi.resetModules();
@@ -33,6 +34,7 @@ describe('Service Worker', () => {
 
   beforeEach(async () => {
     installHandler = null;
+    messageHandler = null;
     mockRoot = new MockFileSystemDirectoryHandle('root');
     const mockGetDirectory = vi.fn().mockResolvedValue(mockRoot);
     vi.stubGlobal('navigator', {
@@ -56,6 +58,9 @@ describe('Service Worker', () => {
       addEventListener: vi.fn((type, handler) => {
         if (type === 'install') {
           installHandler = handler as (event: ExtendableEvent) => void;
+        }
+        if (type === 'message') {
+          messageHandler = handler as (event: ExtendableMessageEvent) => void;
         }
       }),
       skipWaiting: vi.fn().mockResolvedValue(undefined),
@@ -126,7 +131,7 @@ describe('Service Worker', () => {
     expect(iconsExist).toBe(true);
   });
 
-  it('registers an install handler that runs downloadDbs and skipWaiting', async () => {
+  it('downloads the databases on install without letting itself in', async () => {
     const mockEmojiData = new Uint8Array([1, 2, 3]);
     const mockIconData = new Uint8Array([4, 5, 6]);
 
@@ -163,10 +168,35 @@ describe('Service Worker', () => {
     const worker = globalThis.self as unknown as {
       skipWaiting: ReturnType<typeof vi.fn>;
     };
-    expect(worker.skipWaiting).toHaveBeenCalledTimes(1);
+    // Letting itself in here would reload every open tab without asking.
+    expect(worker.skipWaiting).not.toHaveBeenCalled();
     const emojisExist = await fs.exists(path.emojisDatabase);
     const iconsExist = await fs.exists(path.iconsDatabase);
     expect(emojisExist).toBe(true);
     expect(iconsExist).toBe(true);
+  });
+
+  it('lets a waiting version in once a tab asks for it', async () => {
+    await importWorker();
+    expect(messageHandler).toBeTruthy();
+    messageHandler?.({
+      data: { type: 'SKIP_WAITING' },
+    } as unknown as ExtendableMessageEvent);
+    const worker = globalThis.self as unknown as {
+      skipWaiting: ReturnType<typeof vi.fn>;
+    };
+    expect(worker.skipWaiting).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a message that does not ask for the new version', async () => {
+    await importWorker();
+    messageHandler?.({
+      data: { type: 'SOMETHING_ELSE' },
+    } as unknown as ExtendableMessageEvent);
+    messageHandler?.({} as unknown as ExtendableMessageEvent);
+    const worker = globalThis.self as unknown as {
+      skipWaiting: ReturnType<typeof vi.fn>;
+    };
+    expect(worker.skipWaiting).not.toHaveBeenCalled();
   });
 });

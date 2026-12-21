@@ -75,8 +75,16 @@ export const downloadIcons = async () => {
   }
 };
 
+// Taking over on our own would reload every open tab without asking, and a
+// reload throws away whatever has been typed but not sent yet. Wait here
+// until a tab says its reader agreed, and keep serving the version they are
+// already running until then.
+self.addEventListener('message', (event: ExtendableMessageEvent) => {
+  if (event.data?.type === 'SKIP_WAITING') void self.skipWaiting();
+});
+
 self.addEventListener('install', (event: ExtendableEvent) => {
-  event.waitUntil(Promise.all([downloadDbs(), self.skipWaiting()]));
+  event.waitUntil(downloadDbs());
 });
 
 self.addEventListener('activate', (event: ExtendableEvent) => {
