@@ -1,6 +1,7 @@
 import { BasicIndex, createCollection } from '@tanstack/react-db';
 
 import { Workspace } from '@colanode/client/types';
+import { startInitialLoad } from '@colanode/ui/collections/initial-load';
 
 export const createWorkspacesCollection = () => {
   return createCollection<Workspace, string>({
@@ -15,7 +16,6 @@ export const createWorkspacesCollection = () => {
         // event was never published. Also preserve events that arrive while
         // the initial query is in flight.
         let ready = false;
-        let active = true;
         const pending = new Map<string, Workspace | undefined>();
         const subscriptionId = window.eventBus.subscribe((event) => {
           if (
@@ -41,10 +41,10 @@ export const createWorkspacesCollection = () => {
           commit();
         });
 
-        window.colanode
-          .executeQuery({ type: 'workspace.list' })
-          .then((items) => {
-            if (!active) return;
+        const load = startInitialLoad({
+          subject: 'your workspaces',
+          read: () => window.colanode.executeQuery({ type: 'workspace.list' }),
+          apply: (items) => {
             const current = new Map(items.map((item) => [item.userId, item]));
             for (const [key, item] of pending) {
               if (item) current.set(key, item);
@@ -57,12 +57,13 @@ export const createWorkspacesCollection = () => {
             }
             commit();
             ready = true;
-            markReady();
-          });
+          },
+          markReady,
+        });
 
         return {
           cleanup: () => {
-            active = false;
+            load.cancel();
             window.eventBus.unsubscribe(subscriptionId);
           },
         };

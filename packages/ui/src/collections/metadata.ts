@@ -1,6 +1,7 @@
 import { BasicIndex, createCollection } from '@tanstack/react-db';
 
 import { Metadata } from '@colanode/client/types';
+import { startInitialLoad } from '@colanode/ui/collections/initial-load';
 
 export const buildMetadataKey = (namespace: string, key: string) => {
   return `${namespace}.${key}`;
@@ -15,11 +16,10 @@ export const createMetadataCollection = () => {
     autoIndex: 'eager',
     sync: {
       sync({ begin, write, commit, markReady, collection }) {
-        window.colanode
-          .executeQuery({
-            type: 'metadata.list',
-          })
-          .then((metadata) => {
+        const load = startInitialLoad({
+          subject: 'your settings',
+          read: () => window.colanode.executeQuery({ type: 'metadata.list' }),
+          apply: (metadata) => {
             begin();
 
             for (const item of metadata) {
@@ -27,8 +27,9 @@ export const createMetadataCollection = () => {
             }
 
             commit();
-            markReady();
-          });
+          },
+          markReady,
+        });
 
         const subscriptionId = window.eventBus.subscribe((event) => {
           if (event.type === 'metadata.updated') {
@@ -56,6 +57,7 @@ export const createMetadataCollection = () => {
 
         return {
           cleanup: () => {
+            load.cancel();
             window.eventBus.unsubscribe(subscriptionId);
           },
         };

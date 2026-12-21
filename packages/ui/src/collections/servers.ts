@@ -1,6 +1,7 @@
 import { BasicIndex, createCollection } from '@tanstack/react-db';
 
 import { Server } from '@colanode/client/types';
+import { startInitialLoad } from '@colanode/ui/collections/initial-load';
 
 export const createServersCollection = () => {
   return createCollection<Server, string>({
@@ -11,11 +12,10 @@ export const createServersCollection = () => {
     autoIndex: 'eager',
     sync: {
       sync({ begin, write, commit, markReady }) {
-        window.colanode
-          .executeQuery({
-            type: 'server.list',
-          })
-          .then((servers) => {
+        const load = startInitialLoad({
+          subject: 'your servers',
+          read: () => window.colanode.executeQuery({ type: 'server.list' }),
+          apply: (servers) => {
             begin();
 
             for (const server of servers) {
@@ -23,8 +23,9 @@ export const createServersCollection = () => {
             }
 
             commit();
-            markReady();
-          });
+          },
+          markReady,
+        });
 
         const subscriptionId = window.eventBus.subscribe((event) => {
           if (event.type === 'server.created') {
@@ -44,6 +45,7 @@ export const createServersCollection = () => {
 
         return {
           cleanup: () => {
+            load.cancel();
             window.eventBus.unsubscribe(subscriptionId);
           },
         };

@@ -1,6 +1,7 @@
 import { BasicIndex, createCollection } from '@tanstack/react-db';
 
 import { Tab } from '@colanode/client/types';
+import { startInitialLoad } from '@colanode/ui/collections/initial-load';
 
 export const createTabsCollection = () => {
   return createCollection<Tab, string>({
@@ -11,11 +12,10 @@ export const createTabsCollection = () => {
     autoIndex: 'eager',
     sync: {
       sync({ begin, write, commit, markReady }) {
-        window.colanode
-          .executeQuery({
-            type: 'tabs.list',
-          })
-          .then((tabs) => {
+        const load = startInitialLoad({
+          subject: 'your open tabs',
+          read: () => window.colanode.executeQuery({ type: 'tabs.list' }),
+          apply: (tabs) => {
             begin();
 
             for (const tab of tabs) {
@@ -23,8 +23,9 @@ export const createTabsCollection = () => {
             }
 
             commit();
-            markReady();
-          });
+          },
+          markReady,
+        });
 
         const subscriptionId = window.eventBus.subscribe((event) => {
           if (event.type === 'tab.created') {
@@ -44,6 +45,7 @@ export const createTabsCollection = () => {
 
         return {
           cleanup: () => {
+            load.cancel();
             window.eventBus.unsubscribe(subscriptionId);
           },
         };

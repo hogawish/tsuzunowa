@@ -1,6 +1,7 @@
 import { BasicIndex, createCollection } from '@tanstack/react-db';
 
 import { TempFile } from '@colanode/client/types';
+import { startInitialLoad } from '@colanode/ui/collections/initial-load';
 
 export const createTempFilesCollection = () => {
   return createCollection<TempFile, string>({
@@ -11,11 +12,10 @@ export const createTempFilesCollection = () => {
     autoIndex: 'eager',
     sync: {
       sync({ begin, write, commit, markReady }) {
-        window.colanode
-          .executeQuery({
-            type: 'temp.file.list',
-          })
-          .then((tempFiles) => {
+        const load = startInitialLoad({
+          subject: 'temporary files',
+          read: () => window.colanode.executeQuery({ type: 'temp.file.list' }),
+          apply: (tempFiles) => {
             begin();
 
             for (const tempFile of tempFiles) {
@@ -23,8 +23,9 @@ export const createTempFilesCollection = () => {
             }
 
             commit();
-            markReady();
-          });
+          },
+          markReady,
+        });
 
         const subscriptionId = window.eventBus.subscribe((event) => {
           if (event.type === 'temp.file.created') {
@@ -40,6 +41,7 @@ export const createTempFilesCollection = () => {
 
         return {
           cleanup: () => {
+            load.cancel();
             window.eventBus.unsubscribe(subscriptionId);
           },
         };
