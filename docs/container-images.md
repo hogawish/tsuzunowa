@@ -86,6 +86,20 @@ Linux capabilities, and prevents privilege escalation. Base images and the
 sample database/cache images are pinned by digest. Build tooling stays out
 of the API's final runtime stage.
 
+The Web app's information screen and startup console, and the API's
+`/config` response, report the build version and full source commit. Release
+builds derive these from the immutable release checkout. For a source build
+of a clean checkout, pass both build arguments to each Dockerfile:
+
+```sh
+sha=$(git rev-parse HEAD)
+docker build -f apps/server/Dockerfile --build-arg TSUZUNOWA_BUILD_VERSION=ci-$sha --build-arg TSUZUNOWA_BUILD_SHA=$sha -t tsuzunowa-server:source .
+docker build -f apps/web/Dockerfile --build-arg TSUZUNOWA_BUILD_VERSION=ci-$sha --build-arg TSUZUNOWA_BUILD_SHA=$sha -t tsuzunowa-web:source .
+```
+
+Unstamped builds report `local`. An untagged source build reports
+`ci-<sha>` and the exact SHA.
+
 Published images include OCI source/revision/version labels, BuildKit
 provenance and SBOM attestations. Inspect them with:
 

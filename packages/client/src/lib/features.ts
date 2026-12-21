@@ -8,7 +8,7 @@ export const isFeatureSupported = (
   feature: FeatureKey,
   version: string
 ): boolean => {
-  if (version === 'local') {
+  if (version === 'local' || /^ci-[a-f0-9]{40}$/.test(version)) {
     return true;
   }
 

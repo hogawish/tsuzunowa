@@ -19,7 +19,11 @@ const resized = await sharp(image).resize(32).jpeg().toBuffer();
 assert.equal((await sharp(resized).metadata()).width, 32);
 const response = await fetch('http://127.0.0.1:3000/config');
 assert.equal(response.status, 200);
-await response.json();
+const metadata = await response.json();
+if (process.env.EXPECTED_BUILD_VERSION) {
+  assert.equal(metadata.version, process.env.EXPECTED_BUILD_VERSION);
+  assert.equal(metadata.sha, process.env.EXPECTED_BUILD_SHA);
+}
 console.log(
   JSON.stringify({
     nonRoot: true,

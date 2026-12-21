@@ -48,6 +48,9 @@ jobs:
       - name: Test workspace invites
         run: npm run test:invite -w @colanode/scripts
 
+      - name: Test source build metadata
+        run: node --test scripts/stamp-build.test.mjs
+
       - name: Test shared Notion sync and read adapter
         run: node --test packages/notion-migration/test/*.test.mjs
 
@@ -81,7 +84,10 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: tsuzunowa-pr-server:ci-${{ github.sha }}
-          build-args: SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+            TSUZUNOWA_BUILD_VERSION=${{ format('ci-{0}', github.sha) }}
+            TSUZUNOWA_BUILD_SHA=${{ github.sha }}
           cache-from: type=gha,scope=server
 
       - name: Build production Web container
@@ -92,5 +98,15 @@ jobs:
           platforms: linux/amd64
           load: true
           tags: tsuzunowa-pr-web:ci-${{ github.sha }}
-          build-args: SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.source.outputs.epoch }}
+            TSUZUNOWA_BUILD_VERSION=${{ format('ci-{0}', github.sha) }}
+            TSUZUNOWA_BUILD_SHA=${{ github.sha }}
           cache-from: type=gha,scope=web
+
+      - name: Verify version and SHA in production artifacts
+        env:
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          docker run --rm --entrypoint sh "tsuzunowa-pr-server:ci-$SOURCE_SHA" -c 'grep -qF -- "$1" /app/apps/server/dist/index.js && grep -qF -- "$2" /app/apps/server/dist/index.js' sh "ci-$SOURCE_SHA" "$SOURCE_SHA"
+          docker run --rm --entrypoint sh "tsuzunowa-pr-web:ci-$SOURCE_SHA" -c 'grep -rlF -- "$1" /usr/share/nginx/html/assets >/dev/null && grep -rlF -- "$2" /usr/share/nginx/html/assets >/dev/null' sh "ci-$SOURCE_SHA" "$SOURCE_SHA"

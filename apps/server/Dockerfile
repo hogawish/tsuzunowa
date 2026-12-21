@@ -25,7 +25,10 @@ COPY ../../apps/server apps/server
 COPY ../../tsconfig.base.json ./
 
 # Build packages
-RUN npm run build -w @colanode/core && \
+ARG TSUZUNOWA_BUILD_VERSION=local
+ARG TSUZUNOWA_BUILD_SHA=local
+RUN node scripts/stamp-build.mjs && \
+    npm run build -w @colanode/core && \
     npm run build -w @colanode/crdt && \
     npm run build -w @colanode/server && \
     npm prune --omit=dev --ignore-scripts
