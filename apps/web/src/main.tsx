@@ -78,7 +78,8 @@ const initializeApp = async () => {
                 'Reconnecting to the local database…'
               ) : (
                 <>
-                  Local database unavailable.
+                  Local database unavailable. If another tab is unresponsive,
+                  close it and try again.
                   <button
                     type="button"
                     className="ml-2 underline"
