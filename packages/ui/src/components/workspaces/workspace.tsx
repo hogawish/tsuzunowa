@@ -133,7 +133,7 @@ const SignedInWorkspace = ({
           collections: collections.workspace(userId),
         }}
       >
-        {!readOnDemand && <WorkspaceLocationTracker />}
+        <WorkspaceLocationTracker />
         <PageLinkPreferenceProvider>
           <WorkspaceLayout />
         </PageLinkPreferenceProvider>

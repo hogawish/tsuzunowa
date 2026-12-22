@@ -26,6 +26,17 @@ const upsertMetadata = (namespace: string, key: string, value: unknown) => {
 };
 
 export const WorkspaceLocationTracker = () => {
+  const workspace = useWorkspace();
+
+  useEffect(() => {
+    upsertMetadata('app', 'workspace', workspace.userId);
+    upsertMetadata(workspace.accountId, 'workspace', workspace.userId);
+  }, [workspace.userId, workspace.accountId]);
+
+  return workspace.readOnDemand ? null : <WorkspacePageLocationTracker />;
+};
+
+const WorkspacePageLocationTracker = () => {
   const router = useRouter();
   const workspace = useWorkspace();
   const nodeId = useRouterState({
@@ -80,11 +91,6 @@ export const WorkspaceLocationTracker = () => {
       upsertMetadata(workspace.userId, 'location', location);
     });
   }, [workspace.userId, router]);
-
-  useEffect(() => {
-    upsertMetadata('app', 'workspace', workspace.userId);
-    upsertMetadata(workspace.accountId, 'workspace', workspace.userId);
-  }, [workspace.userId, workspace.accountId]);
 
   return null;
 };
