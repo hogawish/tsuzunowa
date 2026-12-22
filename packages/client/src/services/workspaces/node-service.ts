@@ -1,8 +1,11 @@
+import { type Transaction } from 'kysely';
+
 import {
   CreateNodeReference,
   SelectNode,
   SelectNodeReference,
   SelectNodeState,
+  WorkspaceDatabaseSchema,
 } from '@colanode/client/databases/workspace';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import {
@@ -20,6 +23,7 @@ import { WorkspaceService } from '@colanode/client/services/workspaces/workspace
 import { DownloadStatus, LocalNode } from '@colanode/client/types';
 import {
   generateId,
+  getIdType,
   IdType,
   createDebugger,
   NodeAttributes,
@@ -42,6 +46,13 @@ import {
 import { decodeState, encodeState, YDoc } from '@colanode/crdt';
 
 const UPDATE_RETRIES_LIMIT = 20;
+const MAX_CREATE_BATCH = 16;
+const MAX_CREATE_BATCH_BYTES = 256 * 1024;
+
+type CreatedServerNode = {
+  createdNode: SelectNode;
+  createdNodeReferences: SelectNodeReference[];
+};
 
 export type CreateNodeInput = {
   id: string;
@@ -1042,7 +1053,117 @@ export class NodeService {
   ): Promise<boolean> {
     const ydoc = new YDoc(update.data);
     const attributes = ydoc.getObject<NodeAttributes>();
+    const created = await this.workspace.database
+      .transaction()
+      .execute((trx) =>
+        this.writeServerNodeCreation(trx, update, ydoc, attributes)
+      );
+    this.publishServerNodeCreation(created);
+    await this.workspace.nodeCounters.checkCountersForCreatedNode(
+      created.createdNode,
+      created.createdNodeReferences
+    );
+    return true;
+  }
 
+  /**
+   * Commits a bounded prefix of fresh non-message nodes. Existing nodes,
+   * local deletions and messages keep their ordinary single-update path.
+   * A failed transaction leaves the cursor untouched and lets that path
+   * retry the first item, preserving progress through a failing batch.
+   */
+  public async trySyncServerNodeCreateBatch(
+    updates: SyncNodeUpdateData[],
+    canContinue: () => boolean
+  ): Promise<number> {
+    const candidates: SyncNodeUpdateData[] = [];
+    const ids = new Set<string>();
+    let bytes = 0;
+    for (const update of updates.slice(0, MAX_CREATE_BATCH)) {
+      bytes += update.data.length;
+      if (
+        bytes > MAX_CREATE_BATCH_BYTES ||
+        ids.has(update.nodeId) ||
+        getIdType(update.nodeId) === IdType.Message
+      )
+        break;
+      ids.add(update.nodeId);
+      candidates.push(update);
+    }
+    if (candidates.length < 2 || !canContinue()) return 0;
+
+    let created: CreatedServerNode[];
+    try {
+      const existing = await this.workspace.database
+        .selectFrom('nodes')
+        .select('id')
+        .where('id', 'in', [...ids])
+        .execute();
+      const existingIds = new Set(existing.map((node) => node.id));
+      const firstExisting = candidates.findIndex((update) =>
+        existingIds.has(update.nodeId)
+      );
+      if (firstExisting !== -1) candidates.splice(firstExisting);
+      if (candidates.length < 2 || !canContinue()) return 0;
+
+      created = await this.workspace.database
+        .transaction()
+        .execute(async (trx) => {
+          const candidateIds = candidates.map((update) => update.nodeId);
+          // Recheck under the write connection: a local edit or deletion can
+          // have arrived while the batch was waiting for its turn.
+          const present = await trx
+            .selectFrom('nodes')
+            .select('id')
+            .where('id', 'in', candidateIds)
+            .executeTakeFirst();
+          const deleted = await trx
+            .selectFrom('tombstones')
+            .select('id')
+            .where('id', 'in', candidateIds)
+            .executeTakeFirst();
+          if (present || deleted || !canContinue()) return [];
+
+          const result: CreatedServerNode[] = [];
+          for (const update of candidates) {
+            if (!canContinue())
+              throw new Error('Synchronization scope changed.');
+            const ydoc = new YDoc(update.data);
+            const attributes = ydoc.getObject<NodeAttributes>();
+            if (attributes.type === 'message')
+              throw new Error('Message requires ordinary synchronization.');
+            result.push(
+              await this.writeServerNodeCreation(trx, update, ydoc, attributes)
+            );
+          }
+          if (!canContinue()) throw new Error('Synchronization scope changed.');
+          return result;
+        });
+    } catch (error) {
+      debug(`Batch creation failed; using ordinary synchronization: ${error}`);
+      return 0;
+    }
+
+    // A committed batch is durable before subscribers see any of its nodes.
+    // One subscriber failure must not hide the remaining committed events.
+    for (const node of created) {
+      try {
+        this.publishServerNodeCreation(node);
+      } catch (error) {
+        debug(
+          `Failed to publish created node ${node.createdNode.id}: ${error}`
+        );
+      }
+    }
+    return created.length;
+  }
+
+  private async writeServerNodeCreation(
+    trx: Transaction<WorkspaceDatabaseSchema>,
+    update: SyncNodeUpdateData,
+    ydoc: YDoc,
+    attributes: NodeAttributes
+  ): Promise<CreatedServerNode> {
     const model = getNodeModel(attributes.type);
     const nodeText = model.extractText(update.nodeId, attributes);
     const mentions = model.extractMentions(update.nodeId, attributes);
@@ -1055,71 +1176,67 @@ export class NodeService {
       created_by: update.createdBy,
     }));
 
-    const { createdNode, createdNodeReferences } = await this.workspace.database
-      .transaction()
-      .execute(async (trx) => {
-        const createdNode = await trx
-          .insertInto('nodes')
-          .returningAll()
-          .values({
-            id: update.nodeId,
-            root_id: update.rootId,
-            attributes: JSON.stringify(attributes),
-            created_at: update.createdAt,
-            created_by: update.createdBy,
-            local_revision: '0',
-            server_revision: update.revision,
-            has_document:
-              update.hasDocument == null ? null : Number(update.hasDocument),
-          })
-          .executeTakeFirst();
-
-        if (!createdNode) {
-          throw new Error('Failed to create node');
-        }
-
-        if (!this.workspace.fetchesNodeStates) {
-          // This server cannot hand a state back on request, so the only copy
-          // is the one kept here. Keep it, exactly as before this change.
-          await trx
-            .insertInto('node_states')
-            .values({
-              id: update.nodeId,
-              revision: update.revision,
-              state: ydoc.getState(),
-            })
-            .onConflict((cb) => cb.doNothing())
-            .execute();
-        }
-
-        if (nodeText) {
-          await trx
-            .insertInto('node_texts')
-            .values({
-              id: update.nodeId,
-              name: nodeText.name,
-              attributes: nodeText.attributes,
-            })
-            .execute();
-        }
-
-        let createdNodeReferences: SelectNodeReference[] = [];
-        if (nodeReferencesToCreate.length > 0) {
-          createdNodeReferences = await trx
-            .insertInto('node_references')
-            .values(nodeReferencesToCreate)
-            .returningAll()
-            .execute();
-        }
-
-        return { createdNode, createdNodeReferences };
-      });
+    const createdNode = await trx
+      .insertInto('nodes')
+      .returningAll()
+      .values({
+        id: update.nodeId,
+        root_id: update.rootId,
+        attributes: JSON.stringify(attributes),
+        created_at: update.createdAt,
+        created_by: update.createdBy,
+        local_revision: '0',
+        server_revision: update.revision,
+        has_document:
+          update.hasDocument == null ? null : Number(update.hasDocument),
+      })
+      .executeTakeFirst();
 
     if (!createdNode) {
-      debug(`Failed to create node ${update.nodeId}`);
-      return false;
+      throw new Error('Failed to create node');
     }
 
+    if (!this.workspace.fetchesNodeStates) {
+      // This server cannot hand a state back on request, so the only copy
+      // is the one kept here. Keep it, exactly as before this change.
+      await trx
+        .insertInto('node_states')
+        .values({
+          id: update.nodeId,
+          revision: update.revision,
+          state: ydoc.getState(),
+        })
+        .onConflict((cb) => cb.doNothing())
+        .execute();
+    }
+
+    if (nodeText) {
+      await trx
+        .insertInto('node_texts')
+        .values({
+          id: update.nodeId,
+          name: nodeText.name,
+          attributes: nodeText.attributes,
+        })
+        .execute();
+    }
+
+    let createdNodeReferences: SelectNodeReference[] = [];
+    if (nodeReferencesToCreate.length > 0) {
+      createdNodeReferences = await trx
+        .insertInto('node_references')
+        .values(nodeReferencesToCreate)
+        .returningAll()
+        .execute();
+    }
+
+    return { createdNode, createdNodeReferences };
+  }
+
+  private publishServerNodeCreation({
+    createdNode,
+    createdNodeReferences,
+  }: CreatedServerNode): void {
     debug(`Created node ${createdNode.id} with type ${createdNode.type}`);
 
     eventBus.publish({
@@ -1143,13 +1260,6 @@ export class NodeService {
         nodeReference: mapNodeReference(createdNodeReference),
       });
     }
-
-    await this.workspace.nodeCounters.checkCountersForCreatedNode(
-      createdNode,
-      createdNodeReferences
-    );
-
-    return true;
   }
 
   private async tryUpdateServerNode(
