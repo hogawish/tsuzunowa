@@ -41,7 +41,7 @@ export const ViewFilterAddPopover = ({
     (filter) => filter.type === 'field' && filter.fieldId === SpecialId.Name
   );
 
-  if (fieldsWithoutFilters.length === 0) {
+  if (fieldsWithoutFilters.length === 0 && isFilteredByName) {
     return null;
   }
 

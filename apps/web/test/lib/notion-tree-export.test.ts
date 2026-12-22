@@ -77,6 +77,7 @@ it('exports the real hierarchy, all paginated database records, body images and 
     type: 'file',
     parentId: 'grandchild',
     index: 'a1',
+    attrs: { imageAlign: 'right', imageWidth: '240px' },
   };
   db.fields = {
     status: {
@@ -143,6 +144,9 @@ it('exports the real hierarchy, all paginated database records, body images and 
   expect(grandchildHtml.querySelector('img')?.getAttribute('src')).toBe(
     'assets/grandchild-file-001-image.png'
   );
+  const image = grandchildHtml.querySelector('img');
+  expect(image?.dataset.imageAlign).toBe('right');
+  expect(image?.style.width).toBe('240px');
   expect(names.every((name) => !name.split('/').includes('..'))).toBe(true);
 }, 20000);
 

@@ -139,3 +139,33 @@ it('preserves unicode, percent signs and hashes in names without breaking relati
   expect(plan.attachments[0]?.name).toBe('会議 #1%.mp4');
   expect(strFromU8(plan.files[plan.attachments[0]!.path]!)).toBe('video');
 });
+
+it('preserves independently sized and aligned image references through media ZIP export and import', async () => {
+  const markers =
+    '<a data-export-attachment-id="one" data-export-attachment-name="one.png" data-export-attachment-subtype="image" data-export-image-align="right" data-export-image-width="240px"></a>' +
+    '<a data-export-attachment-id="two" data-export-attachment-name="two.png" data-export-attachment-subtype="image" data-export-image-align="center" data-export-image-width="50%"></a>';
+  const bytes = await buildNotionMediaPageZip(
+    markers,
+    'Images',
+    async () => new Blob(['original'], { type: 'image/png' })
+  );
+  const plan = previewNotionZip(bytes);
+  expect(plan.items[0]?.body.map((block) => block.attrs)).toEqual([
+    expect.objectContaining({ imageAlign: 'right', imageWidth: '240px' }),
+    expect.objectContaining({ imageAlign: 'center', imageWidth: '50%' }),
+  ]);
+  const imported = previewNotionZip(
+    zipSync({
+      'Page.html': strToU8(
+        '<figure style="width:320px;text-align:center"><a href="a.png"><img src="a.png" style="width:100%"></a></figure><img src="b.png" width="160" align="right"><img src="a.png" style="width:1000%;text-align:unknown">'
+      ),
+      'a.png': strToU8('A'),
+      'b.png': strToU8('B'),
+    })
+  );
+  expect(imported.items[0]?.body.map((block) => block.attrs)).toEqual([
+    expect.objectContaining({ imageAlign: 'center', imageWidth: '320px' }),
+    expect.objectContaining({ imageAlign: 'right', imageWidth: '160px' }),
+    { importAttachmentPath: 'a.png' },
+  ]);
+});

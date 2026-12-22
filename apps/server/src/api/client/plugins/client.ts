@@ -1,7 +1,7 @@
 import { FastifyPluginCallback, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
 
-import { ApiHeader } from '@colanode/core';
+import { ApiHeader, trimString } from '@colanode/core';
 import { ClientContext, ClientType } from '@colanode/server/types/api';
 
 declare module 'fastify' {
@@ -36,8 +36,8 @@ const clientDecoratorCallback: FastifyPluginCallback = (fastify, _, done) => {
 
     request.client = {
       ip,
-      platform: platform || 'unknown',
-      version: version || 'unknown',
+      platform: trimString(platform || 'unknown', 255),
+      version: trimString(version || 'unknown', 255),
       type: (type as ClientType) || 'web',
     };
   });

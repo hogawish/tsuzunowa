@@ -38,7 +38,7 @@ const PageTitle = ({
       aria-label="Page title"
       value={draft ?? page.name}
       readOnly={!canEdit}
-      className="mb-4 h-auto min-w-0 border-none px-1 py-1 font-heading text-2xl font-bold shadow-none focus-visible:ring-0 md:text-4xl"
+      className="page-title mb-4 h-auto min-w-0 border-none px-1 py-1 font-heading text-2xl font-bold shadow-none focus-visible:ring-0 md:text-4xl"
       onChange={(event) => setDraft(event.target.value)}
       onBlur={save}
       onKeyDown={(event) => {

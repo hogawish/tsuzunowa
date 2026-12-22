@@ -6,12 +6,24 @@ import { FilePreview } from '@colanode/ui/components/files/file-preview';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { canPreviewFile } from '@colanode/ui/lib/files';
+import {
+  imageLayoutStyle,
+  type ImageAlignment,
+  type ImageBlockLayout,
+} from '@colanode/ui/lib/image-layout';
+import { cn } from '@colanode/ui/lib/utils';
 
 interface FileBlockProps {
   id: string;
+  imageLayout?: ImageBlockLayout;
+  onImageAlignChange?: (alignment: ImageAlignment) => void;
 }
 
-export const FileBlock = ({ id }: FileBlockProps) => {
+export const FileBlock = ({
+  id,
+  imageLayout = {},
+  onImageAlignChange,
+}: FileBlockProps) => {
   const workspace = useWorkspace();
 
   const fileGetQuery = useLiveQuery(
@@ -29,32 +41,72 @@ export const FileBlock = ({ id }: FileBlockProps) => {
 
   const file = fileGetQuery.data as LocalFileNode;
   const canPreview = canPreviewFile(file.subtype);
+  const isImage = file.subtype === 'image';
+  const sized = isImage && !!imageLayout.imageWidth;
 
   return (
-    <Link
-      data-export-image-id={file.subtype === 'image' ? file.id : undefined}
-      data-export-image-name={file.subtype === 'image' ? file.name : undefined}
-      data-export-attachment-id={file.id}
-      data-export-attachment-name={file.name}
-      data-export-attachment-mime={file.mimeType}
-      data-export-attachment-subtype={file.subtype}
-      from="/workspace/$userId/$nodeId"
-      to="modal/$modalNodeId"
-      params={{ modalNodeId: id }}
-    >
-      {canPreview ? (
-        <div className="flex h-72 max-h-72 max-w-lg w-full cursor-pointer overflow-hidden rounded-md p-2 hover:bg-muted/50 items-center justify-center">
-          <FilePreview file={file} />
-        </div>
-      ) : (
-        <div className="flex flex-row gap-4 items-center w-full cursor-pointer overflow-hidden rounded-md p-2 pl-0 hover:bg-accent">
-          <FileIcon mimeType={file.mimeType} className="size-10" />
-          <div className="flex flex-col gap-1">
-            <div className="text-sm font-medium">{file.name}</div>
-            <div className="text-xs text-muted-foreground">{file.mimeType}</div>
-          </div>
+    <>
+      {isImage && onImageAlignChange && (
+        <div
+          contentEditable={false}
+          data-export-exclude
+          className="flex items-center gap-2 text-xs text-muted-foreground"
+        >
+          <label>
+            Image alignment
+            <select
+              aria-label="Image alignment"
+              className="ml-1 rounded border bg-background px-1 py-0.5"
+              value={imageLayout.imageAlign ?? 'left'}
+              onChange={(event) =>
+                onImageAlignChange(event.target.value as ImageAlignment)
+              }
+            >
+              <option value="left">Left</option>
+              <option value="center">Center</option>
+              <option value="right">Right</option>
+            </select>
+          </label>
         </div>
       )}
-    </Link>
+      <Link
+        className={isImage ? 'block' : undefined}
+        data-export-image-id={isImage ? file.id : undefined}
+        data-export-image-name={isImage ? file.name : undefined}
+        data-export-image-align={isImage ? imageLayout.imageAlign : undefined}
+        data-export-image-width={isImage ? imageLayout.imageWidth : undefined}
+        data-export-attachment-id={file.id}
+        data-export-attachment-name={file.name}
+        data-export-attachment-mime={file.mimeType}
+        data-export-attachment-subtype={file.subtype}
+        from="/workspace/$userId/$nodeId"
+        to="modal/$modalNodeId"
+        params={{ modalNodeId: id }}
+      >
+        {canPreview ? (
+          <div
+            className={cn(
+              'flex w-full cursor-pointer overflow-hidden rounded-md hover:bg-muted/50 items-center justify-center',
+              sized
+                ? 'min-h-10 [&_img]:h-auto [&_img]:w-full [&_img]:max-h-none'
+                : 'h-72 max-h-72 max-w-lg p-2'
+            )}
+            style={isImage ? imageLayoutStyle(imageLayout) : undefined}
+          >
+            <FilePreview file={file} />
+          </div>
+        ) : (
+          <div className="flex flex-row gap-4 items-center w-full cursor-pointer overflow-hidden rounded-md p-2 pl-0 hover:bg-accent">
+            <FileIcon mimeType={file.mimeType} className="size-10" />
+            <div className="flex flex-col gap-1">
+              <div className="text-sm font-medium">{file.name}</div>
+              <div className="text-xs text-muted-foreground">
+                {file.mimeType}
+              </div>
+            </div>
+          </div>
+        )}
+      </Link>
+    </>
   );
 };

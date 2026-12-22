@@ -1,4 +1,4 @@
-import { Download, Settings } from 'lucide-react';
+import { FileOutput, Settings } from 'lucide-react';
 import {
   createContext,
   type ReactNode,
@@ -53,7 +53,7 @@ export const PageExportMenuItem = () => {
   if (!controller) return null;
   return (
     <DropdownMenuItem onSelect={() => controller.setOpen(true)}>
-      <Download className="size-4" />
+      <FileOutput className="size-4" />
       Export page
     </DropdownMenuItem>
   );

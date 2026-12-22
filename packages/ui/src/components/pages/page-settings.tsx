@@ -8,7 +8,7 @@ import {
   Settings,
   Share2,
   Trash2,
-  Upload,
+  FileInput,
 } from 'lucide-react';
 import { Fragment, useState } from 'react';
 import { toast } from 'sonner';
@@ -79,7 +79,7 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
             <PageExportMenuItem />
             {canEdit && (
               <DropdownMenuItem onSelect={() => setShowImport(true)}>
-                <Upload className="size-4" /> Import from Notion
+                <FileInput className="size-4" /> Import from Notion
               </DropdownMenuItem>
             )}
             {canEdit && !page.publicationId && (

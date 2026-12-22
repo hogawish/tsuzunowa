@@ -45,6 +45,20 @@ who can work with it.
 **Current development focus: sharing and Notion migration.** We want people to
 collaborate around one original and carry their content to other tools.
 
+## Choose a workspace theme
+
+Open **Settings → App settings → Appearance** and select **Tsuzunowa**
+to try the paper sidebar, navy text and orange accents. Select **Classic**
+to return to the original design. Classic is the default.
+
+The theme applies to all workspaces for the current account on this device.
+System, Light, Dark and the accent color remain app-wide preferences.
+[Preview the Appearance settings](docs/appearance.png).
+
+In the editor, choose **Default** to follow the reader's theme. Choose
+**Black** or **Navy** to keep that text color across themes. In dark mode,
+fixed dark text gets a white backing unless you add a highlight of your own.
+
 ## Sharing without duplicating pages
 
 Workspaces contain Spaces; Spaces organize pages and databases. A page reference

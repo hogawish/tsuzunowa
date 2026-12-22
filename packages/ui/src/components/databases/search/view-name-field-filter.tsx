@@ -51,11 +51,11 @@ export const ViewNameFieldFilter = ({ filter }: ViewNameFieldFilterProps) => {
   return (
     <Popover
       open={view.isFieldFilterOpened(filter.id)}
-      onOpenChange={() => {
-        if (view.isFieldFilterOpened(filter.id)) {
-          view.closeFieldFilter(filter.id);
-        } else {
+      onOpenChange={(open) => {
+        if (open) {
           view.openFieldFilter(filter.id);
+        } else {
+          view.closeFieldFilter(filter.id);
         }
       }}
     >
@@ -114,6 +114,7 @@ export const ViewNameFieldFilter = ({ filter }: ViewNameFieldFilterProps) => {
               const value = e.target.value;
               updateFilter({
                 ...filter,
+                operator: operator.value,
                 value: value,
               });
             }}

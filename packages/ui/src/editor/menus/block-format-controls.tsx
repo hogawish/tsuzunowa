@@ -10,7 +10,8 @@ import {
   setBlockBackground,
   type BlockKind,
 } from '@colanode/ui/lib/block-formatting';
-import { editorColors } from '@colanode/ui/lib/editor';
+import { editorColors, editorTextColors } from '@colanode/ui/lib/editor';
+import { cn } from '@colanode/ui/lib/utils';
 
 export const BlockFormatControls = ({
   editor,
@@ -94,7 +95,7 @@ export const BlockFormatControls = ({
             {mode === 'color' ? 'Text color' : 'Background color'}
           </summary>
           <div className="flex flex-wrap gap-1 py-1">
-            {editorColors.map((color) => (
+            {(mode === 'color' ? editorTextColors : editorColors).map((color) => (
               <button
                 type="button"
                 role="menuitem"
@@ -102,7 +103,14 @@ export const BlockFormatControls = ({
                 aria-label={`${mode === 'color' ? 'Text' : 'Background'}: ${color.name}`}
                 title={color.name}
                 disabled={mode === 'color' && !hasText}
-                className={`size-7 rounded border text-sm hover:outline hover:outline-1 ${mode === 'color' ? color.textClass : color.bgClass}`}
+                className={cn(
+                  'size-7 rounded border text-sm hover:outline hover:outline-1',
+                  mode === 'color' ? color.textClass : color.bgClass,
+                  mode === 'color' &&
+                    color.color === 'default' &&
+                    'document-default-ink',
+                  color.fixed && 'dark:bg-white'
+                )}
                 onClick={() =>
                   apply(() =>
                     mode === 'color'
