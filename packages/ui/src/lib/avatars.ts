@@ -46,6 +46,23 @@ export const getColorForId = (id: string) => {
   return colors[index];
 };
 
+const avatarSegmenter =
+  typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' })
+    : undefined;
+
+export const getAvatarInitial = (name?: string | null): string => {
+  const trimmed = name?.trimStart();
+  if (!trimmed) return '?';
+
+  // A visible character can include a surrogate pair, combining marks,
+  // or several emoji joined together.
+  const first =
+    avatarSegmenter?.segment(trimmed)[Symbol.iterator]().next().value
+      ?.segment ?? Array.from(trimmed)[0];
+  return first?.toLocaleUpperCase() || '?';
+};
+
 export const getDefaultNodeAvatar = (type: IdType): string | null => {
   if (type === IdType.Channel) {
     return defaultIcons.chat;
