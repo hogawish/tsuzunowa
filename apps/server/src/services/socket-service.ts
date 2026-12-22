@@ -41,23 +41,14 @@ class SocketService {
       if (event.type === 'document.update.created') {
         this.documentUpdates
           .publish(event)
-          .catch((error) =>
-            logger.warn(error, 'Could not notify document subscribers')
-          );
+          .catch(() => logger.warn('Could not notify document subscribers'));
         return;
       }
 
       for (const connection of this.connections.values()) {
         // handleEvent is async; without this catch a rejection left no trace.
         connection.handleEvent(event).catch((error) =>
-          logger.error(
-            {
-              err: error,
-              eventType: event.type,
-              deviceId: connection.getDeviceId(),
-            },
-            'sync.event.failed'
-          )
+          connection.logEventFailure(error)
         );
       }
     });

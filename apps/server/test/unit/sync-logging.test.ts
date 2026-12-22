@@ -47,11 +47,11 @@ vi.mock('@colanode/server/data/redis', () => ({
   redis: { quit: async () => {} },
 }));
 
-const userId = 'u1userid';
-const workspaceId = 'w1workspaceid';
-const accountId = 'a1accountid';
-const sharedRootId = 'r1sharedroot';
-const otherRootId = 'r2otherroot';
+const userId = '00000000000000000000000001us';
+const workspaceId = '00000000000000000000000002wc';
+const accountId = '00000000000000000000000003ac';
+const sharedRootId = '00000000000000000000000004nd';
+const otherRootId = '00000000000000000000000005nd';
 
 const tables: Record<string, unknown[]> = {};
 
@@ -110,9 +110,9 @@ const { SocketConnection } =
   await import('@colanode/server/services/socket-connection');
 
 const context: SocketContext = {
-  id: 's1socketid',
+  id: '00000000000000000000000006sk',
   accountId,
-  deviceId: 'd1deviceid',
+  deviceId: '00000000000000000000000007de',
   client: { ip: '10.0.0.1', platform: 'web', version: '1.2.3', type: 'web' },
 };
 
@@ -169,6 +169,17 @@ it('does not log malformed input or parser excerpts and limits repeated failures
   expect(find('sync.failed').length).toBeLessThanOrEqual(10);
 });
 
+it('does not log arbitrary lowercase types or event error properties', async () => {
+  const marker = 'syntheticsecretmarker';
+  const { connection, handlers } = connect();
+  await send(handlers, { type: marker });
+  await send(handlers, syncInput('bad-type', { type: marker }));
+  const error = Object.assign(new Error(marker), { body: marker, key: marker });
+  for (let index = 0; index < 30; index++) connection.logEventFailure(error);
+  expect(JSON.stringify(records)).not.toContain(marker);
+  expect(find('sync.failed').length).toBeLessThanOrEqual(10);
+});
+
 it('reports the connection, the user behind it, and what was sent', async () => {
   const { connection, handlers } = connect();
 
@@ -182,8 +193,8 @@ it('reports the connection, the user behind it, and what was sent', async () => 
   expect(opened).toHaveLength(1);
   expect(opened[0]).toMatchObject({
     accountId,
-    deviceId: 'd1deviceid',
-    socketId: 's1socketid',
+    deviceId: '00000000000000000000000007de',
+    socketId: '00000000000000000000000006sk',
     clientType: 'web',
   });
 
@@ -308,3 +319,4 @@ it('keeps content and personal details out of every line it writes', async () =>
   // The node payloads that were streamed must not appear in the log.
   expect(text).not.toContain('AQIDBA');
 });
+

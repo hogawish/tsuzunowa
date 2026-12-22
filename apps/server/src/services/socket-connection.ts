@@ -18,7 +18,7 @@ import {
   getRootSyncAccess,
 } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
-import { SyncDropReason, SyncLog } from '@colanode/server/lib/sync-log';
+import { safeSyncInputType, SyncDropReason, SyncLog } from '@colanode/server/lib/sync-log';
 import {
   recordTraffic,
   usageEnabled,
@@ -144,6 +144,10 @@ export class SocketConnection {
     return this.context.accountId;
   }
 
+  public logEventFailure(error: unknown) {
+    this.syncLog.failed(error, { stage: 'event' });
+  }
+
   public sendMessage(
     message: Message,
     workspaceId?: string,
@@ -198,10 +202,10 @@ export class SocketConnection {
       {
         socketId: this.context.id,
         deviceId: this.context.deviceId,
-        messageType: /^[a-z][a-z0-9.-]{0,63}$/.test(message.type) ? message.type : 'invalid',
+        messageType: ['synchronizer.input', 'synchronizer.cancel', 'workspace.watch'].includes(message.type) ? message.type : 'invalid',
         inputType:
-          message.type === 'synchronizer.input' && message.input && typeof message.input === 'object' && 'type' in message.input && typeof message.input.type === 'string' && /^[a-z][a-z0-9.-]{0,63}$/.test(message.input.type)
-            ? message.input.type
+          message.type === 'synchronizer.input' && message.input && typeof message.input === 'object' && 'type' in message.input
+            ? safeSyncInputType(message.input.type)
             : undefined,
       },
       'sync.message.received'

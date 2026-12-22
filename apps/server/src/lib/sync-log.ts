@@ -12,13 +12,15 @@ const PROGRESS_INTERVAL_MS = 30_000;
 // distinct reasons a single connection can report is bounded.
 const MAX_REPORTED_DROPS = 50;
 const MAX_REPORTED_FAILURES = 10;
-const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const SAFE_ID = /^[0-9a-hjkmnp-tv-z]{26}(?:ac|wc|us|sp|pg|ch|ct|nd|ms|db|rc|de|sk|fi)$/;
 const safeId = (value: unknown): string | undefined =>
   typeof value === 'string' && SAFE_ID.test(value) ? value : undefined;
-const safeType = (value: unknown): string | undefined =>
-  typeof value === 'string' && /^[a-z][a-z0-9.-]{0,63}$/.test(value)
-    ? value
-    : undefined;
+const INPUT_TYPES = new Set(['node.reactions', 'node.interactions', 'collaborations', 'document.updates', 'document.scoped.updates', 'record.activity', 'node.tombstones', 'node.updates', 'users']);
+export const safeSyncInputType = (value: unknown): string | undefined =>
+  typeof value === 'string' && INPUT_TYPES.has(value) ? value : undefined;
+const ERROR_TYPES = new Set(['Error', 'TypeError', 'SyntaxError', 'RangeError', 'ReferenceError']);
+const safeErrorType = (error: unknown): string =>
+  error instanceof Error && ERROR_TYPES.has(error.name) ? error.name : 'unknown';
 
 export type SyncDropReason =
   | 'chat-disabled'
@@ -59,8 +61,8 @@ export class SyncLog {
       socketId: safeId(context.id),
       accountId: safeId(context.accountId),
       deviceId: safeId(context.deviceId),
-      clientType: safeType(context.client.type),
-      clientPlatform: safeType(context.client.platform),
+      clientType: ['web', 'desktop'].includes(context.client.type) ? context.client.type : 'unknown',
+      clientPlatform: ['web', 'windows', 'macos', 'linux', 'ios', 'android'].includes(context.client.platform) ? context.client.platform : 'unknown',
       clientVersion: typeof context.client.version === 'string' && /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]{1,32})?$/.test(context.client.version) ? context.client.version : undefined,
     };
 
@@ -114,7 +116,7 @@ export class SyncLog {
   public failed(error: unknown, detail: DropDetail & { stage: string }) {
     if (this.failures++ >= MAX_REPORTED_FAILURES) return;
     logger.error(
-      { ...this.base, ...this.safeDetail(detail), stage: safeType(detail.stage), errorType: error instanceof Error ? safeType(error.name) : 'unknown' },
+      { ...this.base, ...this.safeDetail(detail), stage: ['parse-message', 'handle-message', 'watch-workspace', 'scoped-document-fetch', 'event'].includes(detail.stage) ? detail.stage : 'unknown', errorType: safeErrorType(error) },
       'sync.failed'
     );
   }
@@ -123,7 +125,7 @@ export class SyncLog {
     return {
       userId: safeId(detail.userId),
       workspaceId: safeId(detail.workspaceId),
-      inputType: safeType(detail.inputType),
+      inputType: safeSyncInputType(detail.inputType),
       rootId: safeId(detail.rootId),
       documentId: safeId(detail.documentId),
     };
@@ -133,7 +135,7 @@ export class SyncLog {
   // debug; what stays at info is the throttled roll-up below, which is what
   // makes a throughput figure readable without a line per batch.
   public sent(inputType: string, items: number, bytes: number) {
-    inputType = safeType(inputType) ?? 'unknown';
+    inputType = safeSyncInputType(inputType) ?? 'unknown';
     logger.debug({ ...this.base, inputType, items, bytes }, 'sync.batch.sent');
 
     const totals = this.totals.get(inputType) ?? { items: 0, bytes: 0 };
