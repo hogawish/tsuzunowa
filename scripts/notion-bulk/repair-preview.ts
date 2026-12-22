@@ -70,6 +70,14 @@ export const followupSelectionSchema = z.discriminatedUnion('kind', [
     nodePath: archivePath,
     parentPath: archivePath,
   }),
+  // Views the planner made for a table embedded in a page, taken in a fixed
+  // order so a run can be repeated and resumed. The batch is the operator's
+  // place in that order; marking the same batch twice changes nothing.
+  z.strictObject({
+    kind: z.literal('inline-views'),
+    batch: z.number().int().min(0).default(0),
+    size: z.number().int().min(1).max(200).default(200),
+  }),
   z.strictObject({
     kind: z.literal('column'),
     databasePath: archivePath,
@@ -202,6 +210,84 @@ export async function readFollowupCandidate(
           {
             code: 'parent-unresolved',
             notionId: source.source_id ?? notionId(stem(source.path)) ?? null,
+          }
+        );
+      }
+      case 'inline-views': {
+        // The planner names these views by their own path, so the order is
+        // the checkpoint's and does not depend on when the run happens.
+        const rows = db
+          .prepare(
+            `
+            SELECT path, id, parent_id FROM nodes
+            WHERE created=1 AND path LIKE '%#linked-view'
+              AND json_extract(attrs,'$.type')='database_view'
+            ORDER BY path
+          `
+          )
+          .all() as Pick<StoredNode, 'path' | 'id' | 'parent_id'>[];
+        const start = selection.batch * selection.size;
+        const chosen = rows.slice(start, start + selection.size);
+        assert(
+          chosen.length > 0,
+          'No embedded views in this batch. ' +
+            rows.length +
+            ' were planned in all.'
+        );
+        const views = chosen.map((view) => {
+          // A projected view's path is the embedded table's path with a
+          // suffix, and that table lives in the page the body belongs to.
+          const pagePath = view.path.slice(0, view.path.indexOf('#'));
+          const page = applied(pagePath);
+          assert(
+            attributes(page).type === 'page',
+            'The page holding an embedded view is not a page: ' + pagePath
+          );
+          assert(
+            !db
+              .prepare(
+                'SELECT 1 FROM body_updates WHERE node_id=? AND saved=0 LIMIT 1'
+              )
+              .get(page.id),
+            'The page holding an embedded view has unapplied body updates: ' +
+              pagePath
+          );
+          const body = new YDoc();
+          for (const update of bodyMutations(db, page.id))
+            body.applyUpdate(update.data.data);
+          // A page with no readable body shows no block, and says so
+          // through the count below rather than a parser's complaint.
+          const parsed = richTextContentSchema.safeParse(body.getObject());
+          const blocks = parsed.success
+            ? Object.values(parsed.data.blocks)
+            : [];
+          const shown = blocks.filter(
+            (block) =>
+              (block.attrs as Record<string, unknown> | undefined)
+                ?.sourceViewId === view.id
+          );
+          assert(
+            shown.length === 1,
+            'Expected one block showing ' +
+              view.path +
+              ', found ' +
+              shown.length
+          );
+          return {
+            pageId: page.id,
+            blockId: shown[0]!.id,
+            viewId: view.id,
+            databaseId: view.parent_id,
+          };
+        });
+        return wrap(
+          { kind: selection.kind, views },
+          {
+            plannedViews: rows.length,
+            batch: selection.batch,
+            batches: Math.ceil(rows.length / selection.size),
+            firstPath: chosen[0]!.path,
+            lastPath: chosen.at(-1)!.path,
           }
         );
       }

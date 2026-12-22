@@ -65,7 +65,16 @@ export class NodeReactionSynchronizer extends BaseSynchronizer<SyncNodeReactions
 
       return nodeReactions;
     } catch (error) {
-      logger.error(error, 'Error fetching node reactions for sync');
+      logger.error(
+        {
+          err: error,
+          userId: this.user.userId,
+          workspaceId: this.user.workspaceId,
+          inputType: this.input.type,
+          ...('rootId' in this.input ? { rootId: this.input.rootId } : {}),
+        },
+        'Error fetching node reactions for sync'
+      );
     } finally {
       this.status = 'pending';
     }

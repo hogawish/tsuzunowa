@@ -1,4 +1,4 @@
-import { ServerIntegrationsConfig } from '@colanode/core';
+import { ServerAppearance, ServerIntegrationsConfig } from '@colanode/core';
 
 export type ServerAccountAttributes = {
   google: {
@@ -8,6 +8,7 @@ export type ServerAccountAttributes = {
 };
 
 export type ServerAttributes = {
+  appearance?: ServerAppearance;
   pathPrefix?: string | null;
   insecure?: boolean;
   account?: ServerAccountAttributes;

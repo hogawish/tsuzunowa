@@ -7,14 +7,16 @@ import {
   readPersonalWorkspaceAllowance,
 } from '@colanode/server/lib/creation-policy';
 
-import { accountVerificationSettingsRoutes } from './account-verification-settings';
-import { agentMembershipDelegationRoutes } from './agent-membership-delegations';
 import { accountApprovalRoutes } from './account-approvals';
 import { accountPasswordChangeRoute } from './account-password-change';
+import { accountRecoveryInventoryRoutes } from './account-recovery-inventory';
 import { accountSyncRoute } from './account-sync';
 import { accountUpdateRoute } from './account-update';
+import { accountVerificationSettingsRoutes } from './account-verification-settings';
 import { ownAgentKeyRoutes, serverAgentKeyRoutes } from './agent-keys';
 import { ownManagementRoutes, adminManagementRoutes } from './agent-management';
+import { agentMembershipDelegationRoutes } from './agent-membership-delegations';
+import { serverAppearanceRoutes } from './server-appearance';
 import { workspaceCreationGrantRoutes } from './workspace-creation-grants';
 
 export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
@@ -52,11 +54,17 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     subInstance.register(agentMembershipDelegationRoutes, {
       prefix: '/server-administration/agent-membership-delegations',
     });
+    subInstance.register(serverAppearanceRoutes, {
+      prefix: '/server-administration/appearance',
+    });
     subInstance.register(accountVerificationSettingsRoutes, {
       prefix: '/server-administration/account-verification',
     });
     subInstance.register(accountApprovalRoutes, {
       prefix: '/server-administration/account-approvals',
+    });
+    subInstance.register(accountRecoveryInventoryRoutes, {
+      prefix: '/server-administration/account-recovery-inventory',
     });
     subInstance.register(accountPasswordChangeRoute);
     subInstance.register(accountSyncRoute);

@@ -1,12 +1,13 @@
 import {
   BasicIndex,
+  type Collection,
   createCollection,
   localOnlyCollectionOptions,
 } from '@tanstack/react-db';
 import { act, render, screen, waitFor } from '@testing-library/react';
-import type { LocalRecordNode } from '@colanode/client/types';
 import { beforeEach, expect, it, vi } from 'vitest';
 
+import type { LocalRecordNode } from '@colanode/client/types';
 import { TableViewBody } from '@colanode/ui/components/databases/tables/table-view-body';
 
 const fixture = vi.hoisted(() => ({
@@ -30,11 +31,13 @@ const fixture = vi.hoisted(() => ({
   sizes: [] as number[],
   tailSizes: [] as number[],
   ready: true,
+  rootCaughtUp: true,
   blockAfter: 0,
   tail: ['tail-record'],
 }));
 
-vi.mock('@colanode/client/lib', () => ({
+vi.mock('@colanode/client/lib', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@colanode/client/lib')>()),
   orderRecordIds: (ids: string[], order: string[]) =>
     order.filter((id) => ids.includes(id)),
 }));
@@ -49,7 +52,10 @@ vi.mock('@colanode/ui/contexts/database-view', () => ({
   }),
 }));
 vi.mock('@colanode/ui/hooks/use-metadata', () => ({
-  useMetadata: () => [fixture.defaultRows, vi.fn()],
+  useMetadata: (namespace: string) => [
+    namespace === 'sync.root' ? fixture.rootCaughtUp : fixture.defaultRows,
+    vi.fn(),
+  ],
 }));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({
@@ -58,7 +64,12 @@ vi.mock('@colanode/ui/contexts/workspace', () => ({
   }),
 }));
 vi.mock('@colanode/ui/contexts/database', () => ({
-  useDatabase: () => ({ id: 'db', canEdit: false, fields: fixture.fields }),
+  useDatabase: () => ({
+    id: 'db',
+    rootId: 'root',
+    canEdit: false,
+    fields: fixture.fields,
+  }),
 }));
 vi.mock('@colanode/ui/components/databases/tables/table-bulk-actions', () => ({
   TableBulkActions: () => null,
@@ -154,6 +165,7 @@ beforeEach(() => {
   fixture.sizes = [];
   fixture.tailSizes = [];
   fixture.ready = true;
+  fixture.rootCaughtUp = true;
   fixture.blockAfter = 0;
   fixture.tail = ['tail-record'];
   observations.clear();
@@ -442,4 +454,60 @@ it('lets the columns set the width, instead of squeezing them into the page', as
   expect(inner.className).toContain('min-w-full');
   // The rows live in that box, not beside it.
   expect(inner.textContent).toContain('record-0');
+});
+
+it('keeps Read to the end armed through a temporary sync boundary', async () => {
+  fixture.manualSort = false;
+  fixture.defaultRows = 100;
+  fixture.order = Array.from(
+    { length: 300 },
+    (_, index) => 'row-' + String(index + 1).padStart(4, '0')
+  );
+  fixture.matches = new Set(fixture.order);
+  fixture.tail = [];
+  fixture.rootCaughtUp = false;
+  loadRows();
+  const rendered = render(<TableViewBody />);
+  await waitFor(() => expect(rows()).toHaveLength(100));
+  const [start] = screen.getAllByRole('button', { name: 'Read to the end' });
+  await act(async () => start!.click());
+  await waitFor(() => expect(rows()).toHaveLength(300));
+  expect(
+    screen.queryAllByRole('button', { name: 'Stop reading' }).length
+  ).toBeGreaterThan(0);
+  expect(screen.queryByText(/End of table/)).not.toBeInTheDocument();
+  const later = Array.from(
+    { length: 702 },
+    (_, index) => 'row-' + String(index + 301).padStart(4, '0')
+  );
+  const nodes = fixture.nodes as Collection<LocalRecordNode, string>;
+  await act(async () =>
+    nodes.insert(
+      later.map(
+        (id) =>
+          ({
+            id,
+            type: 'record',
+            databaseId: 'db',
+            name: 'match',
+            fields: {},
+          }) as LocalRecordNode
+      )
+    )
+  );
+  await waitFor(() => expect(rows()).toEqual([...fixture.order, ...later]), {
+    timeout: 5000,
+  });
+  fixture.rootCaughtUp = true;
+  rendered.rerender(<TableViewBody />);
+  await waitFor(() =>
+    expect(
+      screen.getAllByText(/End of table · 1002 rows/).length
+    ).toBeGreaterThan(0)
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryAllByRole('button', { name: 'Stop reading' })
+    ).toHaveLength(0)
+  );
 });

@@ -12,7 +12,7 @@ export const ViewTabs = () => {
     // allowed to shrink and to scroll through itself. Without that it pushes
     // the row wider than the page, taking the settings and filter controls out
     // of reach, or it squeezes each tab until its name reads downwards.
-    <div className="flex min-w-0 flex-row items-center gap-3 overflow-x-auto">
+    <div className="database-view-tabs flex min-w-0 flex-row items-center gap-3 overflow-x-auto">
       {databaseViews.views.map((view) => (
         <ViewTab
           key={view.id}

@@ -55,7 +55,16 @@ export class NodeTombstoneSynchronizer extends BaseSynchronizer<SyncNodeTombston
 
       return nodeTombstones;
     } catch (error) {
-      logger.error(error, 'Error fetching node tombstones for sync');
+      logger.error(
+        {
+          err: error,
+          userId: this.user.userId,
+          workspaceId: this.user.workspaceId,
+          inputType: this.input.type,
+          ...('rootId' in this.input ? { rootId: this.input.rootId } : {}),
+        },
+        'Error fetching node tombstones for sync'
+      );
     } finally {
       this.status = 'pending';
     }

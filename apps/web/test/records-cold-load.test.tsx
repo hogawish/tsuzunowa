@@ -3,7 +3,10 @@ import type { ComponentProps } from 'react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 import type { LocalNode } from '@colanode/client/types';
-import type { DatabaseViewFilterAttributes } from '@colanode/core';
+import type {
+  DatabaseViewFilterAttributes,
+  DatabaseViewSortAttributes,
+} from '@colanode/core';
 import { createNodesCollection } from '@colanode/ui/collections/nodes';
 import { DatabaseContext } from '@colanode/ui/contexts/database';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
@@ -19,7 +22,11 @@ beforeEach(() => {
 });
 
 type BackendFilter = { field: string[]; operator: string; value: unknown };
-type BackendQuery = { filters: BackendFilter[]; limit?: number };
+type BackendQuery = {
+  filters: BackendFilter[];
+  limit?: number;
+  sorts?: { field: string[]; direction: string }[];
+};
 const readField = (row: unknown, keys: string[]): unknown =>
   keys.reduce<unknown>(
     (value, key) =>
@@ -55,8 +62,10 @@ const mount = (
   rows: LocalNode[],
   deferred = false,
   ids?: { mode: 'include' | 'exclude'; values: readonly string[] },
-  initialFilters = filters
+  initialFilters = filters,
+  currentSorts: DatabaseViewSortAttributes[] = sorts
 ) => {
+  let publish: ((event: unknown) => void) | undefined;
   let release!: () => void;
   const gate = deferred
     ? new Promise<void>((resolve) => {
@@ -80,11 +89,29 @@ const mount = (
         throw new Error(`Unexpected test backend filter: ${filter.operator}`);
       })
     );
+    if (query.sorts?.length)
+      result.sort((a, b) => {
+        for (const sort of query.sorts!) {
+          const left = String(readField(a, sort.field));
+          const right = String(readField(b, sort.field));
+          if (left !== right)
+            return (
+              (left < right ? -1 : 1) * (sort.direction === 'desc' ? -1 : 1)
+            );
+        }
+        return 0;
+      });
     return query.limit ? result.slice(0, query.limit) : result;
   });
   Object.assign(window, {
     colanode: { executeQuery },
-    eventBus: { subscribe: () => 'test', unsubscribe: vi.fn() },
+    eventBus: {
+      subscribe: (callback: (event: unknown) => void) => {
+        publish = callback;
+        return 'test';
+      },
+      unsubscribe: vi.fn(),
+    },
   });
   const nodes = createNodesCollection('agent');
   const workspace = {
@@ -111,10 +138,24 @@ const mount = (
   );
   const count = ids?.mode === 'include' ? ids.values.length + 1 : undefined;
   const hook = renderHook(
-    ({ currentFilters }) => useRecordsQuery(currentFilters, sorts, count, ids),
+    ({ currentFilters }) =>
+      useRecordsQuery(currentFilters, currentSorts, count, ids),
     { wrapper, initialProps: { currentFilters: initialFilters } }
   );
-  return { ...hook, executeQuery, release };
+  return {
+    ...hook,
+    executeQuery,
+    release,
+    arrive: (incoming: LocalNode[]) => {
+      rows.push(...incoming);
+      for (const node of incoming)
+        publish?.({
+          type: 'node.created',
+          node,
+          workspace: { userId: 'agent' },
+        });
+    },
+  };
 };
 
 it('loads the pending view cold and after All → pending without changing data or filters', async () => {
@@ -138,6 +179,43 @@ it('loads the pending view cold and after All → pending without changing data 
     expect(hook.result.current.data.map((row) => row.id)).toEqual([
       'false',
       'unset',
+    ])
+  );
+});
+
+it('keeps all rows when an OR group contains an unsupported branch', async () => {
+  const hook = mount(
+    [record('false', false), record('true', true)],
+    false,
+    undefined,
+    [
+      {
+        id: 'group',
+        type: 'group',
+        operator: 'or',
+        filters: [
+          {
+            id: 'supported',
+            type: 'field',
+            fieldId: 'done',
+            operator: 'is_true',
+            value: null,
+          },
+          {
+            id: 'missing',
+            type: 'field',
+            fieldId: 'missing',
+            operator: 'is_in',
+            value: ['unknown'],
+          },
+        ],
+      },
+    ]
+  );
+  await waitFor(() =>
+    expect(hook.result.current.data.map((row) => row.id)).toEqual([
+      'false',
+      'true',
     ])
   );
 });
@@ -327,4 +405,39 @@ it('filters a cold view with the saved name-equality condition', async () => {
     expect(hook.result.current.data.map((row) => row.id)).toEqual(['row-03'])
   );
   expect(hook.result.current.hasNextPage).toBe(false);
+});
+
+it('rebuilds the sorted prefix as earlier names arrive during cold sync', async () => {
+  preferences.rows = 10;
+  const all = Array.from({ length: 1002 }, (_, i) =>
+    record('row-' + String(i + 1).padStart(4, '0'), false)
+  );
+  const hook = mount(
+    [...all.slice(0, 11), ...all.slice(600, 700)],
+    false,
+    undefined,
+    [],
+    [{ id: 'name', fieldId: 'name', direction: 'asc' }]
+  );
+  await waitFor(() =>
+    expect(hook.result.current.data.map((row) => row.id)).toEqual(
+      all.slice(0, 10).map((row) => row.id)
+    )
+  );
+  await act(async () => hook.result.current.fetchNextPage());
+  await waitFor(() => expect(hook.result.current.data).toHaveLength(20));
+  await act(async () => hook.arrive(all.slice(11, 600)));
+  await waitFor(() =>
+    expect(hook.result.current.data.map((row) => row.id)).toEqual(
+      all.slice(0, 20).map((row) => row.id)
+    )
+  );
+  await act(async () => hook.arrive(all.slice(700)));
+  await act(async () => hook.result.current.fetchNextPage());
+  await waitFor(() =>
+    expect(hook.result.current.data.map((row) => row.id)).toEqual(
+      all.slice(0, 30).map((row) => row.id)
+    )
+  );
+  expect(hook.result.current.hasNextPage).toBe(true);
 });

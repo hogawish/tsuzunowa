@@ -27,6 +27,9 @@ services:
     build:
       context: ../..
       dockerfile: apps/server/Dockerfile
+      args:
+        TSUZUNOWA_BUILD_VERSION: ${TSUZUNOWA_BUILD_VERSION:-local}
+        TSUZUNOWA_BUILD_SHA: ${TSUZUNOWA_BUILD_SHA:-local}
     environment:
       POSTGRES_URL: postgres://colanode:local-preview@postgres:5432/colanode
       REDIS_URL: redis://valkey:6379/0
@@ -44,6 +47,9 @@ services:
     build:
       context: ../..
       dockerfile: apps/web/Dockerfile
+      args:
+        TSUZUNOWA_BUILD_VERSION: ${TSUZUNOWA_BUILD_VERSION:-local}
+        TSUZUNOWA_BUILD_SHA: ${TSUZUNOWA_BUILD_SHA:-local}
     ports:
       - '127.0.0.1:4000:8080'
 

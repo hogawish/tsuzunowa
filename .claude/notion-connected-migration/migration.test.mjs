@@ -270,8 +270,8 @@ test('API and plugin carry typed records and view settings, and record each unsu
     assert.equal(board.filters[idOf('Status')].value.length, 1);
     assert.deepEqual(database.details, [
       { code: 'database-field-type', setting: 'Formula (formula)' },
-      { code: 'view-group', setting: 'secondary group', view: 'By status' },
-      { code: 'view-presentation', setting: 'cover source was not supplied', view: 'Covers' },
+      { code: 'view-group', setting: 'secondary group', view: 'By status', approximate: true },
+      { code: 'view-presentation', setting: 'cover source was not supplied', view: 'Covers', approximate: true },
     ]);
     const oldBridge = bridgeFixture();
     await assert.rejects(transfer({ output, root: rootId, target, bridge: oldBridge.bridge,
@@ -479,7 +479,7 @@ test('actual Notion MCP state uses property names and retains board rules', asyn
   assert.equal(settings.layout, 'board');
   assert.equal(page.database.settings.fields[settings.groupBy].name, 'Status');
   assert.deepEqual(Object.values(settings.filters).map(({ operator }) => operator).sort(), ['is_false', 'is_in']);
-  assert.deepEqual(page.details, [{ code: 'view-group', setting: 'secondary group', view: 'Status board' }]);
+  assert.deepEqual(page.details, [{ code: 'view-group', setting: 'secondary group', view: 'Status board', approximate: true }]);
   snapshot.pages[0].databases[0].mcp.rows.has_more = true;
   assert.throws(() => createPluginReader(snapshot), /complete row list/);
 });
@@ -682,4 +682,40 @@ test('plugin snapshots use the same link and save checks and reject incomplete c
   assert.equal(rootBlocks[0].type, 'heading1');
   const forward = rootBlocks[1].content.find((run) => run.text === 'forward');
   assert.equal(forward.marks[0].attrs.href, receipt.pages[child].destinationUrl);
+});
+
+test('MCP filter bar rules reach the view and an unconverted view setting is reported', async (t) => {
+  const output = await fixtureDirectory(t);
+  const sourceUrl = 'collection://' + 'b'.repeat(32);
+  const snapshot = { pages: [{
+    url: notion(root), title: 'Parent', children: [], differences: [], markdown: '',
+    databases: [{ url: notion(databaseId), title: 'Tasks', mcp: {
+      dataSource: { url: sourceUrl, schema: {
+        Task: { type: 'title' }, Archived: { type: 'checkbox' },
+        Status: { type: 'select', options: [{ name: 'Done', color: 'green' }] },
+      } },
+      views: [{ url: 'view://' + 'e'.repeat(32), state: {
+        name: 'Open work', type: 'table', dataSourceUrl: sourceUrl, displayProperties: ['Task', 'Status'],
+        // Notion keeps the filter bar apart from the advanced builder. Both narrow the view.
+        simpleFilters: [{ id: 'f1', filter: { type: 'property', property: 'Archived',
+          propertyType: 'checkbox', operator: 'checkbox_is_not', value: { type: 'exact', value: true } } }],
+        advancedFilter: { type: 'property', property: 'Status', propertyType: 'select',
+          operator: 'enum_is', value: { type: 'exact', value: 'Done' } },
+        // No converter reads this one. A setting Notion adds later lands here too.
+        someNewNotionSetting: 'large',
+      } }],
+      rows: { has_more: false, results: [{ url: notion(outside), Task: 'Example',
+        Status: 'Done', Archived: '__NO__' }] },
+      recordMarkdown: { [notion(outside)]: 'Example body' },
+    } }],
+  }] };
+  const plan = await planMigration({ output, root, target, mode: 'plugin',
+    readPage: createPluginReader(snapshot) });
+  assert.deepEqual([plan.databases, plan.views], [1, 1]);
+  const page = await readJson(join(output, 'pages', databaseId + '.json'));
+  const settings = page.database.views[0].settings;
+  // The filter bar rule is lost silently when only the advanced filter is read.
+  assert.deepEqual(Object.values(settings.filters).map(({ operator }) => operator).sort(),
+    ['is_false', 'is_in']);
+  assert.deepEqual(page.details, [{ code: 'view-setting', setting: 'someNewNotionSetting', view: 'Open work' }]);
 });

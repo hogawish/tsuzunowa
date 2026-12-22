@@ -12,6 +12,7 @@ import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 import { useOrderedRecordsQuery } from '@colanode/ui/hooks/use-ordered-records-query';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
@@ -33,6 +34,7 @@ const TableReadingBar = ({
   savedOrder,
   lookedThrough,
   hasNextPage,
+  syncing,
   readingAll,
   paused,
   busy,
@@ -45,6 +47,7 @@ const TableReadingBar = ({
   savedOrder?: number;
   lookedThrough?: number;
   hasNextPage: boolean;
+  syncing: boolean;
   readingAll: boolean;
   paused: boolean;
   busy: boolean;
@@ -56,21 +59,23 @@ const TableReadingBar = ({
   <div
     role="status"
     className={cn(
-      'flex flex-wrap items-center gap-2 px-2 py-1.5 text-sm text-muted-foreground',
+      'database-table-reading-bar flex flex-wrap items-center gap-2 px-2 py-1.5 text-sm text-muted-foreground',
       edge === 'top' ? 'border-b' : 'mt-2 border-t'
     )}
   >
     <span>
       {busy
         ? `${loaded} rows · Reading…`
-        : !hasNextPage
-          ? `End of table · ${loaded} rows`
-          : savedOrder
-            ? // A saved row order carries one entry per record, and an entry
-              // the filters rule out still takes a turn. Say so, or reading on
-              // looks like nothing happening.
-              `${loaded} rows · looked through ${lookedThrough} of ${savedOrder} in the saved order`
-            : `${loaded} rows so far`}
+        : syncing
+          ? `${loaded} rows · Syncing workspace…`
+          : !hasNextPage
+            ? `End of table · ${loaded} rows`
+            : savedOrder
+              ? // A saved row order carries one entry per record, and an entry
+                // the filters rule out still takes a turn. Say so, or reading on
+                // looks like nothing happening.
+                `${loaded} rows · looked through ${lookedThrough} of ${savedOrder} in the saved order`
+              : `${loaded} rows so far`}
     </span>
     {paused && hasNextPage && (
       <span>Reading paused. Choose Read to the end to continue.</span>
@@ -102,6 +107,15 @@ const TableReadingBar = ({
             : 'Read to the end'}
         </button>
       </>
+    ) : syncing ? (
+      <button
+        type="button"
+        className="underline"
+        disabled={busy}
+        onClick={onReadToEnd}
+      >
+        Read to the end
+      </button>
     ) : null}
   </div>
 );
@@ -207,6 +221,15 @@ const SelectableTableBody = ({
     isError,
   } = query;
   const records = data;
+  const { userId } = useWorkspace();
+  const database = useDatabase();
+  const [rootCaughtUp] = useMetadata<boolean>(
+    'sync.root',
+    database.rootId && !database.shared
+      ? `${userId}.${database.rootId}`
+      : undefined
+  );
+  const syncing = !database.shared && rootCaughtUp === false;
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [request, setRequest] = useState<{
     action: 'edit' | 'delete';
@@ -235,6 +258,9 @@ const SelectableTableBody = ({
       return;
     }
     if (!isReady || isFetchingNextPage) return;
+    // A short prefix while the root is still arriving is not the end.
+    // Remain armed until more records arrive or synchronization completes.
+    if (!hasNextPage && syncing) return;
 
     const timer = setTimeout(() => {
       if (!hasNextPage) {
@@ -248,7 +274,15 @@ const SelectableTableBody = ({
       }
     }, 16);
     return () => clearTimeout(timer);
-  }, [readingAll, pass, isReady, isError, hasNextPage, isFetchingNextPage]);
+  }, [
+    readingAll,
+    pass,
+    isReady,
+    isError,
+    hasNextPage,
+    isFetchingNextPage,
+    syncing,
+  ]);
   const selectedRecords = records.filter((record) => selected.has(record.id));
   const selectedIds = selectedRecords.map((record) => record.id);
   const toggle = (record: LocalRecordNode, shift = false) => {
@@ -294,13 +328,14 @@ const SelectableTableBody = ({
           )
         }
       />
-      {!isError && (hasNextPage || readingAll) && (
+      {!isError && (hasNextPage || readingAll || syncing) && (
         <TableReadingBar
           edge="top"
           loaded={records.length}
           savedOrder={savedOrder}
           lookedThrough={lookedThrough}
           hasNextPage={hasNextPage}
+          syncing={syncing}
           readingAll={readingAll}
           paused={paused}
           busy={!isReady || isFetchingNextPage}
@@ -309,7 +344,7 @@ const SelectableTableBody = ({
           onStop={() => setReadingAll(false)}
         />
       )}
-      <div className="mt-2 w-full min-w-full max-w-full overflow-auto pr-5">
+      <div className="database-table-scroll mt-2 w-full min-w-full max-w-full overflow-auto pr-5">
         {/* The columns decide how wide the table is. Inside the frame the
             rows have to keep that width rather than be squeezed into it: a
             cell carries a width of its own, but as a flex item it gives that
@@ -371,13 +406,17 @@ const SelectableTableBody = ({
       {/* Reading further is always a choice made here. The table reads the
           page it was asked for and then holds still. */}
       {!isError &&
-        (records.length > 0 || (hasNextPage && !!savedOrder) || readingAll) && (
+        (records.length > 0 ||
+          (hasNextPage && !!savedOrder) ||
+          readingAll ||
+          syncing) && (
           <TableReadingBar
             edge="bottom"
             loaded={records.length}
             savedOrder={savedOrder}
             lookedThrough={lookedThrough}
             hasNextPage={hasNextPage}
+            syncing={syncing}
             readingAll={readingAll}
             paused={paused}
             busy={!isReady || isFetchingNextPage}

@@ -33,6 +33,7 @@ import {
   generateId,
   IdType,
   serverIntegrationsConfigSchema,
+  serverAppearanceSchema,
 } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:app');
@@ -344,6 +345,7 @@ export class AppService {
       scopedDocumentSync: config.scopedDocumentSync,
       nodeStates: config.nodeStates,
       chatEnabled: config.chatEnabled,
+      appearance: serverAppearanceSchema.safeParse(config.appearance).data,
       integrations: serverIntegrationsConfigSchema.safeParse(
         config.integrations
       ).data,

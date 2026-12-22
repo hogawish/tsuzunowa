@@ -4,6 +4,7 @@ import { initApp } from '@colanode/server/app';
 import { migrate } from '@colanode/server/data/database';
 import { initRedis } from '@colanode/server/data/redis';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import { createLogger } from '@colanode/server/lib/logger';
 import { emailService } from '@colanode/server/services/email-service';
 import { jobService } from '@colanode/server/services/job-service';
 
@@ -24,4 +25,8 @@ const init = async () => {
   await emailService.init();
 };
 
-init();
+init().catch((error) => {
+  // A failure here used to reject silently and leave a half-started server.
+  createLogger('server:index').fatal(error, 'Server failed to start');
+  process.exit(1);
+});

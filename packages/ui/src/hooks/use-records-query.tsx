@@ -1,6 +1,7 @@
 // Modified: sort built-in update fields by record metadata.
 import {
   Ref,
+  Query,
   and,
   coalesce,
   eq,
@@ -15,10 +16,12 @@ import {
   lte,
   not,
   or,
-  useLiveInfiniteQuery,
+  useLiveQuery,
 } from '@tanstack/react-db';
-import { useMemo } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
+import { buildRecordComparator, hasOptionSort } from '@colanode/client/lib';
+import type { RankedRecordsQueryInput } from '@colanode/client/queries';
 import { LocalRecordNode } from '@colanode/client/types';
 import {
   DatabaseViewFieldFilterAttributes,
@@ -31,6 +34,7 @@ import {
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useRankedRecords } from '@colanode/ui/hooks/use-ranked-records';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
 
 type BooleanExpression = ReturnType<typeof eq>;
@@ -89,8 +93,78 @@ export const useRecordsQuery = (
     [filters, fieldsById]
   );
 
-  const result = useLiveInfiniteQuery(
+  // Build a new sorted prefix on each expansion. The collection's dynamic
+  // setWindow can keep a cursor from a partially synchronized snapshot and
+  // miss newly arriving rows before that cursor.
+  const queryKey = JSON.stringify([
+    workspace.userId,
+    database.id,
+    database.fields,
+    database.shared,
+    pageSize,
+    filters,
+    sorts,
+    ids?.mode,
+    ids?.values,
+    recordIds,
+  ]);
+  const [page, setPage] = useState({ key: queryKey, count: 1 });
+  const pageCount = page.key === queryKey ? page.count : 1;
+  const shown = pageCount * pageSize;
+  const previous = useRef<{
+    key: string;
+    rows: LocalRecordNode[];
+    hasNext: boolean;
+  } | null>(null);
+  const ranked = hasOptionSort(sorts, fieldsById);
+  const workerRanked = ranked && !database.shared;
+  const rankedInput = useMemo((): RankedRecordsQueryInput | undefined => {
+    if (!workerRanked) return undefined;
+    let predicate: BooleanExpression = eq(1, 1);
+    // Use the same filter expressions as the ordinary live query. Capturing
+    // the public query builder's callback requires no query subscription.
+    new Query()
+      .from({ nodes: workspace.collections.nodes })
+      .where(({ nodes }) => {
+        const conditions: BooleanExpression[] = [];
+        const filter = buildFiltersExpression(
+          filters,
+          fieldsById,
+          workspace.userId,
+          nodes as unknown as RecordRef
+        );
+        if (filter) conditions.push(filter);
+        if (recordIds)
+          conditions.push(
+            recordIds.length
+              ? inArray(nodes.id, [...recordIds])
+              : eq(nodes.id, '')
+          );
+        if (ids?.mode === 'include')
+          conditions.push(
+            ids.values.length
+              ? inArray(nodes.id, [...ids.values])
+              : eq(nodes.id, '')
+          );
+        else if (ids?.values.length)
+          conditions.push(not(inArray(nodes.id, [...ids.values])));
+        predicate = combineWithAnd(conditions) ?? eq(1, 1);
+        return predicate;
+      });
+    return {
+      type: 'record.ranked.list',
+      userId: workspace.userId,
+      databaseId: database.id,
+      predicate,
+      sorts,
+      fields: database.fields ?? [],
+      limit: shown + 1,
+    };
+  }, [queryKey, shown, workerRanked]);
+  const rankedResult = useRankedRecords(rankedInput, queryKey + ':' + shown);
+  const liveResult = useLiveQuery(
     (q) => {
+      if (workerRanked) return undefined;
       let query = q
         .from({ nodes: workspace.collections.nodes })
         .where(({ nodes }) => eq(nodes.type, 'record'))
@@ -127,10 +201,16 @@ export const useRecordsQuery = (
         );
       }
 
+      // Shared databases already have their authorized rows in a local-only
+      // collection from the page-share API. Never query the workspace store
+      // for a guest who cannot read the database there.
+      if (ranked) return query.orderBy(({ nodes }) => nodes.id);
       const orderings = buildSortDefinitions(sorts, fieldsById);
       const effectiveOrderings =
         orderings.length > 0 ? orderings : [DEFAULT_ORDERING];
 
+      // Equal field values must not move across requested prefixes.
+      if (orderings.length > 0) effectiveOrderings.push(DEFAULT_ORDERING);
       effectiveOrderings.forEach(({ selector, direction }) => {
         query = query.orderBy(
           ({ nodes }) => selector(nodes as unknown as RecordRef),
@@ -138,28 +218,41 @@ export const useRecordsQuery = (
         );
       });
 
-      return query;
+      return query.limit(shown + 1);
     },
-    {
-      pageSize: pageSize,
-      getNextPageParam: (lastPage, allPages) =>
-        lastPage.length === pageSize ? allPages.length : undefined,
-    },
-    [
-      database.id,
-      database.fields,
-      pageSize,
-      filters,
-      sorts,
-      ids?.mode,
-      ids?.values,
-      recordIds,
-    ]
+    [queryKey, shown, ranked]
   );
 
+  const result = workerRanked ? rankedResult : liveResult;
+  const currentRows = (result.data ?? []).map(
+    (node) => node as LocalRecordNode
+  );
+  if (ranked && database.shared)
+    currentRows.sort(buildRecordComparator(sorts, fieldsById));
+  const readyRows = currentRows.slice(0, shown);
+  const hasNext = currentRows.length > shown;
+  if (result.isReady) {
+    previous.current = { key: queryKey, rows: readyRows, hasNext };
+  }
+  const lastReady =
+    previous.current?.key === queryKey ? previous.current : null;
+  const waitingForExpansion =
+    pageCount > 1 && !result.isReady && !result.isError;
   return {
     ...result,
-    data: result.data.map((node) => node as LocalRecordNode),
+    data: waitingForExpansion && lastReady ? lastReady.rows : readyRows,
+    hasNextPage: waitingForExpansion && lastReady ? lastReady.hasNext : hasNext,
+    isFetchingNextPage: waitingForExpansion,
+    fetchNextPage: () => {
+      if (!result.isReady || !hasNext) return;
+      setPage((current) => ({
+        key: queryKey,
+        count: Math.max(
+          current.key === queryKey ? current.count : 1,
+          pageCount + 1
+        ),
+      }));
+    },
   };
 };
 
@@ -236,10 +329,16 @@ const createSortDefinition = (
   }
 
   if (field.type === 'updated_at') {
-    return { direction: sort.direction, selector: (record) => record.updatedAt };
+    return {
+      direction: sort.direction,
+      selector: (record) => record.updatedAt,
+    };
   }
   if (field.type === 'updated_by') {
-    return { direction: sort.direction, selector: (record) => record.updatedBy };
+    return {
+      direction: sort.direction,
+      selector: (record) => record.updatedBy,
+    };
   }
 
   return {
@@ -285,6 +384,10 @@ const buildFilterGroupExpression = (
     .filter(
       (expression): expression is BooleanExpression => expression != null
     );
+
+  if (filter.operator === 'or' && expressions.length < filter.filters.length) {
+    return null;
+  }
 
   return filter.operator === 'or'
     ? combineWithOr(expressions)

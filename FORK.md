@@ -81,6 +81,8 @@ With Docker and Docker Compose available, clone the tag and start the preview:
 ```sh
 git clone --branch fork-0.2.0-alpha.1 https://github.com/hogawish/tsuzunowa.git
 cd tsuzunowa
+export TSUZUNOWA_BUILD_SHA=$(git rev-parse HEAD)
+export TSUZUNOWA_BUILD_VERSION=ci-$TSUZUNOWA_BUILD_SHA
 docker compose -p colanode-fork-preview -f hosting/docker/fork-preview.yaml up -d --build
 ```
 

@@ -100,6 +100,21 @@ docker build -f apps/web/Dockerfile --build-arg TSUZUNOWA_BUILD_VERSION=ci-$sha 
 Unstamped builds report `local`. An untagged source build reports
 `ci-<sha>` and the exact SHA.
 
+Compose source builds read the same two values from the environment, so a
+stack started with `--build` carries them only when they are exported first:
+
+```sh
+export TSUZUNOWA_BUILD_SHA=$(git rev-parse HEAD)
+export TSUZUNOWA_BUILD_VERSION=ci-$TSUZUNOWA_BUILD_SHA
+docker compose -p <project> -f hosting/docker/fork-preview.yaml up -d --build
+```
+
+Both default to `local`, which keeps an ordinary development build unchanged.
+Build a stamped image from a clean checkout: a working tree with uncommitted
+changes reports a commit it does not match. Images are cached per build
+argument, so a stack built before this stamping keeps reporting `local` until
+its images are rebuilt with the values set.
+
 Published images include OCI source/revision/version labels, BuildKit
 provenance and SBOM attestations. Inspect them with:
 

@@ -134,3 +134,214 @@ test('list view uses the same destination database fields, filters and order', (
   assert(first.details.some(({ code }) => code === 'view-group'));
   assert(first.details.some(({ code }) => code === 'view-columns'));
 });
+
+// Notion's filter bar and its builder both narrow a view, and this converter
+// cannot express every condition either one allows. The rule these tests hold
+// to: a converted view may show records Notion hid, and may never hide records
+// Notion showed. Extra rows are visible and correctable; a missing row is not.
+const boardProperties = {
+  title: { id: 'title', name: 'Name', type: 'title' },
+  stage: {
+    id: 'stage',
+    name: 'Stage',
+    type: 'select',
+    select: { options: [{ id: 'todo', name: 'To do' }] },
+  },
+  owner: { id: 'owner', name: 'Owner', type: 'people' },
+};
+const boardFields = {
+  stage: {
+    id: 'stage-field',
+    name: 'Stage',
+    type: 'select',
+    options: { 'stage-todo': { id: 'stage-todo', name: 'To do' } },
+  },
+};
+const stageIs = {
+  property: 'stage',
+  select: { equals: 'To do' },
+};
+const ownerIs = { property: 'owner', people: { contains: 'someone' } };
+
+test('an unconvertible condition is dropped and the rest of the AND is kept', () => {
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'board-1',
+      type: 'board',
+      name: 'Board',
+      filter: { and: [stageIs, ownerIs] },
+      configuration: { group_by: { property_id: 'stage' } },
+    },
+    boardProperties,
+    boardFields
+  );
+  const filters = Object.values(result.settings?.filters ?? {});
+  assert.equal(filters.length, 1);
+  assert.equal(filters[0]?.fieldId, 'stage-field');
+  assert.deepEqual(filters[0]?.value, ['stage-todo']);
+  // The people property binds to no destination field, so the report names
+  // the Notion property it could not read rather than inventing a field.
+  const dropped = result.details.find(({ code }) => code === 'view-filter');
+  assert.equal(dropped?.setting, 'owner');
+  assert.equal(dropped?.approximate, true);
+});
+
+test('an OR this converter cannot express is dropped whole, never in part', () => {
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'board-2',
+      type: 'board',
+      name: 'Board',
+      filter: { and: [stageIs, { or: [stageIs, ownerIs] }] },
+      configuration: { group_by: { property_id: 'stage' } },
+    },
+    boardProperties,
+    boardFields
+  );
+  // Keeping the readable half of the OR would hide the records the other half
+  // let through. Only the AND conjunct that stands on its own survives.
+  const filters = Object.values(result.settings?.filters ?? {});
+  assert.equal(filters.length, 1);
+  assert.equal(filters[0]?.fieldId, 'stage-field');
+  assert(
+    result.details.some(
+      ({ code, setting, approximate }) =>
+        code === 'view-filter' &&
+        setting.startsWith('OR expression') &&
+        approximate === true
+    )
+  );
+});
+
+test('a view whose every condition is dropped shows all records, not none', () => {
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'board-3',
+      type: 'board',
+      name: 'Board',
+      filter: { and: [ownerIs] },
+      configuration: { group_by: { property_id: 'stage' } },
+    },
+    boardProperties,
+    boardFields
+  );
+  assert.deepEqual(result.settings?.filters, {});
+  assert(result.details.some(({ code }) => code === 'view-filter'));
+});
+
+test('a view type with no counterpart here is shown as a table', () => {
+  const result = convertExistingView(
+    'db-1',
+    { id: 'timeline-1', type: 'timeline', name: 'Timeline', configuration: {} },
+    boardProperties,
+    boardFields
+  );
+  assert.equal(result.settings?.layout, 'table');
+  assert(
+    result.details.some(
+      ({ code, setting, approximate }) =>
+        code === 'view-type' &&
+        setting === 'timeline shown as a table' &&
+        approximate === true
+    )
+  );
+});
+
+test('a view with no type at all is still refused', () => {
+  const result = convertExistingView(
+    'db-1',
+    { id: 'blank-1', type: '', name: 'Blank', configuration: {} },
+    boardProperties,
+    boardFields
+  );
+  assert.equal(result.settings, null);
+  assert(
+    result.details.some(
+      ({ code, approximate }) => code === 'view-type' && !approximate
+    )
+  );
+});
+
+test('a board grouped by something unbindable becomes a table, not nothing', () => {
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'board-4',
+      type: 'board',
+      name: 'By owner',
+      filter: stageIs,
+      configuration: { group_by: { property_id: 'owner' } },
+    },
+    boardProperties,
+    boardFields
+  );
+  assert.equal(result.settings?.layout, 'table');
+  assert.equal(result.settings?.groupBy, undefined);
+  // The view's own conditions survive the change of layout.
+  assert.equal(
+    Object.values(result.settings?.filters ?? {})[0]?.fieldId,
+    'stage-field'
+  );
+  assert(result.details.every(({ approximate }) => approximate === true));
+});
+
+test('a board keeps its grouping and reports the order it could not keep', () => {
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'board-5',
+      type: 'board',
+      name: 'By stage',
+      configuration: {
+        group_by: {
+          property_id: 'stage',
+          hidden_groups: ['todo'],
+          sub_group_by: null,
+        },
+        sub_group_by: { property_id: 'stage' },
+      },
+    },
+    boardProperties,
+    boardFields
+  );
+  assert.equal(result.settings?.layout, 'board');
+  assert.equal(result.settings?.groupBy, 'stage-field');
+  // A group Notion hid is shown here: that widens the view, so it does not
+  // hold the view back.
+  assert(
+    result.details.some(
+      ({ setting, approximate }) =>
+        setting === 'group order or visibility' && approximate === true
+    )
+  );
+  assert(
+    result.details.some(
+      ({ setting, approximate }) =>
+        setting === 'secondary group' && approximate === true
+    )
+  );
+});
+
+test('sorts and columns this converter cannot keep do not hold a view back', () => {
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'table-1',
+      type: 'table',
+      name: 'Table',
+      sorts: [{ property: 'stage', direction: 'ascending' }],
+      configuration: {
+        properties: [{ property_id: 'ghost', visible: true }],
+      },
+    },
+    boardProperties,
+    boardFields
+  );
+  assert.equal(result.settings?.layout, 'table');
+  assert(result.details.some(({ code }) => code === 'view-sort'));
+  assert(result.details.some(({ code }) => code === 'view-columns'));
+  assert(result.details.every(({ approximate }) => approximate === true));
+});

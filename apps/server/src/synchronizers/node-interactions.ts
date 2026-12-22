@@ -65,7 +65,16 @@ export class NodeInteractionSynchronizer extends BaseSynchronizer<SyncNodeIntera
 
       return nodeInteractions;
     } catch (error) {
-      logger.error(error, 'Error fetching node interactions for sync');
+      logger.error(
+        {
+          err: error,
+          userId: this.user.userId,
+          workspaceId: this.user.workspaceId,
+          inputType: this.input.type,
+          ...('rootId' in this.input ? { rootId: this.input.rootId } : {}),
+        },
+        'Error fetching node interactions for sync'
+      );
     } finally {
       this.status = 'pending';
     }
