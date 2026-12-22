@@ -733,7 +733,8 @@ it.each(['html', 'md'])(
   async (extension) => {
     const database = 'Tasks aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
     const csv = database + '_all.csv';
-    const row = database + '/Alpha bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.' + extension;
+    const row =
+      database + '/Alpha bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.' + extension;
     const plan = previewNotionZip(
       archive({
         [csv]: 'Name,Status\nAlpha,Ready\n',
@@ -764,20 +765,23 @@ it.each(['html', 'md'])(
     });
     const record = executeMutation.mock.calls
       .map(([mutation]) => mutation)
-      .find((mutation) =>
-        mutation.type === 'node.create' &&
-        (mutation.attributes as { type: string }).type === 'record'
+      .find(
+        (mutation) =>
+          mutation.type === 'node.create' &&
+          (mutation.attributes as { type: string }).type === 'record'
       );
     expect(record).toBeDefined();
     const update = executeMutation.mock.calls
       .map(([mutation]) => mutation)
-      .find((mutation) =>
-        mutation.type === 'document.update' &&
-        mutation.documentId === record?.nodeId
+      .find(
+        (mutation) =>
+          mutation.type === 'document.update' &&
+          mutation.documentId === record?.nodeId
       );
     expect(update).toBeDefined();
-    expect(JSON.stringify(new YDoc(update!.update as string).getObject()))
-      .toContain('Saved row body');
+    expect(
+      JSON.stringify(new YDoc(update!.update as string).getObject())
+    ).toContain('Saved row body');
   }
 );
 
@@ -794,8 +798,13 @@ it('keeps both candidate bodies when the _all and ID-bearing folders conflict', 
   );
   const record = plan.items.find((item) => item.kind === 'record');
   expect(record?.body).toEqual([]);
-  expect(plan.items.filter((item) => item.kind === 'page' &&
-    JSON.stringify(item.body).includes('Original body'))).toHaveLength(2);
+  expect(
+    plan.items.filter(
+      (item) =>
+        item.kind === 'page' &&
+        JSON.stringify(item.body).includes('Original body')
+    )
+  ).toHaveLength(2);
 });
 
 it('uses a database HTML companion and _all CSV as one database', () => {
@@ -828,9 +837,16 @@ it('restores a folded inline CSV with its HTML companion and links the view to i
     archive({
       [stem + '_all.csv']: 'Name,State\nShot A,Red',
       [companion]: '<p>Database notes</p>',
-      'Cuts.html': '<p>Notes</p><div id="' + block + '">' +
+      'Cuts.html':
+        '<p>Notes</p><div id="' +
+        block +
+        '">' +
         '<table class="collection-content"><tr><th>Name</th><th>State</th></tr>' +
-        '<tr id="' + rowId + '"><td><a href="' + href + '">Shot A</a></td><td>Red</td></tr></table></div>',
+        '<tr id="' +
+        rowId +
+        '"><td><a href="' +
+        href +
+        '">Shot A</a></td><td>Red</td></tr></table></div>',
       [row]: '<p>Original row body</p>',
     })
   );
@@ -840,8 +856,9 @@ it('restores a folded inline CSV with its HTML companion and links the view to i
   expect(record).toMatchObject({ kind: 'record', parent: companion });
   expect(JSON.stringify(record?.body)).toContain('Original row body');
   expect(plan.linkedDatabaseViews).toBe(1);
-  expect(JSON.stringify(plan.items.find((item) => item.path === 'Cuts.html')?.body))
-    .toContain(companion);
+  expect(
+    JSON.stringify(plan.items.find((item) => item.path === 'Cuts.html')?.body)
+  ).toContain(companion);
 });
 
 it.each(['unconfirmed', 'folded', 'ordinary', 'contradictory'] as const)(
@@ -850,7 +867,8 @@ it.each(['unconfirmed', 'folded', 'ordinary', 'contradictory'] as const)(
     const foldedId = '3'.repeat(32);
     const ordinaryId = '5'.repeat(32);
     const rowId = '4'.repeat(32);
-    const folded = 'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
+    const folded =
+      'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
     const ordinary = 'Cuts/Untitled/Shots ' + ordinaryId + '.csv';
     const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
     const href = row.split('/').map(encodeURIComponent).join('/');
@@ -865,15 +883,26 @@ it.each(['unconfirmed', 'folded', 'ordinary', 'contradictory'] as const)(
       archive({
         [folded]: 'Name,State\nShot A,Red',
         [ordinary]: 'Name,State\nShot A,Red',
-        'Board.html': '<p>Board</p><div id="' + ownerId + '">' +
+        'Board.html':
+          '<p>Board</p><div id="' +
+          ownerId +
+          '">' +
           '<table class="collection-content"><tr><th>Name</th><th>State</th></tr>' +
-          '<tr id="' + viewRowId + '"><td><a href="' + href + '">Shot A</a></td><td>Red</td></tr></table></div>',
+          '<tr id="' +
+          viewRowId +
+          '"><td><a href="' +
+          href +
+          '">Shot A</a></td><td>Red</td></tr></table></div>',
         [row]: '<p>Original row body</p>',
       })
     );
     const record = plan.items.find((item) => item.path === row);
-    const board = JSON.stringify(plan.items.find((item) => item.path === 'Board.html')?.body);
-    expect(plan.items.filter((item) => item.kind === 'database')).toHaveLength(2);
+    const board = JSON.stringify(
+      plan.items.find((item) => item.path === 'Board.html')?.body
+    );
+    expect(plan.items.filter((item) => item.kind === 'database')).toHaveLength(
+      2
+    );
     expect(JSON.stringify(record?.body)).toContain('Original row body');
     if (owner === 'unconfirmed' || owner === 'contradictory') {
       expect(record?.kind).toBe('page');
@@ -899,7 +928,8 @@ it.each(['unconfirmed', 'folded'] as const)(
   (owner) => {
     const foldedId = '3'.repeat(32);
     const rowId = '4'.repeat(32);
-    const folded = 'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
+    const folded =
+      'Cuts/Untitled ' + '2'.repeat(32) + '_Shots ' + foldedId + '.csv';
     const direct = 'Cuts/Untitled/Shots.csv';
     const row = 'Cuts/Untitled/Shots/Shot A ' + rowId + '.html';
     const href = row.split('/').map(encodeURIComponent).join('/');
@@ -908,15 +938,26 @@ it.each(['unconfirmed', 'folded'] as const)(
       archive({
         [folded]: 'Name,State\nShot A,Red',
         [direct]: 'Name,State\nShot A,Red',
-        'Board.html': '<p>Board</p><div id="' + ownerId + '">' +
+        'Board.html':
+          '<p>Board</p><div id="' +
+          ownerId +
+          '">' +
           '<table class="collection-content"><tr><th>Name</th><th>State</th></tr>' +
-          '<tr id="' + rowId + '"><td><a href="' + href + '">Shot A</a></td><td>Red</td></tr></table></div>',
+          '<tr id="' +
+          rowId +
+          '"><td><a href="' +
+          href +
+          '">Shot A</a></td><td>Red</td></tr></table></div>',
         [row]: '<p>Original row body</p>',
       })
     );
     const record = plan.items.find((item) => item.path === row);
-    const board = JSON.stringify(plan.items.find((item) => item.path === 'Board.html')?.body);
-    expect(plan.items.filter((item) => item.kind === 'database')).toHaveLength(2);
+    const board = JSON.stringify(
+      plan.items.find((item) => item.path === 'Board.html')?.body
+    );
+    expect(plan.items.filter((item) => item.kind === 'database')).toHaveLength(
+      2
+    );
     expect(JSON.stringify(record?.body)).toContain('Original row body');
     expect(board).not.toContain(direct);
     if (owner === 'folded') {
@@ -930,3 +971,190 @@ it.each(['unconfirmed', 'folded'] as const)(
     }
   }
 );
+
+const propertyRow = (type: string, name: string, value: string) =>
+  `<tr class="property-row-${type}"><th>${name}</th><td>${value}</td></tr>`;
+
+const tag = (name: string, color?: string) =>
+  `<span class="selected-value${color ? ' select-value-color-' + color : ''}">${name}</span>`;
+
+const typedArchive = () =>
+  archive({
+    'Tasks.csv':
+      'Name,Stage,Labels,Score,Due,Done,Mixed\n' +
+      'First,Open,"A, B",3,2026-01-02,Yes,Alpha\n' +
+      'Second,Closed,C,4.5,2026-02-03,No,7\n',
+    'Tasks/First.html':
+      '<table class="properties">' +
+      propertyRow('status', 'Stage', tag('Open', 'red')) +
+      propertyRow('multi_select', 'Labels', tag('A', 'blue') + tag('B')) +
+      propertyRow('number', 'Score', '3') +
+      propertyRow(
+        'date',
+        'Due',
+        '<time datetime="2026-01-02">January 2, 2026</time>'
+      ) +
+      propertyRow(
+        'checkbox',
+        'Done',
+        '<div class="checkbox checkbox-on"></div>'
+      ) +
+      propertyRow('select', 'Mixed', tag('Alpha')) +
+      '</table><p>First body</p>',
+    'Tasks/Second.html':
+      '<table class="properties">' +
+      propertyRow('status', 'Stage', tag('Closed', 'green')) +
+      propertyRow('multi_select', 'Labels', tag('C')) +
+      propertyRow('number', 'Score', '4.5') +
+      propertyRow(
+        'date',
+        'Due',
+        '<time datetime="2026-02-03">February 3, 2026</time>'
+      ) +
+      propertyRow(
+        'checkbox',
+        'Done',
+        '<div class="checkbox checkbox-off"></div>'
+      ) +
+      propertyRow('number', 'Mixed', '7') +
+      '</table><p>Second body</p>',
+  });
+
+const runImport = async (bytes: Uint8Array) => {
+  const plan = previewNotionZip(bytes);
+  const inputs: Record<string, unknown>[] = [];
+  vi.stubGlobal('colanode', {
+    executeMutation: vi.fn(async (input: Record<string, unknown>) => {
+      inputs.push(input);
+      return { success: true, output: {} };
+    }),
+  });
+  await importNotionPlan(plan, {
+    parentId: 'existing',
+    workspaceId: 'ws',
+    userId: 'user',
+    createWrapper: false,
+  });
+  const creates = inputs.filter((input) => input.type === 'node.create');
+  const attributes = (name: string) =>
+    creates.find(
+      (input) => (input.attributes as { name: string }).name === name
+    )!.attributes as Record<string, never>;
+  return { plan, attributes };
+};
+
+it('types exported database columns from the confirmed row properties', async () => {
+  const { plan, attributes } = await runImport(typedArchive());
+  const database = attributes('Tasks') as unknown as {
+    fields: Record<
+      string,
+      {
+        name: string;
+        type: string;
+        options?: Record<string, { name: string; color: string }>;
+      }
+    >;
+  };
+  const byName = Object.fromEntries(
+    Object.values(database.fields).map((field) => [field.name, field])
+  );
+  expect(byName['Stage']!.type).toBe('select');
+  expect(byName['Labels']!.type).toBe('multi_select');
+  expect(byName['Score']!.type).toBe('number');
+  expect(byName['Due']!.type).toBe('date');
+  expect(byName['Done']!.type).toBe('boolean');
+  const stage = Object.values(byName['Stage']!.options ?? {});
+  expect(stage.map(({ name }) => name)).toEqual(['Open', 'Closed']);
+  expect(stage.map(({ color }) => color)).toEqual(['red', 'green']);
+  const labels = Object.values(byName['Labels']!.options ?? {});
+  expect(labels.map(({ name }) => name)).toEqual(['A', 'B', 'C']);
+  expect(labels.find(({ name }) => name === 'A')?.color).toBe('blue');
+  expect(labels.find(({ name }) => name === 'B')?.color).toBe('gray');
+  expect(
+    plan.warnings.some((warning) => warning.startsWith('Typed fields'))
+  ).toBe(true);
+});
+
+it('writes typed record values against the planned fields', async () => {
+  const { attributes } = await runImport(typedArchive());
+  const database = attributes('Tasks') as unknown as {
+    fields: Record<
+      string,
+      {
+        id: string;
+        name: string;
+        type: string;
+        options?: Record<string, { id: string; name: string }>;
+      }
+    >;
+  };
+  const field = (name: string) =>
+    Object.values(database.fields).find((entry) => entry.name === name)!;
+  const first = attributes('First') as unknown as {
+    fields: Record<string, { type: string; value: unknown }>;
+  };
+  const second = attributes('Second') as unknown as {
+    fields: Record<string, { type: string; value: unknown }>;
+  };
+  const stage = field('Stage');
+  const open = Object.values(stage.options!).find(
+    ({ name }) => name === 'Open'
+  )!;
+  expect(first.fields[stage.id]).toEqual({ type: 'string', value: open.id });
+  const labels = field('Labels');
+  const chosen = ['A', 'B'].map(
+    (name) =>
+      Object.values(labels.options!).find((option) => option.name === name)!.id
+  );
+  expect(first.fields[labels.id]).toEqual({
+    type: 'string_array',
+    value: chosen,
+  });
+  expect(first.fields[field('Score').id]).toEqual({ type: 'number', value: 3 });
+  expect(second.fields[field('Score').id]).toEqual({
+    type: 'number',
+    value: 4.5,
+  });
+  expect(first.fields[field('Due').id]).toMatchObject({ type: 'string' });
+  expect(
+    String((first.fields[field('Due').id] as { value: string }).value)
+  ).toContain('2026-01-02');
+  expect(first.fields[field('Done').id]).toEqual({
+    type: 'boolean',
+    value: true,
+  });
+  expect(second.fields[field('Done').id]).toEqual({
+    type: 'boolean',
+    value: false,
+  });
+});
+
+it('keeps a column with conflicting exported types as text and reports it', async () => {
+  const { plan, attributes } = await runImport(typedArchive());
+  const database = attributes('Tasks') as unknown as {
+    fields: Record<string, { id: string; name: string; type: string }>;
+  };
+  const mixed = Object.values(database.fields).find(
+    ({ name }) => name === 'Mixed'
+  )!;
+  expect(mixed.type).toBe('text');
+  const first = attributes('First') as unknown as {
+    fields: Record<string, { type: string; value: unknown }>;
+  };
+  expect(first.fields[mixed.id]).toEqual({ type: 'text', value: 'Alpha' });
+  expect(plan.fieldFallbacks).toContainEqual({
+    path: 'Tasks.csv',
+    name: 'Mixed',
+  });
+  const report = notionZipPreviewReport(plan, {
+    workspaceId: 'ws',
+    parentId: 'existing',
+    createWrapper: false,
+  });
+  expect(report.differenceCounts['zip-field-kept-as-text']).toBe(1);
+  expect(report.differences).toContainEqual({
+    code: 'zip-field-kept-as-text',
+    source: { path: 'Tasks.csv' },
+    setting: 'Mixed',
+  });
+});

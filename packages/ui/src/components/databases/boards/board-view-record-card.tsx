@@ -134,7 +134,7 @@ export const BoardViewRecordCard = ({
         if (canDrag) event.dataTransfer.setData(databaseRecordDragMime, '1');
       }}
       className={cn(
-        'relative animate-fade-in flex cursor-pointer flex-col gap-1 rounded-md border p-2 text-left hover:bg-accent',
+        'database-board-card relative animate-fade-in flex cursor-pointer flex-col gap-1 rounded-md border p-2 text-left hover:bg-accent',
         canDrag && 'cursor-grab active:cursor-grabbing',
         isDragging && 'opacity-50'
       )}
@@ -148,7 +148,7 @@ export const BoardViewRecordCard = ({
         />
       )}
       <DatabaseRecordLink recordId={record.id}>
-        <p className={hasName ? '' : 'text-muted-foreground'}>
+        <p className={hasName ? 'database-card-title' : 'text-muted-foreground'}>
           {hasName ? name : 'Unnamed'}
         </p>
         {view.fields.length > 0 && (

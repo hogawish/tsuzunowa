@@ -11,6 +11,7 @@ import {
 import { JSDOM } from 'jsdom';
 
 import { mapContentsToBlocks } from '../../packages/client/src/lib/editor';
+import { readImageLayout } from '../../packages/ui/src/lib/image-layout';
 import {
   buildNotionRecordFields,
   planNotionFields,
@@ -1577,7 +1578,7 @@ async function planWithDocument(
                 status: FileStatus.Pending,
               },
             });
-            block.attrs = { id };
+            block.attrs = { id, ...readImageLayout(block.attrs) };
           } else if (target) {
             const id = byPath.get(target)?.id;
             if (!id) throw new Error('Missing target: ' + target);

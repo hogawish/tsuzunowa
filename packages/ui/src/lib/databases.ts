@@ -113,6 +113,12 @@ export const selectOptionColors: SelectOptionColor[] = [
     lightClass: 'bg-gray-50 dark:bg-gray-900',
   },
   {
+    label: 'Brown',
+    value: 'brown',
+    class: 'bg-brown-200 dark:bg-brown-800',
+    lightClass: 'bg-brown-50 dark:bg-brown-900',
+  },
+  {
     label: 'Orange',
     value: 'orange',
     class: 'bg-orange-200 dark:bg-orange-800',

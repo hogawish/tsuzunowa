@@ -7,7 +7,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@colanode/ui/components/ui/popover';
-import { editorColors } from '@colanode/ui/lib/editor';
+import { editorTextColors } from '@colanode/ui/lib/editor';
 import { cn } from '@colanode/ui/lib/utils';
 
 export const ColorButton = ({
@@ -28,30 +28,40 @@ export const ColorButton = ({
 
       return {
         isEditable: editor.isEditable,
-        activeColor: editorColors.find((editorColor) =>
+        activeColor: editorTextColors.find((editorColor) =>
           editor.isActive('color', { color: editorColor.color })
         ),
       };
     },
   });
 
-  const activeColor = state?.activeColor ?? editorColors[0]!;
+  const activeColor = state?.activeColor ?? editorTextColors[0]!;
+  const isDocument = editor.state.doc.type.name === 'doc';
 
   return (
     <Popover open={isOpen} onOpenChange={setIsOpen} modal={true}>
       <PopoverTrigger>
         <span className="flex size-8 items-center justify-center rounded-md cursor-pointer hover:bg-input">
-          <Baseline className={cn('size-4', activeColor.textClass)} />
+          <Baseline
+            className={cn(
+              'size-4',
+              activeColor.textClass,
+              isDocument &&
+                activeColor.color === 'default' &&
+                'document-default-ink',
+              activeColor.fixed && 'dark:rounded-sm dark:bg-white'
+            )}
+          />
         </span>
       </PopoverTrigger>
 
       <PopoverContent
         align="start"
-        className="overflow-x-hidden overflow-y-auto rounded-md p-1"
+        className="max-h-[var(--radix-popover-content-available-height)] overflow-x-hidden overflow-y-auto rounded-md p-1"
       >
         <div className="px-2 py-1.5 text-sm font-medium">Color</div>
         <div>
-          {editorColors.map((color) => (
+          {editorTextColors.map((color) => (
             <button
               key={`text-color-${color.color}`}
               onClick={() => {
@@ -64,8 +74,23 @@ export const ColorButton = ({
               }}
               className="flex w-full items-center gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-input cursor-pointer"
             >
-              <div className="relative inline-flex size-6 items-center justify-center overflow-hidden rounded bg-muted shadow">
-                <span className={cn('font-medium', color.textClass)}>A</span>
+              <div
+                className={cn(
+                  'relative inline-flex size-6 items-center justify-center overflow-hidden rounded bg-muted shadow',
+                  color.fixed && 'dark:bg-white'
+                )}
+              >
+                <span
+                  className={cn(
+                    'font-medium',
+                    color.textClass,
+                    isDocument &&
+                      color.color === 'default' &&
+                      'document-default-ink'
+                  )}
+                >
+                  A
+                </span>
               </div>
               <span>{color.name}</span>
             </button>

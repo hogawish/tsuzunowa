@@ -1,6 +1,9 @@
-import { parseLoadSubsetOptions } from '@tanstack/react-db';
+import {
+  parseLoadSubsetOptions,
+  type LoadSubsetOptions,
+} from '@tanstack/react-db';
 
-type SubsetOptions = Parameters<typeof parseLoadSubsetOptions>[0];
+type SubsetOptions = LoadSubsetOptions | undefined;
 type Expression = NonNullable<NonNullable<SubsetOptions>['where']>;
 
 // The local SQL adapter accepts a flat AND of simple comparisons. Keep only
@@ -58,7 +61,15 @@ export const parseNodeSubset = (options: SubsetOptions) => {
   return {
     filters,
     sorts,
-    // Limiting a superset before local evaluation can hide matching records.
-    limit: complete ? options?.limit : undefined,
+    // The backend reads a sorted prefix and upserts it by ID. An expansion
+    // asks for the next window, so include the preceding offset in that
+    // prefix; otherwise it just returns the already-loaded rows.
+    // With only a cursor or an inexact filter, read the matching superset.
+    limit:
+      complete &&
+      options?.limit !== undefined &&
+      (!options.cursor || options.offset !== undefined)
+        ? (options.offset ?? 0) + options.limit
+        : undefined,
   };
 };

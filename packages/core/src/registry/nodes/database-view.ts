@@ -67,7 +67,7 @@ export const databaseViewAttributesSchema = z.object({
   type: z.literal('database_view'),
   metadata: nodeMetadataSchema.optional(),
   parentId: z.string(),
-  layout: z.enum(['table', 'board', 'calendar', 'canvas', 'gallery']),
+  layout: z.enum(['table', 'board', 'calendar', 'canvas', 'gallery', 'list']),
   name: z.string(),
   avatar: z.string().nullable().optional(),
   index: z.string(),
@@ -117,7 +117,8 @@ export type DatabaseViewLayout =
   | 'board'
   | 'calendar'
   | 'canvas'
-  | 'gallery';
+  | 'gallery'
+  | 'list';
 
 export const databaseViewModel: NodeModel = {
   type: 'database_view',

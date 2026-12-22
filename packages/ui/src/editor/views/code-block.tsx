@@ -31,6 +31,7 @@ import { cn } from '@colanode/ui/lib/utils';
 export const CodeBlockNodeView = ({
   node,
   updateAttributes,
+  editor,
 }: NodeViewProps) => {
   const language = node.attrs?.language ?? 'plaintext';
   const languageItem = languages.find((item) => item.code === language);
@@ -48,13 +49,17 @@ export const CodeBlockNodeView = ({
   return (
     <NodeViewWrapper
       data-id={node.attrs.id}
-      as={isMermaid ? 'div' : 'pre'}
       className={defaultClasses.codeBlock}
     >
-      <div className={defaultClasses.codeBlockHeader}>
+      <div className={defaultClasses.codeBlockHeader} contentEditable={false}>
         <Popover open={open} onOpenChange={setOpen} modal={true}>
-          <PopoverTrigger className="flex cursor-pointer flex-row items-center gap-1 outline-none hover:text-foreground">
-            <p>{languageItem?.name ?? ' '}</p>
+          <PopoverTrigger
+            type="button"
+            aria-label="Code language"
+            disabled={!editor.isEditable}
+            className="flex cursor-pointer flex-row items-center gap-1 outline-none hover:text-foreground"
+          >
+            <span>{languageItem?.name ?? language}</span>
             <ChevronDown className="size-4" />
           </PopoverTrigger>
           <PopoverContent className="p-2 overflow-hidden">
@@ -70,6 +75,7 @@ export const CodeBlockNodeView = ({
                           key={languageItem.code}
                           value={`${languageItem.code} - ${languageItem.name}`}
                           onSelect={() => {
+                            if (!editor.isEditable) return;
                             updateAttributes({
                               language: languageItem.code,
                             });
@@ -112,7 +118,7 @@ export const CodeBlockNodeView = ({
           <pre>{source}</pre>
         </MermaidBlock>
       ) : (
-        source
+        <pre>{source}</pre>
       )}
     </NodeViewWrapper>
   );

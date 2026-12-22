@@ -5,6 +5,20 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * Tailwind carries no brown, and a select option may be brown: Notion has
+ * one, and so does the HTML this app writes when it exports a page, where
+ * brown has long been Material brown 50 and 500 (notion-export-document.ts).
+ * These steps are the same palette's 50, 200, 800 and 900, so the colour an
+ * exported page shows and the colour an option shows come from one source.
+ */
+@theme {
+  --color-brown-50: #efebe9;
+  --color-brown-200: #d7ccc8;
+  --color-brown-800: #4e342e;
+  --color-brown-900: #3e2723;
+}
+
 @theme inline {
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
@@ -76,4 +90,174 @@
 
 [data-radix-scroll-area-viewport] > div {
   height: 100%;
+}
+
+/* Tsuzunowa surfaces keep the existing control sizes and layout. */
+.theme-tsuzunowa .workspace-sidebar {
+  background-color: var(--sidebar);
+  color: var(--sidebar-foreground);
+}
+
+.theme-tsuzunowa .sidebar-heading {
+  color: var(--focus);
+}
+
+.theme-tsuzunowa .sidebar-space-search {
+  background-color: var(--background);
+  border-color: color-mix(in srgb, var(--control-border) 88%, var(--background));
+  box-shadow: none;
+}
+
+.theme-tsuzunowa .sidebar-space-search:focus-visible {
+  border-color: var(--ring);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.theme-tsuzunowa .shared-database-title {
+  color: var(--focus);
+  font-size: 1.5rem;
+  line-height: 2.25rem;
+  letter-spacing: -0.025em;
+}
+
+.theme-tsuzunowa .sidebar-current {
+  background-color: var(--selection);
+  color: var(--focus);
+  box-shadow: inset 3px 0 var(--focus);
+}
+
+.theme-tsuzunowa .sidebar-menu-icon[aria-pressed='true'] {
+  background-color: var(--selection);
+  color: var(--focus);
+}
+
+.theme-tsuzunowa .sidebar-menu-icon[aria-pressed='true'] > svg {
+  color: var(--focus);
+}
+
+.theme-tsuzunowa .database-view-tab {
+  color: var(--muted-foreground);
+}
+
+.theme-tsuzunowa .database-view-tab-current {
+  color: var(--focus);
+  border-bottom-color: var(--thread);
+}
+
+.theme-tsuzunowa .database-table-header {
+  background-color: var(--sidebar);
+  color: var(--focus);
+  font-weight: 500;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+
+.theme-tsuzunowa .database-table-toolbar .database-view-tab-current {
+  font-weight: 600;
+}
+
+.theme-tsuzunowa .database-table-scroll,
+.theme-tsuzunowa .database-table-toolbar .database-view-tabs {
+  scrollbar-color: color-mix(in srgb, var(--control-border) 88%, var(--background))
+    var(--background);
+  scrollbar-width: auto;
+}
+
+.theme-tsuzunowa .database-table-column-rule,
+.theme-tsuzunowa .database-table-cell {
+  border-right-color: color-mix(in srgb, var(--column-rule) 65%, transparent);
+}
+
+.theme-tsuzunowa .database-table-name-cell,
+.theme-tsuzunowa .database-table-name-rule {
+  border-right-color: var(--column-rule);
+}
+
+.theme-tsuzunowa .database-table-name-label {
+  color: var(--focus);
+  font-weight: 500;
+}
+
+.theme-tsuzunowa .database-table-toolbar,
+.theme-tsuzunowa .database-table-reading-bar {
+  border-bottom-color: var(--column-rule);
+}
+
+.theme-tsuzunowa .database-table-reading-bar {
+  border-top-color: transparent;
+}
+
+.theme-tsuzunowa .database-table-reading-bar > span:only-child {
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+}
+
+.theme-tsuzunowa :is(.database-table-row, .database-table-add-row) {
+  animation: none;
+}
+
+.theme-tsuzunowa .database-table-row:not([data-selected='true']):hover {
+  background-color: var(--accent);
+}
+
+.theme-tsuzunowa .database-table-row[data-selected='true'] {
+  background-color: var(--selection);
+}
+
+.theme-tsuzunowa :is(.database-table-header, .database-table-row)
+  [data-slot='checkbox'][data-state='unchecked']:not([aria-invalid='true']):not(:focus-visible) {
+  border-color: var(--control-border);
+}
+
+.theme-tsuzunowa :is(.database-table-header, .database-table-row)
+  [data-slot='checkbox']:not([aria-invalid='true']):not(:focus-visible) {
+  box-shadow: none;
+  transition: none;
+}
+
+.theme-tsuzunowa .database-table-open:focus-visible {
+  opacity: 1;
+}
+
+.theme-tsuzunowa .database-board-lane {
+  background-color: var(--lane);
+}
+
+.theme-tsuzunowa :is(.database-board-card, .database-gallery-card) {
+  background-color: var(--card);
+}
+
+.theme-tsuzunowa .database-board-card:hover {
+  background-color: var(--accent);
+}
+
+.theme-tsuzunowa .database-card-title {
+  color: var(--focus);
+}
+
+.theme-tsuzunowa .workspace-sidebar :is(a, button):focus-visible,
+.theme-tsuzunowa .workspace-sidebar a:focus-visible > .sidebar-row,
+.theme-tsuzunowa .database-table-cell:focus-within,
+.theme-tsuzunowa :is(.database-table-header, .database-table-row) [data-slot='checkbox']:focus-visible,
+.theme-tsuzunowa :is(.database-board-card, .database-gallery-card) > :is(a, button):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  .theme-tsuzunowa .sidebar-current,
+  .theme-tsuzunowa .sidebar-menu-icon[aria-pressed='true'],
+  .theme-tsuzunowa .database-table-row[data-selected='true'] {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+
+  .theme-tsuzunowa .workspace-sidebar :is(a, button):focus-visible,
+  .theme-tsuzunowa .workspace-sidebar a:focus-visible > .sidebar-row,
+  .theme-tsuzunowa .database-table-cell:focus-within,
+  .theme-tsuzunowa :is(.database-table-header, .database-table-row) [data-slot='checkbox']:focus-visible,
+  .theme-tsuzunowa :is(.database-board-card, .database-gallery-card) > :is(a, button):focus-visible {
+    outline: 2px solid CanvasText;
+    outline-offset: -2px;
+  }
 }

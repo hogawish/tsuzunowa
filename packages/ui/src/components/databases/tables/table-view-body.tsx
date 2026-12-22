@@ -56,7 +56,7 @@ const TableReadingBar = ({
   <div
     role="status"
     className={cn(
-      'flex flex-wrap items-center gap-2 px-2 py-1.5 text-sm text-muted-foreground',
+      'database-table-reading-bar flex flex-wrap items-center gap-2 px-2 py-1.5 text-sm text-muted-foreground',
       edge === 'top' ? 'border-b' : 'mt-2 border-t'
     )}
   >
@@ -309,7 +309,7 @@ const SelectableTableBody = ({
           onStop={() => setReadingAll(false)}
         />
       )}
-      <div className="mt-2 w-full min-w-full max-w-full overflow-auto pr-5">
+      <div className="database-table-scroll mt-2 w-full min-w-full max-w-full overflow-auto pr-5">
         {/* The columns decide how wide the table is. Inside the frame the
             rows have to keep that width rather than be squeezed into it: a
             cell carries a width of its own, but as a flex item it gives that

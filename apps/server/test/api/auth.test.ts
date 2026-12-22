@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { AccountStatus, ApiErrorCode } from '@colanode/core';
+import { AccountStatus, ApiErrorCode, ApiHeader } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { buildTestApp } from '../helpers/app';
@@ -132,9 +132,11 @@ describe('token lifecycle', () => {
       role: 'owner',
     });
 
+    const buildVersion = 'ci-' + 'a'.repeat(40);
     const loginResponse = await app.inject({
       method: 'POST',
       url: '/client/v1/auth/email/login',
+      headers: { [ApiHeader.ClientVersion]: buildVersion },
       payload: {
         email: account.email,
         password: 'Password123!',
@@ -157,7 +159,43 @@ describe('token lifecycle', () => {
       .where('id', '=', deviceId)
       .executeTakeFirst();
 
-    expect(device).not.toBeNull();
+    expect(device?.version).toBe(buildVersion);
+
+    const nextBuildVersion = 'ci-' + 'b'.repeat(40);
+    const syncResponse = await app.inject({
+      method: 'POST',
+      url: '/client/v1/accounts/sync',
+      headers: {
+        authorization: `Bearer ${token}`,
+        [ApiHeader.ClientVersion]: nextBuildVersion,
+      },
+    });
+    expect(syncResponse.statusCode).toBe(200);
+    const syncedDevice = await database
+      .selectFrom('devices')
+      .select('version')
+      .where('id', '=', deviceId)
+      .executeTakeFirst();
+    expect(syncedDevice?.version).toBe(nextBuildVersion);
+
+    const oversized = 'x'.repeat(300);
+    const boundedResponse = await app.inject({
+      method: 'POST',
+      url: '/client/v1/accounts/sync',
+      headers: {
+        authorization: `Bearer ${token}`,
+        [ApiHeader.ClientVersion]: oversized,
+        [ApiHeader.ClientPlatform]: oversized,
+      },
+    });
+    expect(boundedResponse.statusCode).toBe(200);
+    const boundedDevice = await database
+      .selectFrom('devices')
+      .select(['version', 'platform'])
+      .where('id', '=', deviceId)
+      .executeTakeFirst();
+    expect(boundedDevice?.version).toBe('x'.repeat(252) + '...');
+    expect(boundedDevice?.platform).toBe('x'.repeat(252) + '...');
 
     const logoutResponse = await app.inject({
       method: 'DELETE',

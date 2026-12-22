@@ -51,7 +51,7 @@ export const TableViewRow = ({
           <div
             ref={row}
             data-selected={selection.selected.has(record.id)}
-            className="relative animate-fade-in flex flex-row items-center gap-0.5 border-b data-[selected=true]:bg-accent/50"
+            className="database-table-row relative animate-fade-in flex flex-row items-center gap-0.5 border-b data-[selected=true]:bg-accent/50"
           >
             {onReorder && (
               <TableRowDragHandle
@@ -76,7 +76,7 @@ export const TableViewRow = ({
               />
             </span>
             <div
-              className="h-8 border-r overflow-hidden"
+              className="database-table-cell database-table-name-cell h-8 border-r overflow-hidden"
               style={{ width: `${view.nameWidth}px`, minWidth: '300px' }}
             >
               <TableViewNameCell record={record} />
@@ -85,7 +85,7 @@ export const TableViewRow = ({
               return (
                 <div
                   key={`row-${record.id}-${field.field.id}`}
-                  className="h-8 border-r p-1 overflow-hidden"
+                  className="database-table-cell h-8 border-r p-1 overflow-hidden"
                   style={{ width: `${field.width}px` }}
                 >
                   <RecordFieldValue field={field.field} />

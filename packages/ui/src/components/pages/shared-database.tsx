@@ -180,7 +180,9 @@ const SharedDatabaseView = ({
   return (
     <>
       {fullPage && (
-        <h1 className="mb-4 text-3xl font-semibold">{result.database.name}</h1>
+        <h1 className="shared-database-title mb-4 text-3xl font-semibold">
+          {result.database.name}
+        </h1>
       )}
       <SharedDatabaseContent
         data={result}
