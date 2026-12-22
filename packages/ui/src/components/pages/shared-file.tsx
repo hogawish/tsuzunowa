@@ -9,13 +9,24 @@ import { FilePreviewImage } from '@colanode/ui/components/files/previews/file-pr
 import { FilePreviewVideo } from '@colanode/ui/components/files/previews/file-preview-video';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import {
+  imageLayoutStyle,
+  type ImageBlockLayout,
+} from '@colanode/ui/lib/image-layout';
+import { cn } from '@colanode/ui/lib/utils';
 
 export const SharedFilesContext = createContext<ReadonlyMap<
   string,
   SharedFile
 > | null>(null);
 
-export const SharedFileBlock = ({ file }: { file: SharedFile }) => {
+export const SharedFileBlock = ({
+  file,
+  imageLayout = {},
+}: {
+  file: SharedFile;
+  imageLayout?: ImageBlockLayout;
+}) => {
   const { userId } = useWorkspace();
   const [playableRequested, setPlayableRequested] = useState(false);
   const [preview, setPreview] = useState<string | null | undefined>(undefined);
@@ -25,6 +36,7 @@ export const SharedFileBlock = ({ file }: { file: SharedFile }) => {
     fallbackInView: true,
   });
   const isImage = file.subtype === 'image';
+  const sized = isImage && !!imageLayout.imageWidth;
   const isPlayable = file.subtype === 'audio' || file.subtype === 'video';
   const load = (isImage && inView) || (isPlayable && playableRequested);
 
@@ -68,13 +80,23 @@ export const SharedFileBlock = ({ file }: { file: SharedFile }) => {
       className="my-1 w-full"
       data-export-image-id={isImage ? file.id : undefined}
       data-export-image-name={isImage ? file.name : undefined}
+      data-export-image-align={isImage ? imageLayout.imageAlign : undefined}
+      data-export-image-width={isImage ? imageLayout.imageWidth : undefined}
       data-export-attachment-id={file.id}
       data-export-attachment-name={file.name}
       data-export-attachment-mime={file.mimeType}
       data-export-attachment-subtype={file.subtype}
     >
       {(isImage || (isPlayable && playableRequested)) && (
-        <div className="flex h-72 max-w-lg items-center justify-center overflow-hidden rounded-md p-2">
+        <div
+          className={cn(
+            'flex items-center justify-center overflow-hidden rounded-md',
+            sized
+              ? 'min-h-10 [&_img]:h-auto [&_img]:w-full [&_img]:max-h-none'
+              : 'h-72 max-w-lg p-2'
+          )}
+          style={isImage ? imageLayoutStyle(imageLayout) : undefined}
+        >
           {preview ? (
             isImage ? (
               <FilePreviewImage url={preview} name={file.name} />

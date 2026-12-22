@@ -11,6 +11,7 @@ import {
   type FileSubtype,
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
+import { readImageLayout } from '@colanode/ui/lib/image-layout';
 import { attachmentMime } from '@colanode/ui/lib/notion-attachments';
 
 import {
@@ -687,7 +688,7 @@ export const importNotionPlan = async (
               throw new Error('An attachment could not be created.');
             id = result.output.id;
           }
-          node.attrs = { id };
+          node.attrs = { id, ...readImageLayout(node.attrs) };
         } else if (node.attrs?.importTarget) {
           const id = ids.get(node.attrs.importTarget);
           node.attrs = node.attrs.importLinkedView

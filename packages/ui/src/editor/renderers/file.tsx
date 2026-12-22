@@ -6,6 +6,7 @@ import {
   SharedFileBlock,
   SharedFilesContext,
 } from '@colanode/ui/components/pages/shared-file';
+import { readImageLayout } from '@colanode/ui/lib/image-layout';
 
 interface FileRendererProps {
   node: JSONContent;
@@ -19,9 +20,12 @@ export const FileRenderer = ({ node }: FileRendererProps) => {
     return null;
   }
 
+  const imageLayout = readImageLayout(node.attrs);
   if (files) {
     const file = files.get(id);
-    return file ? <SharedFileBlock key={file.id} file={file} /> : null;
+    return file ? (
+      <SharedFileBlock key={file.id} file={file} imageLayout={imageLayout} />
+    ) : null;
   }
-  return <FileBlock id={id} />;
+  return <FileBlock id={id} imageLayout={imageLayout} />;
 };

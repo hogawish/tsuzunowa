@@ -32,6 +32,8 @@ export const FileNode = Node.create<FileNodeOptions>({
       id: {
         default: null,
       },
+      imageAlign: { default: null },
+      imageWidth: { default: null },
     };
   },
   renderHTML({ HTMLAttributes }) {
