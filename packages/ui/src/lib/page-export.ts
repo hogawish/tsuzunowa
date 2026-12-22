@@ -1,3 +1,5 @@
+import { applyExportedImageLayout, readImageLayout } from './image-layout';
+
 // Export the current reader's page and its referenced images. No traversal
 // of child pages or requests for additional database records or private files.
 const tags = new Set(
@@ -202,6 +204,8 @@ export const buildPageExport = async (
         'exportAttachmentName',
         'exportAttachmentMime',
         'exportAttachmentSubtype',
+        'exportImageAlign',
+        'exportImageWidth',
       ])
         if (node.dataset[key]) element.dataset[key] = node.dataset[key];
       element.textContent = node.dataset.exportAttachmentName || 'Attachment';
@@ -224,6 +228,13 @@ export const buildPageExport = async (
       const image = output.createElement('img');
       image.src = await cache.get(key)!;
       image.alt = node.dataset.exportImageName ?? 'Page image';
+      applyExportedImageLayout(
+        image,
+        readImageLayout({
+          imageAlign: node.dataset.exportImageAlign,
+          imageWidth: node.dataset.exportImageWidth,
+        })
+      );
       figure.appendChild(image);
       return figure;
     }

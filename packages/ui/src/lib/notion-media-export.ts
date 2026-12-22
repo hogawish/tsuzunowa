@@ -1,6 +1,10 @@
 import { strToU8, zipSync } from 'fflate';
 
 import {
+  applyExportedImageLayout,
+  readImageLayout,
+} from '@colanode/ui/lib/image-layout';
+import {
   attachmentFilename,
   attachmentMime,
   attachmentSubtype,
@@ -48,6 +52,13 @@ export const packageNotionMediaHtml = async (
       const image = page.createElement('img');
       image.setAttribute('src', href);
       image.alt = name;
+      applyExportedImageLayout(
+        image,
+        readImageLayout({
+          imageAlign: marker.dataset.exportImageAlign,
+          imageWidth: marker.dataset.exportImageWidth,
+        })
+      );
       figure.appendChild(image);
     }
     if (subtype === 'video' || subtype === 'audio') {

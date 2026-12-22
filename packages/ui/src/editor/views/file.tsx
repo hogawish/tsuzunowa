@@ -2,8 +2,13 @@ import { type NodeViewProps } from '@tiptap/core';
 import { NodeViewWrapper } from '@tiptap/react';
 
 import { FileBlock } from '@colanode/ui/components/files/file-block';
+import { readImageLayout } from '@colanode/ui/lib/image-layout';
 
-export const FileNodeView = ({ node }: NodeViewProps) => {
+export const FileNodeView = ({
+  node,
+  editor,
+  updateAttributes,
+}: NodeViewProps) => {
   const id = node.attrs.id;
   if (!id) {
     return null;
@@ -11,7 +16,15 @@ export const FileNodeView = ({ node }: NodeViewProps) => {
 
   return (
     <NodeViewWrapper>
-      <FileBlock id={id} />
+      <FileBlock
+        id={id}
+        imageLayout={readImageLayout(node.attrs)}
+        onImageAlignChange={
+          editor.isEditable
+            ? (imageAlign) => updateAttributes({ imageAlign })
+            : undefined
+        }
+      />
     </NodeViewWrapper>
   );
 };

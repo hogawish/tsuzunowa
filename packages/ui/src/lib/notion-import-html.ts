@@ -3,6 +3,7 @@ import { Marked } from 'marked';
 
 import { getToggleHeadingLevel, type FileSubtype } from '@colanode/core';
 
+import { readImportedImageLayout } from './image-layout';
 import { attachmentMime, attachmentSubtype } from './notion-attachments';
 import {
   notionToggleMarkdown,
@@ -459,7 +460,17 @@ export function readNotionBlocks({
     const subtype = attachmentSubtype(mimeType);
     attachments.set(path, { path, name, mimeType, subtype });
     if (subtype === 'image') references.add(path);
-    return [{ type: 'file', attrs: { importAttachmentPath: path } }];
+    return [
+      {
+        type: 'file',
+        attrs: {
+          importAttachmentPath: path,
+          ...(subtype === 'image'
+            ? readImportedImageLayout(node.querySelector('img') ?? node, figure)
+            : {}),
+        },
+      },
+    ];
   };
   const inline = (
     nodes: NodeListOf<ChildNode> | ChildNode[],
