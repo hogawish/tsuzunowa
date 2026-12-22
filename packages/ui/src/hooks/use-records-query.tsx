@@ -1,4 +1,6 @@
 // Modified: sort built-in update fields by record metadata.
+// Modified: order select and multi-select columns in JS, since the query
+// engine cannot turn an option id into its place in the defined order.
 import {
   Ref,
   and,
@@ -17,7 +19,7 @@ import {
   or,
   useLiveInfiniteQuery,
 } from '@tanstack/react-db';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 
 import { LocalRecordNode } from '@colanode/client/types';
 import {
@@ -32,6 +34,11 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
+import {
+  SortableRecord,
+  buildRecordComparator,
+  needsInMemorySorting,
+} from '@colanode/ui/lib/record-sorting';
 
 type BooleanExpression = ReturnType<typeof eq>;
 type RecordRef = Ref<LocalRecordNode>;
@@ -67,6 +74,12 @@ const DEFAULT_ORDERING: OrderByDefinition = {
   selector: (record) => record.id,
 };
 
+// How many records a view ordered in JS reads in one go. The ordering needs
+// every matching record in hand before it can put any of them in order, so
+// there is no page to stop at. Kept finite so a runaway view still has a
+// ceiling rather than hanging the tab.
+const ALL_RECORDS = 1_000_000;
+
 export const useRecordsQuery = (
   filters: DatabaseViewFilterAttributes[],
   sorts: DatabaseViewSortAttributes[],
@@ -88,6 +101,22 @@ export const useRecordsQuery = (
     () => hasUsableFilters(filters, fieldsById),
     [filters, fieldsById]
   );
+
+  // A view sorted by a select or multi-select column cannot be ordered by the
+  // query engine: the cell holds an option id, and the order readers expect
+  // is the order the options are defined in. There is no expression for that
+  // lookup, so those views are ordered here instead. The cost is the pushed
+  // down ORDER BY and LIMIT: the whole filtered set has to be in memory
+  // before any of it can be put in order, and paging then happens over the
+  // ordered array.
+  const comparator = useMemo(
+    () =>
+      needsInMemorySorting(sorts, fieldsById)
+        ? buildRecordComparator(sorts, fieldsById)
+        : null,
+    [sorts, fieldsById]
+  );
+  const queryPageSize = comparator ? ALL_RECORDS : pageSize;
 
   const result = useLiveInfiniteQuery(
     (q) => {
@@ -127,7 +156,12 @@ export const useRecordsQuery = (
         );
       }
 
-      const orderings = buildSortDefinitions(sorts, fieldsById);
+      // When the ordering happens in JS, the query orders by id only: a
+      // plain field reference, so the engine still reads the rows the cheap
+      // way, and a fixed starting order so the JS sort is reproducible.
+      const orderings = comparator
+        ? []
+        : buildSortDefinitions(sorts, fieldsById);
       const effectiveOrderings =
         orderings.length > 0 ? orderings : [DEFAULT_ORDERING];
 
@@ -141,14 +175,14 @@ export const useRecordsQuery = (
       return query;
     },
     {
-      pageSize: pageSize,
+      pageSize: queryPageSize,
       getNextPageParam: (lastPage, allPages) =>
-        lastPage.length === pageSize ? allPages.length : undefined,
+        lastPage.length === queryPageSize ? allPages.length : undefined,
     },
     [
       database.id,
       database.fields,
-      pageSize,
+      queryPageSize,
       filters,
       sorts,
       ids?.mode,
@@ -157,9 +191,49 @@ export const useRecordsQuery = (
     ]
   );
 
+  const records = useMemo(
+    () => result.data.map((node) => node as LocalRecordNode),
+    [result.data]
+  );
+
+  const ordered = useMemo(
+    () =>
+      comparator
+        ? [...records].sort((a, b) =>
+            comparator(a as SortableRecord, b as SortableRecord)
+          )
+        : records,
+    [records, comparator]
+  );
+
+  // Pages of a view ordered here are cut from the ordered array. The count
+  // carries its own key so that a change of view, filter or sort starts the
+  // reader at the first page again.
+  const pageKey = JSON.stringify([
+    database.id,
+    pageSize,
+    filters,
+    sorts,
+    ids?.mode,
+    ids?.values,
+    recordIds,
+  ]);
+  const [page, setPage] = useState({ key: pageKey, count: 1 });
+  const pageCount = page.key === pageKey ? page.count : 1;
+
+  if (!comparator) {
+    return {
+      ...result,
+      data: ordered,
+    };
+  }
+
+  const shown = pageCount * pageSize;
   return {
     ...result,
-    data: result.data.map((node) => node as LocalRecordNode),
+    data: ordered.slice(0, shown),
+    hasNextPage: ordered.length > shown,
+    fetchNextPage: () => setPage({ key: pageKey, count: pageCount + 1 }),
   };
 };
 
