@@ -17,7 +17,7 @@ export const TableViewHeader = ({
   const view = useDatabaseView();
 
   return (
-    <div className="flex flex-row items-center gap-0.5">
+    <div className="database-table-header flex flex-row items-center gap-0.5">
       {showDragHandle && <div className="w-7 shrink-0" />}
       <div
         className="flex justify-center"

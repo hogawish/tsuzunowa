@@ -4,6 +4,7 @@ export interface EditorColorOption {
   textClass: string;
   bgClass: string;
   bgHoverClass: string;
+  fixed?: boolean;
 }
 
 export const editorColors: EditorColorOption[] = [
@@ -70,4 +71,30 @@ export const editorColors: EditorColorOption[] = [
     bgClass: 'bg-red-200 dark:bg-red-900',
     bgHoverClass: 'hover:bg-red-300 dark:hover:bg-red-800',
   },
+];
+
+// These are literal ink colors. Keep them out of highlight and background menus.
+export const fixedEditorTextColors: EditorColorOption[] = [
+  {
+    name: 'Black',
+    color: 'black',
+    textClass: 'text-black',
+    bgClass: '',
+    bgHoverClass: '',
+    fixed: true,
+  },
+  {
+    name: 'Navy',
+    color: 'navy',
+    textClass: 'text-[#073e69]',
+    bgClass: '',
+    bgHoverClass: '',
+    fixed: true,
+  },
+];
+
+export const editorTextColors: EditorColorOption[] = [
+  editorColors[0]!,
+  ...fixedEditorTextColors,
+  ...editorColors.slice(1),
 ];

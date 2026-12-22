@@ -216,7 +216,7 @@ export const TableViewFieldHeader = ({
                 'flex h-8 w-full cursor-pointer flex-row items-center gap-1 p-1 text-sm hover:bg-accent',
                 dropMonitor.isOver && dropMonitor.canDrop
                   ? 'border-r-2 border-blue-300 dark:border-blue-900'
-                  : 'border-r'
+                  : 'database-table-column-rule border-r'
               )}
               ref={dragDropRef as React.LegacyRef<HTMLDivElement>}
             >

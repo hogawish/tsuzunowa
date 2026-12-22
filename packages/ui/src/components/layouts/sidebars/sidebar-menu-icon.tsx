@@ -28,7 +28,7 @@ export const SidebarMenuIcon = ({
       title={label}
       aria-pressed={isActive}
       className={cn(
-        'w-10 h-10 flex items-center justify-center cursor-pointer hover:bg-sidebar-accent rounded-md relative',
+        'sidebar-menu-icon w-10 h-10 flex items-center justify-center cursor-pointer hover:bg-sidebar-accent rounded-md relative',
         className,
         isActive ? 'bg-sidebar-accent' : ''
       )}

@@ -13,7 +13,7 @@ import { useQuery } from '@colanode/ui/hooks/use-query';
 import { cn } from '@colanode/ui/lib/utils';
 
 const rowClass =
-  'flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-sidebar-foreground hover:bg-sidebar-accent';
+  'sidebar-row flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-sidebar-foreground hover:bg-sidebar-accent';
 
 const SharedPageBranch = ({ page }: { page: SharedPage['pages'][number] }) => {
   const { userId, workspaceId } = useWorkspace();
@@ -62,7 +62,7 @@ const SharedPageBranch = ({ page }: { page: SharedPage['pages'][number] }) => {
         <Link
           className={cn(rowClass, 'flex-1')}
           activeOptions={{ exact: true }}
-          activeProps={{ className: 'bg-sidebar-accent' }}
+          activeProps={{ className: 'sidebar-current bg-sidebar-accent' }}
           to="/workspace/$userId/shared/$pageId"
           params={{ userId, pageId: page.id }}
           mask={{
@@ -98,7 +98,7 @@ const SharedPageBranch = ({ page }: { page: SharedPage['pages'][number] }) => {
               <li key={database.id} className="pl-5">
                 <Link
                   className={rowClass}
-                  activeProps={{ className: 'bg-sidebar-accent' }}
+                  activeProps={{ className: 'sidebar-current bg-sidebar-accent' }}
                   to="/workspace/$userId/shared/$pageId/database/$databaseId"
                   params={{ userId, pageId: page.id, databaseId: database.id }}
                   mask={{
