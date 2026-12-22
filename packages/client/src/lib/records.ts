@@ -12,6 +12,7 @@ import {
   UrlFieldAttributes,
   DatabaseViewFieldFilterAttributes,
   DatabaseViewFilterAttributes,
+  DatabaseViewGroupFilterAttributes,
   DatabaseViewSortAttributes,
   MultiSelectFieldAttributes,
   SpecialId,
@@ -53,7 +54,10 @@ export const buildFiltersQuery = (
     return '';
   }
 
-  return `AND (${filterQueries.join(' AND ')})`;
+  // Each filter is wrapped in its own parentheses: some builders return a bare
+  // `x OR y` (the array emptiness checks), which would otherwise bind loosely
+  // and change the meaning of the whole expression.
+  return `AND (${filterQueries.map((query) => `(${query})`).join(' AND ')})`;
 };
 
 const buildFilterQuery = (
@@ -62,7 +66,7 @@ const buildFilterQuery = (
   userId: string
 ): string | null => {
   if (filter.type === 'group') {
-    return null;
+    return buildGroupFilterQuery(filter, fields, userId);
   }
 
   if (filter.fieldId === SpecialId.Name) {
@@ -110,6 +114,45 @@ const buildFilterQuery = (
     default:
       return null;
   }
+};
+
+const buildGroupFilterQuery = (
+  filter: DatabaseViewGroupFilterAttributes,
+  fields: Record<string, FieldAttributes>,
+  userId: string
+): string | null => {
+  if (filter.filters.length === 0) {
+    return null;
+  }
+
+  const filterQueries = filter.filters
+    .map((child) => buildFilterQuery(child, fields, userId))
+    .filter((query): query is string => query !== null);
+
+  if (filterQueries.length === 0) {
+    return null;
+  }
+
+  // A filter we cannot translate is dropped by the code above. Dropping a
+  // branch cuts in opposite directions for the two operators, and when we
+  // cannot reproduce a group exactly we would rather show records that should
+  // have been filtered out than hide records the view is meant to show:
+  //
+  // - AND: every branch narrows, so a partial group matches a superset of what
+  //   the whole group would match. Keeping the branches we could build is the
+  //   wider result, so we keep them.
+  // - OR: every branch widens, so a partial group matches a subset - records
+  //   that belong in the view would disappear. We therefore drop the whole
+  //   group, which leaves the view wider than intended instead of narrower.
+  if (
+    filter.operator === 'or' &&
+    filterQueries.length < filter.filters.length
+  ) {
+    return null;
+  }
+
+  const separator = filter.operator === 'or' ? ' OR ' : ' AND ';
+  return `(${filterQueries.map((query) => `(${query})`).join(separator)})`;
 };
 
 const buildNameFilterQuery = (
