@@ -8,7 +8,10 @@ import { expect, it, vi } from 'vitest';
 
 import type { RankedRecordsQueryInput } from '@colanode/client/queries';
 import type { LocalRecordNode } from '@colanode/client/types';
-import type { DatabaseViewSortAttributes } from '@colanode/core';
+import type {
+  DatabaseViewFilterAttributes,
+  DatabaseViewSortAttributes,
+} from '@colanode/core';
 import { DatabaseContext } from '@colanode/ui/contexts/database';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
@@ -85,22 +88,19 @@ it('asks the local worker for a bounded ranked prefix and refreshes it when reco
   const sorts = [
     { id: 'sort', fieldId: 'status', direction: 'asc' },
   ] as DatabaseViewSortAttributes[];
-  const hook = renderHook(
-    () =>
-      useRecordsQuery(
-        [
-          {
-            id: 'f',
-            type: 'field',
-            fieldId: 'status',
-            operator: 'is_in',
-            value: ['a'],
-          },
-        ],
-        sorts
-      ),
-    { wrapper }
-  );
+  const initial: DatabaseViewFilterAttributes[] = [
+    {
+      id: 'f',
+      type: 'field',
+      fieldId: 'status',
+      operator: 'is_in',
+      value: ['a'],
+    },
+  ];
+  const hook = renderHook(({ filters }) => useRecordsQuery(filters, sorts), {
+    wrapper,
+    initialProps: { filters: initial },
+  });
   await waitFor(() =>
     expect(hook.result.current.data.map((row) => row.id)).toEqual(
       rows.slice(0, 10).map((row) => row.id)
@@ -133,6 +133,41 @@ it('asks the local worker for a bounded ranked prefix and refreshes it when reco
     )
   );
   expect(queries.map((query) => query.limit)).toEqual([11, 21, 21]);
+  hook.rerender({
+    filters: [
+      {
+        id: 'group',
+        type: 'group',
+        operator: 'or',
+        filters: [
+          {
+            id: 'supported',
+            type: 'field',
+            fieldId: 'status',
+            operator: 'is_in',
+            value: ['a'],
+          },
+          {
+            id: 'missing',
+            type: 'field',
+            fieldId: 'missing',
+            operator: 'is_in',
+            value: ['b'],
+          },
+        ],
+      },
+    ],
+  });
+  await waitFor(() =>
+    expect(queries.at(-1)!.predicate).toMatchObject({
+      type: 'func',
+      name: 'eq',
+      args: [
+        { type: 'val', value: 1 },
+        { type: 'val', value: 1 },
+      ],
+    })
+  );
 });
 
 it('sorts authorized shared records without querying the private workspace store', async () => {
