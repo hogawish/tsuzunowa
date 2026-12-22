@@ -1,6 +1,7 @@
 // Modified: sort built-in update fields by record metadata.
 import {
   Ref,
+  Query,
   and,
   coalesce,
   eq,
@@ -19,6 +20,8 @@ import {
 } from '@tanstack/react-db';
 import { useMemo, useRef, useState } from 'react';
 
+import { buildRecordComparator, hasOptionSort } from '@colanode/client/lib';
+import type { RankedRecordsQueryInput } from '@colanode/client/queries';
 import { LocalRecordNode } from '@colanode/client/types';
 import {
   DatabaseViewFieldFilterAttributes,
@@ -31,6 +34,7 @@ import {
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useRankedRecords } from '@colanode/ui/hooks/use-ranked-records';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
 
 type BooleanExpression = ReturnType<typeof eq>;
@@ -96,6 +100,7 @@ export const useRecordsQuery = (
     workspace.userId,
     database.id,
     database.fields,
+    database.shared,
     pageSize,
     filters,
     sorts,
@@ -111,8 +116,55 @@ export const useRecordsQuery = (
     rows: LocalRecordNode[];
     hasNext: boolean;
   } | null>(null);
-  const result = useLiveQuery(
+  const ranked = hasOptionSort(sorts, fieldsById);
+  const workerRanked = ranked && !database.shared;
+  const rankedInput = useMemo((): RankedRecordsQueryInput | undefined => {
+    if (!workerRanked) return undefined;
+    let predicate: BooleanExpression = eq(1, 1);
+    // Use the same filter expressions as the ordinary live query. Capturing
+    // the public query builder's callback requires no query subscription.
+    new Query()
+      .from({ nodes: workspace.collections.nodes })
+      .where(({ nodes }) => {
+        const conditions: BooleanExpression[] = [];
+        const filter = buildFiltersExpression(
+          filters,
+          fieldsById,
+          workspace.userId,
+          nodes as unknown as RecordRef
+        );
+        if (filter) conditions.push(filter);
+        if (recordIds)
+          conditions.push(
+            recordIds.length
+              ? inArray(nodes.id, [...recordIds])
+              : eq(nodes.id, '')
+          );
+        if (ids?.mode === 'include')
+          conditions.push(
+            ids.values.length
+              ? inArray(nodes.id, [...ids.values])
+              : eq(nodes.id, '')
+          );
+        else if (ids?.values.length)
+          conditions.push(not(inArray(nodes.id, [...ids.values])));
+        predicate = combineWithAnd(conditions) ?? eq(1, 1);
+        return predicate;
+      });
+    return {
+      type: 'record.ranked.list',
+      userId: workspace.userId,
+      databaseId: database.id,
+      predicate,
+      sorts,
+      fields: database.fields ?? [],
+      limit: shown + 1,
+    };
+  }, [queryKey, shown, workerRanked]);
+  const rankedResult = useRankedRecords(rankedInput, queryKey + ':' + shown);
+  const liveResult = useLiveQuery(
     (q) => {
+      if (workerRanked) return undefined;
       let query = q
         .from({ nodes: workspace.collections.nodes })
         .where(({ nodes }) => eq(nodes.type, 'record'))
@@ -149,6 +201,10 @@ export const useRecordsQuery = (
         );
       }
 
+      // Shared databases already have their authorized rows in a local-only
+      // collection from the page-share API. Never query the workspace store
+      // for a guest who cannot read the database there.
+      if (ranked) return query.orderBy(({ nodes }) => nodes.id);
       const orderings = buildSortDefinitions(sorts, fieldsById);
       const effectiveOrderings =
         orderings.length > 0 ? orderings : [DEFAULT_ORDERING];
@@ -164,10 +220,15 @@ export const useRecordsQuery = (
 
       return query.limit(shown + 1);
     },
-    [queryKey, shown]
+    [queryKey, shown, ranked]
   );
 
-  const currentRows = result.data.map((node) => node as LocalRecordNode);
+  const result = workerRanked ? rankedResult : liveResult;
+  const currentRows = (result.data ?? []).map(
+    (node) => node as LocalRecordNode
+  );
+  if (ranked && database.shared)
+    currentRows.sort(buildRecordComparator(sorts, fieldsById));
   const readyRows = currentRows.slice(0, shown);
   const hasNext = currentRows.length > shown;
   if (result.isReady) {
