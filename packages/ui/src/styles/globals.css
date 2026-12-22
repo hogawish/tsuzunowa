@@ -124,7 +124,7 @@
 .theme-tsuzunowa .sidebar-current {
   background-color: var(--selection);
   color: var(--focus);
-  box-shadow: inset 3px 0 var(--focus);
+  box-shadow: inset 3px 0 var(--thread);
 }
 
 .theme-tsuzunowa .sidebar-menu-icon[aria-pressed='true'] {
