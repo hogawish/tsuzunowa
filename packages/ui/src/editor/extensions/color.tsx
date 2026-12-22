@@ -1,6 +1,6 @@
 import { Mark } from '@tiptap/core';
 
-import { editorColors } from '@colanode/ui/lib/editor';
+import { editorTextColors } from '@colanode/ui/lib/editor';
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -39,7 +39,7 @@ export const ColorMark = Mark.create({
           }
 
           const value = attributes.color;
-          const color = editorColors.find((editorColor) => {
+          const color = editorTextColors.find((editorColor) => {
             return editorColor.color === value;
           });
 
