@@ -102,6 +102,25 @@
   color: var(--focus);
 }
 
+.theme-tsuzunowa .sidebar-space-search {
+  background-color: var(--background);
+  border-color: color-mix(in srgb, var(--control-border) 88%, var(--background));
+  box-shadow: none;
+}
+
+.theme-tsuzunowa .sidebar-space-search:focus-visible {
+  border-color: var(--ring);
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.theme-tsuzunowa .shared-database-title {
+  color: var(--focus);
+  font-size: 1.5rem;
+  line-height: 2.25rem;
+  letter-spacing: -0.025em;
+}
+
 .theme-tsuzunowa .sidebar-current {
   background-color: var(--selection);
   color: var(--focus);
@@ -129,11 +148,52 @@
 .theme-tsuzunowa .database-table-header {
   background-color: var(--sidebar);
   color: var(--focus);
+  font-weight: 500;
+  border-radius: var(--radius-md) var(--radius-md) 0 0;
+}
+
+.theme-tsuzunowa .database-table-toolbar .database-view-tab-current {
+  font-weight: 600;
+}
+
+.theme-tsuzunowa .database-table-scroll,
+.theme-tsuzunowa .database-table-toolbar .database-view-tabs {
+  scrollbar-color: color-mix(in srgb, var(--control-border) 88%, var(--background))
+    var(--background);
+  scrollbar-width: auto;
 }
 
 .theme-tsuzunowa .database-table-column-rule,
 .theme-tsuzunowa .database-table-cell {
+  border-right-color: color-mix(in srgb, var(--column-rule) 65%, transparent);
+}
+
+.theme-tsuzunowa .database-table-name-cell,
+.theme-tsuzunowa .database-table-name-rule {
   border-right-color: var(--column-rule);
+}
+
+.theme-tsuzunowa .database-table-name-label {
+  color: var(--focus);
+  font-weight: 500;
+}
+
+.theme-tsuzunowa .database-table-toolbar,
+.theme-tsuzunowa .database-table-reading-bar {
+  border-bottom-color: var(--column-rule);
+}
+
+.theme-tsuzunowa .database-table-reading-bar {
+  border-top-color: transparent;
+}
+
+.theme-tsuzunowa .database-table-reading-bar > span:only-child {
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+}
+
+.theme-tsuzunowa :is(.database-table-row, .database-table-add-row) {
+  animation: none;
 }
 
 .theme-tsuzunowa .database-table-row:not([data-selected='true']):hover {
@@ -145,8 +205,14 @@
 }
 
 .theme-tsuzunowa :is(.database-table-header, .database-table-row)
-  [data-slot='checkbox'][data-state='unchecked'] {
+  [data-slot='checkbox'][data-state='unchecked']:not([aria-invalid='true']) {
   border-color: var(--control-border);
+}
+
+.theme-tsuzunowa :is(.database-table-header, .database-table-row)
+  [data-slot='checkbox']:not([aria-invalid='true']) {
+  box-shadow: none;
+  transition: none;
 }
 
 .theme-tsuzunowa .database-table-open:focus-visible {

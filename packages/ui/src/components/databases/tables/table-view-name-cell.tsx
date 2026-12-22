@@ -86,7 +86,9 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
         className="flex h-full w-full items-center gap-1 p-1 text-left text-sm hover:bg-accent"
       >
         {hasName ? (
-          <span className="truncate">{record.name}</span>
+          <span className="database-table-name-label truncate">
+            {record.name}
+          </span>
         ) : (
           <span className="text-muted-foreground">Unnamed</span>
         )}
@@ -109,7 +111,9 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
             className="flex h-full w-full cursor-pointer flex-row items-center gap-1 p-1 text-sm"
           >
             {hasName ? (
-              <span className="truncate">{record.name}</span>
+              <span className="database-table-name-label truncate">
+                {record.name}
+              </span>
             ) : (
               <span className="text-muted-foreground">Unnamed</span>
             )}

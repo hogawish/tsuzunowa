@@ -11,7 +11,7 @@ import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
 export const TableView = () => {
   return (
     <Fragment>
-      <div className="flex flex-row justify-between border-b">
+      <div className="database-table-toolbar flex flex-row justify-between border-b">
         <ViewTabs />
         <div className="invisible flex shrink-0 flex-row items-center justify-end group-hover/database:visible">
           <ViewFullscreenButton />
