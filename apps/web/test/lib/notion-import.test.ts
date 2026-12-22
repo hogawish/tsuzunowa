@@ -22,16 +22,17 @@ const archive = (files: Record<string, string | Uint8Array>) =>
     )
   );
 
-it('stores canonical origins only for verified filename IDs, never synthetic rows', async () => {
+it('stores canonical origins for real C# filenames but never synthetic rows/inline databases', async () => {
   const a = 'a'.repeat(32),
     b = 'b'.repeat(32),
     c = 'c'.repeat(32);
   const plan = previewNotionZip(
     archive({
-      [`Home ${a}.html`]: '<p>Home</p>',
-      [`Home ${a}/Tasks ${b}_all.csv`]:
-        'Name,Status\nFirst,Ready\nSecond,Ready\n',
-      [`Home ${a}/Tasks ${b}_all/First ${c}.md`]: '# First\n\nBody',
+      [`C# home ${a}.html`]:
+        '<p>Before</p><table class="collection-content"><tr><th>Name</th></tr><tr><td>Inline row</td></tr></table><p>After</p>',
+      [`C# home ${a}/C# tasks ${b}_all.csv`]:
+        'Name,Status\nC# first,Ready\nSecond,Ready\n',
+      [`C# home ${a}/C# tasks ${b}_all/C# first ${c}.md`]: '# C# first\n\nBody',
     })
   );
   const inputs: Record<string, unknown>[] = [];
@@ -41,17 +42,19 @@ it('stores canonical origins only for verified filename IDs, never synthetic row
       return { success: true, output: {} };
     }),
   });
+  const onMappings = vi.fn();
   await importNotionPlan(plan, {
     parentId: 'parent',
     workspaceId: 'ws',
     userId: 'user',
+    onMappings,
   });
   const attrs = inputs
     .filter((i) => i.type === 'node.create')
     .map(
       (i) => i.attributes as { name: string; metadata?: Record<string, string> }
     );
-  expect(attrs.find((a) => a.name === 'Home')?.metadata).toEqual({
+  expect(attrs.find((a) => a.name === 'C# home')?.metadata).toEqual({
     'notion.id': a,
     'notion.url': 'https://www.notion.so/' + a,
   });
@@ -59,11 +62,32 @@ it('stores canonical origins only for verified filename IDs, never synthetic row
     'notion.id': b,
     'notion.url': 'https://www.notion.so/' + b,
   });
-  expect(attrs.find((a) => a.name === 'First')?.metadata).toEqual({
+  expect(attrs.find((a) => a.name === 'C# first')?.metadata).toEqual({
     'notion.id': c,
     'notion.url': 'https://www.notion.so/' + c,
   });
   expect(attrs.find((a) => a.name === 'Second')?.metadata).toBeUndefined();
+  expect(
+    attrs
+      .filter((x) => x.metadata)
+      .map((x) => x.metadata!['notion.id'])
+      .sort()
+  ).toEqual([a, b, c]);
+  const mappings = onMappings.mock.calls[0]![0] as {
+    sourcePath: string;
+    sourceId: string | null;
+  }[];
+  expect(
+    mappings.find((m) => m.sourcePath.endsWith('_all.csv'))?.sourceId
+  ).toBe(b);
+  expect(mappings.find((m) => m.sourcePath.endsWith(`${c}.md`))?.sourceId).toBe(
+    c
+  );
+  expect(
+    mappings
+      .filter((m) => /#(?:row|inline-db)-\d+$/.test(m.sourcePath))
+      .every((m) => m.sourceId === null)
+  ).toBe(true);
   expect(
     attrs.find((a) => a.name === 'Notion import')?.metadata
   ).toBeUndefined();
