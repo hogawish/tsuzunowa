@@ -40,7 +40,11 @@ export const CodeBlockNodeView = ({
   const [copied, setCopied] = useState(false);
   const [open, setOpen] = useState(false);
   const isMermaid = language === 'mermaid';
-  const source = <NodeViewContent />;
+  const source = (
+    <code>
+      <NodeViewContent />
+    </code>
+  );
 
   return (
     <NodeViewWrapper

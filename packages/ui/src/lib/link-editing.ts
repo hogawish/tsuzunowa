@@ -26,6 +26,7 @@ export const getLinkTextTarget = (editor: Editor) => {
 
   return {
     ...range,
+    blockId: $from.parent.attrs.id as string | undefined,
     href: link.attrs.href as string,
     text: doc.textBetween(range.from, range.to),
     marks: commonMarks!,
@@ -36,12 +37,22 @@ export const getLinkTextTarget = (editor: Editor) => {
 // current href and label must still match the values displayed in the form.
 export const changeLinkText = (
   editor: Editor,
-  expected: { href: string; text: string },
+  expected: Pick<
+    NonNullable<ReturnType<typeof getLinkTextTarget>>,
+    'from' | 'to' | 'blockId' | 'href' | 'text'
+  >,
   label: string
 ): boolean => {
   if (!editor.isEditable || !label.trim() || /[\r\n]/.test(label)) return false;
   const target = getLinkTextTarget(editor);
-  if (!target || target.href !== expected.href || target.text !== expected.text)
+  if (
+    !target ||
+    target.from !== expected.from ||
+    target.to !== expected.to ||
+    target.blockId !== expected.blockId ||
+    target.href !== expected.href ||
+    target.text !== expected.text
+  )
     return false;
   if (label === target.text) return true;
 

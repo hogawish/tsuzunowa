@@ -160,6 +160,9 @@ it('refuses to edit an ambiguous multi-block or changed link selection', () => {
       )
     ).toBe(false);
     expect(changeLinkText(editor, saved, '')).toBe(false);
+    expect(
+      changeLinkText(editor, { ...saved, blockId: 'second' }, 'Wrong link')
+    ).toBe(false);
     expect(editor.state.doc.firstChild?.textContent).toBe(
       'Before Source file after'
     );

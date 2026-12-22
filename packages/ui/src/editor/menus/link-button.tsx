@@ -46,7 +46,15 @@ export const LinkButton = ({ editor, isOpen, setIsOpen }: LinkButtonProps) => {
 
       const target = getLinkTextTarget(editor);
       return {
-        label: target ? { href: target.href, text: target.text } : null,
+        label: target
+          ? {
+              from: target.from,
+              to: target.to,
+              blockId: target.blockId,
+              href: target.href,
+              text: target.text,
+            }
+          : null,
         isEditable: editor.isEditable,
         isActive: editor.isActive('link'),
         attributes: editor.getAttributes('link'),
@@ -113,7 +121,7 @@ export const LinkButton = ({ editor, isOpen, setIsOpen }: LinkButtonProps) => {
         </form>
         {state?.label && (
           <form
-            key={state.label.href + state.label.text}
+            key={JSON.stringify(state.label)}
             className="mt-1 flex flex-row items-center gap-2"
             onSubmit={(event) => {
               event.preventDefault();
