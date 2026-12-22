@@ -48,7 +48,17 @@ class SocketService {
       }
 
       for (const connection of this.connections.values()) {
-        connection.handleEvent(event);
+        // handleEvent is async; without this catch a rejection left no trace.
+        connection.handleEvent(event).catch((error) =>
+          logger.error(
+            {
+              err: error,
+              eventType: event.type,
+              deviceId: connection.getDeviceId(),
+            },
+            'sync.event.failed'
+          )
+        );
       }
     });
   }

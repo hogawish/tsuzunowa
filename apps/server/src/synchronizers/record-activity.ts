@@ -57,7 +57,16 @@ export class RecordActivitySynchronizer extends BaseSynchronizer<SyncRecordActiv
         })),
       };
     } catch (error) {
-      logger.error(error, 'Error fetching record activity for sync');
+      logger.error(
+        {
+          err: error,
+          userId: this.user.userId,
+          workspaceId: this.user.workspaceId,
+          inputType: this.input.type,
+          ...('rootId' in this.input ? { rootId: this.input.rootId } : {}),
+        },
+        'Error fetching record activity for sync'
+      );
       return null;
     }
   }

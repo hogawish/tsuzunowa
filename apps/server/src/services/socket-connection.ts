@@ -7,6 +7,7 @@ import {
   Message,
   SynchronizerInput,
   SynchronizerInputMessage,
+  SynchronizerOutputMessage,
   UserStatus,
   WorkspaceStatus,
 } from '@colanode/core';
@@ -17,6 +18,7 @@ import {
   getRootSyncAccess,
 } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
+import { SyncDropReason, SyncLog } from '@colanode/server/lib/sync-log';
 import {
   recordTraffic,
   usageEnabled,
@@ -63,6 +65,10 @@ type PendingSynchronization = {
   unsubscribe?: () => void;
 };
 
+type BuiltSynchronizer =
+  | { synchronizer: BaseSynchronizer<SynchronizerInput>; reason?: undefined }
+  | { synchronizer?: undefined; reason: SyncDropReason };
+
 type ReceivedTraffic = {
   bytes: number;
   workspaceId?: string;
@@ -80,6 +86,7 @@ export class SocketConnection {
 
   private readonly users: Map<string, SocketUser> = new Map();
   private readonly watchedWorkspaces = new Map<string, string>();
+  private readonly syncLog: SyncLog;
   private readonly pendingUsers: Map<string, Promise<SocketUser | null>> =
     new Map();
   private closed = false;
@@ -90,22 +97,36 @@ export class SocketConnection {
     onClose: () => void,
     private readonly documentUpdates = new DocumentUpdateRouter()
   ) {
-    logger.debug(context, 'New socket connection');
-
+    // The connection itself is reported by SyncLog at info. The debug line
+    // that stood here carried the whole context, the client IP included.
     this.context = context;
     this.socket = socket;
+    this.syncLog = new SyncLog(context);
 
     this.socket.on('message', (data) => {
-      const message = JSON.parse(data.toString()) as Message;
+      let message: Message;
+      try {
+        message = JSON.parse(data.toString()) as Message;
+      } catch (error) {
+        // This used to throw inside the ws listener, where nothing caught it.
+        this.syncLog.failed(error, { stage: 'parse-message' });
+        return;
+      }
+
       const traffic = usageEnabled()
         ? { bytes: websocketBytes(data) }
         : undefined;
-      this.handleMessage(message, traffic);
+      // handleMessage is async; without this catch a rejection left no trace.
+      this.handleMessage(message, traffic).catch((error) => {
+        this.syncLog.failed(error, {
+          stage: 'handle-message',
+          inputType: message.type,
+        });
+      });
     });
 
     this.socket.on('close', () => {
-      logger.debug(this.context, 'Socket connection closed');
-
+      this.syncLog.closed();
       this.releaseSubscriptions();
       onClose();
     });
@@ -119,17 +140,36 @@ export class SocketConnection {
     return this.context.accountId;
   }
 
-  public sendMessage(message: Message, workspaceId?: string, spaceId?: string) {
-    if (this.closed) return;
+  public sendMessage(
+    message: Message,
+    workspaceId?: string,
+    spaceId?: string
+  ): number {
+    if (this.closed) return 0;
     const payload = JSON.stringify(message);
+    const bytes = Buffer.byteLength(payload);
     if (!usageEnabled()) {
       this.socket.send(payload);
-      return;
+      return bytes;
     }
-    const bytes = Buffer.byteLength(payload);
     this.socket.send(payload, (error) => {
       if (!error) recordTraffic('tx', bytes, workspaceId, spaceId);
     });
+    return bytes;
+  }
+
+  // Every synchronizer batch leaves through here, so the per-connection
+  // counters see the whole of what a user was actually sent.
+  private sendSyncOutput(
+    output: SynchronizerOutputMessage<SynchronizerInput>,
+    inputType: string,
+    workspaceId: string,
+    spaceId?: string
+  ) {
+    const bytes = this.sendMessage(output, workspaceId, spaceId);
+    if (bytes > 0) {
+      this.syncLog.sent(inputType, output.items.length, bytes);
+    }
   }
 
   public close(code?: number) {
@@ -147,12 +187,20 @@ export class SocketConnection {
 
   private async handleMessage(message: Message, traffic?: ReceivedTraffic) {
     if (this.closed) return;
+    // Identifiers only. This line used to carry the whole message, which for
+    // an inbound mutation is node content, and the whole context with its IP;
+    // debug has to stay safe to switch on in production.
     logger.debug(
       {
-        context: this.context,
-        message,
+        socketId: this.context.id,
+        deviceId: this.context.deviceId,
+        messageType: message.type,
+        inputType:
+          message.type === 'synchronizer.input'
+            ? message.input.type
+            : undefined,
       },
-      `New socket message`
+      'sync.message.received'
     );
 
     try {
@@ -245,7 +293,12 @@ export class SocketConnection {
     if (!ownsRequest()) return;
     this.removePending(user, synchronizer.id);
     if (access)
-      this.sendMessage(output, user.user.workspaceId, syncSpace(access));
+      this.sendSyncOutput(
+        output,
+        synchronizer.input.type,
+        user.user.workspaceId,
+        syncSpace(access)
+      );
   }
 
   private async wakePending(
@@ -298,22 +351,46 @@ export class SocketConnection {
     message: SynchronizerInputMessage,
     traffic?: ReceivedTraffic
   ) {
+    const inputType = message.input.type;
     if (
       isChatScopedSync(message.input) &&
       (message.chatEnabled ?? true) !== config.chat.enabled
     ) {
+      this.syncLog.dropped('chat-disabled', {
+        userId: message.userId,
+        inputType,
+      });
       return;
     }
     const user = await this.getOrCreateUser(message.userId);
-    if (this.closed || user === null) {
+    if (this.closed) {
+      return;
+    }
+    if (user === null) {
+      this.syncLog.dropped('user-not-found', {
+        userId: message.userId,
+        inputType,
+      });
       return;
     }
     if (traffic) traffic.workspaceId = user.user.workspaceId;
+    this.syncLog.userAttached(
+      user.user.userId,
+      user.user.workspaceId,
+      user.rootIds.size
+    );
 
-    const synchronizer = this.buildSynchronizer(message, user);
-    if (synchronizer === null) {
+    const built = this.buildSynchronizer(message, user);
+    if (built.synchronizer === undefined) {
+      this.syncLog.dropped(built.reason, {
+        userId: user.user.userId,
+        workspaceId: user.user.workspaceId,
+        inputType,
+        rootId: 'rootId' in message.input ? message.input.rootId : undefined,
+      });
       return;
     }
+    const synchronizer = built.synchronizer;
 
     const previous = user.synchronizers.get(synchronizer.id);
     if (
@@ -341,7 +418,16 @@ export class SocketConnection {
     try {
       const access = await this.getSynchronizerAccess(user, synchronizer);
       if (traffic) traffic.spaceId = syncSpace(access);
-      if (!access || user.synchronizers.get(synchronizer.id) !== pending) {
+      if (!access) {
+        this.syncLog.dropped('no-access', {
+          userId: user.user.userId,
+          workspaceId: user.user.workspaceId,
+          inputType,
+          rootId: 'rootId' in input ? input.rootId : undefined,
+        });
+        return;
+      }
+      if (user.synchronizers.get(synchronizer.id) !== pending) {
         return;
       }
       const output = await synchronizer.fetchData();
@@ -357,8 +443,9 @@ export class SocketConnection {
         ) {
           const access = await this.getSynchronizerAccess(user, synchronizer);
           if (access && user.synchronizers.get(synchronizer.id) === pending) {
-            this.sendMessage(
+            this.sendSyncOutput(
               synchronizer.caughtUp(),
+              inputType,
               user.user.workspaceId,
               syncSpace(access)
             );
@@ -369,7 +456,12 @@ export class SocketConnection {
 
       const sendAccess = await this.getSynchronizerAccess(user, synchronizer);
       if (sendAccess && user.synchronizers.get(synchronizer.id) === pending) {
-        this.sendMessage(output, user.user.workspaceId, syncSpace(sendAccess));
+        this.sendSyncOutput(
+          output,
+          inputType,
+          user.user.workspaceId,
+          syncSpace(sendAccess)
+        );
       }
     } finally {
       if (
@@ -401,7 +493,18 @@ export class SocketConnection {
         if (!ownsRequest()) return;
         const access = await this.getSynchronizerAccess(user, synchronizer);
         if (traffic) traffic.spaceId = syncSpace(access);
-        if (!access) return;
+        if (!access) {
+          this.syncLog.dropped('no-access', {
+            userId: user.user.userId,
+            workspaceId: user.user.workspaceId,
+            inputType: synchronizer.input.type,
+            documentId:
+              'documentId' in synchronizer.input
+                ? synchronizer.input.documentId
+                : undefined,
+          });
+          return;
+        }
         const output = await synchronizer.fetchData(eventWindows);
         if (!ownsRequest()) return;
         if (output) {
@@ -410,8 +513,9 @@ export class SocketConnection {
             synchronizer
           );
           if (sendAccess && ownsRequest()) {
-            this.sendMessage(
+            this.sendSyncOutput(
               output,
+              synchronizer.input.type,
               user.user.workspaceId,
               syncSpace(sendAccess)
             );
@@ -423,6 +527,12 @@ export class SocketConnection {
       pending.waitingForEvent = true;
     } catch (error) {
       logger.warn(error, 'Could not send a scoped document update');
+      this.syncLog.failed(error, {
+        stage: 'scoped-document-fetch',
+        userId: user.user.userId,
+        workspaceId: user.user.workspaceId,
+        inputType: synchronizer.input.type,
+      });
     } finally {
       pending.fetching = false;
       if (ownsRequest() && !pending.waitingForEvent) {
@@ -467,8 +577,12 @@ export class SocketConnection {
   private buildSynchronizer(
     message: SynchronizerInputMessage,
     user: SocketUser
-  ): BaseSynchronizer<SynchronizerInput> | null {
+  ): BuiltSynchronizer {
     const cursor = message.cursor;
+    const built = (synchronizer: BaseSynchronizer<SynchronizerInput>) => ({
+      synchronizer,
+    });
+
     if (
       (message.input.type === 'record.activity' ||
         message.input.type === 'document.scoped.updates') &&
@@ -476,84 +590,104 @@ export class SocketConnection {
         !/^[0-9]{1,19}$/.test(cursor) ||
         BigInt(cursor) > 9223372036854775807n)
     )
-      return null;
+      return { reason: 'invalid-input' };
 
     if (message.input.type === 'users') {
-      return new UserSynchronizer(message.id, user.user, message.input, cursor);
+      return built(
+        new UserSynchronizer(message.id, user.user, message.input, cursor)
+      );
     } else if (message.input.type === 'collaborations') {
-      return new CollaborationSynchronizer(
-        message.id,
-        user.user,
-        message.input,
-        cursor
+      return built(
+        new CollaborationSynchronizer(
+          message.id,
+          user.user,
+          message.input,
+          cursor
+        )
       );
     } else if (message.input.type === 'node.updates') {
       if (!user.rootIds.has(message.input.rootId)) {
-        return null;
+        return { reason: 'root-not-shared' };
       }
 
-      return new NodeUpdatesSynchronizer(
-        message.id,
-        user.user,
-        message.input,
-        cursor
+      return built(
+        new NodeUpdatesSynchronizer(
+          message.id,
+          user.user,
+          message.input,
+          cursor
+        )
       );
     } else if (message.input.type === 'node.reactions') {
-      return new NodeReactionSynchronizer(
-        message.id,
-        user.user,
-        message.input,
-        cursor
+      return built(
+        new NodeReactionSynchronizer(
+          message.id,
+          user.user,
+          message.input,
+          cursor
+        )
       );
     } else if (message.input.type === 'node.interactions') {
-      return new NodeInteractionSynchronizer(
-        message.id,
-        user.user,
-        message.input,
-        cursor
+      return built(
+        new NodeInteractionSynchronizer(
+          message.id,
+          user.user,
+          message.input,
+          cursor
+        )
       );
     } else if (message.input.type === 'node.tombstones') {
       if (!user.rootIds.has(message.input.rootId)) {
-        return null;
+        return { reason: 'root-not-shared' };
       }
 
-      return new NodeTombstoneSynchronizer(
-        message.id,
-        user.user,
-        message.input,
-        cursor
+      return built(
+        new NodeTombstoneSynchronizer(
+          message.id,
+          user.user,
+          message.input,
+          cursor
+        )
       );
     } else if (message.input.type === 'record.activity') {
-      if (!user.rootIds.has(message.input.rootId)) return null;
-      return new RecordActivitySynchronizer(
-        message.id,
-        user.user,
-        message.input,
-        cursor
+      if (!user.rootIds.has(message.input.rootId))
+        return { reason: 'root-not-shared' };
+      return built(
+        new RecordActivitySynchronizer(
+          message.id,
+          user.user,
+          message.input,
+          cursor
+        )
       );
     } else if (message.input.type === 'document.scoped.updates') {
       if (
         typeof message.input.documentId !== 'string' ||
         !/^[A-Za-z0-9_-]{1,30}$/.test(message.input.documentId)
       )
-        return null;
-      return new DocumentUpdateSynchronizer(
-        message.id,
-        user.user,
-        message.input,
-        cursor
+        return { reason: 'invalid-input' };
+      return built(
+        new DocumentUpdateSynchronizer(
+          message.id,
+          user.user,
+          message.input,
+          cursor
+        )
       );
     } else if (message.input.type === 'document.updates') {
-      if (!user.rootIds.has(message.input.rootId)) return null;
-      return new DocumentUpdateSynchronizer(
-        message.id,
-        user.user,
-        message.input,
-        cursor
+      if (!user.rootIds.has(message.input.rootId))
+        return { reason: 'root-not-shared' };
+      return built(
+        new DocumentUpdateSynchronizer(
+          message.id,
+          user.user,
+          message.input,
+          cursor
+        )
       );
     }
 
-    return null;
+    return { reason: 'unknown-input' };
   }
 
   private async getOrCreateUser(userId: string): Promise<SocketUser | null> {
