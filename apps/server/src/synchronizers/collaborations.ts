@@ -64,7 +64,16 @@ export class CollaborationSynchronizer extends BaseSynchronizer<SyncCollaboratio
 
       return collaborations;
     } catch (error) {
-      logger.error(error, 'Error fetching collaborations for sync');
+      logger.error(
+        {
+          err: error,
+          userId: this.user.userId,
+          workspaceId: this.user.workspaceId,
+          inputType: this.input.type,
+          ...('rootId' in this.input ? { rootId: this.input.rootId } : {}),
+        },
+        'Error fetching collaborations for sync'
+      );
     } finally {
       this.status = 'pending';
     }

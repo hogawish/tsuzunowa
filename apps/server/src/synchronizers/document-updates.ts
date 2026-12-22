@@ -142,7 +142,16 @@ export class DocumentUpdateSynchronizer<
         },
       ];
     } catch (error) {
-      logger.error(error, 'Error fetching document updates for sync');
+      logger.error(
+        {
+          err: error,
+          userId: this.user.userId,
+          workspaceId: this.user.workspaceId,
+          inputType: this.input.type,
+          ...('rootId' in this.input ? { rootId: this.input.rootId } : {}),
+        },
+        'Error fetching document updates for sync'
+      );
     } finally {
       this.status = 'pending';
     }
