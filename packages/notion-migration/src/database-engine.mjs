@@ -267,7 +267,7 @@ export function createDatabaseConverter(generateNKeysBetween) {
   }
 
   function mapView(view, fields, makeId, note) {
-    if (!['table', 'board', 'gallery'].includes(view.type)) {
+    if (!['table', 'board', 'gallery', 'list'].includes(view.type)) {
       note('view-type', view.type);
       return null;
     }
@@ -275,7 +275,10 @@ export function createDatabaseConverter(generateNKeysBetween) {
     const attributes = { layout: view.type };
     if (view.type === 'gallery') {
       const cover = configuration.cover;
-      if (cover?.type === 'page_content' || cover?.type === 'page_content_first') {
+      if (
+        cover?.type === 'page_content' ||
+        cover?.type === 'page_content_first'
+      ) {
         attributes.galleryCover = 'first-image';
         note('view-presentation', `${cover.type} image order may differ`);
       } else if (cover === null) {
@@ -412,15 +415,18 @@ export function createDatabaseConverter(generateNKeysBetween) {
       if (field.type === 'name') {
         if (index !== 0 || column.visible === false)
           note('view-columns', 'title placement or visibility');
-        if (width) attributes.nameWidth = width;
+        if (width && view.type === 'list') note('view-columns', 'title width');
+        else if (width) attributes.nameWidth = width;
       } else {
+        if (width && view.type === 'list')
+          note('view-columns', field.source.name + ': width');
         presentation.push({
           id: field.id,
           index: columnKeys[index],
           ...(typeof column.visible === 'boolean' && {
             display: column.visible,
           }),
-          ...(width && { width }),
+          ...(width && view.type !== 'list' && { width }),
         });
       }
     }
