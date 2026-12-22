@@ -23,6 +23,7 @@ export default defineConfig({
       'test/unit/node-create-timing.test.ts',
       'test/unit/device-version.test.ts',
       'test/unit/server-appearance.test.ts',
+      'test/unit/account-recovery-inventory.test.ts',
     ],
     testTimeout: 30000,
     hookTimeout: 30000,

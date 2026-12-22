@@ -9,6 +9,7 @@ import {
 
 import { accountApprovalRoutes } from './account-approvals';
 import { accountPasswordChangeRoute } from './account-password-change';
+import { accountRecoveryInventoryRoutes } from './account-recovery-inventory';
 import { accountSyncRoute } from './account-sync';
 import { accountUpdateRoute } from './account-update';
 import { accountVerificationSettingsRoutes } from './account-verification-settings';
@@ -61,6 +62,9 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     });
     subInstance.register(accountApprovalRoutes, {
       prefix: '/server-administration/account-approvals',
+    });
+    subInstance.register(accountRecoveryInventoryRoutes, {
+      prefix: '/server-administration/account-recovery-inventory',
     });
     subInstance.register(accountPasswordChangeRoute);
     subInstance.register(accountSyncRoute);
