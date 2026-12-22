@@ -39,6 +39,11 @@ export type MigrationDifference = {
   destination?: { id: string };
   setting?: string;
   view?: string;
+  // The converter could not carry this setting over, but what it produced
+  // still shows every record the Notion view showed. The view is imported
+  // and this difference says what it lost. Without the flag the view waits
+  // for a person to accept it.
+  approximate?: boolean;
   count?: number;
 };
 export type MigrationRun = {

@@ -897,9 +897,15 @@ export async function captureNotionMigration(run: Run) {
           ...difference,
           source: { id: plainId(ref.id) },
         });
+      // A view is kept when everything it lost was presentation: its layout,
+      // its order, which columns it showed. A view that could not be read at
+      // all, or whose loss nobody has reasoned about, still waits to be
+      // accepted by name. Dropping a view over a sort it could not reproduce
+      // leaves the database with no saved views at all, which is further from
+      // Notion than an approximate one.
       if (
         !result.settings ||
-        (result.details.length &&
+        (result.details.some((difference) => !difference.approximate) &&
           !input.approximateViews.includes(plainId(ref.id)))
       )
         continue;
