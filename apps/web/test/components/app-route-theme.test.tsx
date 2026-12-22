@@ -58,6 +58,7 @@ it('resolves only the active server, honors each account override and clears on 
         item.namespace,
       initialData: [
         { namespace: 'c', key: 'theme.appearance', value: '"classic"' },
+        { namespace: 'a', key: 'theme.font', value: '"system"' },
       ],
     })
   );
@@ -79,8 +80,10 @@ it('resolves only the active server, honors each account override and clears on 
       ).toBe(on)
     );
   await check(true);
+  expect(document.documentElement).not.toHaveClass('font-introduction');
   view.rerender(route('b'));
   await check(false);
+  expect(document.documentElement).toHaveClass('font-introduction');
   await act(async () => {
     await metadata.insert({
       namespace: 'b',
@@ -109,4 +112,5 @@ it('resolves only the active server, honors each account override and clears on 
     }).isPersisted.promise;
   });
   await check(false);
+  expect(document.documentElement).not.toHaveClass('font-introduction');
 });

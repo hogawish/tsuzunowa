@@ -30,6 +30,7 @@ COPY ../../packages/notion-migration packages/notion-migration
 COPY ../../packages/ui packages/ui
 COPY ../../apps/web apps/web
 COPY ../../tsconfig.base.json ./
+COPY THIRD-PARTY-NOTICES ./
 
 # Build packages
 ARG VITE_WORKSPACE_READ_MODE

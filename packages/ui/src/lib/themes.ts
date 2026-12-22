@@ -374,6 +374,11 @@ const colorVariablesMap: Record<
 
 export type AppearanceTheme = 'classic' | 'tsuzunowa';
 
+export const APPEARANCE_FONT_KEY = 'theme.font';
+export type AppearanceFont = 'introduction' | 'system';
+export const resolveAppearanceFont = (value: unknown): AppearanceFont =>
+  value === 'system' ? 'system' : 'introduction';
+
 export const APPEARANCE_THEME_KEY = 'theme.appearance';
 
 export const resolveAppearanceTheme = (
