@@ -7,13 +7,14 @@ import {
   FieldValue,
   SelectOptionAttributes,
 } from '@colanode/core';
+
 import {
   SortableRecord,
   buildOptionRanks,
   buildRecordComparator,
   getOptionSortRank,
-  needsInMemorySorting,
-} from './record-sorting';
+  hasOptionSort,
+} from '../src/lib/record-sorting';
 
 // Modelled on the column the Notion behaviour was measured against: the
 // option named 99 is defined before the one named 98, so defined order and
@@ -137,20 +138,16 @@ describe('getOptionSortRank', () => {
   });
 });
 
-describe('needsInMemorySorting', () => {
+describe('hasOptionSort', () => {
   it('is true for select and multi-select columns', () => {
-    expect(needsInMemorySorting([sort('action', 'asc')], fieldsById)).toBe(
-      true
-    );
-    expect(needsInMemorySorting([sort('places', 'asc')], fieldsById)).toBe(
-      true
-    );
+    expect(hasOptionSort([sort('action', 'asc')], fieldsById)).toBe(true);
+    expect(hasOptionSort([sort('places', 'asc')], fieldsById)).toBe(true);
   });
 
   it('is false for the columns the query engine can order', () => {
-    expect(needsInMemorySorting([sort('note', 'asc')], fieldsById)).toBe(false);
-    expect(needsInMemorySorting([], fieldsById)).toBe(false);
-    expect(needsInMemorySorting([sort('gone', 'asc')], fieldsById)).toBe(false);
+    expect(hasOptionSort([sort('note', 'asc')], fieldsById)).toBe(false);
+    expect(hasOptionSort([], fieldsById)).toBe(false);
+    expect(hasOptionSort([sort('gone', 'asc')], fieldsById)).toBe(false);
   });
 });
 
@@ -256,9 +253,9 @@ describe('several sorts together', () => {
       }),
     ];
 
-    expect(order(records, [sort('action', 'asc'), sort('note', 'asc')])).toEqual(
-      ['b', 'a', 'c']
-    );
+    expect(
+      order(records, [sort('action', 'asc'), sort('note', 'asc')])
+    ).toEqual(['b', 'a', 'c']);
   });
 
   it('falls back to the record id so the order never wobbles', () => {

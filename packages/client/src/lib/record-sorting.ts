@@ -1,13 +1,5 @@
-// Added: order records by select and multi-select columns.
-//
-// The query engine cannot do this ordering. A select cell stores the option's
-// id, and the order the reader expects is the order the options are defined
-// in, so ordering needs an id -> rank lookup. TanStack DB's expression
-// language has no CASE and `orderBy` takes no custom comparator, so the
-// lookup cannot be written as part of the query. These comparators run in
-// `useRecordsQuery` instead, over the whole filtered set.
-//
-// Everything here is pure, so the comparison rules can be tested on their own.
+// Option ranks are used by the native ranked query and the exact comparator
+// for locale-aware compound orders and already-loaded shared records.
 import { LocalRecordNode } from '@colanode/client/types';
 import {
   DatabaseViewSortAttributes,
@@ -48,10 +40,9 @@ export const isOptionSortedFieldType = (
 ): boolean => type === 'select' || type === 'multi_select';
 
 /**
- * True when at least one of the sorts is on a column the query engine cannot
- * order, so the view has to be ordered in JS instead.
+ * True when a view needs option-definition ordering instead of raw IDs.
  */
-export const needsInMemorySorting = (
+export const hasOptionSort = (
   sorts: DatabaseViewSortAttributes[],
   fieldsById: Record<string, FieldAttributes>
 ): boolean =>
@@ -270,10 +261,8 @@ const createKeyComparator = (
 /**
  * Build the comparator for a view's sorts.
  *
- * Once a view sorts by a select or multi-select column, every one of its
- * sorts is compared here, not in the query: a later key cannot be applied on
- * top of an order the engine already produced. Record id breaks the last tie
- * so the order never wobbles between renders.
+ * Use for compound orders that require locale comparison and for shared
+ * records already loaded by the share API. Record id breaks the last tie.
  */
 export const buildRecordComparator = (
   sorts: DatabaseViewSortAttributes[],
