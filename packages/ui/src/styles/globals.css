@@ -205,12 +205,12 @@
 }
 
 .theme-tsuzunowa :is(.database-table-header, .database-table-row)
-  [data-slot='checkbox'][data-state='unchecked']:not([aria-invalid='true']) {
+  [data-slot='checkbox'][data-state='unchecked']:not([aria-invalid='true']):not(:focus-visible) {
   border-color: var(--control-border);
 }
 
 .theme-tsuzunowa :is(.database-table-header, .database-table-row)
-  [data-slot='checkbox']:not([aria-invalid='true']) {
+  [data-slot='checkbox']:not([aria-invalid='true']):not(:focus-visible) {
   box-shadow: none;
   transition: none;
 }
