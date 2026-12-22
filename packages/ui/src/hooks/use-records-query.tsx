@@ -1,6 +1,4 @@
 // Modified: sort built-in update fields by record metadata.
-// Modified: order select and multi-select columns in JS, since the query
-// engine cannot turn an option id into its place in the defined order.
 import {
   Ref,
   and,
@@ -17,9 +15,9 @@ import {
   lte,
   not,
   or,
-  useLiveInfiniteQuery,
+  useLiveQuery,
 } from '@tanstack/react-db';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
 import { LocalRecordNode } from '@colanode/client/types';
 import {
@@ -34,11 +32,6 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
-import {
-  SortableRecord,
-  buildRecordComparator,
-  needsInMemorySorting,
-} from '@colanode/ui/lib/record-sorting';
 
 type BooleanExpression = ReturnType<typeof eq>;
 type RecordRef = Ref<LocalRecordNode>;
@@ -74,12 +67,6 @@ const DEFAULT_ORDERING: OrderByDefinition = {
   selector: (record) => record.id,
 };
 
-// How many records a view ordered in JS reads in one go. The ordering needs
-// every matching record in hand before it can put any of them in order, so
-// there is no page to stop at. Kept finite so a runaway view still has a
-// ceiling rather than hanging the tab.
-const ALL_RECORDS = 1_000_000;
-
 export const useRecordsQuery = (
   filters: DatabaseViewFilterAttributes[],
   sorts: DatabaseViewSortAttributes[],
@@ -102,23 +89,29 @@ export const useRecordsQuery = (
     [filters, fieldsById]
   );
 
-  // A view sorted by a select or multi-select column cannot be ordered by the
-  // query engine: the cell holds an option id, and the order readers expect
-  // is the order the options are defined in. There is no expression for that
-  // lookup, so those views are ordered here instead. The cost is the pushed
-  // down ORDER BY and LIMIT: the whole filtered set has to be in memory
-  // before any of it can be put in order, and paging then happens over the
-  // ordered array.
-  const comparator = useMemo(
-    () =>
-      needsInMemorySorting(sorts, fieldsById)
-        ? buildRecordComparator(sorts, fieldsById)
-        : null,
-    [sorts, fieldsById]
-  );
-  const queryPageSize = comparator ? ALL_RECORDS : pageSize;
-
-  const result = useLiveInfiniteQuery(
+  // Build a new sorted prefix on each expansion. The collection's dynamic
+  // setWindow can keep a cursor from a partially synchronized snapshot and
+  // miss newly arriving rows before that cursor.
+  const queryKey = JSON.stringify([
+    workspace.userId,
+    database.id,
+    database.fields,
+    pageSize,
+    filters,
+    sorts,
+    ids?.mode,
+    ids?.values,
+    recordIds,
+  ]);
+  const [page, setPage] = useState({ key: queryKey, count: 1 });
+  const pageCount = page.key === queryKey ? page.count : 1;
+  const shown = pageCount * pageSize;
+  const previous = useRef<{
+    key: string;
+    rows: LocalRecordNode[];
+    hasNext: boolean;
+  } | null>(null);
+  const result = useLiveQuery(
     (q) => {
       let query = q
         .from({ nodes: workspace.collections.nodes })
@@ -156,15 +149,12 @@ export const useRecordsQuery = (
         );
       }
 
-      // When the ordering happens in JS, the query orders by id only: a
-      // plain field reference, so the engine still reads the rows the cheap
-      // way, and a fixed starting order so the JS sort is reproducible.
-      const orderings = comparator
-        ? []
-        : buildSortDefinitions(sorts, fieldsById);
+      const orderings = buildSortDefinitions(sorts, fieldsById);
       const effectiveOrderings =
         orderings.length > 0 ? orderings : [DEFAULT_ORDERING];
 
+      // Equal field values must not move across requested prefixes.
+      if (orderings.length > 0) effectiveOrderings.push(DEFAULT_ORDERING);
       effectiveOrderings.forEach(({ selector, direction }) => {
         query = query.orderBy(
           ({ nodes }) => selector(nodes as unknown as RecordRef),
@@ -172,68 +162,36 @@ export const useRecordsQuery = (
         );
       });
 
-      return query;
+      return query.limit(shown + 1);
     },
-    {
-      pageSize: queryPageSize,
-      getNextPageParam: (lastPage, allPages) =>
-        lastPage.length === queryPageSize ? allPages.length : undefined,
-    },
-    [
-      database.id,
-      database.fields,
-      queryPageSize,
-      filters,
-      sorts,
-      ids?.mode,
-      ids?.values,
-      recordIds,
-    ]
+    [queryKey, shown]
   );
 
-  const records = useMemo(
-    () => result.data.map((node) => node as LocalRecordNode),
-    [result.data]
-  );
-
-  const ordered = useMemo(
-    () =>
-      comparator
-        ? [...records].sort((a, b) =>
-            comparator(a as SortableRecord, b as SortableRecord)
-          )
-        : records,
-    [records, comparator]
-  );
-
-  // Pages of a view ordered here are cut from the ordered array. The count
-  // carries its own key so that a change of view, filter or sort starts the
-  // reader at the first page again.
-  const pageKey = JSON.stringify([
-    database.id,
-    pageSize,
-    filters,
-    sorts,
-    ids?.mode,
-    ids?.values,
-    recordIds,
-  ]);
-  const [page, setPage] = useState({ key: pageKey, count: 1 });
-  const pageCount = page.key === pageKey ? page.count : 1;
-
-  if (!comparator) {
-    return {
-      ...result,
-      data: ordered,
-    };
+  const currentRows = result.data.map((node) => node as LocalRecordNode);
+  const readyRows = currentRows.slice(0, shown);
+  const hasNext = currentRows.length > shown;
+  if (result.isReady) {
+    previous.current = { key: queryKey, rows: readyRows, hasNext };
   }
-
-  const shown = pageCount * pageSize;
+  const lastReady =
+    previous.current?.key === queryKey ? previous.current : null;
+  const waitingForExpansion =
+    pageCount > 1 && !result.isReady && !result.isError;
   return {
     ...result,
-    data: ordered.slice(0, shown),
-    hasNextPage: ordered.length > shown,
-    fetchNextPage: () => setPage({ key: pageKey, count: pageCount + 1 }),
+    data: waitingForExpansion && lastReady ? lastReady.rows : readyRows,
+    hasNextPage: waitingForExpansion && lastReady ? lastReady.hasNext : hasNext,
+    isFetchingNextPage: waitingForExpansion,
+    fetchNextPage: () => {
+      if (!result.isReady || !hasNext) return;
+      setPage((current) => ({
+        key: queryKey,
+        count: Math.max(
+          current.key === queryKey ? current.count : 1,
+          pageCount + 1
+        ),
+      }));
+    },
   };
 };
 
@@ -310,10 +268,16 @@ const createSortDefinition = (
   }
 
   if (field.type === 'updated_at') {
-    return { direction: sort.direction, selector: (record) => record.updatedAt };
+    return {
+      direction: sort.direction,
+      selector: (record) => record.updatedAt,
+    };
   }
   if (field.type === 'updated_by') {
-    return { direction: sort.direction, selector: (record) => record.updatedBy };
+    return {
+      direction: sort.direction,
+      selector: (record) => record.updatedBy,
+    };
   }
 
   return {
