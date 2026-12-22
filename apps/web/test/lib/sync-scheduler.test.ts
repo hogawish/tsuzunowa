@@ -132,7 +132,11 @@ it.each(['document.updates', 'node.updates'] as const)(
         syncServerCollaboration: noop,
         getActiveCollaborations: () => [{ node_id: 'root' }],
       },
-      nodes: { syncServerNodeUpdate: applyUpdate, syncServerNodeDelete: noop },
+      nodes: {
+        syncServerNodeUpdate: applyUpdate,
+        syncServerNodeDelete: noop,
+        trySyncServerNodeCreateBatch: async () => 0,
+      },
       nodeInteractions: { syncServerNodeInteraction: noop },
       nodeReactions: { syncServerNodeReaction: noop },
       documents: { syncServerDocumentUpdate: applyUpdate },

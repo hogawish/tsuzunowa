@@ -6,12 +6,12 @@ export class SyncScheduler {
   private turnStartedAt = performance.now();
   private pendingYield?: Promise<void>;
 
-  public afterUpdate(): Promise<void> | undefined {
+  public afterUpdate(count = 1): Promise<void> | undefined {
     if (this.pendingYield) {
       return this.pendingYield;
     }
 
-    this.completedUpdates++;
+    this.completedUpdates += count;
     if (
       this.completedUpdates < MAX_UPDATES_PER_TURN &&
       performance.now() - this.turnStartedAt < TARGET_TURN_MS

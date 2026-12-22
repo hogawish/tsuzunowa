@@ -20,6 +20,7 @@ export type SynchronizerStatus = 'idle' | 'waiting' | 'processing' | 'blocked';
 
 const debug = createDebugger('desktop:synchronizer');
 const MAX_CONSECUTIVE_FAILURES = 5;
+const MAX_APPLY_BATCH = 16;
 
 export class Synchronizer<TInput extends SynchronizerInput> {
   private id: string;
@@ -53,6 +54,14 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   // fetch something per item can fetch it for all of them at once.
   public onBatch:
     | ((items: SynchronizerMap[TInput['type']]['data'][]) => Promise<void>)
+    | undefined;
+  // Returns the number of consecutive items committed, or zero to use
+  // the ordinary per-item processor.
+  public onApplyBatch:
+    | ((
+        items: SynchronizerMap[TInput['type']]['data'][],
+        canContinue: () => boolean
+      ) => Promise<number>)
     | undefined;
 
   constructor(
@@ -158,13 +167,49 @@ export class Synchronizer<TInput extends SynchronizerInput> {
         }
       }
 
-      for (const item of message.items) {
-        if (this.destroyed || this.cursorKey !== this.requestedCursorKey())
-          break;
-        if (BigInt(item.cursor) <= BigInt(lastCursor ?? this.cursor)) continue;
-        await this.processor(item.data);
-        lastCursor = item.cursor;
-        const turn = scheduler?.afterUpdate();
+      const canContinue = () =>
+        !this.destroyed && this.cursorKey === this.requestedCursorKey();
+      for (let index = 0; index < message.items.length; ) {
+        if (!canContinue()) break;
+        const item = message.items[index]!;
+        if (BigInt(item.cursor) <= BigInt(lastCursor ?? this.cursor)) {
+          index++;
+          continue;
+        }
+        let applied = 0;
+        if (this.onApplyBatch) {
+          const batch = [item];
+          for (const next of message.items.slice(
+            index + 1,
+            index + MAX_APPLY_BATCH
+          )) {
+            try {
+              if (
+                BigInt(next.cursor) <= BigInt(batch[batch.length - 1]!.cursor)
+              )
+                break;
+            } catch {
+              // Apply the valid prefix before the normal loop reports the
+              // malformed cursor.
+              break;
+            }
+            batch.push(next);
+          }
+          if (batch.length > 1) {
+            applied = await this.onApplyBatch(
+              batch.map(({ data }) => data),
+              canContinue
+            );
+          }
+        }
+        if (!applied) {
+          if (!canContinue()) break;
+          await this.processor(item.data);
+          applied = 1;
+        }
+        lastCursor = message.items[index + applied - 1]!.cursor;
+        index += applied;
+        const turn = scheduler?.afterUpdate(applied);
         if (turn) await turn;
       }
     } catch (error) {
