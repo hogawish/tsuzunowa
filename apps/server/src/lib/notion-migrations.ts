@@ -474,12 +474,7 @@ export async function captureNotionMigration(run: Run) {
               {
                 id: optionId,
                 name: option.name,
-                color:
-                  option.color === 'default'
-                    ? 'gray'
-                    : option.color === 'brown'
-                      ? 'orange'
-                      : option.color,
+                color: option.color === 'default' ? 'gray' : option.color,
                 index,
               },
             ];
