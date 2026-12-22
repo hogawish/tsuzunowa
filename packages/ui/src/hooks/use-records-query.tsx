@@ -385,6 +385,10 @@ const buildFilterGroupExpression = (
       (expression): expression is BooleanExpression => expression != null
     );
 
+  if (filter.operator === 'or' && expressions.length < filter.filters.length) {
+    return null;
+  }
+
   return filter.operator === 'or'
     ? combineWithOr(expressions)
     : combineWithAnd(expressions);
