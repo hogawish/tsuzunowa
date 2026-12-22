@@ -9,10 +9,9 @@ import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { BoardViewColumn } from '@colanode/ui/components/databases/boards/board-view-column';
 import { Spinner } from '@colanode/ui/components/ui/spinner';
 import { BoardViewContext } from '@colanode/ui/contexts/board-view';
-import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { useLiveQuery } from '@colanode/ui/hooks/use-live-query';
+import { useRecordCounts } from '@colanode/ui/hooks/use-record-counts';
 
 interface BoardViewColumnsCreatedByProps {
   field: CreatedByFieldAttributes;
@@ -21,17 +20,9 @@ interface BoardViewColumnsCreatedByProps {
 export const BoardViewColumnsCreatedBy = ({
   field,
 }: BoardViewColumnsCreatedByProps) => {
-  const workspace = useWorkspace();
-  const database = useDatabase();
   const view = useDatabaseView();
 
-  const createdByCountQuery = useLiveQuery({
-    type: 'record.field.value.count',
-    databaseId: database.id,
-    filters: view.filters,
-    fieldId: field.id,
-    userId: workspace.userId,
-  });
+  const createdByCountQuery = useRecordCounts(field, view.filters);
 
   if (createdByCountQuery.isPending) {
     return null;

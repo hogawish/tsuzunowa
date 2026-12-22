@@ -75,11 +75,12 @@ export const useRecordsQuery = (
   filters: DatabaseViewFilterAttributes[],
   sorts: DatabaseViewSortAttributes[],
   count?: number,
-  ids?: { mode: 'include' | 'exclude'; values: readonly string[] }
+  ids?: { mode: 'include' | 'exclude'; values: readonly string[] },
+  manualOrder?: readonly string[]
 ) => {
   const workspace = useWorkspace();
   const database = useDatabase();
-  const { recordIds } = useDatabaseView();
+  const { recordIds, keyword } = useDatabaseView();
 
   const rowsPerPage = useRowsPerPage();
   const pageSize = count ?? rowsPerPage;
@@ -107,6 +108,8 @@ export const useRecordsQuery = (
     ids?.mode,
     ids?.values,
     recordIds,
+    keyword,
+    manualOrder,
   ]);
   const [page, setPage] = useState({ key: queryKey, count: 1 });
   const pageCount = page.key === queryKey ? page.count : 1;
@@ -117,7 +120,7 @@ export const useRecordsQuery = (
     hasNext: boolean;
   } | null>(null);
   const ranked = hasOptionSort(sorts, fieldsById);
-  const workerRanked = ranked && !database.shared;
+  const workerRanked = (ranked || !!keyword) && !database.shared;
   const rankedInput = useMemo((): RankedRecordsQueryInput | undefined => {
     if (!workerRanked) return undefined;
     let predicate: BooleanExpression = eq(1, 1);
@@ -159,6 +162,7 @@ export const useRecordsQuery = (
       sorts,
       fields: database.fields ?? [],
       limit: shown + 1,
+      ...(keyword ? { keyword, manualOrder } : {}),
     };
   }, [queryKey, shown, workerRanked]);
   const rankedResult = useRankedRecords(rankedInput, queryKey + ':' + shown);
@@ -204,7 +208,7 @@ export const useRecordsQuery = (
       // Shared databases already have their authorized rows in a local-only
       // collection from the page-share API. Never query the workspace store
       // for a guest who cannot read the database there.
-      if (ranked) return query.orderBy(({ nodes }) => nodes.id);
+      if (ranked || keyword) return query.orderBy(({ nodes }) => nodes.id);
       const orderings = buildSortDefinitions(sorts, fieldsById);
       const effectiveOrderings =
         orderings.length > 0 ? orderings : [DEFAULT_ORDERING];
@@ -224,11 +228,14 @@ export const useRecordsQuery = (
   );
 
   const result = workerRanked ? rankedResult : liveResult;
-  const currentRows = (result.data ?? []).map(
-    (node) => node as LocalRecordNode
-  );
-  if (ranked && database.shared)
-    currentRows.sort(buildRecordComparator(sorts, fieldsById));
+  const currentRows = useMemo(() => {
+    let rows = (result.data ?? []).map((node) => node as LocalRecordNode);
+    if (keyword && database.shared)
+      rows = rows.filter(matchesRecordName(keyword));
+    if ((ranked || keyword) && database.shared)
+      rows.sort(buildRecordComparator(sorts, fieldsById, manualOrder));
+    return rows;
+  }, [result.data, queryKey, ranked]);
   const readyRows = currentRows.slice(0, shown);
   const hasNext = currentRows.length > shown;
   if (result.isReady) {
@@ -347,7 +354,7 @@ const createSortDefinition = (
   };
 };
 
-const buildFiltersExpression = (
+export const buildFiltersExpression = (
   filters: DatabaseViewFilterAttributes[],
   fieldsById: Record<string, FieldAttributes>,
   currentUserId: string,
@@ -849,3 +856,11 @@ const normalizeDateValue = (value: unknown): string | null => {
 
   return date.toISOString().split('T')[0] ?? null;
 };
+
+// Match SQLite lower()/instr() on shared rows, including literal % and _.
+export function matchesRecordName(keyword: string) {
+  const fold = (value: string) =>
+    value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+  const term = fold(keyword);
+  return (row: LocalRecordNode) => fold(row.name ?? '').includes(term);
+}

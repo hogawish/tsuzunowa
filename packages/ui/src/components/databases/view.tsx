@@ -62,6 +62,7 @@ export const View = ({ view }: ViewProps) => {
   );
   const sorts = useMemo(() => Object.values(view.sorts ?? {}), [view.sorts]);
 
+  const [keyword, setKeyword] = useState('');
   const [isSearchBarOpened, setIsSearchBarOpened] = useState(false);
   const [isSortsOpened, setIsSortsOpened] = useState(false);
   const [openedFieldFilters, setOpenedFieldFilters] = useState<string[]>([]);
@@ -75,6 +76,8 @@ export const View = ({ view }: ViewProps) => {
         layout: view.layout,
         fields,
         filters,
+        keyword,
+        setKeyword,
         sorts,
         groupBy: view.groupBy,
         boardCardOrder: view.boardCardOrder,

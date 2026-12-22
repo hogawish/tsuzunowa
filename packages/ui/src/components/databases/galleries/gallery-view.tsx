@@ -36,7 +36,7 @@ export const GalleryView = ({
 
   return (
     <>
-      <div className="flex flex-wrap justify-between border-b">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 border-b">
         <ViewTabs />
         <div className="flex shrink-0 flex-wrap items-center justify-end">
           <ViewFullscreenButton />

@@ -5,6 +5,8 @@ export type RecordFieldValueCountQueryInput = {
   databaseId: string;
   filters: DatabaseViewFilterAttributes[];
   fieldId: string;
+  keyword?: string;
+  recordIds?: readonly string[];
   userId: string;
 };
 

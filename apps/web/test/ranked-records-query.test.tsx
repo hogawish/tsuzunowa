@@ -2,6 +2,7 @@ import {
   createCollection,
   localOnlyCollectionOptions,
 } from '@tanstack/react-db';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { expect, it, vi } from 'vitest';
@@ -13,7 +14,9 @@ import type {
   DatabaseViewSortAttributes,
 } from '@colanode/core';
 import { DatabaseContext } from '@colanode/ui/contexts/database';
+import { DatabaseViewContext } from '@colanode/ui/contexts/database-view';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
+import { useRecordCounts } from '@colanode/ui/hooks/use-record-counts';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 
 vi.mock('@colanode/ui/hooks/use-metadata', () => ({
@@ -230,4 +233,88 @@ it('sorts authorized shared records without querying the private workspace store
     ])
   );
   expect(executeQuery).not.toHaveBeenCalled();
+});
+
+it('matches only authorized shared rows and counts the same cards before pagination', async () => {
+  const field = {
+    id: 'status',
+    type: 'select',
+    name: 'Status',
+    index: 'a0',
+    options: {},
+  } as const;
+  const nodes = createCollection(
+    localOnlyCollectionOptions<LocalRecordNode>({
+      getKey: (row) => row.id,
+      initialData: Array.from(
+        { length: 103 },
+        (_, i) =>
+          ({
+            id: 'r' + i,
+            type: 'record',
+            databaseId: i === 102 ? 'other' : 'db',
+            name: i >= 80 ? '企画_ALPHA%' : 'No',
+            fields: { status: { type: 'string', value: 'a' } },
+          }) as LocalRecordNode
+      ),
+    })
+  );
+  const workspace = {
+    userId: 'guest',
+    collections: { nodes },
+  } as ComponentProps<typeof WorkspaceContext.Provider>['value'];
+  const database = {
+    id: 'db',
+    shared: true,
+    fields: [field],
+  } as ComponentProps<typeof DatabaseContext.Provider>['value'];
+  const view = {
+    keyword: '企画_alp',
+    recordIds: Array.from({ length: 103 }, (_, i) => 'r' + i).filter(
+      (id) => id !== 'r99'
+    ),
+  } as ComponentProps<typeof DatabaseViewContext.Provider>['value'];
+  const executeQueryAndSubscribe = vi.fn();
+  const executeQuery = vi.fn();
+  Object.assign(window, {
+    colanode: { executeQuery, executeQueryAndSubscribe },
+  });
+  const client = new QueryClient();
+  const wrapper = ({ children }: { children: React.ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <WorkspaceContext.Provider value={workspace}>
+        <DatabaseContext.Provider value={database}>
+          <DatabaseViewContext.Provider value={view}>
+            {children}
+          </DatabaseViewContext.Provider>
+        </DatabaseContext.Provider>
+      </WorkspaceContext.Provider>
+    </QueryClientProvider>
+  );
+  const hook = renderHook(
+    () => ({
+      rows: useRecordsQuery([], [], 10),
+      counts: useRecordCounts(field, []),
+    }),
+    { wrapper }
+  );
+  await waitFor(() => expect(hook.result.current.rows.data).toHaveLength(10));
+  expect(hook.result.current.counts.data?.values).toEqual([
+    { value: 'a', count: 21 },
+  ]);
+  for (const size of [20, 21]) {
+    act(() => hook.result.current.rows.fetchNextPage());
+    await waitFor(() =>
+      expect(hook.result.current.rows.data).toHaveLength(size)
+    );
+  }
+  expect(
+    hook.result.current.rows.data.every(
+      (row) => row.databaseId === 'db' && row.id !== 'r99'
+    )
+  ).toBe(true);
+  expect(executeQuery).not.toHaveBeenCalled();
+  expect(executeQueryAndSubscribe).not.toHaveBeenCalled();
+  hook.unmount();
+  client.clear();
 });

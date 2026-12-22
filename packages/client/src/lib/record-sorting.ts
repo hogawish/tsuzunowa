@@ -266,13 +266,23 @@ const createKeyComparator = (
  */
 export const buildRecordComparator = (
   sorts: DatabaseViewSortAttributes[],
-  fieldsById: Record<string, FieldAttributes>
+  fieldsById: Record<string, FieldAttributes>,
+  manualOrder?: readonly string[]
 ): RecordComparator => {
+  const positions = manualOrder?.length
+    ? new Map(manualOrder.map((id, i) => [id, i]))
+    : undefined;
   const comparators = sorts
     .map((sort) => createKeyComparator(sort, fieldsById))
     .filter((comparator): comparator is RecordComparator => comparator != null);
 
   return (a, b) => {
+    if (positions) {
+      const diff =
+        (positions.get(a.id) ?? positions.size) -
+        (positions.get(b.id) ?? positions.size);
+      if (diff) return diff;
+    }
     for (const comparator of comparators) {
       const result = comparator(a, b);
       if (result !== 0) {

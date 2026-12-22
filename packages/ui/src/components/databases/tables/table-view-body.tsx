@@ -125,12 +125,13 @@ export const TableViewBody = () => {
   const rowsPerPage = useRowsPerPage();
   const key = JSON.stringify([
     view.id,
+    view.keyword,
     view.filters,
     view.sorts,
     view.recordIds,
     rowsPerPage,
   ]);
-  return view.manualSort ? (
+  return view.manualSort && !view.keyword ? (
     <ManualTableBody key={key} rowsPerPage={rowsPerPage} />
   ) : (
     <SortedTableBody key={key} rowsPerPage={rowsPerPage} />
@@ -141,7 +142,13 @@ const SortedTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
   const view = useDatabaseView();
   // Every page is the size the reader asked for. A table that reads more
   // than it was told to is the thing they notice first.
-  const query = useRecordsQuery(view.filters, view.sorts, rowsPerPage);
+  const query = useRecordsQuery(
+    view.filters,
+    view.sorts,
+    rowsPerPage,
+    undefined,
+    view.manualSort ? view.manualRowOrder : undefined
+  );
   return <SelectableTableBody query={query} />;
 };
 

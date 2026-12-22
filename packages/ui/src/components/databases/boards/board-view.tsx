@@ -21,7 +21,7 @@ export const BoardView = () => {
 
   return (
     <Fragment>
-      <div className="flex flex-row justify-between border-b">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 border-b">
         <ViewTabs />
         <div className="invisible flex shrink-0 flex-row items-center justify-end group-hover/database:visible">
           <ViewFullscreenButton />
