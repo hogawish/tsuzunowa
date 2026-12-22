@@ -62,8 +62,8 @@ export class SyncLog {
       accountId: safeId(context.accountId),
       deviceId: safeId(context.deviceId),
       clientType: ['web', 'desktop'].includes(context.client.type) ? context.client.type : 'unknown',
-      clientPlatform: ['web', 'windows', 'macos', 'linux', 'ios', 'android'].includes(context.client.platform) ? context.client.platform : 'unknown',
-      clientVersion: typeof context.client.version === 'string' && /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]{1,32})?$/.test(context.client.version) ? context.client.version : undefined,
+      clientPlatform: ['web', 'win32', 'darwin', 'linux'].includes(context.client.platform) ? context.client.platform : 'unknown',
+      clientVersion: typeof context.client.version === 'string' && (/^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]{1,32})?$/.test(context.client.version) || /^ci-[0-9a-f]{40}$/.test(context.client.version)) ? context.client.version : undefined,
     };
 
     logger.info(this.base, 'sync.connection.opened');

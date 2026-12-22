@@ -180,6 +180,14 @@ it('does not log arbitrary lowercase types or event error properties', async () 
   expect(find('sync.failed').length).toBeLessThanOrEqual(10);
 });
 
+it('records the exact CI build version and desktop platform only in the expected format', () => {
+  const ciVersion = `ci-${'a'.repeat(40)}`;
+  const desktopContext = { ...context, client: { ...context.client, type: 'desktop' as const, platform: 'win32', version: ciVersion } };
+  const socket = { on: () => {}, send: () => {}, close: () => {} } as unknown as WebSocket;
+  new SocketConnection(desktopContext, socket, () => {});
+  expect(find('sync.connection.opened').at(-1)).toMatchObject({ clientType: 'desktop', clientPlatform: 'win32', clientVersion: ciVersion });
+});
+
 it('reports the connection, the user behind it, and what was sent', async () => {
   const { connection, handlers } = connect();
 
