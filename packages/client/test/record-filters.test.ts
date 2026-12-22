@@ -42,6 +42,13 @@ const fields: Record<string, FieldAttributes> = {
     name: 'File',
     index: 'd',
   },
+  'f-note': { id: 'f-note', type: 'text', name: 'Note', index: 'e' },
+  'f-optional': {
+    id: 'f-optional',
+    type: 'select',
+    name: 'Optional',
+    index: 'f',
+  },
 };
 
 // record-a: status Done, priority Low, no tags value at all
@@ -84,6 +91,16 @@ const select = (filters: DatabaseViewFilterAttributes[]): string[] => {
       if (tags !== undefined) {
         attributeFields['f-tags'] = { type: 'multi_select', value: tags };
       }
+      if (id !== 'record-a') {
+        attributeFields['f-note'] = {
+          type: 'text',
+          value: id === 'record-b' ? 'hello' : 'other',
+        };
+        attributeFields['f-optional'] = {
+          type: 'string',
+          value: id === 'record-b' ? 'red' : 'blue',
+        };
+      }
       insert.run(
         id,
         'record',
@@ -114,6 +131,20 @@ const select = (filters: DatabaseViewFilterAttributes[]): string[] => {
 };
 
 describe('database view group filters', () => {
+  it('excludes missing scalar values under negation, but includes missing arrays', () => {
+    expect(
+      select([fieldFilter('f-1', 'f-note', 'is_not_equal_to', 'hello')])
+    ).toEqual(['record-c']);
+    expect(
+      select([fieldFilter('f-1', 'f-note', 'does_not_contain', 'hello')])
+    ).toEqual(['record-c']);
+    expect(
+      select([fieldFilter('f-1', 'f-optional', 'is_not_in', ['red'])])
+    ).toEqual(['record-c']);
+    expect(
+      select([fieldFilter('f-1', 'f-tags', 'is_not_in', ['t-1'])])
+    ).toEqual(['record-a', 'record-c']);
+  });
   it('binds quotes in names and select values instead of interpreting them as SQL', () => {
     expect(
       select([fieldFilter('f-1', 'name', 'is_equal_to', "x' OR 1=1 --")])

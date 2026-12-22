@@ -795,10 +795,9 @@ const buildAttributeFilterQuery = (
   operator: SqliteOperator,
   value: RawBuilder<unknown>
 ): RawBuilder<unknown> => {
-  const comparison = sql`json_extract(n.attributes, ${'$.'.concat(attribute)}) ${sql.raw(operator)} ${value}`;
-  return operator === '!=' || operator === 'NOT IN' || operator === 'NOT LIKE'
-    ? sql`coalesce((${comparison}), 1)`
-    : comparison;
+  // Missing values remain SQL UNKNOWN, including under negation, matching
+  // the live view's three-valued NOT(eq(...)) and NOT(ilike(...)).
+  return sql`json_extract(n.attributes, ${'$.'.concat(attribute)}) ${sql.raw(operator)} ${value}`;
 };
 
 const buildColumnFilterQuery = (
@@ -806,10 +805,7 @@ const buildColumnFilterQuery = (
   operator: SqliteOperator,
   value: RawBuilder<unknown>
 ): RawBuilder<unknown> => {
-  const comparison = sql`${sql.ref(`n.${column}`)} ${sql.raw(operator)} ${value}`;
-  return operator === '!=' || operator === 'NOT IN'
-    ? sql`coalesce((${comparison}), 1)`
-    : comparison;
+  return sql`${sql.ref(`n.${column}`)} ${sql.raw(operator)} ${value}`;
 };
 
 const buildFieldArrayIsEmptyFilterQuery = (
