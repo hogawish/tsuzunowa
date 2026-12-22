@@ -57,6 +57,18 @@
   --color-sidebar-ring: var(--sidebar-ring);
 }
 
+/* Keep the application's type scale, line boxes and monospace utilities.
+ * Only the active account opts the root into the introduction page families. */
+html.font-introduction {
+  --intro-serif: "Noto Serif JP Variable", "Noto Serif JP", "Yu Mincho",
+    "Hiragino Mincho ProN", Georgia, serif;
+  font-family: var(--intro-serif);
+}
+html.font-introduction :where(h1, h2, h3, .font-heading) {
+  font-family: "Fraunces Variable", var(--intro-serif);
+  font-variation-settings: "SOFT" 70, "WONK" 1, "opsz" 32;
+}
+
 @layer base {
   * {
     @apply border-border outline-ring/50;
