@@ -261,3 +261,50 @@ it('pushes a non-null saved ID exclusion and the page limit to a cold database q
   });
   expect(request?.limit).toBe(26);
 });
+
+it('loads the final row on a 10-row cold view instead of mistaking a repeated prefix for the last page', async () => {
+  preferences.rows = 10;
+  const rows = Array.from({ length: 12 }, (_, i) =>
+    record('row-' + String(i + 1).padStart(2, '0'), false)
+  );
+  const hook = mount(rows, false, undefined, []);
+  await waitFor(() => expect(hook.result.current.data).toHaveLength(10));
+  expect(hook.result.current.hasNextPage).toBe(true);
+  await act(async () => {
+    hook.result.current.fetchNextPage();
+  });
+  await waitFor(() =>
+    expect(hook.result.current.data.map((row) => row.id)).toEqual(
+      rows.map((row) => row.id)
+    )
+  );
+  expect(hook.result.current.hasNextPage).toBe(false);
+});
+
+it('reads successive bounded prefixes on a cold 35-record view', async () => {
+  preferences.rows = 10;
+  const rows = Array.from({ length: 35 }, (_, i) =>
+    record('row-' + String(i + 1).padStart(2, '0'), false)
+  );
+  const hook = mount(rows, false, undefined, []);
+  for (const count of [10, 20, 30, 35]) {
+    await waitFor(() =>
+      expect(hook.result.current.data.map((row) => row.id)).toEqual(
+        rows.slice(0, count).map((row) => row.id)
+      )
+    );
+    expect(hook.result.current.hasNextPage).toBe(count < rows.length);
+    if (count < rows.length) {
+      await act(async () => {
+        hook.result.current.fetchNextPage();
+      });
+    }
+  }
+  const limits = hook.executeQuery.mock.calls
+    .map(([query]) => query)
+    .filter((query) =>
+      query.filters.some((filter) => filter.field[0] === 'databaseId')
+    )
+    .map((query) => query.limit);
+  expect(limits).toEqual([11, 21, 31, 41]);
+});

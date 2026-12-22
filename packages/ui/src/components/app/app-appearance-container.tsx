@@ -1,5 +1,6 @@
 import { Check, Laptop, Moon, Sun } from 'lucide-react';
-import type { CSSProperties } from 'react';
+import { type CSSProperties, useRef } from 'react';
+import { toast } from 'sonner';
 
 import { ThemeColor, ThemeMode } from '@colanode/client/types';
 import { AppAppearanceBreadcrumb } from '@colanode/ui/components/app/app-appearance-breadcrumb';
@@ -9,6 +10,7 @@ import { Separator } from '@colanode/ui/components/ui/separator';
 import { useTheme } from '@colanode/ui/contexts/theme';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
+import { useMutation } from '@colanode/ui/hooks/use-mutation';
 import {
   DEFAULT_ROWS_PER_PAGE,
   METADATA_ROWS_PER_PAGE_KEY,
@@ -138,11 +140,34 @@ const ThemePreview = ({ appearance }: { appearance: AppearanceTheme }) => {
 };
 
 const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
-  const [savedAppearance, setAppearance] = useMetadata<string>(
+  const [savedAppearance] = useMetadata<string>(
     accountId,
     APPEARANCE_THEME_KEY
   );
   const appearance = resolveAppearanceTheme(savedAppearance);
+  const { mutate, isPending } = useMutation();
+  const saving = useRef(false);
+
+  const setAppearance = async (value: AppearanceTheme) => {
+    if (saving.current || value === appearance) return;
+    saving.current = true;
+    try {
+      await mutate({
+        input: {
+          type: 'metadata.update',
+          namespace: accountId,
+          key: APPEARANCE_THEME_KEY,
+          value: JSON.stringify(value),
+        },
+        onSuccess: (result) => {
+          if (!result.success) toast.error('Could not save theme.');
+        },
+        onError: ({ message }) => toast.error(message),
+      });
+    } finally {
+      saving.current = false;
+    }
+  };
 
   return (
     <div className="space-y-3">
@@ -150,6 +175,7 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
       <div
         role="group"
         aria-label="Theme"
+        aria-busy={isPending}
         className="grid grid-cols-1 gap-3 sm:grid-cols-2 max-w-2xl"
       >
         {appearanceOptions.map((option) => {
@@ -159,13 +185,10 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
               key={option.value}
               type="button"
               aria-pressed={isActive}
-              onClick={() =>
-                setAppearance(
-                  option.value === 'classic' ? undefined : option.value
-                )
-              }
+              disabled={isPending}
+              onClick={() => void setAppearance(option.value)}
               className={cn(
-                'relative cursor-pointer rounded-lg border bg-background p-3 text-left focus-visible:ring-2 focus-visible:ring-ring',
+                'relative cursor-pointer rounded-lg border bg-background p-3 text-left focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait',
                 isActive && 'ring-1 ring-ring border-primary'
               )}
             >
@@ -183,6 +206,11 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
           );
         })}
       </div>
+      {isPending && (
+        <p role="status" className="text-sm text-muted-foreground">
+          Saving theme…
+        </p>
+      )}
       <p className="text-sm text-muted-foreground">
         This theme applies to all workspaces for your account on this device.
       </p>
