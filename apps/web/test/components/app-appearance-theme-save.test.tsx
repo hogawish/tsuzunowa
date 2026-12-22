@@ -13,6 +13,7 @@ import { AppAppearanceContainer } from '@colanode/ui/components/app/app-appearan
 
 const state = vi.hoisted(() => ({
   value: undefined as string | undefined,
+  font: undefined as string | undefined,
   listeners: new Set<() => void>(),
   execute: vi.fn(),
   release: undefined as (() => void) | undefined,
@@ -25,7 +26,12 @@ vi.mock('@colanode/ui/hooks/use-metadata', () => ({
         state.listeners.add(onChange);
         return () => state.listeners.delete(onChange);
       },
-      () => (key === 'theme.appearance' ? state.value : undefined)
+      () =>
+        key === 'theme.appearance'
+          ? state.value
+          : key === 'theme.font'
+            ? state.font
+            : undefined
     );
     return [value, vi.fn()];
   },
@@ -110,4 +116,36 @@ it('persists both choices with the same update operation and prevents a concurre
       name: /Tsuzunowa/,
     })
   ).toHaveAttribute('aria-pressed', 'true');
+});
+
+it('defaults to the introduction font and stores only the account font independently of theme', async () => {
+  state.value = 'classic';
+  state.font = undefined;
+  state.execute
+    .mockReset()
+    .mockImplementation(async (input: { value: string }) => {
+      state.font = JSON.parse(input.value);
+      for (const listener of state.listeners) listener();
+      return { success: true, output: { success: true } };
+    });
+  Object.assign(window, { colanode: { executeMutation: state.execute } });
+  render(<AppAppearanceContainer />);
+  const font = screen.getByRole('combobox', { name: 'Font' });
+  expect(font).toHaveValue('introduction');
+  expect(state.execute).not.toHaveBeenCalled();
+  for (const value of ['system', 'introduction']) {
+    fireEvent.change(font, { target: { value } });
+    await waitFor(() => expect(font).toBeEnabled());
+    expect(state.execute).toHaveBeenLastCalledWith({
+      type: 'metadata.update',
+      namespace: 'test-account',
+      key: 'theme.font',
+      value: JSON.stringify(value),
+    });
+    expect(font).toHaveValue(value);
+    expect(screen.getByRole('button', { name: /^Classic/ })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+  }
 });

@@ -8,6 +8,8 @@ import { ThemeContext, useTheme } from '@colanode/ui/contexts/theme';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 import { useSystemTheme } from '@colanode/ui/hooks/use-system-theme';
 import {
+  APPEARANCE_FONT_KEY,
+  resolveAppearanceFont,
   APPEARANCE_THEME_KEY,
   AppearanceTheme,
   getThemeVariables,
@@ -50,6 +52,15 @@ const AccountTheme = ({
   domain?: string;
 }) => {
   const { mode, color } = useTheme();
+  const [font] = useMetadata(accountId, APPEARANCE_FONT_KEY);
+  const selectedFont = accountId ? resolveAppearanceFont(font) : 'system';
+  useLayoutEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('font-introduction', selectedFont === 'introduction');
+    return () => {
+      root.classList.remove('font-introduction');
+    };
+  }, [selectedFont]);
   const [appearance] = useMetadata(accountId, APPEARANCE_THEME_KEY);
   const server = useLiveQuery(
     (q) => {

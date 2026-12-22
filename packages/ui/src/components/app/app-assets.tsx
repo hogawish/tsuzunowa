@@ -1,3 +1,6 @@
+import '@fontsource-variable/noto-serif-jp/index.css';
+import '@fontsource-variable/fraunces/full.css';
+
 import { useApp } from '@colanode/ui/contexts/app';
 
 export const AppAssets = () => {

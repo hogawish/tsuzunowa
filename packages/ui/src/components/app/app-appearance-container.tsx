@@ -19,6 +19,8 @@ import {
   isRowsPerPage,
 } from '@colanode/ui/hooks/use-rows-per-page';
 import {
+  APPEARANCE_FONT_KEY,
+  resolveAppearanceFont,
   APPEARANCE_THEME_KEY,
   AppearanceTheme,
   getThemeVariables,
@@ -244,6 +246,45 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
   );
 };
 
+const AppearanceFontOptions = ({ accountId }: { accountId: string }) => {
+  const [saved] = useMetadata(accountId, APPEARANCE_FONT_KEY);
+  const { mutate, isPending } = useMutation();
+  return (
+    <div className="max-w-2xl space-y-2">
+      <label className="block text-sm font-medium">
+        Font
+        <select
+          className="mt-2 block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
+          value={resolveAppearanceFont(saved)}
+          disabled={isPending}
+          onChange={(event) => {
+            const value = resolveAppearanceFont(event.target.value);
+            void mutate({
+              input: {
+                type: 'metadata.update',
+                namespace: accountId,
+                key: APPEARANCE_FONT_KEY,
+                value: JSON.stringify(value),
+              },
+              onSuccess: (result) => {
+                if (!result.success) toast.error('Could not save font.');
+              },
+              onError: ({ message }) => toast.error(message),
+            });
+          }}
+        >
+          <option value="introduction">Introduction page (default)</option>
+          <option value="system">System (original)</option>
+        </select>
+      </label>
+      <p className="text-sm text-muted-foreground">
+        Choose the introduction page’s serif fonts or the original system font
+        for this account on this device.
+      </p>
+    </div>
+  );
+};
+
 export const AppAppearanceContainer = () => {
   const { accountId } = useWorkspace();
   const [themeMode, setThemeMode] = useMetadata('app', 'theme.mode');
@@ -262,6 +303,10 @@ export const AppAppearanceContainer = () => {
         </div>
 
         <AppearanceThemeOptions key={accountId} accountId={accountId} />
+        <AppearanceFontOptions
+          key={'font-' + accountId}
+          accountId={accountId}
+        />
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {themeModeOptions.map((option) => {
