@@ -7,6 +7,7 @@ import { eventBus } from '@colanode/server/lib/event-bus';
 import type { AccountContext } from '@colanode/server/types/api';
 
 import { previewColumnRepair } from './notion-repair-column';
+import { previewInlineViewRepair } from './notion-repair-inline-views';
 import {
   readRepairUser,
   repairConflict,
@@ -20,6 +21,7 @@ const planners = {
   'row-body': previewRowBodyRepair,
   parent: previewParentRepair,
   column: previewColumnRepair,
+  'inline-views': previewInlineViewRepair,
 };
 
 export async function runRepairFollowup(
@@ -49,7 +51,9 @@ export async function runRepairFollowup(
             ? planners['row-body'](ctx, candidate)
             : candidate.kind === 'parent'
               ? planners.parent(ctx, candidate)
-              : planners.column(ctx, candidate));
+              : candidate.kind === 'column'
+                ? planners.column(ctx, candidate)
+                : planners['inline-views'](ctx, candidate));
           const result = { operationId, candidate, details: plan.details };
           if (
             plan.status === 'already-applied' ||
