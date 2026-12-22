@@ -1,4 +1,4 @@
-import { sql } from 'kysely';
+import { RawBuilder, sql } from 'kysely';
 
 import { WorkspaceQueryHandlerBase } from '@colanode/client/handlers/queries/workspace-query-handler-base';
 import { mapNode } from '@colanode/client/lib/mappers';
@@ -128,8 +128,7 @@ export class RecordFieldValueCountQueryHandler
       workspace.userId
     );
 
-    const queryString = this.buildQuery(input.databaseId, field, filterQuery);
-    const query = sql<RecordFieldValueCount>`${sql.raw(queryString)}`.compile(
+    const query = this.buildQuery(input.databaseId, field, filterQuery).compile(
       workspace.database
     );
 
@@ -157,8 +156,8 @@ export class RecordFieldValueCountQueryHandler
   private buildQuery(
     databaseId: string,
     field: FieldAttributes,
-    filterQuery: string
-  ): string {
+    filterQuery: RawBuilder<unknown>
+  ): RawBuilder<RecordFieldValueCount> {
     switch (field.type) {
       case 'boolean':
         return this.buildBooleanQuery(databaseId, field, filterQuery);
@@ -174,18 +173,18 @@ export class RecordFieldValueCountQueryHandler
   private buildBooleanQuery(
     databaseId: string,
     field: FieldAttributes,
-    filterQuery: string
-  ): string {
-    return `
-      SELECT 
+    filterQuery: RawBuilder<unknown>
+  ): RawBuilder<RecordFieldValueCount> {
+    return sql<RecordFieldValueCount>`
+      SELECT
         CASE
-          WHEN ${this.buildFieldSelector(field)} = 'true' THEN 'true'
+          WHEN ${this.buildFieldSelector(field)} = 1 THEN 'true'
           ELSE 'false'
         END as value,
         COUNT(*) as count
       FROM nodes n
-      WHERE n.parent_id = '${databaseId}' 
-        AND n.type = 'record' 
+      WHERE n.parent_id = ${databaseId}
+        AND n.type = 'record'
         ${filterQuery}
       GROUP BY value
       ORDER BY count DESC, value ASC
@@ -195,32 +194,32 @@ export class RecordFieldValueCountQueryHandler
   private buildStringArrayQuery(
     databaseId: string,
     field: FieldAttributes,
-    filterQuery: string
-  ): string {
-    return `
-      SELECT 
+    filterQuery: RawBuilder<unknown>
+  ): RawBuilder<RecordFieldValueCount> {
+    const path = `$.fields.${field.id}.value`;
+    const value = sql`CASE WHEN json_type(n.attributes, ${path}) = 'array' THEN json_extract(n.attributes, ${path}) ELSE '[]' END`;
+    return sql<RecordFieldValueCount>`
+      SELECT
         json_each.value as value,
         COUNT(*) as count
       FROM nodes n,
-      json_each(${this.buildFieldSelector(field)})
-      WHERE n.parent_id = '${databaseId}' 
+      json_each(${value})
+      WHERE n.parent_id = ${databaseId}
         AND n.type = 'record'
         ${filterQuery}
       GROUP BY json_each.value
-      
+
       UNION ALL
-      
-      SELECT 
+
+      SELECT
         'null' as value,
         COUNT(*) as count
       FROM nodes n
-      WHERE n.parent_id = '${databaseId}' 
+      WHERE n.parent_id = ${databaseId}
         AND n.type = 'record'
-        AND (${this.buildFieldSelector(field)} IS NULL 
-             OR ${this.buildFieldSelector(field)} = '[]'
-             OR json_array_length(${this.buildFieldSelector(field)}) = 0)
+        AND json_array_length(${value}) = 0
         ${filterQuery}
-      
+
       ORDER BY count DESC, value ASC
     `;
   }
@@ -228,14 +227,14 @@ export class RecordFieldValueCountQueryHandler
   private buildDefaultQuery(
     databaseId: string,
     field: FieldAttributes,
-    filterQuery: string
-  ): string {
-    return `
-      SELECT 
+    filterQuery: RawBuilder<unknown>
+  ): RawBuilder<RecordFieldValueCount> {
+    return sql<RecordFieldValueCount>`
+      SELECT
         COALESCE(CAST(${this.buildFieldSelector(field)} AS TEXT), 'null') as value,
         COUNT(*) as count
       FROM nodes n
-      WHERE n.parent_id = '${databaseId}' 
+      WHERE n.parent_id = ${databaseId}
         AND n.type = 'record'
         ${filterQuery}
       GROUP BY value
@@ -243,24 +242,24 @@ export class RecordFieldValueCountQueryHandler
     `;
   }
 
-  private buildFieldSelector(field: FieldAttributes): string {
+  private buildFieldSelector(field: FieldAttributes): RawBuilder<unknown> {
     if (field.type === 'created_at') {
-      return `n.created_at`;
+      return sql`n.created_at`;
     }
 
     if (field.type === 'created_by') {
-      return `n.created_by`;
+      return sql`n.created_by`;
     }
 
     if (field.type === 'updated_at') {
-      return `n.updated_at`;
+      return sql`n.updated_at`;
     }
 
     if (field.type === 'updated_by') {
-      return `n.updated_by`;
+      return sql`n.updated_by`;
     }
 
-    return `json_extract(n.attributes, '$.fields.${field.id}.value')`;
+    return sql`json_extract(n.attributes, ${`$.fields.${field.id}.value`})`;
   }
 
   private async fetchDatabase(

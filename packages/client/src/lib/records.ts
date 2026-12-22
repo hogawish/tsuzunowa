@@ -1,3 +1,5 @@
+import { RawBuilder, sql } from 'kysely';
+
 import {
   BooleanFieldAttributes,
   CreatedAtFieldAttributes,
@@ -41,9 +43,9 @@ export const buildFiltersQuery = (
   filters: DatabaseViewFilterAttributes[],
   fields: Record<string, FieldAttributes>,
   userId: string
-): string => {
+): RawBuilder<unknown> => {
   if (filters.length === 0) {
-    return '';
+    return sql``;
   }
 
   const filterQueries = filters
@@ -51,20 +53,23 @@ export const buildFiltersQuery = (
     .filter((query) => query !== null);
 
   if (filterQueries.length === 0) {
-    return '';
+    return sql``;
   }
 
   // Each filter is wrapped in its own parentheses: some builders return a bare
   // `x OR y` (the array emptiness checks), which would otherwise bind loosely
   // and change the meaning of the whole expression.
-  return `AND (${filterQueries.map((query) => `(${query})`).join(' AND ')})`;
+  return sql`AND (${sql.join(
+    filterQueries.map((query) => sql`(${query})`),
+    sql` AND `
+  )})`;
 };
 
 const buildFilterQuery = (
   filter: DatabaseViewFilterAttributes,
   fields: Record<string, FieldAttributes>,
   userId: string
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.type === 'group') {
     return buildGroupFilterQuery(filter, fields, userId);
   }
@@ -120,14 +125,14 @@ const buildGroupFilterQuery = (
   filter: DatabaseViewGroupFilterAttributes,
   fields: Record<string, FieldAttributes>,
   userId: string
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.filters.length === 0) {
     return null;
   }
 
   const filterQueries = filter.filters
     .map((child) => buildFilterQuery(child, fields, userId))
-    .filter((query): query is string => query !== null);
+    .filter((query): query is RawBuilder<unknown> => query !== null);
 
   if (filterQueries.length === 0) {
     return null;
@@ -151,19 +156,22 @@ const buildGroupFilterQuery = (
     return null;
   }
 
-  const separator = filter.operator === 'or' ? ' OR ' : ' AND ';
-  return `(${filterQueries.map((query) => `(${query})`).join(separator)})`;
+  const separator = filter.operator === 'or' ? sql` OR ` : sql` AND `;
+  return sql`(${sql.join(
+    filterQueries.map((query) => sql`(${query})`),
+    separator
+  )})`;
 };
 
 const buildNameFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
-    return buildAttributeFilterQuery('name', 'IS', 'NULL');
+    return buildAttributeFilterQuery('name', 'IS', sql`NULL`);
   }
 
   if (filter.operator === 'is_not_empty') {
-    return buildAttributeFilterQuery('name', 'IS NOT', 'NULL');
+    return buildAttributeFilterQuery('name', 'IS NOT', sql`NULL`);
   }
 
   if (filter.value === null) {
@@ -181,17 +189,21 @@ const buildNameFilterQuery = (
 
   switch (filter.operator) {
     case 'is_equal_to':
-      return buildAttributeFilterQuery('name', '=', `'${value}'`);
+      return buildAttributeFilterQuery('name', '=', sql`${value}`);
     case 'is_not_equal_to':
-      return buildAttributeFilterQuery('name', '!=', `'${value}'`);
+      return buildAttributeFilterQuery('name', '!=', sql`${value}`);
     case 'contains':
-      return buildAttributeFilterQuery('name', 'LIKE', `'%${value}%'`);
+      return buildAttributeFilterQuery('name', 'LIKE', sql`${`%${value}%`}`);
     case 'does_not_contain':
-      return buildAttributeFilterQuery('name', 'NOT LIKE', `'%${value}%'`);
+      return buildAttributeFilterQuery(
+        'name',
+        'NOT LIKE',
+        sql`${`%${value}%`}`
+      );
     case 'starts_with':
-      return buildAttributeFilterQuery('name', 'LIKE', `'${value}%'`);
+      return buildAttributeFilterQuery('name', 'LIKE', sql`${`${value}%`}`);
     case 'ends_with':
-      return buildAttributeFilterQuery('name', 'LIKE', `'%${value}'`);
+      return buildAttributeFilterQuery('name', 'LIKE', sql`${`%${value}`}`);
     default:
       return null;
   }
@@ -200,13 +212,13 @@ const buildNameFilterQuery = (
 const buildBooleanFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   field: BooleanFieldAttributes
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_true') {
-    return buildFieldFilterQuery(field.id, '=', 'true');
+    return buildFieldFilterQuery(field.id, '=', sql`1`);
   }
 
   if (filter.operator === 'is_false') {
-    return `(${buildFieldFilterQuery(field.id, '=', 'false')} OR ${buildFieldFilterQuery(field.id, 'IS', 'NULL')})`;
+    return sql`(${buildFieldFilterQuery(field.id, '=', sql`0`)} OR ${buildFieldFilterQuery(field.id, 'IS', sql`NULL`)})`;
   }
 
   return null;
@@ -216,7 +228,7 @@ const buildCollaboratorFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   field: CollaboratorFieldAttributes,
   userId: string
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
     return buildFieldArrayIsEmptyFilterQuery(field.id);
   }
@@ -254,13 +266,13 @@ const buildCollaboratorFilterQuery = (
 const buildNumberFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   field: NumberFieldAttributes
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
-    return buildFieldFilterQuery(field.id, 'IS', 'NULL');
+    return buildFieldFilterQuery(field.id, 'IS', sql`NULL`);
   }
 
   if (filter.operator === 'is_not_empty') {
-    return buildFieldFilterQuery(field.id, 'IS NOT', 'NULL');
+    return buildFieldFilterQuery(field.id, 'IS NOT', sql`NULL`);
   }
 
   if (filter.value === null) {
@@ -272,23 +284,23 @@ const buildNumberFilterQuery = (
   }
 
   const value = filter.value as number;
-  if (isNaN(value)) {
+  if (!Number.isFinite(value)) {
     return null;
   }
 
   switch (filter.operator) {
     case 'is_equal_to':
-      return buildFieldFilterQuery(field.id, '=', value.toString());
+      return buildFieldFilterQuery(field.id, '=', sql`${value}`);
     case 'is_not_equal_to':
-      return buildFieldFilterQuery(field.id, '!=', value.toString());
+      return buildFieldFilterQuery(field.id, '!=', sql`${value}`);
     case 'is_greater_than':
-      return buildFieldFilterQuery(field.id, '>', value.toString());
+      return buildFieldFilterQuery(field.id, '>', sql`${value}`);
     case 'is_less_than':
-      return buildFieldFilterQuery(field.id, '<', value.toString());
+      return buildFieldFilterQuery(field.id, '<', sql`${value}`);
     case 'is_greater_than_or_equal_to':
-      return buildFieldFilterQuery(field.id, '>=', value.toString());
+      return buildFieldFilterQuery(field.id, '>=', sql`${value}`);
     case 'is_less_than_or_equal_to':
-      return buildFieldFilterQuery(field.id, '<=', value.toString());
+      return buildFieldFilterQuery(field.id, '<=', sql`${value}`);
     default:
       return null;
   }
@@ -297,13 +309,13 @@ const buildNumberFilterQuery = (
 const buildTextFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   field: TextFieldAttributes
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
-    return buildFieldFilterQuery(field.id, 'IS', 'NULL');
+    return buildFieldFilterQuery(field.id, 'IS', sql`NULL`);
   }
 
   if (filter.operator === 'is_not_empty') {
-    return buildFieldFilterQuery(field.id, 'IS NOT', 'NULL');
+    return buildFieldFilterQuery(field.id, 'IS NOT', sql`NULL`);
   }
 
   if (filter.value === null) {
@@ -321,17 +333,17 @@ const buildTextFilterQuery = (
 
   switch (filter.operator) {
     case 'is_equal_to':
-      return buildFieldFilterQuery(field.id, '=', `'${value}'`);
+      return buildFieldFilterQuery(field.id, '=', sql`${value}`);
     case 'is_not_equal_to':
-      return buildFieldFilterQuery(field.id, '!=', `'${value}'`);
+      return buildFieldFilterQuery(field.id, '!=', sql`${value}`);
     case 'contains':
-      return buildFieldFilterQuery(field.id, 'LIKE', `'%${value}%'`);
+      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`%${value}%`}`);
     case 'does_not_contain':
-      return buildFieldFilterQuery(field.id, 'NOT LIKE', `'%${value}%'`);
+      return buildFieldFilterQuery(field.id, 'NOT LIKE', sql`${`%${value}%`}`);
     case 'starts_with':
-      return buildFieldFilterQuery(field.id, 'LIKE', `'${value}%'`);
+      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`${value}%`}`);
     case 'ends_with':
-      return buildFieldFilterQuery(field.id, 'LIKE', `'%${value}'`);
+      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`%${value}`}`);
     default:
       return null;
   }
@@ -340,13 +352,13 @@ const buildTextFilterQuery = (
 const buildEmailFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   field: EmailFieldAttributes
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
-    return buildFieldFilterQuery(field.id, 'IS', 'NULL');
+    return buildFieldFilterQuery(field.id, 'IS', sql`NULL`);
   }
 
   if (filter.operator === 'is_not_empty') {
-    return buildFieldFilterQuery(field.id, 'IS NOT', 'NULL');
+    return buildFieldFilterQuery(field.id, 'IS NOT', sql`NULL`);
   }
 
   if (filter.value === null) {
@@ -364,17 +376,17 @@ const buildEmailFilterQuery = (
 
   switch (filter.operator) {
     case 'is_equal_to':
-      return buildFieldFilterQuery(field.id, '=', `'${value}'`);
+      return buildFieldFilterQuery(field.id, '=', sql`${value}`);
     case 'is_not_equal_to':
-      return buildFieldFilterQuery(field.id, '!=', `'${value}'`);
+      return buildFieldFilterQuery(field.id, '!=', sql`${value}`);
     case 'contains':
-      return buildFieldFilterQuery(field.id, 'LIKE', `'%${value}%'`);
+      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`%${value}%`}`);
     case 'does_not_contain':
-      return buildFieldFilterQuery(field.id, 'NOT LIKE', `'%${value}%'`);
+      return buildFieldFilterQuery(field.id, 'NOT LIKE', sql`${`%${value}%`}`);
     case 'starts_with':
-      return buildFieldFilterQuery(field.id, 'LIKE', `'${value}%'`);
+      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`${value}%`}`);
     case 'ends_with':
-      return buildFieldFilterQuery(field.id, 'LIKE', `'%${value}'`);
+      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`%${value}`}`);
     default:
       return null;
   }
@@ -383,13 +395,13 @@ const buildEmailFilterQuery = (
 const buildPhoneFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   field: PhoneFieldAttributes
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
-    return buildFieldFilterQuery(field.id, 'IS', 'NULL');
+    return buildFieldFilterQuery(field.id, 'IS', sql`NULL`);
   }
 
   if (filter.operator === 'is_not_empty') {
-    return buildFieldFilterQuery(field.id, 'IS NOT', 'NULL');
+    return buildFieldFilterQuery(field.id, 'IS NOT', sql`NULL`);
   }
 
   if (filter.value === null) {
@@ -407,17 +419,17 @@ const buildPhoneFilterQuery = (
 
   switch (filter.operator) {
     case 'is_equal_to':
-      return buildFieldFilterQuery(field.id, '=', `'${value}'`);
+      return buildFieldFilterQuery(field.id, '=', sql`${value}`);
     case 'is_not_equal_to':
-      return buildFieldFilterQuery(field.id, '!=', `'${value}'`);
+      return buildFieldFilterQuery(field.id, '!=', sql`${value}`);
     case 'contains':
-      return buildFieldFilterQuery(field.id, 'LIKE', `'%${value}%'`);
+      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`%${value}%`}`);
     case 'does_not_contain':
-      return buildFieldFilterQuery(field.id, 'NOT LIKE', `'%${value}%'`);
+      return buildFieldFilterQuery(field.id, 'NOT LIKE', sql`${`%${value}%`}`);
     case 'starts_with':
-      return buildFieldFilterQuery(field.id, 'LIKE', `'${value}%'`);
+      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`${value}%`}`);
     case 'ends_with':
-      return buildFieldFilterQuery(field.id, 'LIKE', `'%${value}'`);
+      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`%${value}`}`);
     default:
       return null;
   }
@@ -426,7 +438,7 @@ const buildPhoneFilterQuery = (
 const buildRelationFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   field: RelationFieldAttributes
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
     return buildFieldArrayIsEmptyFilterQuery(field.id);
   }
@@ -456,13 +468,13 @@ const buildRelationFilterQuery = (
 const buildUrlFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   field: UrlFieldAttributes
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
-    return buildFieldFilterQuery(field.id, 'IS', 'NULL');
+    return buildFieldFilterQuery(field.id, 'IS', sql`NULL`);
   }
 
   if (filter.operator === 'is_not_empty') {
-    return buildFieldFilterQuery(field.id, 'IS NOT', 'NULL');
+    return buildFieldFilterQuery(field.id, 'IS NOT', sql`NULL`);
   }
 
   if (filter.value === null) {
@@ -480,17 +492,17 @@ const buildUrlFilterQuery = (
 
   switch (filter.operator) {
     case 'is_equal_to':
-      return buildFieldFilterQuery(field.id, '=', `'${value}'`);
+      return buildFieldFilterQuery(field.id, '=', sql`${value}`);
     case 'is_not_equal_to':
-      return buildFieldFilterQuery(field.id, '!=', `'${value}'`);
+      return buildFieldFilterQuery(field.id, '!=', sql`${value}`);
     case 'contains':
-      return buildFieldFilterQuery(field.id, 'LIKE', `'%${value}%'`);
+      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`%${value}%`}`);
     case 'does_not_contain':
-      return buildFieldFilterQuery(field.id, 'NOT LIKE', `'%${value}%'`);
+      return buildFieldFilterQuery(field.id, 'NOT LIKE', sql`${`%${value}%`}`);
     case 'starts_with':
-      return buildFieldFilterQuery(field.id, 'LIKE', `'${value}%'`);
+      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`${value}%`}`);
     case 'ends_with':
-      return buildFieldFilterQuery(field.id, 'LIKE', `'%${value}'`);
+      return buildFieldFilterQuery(field.id, 'LIKE', sql`${`%${value}`}`);
     default:
       return null;
   }
@@ -499,13 +511,13 @@ const buildUrlFilterQuery = (
 const buildSelectFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   field: SelectFieldAttributes
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
-    return buildFieldFilterQuery(field.id, 'IS', 'NULL');
+    return buildFieldFilterQuery(field.id, 'IS', sql`NULL`);
   }
 
   if (filter.operator === 'is_not_empty') {
-    return buildFieldFilterQuery(field.id, 'IS NOT', 'NULL');
+    return buildFieldFilterQuery(field.id, 'IS NOT', sql`NULL`);
   }
 
   if (!isStringArray(filter.value)) {
@@ -519,9 +531,9 @@ const buildSelectFilterQuery = (
   const values = joinIds(filter.value);
   switch (filter.operator) {
     case 'is_in':
-      return buildFieldFilterQuery(field.id, 'IN', `(${values})`);
+      return buildFieldFilterQuery(field.id, 'IN', sql`(${values})`);
     case 'is_not_in':
-      return buildFieldFilterQuery(field.id, 'NOT IN', `(${values})`);
+      return buildFieldFilterQuery(field.id, 'NOT IN', sql`(${values})`);
     default:
       return null;
   }
@@ -530,7 +542,7 @@ const buildSelectFilterQuery = (
 const buildMultiSelectFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   field: MultiSelectFieldAttributes
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
     return buildFieldArrayIsEmptyFilterQuery(field.id);
   }
@@ -560,13 +572,13 @@ const buildMultiSelectFilterQuery = (
 const buildDateFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   field: DateFieldAttributes
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
-    return buildFieldFilterQuery(field.id, 'IS', 'NULL');
+    return buildFieldFilterQuery(field.id, 'IS', sql`NULL`);
   }
 
   if (filter.operator === 'is_not_empty') {
-    return buildFieldFilterQuery(field.id, 'IS NOT', 'NULL');
+    return buildFieldFilterQuery(field.id, 'IS NOT', sql`NULL`);
   }
 
   if (filter.value === null) {
@@ -586,17 +598,17 @@ const buildDateFilterQuery = (
 
   switch (filter.operator) {
     case 'is_equal_to':
-      return buildFieldFilterQuery(field.id, '=', `'${dateString}'`);
+      return buildFieldFilterQuery(field.id, '=', sql`${dateString}`);
     case 'is_not_equal_to':
-      return buildFieldFilterQuery(field.id, '!=', `'${dateString}'`);
+      return buildFieldFilterQuery(field.id, '!=', sql`${dateString}`);
     case 'is_on_or_after':
-      return buildFieldFilterQuery(field.id, '>=', `'${dateString}'`);
+      return buildFieldFilterQuery(field.id, '>=', sql`${dateString}`);
     case 'is_on_or_before':
-      return buildFieldFilterQuery(field.id, '<=', `'${dateString}'`);
+      return buildFieldFilterQuery(field.id, '<=', sql`${dateString}`);
     case 'is_after':
-      return buildFieldFilterQuery(field.id, '>', `'${dateString}'`);
+      return buildFieldFilterQuery(field.id, '>', sql`${dateString}`);
     case 'is_before':
-      return buildFieldFilterQuery(field.id, '<', `'${dateString}'`);
+      return buildFieldFilterQuery(field.id, '<', sql`${dateString}`);
     default:
       return null;
   }
@@ -605,7 +617,7 @@ const buildDateFilterQuery = (
 const buildCreatedAtFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   _: CreatedAtFieldAttributes
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.value === null) {
     return null;
   }
@@ -623,17 +635,17 @@ const buildCreatedAtFilterQuery = (
 
   switch (filter.operator) {
     case 'is_equal_to':
-      return buildColumnFilterQuery('created_at', '=', `'${dateString}'`);
+      return buildColumnFilterQuery('created_at', '=', sql`${dateString}`);
     case 'is_not_equal_to':
-      return buildColumnFilterQuery('created_at', '!=', `'${dateString}'`);
+      return buildColumnFilterQuery('created_at', '!=', sql`${dateString}`);
     case 'is_on_or_after':
-      return buildColumnFilterQuery('created_at', '>=', `'${dateString}'`);
+      return buildColumnFilterQuery('created_at', '>=', sql`${dateString}`);
     case 'is_on_or_before':
-      return buildColumnFilterQuery('created_at', '<=', `'${dateString}'`);
+      return buildColumnFilterQuery('created_at', '<=', sql`${dateString}`);
     case 'is_after':
-      return buildColumnFilterQuery('created_at', '>', `'${dateString}'`);
+      return buildColumnFilterQuery('created_at', '>', sql`${dateString}`);
     case 'is_before':
-      return buildColumnFilterQuery('created_at', '<', `'${dateString}'`);
+      return buildColumnFilterQuery('created_at', '<', sql`${dateString}`);
     default:
       return null;
   }
@@ -643,13 +655,13 @@ const buildCreatedByFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   _: CreatedByFieldAttributes,
   userId: string
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_me') {
-    return buildColumnFilterQuery('created_by', '=', `'${userId}'`);
+    return buildColumnFilterQuery('created_by', '=', sql`${userId}`);
   }
 
   if (filter.operator === 'is_not_me') {
-    return buildColumnFilterQuery('created_by', '!=', `'${userId}'`);
+    return buildColumnFilterQuery('created_by', '!=', sql`${userId}`);
   }
 
   if (!isStringArray(filter.value)) {
@@ -665,13 +677,13 @@ const buildCreatedByFilterQuery = (
       return buildColumnFilterQuery(
         'created_by',
         'IN',
-        `(${joinIds(filter.value)})`
+        sql`(${joinIds(filter.value)})`
       );
     case 'is_not_in':
       return buildColumnFilterQuery(
         'created_by',
         'NOT IN',
-        `(${joinIds(filter.value)})`
+        sql`(${joinIds(filter.value)})`
       );
     default:
       return null;
@@ -681,13 +693,13 @@ const buildCreatedByFilterQuery = (
 const buildUpdatedAtFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   _: UpdatedAtFieldAttributes
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
-    return buildColumnFilterQuery('updated_at', 'IS', 'NULL');
+    return buildColumnFilterQuery('updated_at', 'IS', sql`NULL`);
   }
 
   if (filter.operator === 'is_not_empty') {
-    return buildColumnFilterQuery('updated_at', 'IS NOT', 'NULL');
+    return buildColumnFilterQuery('updated_at', 'IS NOT', sql`NULL`);
   }
 
   if (filter.value === null) {
@@ -707,17 +719,17 @@ const buildUpdatedAtFilterQuery = (
 
   switch (filter.operator) {
     case 'is_equal_to':
-      return buildColumnFilterQuery('updated_at', '=', `'${dateString}'`);
+      return buildColumnFilterQuery('updated_at', '=', sql`${dateString}`);
     case 'is_not_equal_to':
-      return buildColumnFilterQuery('updated_at', '!=', `'${dateString}'`);
+      return buildColumnFilterQuery('updated_at', '!=', sql`${dateString}`);
     case 'is_on_or_after':
-      return buildColumnFilterQuery('updated_at', '>=', `'${dateString}'`);
+      return buildColumnFilterQuery('updated_at', '>=', sql`${dateString}`);
     case 'is_on_or_before':
-      return buildColumnFilterQuery('updated_at', '<=', `'${dateString}'`);
+      return buildColumnFilterQuery('updated_at', '<=', sql`${dateString}`);
     case 'is_after':
-      return buildColumnFilterQuery('updated_at', '>', `'${dateString}'`);
+      return buildColumnFilterQuery('updated_at', '>', sql`${dateString}`);
     case 'is_before':
-      return buildColumnFilterQuery('updated_at', '<', `'${dateString}'`);
+      return buildColumnFilterQuery('updated_at', '<', sql`${dateString}`);
     default:
       return null;
   }
@@ -727,21 +739,21 @@ const buildUpdatedByFilterQuery = (
   filter: DatabaseViewFieldFilterAttributes,
   _: UpdatedByFieldAttributes,
   userId: string
-): string | null => {
+): RawBuilder<unknown> | null => {
   if (filter.operator === 'is_empty') {
-    return buildColumnFilterQuery('updated_by', 'IS', 'NULL');
+    return buildColumnFilterQuery('updated_by', 'IS', sql`NULL`);
   }
 
   if (filter.operator === 'is_not_empty') {
-    return buildColumnFilterQuery('updated_by', 'IS NOT', 'NULL');
+    return buildColumnFilterQuery('updated_by', 'IS NOT', sql`NULL`);
   }
 
   if (filter.operator === 'is_me') {
-    return buildColumnFilterQuery('updated_by', '=', `'${userId}'`);
+    return buildColumnFilterQuery('updated_by', '=', sql`${userId}`);
   }
 
   if (filter.operator === 'is_not_me') {
-    return buildColumnFilterQuery('updated_by', '!=', `'${userId}'`);
+    return buildColumnFilterQuery('updated_by', '!=', sql`${userId}`);
   }
 
   if (!isStringArray(filter.value)) {
@@ -757,13 +769,13 @@ const buildUpdatedByFilterQuery = (
       return buildColumnFilterQuery(
         'updated_by',
         'IN',
-        `(${joinIds(filter.value)})`
+        sql`(${joinIds(filter.value)})`
       );
     case 'is_not_in':
       return buildColumnFilterQuery(
         'updated_by',
         'NOT IN',
-        `(${joinIds(filter.value)})`
+        sql`(${joinIds(filter.value)})`
       );
     default:
       return null;
@@ -773,49 +785,62 @@ const buildUpdatedByFilterQuery = (
 const buildFieldFilterQuery = (
   fieldId: string,
   operator: SqliteOperator,
-  value: string
-): string => {
+  value: RawBuilder<unknown>
+): RawBuilder<unknown> => {
   return buildAttributeFilterQuery(`fields.${fieldId}.value`, operator, value);
 };
 
 const buildAttributeFilterQuery = (
   attribute: string,
   operator: SqliteOperator,
-  value: string
-): string => {
-  return `json_extract(n.attributes, '$.${attribute}') ${operator} ${value}`;
+  value: RawBuilder<unknown>
+): RawBuilder<unknown> => {
+  const comparison = sql`json_extract(n.attributes, ${'$.'.concat(attribute)}) ${sql.raw(operator)} ${value}`;
+  return operator === '!=' || operator === 'NOT IN' || operator === 'NOT LIKE'
+    ? sql`coalesce((${comparison}), 1)`
+    : comparison;
 };
 
 const buildColumnFilterQuery = (
   column: string,
   operator: SqliteOperator,
-  value: string
-): string => {
-  return `n.${column} ${operator} ${value}`;
+  value: RawBuilder<unknown>
+): RawBuilder<unknown> => {
+  const comparison = sql`${sql.ref(`n.${column}`)} ${sql.raw(operator)} ${value}`;
+  return operator === '!=' || operator === 'NOT IN'
+    ? sql`coalesce((${comparison}), 1)`
+    : comparison;
 };
 
-const buildFieldArrayIsEmptyFilterQuery = (fieldId: string): string => {
+const buildFieldArrayIsEmptyFilterQuery = (
+  fieldId: string
+): RawBuilder<unknown> => {
   return buildAttributeArrayIsEmptyFilterQuery(`fields.${fieldId}.value`);
 };
 
-const buildAttributeArrayIsEmptyFilterQuery = (attribute: string): string => {
-  return `(json_extract(n.attributes, '$.${attribute}') IS NULL OR json_array_length(json_extract(n.attributes, '$.${attribute}')) = 0)`;
+const buildAttributeArrayIsEmptyFilterQuery = (
+  attribute: string
+): RawBuilder<unknown> => {
+  const path = '$.'.concat(attribute);
+  return sql`(json_type(n.attributes, ${path}) IS NULL OR json_type(n.attributes, ${path}) = 'null' OR json_array_length(n.attributes, ${path}) = 0)`;
 };
 
-const buildFieldArrayIsNotEmptyFilterQuery = (fieldId: string): string => {
+const buildFieldArrayIsNotEmptyFilterQuery = (
+  fieldId: string
+): RawBuilder<unknown> => {
   return buildAttributeArrayIsNotEmptyFilterQuery(`fields.${fieldId}.value`);
 };
 
 const buildAttributeArrayIsNotEmptyFilterQuery = (
   attribute: string
-): string => {
-  return `json_extract(n.attributes, '$.${attribute}') IS NOT NULL AND json_array_length(json_extract(n.attributes, '$.${attribute}')) > 0`;
+): RawBuilder<unknown> => {
+  return sql`json_array_length(n.attributes, ${'$.'.concat(attribute)}) > 0`;
 };
 
 const buildArrayFieldContainsFilterQuery = (
   fieldId: string,
   value: string[]
-): string => {
+): RawBuilder<unknown> => {
   return buildArrayAttributeContainsFilterQuery(
     `fields.${fieldId}.value`,
     value
@@ -825,15 +850,16 @@ const buildArrayFieldContainsFilterQuery = (
 const buildArrayAttributeContainsFilterQuery = (
   attribute: string,
   value: string[]
-): string => {
+): RawBuilder<unknown> => {
   const ids = joinIds(value);
-  return `EXISTS (SELECT 1 FROM json_each(json_extract(n.attributes, '$.${attribute}')) WHERE json_each.value IN (${ids}))`;
+  const path = '$.'.concat(attribute);
+  return sql`EXISTS (SELECT 1 FROM json_each(n.attributes, ${path}) WHERE json_type(n.attributes, ${path}) = 'array' AND json_each.value IN (${ids}))`;
 };
 
 const buildArrayFieldDoesNotContainFilterQuery = (
   fieldId: string,
   value: string[]
-): string => {
+): RawBuilder<unknown> => {
   return buildArrayAttributeDoesNotContainFilterQuery(
     `fields.${fieldId}.value`,
     value
@@ -843,13 +869,12 @@ const buildArrayFieldDoesNotContainFilterQuery = (
 const buildArrayAttributeDoesNotContainFilterQuery = (
   attribute: string,
   value: string[]
-): string => {
-  const ids = joinIds(value);
-  return `NOT EXISTS (SELECT 1 FROM json_each(json_extract(n.attributes, '$.${attribute}')) WHERE json_each.value IN (${ids}))`;
+): RawBuilder<unknown> => {
+  return sql`NOT (${buildArrayAttributeContainsFilterQuery(attribute, value)})`;
 };
 
-const joinIds = (ids: string[]): string => {
-  return ids.map((id) => `'${id}'`).join(',');
+const joinIds = (ids: string[]): RawBuilder<unknown> => {
+  return sql.join(ids);
 };
 
 export const buildSortOrdersQuery = (

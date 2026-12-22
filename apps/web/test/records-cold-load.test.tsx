@@ -183,6 +183,43 @@ it('loads the pending view cold and after All → pending without changing data 
   );
 });
 
+it('keeps all rows when an OR group contains an unsupported branch', async () => {
+  const hook = mount(
+    [record('false', false), record('true', true)],
+    false,
+    undefined,
+    [
+      {
+        id: 'group',
+        type: 'group',
+        operator: 'or',
+        filters: [
+          {
+            id: 'supported',
+            type: 'field',
+            fieldId: 'done',
+            operator: 'is_true',
+            value: null,
+          },
+          {
+            id: 'missing',
+            type: 'field',
+            fieldId: 'missing',
+            operator: 'is_in',
+            value: ['unknown'],
+          },
+        ],
+      },
+    ]
+  );
+  await waitFor(() =>
+    expect(hook.result.current.data.map((row) => row.id)).toEqual([
+      'false',
+      'true',
+    ])
+  );
+});
+
 it('does not truncate a complex filter before evaluating it locally', async () => {
   const rows = Array.from({ length: 130 }, (_, index) =>
     record(`done-${index}`, true)

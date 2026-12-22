@@ -1,5 +1,6 @@
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, SQLInputValue } from 'node:sqlite';
 
+import { Kysely, sql, SqliteDialect } from 'kysely';
 import { describe, expect, it } from 'vitest';
 
 import { DatabaseViewFilterAttributes, FieldAttributes } from '@colanode/core';
@@ -56,7 +57,7 @@ const fieldFilter = (
   id: string,
   fieldId: string,
   operator: string,
-  value?: string[]
+  value?: string | string[]
 ): DatabaseViewFilterAttributes => ({
   id,
   type: 'field',
@@ -67,6 +68,9 @@ const fieldFilter = (
 
 const select = (filters: DatabaseViewFilterAttributes[]): string[] => {
   const db = new DatabaseSync(':memory:');
+  const compiler = new Kysely({
+    dialect: new SqliteDialect({ database: db as never }),
+  });
   try {
     db.exec(
       'CREATE TABLE nodes(id, type, parent_id, attributes, created_by, updated_by, created_at, updated_at);'
@@ -93,11 +97,15 @@ const select = (filters: DatabaseViewFilterAttributes[]): string[] => {
     }
 
     const filterQuery = buildFiltersQuery(filters, fields, 'user-1');
+    const compiled =
+      sql`SELECT id FROM nodes n WHERE n.parent_id = 'db-1' ${filterQuery} ORDER BY id`.compile(
+        compiler
+      );
     const rows = db
-      .prepare(
-        `SELECT id FROM nodes n WHERE n.parent_id = 'db-1' ${filterQuery} ORDER BY id`
-      )
-      .all() as Array<{ id: string }>;
+      .prepare(compiled.sql)
+      .all(...(compiled.parameters as SQLInputValue[])) as Array<{
+      id: string;
+    }>;
 
     return rows.map((row) => row.id);
   } finally {
@@ -106,6 +114,15 @@ const select = (filters: DatabaseViewFilterAttributes[]): string[] => {
 };
 
 describe('database view group filters', () => {
+  it('binds quotes in names and select values instead of interpreting them as SQL', () => {
+    expect(
+      select([fieldFilter('f-1', 'name', 'is_equal_to', "x' OR 1=1 --")])
+    ).toEqual([]);
+    expect(
+      select([fieldFilter('f-1', 'f-status', 'is_in', ["x') OR 1=1 --"])])
+    ).toEqual([]);
+  });
+
   it('returns every record when there is no filter', () => {
     expect(select([])).toEqual(['record-a', 'record-b', 'record-c']);
   });
