@@ -308,3 +308,23 @@ it('reads successive bounded prefixes on a cold 35-record view', async () => {
     .map((query) => query.limit);
   expect(limits).toEqual([11, 21, 31, 41]);
 });
+
+it('filters a cold view with the saved name-equality condition', async () => {
+  preferences.rows = 10;
+  const rows = Array.from({ length: 12 }, (_, i) =>
+    record('row-' + String(i + 1).padStart(2, '0'), false)
+  );
+  const hook = mount(rows, false, undefined, [
+    {
+      type: 'field',
+      id: 'name',
+      fieldId: 'name',
+      operator: 'is_equal_to',
+      value: 'row-03',
+    },
+  ]);
+  await waitFor(() =>
+    expect(hook.result.current.data.map((row) => row.id)).toEqual(['row-03'])
+  );
+  expect(hook.result.current.hasNextPage).toBe(false);
+});
