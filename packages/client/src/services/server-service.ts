@@ -15,6 +15,7 @@ import {
   createDebugger,
   ServerConfig,
   serverIntegrationsConfigSchema,
+  serverAppearanceSchema,
 } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:server');
@@ -102,7 +103,11 @@ export class ServerService {
     await this.app.jobs.triggerJobSchedule(scheduleId);
   }
 
+  private appearanceRequest = 0;
+  private lastAppearanceResponse = 0;
+
   public async sync(): Promise<boolean> {
+    const request = ++this.appearanceRequest;
     const config = await ServerService.fetchServerConfig(this.configUrl);
     if (config) {
       const attributes: ServerAttributes = {
@@ -113,6 +118,11 @@ export class ServerService {
         scopedDocumentSync: config.scopedDocumentSync,
         nodeStates: config.nodeStates,
         chatEnabled: config.chatEnabled,
+        // A pre-save poll can finish after the operator's refresh.
+        appearance:
+          request < this.lastAppearanceResponse
+            ? this.attributes.appearance
+            : serverAppearanceSchema.safeParse(config.appearance).data,
         integrations: serverIntegrationsConfigSchema.safeParse(
           config.integrations
         ).data,
@@ -127,6 +137,10 @@ export class ServerService {
       };
 
       this.attributes = attributes;
+      this.lastAppearanceResponse = Math.max(
+        request,
+        this.lastAppearanceResponse
+      );
       this.avatar = config.avatar;
       this.name = config.name;
       this.version = config.version;

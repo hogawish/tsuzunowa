@@ -3,15 +3,16 @@ import { MutationMap } from '@colanode/client/mutations';
 import { AppService } from '@colanode/client/services';
 
 import { AccountApprovalMutationHandler } from './accounts/account-approval';
-import { AccountVerificationMutationHandler } from './accounts/account-verification';
 import { AccountLogoutMutationHandler } from './accounts/account-logout';
 import { AccountPasswordChangeMutationHandler } from './accounts/account-password-change';
 import { AccountUpdateMutationHandler } from './accounts/account-update';
+import { AccountVerificationMutationHandler } from './accounts/account-verification';
 import { AgentKeyMutationHandler } from './accounts/agent-key';
 import {
   PageInvitationAcceptHandler,
   SpaceInvitationAcceptHandler,
 } from './accounts/page-invitation-accept';
+import { ServerAppearanceMutationHandler } from './accounts/server-appearance';
 import { WorkspaceCreationGrantMutationHandler } from './accounts/workspace-creation-grant';
 import { MetadataDeleteMutationHandler } from './apps/metadata-delete';
 import { MetadataUpdateMutationHandler } from './apps/metadata-update';
@@ -120,6 +121,7 @@ export const buildMutationHandlerMap = (
     'account.approval': new AccountApprovalMutationHandler(app),
     'account.verification-settings.change':
       new AccountVerificationMutationHandler(app),
+    'server.appearance.change': new ServerAppearanceMutationHandler(app),
     'agent.key': new AgentKeyMutationHandler(app),
     'workspace.creation-grant': new WorkspaceCreationGrantMutationHandler(app),
     'workspace.space-creation-policy.set':
