@@ -6,6 +6,7 @@ import { WorkspaceBrowseQueryInput } from '@colanode/client/queries';
 import { IdType, isIdOfType } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { BodySearchDialog } from '@colanode/ui/components/documents/body-search-dialog';
+import { SourceSearchDialog } from '@colanode/ui/components/documents/source-search-dialog';
 import { SharedPageDocument } from '@colanode/ui/components/pages/shared-page-document';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Link } from '@colanode/ui/components/ui/link';
@@ -114,6 +115,7 @@ export const WorkspaceBrowseHeader = () => {
         Spaces
       </Link>
       <BodySearchDialog />
+      <SourceSearchDialog />
       <Link
         to="/workspace/$userId/settings"
         params={{ userId }}

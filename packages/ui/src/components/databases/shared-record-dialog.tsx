@@ -15,16 +15,20 @@ import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 export const SharedRecordDialog = ({
   recordId,
+  initialOpen = false,
+  onClose,
   children,
   className,
 }: {
   recordId: string;
+  initialOpen?: boolean;
+  onClose?: () => void;
   children: ReactNode;
   className?: string;
 }) => {
   const database = useDatabase();
   const workspace = useWorkspace();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(initialOpen);
   const [snapshot, setSnapshot] = useState<PageExportSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const record = workspace.collections.nodes.get(recordId);
@@ -75,6 +79,7 @@ export const SharedRecordDialog = ({
         setSnapshot(null);
         setLoading(next);
         setOpen(next);
+        if (!next) onClose?.();
       }}
     >
       <DialogTrigger asChild>

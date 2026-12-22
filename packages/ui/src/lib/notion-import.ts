@@ -582,11 +582,17 @@ export const importNotionPlan = async (
     ])
   );
   const columns = new Map<string, ReturnType<typeof planNotionFields>>();
+  // Synthetic rows/inline databases have no archive entry. A real filename
+  // may contain '#', so identity must use archive evidence rather than text.
+  const sourceIdFor = (item: NotionImportItem) =>
+    Object.hasOwn(plan.files, item.path)
+      ? (notionId(stem(item.path).replace(/_all$/i, '')) ?? null)
+      : null;
   const mappings = plan.items
     .filter((item) => item.kind === 'database' || item.kind === 'record')
     .map((item) => ({
       key: item.path,
-      sourceId: notionId(stem(item.path).replace(/_all$/i, '')) ?? null,
+      sourceId: sourceIdFor(item),
       destinationId: ids.get(item.path)!,
       sourcePath: item.path,
       kind: item.kind as 'database' | 'record',
@@ -614,12 +620,20 @@ export const importNotionPlan = async (
     const item = pending.splice(index, 1)[0]!;
     const nodeId = ids.get(item.path)!;
     const parentId = ids.get(item.parent ?? '') ?? rootId;
+    const sourceId = sourceIdFor(item);
+    const metadata = sourceId
+      ? {
+          'notion.id': sourceId,
+          'notion.url': 'https://www.notion.so/' + sourceId,
+        }
+      : undefined;
     if (item.kind === 'database') {
       const planned = plan.fields.get(item.path) ?? [];
       columns.set(item.path, planned);
       await create(nodeId, {
         type: 'database',
         name: item.name,
+        ...(metadata ? { metadata } : {}),
         parentId,
         nameField: { name: item.columns?.[0] || 'Name' },
         fields: Object.fromEntries(
@@ -641,11 +655,18 @@ export const importNotionPlan = async (
       await create(nodeId, {
         type: 'record',
         name: item.name,
+        ...(metadata ? { metadata } : {}),
         parentId,
         databaseId: parentId,
         fields: buildNotionRecordFields(columns.get(item.parent!) ?? [], item),
       });
-    } else await create(nodeId, { type: 'page', name: item.name, parentId });
+    } else
+      await create(nodeId, {
+        type: 'page',
+        name: item.name,
+        parentId,
+        ...(metadata ? { metadata } : {}),
+      });
     created.add(item.path);
   }
   for (const databaseId of new Set(mappings.map((item) => item.databaseId))) {

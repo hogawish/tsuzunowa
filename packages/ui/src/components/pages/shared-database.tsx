@@ -11,6 +11,7 @@ import type { SharedDatabase, SharedPage } from '@colanode/client/mutations';
 import type { LocalNode } from '@colanode/client/types';
 import { Database } from '@colanode/ui/components/databases/database';
 import { DatabaseViews } from '@colanode/ui/components/databases/database-views';
+import { SharedRecordDialog } from '@colanode/ui/components/databases/shared-record-dialog';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { PageLinkContent } from '@colanode/ui/components/pages/page-link-content';
 import { Button } from '@colanode/ui/components/ui/button';
@@ -108,12 +109,22 @@ const SharedDatabaseDialog = ({
 export const SharedDatabasePage = ({
   pageId,
   databaseId,
+  recordId,
+  closeRecord,
 }: {
   pageId: string;
   databaseId: string;
+  recordId?: string;
+  closeRecord?: () => void;
 }) => (
   <Container type="full">
-    <SharedDatabaseView pageId={pageId} databaseId={databaseId} fullPage />
+    <SharedDatabaseView
+      pageId={pageId}
+      databaseId={databaseId}
+      fullPage
+      recordId={recordId}
+      closeRecord={closeRecord}
+    />
   </Container>
 );
 
@@ -122,11 +133,15 @@ const SharedDatabaseView = ({
   databaseId,
   linked = false,
   fullPage = false,
+  recordId,
+  closeRecord,
 }: {
   pageId: string;
   databaseId: string;
   linked?: boolean;
   fullPage?: boolean;
+  recordId?: string;
+  closeRecord?: () => void;
 }) => {
   const { userId } = useWorkspace();
   const [attempt, setAttempt] = useState(0);
@@ -187,6 +202,8 @@ const SharedDatabaseView = ({
       <SharedDatabaseContent
         data={result}
         instanceId={linked ? databaseId : undefined}
+        recordId={fullPage ? recordId : undefined}
+        closeRecord={closeRecord}
       />
     </>
   );
@@ -195,9 +212,13 @@ const SharedDatabaseView = ({
 const SharedDatabaseContent = ({
   data,
   instanceId,
+  recordId,
+  closeRecord,
 }: {
   data: SharedDatabase;
   instanceId?: string;
+  recordId?: string;
+  closeRecord?: () => void;
 }) => {
   const workspace = useWorkspace();
   const nodes = useMemo(
@@ -240,6 +261,17 @@ const SharedDatabaseContent = ({
           instanceId={instanceId}
           initialViewId={data.initialViewId}
         />
+        {recordId && (
+          <SharedRecordDialog
+            key={recordId}
+            recordId={recordId}
+            initialOpen
+            onClose={closeRecord}
+            className="sr-only"
+          >
+            Open linked record
+          </SharedRecordDialog>
+        )}
       </Database>
     </WorkspaceContext.Provider>
   );

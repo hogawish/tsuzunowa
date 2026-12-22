@@ -8,6 +8,7 @@ import { LocalSpaceNode } from '@colanode/client/types';
 import { extractNodeRole } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { BodySearchDialog } from '@colanode/ui/components/documents/body-search-dialog';
+import { SourceSearchDialog } from '@colanode/ui/components/documents/source-search-dialog';
 import { SidebarHeader } from '@colanode/ui/components/layouts/sidebars/sidebar-header';
 import { SidebarSharedPages } from '@colanode/ui/components/layouts/sidebars/sidebar-shared-pages';
 import { SpaceAdvancedFilter } from '@colanode/ui/components/spaces/space-advanced-filter';
@@ -307,6 +308,7 @@ const WorkspaceSpaces = () => {
         actions={
           <>
             <BodySearchDialog />
+            <SourceSearchDialog />
             <SpaceCreateButton allowed={canCreateSpace} />
           </>
         }

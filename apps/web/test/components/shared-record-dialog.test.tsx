@@ -93,3 +93,27 @@ it('does not request a record outside the current shared database', async () => 
   await waitFor(() => expect(executeMutation).not.toHaveBeenCalled());
   expect(screen.queryByRole('button', { name: 'Open card' })).toBeNull();
 });
+
+it('opens a deep-linked record only inside the authorized database snapshot', async () => {
+  const executeMutation = vi.fn(async () => ({ success: false }));
+  Object.assign(window, { colanode: { executeMutation } });
+  const view = render(
+    <SharedRecordDialog recordId="record" initialOpen>
+      Linked record
+    </SharedRecordDialog>
+  );
+  await waitFor(() => expect(executeMutation).toHaveBeenCalledTimes(1));
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'This record is unavailable.'
+  );
+  view.unmount();
+  executeMutation.mockClear();
+  state.record.parentId = 'another-database';
+  render(
+    <SharedRecordDialog recordId="record" initialOpen>
+      Linked record
+    </SharedRecordDialog>
+  );
+  expect(executeMutation).not.toHaveBeenCalled();
+  expect(screen.queryByRole('dialog')).toBeNull();
+});
