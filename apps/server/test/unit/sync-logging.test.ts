@@ -149,6 +149,19 @@ beforeEach(() => {
   resetTables();
 });
 
+it('does not log malformed input or parser excerpts and limits repeated failures', async () => {
+  const marker = 'SYNTHETIC_SECRET_MARKER';
+  const { handlers } = connect();
+  for (const value of [null, [], { type: 'synchronizer.input', input: null }, { type: marker }, { type: 'synchronizer.input', input: { type: marker } }]) {
+    await send(handlers, value);
+  }
+  handlers.message?.(Buffer.from(`{${marker}`));
+  for (let index = 0; index < 30; index++) handlers.message?.(Buffer.from(`{${marker}`));
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(JSON.stringify(records)).not.toContain(marker);
+  expect(find('sync.failed').length).toBeLessThanOrEqual(10);
+});
+
 it('reports the connection, the user behind it, and what was sent', async () => {
   const { connection, handlers } = connect();
 

@@ -11,6 +11,14 @@ const PROGRESS_INTERVAL_MS = 30_000;
 // Each distinct reason is reported once per connection, and the set of
 // distinct reasons a single connection can report is bounded.
 const MAX_REPORTED_DROPS = 50;
+const MAX_REPORTED_FAILURES = 10;
+const SAFE_ID = /^[A-Za-z0-9_-]{1,64}$/;
+const safeId = (value: unknown): string | undefined =>
+  typeof value === 'string' && SAFE_ID.test(value) ? value : undefined;
+const safeType = (value: unknown): string | undefined =>
+  typeof value === 'string' && /^[a-z][a-z0-9.-]{0,63}$/.test(value)
+    ? value
+    : undefined;
 
 export type SyncDropReason =
   | 'chat-disabled'
@@ -39,6 +47,7 @@ export class SyncLog {
   private readonly base: Record<string, unknown>;
   private readonly users = new Set<string>();
   private readonly reportedDrops = new Set<string>();
+  private failures = 0;
   private readonly totals = new Map<string, Totals>();
 
   private windowStart = Date.now();
@@ -47,12 +56,12 @@ export class SyncLog {
 
   constructor(context: SocketContext) {
     this.base = {
-      socketId: context.id,
-      accountId: context.accountId,
-      deviceId: context.deviceId,
-      clientType: context.client.type,
-      clientPlatform: context.client.platform,
-      clientVersion: context.client.version,
+      socketId: safeId(context.id),
+      accountId: safeId(context.accountId),
+      deviceId: safeId(context.deviceId),
+      clientType: safeType(context.client.type),
+      clientPlatform: safeType(context.client.platform),
+      clientVersion: typeof context.client.version === 'string' && /^\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.-]{1,32})?$/.test(context.client.version) ? context.client.version : undefined,
     };
 
     logger.info(this.base, 'sync.connection.opened');
@@ -71,19 +80,20 @@ export class SyncLog {
 
     this.users.add(userId);
     logger.info(
-      { ...this.base, userId, workspaceId, sharedRootCount },
+      { ...this.base, userId: safeId(userId), workspaceId: safeId(workspaceId), sharedRootCount },
       'sync.user.attached'
     );
   }
 
   // Every request the server refuses or ignores used to return in silence.
   public dropped(reason: SyncDropReason, detail: DropDetail = {}) {
+    const safeDetail = this.safeDetail(detail);
     const key = [
       reason,
-      detail.userId ?? '',
-      detail.inputType ?? '',
-      detail.rootId ?? '',
-      detail.documentId ?? '',
+      safeDetail.userId ?? '',
+      safeDetail.inputType ?? '',
+      safeDetail.rootId ?? '',
+      safeDetail.documentId ?? '',
     ].join('|');
 
     if (this.reportedDrops.has(key)) {
@@ -96,19 +106,34 @@ export class SyncLog {
 
     this.reportedDrops.add(key);
     logger.warn(
-      { ...this.base, ...detail, reason },
+      { ...this.base, ...safeDetail, reason },
       'sync.request.dropped (first occurrence on this connection)'
     );
   }
 
   public failed(error: unknown, detail: DropDetail & { stage: string }) {
-    logger.error({ ...this.base, ...detail, err: error }, 'sync.failed');
+    if (this.failures++ >= MAX_REPORTED_FAILURES) return;
+    logger.error(
+      { ...this.base, ...this.safeDetail(detail), stage: safeType(detail.stage), errorType: error instanceof Error ? safeType(error.name) : 'unknown' },
+      'sync.failed'
+    );
+  }
+
+  private safeDetail(detail: DropDetail): DropDetail {
+    return {
+      userId: safeId(detail.userId),
+      workspaceId: safeId(detail.workspaceId),
+      inputType: safeType(detail.inputType),
+      rootId: safeId(detail.rootId),
+      documentId: safeId(detail.documentId),
+    };
   }
 
   // Called for every batch the server puts on the wire. The per-batch line is
   // debug; what stays at info is the throttled roll-up below, which is what
   // makes a throughput figure readable without a line per batch.
   public sent(inputType: string, items: number, bytes: number) {
+    inputType = safeType(inputType) ?? 'unknown';
     logger.debug({ ...this.base, inputType, items, bytes }, 'sync.batch.sent');
 
     const totals = this.totals.get(inputType) ?? { items: 0, bytes: 0 };

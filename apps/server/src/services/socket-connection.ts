@@ -107,6 +107,10 @@ export class SocketConnection {
       let message: Message;
       try {
         message = JSON.parse(data.toString()) as Message;
+        if (!message || typeof message !== 'object' || Array.isArray(message) || typeof message.type !== 'string') {
+          this.syncLog.dropped('invalid-input');
+          return;
+        }
       } catch (error) {
         // This used to throw inside the ws listener, where nothing caught it.
         this.syncLog.failed(error, { stage: 'parse-message' });
@@ -194,9 +198,9 @@ export class SocketConnection {
       {
         socketId: this.context.id,
         deviceId: this.context.deviceId,
-        messageType: message.type,
+        messageType: /^[a-z][a-z0-9.-]{0,63}$/.test(message.type) ? message.type : 'invalid',
         inputType:
-          message.type === 'synchronizer.input'
+          message.type === 'synchronizer.input' && message.input && typeof message.input === 'object' && 'type' in message.input && typeof message.input.type === 'string' && /^[a-z][a-z0-9.-]{0,63}$/.test(message.input.type)
             ? message.input.type
             : undefined,
       },
@@ -205,6 +209,10 @@ export class SocketConnection {
 
     try {
       if (message.type === 'synchronizer.input') {
+        if (!message.input || typeof message.input !== 'object' || Array.isArray(message.input) || typeof message.input.type !== 'string') {
+          this.syncLog.dropped('invalid-input');
+          return;
+        }
         await this.handleSynchronizerInput(message, traffic);
       } else if (message.type === 'synchronizer.cancel') {
         const user = await this.getOrCreateUser(message.userId);
@@ -220,7 +228,7 @@ export class SocketConnection {
       ) {
         const workspaceId = await this.watchWorkspace(message.userId).catch(
           (error) => {
-            logger.warn(error, 'Could not watch workspace updates');
+            this.syncLog.failed(error, { stage: 'watch-workspace' });
             return undefined;
           }
         );
@@ -526,7 +534,6 @@ export class SocketConnection {
       } while (eventWindows);
       pending.waitingForEvent = true;
     } catch (error) {
-      logger.warn(error, 'Could not send a scoped document update');
       this.syncLog.failed(error, {
         stage: 'scoped-document-fetch',
         userId: user.user.userId,
