@@ -19,6 +19,8 @@ Keep any existing environment's data and configuration in its original stack.
 git clone --branch main https://github.com/hogawish/tsuzunowa.git tsuzunowa-sync-preview
 cd tsuzunowa-sync-preview
 git rev-parse HEAD
+export TSUZUNOWA_BUILD_SHA=$(git rev-parse HEAD)
+export TSUZUNOWA_BUILD_VERSION=ci-$TSUZUNOWA_BUILD_SHA
 docker compose -p tsuzunowa-sync-preview -f hosting/docker/fork-preview.yaml up -d --build --wait
 curl -fsS http://localhost:3000/config
 ```
