@@ -21,6 +21,7 @@ export default defineConfig({
       'test/unit/notion-migration.test.ts',
       'test/unit/notion-read-controls.test.ts',
       'test/unit/node-create-timing.test.ts',
+      'test/unit/device-version.test.ts',
     ],
     testTimeout: 30000,
     hookTimeout: 30000,
