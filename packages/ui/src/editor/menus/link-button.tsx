@@ -1,6 +1,7 @@
 import { Editor } from '@tiptap/core';
 import { useEditorState } from '@tiptap/react';
 import { Check, Link, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
 
 import { isValidUrl } from '@colanode/core';
 import { Button } from '@colanode/ui/components/ui/button';
@@ -10,6 +11,10 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from '@colanode/ui/components/ui/popover';
+import {
+  changeLinkText,
+  getLinkTextTarget,
+} from '@colanode/ui/lib/link-editing';
 import { cn } from '@colanode/ui/lib/utils';
 
 const getUrlFromString = (str: string): string | null => {
@@ -39,7 +44,9 @@ export const LinkButton = ({ editor, isOpen, setIsOpen }: LinkButtonProps) => {
         return null;
       }
 
+      const target = getLinkTextTarget(editor);
       return {
+        label: target ? { href: target.href, text: target.text } : null,
         isEditable: editor.isEditable,
         isActive: editor.isActive('link'),
         attributes: editor.getAttributes('link'),
@@ -49,7 +56,7 @@ export const LinkButton = ({ editor, isOpen, setIsOpen }: LinkButtonProps) => {
 
   return (
     <Popover open={isOpen} onOpenChange={setIsOpen} modal={true}>
-      <PopoverTrigger>
+      <PopoverTrigger aria-label="Edit link" disabled={!state?.isEditable}>
         <span
           className={cn(
             'flex h-8 w-8 items-center justify-center rounded-md cursor-pointer hover:bg-input',
@@ -75,6 +82,7 @@ export const LinkButton = ({ editor, isOpen, setIsOpen }: LinkButtonProps) => {
           }}
         >
           <Input
+            aria-label="Link URL"
             placeholder="Write or paste link"
             className="border-0"
             defaultValue={state?.attributes.href || ''}
@@ -93,11 +101,54 @@ export const LinkButton = ({ editor, isOpen, setIsOpen }: LinkButtonProps) => {
               <Trash2 className="size-4" />
             </Button>
           ) : (
-            <Button type="submit" variant="outline" size="icon">
+            <Button
+              type="submit"
+              variant="outline"
+              size="icon"
+              aria-label="Save link URL"
+            >
               <Check className="size-4" />
             </Button>
           )}
         </form>
+        {state?.label && (
+          <form
+            key={state.label.href + state.label.text}
+            className="mt-1 flex flex-row items-center gap-2"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const label = new FormData(event.currentTarget).get('label');
+              if (
+                typeof label !== 'string' ||
+                !changeLinkText(editor, state.label!, label)
+              ) {
+                toast.error(
+                  'Could not update this link. Select the link again.'
+                );
+                return;
+              }
+              setIsOpen(false);
+              editor.commands.focus();
+            }}
+          >
+            <Input
+              name="label"
+              aria-label="Link text"
+              placeholder="Display text"
+              defaultValue={state.label.text}
+              className="border-0"
+              required
+            />
+            <Button
+              type="submit"
+              variant="outline"
+              size="icon"
+              aria-label="Save link text"
+            >
+              <Check className="size-4" />
+            </Button>
+          </form>
+        )}
       </PopoverContent>
     </Popover>
   );
