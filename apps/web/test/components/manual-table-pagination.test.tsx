@@ -5,9 +5,9 @@ import {
   localOnlyCollectionOptions,
 } from '@tanstack/react-db';
 import { act, render, screen, waitFor } from '@testing-library/react';
-import type { LocalRecordNode } from '@colanode/client/types';
 import { beforeEach, expect, it, vi } from 'vitest';
 
+import type { LocalRecordNode } from '@colanode/client/types';
 import { TableViewBody } from '@colanode/ui/components/databases/tables/table-view-body';
 
 const fixture = vi.hoisted(() => ({
@@ -36,7 +36,8 @@ const fixture = vi.hoisted(() => ({
   tail: ['tail-record'],
 }));
 
-vi.mock('@colanode/client/lib', () => ({
+vi.mock('@colanode/client/lib', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@colanode/client/lib')>()),
   orderRecordIds: (ids: string[], order: string[]) =>
     order.filter((id) => ids.includes(id)),
 }));

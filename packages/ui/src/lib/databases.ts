@@ -1140,6 +1140,12 @@ export const isFilterableField = (_: FieldAttributes) => {
   return true;
 };
 
+// Modified: offer multi-select columns for sorting.
+//
+// `select` was already offered, but a select cell stores the option's id, so
+// the engine was putting the rows in id order -- an order with no meaning on
+// screen. Both types are now compared by the place the option holds in the
+// order the options are defined in; see the ranked-record query.
 export const isSortableField = (field: FieldAttributes) => {
   return (
     field.type === 'text' ||
@@ -1148,6 +1154,7 @@ export const isSortableField = (field: FieldAttributes) => {
     field.type === 'created_at' ||
     field.type === 'email' ||
     field.type === 'phone' ||
+    field.type === 'multi_select' ||
     field.type === 'select' ||
     field.type === 'url'
   );
