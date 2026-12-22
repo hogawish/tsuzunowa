@@ -9,6 +9,12 @@ const state = vi.hoisted(() => ({
   groups: [] as { type: string; target_id: string; role: string }[],
 }));
 vi.mock('@colanode/server/data/database', () => ({ database: db }));
+// The ordinary server suite also loads setup-env.ts; this fixture owns its
+// disposable SQL engine and never opens the suite's shared Redis connection.
+vi.mock('@colanode/server/data/redis', () => ({
+  initRedis: async () => {},
+  redis: { quit: async () => {} },
+}));
 vi.mock('@colanode/server/lib/config', () => ({
   config: { chat: { enabled: false } },
 }));

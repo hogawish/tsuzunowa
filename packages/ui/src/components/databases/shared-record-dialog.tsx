@@ -16,11 +16,13 @@ import { useWorkspace } from '@colanode/ui/contexts/workspace';
 export const SharedRecordDialog = ({
   recordId,
   initialOpen = false,
+  onClose,
   children,
   className,
 }: {
   recordId: string;
   initialOpen?: boolean;
+  onClose?: () => void;
   children: ReactNode;
   className?: string;
 }) => {
@@ -77,6 +79,7 @@ export const SharedRecordDialog = ({
         setSnapshot(null);
         setLoading(next);
         setOpen(next);
+        if (!next) onClose?.();
       }}
     >
       <DialogTrigger asChild>

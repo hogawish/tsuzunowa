@@ -11,6 +11,28 @@ import { SourceSearchDialog } from '@colanode/ui/components/documents/source-sea
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ userId: 'u', workspaceId: 'w', accountId: 'a' }),
 }));
+vi.mock('@colanode/ui/components/ui/link', () => ({
+  Link: ({
+    mask,
+    children,
+  }: {
+    mask: {
+      to: string;
+      params: Record<string, string>;
+      search?: { record?: string };
+    };
+    children: React.ReactNode;
+  }) => {
+    const href =
+      mask.to.replace(/\$([A-Za-z]+)/g, (_, key: string) =>
+        encodeURIComponent(mask.params[key]!)
+      ) +
+      (mask.search?.record
+        ? '?record=' + encodeURIComponent(mask.search.record)
+        : '');
+    return <a href={href}>{children}</a>;
+  },
+}));
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();

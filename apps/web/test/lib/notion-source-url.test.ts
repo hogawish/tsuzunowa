@@ -9,6 +9,7 @@ it('normalizes supported URLs without fetching or keeping query/hash secrets', (
     `https://notion.so/${id}`,
     `https://app.notion.com/p/12345678-1234-1234-1234-1234567890ab`,
     `https://team.notion.site/Title-${id}`,
+    `https://www.notion.so/workspace-slug/日本語-${id}`,
   ])
     expect(parseNotionSourceUrl(url)?.id).toBe(id);
   expect(
@@ -38,6 +39,10 @@ it.each([
   `https://notion.so/${id}/extra`,
   `https://notion.so\\evil.test/${id}`,
   `https://notion.so/%ZZ-${id}`,
+  `https://notion.so/%2e%2e/${id}`,
+  `https://notion.so/workspace%2fTitle-${id}`,
+  `https://notion.so/title%5c-${id}`,
+  `https://notion.so/a/b/${id}`,
 ])('rejects malformed/provider-mismatched %s', (url) =>
   expect(parseNotionSourceUrl(url)).toBeNull()
 );

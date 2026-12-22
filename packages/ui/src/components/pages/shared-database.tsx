@@ -109,12 +109,22 @@ const SharedDatabaseDialog = ({
 export const SharedDatabasePage = ({
   pageId,
   databaseId,
+  recordId,
+  closeRecord,
 }: {
   pageId: string;
   databaseId: string;
+  recordId?: string;
+  closeRecord?: () => void;
 }) => (
   <Container type="full">
-    <SharedDatabaseView pageId={pageId} databaseId={databaseId} fullPage />
+    <SharedDatabaseView
+      pageId={pageId}
+      databaseId={databaseId}
+      fullPage
+      recordId={recordId}
+      closeRecord={closeRecord}
+    />
   </Container>
 );
 
@@ -123,11 +133,15 @@ const SharedDatabaseView = ({
   databaseId,
   linked = false,
   fullPage = false,
+  recordId,
+  closeRecord,
 }: {
   pageId: string;
   databaseId: string;
   linked?: boolean;
   fullPage?: boolean;
+  recordId?: string;
+  closeRecord?: () => void;
 }) => {
   const { userId } = useWorkspace();
   const [attempt, setAttempt] = useState(0);
@@ -188,6 +202,8 @@ const SharedDatabaseView = ({
       <SharedDatabaseContent
         data={result}
         instanceId={linked ? databaseId : undefined}
+        recordId={fullPage ? recordId : undefined}
+        closeRecord={closeRecord}
       />
     </>
   );
@@ -196,12 +212,15 @@ const SharedDatabaseView = ({
 const SharedDatabaseContent = ({
   data,
   instanceId,
+  recordId,
+  closeRecord,
 }: {
   data: SharedDatabase;
   instanceId?: string;
+  recordId?: string;
+  closeRecord?: () => void;
 }) => {
   const workspace = useWorkspace();
-  const recordId = new URLSearchParams(window.location.search).get('record');
   const nodes = useMemo(
     () =>
       createCollection(
@@ -247,6 +266,7 @@ const SharedDatabaseContent = ({
             key={recordId}
             recordId={recordId}
             initialOpen
+            onClose={closeRecord}
             className="sr-only"
           >
             Open linked record

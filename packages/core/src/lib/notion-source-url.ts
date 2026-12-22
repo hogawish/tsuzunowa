@@ -30,9 +30,15 @@ export function parseNotionSourceUrl(input: string) {
     )
       return null;
     const path = decodeURIComponent(url.pathname);
-    const segment = (app ? /^\/p\/([^/]+)\/?$/ : /^\/([^/]+)\/?$/).exec(
-      path
-    )?.[1];
+    if (
+      /%2f|%5c/i.test(url.pathname) ||
+      /\\/.test(path) ||
+      [...path].some((c) => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)
+    )
+      return null;
+    const segment = (
+      app ? /^\/p\/([^/]+)\/?$/ : /^\/(?:[a-z0-9][a-z0-9_-]*\/)?([^/]+)\/?$/i
+    ).exec(path)?.[1];
     const uuid = '(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})';
     const pathId =
       segment &&

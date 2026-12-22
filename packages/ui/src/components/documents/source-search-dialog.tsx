@@ -12,6 +12,7 @@ import {
   DialogTrigger,
 } from '@colanode/ui/components/ui/dialog';
 import { Input } from '@colanode/ui/components/ui/input';
+import { Link } from '@colanode/ui/components/ui/link';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 const SourceSearchContents = () => {
   const { userId, workspaceId, accountId } = useWorkspace();
@@ -26,6 +27,7 @@ const SourceSearchContents = () => {
     setBusy(false);
   };
   useEffect(() => {
+    if (!open) return;
     const subscription = window.eventBus.subscribe((e) => {
       if (
         ('workspace' in e &&
@@ -49,7 +51,7 @@ const SourceSearchContents = () => {
       sequence.current++;
       window.eventBus.unsubscribe(subscription);
     };
-  }, [userId, accountId]);
+  }, [userId, accountId, open]);
   const search = async (after?: string) => {
     const id = ++sequence.current;
     setBusy(true);
@@ -115,26 +117,19 @@ const SourceSearchContents = () => {
         {page && (
           <>
             <ul className="max-h-80 overflow-auto">
-              {page.results.map((r) => {
-                const base = `/${encodeURIComponent(workspaceId)}`;
-                const href =
-                  r.mode === 'normal'
-                    ? `${base}/${encodeURIComponent(r.id)}`
-                    : r.kind === 'page'
-                      ? `${base}/shared/${encodeURIComponent(r.id)}`
-                      : `${base}/shared/${encodeURIComponent(r.pageId ?? '')}/database/${encodeURIComponent((r.kind === 'database' ? r.id : r.databaseId) ?? '')}${r.kind === 'record' ? '?record=' + encodeURIComponent(r.id) : ''}`;
-                return (
-                  <li key={r.id}>
-                    <a
-                      className="block rounded p-2 hover:bg-accent"
-                      href={href}
-                    >
-                      {r.name || 'Untitled'}{' '}
-                      <span className="text-muted-foreground">{r.kind}</span>
-                    </a>
-                  </li>
-                );
-              })}
+              {page.results.map((r) => (
+                <li key={r.id}>
+                  <SourceResultLink
+                    result={r}
+                    userId={userId}
+                    workspaceId={workspaceId}
+                    close={() => {
+                      reset();
+                      setOpen(false);
+                    }}
+                  />
+                </li>
+              ))}
             </ul>
             {!page.results.length && (
               <p role="status">No accessible matches.</p>
@@ -148,6 +143,75 @@ const SourceSearchContents = () => {
         )}
       </DialogContent>
     </Dialog>
+  );
+};
+
+const SourceResultLink = ({
+  result: r,
+  userId,
+  workspaceId,
+  close,
+}: {
+  result: SourceSearchPage['results'][number];
+  userId: string;
+  workspaceId: string;
+  close: () => void;
+}) => {
+  const props = {
+    className: 'block rounded p-2 hover:bg-accent',
+    onClick: close,
+  };
+  const children = (
+    <>
+      {r.name || 'Untitled'}{' '}
+      <span className="text-muted-foreground">{r.kind}</span>
+    </>
+  );
+  if (r.mode === 'normal')
+    return (
+      <Link
+        {...props}
+        to="/workspace/$userId/$nodeId"
+        params={{ userId, nodeId: r.id }}
+        mask={{
+          to: '/$workspaceId/$nodeId',
+          params: { workspaceId, nodeId: r.id },
+        }}
+      >
+        {children}
+      </Link>
+    );
+  if (r.kind === 'page')
+    return (
+      <Link
+        {...props}
+        to="/workspace/$userId/shared/$pageId"
+        params={{ userId, pageId: r.id }}
+        mask={{
+          to: '/$workspaceId/shared/$pageId',
+          params: { workspaceId, pageId: r.id },
+        }}
+      >
+        {children}
+      </Link>
+    );
+  const databaseId = r.kind === 'database' ? r.id : r.databaseId;
+  if (!r.pageId || !databaseId) return null;
+  const search = r.kind === 'record' ? { record: r.id } : {};
+  return (
+    <Link
+      {...props}
+      to="/workspace/$userId/shared/$pageId/database/$databaseId"
+      params={{ userId, pageId: r.pageId, databaseId }}
+      search={search}
+      mask={{
+        to: '/$workspaceId/shared/$pageId/database/$databaseId',
+        params: { workspaceId, pageId: r.pageId, databaseId },
+        search,
+      }}
+    >
+      {children}
+    </Link>
   );
 };
 
