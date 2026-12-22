@@ -5,6 +5,7 @@ import {
   Table,
   Network,
   Images,
+  List,
 } from 'lucide-react';
 
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
@@ -13,7 +14,7 @@ interface ViewIconProps {
   id: string;
   name: string;
   avatar: string | null | undefined;
-  layout: 'table' | 'board' | 'calendar' | 'canvas' | 'gallery';
+  layout: 'table' | 'board' | 'calendar' | 'canvas' | 'gallery' | 'list';
   className?: string;
 }
 
@@ -29,6 +30,7 @@ export const ViewIcon = ({
   }
 
   if (layout === 'canvas') return <Network className={className} />;
+  if (layout === 'list') return <List className={className} />;
   if (layout === 'gallery') return <Images className={className} />;
 
   if (layout === 'table') {

@@ -67,7 +67,9 @@ test('explicitly cleared and omitted covers remain distinct', () => {
   delete missing.configuration.cover;
   const unknown = convertExistingView('db-1', missing, properties, fields);
   assert.equal(unknown.settings?.galleryCover, 'none');
-  assert(unknown.details.some(({ setting }) => setting.includes('not supplied')));
+  assert(
+    unknown.details.some(({ setting }) => setting.includes('not supplied'))
+  );
   const invalid = convertExistingView('db-1', view({}), properties, fields);
   assert.equal(invalid.settings?.galleryCover, 'none');
   assert(invalid.details.some(({ setting }) => setting.includes('invalid')));
@@ -102,4 +104,33 @@ test('unavailable cover sources remain visible in the difference report', () => 
   );
   assert.equal(property.settings?.galleryCover, 'none');
   assert(property.details.some(({ setting }) => setting === 'missing'));
+});
+
+test('list view uses the same destination database fields, filters and order', () => {
+  const source = {
+    id: 'list-1',
+    type: 'list',
+    name: 'List',
+    sorts: [{ property: 'title', direction: 'descending' }],
+    filter: { property: 'title', title: { contains: 'A' } },
+    configuration: {
+      properties: [{ property_id: 'tags', visible: true, width: 120 }],
+      group_by: { property_id: 'tags' },
+    },
+  };
+  const first = convertExistingView('db-1', source, properties, fields);
+  assert.deepEqual(
+    first,
+    convertExistingView('db-1', source, properties, fields)
+  );
+  assert.equal(first.settings?.layout, 'list');
+  assert.equal(first.settings?.fields?.['tags-field']?.display, true);
+  assert.equal(first.settings?.fields?.['tags-field']?.width, undefined);
+  assert.equal(
+    Object.values(first.settings?.sorts ?? {})[0]?.direction,
+    'desc'
+  );
+  assert.equal(Object.values(first.settings?.filters ?? {})[0]?.type, 'field');
+  assert(first.details.some(({ code }) => code === 'view-group'));
+  assert(first.details.some(({ code }) => code === 'view-columns'));
 });
