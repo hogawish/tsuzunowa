@@ -19,7 +19,7 @@ export const Sidebar = () => {
   return (
     <div
       className={cn(
-        'flex h-full min-h-full max-h-full w-full min-w-full flex-row',
+        'workspace-sidebar flex h-full min-h-full max-h-full w-full min-w-full flex-row',
         app.type === 'mobile' ? 'bg-background' : 'bg-sidebar'
       )}
     >

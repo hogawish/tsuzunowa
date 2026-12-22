@@ -20,9 +20,9 @@ export const SidebarSettingsItem = ({
   return (
     <div
       className={cn(
-        'text-sm flex h-7 items-center gap-2 overflow-hidden rounded-md px-2 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground cursor-pointer',
+        'sidebar-row text-sm flex h-7 items-center gap-2 overflow-hidden rounded-md px-2 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground cursor-pointer',
         isActive &&
-          'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
+          'sidebar-current bg-sidebar-accent text-sidebar-accent-foreground font-medium'
       )}
     >
       <Icon className="size-4" />

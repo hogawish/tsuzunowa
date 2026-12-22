@@ -5,6 +5,7 @@ import {
 } from '@tanstack/react-router';
 import { useMemo } from 'react';
 
+import { AppRouteTheme } from '@colanode/ui/components/app/app-theme-provider';
 import { routeTree } from '@colanode/ui/routes';
 
 export const LayoutMobile = () => {
@@ -20,5 +21,10 @@ export const LayoutMobile = () => {
     });
   }, []);
 
-  return <RouterProvider router={router} />;
+  return (
+    <>
+      <AppRouteTheme activeRouter={router} />
+      <RouterProvider router={router} />
+    </>
+  );
 };

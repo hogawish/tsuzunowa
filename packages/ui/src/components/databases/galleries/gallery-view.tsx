@@ -63,7 +63,7 @@ export const GalleryView = ({
             database.role;
           const details = (
             <div className="p-3">
-              <p className="font-medium break-words">
+              <p className="database-card-title font-medium break-words">
                 {record.name || 'Unnamed'}
               </p>
               {view.fields.length > 0 && (
@@ -88,7 +88,7 @@ export const GalleryView = ({
               {({ ref, inView }) => (
                 <div
                   ref={ref}
-                  className="min-h-36 overflow-hidden rounded-md border"
+                  className="database-gallery-card min-h-36 overflow-hidden rounded-md border"
                 >
                   <RecordProvider record={record} role={role}>
                     {database.shared ? (

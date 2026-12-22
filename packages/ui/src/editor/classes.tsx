@@ -15,7 +15,7 @@ export const defaultClasses = {
   taskList: 'not-prose pl-2',
   taskItem: 'flex items-start my-1',
   toggle: 'relative my-1',
-  link: 'font-medium underline underline-offset-4 cursor-pointer',
+  link: 'editor-text-link font-medium underline underline-offset-4 cursor-pointer',
   gif: 'max-h-72 my-1',
   emoji: 'max-h-5 max-w-5 h-5 w-5 px-0.5 mb-1 inline-block',
   dropcursor: 'text-primary-foreground bg-blue-500',
@@ -34,4 +34,4 @@ export const toggleHeadingClasses = {
   3: 'font-heading text-xl font-semibold tracking-tight',
 };
 export const sharedDocumentEditorClass =
-  'prose-lg prose-stone dark:prose-invert prose-headings:font-title font-default focus:outline-none max-w-full text-foreground';
+  'document-content prose-lg prose-stone dark:prose-invert prose-headings:font-title font-default focus:outline-none max-w-full text-foreground';
