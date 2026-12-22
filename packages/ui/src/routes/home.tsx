@@ -20,7 +20,7 @@ export const homeRoute = createRoute({
     const defaultWorkspaceUserId = getDefaultWorkspaceUserId();
     if (defaultWorkspaceUserId) {
       throw redirect({
-        to: '/workspace/$userId',
+        to: '/workspace/$userId/home',
         params: { userId: defaultWorkspaceUserId },
         replace: true,
       });
