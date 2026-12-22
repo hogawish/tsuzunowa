@@ -287,6 +287,10 @@ export class SyncService {
     // for the whole batch's states in one request rather than one each.
     rootSynchronizers.nodeUpdates.onBatch = (items) =>
       this.workspace.nodes.prepareNodeStates(items.map((item) => item.nodeId));
+    if (this.workspace.account.app.meta.type === 'web') {
+      rootSynchronizers.nodeUpdates.onApplyBatch = (items, canContinue) =>
+        this.workspace.nodes.trySyncServerNodeCreateBatch(items, canContinue);
+    }
 
     rootSynchronizers.nodeUpdates.onCaughtUpChange = (caughtUp) => {
       void this.recordRootSync(rootId, caughtUp);
