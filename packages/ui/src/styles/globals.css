@@ -5,6 +5,20 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/*
+ * Tailwind carries no brown, and a select option may be brown: Notion has
+ * one, and so does the HTML this app writes when it exports a page, where
+ * brown has long been Material brown 50 and 500 (notion-export-document.ts).
+ * These steps are the same palette's 50, 200, 800 and 900, so the colour an
+ * exported page shows and the colour an option shows come from one source.
+ */
+@theme {
+  --color-brown-50: #efebe9;
+  --color-brown-200: #d7ccc8;
+  --color-brown-800: #4e342e;
+  --color-brown-900: #3e2723;
+}
+
 @theme inline {
   --radius-sm: calc(var(--radius) - 4px);
   --radius-md: calc(var(--radius) - 2px);
