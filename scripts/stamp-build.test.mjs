@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { buildSource } from './stamp-build.mjs';
 
@@ -21,4 +22,19 @@ test('rejects inconsistent and invalid metadata before writing', () => {
   assert.throws(() => buildSource('ci-' + 'a'.repeat(40), sha));
   assert.throws(() => buildSource('v0.3.0";', sha));
   assert.throws(() => buildSource('local', '1234'));
+});
+
+test('forwards both build arguments to every Compose source build', () => {
+  const compose = readFileSync(
+    new URL('../hosting/docker/fork-preview.yaml', import.meta.url),
+    'utf8'
+  );
+  const builds = compose.match(/^\s{4}build:$/gm) ?? [];
+  assert.ok(builds.length > 0);
+  for (const name of ['TSUZUNOWA_BUILD_VERSION', 'TSUZUNOWA_BUILD_SHA']) {
+    const forwarded = compose.match(
+      new RegExp(`^\\s{8}${name}: \\$\\{${name}:-local\\}$`, 'gm')
+    );
+    assert.equal(forwarded?.length, builds.length);
+  }
 });
