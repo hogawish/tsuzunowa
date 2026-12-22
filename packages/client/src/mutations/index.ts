@@ -6,6 +6,7 @@ export * from './accounts/workspace-creation-grant';
 export * from './accounts/agent-key';
 export * from './accounts/account-approval';
 export * from './accounts/account-verification';
+export * from './accounts/server-appearance';
 export * from './auth/email-login';
 export * from './auth/email-password-reset-complete';
 export * from './auth/email-password-reset-init';
