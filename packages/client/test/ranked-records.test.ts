@@ -110,6 +110,10 @@ function fixture(count: number) {
         return {
           reader: statement.columns().length > 0,
           all(parameters: unknown[]) {
+            // better-sqlite3 rejects boolean bindings on the desktop.
+            expect(
+              parameters.every((parameter) => typeof parameter !== 'boolean')
+            ).toBe(true);
             const rows = statement.all(...(parameters as SQLInputValue[]));
             readSizes.push(rows.length);
             statements.push({ text, parameters });
@@ -126,7 +130,7 @@ function fixture(count: number) {
     },
   });
   const database = new Kysely<WorkspaceDatabaseSchema>({ dialect });
-  return { database, source, readSizes, statements };
+  return { database, source, readSizes, statements, sqlite };
 }
 
 const request = (
@@ -261,6 +265,49 @@ it('combines select ranking with a compound OR, array membership and locale seco
       ids(expected.slice(0, 21))
     );
     expect(f.readSizes.every((size) => size <= 256)).toBe(true);
+  } finally {
+    await f.database.destroy();
+  }
+});
+
+it('uses numeric boolean SQLite bindings and safely filters fields with old scalar values', async () => {
+  const f = fixture(35);
+  try {
+    const sort = [
+      { id: 'status', fieldId: 'status', direction: 'asc' as const },
+    ];
+    const booleanRequest = request(
+      sort,
+      41,
+      fn('eq', ref('fields', 'done', 'value'), val(false))
+    );
+    const actual = await fetchRankedRecords(f.database, booleanRequest, true);
+    expect(actual).toHaveLength(12);
+    expect(actual.every((row) => row.fields.done?.value === false)).toBe(true);
+    expect(f.readSizes).toEqual([12]);
+
+    f.sqlite
+      .prepare(
+        `UPDATE nodes SET attributes = json_set(attributes, '$.fields.tags', json(?)) WHERE id = ?`
+      )
+      .run(
+        JSON.stringify({ type: 'string', value: 'old scalar' }),
+        'row-000000'
+      );
+    const tags = fn('coalesce', ref('fields', 'tags', 'value'), val([]));
+    const contains = await fetchRankedRecords(
+      f.database,
+      request(sort, 41, fn('in', val('z'), tags)),
+      true
+    );
+    expect(ids(contains)).not.toContain('row-000000');
+    expect(contains).toHaveLength(13);
+    const nonempty = await fetchRankedRecords(
+      f.database,
+      request(sort, 41, fn('gt', fn('length', tags), val(0))),
+      true
+    );
+    expect(ids(nonempty)).toContain('row-000000');
   } finally {
     await f.database.destroy();
   }

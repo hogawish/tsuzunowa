@@ -58,8 +58,11 @@ function reference(path: (string | number)[]): SqlExpression {
 // uses JavaScript's Unicode case folding; evaluate it in the bounded scan below.
 function sqlExpression(expression: Expression): SqlExpression | undefined {
   if (expression.type === 'ref') return reference(expression.path);
-  if (expression.type === 'val')
-    return sql`${Array.isArray(expression.value) ? JSON.stringify(expression.value) : (expression.value ?? null)}`;
+  if (expression.type === 'val') {
+    const value = expression.value;
+    // SQLite adapters accept numeric booleans, including the desktop adapter.
+    return sql`${Array.isArray(value) ? JSON.stringify(value) : typeof value === 'boolean' ? Number(value) : (value ?? null)}`;
+  }
   if (expression.type !== 'func') return undefined;
   const args = expression.args.map(sqlExpression);
   if (args.some((arg) => arg === undefined)) return undefined;
@@ -87,9 +90,15 @@ function sqlExpression(expression: Expression): SqlExpression | undefined {
     case 'coalesce':
       return sql`coalesce(${sql.join(args as SqlExpression[])})`;
     case 'length':
-      return sql`coalesce(json_array_length(${left}), 0)`;
+      // A field changed from text to tags can retain the old string. The
+      // worker evaluator handles both text and arrays without parsing a scalar
+      // as JSON or counting its characters as array elements.
+      return undefined;
     case 'in':
-      return sql`(${left} IN (SELECT value FROM json_each(${right})))`;
+      return expression.args[1]?.type === 'val' &&
+        Array.isArray(expression.args[1].value)
+        ? sql`(${left} IN (SELECT value FROM json_each(${right})))`
+        : undefined;
     default:
       return undefined;
   }
