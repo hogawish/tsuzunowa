@@ -51,8 +51,10 @@ jobs:
       - name: Test source build metadata
         run: node --test scripts/stamp-build.test.mjs
 
+      # The converter's own tests sit beside it in src/. Without this second
+      # glob they ran nowhere, and a change to view conversion merged untested.
       - name: Test shared Notion sync and read adapter
-        run: node --test packages/notion-migration/test/*.test.mjs
+        run: node --test packages/notion-migration/test/*.test.mjs packages/notion-migration/src/*.test.mjs
 
       # Turbo compares this PR against main and runs test tasks only for affected packages.
       # `--watch false` prevents web Vitest from staying in interactive watch mode.
