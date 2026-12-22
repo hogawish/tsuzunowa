@@ -48,6 +48,9 @@ jobs:
       - name: Test workspace invites
         run: npm run test:invite -w @colanode/scripts
 
+      - name: Test seed client API contract
+        run: npm run test:seed -w @colanode/scripts
+
       - name: Test source build metadata
         run: node --test scripts/stamp-build.test.mjs
 
