@@ -51,16 +51,21 @@ it('persists both choices with the same update operation and prevents a concurre
     await new Promise<void>((resolve) => {
       state.release = resolve;
     });
-    state.value = JSON.parse(input.value);
+    state.value =
+      input.value === undefined ? undefined : JSON.parse(input.value);
     for (const listener of state.listeners) listener();
     return { success: true, output: { success: true } };
   });
   Object.assign(window, { colanode: { executeMutation: state.execute } });
   const view = render(<AppAppearanceContainer />);
   const group = screen.getByRole('group', { name: 'Theme' });
-  const classic = within(group).getByRole('button', { name: /Classic/ });
+  const classic = within(group).getByRole('button', { name: /^Classic/ });
+  const inherit = within(group).getByRole('button', {
+    name: /Use server default/,
+  });
   const tsuzunowa = within(group).getByRole('button', { name: /Tsuzunowa/ });
-  expect(classic).toHaveAttribute('aria-pressed', 'true');
+  expect(inherit).toHaveAttribute('aria-pressed', 'true');
+  expect(classic).toHaveAttribute('aria-pressed', 'false');
 
   fireEvent.click(tsuzunowa);
   expect(classic).toBeDisabled();
@@ -88,6 +93,14 @@ it('persists both choices with the same update operation and prevents a concurre
   });
   await act(async () => state.release!());
   await waitFor(() => expect(classic).toHaveAttribute('aria-pressed', 'true'));
+  fireEvent.click(inherit);
+  expect(state.execute).toHaveBeenLastCalledWith({
+    type: 'metadata.delete',
+    namespace: 'test-account',
+    key: 'theme.appearance',
+  });
+  await act(async () => state.release!());
+  await waitFor(() => expect(inherit).toHaveAttribute('aria-pressed', 'true'));
   fireEvent.click(tsuzunowa);
   await act(async () => state.release!());
   view.unmount();

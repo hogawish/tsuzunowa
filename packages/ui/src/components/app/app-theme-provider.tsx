@@ -42,10 +42,37 @@ const useApplyTheme = (
   }, [mode, color, appearance]);
 };
 
-const AccountTheme = ({ accountId }: { accountId?: string }) => {
+const AccountTheme = ({
+  accountId,
+  domain,
+}: {
+  accountId?: string;
+  domain?: string;
+}) => {
   const { mode, color } = useTheme();
   const [appearance] = useMetadata(accountId, APPEARANCE_THEME_KEY);
-  useApplyTheme(mode, color, resolveAppearanceTheme(appearance));
+  const server = useLiveQuery(
+    (q) => {
+      if (!domain) return;
+      return q
+        .from({ servers: collections.servers })
+        .where(({ servers }) => eq(servers.domain, domain))
+        .select(({ servers }) => ({
+          domain: servers.domain,
+          theme: servers.attributes.appearance?.theme,
+        }))
+        .findOne();
+    },
+    [domain]
+  ).data;
+  useApplyTheme(
+    mode,
+    color,
+    resolveAppearanceTheme(
+      appearance,
+      domain && server?.domain === domain ? server.theme : undefined
+    )
+  );
   return null;
 };
 
@@ -110,6 +137,7 @@ export const AppRouteTheme = ({
         )
         .select(({ accounts }) => ({
           id: accounts.id,
+          server: accounts.server,
           localAvailable: accounts.localAvailable,
         }))
         .findOne();
@@ -126,6 +154,7 @@ export const AppRouteTheme = ({
     <AccountTheme
       key={signedInAccountId ?? 'classic'}
       accountId={signedInAccountId}
+      domain={signedInAccountId ? account?.server : undefined}
     />
   );
 };
