@@ -3,6 +3,7 @@ import type { JSONContent } from '@tiptap/core';
 import { buildEditorContent } from '@colanode/client/lib';
 import type { PageExportSnapshot } from '@colanode/core';
 import { readExternalReference } from '@colanode/ui/lib/external-reference';
+import { readImageLayout } from '@colanode/ui/lib/image-layout';
 import { markExportAttachment } from '@colanode/ui/lib/notion-attachments';
 
 const backgrounds: Record<string, string> = {
@@ -101,6 +102,11 @@ export const renderNotionExportDocument = (
       else if (file.subtype === 'image') {
         element.dataset.exportImageId = id;
         element.dataset.exportImageName = file.name;
+        const layout = readImageLayout(node.attrs);
+        if (layout.imageAlign)
+          element.dataset.exportImageAlign = layout.imageAlign;
+        if (layout.imageWidth)
+          element.dataset.exportImageWidth = layout.imageWidth;
       } else {
         markExportAttachment(element, file);
         element.appendChild(reference(id, file.name));
