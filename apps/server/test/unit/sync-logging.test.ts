@@ -103,7 +103,7 @@ const buildQuery = (table: string): unknown => {
 };
 
 vi.mock('@colanode/server/data/database', () => ({
-  database: { selectFrom: (table: string) => buildQuery(table) },
+  database: { selectFrom: (table: string) => buildQuery(table), destroy: async () => {} },
 }));
 
 const { SocketConnection } =
