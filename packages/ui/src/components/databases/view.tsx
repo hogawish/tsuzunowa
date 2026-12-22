@@ -30,6 +30,7 @@ import {
   getDefaultFieldWidth,
   getDefaultNameWidth,
   getDefaultViewFieldDisplay,
+  nameFieldFilterOperators,
 } from '@colanode/ui/lib/databases';
 
 interface ViewProps {
@@ -112,7 +113,10 @@ export const View = ({ view }: ViewProps) => {
               id: fieldId,
               fieldId,
               type: 'field',
-              operator: 'equals',
+              operator:
+                fieldId === SpecialId.Name
+                  ? nameFieldFilterOperators[0]!.value
+                  : 'equals',
               value: '',
             };
 
@@ -121,6 +125,7 @@ export const View = ({ view }: ViewProps) => {
               [fieldId]: filter,
             };
 
+            setIsSearchBarOpened(true);
             setOpenedFieldFilters((prev) => [...prev, fieldId]);
           });
         },
@@ -187,7 +192,9 @@ export const View = ({ view }: ViewProps) => {
           setIsSortsOpened(false);
         },
         openFieldFilter: (fieldId: string) => {
-          setOpenedFieldFilters((prev) => [...prev, fieldId]);
+          setOpenedFieldFilters((prev) =>
+            prev.includes(fieldId) ? prev : [...prev, fieldId]
+          );
         },
         closeFieldFilter: (fieldId: string) => {
           setOpenedFieldFilters((prev) => prev.filter((id) => id !== fieldId));

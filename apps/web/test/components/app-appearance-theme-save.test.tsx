@@ -1,0 +1,100 @@
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import { useSyncExternalStore } from 'react';
+import { expect, it, vi } from 'vitest';
+
+import { AppAppearanceContainer } from '@colanode/ui/components/app/app-appearance-container';
+
+const state = vi.hoisted(() => ({
+  value: undefined as string | undefined,
+  listeners: new Set<() => void>(),
+  execute: vi.fn(),
+  release: undefined as (() => void) | undefined,
+}));
+
+vi.mock('@colanode/ui/hooks/use-metadata', () => ({
+  useMetadata: (_namespace: string, key: string) => {
+    const value = useSyncExternalStore(
+      (onChange) => {
+        state.listeners.add(onChange);
+        return () => state.listeners.delete(onChange);
+      },
+      () => (key === 'theme.appearance' ? state.value : undefined)
+    );
+    return [value, vi.fn()];
+  },
+}));
+vi.mock('@colanode/ui/contexts/workspace', () => ({
+  useWorkspace: () => ({ accountId: 'test-account' }),
+}));
+vi.mock('@colanode/ui/contexts/theme', () => ({
+  useTheme: () => ({ mode: 'light', color: undefined }),
+}));
+vi.mock('@colanode/ui/components/layouts/containers/container', () => ({
+  Container: ({ children }: { children: React.ReactNode }) => (
+    <main>{children}</main>
+  ),
+}));
+vi.mock('@colanode/ui/components/app/app-appearance-breadcrumb', () => ({
+  AppAppearanceBreadcrumb: () => null,
+}));
+
+it('persists both choices with the same update operation and prevents a concurrent setting change before the first save completes', async () => {
+  state.value = undefined;
+  state.execute.mockImplementation(async (input: { value: string }) => {
+    await new Promise<void>((resolve) => {
+      state.release = resolve;
+    });
+    state.value = JSON.parse(input.value);
+    for (const listener of state.listeners) listener();
+    return { success: true, output: { success: true } };
+  });
+  Object.assign(window, { colanode: { executeMutation: state.execute } });
+  const view = render(<AppAppearanceContainer />);
+  const group = screen.getByRole('group', { name: 'Theme' });
+  const classic = within(group).getByRole('button', { name: /Classic/ });
+  const tsuzunowa = within(group).getByRole('button', { name: /Tsuzunowa/ });
+  expect(classic).toHaveAttribute('aria-pressed', 'true');
+
+  fireEvent.click(tsuzunowa);
+  expect(classic).toBeDisabled();
+  expect(tsuzunowa).toBeDisabled();
+  expect(group).toHaveAttribute('aria-busy', 'true');
+  fireEvent.click(classic);
+  expect(state.execute).toHaveBeenCalledTimes(1);
+  expect(state.execute).toHaveBeenLastCalledWith({
+    type: 'metadata.update',
+    namespace: 'test-account',
+    key: 'theme.appearance',
+    value: '"tsuzunowa"',
+  });
+  await act(async () => state.release!());
+  await waitFor(() =>
+    expect(tsuzunowa).toHaveAttribute('aria-pressed', 'true')
+  );
+
+  fireEvent.click(classic);
+  expect(state.execute).toHaveBeenLastCalledWith({
+    type: 'metadata.update',
+    namespace: 'test-account',
+    key: 'theme.appearance',
+    value: '"classic"',
+  });
+  await act(async () => state.release!());
+  await waitFor(() => expect(classic).toHaveAttribute('aria-pressed', 'true'));
+  fireEvent.click(tsuzunowa);
+  await act(async () => state.release!());
+  view.unmount();
+  render(<AppAppearanceContainer />);
+  expect(
+    within(screen.getByRole('group', { name: 'Theme' })).getByRole('button', {
+      name: /Tsuzunowa/,
+    })
+  ).toHaveAttribute('aria-pressed', 'true');
+});
