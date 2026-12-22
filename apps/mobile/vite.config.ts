@@ -1,4 +1,3 @@
-import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -10,24 +9,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 
 export default defineConfig({
   root: resolve(__dirname), // the 'ui/' folder
-  plugins: [
-    react(),
-    viteSingleFile(),
-    {
-      name: 'mobile-license-notices',
-      transformIndexHtml: () => [
-        {
-          tag: 'script',
-          attrs: { type: 'text/plain', id: 'third-party-notices' },
-          children: readFileSync(
-            resolve(__dirname, '../../THIRD-PARTY-NOTICES'),
-            'utf8'
-          ),
-          injectTo: 'body',
-        },
-      ],
-    },
-  ],
+  plugins: [react(), viteSingleFile()],
   resolve: {
     extensions: ['.ts', '.tsx', '.js', '.jsx', '.json'],
     alias: {

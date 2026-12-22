@@ -5,6 +5,8 @@ import { ServerAvatar } from '@colanode/ui/components/servers/server-avatar';
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { useServer } from '@colanode/ui/contexts/server';
 
+import notices from '../../../../../THIRD-PARTY-NOTICES?raw';
+
 export const InfoContainer = () => {
   const server = useServer();
 
@@ -82,6 +84,14 @@ export const InfoContainer = () => {
               <span className="text-sm">{formatDate(server.createdAt)}</span>
             </div>
           </div>
+          <details className="text-sm">
+            <summary className="cursor-pointer rounded py-2 font-medium focus-visible:ring-2 focus-visible:ring-ring">
+              Third-party notices
+            </summary>
+            <pre className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed">
+              {notices}
+            </pre>
+          </details>
         </div>
       </div>
     </Container>
