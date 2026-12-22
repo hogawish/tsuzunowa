@@ -2311,34 +2311,34 @@ it('rejects multiple source IDs claiming the same destination through saved ZIP 
   ).toHaveLength(2);
 });
 
-it('skips unsupported view settings unless that view is explicitly selected in a new preview', async () => {
+it('imports a view whose condition could not be converted, and reports what it lost', async () => {
+  // The condition names a property this import has no field for. Dropping it
+  // widens the view: it shows records Notion hid, and hides none that Notion
+  // showed. The view keeps its name and its grouping, which is closer to the
+  // Notion workspace than having no saved view at all.
   unsupportedFilter = true;
-  const exact = await preview();
+  const run = await preview();
   expect(
     await migration
-      .migrationEntries(exact.id)
-      .select('key')
-      .where('kind', '=', 'operation')
-      .where('source_id', '=', sourceView)
-      .execute()
-  ).toHaveLength(0);
-  const approximate = await preview([sourceView]);
-  expect(
-    await migration
-      .migrationEntries(approximate.id)
+      .migrationEntries(run.id)
       .select('key')
       .where('kind', '=', 'operation')
       .where('source_id', '=', sourceView)
       .execute()
   ).toHaveLength(1);
+  const differences = await migration
+    .migrationEntries(run.id)
+    .select('data')
+    .where('kind', '=', 'difference')
+    .where('source_id', '=', sourceView)
+    .execute();
+  // The condition is gone from the view but not from the report.
   expect(
-    await migration
-      .migrationEntries(approximate.id)
-      .select('key')
-      .where('kind', '=', 'difference')
-      .where('source_id', '=', sourceView)
-      .execute()
+    differences.filter((entry) => entry.data.code === 'view-filter')
   ).not.toHaveLength(0);
+  expect(
+    differences.every((entry) => entry.data.approximate === true)
+  ).toBe(true);
 });
 
 it('stops a stale worker after lock loss, then resumes using the same operation IDs', async () => {

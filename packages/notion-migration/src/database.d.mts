@@ -12,6 +12,10 @@ export type ConversionDifference = {
   code: string;
   setting?: string;
   view?: string;
+  // The setting could not be carried over, but the view that came out still
+  // shows every record the Notion view showed. A difference without this flag
+  // is one nobody has reasoned about, and the view waits to be accepted.
+  approximate?: boolean;
 };
 export function stableId(suffix: string, ...parts: unknown[]): string;
 export function convertExistingView(
@@ -25,7 +29,7 @@ export function convertExistingView(
     DatabaseViewAttributes,
     'type' | 'parentId' | 'name' | 'index'
   > | null;
-  details: { code: string; setting?: string; view?: string }[];
+  details: ConversionDifference[];
 };
 export function convertDatabase(
   id: string,

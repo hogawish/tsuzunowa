@@ -270,8 +270,8 @@ test('API and plugin carry typed records and view settings, and record each unsu
     assert.equal(board.filters[idOf('Status')].value.length, 1);
     assert.deepEqual(database.details, [
       { code: 'database-field-type', setting: 'Formula (formula)' },
-      { code: 'view-group', setting: 'secondary group', view: 'By status' },
-      { code: 'view-presentation', setting: 'cover source was not supplied', view: 'Covers' },
+      { code: 'view-group', setting: 'secondary group', view: 'By status', approximate: true },
+      { code: 'view-presentation', setting: 'cover source was not supplied', view: 'Covers', approximate: true },
     ]);
     const oldBridge = bridgeFixture();
     await assert.rejects(transfer({ output, root: rootId, target, bridge: oldBridge.bridge,
@@ -479,7 +479,7 @@ test('actual Notion MCP state uses property names and retains board rules', asyn
   assert.equal(settings.layout, 'board');
   assert.equal(page.database.settings.fields[settings.groupBy].name, 'Status');
   assert.deepEqual(Object.values(settings.filters).map(({ operator }) => operator).sort(), ['is_false', 'is_in']);
-  assert.deepEqual(page.details, [{ code: 'view-group', setting: 'secondary group', view: 'Status board' }]);
+  assert.deepEqual(page.details, [{ code: 'view-group', setting: 'secondary group', view: 'Status board', approximate: true }]);
   snapshot.pages[0].databases[0].mcp.rows.has_more = true;
   assert.throws(() => createPluginReader(snapshot), /complete row list/);
 });

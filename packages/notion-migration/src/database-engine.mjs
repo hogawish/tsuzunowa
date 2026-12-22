@@ -214,26 +214,38 @@ export function createDatabaseConverter(generateNKeysBetween) {
       : null;
   }
 
+  // A condition this converter cannot express is dropped instead of failing
+  // the whole filter. A view's conditions are joined with AND, so dropping a
+  // conjunct only widens the view: it shows records Notion hid, and never
+  // hides records Notion showed. Extra rows are a visible, correctable
+  // approximation; a missing row is silent loss. Every drop is still reported.
   function viewFilters(filter, fields, makeId, note) {
     if (!filter) return {};
     function rules(item) {
       if (!item) {
-        note('view-filter', 'missing condition');
-        return [null];
+        note('view-filter', 'missing condition', true);
+        return [];
       }
       if (Array.isArray(item.and)) return item.and.flatMap(rules);
       if (Array.isArray(item.or)) {
         const options = item.or.map((child) => filterCondition(child, fields));
         const first = options[0];
         if (
+          !options.length ||
           first?.operator !== 'is_in' ||
           !options.every(
             (option) =>
               option?.operator === 'is_in' && option.fieldId === first.fieldId
           )
         ) {
-          note('view-filter', 'OR expression across unsupported conditions');
-          return [null];
+          // Each branch of an OR widens the view, so keeping only the branches
+          // that convert would narrow it. The group goes as a whole.
+          note(
+            'view-filter',
+            'OR expression across unsupported conditions',
+            true
+          );
+          return [];
         }
         return [
           {
@@ -247,15 +259,15 @@ export function createDatabaseConverter(generateNKeysBetween) {
         const property = fields.get(item.property);
         note(
           'view-filter',
-          property?.source.name ?? item.property ?? 'unsupported condition'
+          property?.source.name ?? item.property ?? 'unsupported condition',
+          true
         );
+        return [];
       }
       return [condition];
     }
-    // A partial filter could change which records appear.
     const flat = rules(filter);
-    if (!flat.length) note('view-filter', 'empty filter group');
-    if (!flat.length || !flat.every(Boolean)) return null;
+    if (!flat.length) return {};
     const used = new Set();
     return orderedObject(
       flat.map((rule, index) => {
@@ -266,14 +278,37 @@ export function createDatabaseConverter(generateNKeysBetween) {
     );
   }
 
-  function mapView(view, fields, makeId, note) {
-    if (!['table', 'board', 'gallery', 'list'].includes(view.type)) {
-      note('view-type', view.type);
-      return null;
+  // Which records a view shows is the thing that must not change. Layout,
+  // ordering and the choice of columns do not change it, so they are reported
+  // as approximations the import can live with. Any other code keeps blocking
+  // the view until a person decides: a setting nobody has reasoned about must
+  // not be waved through just because it was added later.
+  const presentationOnly = new Set([
+    'view-presentation',
+    'view-sort',
+    'view-columns',
+  ]);
+
+  function mapView(view, fields, makeId, report) {
+    const note = (code, setting, approximate) =>
+      report(code, setting, approximate ?? presentationOnly.has(code));
+    // Notion has view types this app has no answer for, timeline among them.
+    // A table carries the view's name, its records and its conditions, so the
+    // saved view survives in a readable form instead of vanishing. The type it
+    // could not keep is reported.
+    let layout = ['table', 'board', 'gallery', 'list'].includes(view.type)
+      ? view.type
+      : 'table';
+    if (layout !== view.type) {
+      if (typeof view.type !== 'string' || !view.type) {
+        note('view-type', 'missing');
+        return null;
+      }
+      note('view-type', view.type + ' shown as a table', true);
     }
     const configuration = view.configuration ?? {};
-    const attributes = { layout: view.type };
-    if (view.type === 'gallery') {
+    const attributes = { layout };
+    if (layout === 'gallery') {
       const cover = configuration.cover;
       if (
         cover?.type === 'page_content' ||
@@ -357,28 +392,39 @@ export function createDatabaseConverter(generateNKeysBetween) {
       attributes.sorts = orderedObject(sorts);
     }
     const group = configuration.group_by;
-    if (group || view.type === 'board') {
+    if (group || layout === 'board') {
       const field = fields.get(group?.property_id);
-      if (
-        view.type === 'board' &&
-        ['select', 'multi_select'].includes(field?.type)
-      ) {
+      if (layout === 'board' && ['select', 'multi_select'].includes(field?.type)) {
         attributes.groupBy = field.id;
         if (group.type === 'status' && group.group_by === 'group')
-          note('view-group', 'status buckets mapped to individual statuses');
+          note(
+            'view-group',
+            'status buckets mapped to individual statuses',
+            true
+          );
+        // Order is presentation. Hidden and empty groups are shown here
+        // instead, which widens the view rather than hiding a record.
         if (
           (group.sort && group.sort.type !== 'manual') ||
           group.groups?.length ||
           group.hide_empty_groups ||
           group.hidden_groups?.length
         )
-          note('view-group', 'group order or visibility');
+          note('view-group', 'group order or visibility', true);
       } else {
-        note('view-group', group?.property_id ?? 'missing');
-        if (view.type === 'board') return null;
+        note('view-group', group?.property_id ?? 'missing', true);
+        // A board with nothing to group by has no columns to draw. The records
+        // and the conditions are the same either way, so it reads as a table.
+        if (layout === 'board') {
+          layout = 'table';
+          attributes.layout = 'table';
+          note('view-type', 'board shown as a table', true);
+        }
       }
     }
-    if (configuration.sub_group_by) note('view-group', 'secondary group');
+    // The second level of grouping has no counterpart here. The first level
+    // still groups the board, and no record is hidden by its absence.
+    if (configuration.sub_group_by) note('view-group', 'secondary group', true);
     const columns = Array.isArray(configuration.properties)
       ? configuration.properties
       : [];
@@ -415,10 +461,10 @@ export function createDatabaseConverter(generateNKeysBetween) {
       if (field.type === 'name') {
         if (index !== 0 || column.visible === false)
           note('view-columns', 'title placement or visibility');
-        if (width && view.type === 'list') note('view-columns', 'title width');
+        if (width && layout === 'list') note('view-columns', 'title width');
         else if (width) attributes.nameWidth = width;
       } else {
-        if (width && view.type === 'list')
+        if (width && layout === 'list')
           note('view-columns', field.source.name + ': width');
         presentation.push({
           id: field.id,
@@ -426,7 +472,7 @@ export function createDatabaseConverter(generateNKeysBetween) {
           ...(typeof column.visible === 'boolean' && {
             display: column.visible,
           }),
-          ...(width && view.type !== 'list' && { width }),
+          ...(width && layout !== 'list' && { width }),
         });
       }
     }
@@ -434,12 +480,12 @@ export function createDatabaseConverter(generateNKeysBetween) {
     if (view.quick_filters && Object.keys(view.quick_filters).length)
       note('view-presentation', 'quick filters');
     for (const key of [
-      ...(view.type === 'gallery' ? [] : ['cover']),
+      ...(layout === 'gallery' ? [] : ['cover']),
       'subtasks',
       'frozen_column_index',
       'wrap_cells',
       'show_vertical_lines',
-      ...(view.type === 'gallery'
+      ...(layout === 'gallery'
         ? []
         : ['cover_size', 'cover_aspect', 'card_layout']),
     ]) {
@@ -496,7 +542,13 @@ export function createDatabaseConverter(generateNKeysBetween) {
       view,
       fields,
       (...key) => stableId(key[0], databaseId, view.id, ...key.slice(1)),
-      (code, setting) => details.push({ code, setting, view: view.name })
+      (code, setting, approximate) =>
+        details.push({
+          code,
+          setting,
+          view: view.name,
+          ...(approximate && { approximate: true }),
+        })
     );
     return { settings, details };
   }
@@ -579,7 +631,13 @@ export function createDatabaseConverter(generateNKeysBetween) {
         typeof view?.id === 'string' && typeof view.name === 'string',
         'Invalid database view metadata'
       );
-      const viewNote = (code, setting) => note(code, setting, view.name);
+      const viewNote = (code, setting, approximate) =>
+        details.push({
+          code,
+          setting,
+          view: view.name,
+          ...(approximate && { approximate: true }),
+        });
       const attributes = mapView(
         view,
         fields,
