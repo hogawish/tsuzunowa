@@ -376,8 +376,15 @@ export type AppearanceTheme = 'classic' | 'tsuzunowa';
 
 export const APPEARANCE_THEME_KEY = 'theme.appearance';
 
-export const resolveAppearanceTheme = (value: unknown): AppearanceTheme =>
-  value === 'tsuzunowa' ? 'tsuzunowa' : 'classic';
+export const resolveAppearanceTheme = (
+  value: unknown,
+  serverDefault?: unknown
+): AppearanceTheme =>
+  value === 'classic' || value === 'tsuzunowa'
+    ? value
+    : serverDefault === 'tsuzunowa'
+      ? 'tsuzunowa'
+      : 'classic';
 
 const tsuzunowaLightVariables = {
   '--background': 'oklch(1 0 0)',

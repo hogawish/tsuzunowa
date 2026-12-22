@@ -1,12 +1,13 @@
 import { createRoute, redirect } from '@tanstack/react-router';
 
-import { AccountVerificationSettings } from '@colanode/ui/components/accounts/account-verification-settings';
 import { AccountApprovals } from '@colanode/ui/components/accounts/account-approvals';
-import { AgentMembershipDelegations } from '@colanode/ui/components/accounts/agent-membership-delegations';
+import { AccountVerificationSettings } from '@colanode/ui/components/accounts/account-verification-settings';
 import {
   ServerAgentKeys,
   AdminManagementKeys,
 } from '@colanode/ui/components/accounts/agent-keys';
+import { AgentMembershipDelegations } from '@colanode/ui/components/accounts/agent-membership-delegations';
+import { ServerAppearanceSettings } from '@colanode/ui/components/accounts/server-appearance-settings';
 import { WorkspaceCreationManagement } from '@colanode/ui/components/accounts/workspace-creation-management';
 import { BreadcrumbItem } from '@colanode/ui/components/layouts/containers/breadcrumb-item';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
@@ -50,6 +51,7 @@ const ServerAdministration = () => {
         {allowed ? (
           <>
             <AccountVerificationSettings accountId={accountId} />
+            <ServerAppearanceSettings key={accountId} accountId={accountId} />
             <AccountApprovals accountId={accountId} />
             <AgentMembershipDelegations accountId={accountId} />
             <ServerAgentKeys accountId={accountId} />

@@ -1,6 +1,7 @@
 import { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 
 import { build, ServerConfig, serverConfigSchema } from '@colanode/core';
+import { database } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
 
 export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
@@ -14,6 +15,11 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
     },
     handler: async (request) => {
       const output: ServerConfig = {
+        appearance: await database
+          .selectFrom('server_appearance')
+          .select(['theme', 'version'])
+          .where('id', '=', 1)
+          .executeTakeFirstOrThrow(),
         name: config.name,
         avatar: config.avatar ?? '',
         version: build.version,

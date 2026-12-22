@@ -7,6 +7,7 @@ import { AppAppearanceBreadcrumb } from '@colanode/ui/components/app/app-appeara
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Separator } from '@colanode/ui/components/ui/separator';
+import { useServer } from '@colanode/ui/contexts/server';
 import { useTheme } from '@colanode/ui/contexts/theme';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
@@ -144,21 +145,34 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
     accountId,
     APPEARANCE_THEME_KEY
   );
-  const appearance = resolveAppearanceTheme(savedAppearance);
+  const serverTheme = resolveAppearanceTheme(
+    useServer().attributes?.appearance?.theme
+  );
+  const appearance =
+    savedAppearance === 'classic' || savedAppearance === 'tsuzunowa'
+      ? savedAppearance
+      : undefined;
   const { mutate, isPending } = useMutation();
   const saving = useRef(false);
 
-  const setAppearance = async (value: AppearanceTheme) => {
+  const setAppearance = async (value?: AppearanceTheme) => {
     if (saving.current || value === appearance) return;
     saving.current = true;
     try {
       await mutate({
-        input: {
-          type: 'metadata.update',
-          namespace: accountId,
-          key: APPEARANCE_THEME_KEY,
-          value: JSON.stringify(value),
-        },
+        input:
+          value === undefined
+            ? {
+                type: 'metadata.delete',
+                namespace: accountId,
+                key: APPEARANCE_THEME_KEY,
+              }
+            : {
+                type: 'metadata.update',
+                namespace: accountId,
+                key: APPEARANCE_THEME_KEY,
+                value: JSON.stringify(value),
+              },
         onSuccess: (result) => {
           if (!result.success) toast.error('Could not save theme.');
         },
@@ -178,6 +192,18 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
         aria-busy={isPending}
         className="grid grid-cols-1 gap-3 sm:grid-cols-2 max-w-2xl"
       >
+        <Button
+          type="button"
+          variant="outline"
+          className="sm:col-span-2 justify-start"
+          aria-pressed={appearance === undefined}
+          disabled={isPending}
+          onClick={() => void setAppearance()}
+        >
+          {appearance === undefined && <Check aria-hidden="true" />}
+          Use server default (
+          {serverTheme === 'tsuzunowa' ? 'Tsuzunowa' : 'Classic'})
+        </Button>
         {appearanceOptions.map((option) => {
           const isActive = appearance === option.value;
           return (

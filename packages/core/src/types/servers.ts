@@ -39,7 +39,14 @@ export const serverAccountConfigSchema = z.object({
   google: serverGoogleConfigSchema,
 });
 
+export const serverAppearanceSchema = z.object({
+  theme: z.enum(['classic', 'tsuzunowa']),
+  version: z.number().int().nonnegative(),
+});
+export type ServerAppearance = z.infer<typeof serverAppearanceSchema>;
+
 export const serverConfigSchema = z.object({
+  appearance: serverAppearanceSchema.optional(),
   name: z.string(),
   avatar: z.string(),
   version: z.string(),

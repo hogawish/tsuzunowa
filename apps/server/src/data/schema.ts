@@ -432,6 +432,11 @@ interface UsageCapacityTable extends UsageScope {
 }
 
 export interface DatabaseSchema {
+  server_appearance: {
+    id: number;
+    theme: 'classic' | 'tsuzunowa';
+    version: number;
+  };
   account_verification_settings: {
     id: number;
     mode: AccountVerificationType | null;

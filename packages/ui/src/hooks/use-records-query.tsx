@@ -15,9 +15,9 @@ import {
   lte,
   not,
   or,
-  useLiveInfiniteQuery,
+  useLiveQuery,
 } from '@tanstack/react-db';
-import { useMemo } from 'react';
+import { useMemo, useRef, useState } from 'react';
 
 import { LocalRecordNode } from '@colanode/client/types';
 import {
@@ -89,7 +89,29 @@ export const useRecordsQuery = (
     [filters, fieldsById]
   );
 
-  const result = useLiveInfiniteQuery(
+  // Build a new sorted prefix on each expansion. The collection's dynamic
+  // setWindow can keep a cursor from a partially synchronized snapshot and
+  // miss newly arriving rows before that cursor.
+  const queryKey = JSON.stringify([
+    workspace.userId,
+    database.id,
+    database.fields,
+    pageSize,
+    filters,
+    sorts,
+    ids?.mode,
+    ids?.values,
+    recordIds,
+  ]);
+  const [page, setPage] = useState({ key: queryKey, count: 1 });
+  const pageCount = page.key === queryKey ? page.count : 1;
+  const shown = pageCount * pageSize;
+  const previous = useRef<{
+    key: string;
+    rows: LocalRecordNode[];
+    hasNext: boolean;
+  } | null>(null);
+  const result = useLiveQuery(
     (q) => {
       let query = q
         .from({ nodes: workspace.collections.nodes })
@@ -131,6 +153,8 @@ export const useRecordsQuery = (
       const effectiveOrderings =
         orderings.length > 0 ? orderings : [DEFAULT_ORDERING];
 
+      // Equal field values must not move across requested prefixes.
+      if (orderings.length > 0) effectiveOrderings.push(DEFAULT_ORDERING);
       effectiveOrderings.forEach(({ selector, direction }) => {
         query = query.orderBy(
           ({ nodes }) => selector(nodes as unknown as RecordRef),
@@ -138,28 +162,36 @@ export const useRecordsQuery = (
         );
       });
 
-      return query;
+      return query.limit(shown + 1);
     },
-    {
-      pageSize: pageSize,
-      getNextPageParam: (lastPage, allPages) =>
-        lastPage.length === pageSize ? allPages.length : undefined,
-    },
-    [
-      database.id,
-      database.fields,
-      pageSize,
-      filters,
-      sorts,
-      ids?.mode,
-      ids?.values,
-      recordIds,
-    ]
+    [queryKey, shown]
   );
 
+  const currentRows = result.data.map((node) => node as LocalRecordNode);
+  const readyRows = currentRows.slice(0, shown);
+  const hasNext = currentRows.length > shown;
+  if (result.isReady) {
+    previous.current = { key: queryKey, rows: readyRows, hasNext };
+  }
+  const lastReady =
+    previous.current?.key === queryKey ? previous.current : null;
+  const waitingForExpansion =
+    pageCount > 1 && !result.isReady && !result.isError;
   return {
     ...result,
-    data: result.data.map((node) => node as LocalRecordNode),
+    data: waitingForExpansion && lastReady ? lastReady.rows : readyRows,
+    hasNextPage: waitingForExpansion && lastReady ? lastReady.hasNext : hasNext,
+    isFetchingNextPage: waitingForExpansion,
+    fetchNextPage: () => {
+      if (!result.isReady || !hasNext) return;
+      setPage((current) => ({
+        key: queryKey,
+        count: Math.max(
+          current.key === queryKey ? current.count : 1,
+          pageCount + 1
+        ),
+      }));
+    },
   };
 };
 
@@ -236,10 +268,16 @@ const createSortDefinition = (
   }
 
   if (field.type === 'updated_at') {
-    return { direction: sort.direction, selector: (record) => record.updatedAt };
+    return {
+      direction: sort.direction,
+      selector: (record) => record.updatedAt,
+    };
   }
   if (field.type === 'updated_by') {
-    return { direction: sort.direction, selector: (record) => record.updatedBy };
+    return {
+      direction: sort.direction,
+      selector: (record) => record.updatedBy,
+    };
   }
 
   return {
