@@ -109,3 +109,63 @@ ul[data-type='taskList'] li[data-checked='true'] > div > p {
   outline: 1px solid rgba(59, 130, 246, 0.25);
   border-radius: 4px;
 }
+
+.theme-tsuzunowa :is(.document-content, .document-default-ink) {
+  color: var(--document-default, var(--foreground));
+}
+
+.theme-tsuzunowa .page-title,
+.theme-tsuzunowa .document-content :is(h1, h2, h3)[data-id],
+.theme-tsuzunowa .document-content :is(h1, h2, h3)[data-document-block],
+.theme-tsuzunowa .document-content summary [role='heading'],
+.theme-tsuzunowa .document-content summary[role='heading'],
+.theme-tsuzunowa .document-content .editor-text-link:not([data-color] *) {
+  color: var(--focus);
+}
+
+.theme-tsuzunowa input.page-title {
+  background-color: transparent;
+}
+
+.theme-tsuzunowa input.page-title:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.theme-tsuzunowa .document-content blockquote {
+  border-inline-start-color: var(--thread);
+}
+
+.theme-tsuzunowa .document-content .ProseMirror-selectednode {
+  background-color: var(--selection);
+  outline-color: var(--focus);
+}
+
+.theme-tsuzunowa .document-content [data-shared-block-selected] {
+  outline-color: var(--focus);
+}
+
+.theme-tsuzunowa .document-content ul[data-type='taskList'] input[type='checkbox'] {
+  border-color: var(--control-border);
+}
+
+.theme-tsuzunowa .document-content ul[data-type='taskList'] li[data-checked='true'] > div > p {
+  color: var(--muted-foreground);
+}
+
+/* Fixed ink needs a readable surface in dark mode in every theme.
+   A highlight paints on top of an outer ink span, or owns the surface
+   when an ink span is nested inside it. */
+[data-color='black'] {
+  color: #000000;
+}
+
+[data-color='navy'] {
+  color: #073e69;
+}
+
+.dark :is([data-color='black'], [data-color='navy']):not(
+  [data-highlight]:not([data-highlight='default']) *
+) {
+  background-color: #ffffff;
+}

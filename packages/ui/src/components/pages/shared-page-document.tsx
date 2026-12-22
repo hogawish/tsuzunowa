@@ -161,7 +161,7 @@ export const SharedPageDocument = ({
       <ContextMenuTrigger asChild>
         <div
           ref={root}
-          className="relative wrap-anywhere [&_p[data-document-block]]:py-1 [&_p[data-document-block]:empty]:min-h-[calc(1lh+0.5rem)] [&_[data-shared-block-selected]]:outline-2 [&_[data-shared-block-selected]]:outline-blue-500/40"
+          className="document-content relative wrap-anywhere [&_p[data-document-block]]:py-1 [&_p[data-document-block]:empty]:min-h-[calc(1lh+0.5rem)] [&_[data-shared-block-selected]]:outline-2 [&_[data-shared-block-selected]]:outline-blue-500/40"
           onContextMenu={(event) =>
             setBlockId(findBlock(event.target)?.dataset.documentBlock ?? null)
           }

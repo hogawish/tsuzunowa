@@ -372,15 +372,106 @@ const colorVariablesMap: Record<
   },
 };
 
+export type AppearanceTheme = 'classic' | 'tsuzunowa';
+
+export const APPEARANCE_THEME_KEY = 'theme.appearance';
+
+export const resolveAppearanceTheme = (value: unknown): AppearanceTheme =>
+  value === 'tsuzunowa' ? 'tsuzunowa' : 'classic';
+
+const tsuzunowaLightVariables = {
+  '--background': 'oklch(1 0 0)',
+  '--foreground': 'oklch(0.3933 0.0343 236.0)',
+  '--muted-foreground': 'oklch(0.4960 0.0310 238.2)',
+  '--sidebar': 'oklch(0.9776 0.0090 78.3)',
+  '--border': 'oklch(0.9084 0.0119 239.9)',
+  '--accent': 'oklch(0.9551 0.0142 74.4)',
+  '--selection': 'oklch(0.9392 0.0248 65.6)',
+  '--focus': 'oklch(0.3555 0.0914 248.6)',
+  '--control-border': 'oklch(0.5742 0.0346 238.0)',
+  '--column-rule': 'oklch(0.9597 0.0052 247.9)',
+  '--lane': 'oklch(0.9776 0.0090 78.3)',
+  '--card': 'oklch(1 0 0)',
+  '--thread': 'oklch(0.6222 0.1800 40.3)',
+  '--document-default': 'var(--focus)',
+  '--popover': 'var(--background)',
+  '--primary': 'var(--focus)',
+  '--primary-foreground': 'var(--background)',
+  '--sidebar-primary': 'var(--primary)',
+  '--sidebar-primary-foreground': 'var(--primary-foreground)',
+};
+
+const tsuzunowaDarkVariables = {
+  '--background': 'oklch(0.2250 0.0298 247.3)',
+  '--foreground': 'oklch(0.9400 0.0093 242.8)',
+  '--muted-foreground': 'oklch(0.8016 0.0280 241.2)',
+  '--sidebar': 'oklch(0.2807 0.0387 245.2)',
+  '--border': 'oklch(0.3933 0.0394 239.4)',
+  '--accent': 'oklch(0.3459 0.0462 244.8)',
+  '--selection': 'oklch(0.3453 0.0322 42.8)',
+  '--focus': 'oklch(0.8776 0.0517 240.3)',
+  '--control-border': 'oklch(0.7304 0.0379 236.7)',
+  '--column-rule': 'oklch(0.3374 0.0397 241.0)',
+  '--lane': 'oklch(0.2538 0.0359 247.9)',
+  '--card': 'oklch(0.2998 0.0411 244.2)',
+  '--thread': 'oklch(0.7779 0.1427 49.2)',
+  '--document-default': 'var(--foreground)',
+  '--popover': 'var(--card)',
+  '--primary': 'var(--focus)',
+  '--primary-foreground': 'var(--background)',
+  '--sidebar-primary': 'var(--primary)',
+  '--sidebar-primary-foreground': 'var(--primary-foreground)',
+};
+
+const tsuzunowaSharedVariables = {
+  '--card-foreground': 'var(--foreground)',
+  '--popover-foreground': 'var(--foreground)',
+  '--secondary': 'var(--accent)',
+  '--secondary-foreground': 'var(--foreground)',
+  '--muted': 'var(--accent)',
+  '--accent-foreground': 'var(--foreground)',
+  '--input': 'var(--control-border)',
+  '--ring': 'var(--focus)',
+  '--sidebar-foreground': 'var(--foreground)',
+  '--sidebar-accent': 'var(--accent)',
+  '--sidebar-accent-foreground': 'var(--foreground)',
+  '--sidebar-border': 'var(--border)',
+  '--sidebar-ring': 'var(--ring)',
+};
+
+const accentVariables = [
+  '--primary',
+  '--primary-foreground',
+  '--ring',
+  '--sidebar-primary',
+  '--sidebar-primary-foreground',
+  '--sidebar-ring',
+];
+
 export const getThemeVariables = (
   mode: ThemeMode,
-  color: ThemeColor | undefined
+  color: ThemeColor | undefined,
+  appearance: AppearanceTheme = 'classic'
 ): Record<string, string> => {
-  const colorVariables = color ? colorVariablesMap[color][mode] : {};
-
-  return {
+  const colorVariables = color ? (colorVariablesMap[color]?.[mode] ?? {}) : {};
+  const base = {
     ...baseVariables,
     ...(mode === 'light' ? baseLightVariables : baseDarkVariables),
-    ...colorVariables,
+  };
+
+  if (appearance === 'classic') {
+    return { ...base, ...colorVariables };
+  }
+
+  return {
+    ...base,
+    ...tsuzunowaSharedVariables,
+    ...(mode === 'light' ? tsuzunowaLightVariables : tsuzunowaDarkVariables),
+    // Preserve the selected accent without replacing the theme's neutral palette.
+    ...Object.fromEntries(
+      Object.entries(colorVariables).filter(([key]) =>
+        accentVariables.includes(key)
+      )
+    ),
   };
 };

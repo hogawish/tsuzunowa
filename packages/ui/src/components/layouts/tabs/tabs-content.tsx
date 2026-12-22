@@ -1,9 +1,15 @@
 import { useLiveQuery } from '@tanstack/react-db';
 
 import { collections } from '@colanode/ui/collections';
+import {
+  AppClassicTheme,
+  AppRouteTheme,
+} from '@colanode/ui/components/app/app-theme-provider';
 import { TabsContentItem } from '@colanode/ui/components/layouts/tabs/tabs-content-item';
+import { useTabManager } from '@colanode/ui/contexts/tab-manager';
 
 export const TabsContent = () => {
+  const tabManager = useTabManager();
   const tabsQuery = useLiveQuery(
     (q) =>
       q
@@ -22,8 +28,17 @@ export const TabsContent = () => {
         ?.id
     : null;
 
+  const activeRouter = activeTabId
+    ? tabManager.getRouter(activeTabId)
+    : undefined;
+
   return (
     <div className="flex-1 overflow-hidden relative">
+      {activeRouter ? (
+        <AppRouteTheme activeRouter={activeRouter} />
+      ) : (
+        <AppClassicTheme />
+      )}
       {tabs.map((tab, index) => {
         const isActive = activeTabId ? tab.id === activeTabId : index === 0;
         return <TabsContentItem key={tab.id} id={tab.id} isActive={isActive} />;

@@ -17,6 +17,8 @@ const backgrounds: Record<string, string> = {
   red: '#fee2e2',
 };
 const colors: Record<string, string> = {
+  black: '#000000',
+  navy: '#073e69',
   gray: '#4b5563',
   brown: '#795548',
   orange: '#c2410c',

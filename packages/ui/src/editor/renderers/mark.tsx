@@ -2,6 +2,7 @@ import { JSONContent } from '@tiptap/core';
 import { Fragment } from 'react';
 
 import { defaultClasses } from '@colanode/ui/editor/classes';
+import { fixedEditorTextColors } from '@colanode/ui/lib/editor';
 
 interface MarkRendererProps {
   node: JSONContent;
@@ -24,12 +25,25 @@ export const MarkRenderer = ({ node, children }: MarkRendererProps) => {
       } else if (mark.type === 'code') {
         result = <code className={defaultClasses.code}>{result}</code>;
       } else if (mark.type === 'color' && mark.attrs?.color) {
+        const fixedColor = fixedEditorTextColors.find(
+          (color) => color.color === mark.attrs?.color
+        );
         result = (
-          <span className={`text-${mark.attrs.color}-600`}>{result}</span>
+          <span
+            data-color={mark.attrs.color}
+            className={fixedColor?.textClass ?? `text-${mark.attrs.color}-600`}
+          >
+            {result}
+          </span>
         );
       } else if (mark.type === 'highlight' && mark.attrs?.highlight) {
         result = (
-          <span className={`bg-${mark.attrs.highlight}-200`}>{result}</span>
+          <span
+            data-highlight={mark.attrs.highlight}
+            className={`bg-${mark.attrs.highlight}-200`}
+          >
+            {result}
+          </span>
         );
       } else if (mark.type === 'link' && mark.attrs?.href) {
         result = (
