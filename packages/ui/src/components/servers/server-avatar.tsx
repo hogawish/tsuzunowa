@@ -1,4 +1,4 @@
-import { getColorForId } from '@colanode/ui/lib/avatars';
+import { getAvatarInitial, getColorForId } from '@colanode/ui/lib/avatars';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface ServerAvatarProps {
@@ -18,7 +18,7 @@ export const ServerAvatar = ({ url, name, className }: ServerAvatarProps) => {
         )}
         style={{ backgroundColor: color }}
       >
-        <span className="font-medium">{name[0]?.toLocaleUpperCase()}</span>
+        <span className="font-medium">{getAvatarInitial(name)}</span>
       </div>
     );
   }
