@@ -40,6 +40,13 @@ vi.mock('@colanode/server/lib/config', () => ({
   },
 }));
 
+// The shared test setup initializes Redis before the test body. This suite
+// exercises socket logging only and must never connect to a fixed port.
+vi.mock('@colanode/server/data/redis', () => ({
+  initRedis: async () => {},
+  redis: { quit: async () => {} },
+}));
+
 const userId = 'u1userid';
 const workspaceId = 'w1workspaceid';
 const accountId = 'a1accountid';
