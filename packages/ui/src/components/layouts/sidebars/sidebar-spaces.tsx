@@ -350,7 +350,7 @@ const WorkspaceSpaces = () => {
             type="search"
             aria-label="Search Spaces"
             placeholder="Search Spaces"
-            className="h-8 pl-7 text-sm"
+            className="sidebar-space-search h-8 pl-7 text-sm"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
           />

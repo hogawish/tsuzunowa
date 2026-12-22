@@ -76,7 +76,7 @@ export const TableViewRow = ({
               />
             </span>
             <div
-              className="database-table-cell h-8 border-r overflow-hidden"
+              className="database-table-cell database-table-name-cell h-8 border-r overflow-hidden"
               style={{ width: `${view.nameWidth}px`, minWidth: '300px' }}
             >
               <TableViewNameCell record={record} />
