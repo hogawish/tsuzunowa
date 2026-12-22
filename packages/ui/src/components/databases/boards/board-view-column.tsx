@@ -82,7 +82,10 @@ export const BoardViewColumn = () => {
   return (
     <div
       ref={divRef}
-      className={cn('min-h-[400px] border-r p-1', isOver ? dragOverClass : '')}
+      className={cn(
+        'min-h-[400px] border-r p-1',
+        isOver ? dragOverClass : 'database-board-lane'
+      )}
       style={{
         minWidth: '250px',
         maxWidth: '250px',

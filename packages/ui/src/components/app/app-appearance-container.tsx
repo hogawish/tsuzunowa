@@ -1,10 +1,13 @@
 import { Check, Laptop, Moon, Sun } from 'lucide-react';
+import type { CSSProperties } from 'react';
 
 import { ThemeColor, ThemeMode } from '@colanode/client/types';
 import { AppAppearanceBreadcrumb } from '@colanode/ui/components/app/app-appearance-breadcrumb';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Separator } from '@colanode/ui/components/ui/separator';
+import { useTheme } from '@colanode/ui/contexts/theme';
+import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 import {
   DEFAULT_ROWS_PER_PAGE,
@@ -12,6 +15,12 @@ import {
   ROWS_PER_PAGE_OPTIONS,
   isRowsPerPage,
 } from '@colanode/ui/hooks/use-rows-per-page';
+import {
+  APPEARANCE_THEME_KEY,
+  AppearanceTheme,
+  getThemeVariables,
+  resolveAppearanceTheme,
+} from '@colanode/ui/lib/themes';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface ThemeModeOption {
@@ -57,7 +66,132 @@ const themeColorOptions = [
   { value: 'violet', label: 'Violet', color: 'oklch(0.606 0.25 292.717)' },
 ];
 
+const appearanceOptions = [
+  {
+    value: 'classic',
+    label: 'Classic',
+    description: 'Original workspace design',
+  },
+  {
+    value: 'tsuzunowa',
+    label: 'Tsuzunowa',
+    description: 'Paper, navy and orange',
+  },
+] as const;
+
+const ThemePreview = ({ appearance }: { appearance: AppearanceTheme }) => {
+  const { mode, color } = useTheme();
+  const isTsuzunowa = appearance === 'tsuzunowa';
+
+  return (
+    <div
+      aria-hidden="true"
+      className="grid aspect-[2/1] w-full grid-cols-[1fr_2fr] overflow-hidden rounded-md border border-border bg-background text-foreground"
+      style={getThemeVariables(mode, color, appearance) as CSSProperties}
+    >
+      <div className="space-y-2 border-r bg-sidebar p-2 sm:p-3">
+        <div className="truncate text-[11px] font-semibold text-sidebar-foreground">
+          Workspace
+        </div>
+        <div
+          className="flex h-5 items-center gap-1 rounded-sm px-1"
+          style={{
+            backgroundColor: isTsuzunowa
+              ? 'var(--selection)'
+              : 'var(--sidebar-accent)',
+            borderInlineStart: isTsuzunowa
+              ? '3px solid var(--focus)'
+              : undefined,
+          }}
+        >
+          <div className="size-2 shrink-0 rounded-sm bg-sidebar-foreground" />
+          <span className="truncate text-[10px] font-medium text-sidebar-foreground">
+            Notes
+          </span>
+        </div>
+        <div className="truncate text-[10px] text-muted-foreground">Tasks</div>
+        <div className="truncate text-[10px] text-muted-foreground">
+          Archive
+        </div>
+      </div>
+      <div className="space-y-2 p-3 sm:p-4">
+        <div
+          className="truncate text-sm font-semibold leading-tight"
+          style={{ color: isTsuzunowa ? 'var(--focus)' : 'var(--foreground)' }}
+        >
+          Project notes
+        </div>
+        <div className="h-1.5 w-5/6 rounded-sm bg-muted-foreground" />
+        <div className="h-1.5 w-3/4 rounded-sm bg-muted-foreground" />
+        <div
+          className="grid grid-cols-2 gap-1 border-t-2 pt-2"
+          style={{
+            borderColor: isTsuzunowa ? 'var(--thread)' : 'var(--border)',
+          }}
+        >
+          <div className="h-6 rounded-sm border bg-card" />
+          <div className="h-6 rounded-sm border bg-card" />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
+  const [savedAppearance, setAppearance] = useMetadata<string>(
+    accountId,
+    APPEARANCE_THEME_KEY
+  );
+  const appearance = resolveAppearanceTheme(savedAppearance);
+
+  return (
+    <div className="space-y-3">
+      <h3 className="text-sm font-medium">Theme</h3>
+      <div
+        role="group"
+        aria-label="Theme"
+        className="grid grid-cols-1 gap-3 sm:grid-cols-2 max-w-2xl"
+      >
+        {appearanceOptions.map((option) => {
+          const isActive = appearance === option.value;
+          return (
+            <button
+              key={option.value}
+              type="button"
+              aria-pressed={isActive}
+              onClick={() =>
+                setAppearance(
+                  option.value === 'classic' ? undefined : option.value
+                )
+              }
+              className={cn(
+                'relative cursor-pointer rounded-lg border bg-background p-3 text-left focus-visible:ring-2 focus-visible:ring-ring',
+                isActive && 'ring-1 ring-ring border-primary'
+              )}
+            >
+              <ThemePreview appearance={option.value} />
+              <div className="mt-3 flex items-center justify-between gap-2">
+                <span className="text-sm font-medium">{option.label}</span>
+                {isActive && (
+                  <Check aria-hidden="true" className="size-4 text-primary" />
+                )}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {option.description}
+              </p>
+            </button>
+          );
+        })}
+      </div>
+      <p className="text-sm text-muted-foreground">
+        This theme applies to all workspaces for your account on this device.
+      </p>
+    </div>
+  );
+};
+
 export const AppAppearanceContainer = () => {
+  const { accountId } = useWorkspace();
   const [themeMode, setThemeMode] = useMetadata('app', 'theme.mode');
   const [themeColor, setThemeColor] = useMetadata('app', 'theme.color');
   const [rowsPerPage, setRowsPerPage] = useMetadata<number>(
@@ -72,6 +206,8 @@ export const AppAppearanceContainer = () => {
           <h2 className="text-2xl font-semibold tracking-tight">Appearance</h2>
           <Separator className="mt-3" />
         </div>
+
+        <AppearanceThemeOptions key={accountId} accountId={accountId} />
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           {themeModeOptions.map((option) => {
@@ -132,7 +268,11 @@ export const AppAppearanceContainer = () => {
               >
                 <div
                   className="size-5 rounded-full border border-border/50 shrink-0"
-                  style={{ backgroundColor: option.color }}
+                  style={{
+                    backgroundColor: isDefault
+                      ? 'var(--focus, oklch(0.205 0 0))'
+                      : option.color,
+                  }}
                 />
                 {option.label}
                 {isActive && (

@@ -77,3 +77,107 @@
 [data-radix-scroll-area-viewport] > div {
   height: 100%;
 }
+
+/* Tsuzunowa surfaces keep the existing control sizes and layout. */
+.theme-tsuzunowa .workspace-sidebar {
+  background-color: var(--sidebar);
+  color: var(--sidebar-foreground);
+}
+
+.theme-tsuzunowa .sidebar-heading {
+  color: var(--focus);
+}
+
+.theme-tsuzunowa .sidebar-current {
+  background-color: var(--selection);
+  color: var(--focus);
+  box-shadow: inset 3px 0 var(--focus);
+}
+
+.theme-tsuzunowa .sidebar-menu-icon[aria-pressed='true'] {
+  background-color: var(--selection);
+  color: var(--focus);
+}
+
+.theme-tsuzunowa .sidebar-menu-icon[aria-pressed='true'] > svg {
+  color: var(--focus);
+}
+
+.theme-tsuzunowa .database-view-tab {
+  color: var(--muted-foreground);
+}
+
+.theme-tsuzunowa .database-view-tab-current {
+  color: var(--focus);
+  border-bottom-color: var(--thread);
+}
+
+.theme-tsuzunowa .database-table-header {
+  background-color: var(--sidebar);
+  color: var(--focus);
+}
+
+.theme-tsuzunowa .database-table-column-rule,
+.theme-tsuzunowa .database-table-cell {
+  border-right-color: var(--column-rule);
+}
+
+.theme-tsuzunowa .database-table-row:not([data-selected='true']):hover {
+  background-color: var(--accent);
+}
+
+.theme-tsuzunowa .database-table-row[data-selected='true'] {
+  background-color: var(--selection);
+}
+
+.theme-tsuzunowa :is(.database-table-header, .database-table-row)
+  [data-slot='checkbox'][data-state='unchecked'] {
+  border-color: var(--control-border);
+}
+
+.theme-tsuzunowa .database-table-open:focus-visible {
+  opacity: 1;
+}
+
+.theme-tsuzunowa .database-board-lane {
+  background-color: var(--lane);
+}
+
+.theme-tsuzunowa :is(.database-board-card, .database-gallery-card) {
+  background-color: var(--card);
+}
+
+.theme-tsuzunowa .database-board-card:hover {
+  background-color: var(--accent);
+}
+
+.theme-tsuzunowa .database-card-title {
+  color: var(--focus);
+}
+
+.theme-tsuzunowa .workspace-sidebar :is(a, button):focus-visible,
+.theme-tsuzunowa .workspace-sidebar a:focus-visible > .sidebar-row,
+.theme-tsuzunowa .database-table-cell:focus-within,
+.theme-tsuzunowa :is(.database-table-header, .database-table-row) [data-slot='checkbox']:focus-visible,
+.theme-tsuzunowa :is(.database-board-card, .database-gallery-card) > :is(a, button):focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+@media (forced-colors: active) {
+  .theme-tsuzunowa .sidebar-current,
+  .theme-tsuzunowa .sidebar-menu-icon[aria-pressed='true'],
+  .theme-tsuzunowa .database-table-row[data-selected='true'] {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+
+  .theme-tsuzunowa .workspace-sidebar :is(a, button):focus-visible,
+  .theme-tsuzunowa .workspace-sidebar a:focus-visible > .sidebar-row,
+  .theme-tsuzunowa .database-table-cell:focus-within,
+  .theme-tsuzunowa :is(.database-table-header, .database-table-row) [data-slot='checkbox']:focus-visible,
+  .theme-tsuzunowa :is(.database-board-card, .database-gallery-card) > :is(a, button):focus-visible {
+    outline: 2px solid CanvasText;
+    outline-offset: -2px;
+  }
+}

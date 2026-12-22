@@ -129,7 +129,7 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
                   ? 'Shared page · Can edit'
                   : 'Shared page · View only'}
               </p>
-              <h1 className="text-3xl font-semibold">{page.name}</h1>
+              <h1 className="page-title text-3xl font-semibold">{page.name}</h1>
               {!!page.groupSources?.length && (
                 <p className="mt-2 text-xs text-muted-foreground">
                   Group access:{' '}
