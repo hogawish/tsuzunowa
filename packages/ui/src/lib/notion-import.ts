@@ -4,7 +4,6 @@ import { strFromU8, unzipSync } from 'fflate';
 import { mapContentsToBlocks } from '@colanode/client/lib';
 import {
   generateId,
-  generateFractionalIndex,
   IdType,
   richTextContentSchema,
   type NodeAttributes,
@@ -14,6 +13,11 @@ import { encodeState, YDoc } from '@colanode/crdt';
 import { readImageLayout } from '@colanode/ui/lib/image-layout';
 import { attachmentMime } from '@colanode/ui/lib/notion-attachments';
 
+import {
+  buildNotionRecordFields,
+  planNotionFields,
+  type NotionImportRow,
+} from './notion-import-fields';
 import {
   archivePath,
   cleanName,
@@ -42,14 +46,13 @@ import {
   type LinkedDatabaseDifference,
 } from './notion-import-rows';
 
-export type NotionImportItem = {
+export type NotionImportItem = NotionImportRow & {
   path: string;
   name: string;
   kind: 'page' | 'database' | 'record';
   parent?: string;
   body: JSONContent[];
   columns?: string[];
-  values?: string[];
   rowIndex?: number;
   row?: boolean;
   collections?: Collection[];
@@ -67,6 +70,10 @@ export type NotionImportPlan = {
     subtype: FileSubtype;
   }[];
   warnings: string[];
+  /** The planned fields of each database, by its path. */
+  fields: Map<string, ReturnType<typeof planNotionFields>>;
+  /** Columns kept as text because the export was ambiguous or unsupported. */
+  fieldFallbacks: { path: string; name: string }[];
   linkedDatabaseViews: number;
   linkedDatabaseDifferences: {
     code: LinkedDatabaseDifference;
@@ -144,7 +151,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     normalized[name] = value;
   }
   const warnings = new Set<string>([
-    'CSV properties are imported as text. Saved view settings, relations, permissions and history are not imported from ZIP.',
+    'Typed fields use evidence from confirmed HTML rows. Other fields retain text. Saved view settings, relations, permissions and history are not imported from ZIP.',
   ]);
   const items: NotionImportItem[] = [];
   const bodies = new Map<string, DocumentFragment>();
@@ -173,7 +180,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       continue;
     }
     if (!/\.(html?|md)$/i.test(path)) continue;
-    const { title, fragment, row } = parseNotionDocument(
+    const { title, fragment, row, properties } = parseNotionDocument(
       document,
       path,
       strFromU8(value)
@@ -185,6 +192,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       kind: 'page',
       body: [],
       row,
+      ...(properties.size && { properties }),
       collections: readCollections(fragment, path),
     });
   }
@@ -375,6 +383,21 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     );
   if (planned.length > 2000)
     throw new Error('Import supports up to 2,000 pages and rows at a time.');
+  // The fields are planned once, here, because planning generates the field
+  // and option IDs that both the database and its records must carry. The
+  // CLI migration plans them in the same place, from the same evidence.
+  const fields = new Map<string, ReturnType<typeof planNotionFields>>();
+  const fieldFallbacks: NotionImportPlan['fieldFallbacks'] = [];
+  for (const item of planned) {
+    if (item.kind !== 'database') continue;
+    const rows = (item.records ?? []).map((path) => byPath.get(path)!);
+    fields.set(
+      item.path,
+      planNotionFields(item.columns ?? [], rows, warnings, item.name, (name) =>
+        fieldFallbacks.push({ path: item.path, name })
+      )
+    );
+  }
   for (const [path, item] of aliases) byPath.set(path, item);
   const { blocks, references, attachments } = readNotionBlocks({
     document,
@@ -457,6 +480,8 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     images: [...references],
     attachments: [...attachments.values()],
     warnings: [...warnings],
+    fields,
+    fieldFallbacks,
     linkedDatabaseViews,
     linkedDatabaseDifferences,
   };
@@ -476,6 +501,11 @@ export function notionZipPreviewReport(
       source: { path },
       setting: `Embedded table ${table}`,
       message: `Copied the exported table. ${linkedDatabaseMessages[code]}`,
+    })),
+    ...plan.fieldFallbacks.map(({ path, name }) => ({
+      code: 'zip-field-kept-as-text',
+      source: { path },
+      setting: name,
     })),
     ...plan.warnings.map((message) => ({ code: 'zip-warning', message })),
   ];
@@ -551,7 +581,7 @@ export const importNotionPlan = async (
       ),
     ])
   );
-  const columns = new Map<string, string[]>();
+  const columns = new Map<string, ReturnType<typeof planNotionFields>>();
   const mappings = plan.items
     .filter((item) => item.kind === 'database' || item.kind === 'record')
     .map((item) => ({
@@ -585,29 +615,16 @@ export const importNotionPlan = async (
     const nodeId = ids.get(item.path)!;
     const parentId = ids.get(item.parent ?? '') ?? rootId;
     if (item.kind === 'database') {
-      const fields = (item.columns ?? []).map((_, index) =>
-        index === 0 ? 'name' : generateId(IdType.Field)
-      );
-      columns.set(item.path, fields);
-      let previousIndex: string | null = null;
-      const definitions = fields.slice(1).map((id, index) => {
-        previousIndex = generateFractionalIndex(previousIndex, null);
-        return [
-          id,
-          {
-            id,
-            type: 'text' as const,
-            name: item.columns![index + 1] || `Column ${index + 2}`,
-            index: previousIndex,
-          },
-        ] as const;
-      });
+      const planned = plan.fields.get(item.path) ?? [];
+      columns.set(item.path, planned);
       await create(nodeId, {
         type: 'database',
         name: item.name,
         parentId,
         nameField: { name: item.columns?.[0] || 'Name' },
-        fields: Object.fromEntries(definitions),
+        fields: Object.fromEntries(
+          planned.map(({ field }) => [field.id, field])
+        ),
       });
       await create(generateId(IdType.DatabaseView), {
         type: 'database_view',
@@ -621,20 +638,12 @@ export const importNotionPlan = async (
         }),
       });
     } else if (item.kind === 'record') {
-      const fields = columns.get(item.parent!) ?? [];
       await create(nodeId, {
         type: 'record',
         name: item.name,
         parentId,
         databaseId: parentId,
-        fields: Object.fromEntries(
-          fields
-            .slice(1)
-            .map((id, index) => [
-              id,
-              { type: 'text', value: item.values?.[index + 1] ?? '' },
-            ])
-        ),
+        fields: buildNotionRecordFields(columns.get(item.parent!) ?? [], item),
       });
     } else await create(nodeId, { type: 'page', name: item.name, parentId });
     created.add(item.path);
