@@ -422,3 +422,24 @@ it('reads an ordinary sorted table to its actual end', async () => {
     expect(screen.getByText('End of table · 73 rows')).toBeVisible()
   );
 });
+
+it('lets the columns set the width, instead of squeezing them into the page', async () => {
+  fixture.order = Array.from({ length: 100 }, (_, index) => 'record-' + index);
+  fixture.matches = new Set(fixture.order);
+  fixture.defaultRows = undefined;
+  loadRows();
+  const { container } = render(<TableViewBody />);
+  await waitFor(() => expect(rows().length).toBeGreaterThan(0));
+
+  const frame = container.querySelector('.overflow-auto');
+  expect(frame).not.toBeNull();
+  // A cell carries a width of its own, but as a flex item it gives that width
+  // up the moment the row is told to fit the page: every column collapses to a
+  // hairline. The rows sit in a box as wide as the columns, and the frame
+  // scrolls across it.
+  const inner = frame!.firstElementChild as HTMLElement;
+  expect(inner.className).toContain('w-max');
+  expect(inner.className).toContain('min-w-full');
+  // The rows live in that box, not beside it.
+  expect(inner.textContent).toContain('record-0');
+});
