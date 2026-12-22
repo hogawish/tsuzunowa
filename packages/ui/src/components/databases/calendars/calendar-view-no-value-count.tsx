@@ -15,10 +15,8 @@ import {
   ScrollViewport,
   ScrollBar,
 } from '@colanode/ui/components/ui/scroll-area';
-import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
-import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { useLiveQuery } from '@colanode/ui/hooks/use-live-query';
+import { useRecordCounts } from '@colanode/ui/hooks/use-record-counts';
 
 interface CalendarViewNoValueCountProps {
   field: FieldAttributes;
@@ -27,8 +25,6 @@ interface CalendarViewNoValueCountProps {
 export const CalendarViewNoValueCount = ({
   field,
 }: CalendarViewNoValueCountProps) => {
-  const workspace = useWorkspace();
-  const database = useDatabase();
   const view = useDatabaseView();
 
   const filters: DatabaseViewFilterAttributes[] = [
@@ -41,13 +37,7 @@ export const CalendarViewNoValueCount = ({
     },
   ];
 
-  const noValueCountQuery = useLiveQuery({
-    type: 'record.field.value.count',
-    databaseId: database.id,
-    filters: filters,
-    fieldId: field.id,
-    userId: workspace.userId,
-  });
+  const noValueCountQuery = useRecordCounts(field, filters);
 
   const noValueCount = noValueCountQuery.data?.noValueCount ?? 0;
   if (noValueCount === 0) {

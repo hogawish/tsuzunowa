@@ -8,8 +8,8 @@ import {
 } from '@colanode/core';
 import { BoardViewRecordCard } from '@colanode/ui/components/databases/boards/board-view-record-card';
 import { BoardViewRecordCreateCard } from '@colanode/ui/components/databases/boards/board-view-record-create-card';
-import { Button } from '@colanode/ui/components/ui/button';
 import { RecordProvider } from '@colanode/ui/components/records/record-provider';
+import { Button } from '@colanode/ui/components/ui/button';
 import { useBoardView } from '@colanode/ui/contexts/board-view';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
@@ -28,6 +28,7 @@ export const BoardViewColumnRecords = () => {
   );
   const key = JSON.stringify([
     view.id,
+    view.keyword,
     boardView.field.id,
     boardView.columnValue,
     filters,
@@ -55,7 +56,7 @@ const PagedBoardColumn = ({
   // Keep the current page budget when a first drag creates a saved order.
   const loadMore = () =>
     setShown((count) => Math.max(count, shown + rowsPerPage));
-  return order?.length ? (
+  return order?.length && !view.keyword ? (
     <OrderedBoardColumn
       filters={filters}
       shown={shown}
@@ -63,7 +64,12 @@ const PagedBoardColumn = ({
       order={order}
     />
   ) : (
-    <SortedBoardColumn filters={filters} shown={shown} loadMore={loadMore} />
+    <SortedBoardColumn
+      order={order}
+      filters={filters}
+      shown={shown}
+      loadMore={loadMore}
+    />
   );
 };
 
@@ -73,9 +79,14 @@ type BoardPageProps = {
   loadMore: () => void;
 };
 
-const SortedBoardColumn = ({ filters, shown, loadMore }: BoardPageProps) => {
+const SortedBoardColumn = ({
+  filters,
+  shown,
+  loadMore,
+  order,
+}: BoardPageProps & { order?: readonly string[] }) => {
   const view = useDatabaseView();
-  const result = useRecordsQuery(filters, view.sorts, shown);
+  const result = useRecordsQuery(filters, view.sorts, shown, undefined, order);
   return (
     <BoardColumnCards
       filters={filters}
@@ -153,6 +164,7 @@ const BoardColumnCards = ({
           <RecordProvider key={record.id} record={record} role={role}>
             <BoardViewRecordCard
               onReorder={
+                !view.keyword &&
                 database.canEdit &&
                 !database.isLocked &&
                 query.isReady &&

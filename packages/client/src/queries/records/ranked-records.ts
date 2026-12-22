@@ -14,6 +14,8 @@ export type RankedRecordsQueryInput = {
   sorts: DatabaseViewSortAttributes[];
   fields: FieldAttributes[];
   limit: number;
+  keyword?: string;
+  manualOrder?: readonly string[];
 };
 
 declare module '@colanode/client/queries' {

@@ -252,14 +252,14 @@ export async function fetchRankedRecords(
   );
   const exact = sqlExpression(input.predicate);
   const filter = exact ?? necessaryFilter(input.predicate);
-  const ordered = hasNativeOrder(input, fields);
+  const ordered = !input.manualOrder?.length && hasNativeOrder(input, fields);
   const policy =
     chatEnabled === false
       ? sql`AND ${cachedNodeOutsideChat(sql.ref('n.id'))}`
       : sql``;
   const from = sql`FROM ${sql.raw(activityNodesSql)} n
     WHERE n.type = 'record' AND json_extract(n.attributes, '$.databaseId') = ${input.databaseId}
-      AND ${filter} ${policy}`;
+      AND ${filter} ${policy} ${input.keyword ? sql`AND instr(lower(json_extract(n.attributes, '$.name')), lower(${input.keyword})) > 0` : sql``}`;
   if (ordered && exact) {
     const result = await sql<SelectNode>`SELECT n.* ${from}
       ORDER BY ${nativeOrder(input, fields)} LIMIT ${input.limit}`.execute(
@@ -269,7 +269,11 @@ export async function fetchRankedRecords(
   }
 
   return database.transaction().execute(async (trx) => {
-    const compare = buildRecordComparator(input.sorts, fields);
+    const compare = buildRecordComparator(
+      input.sorts,
+      fields,
+      input.manualOrder
+    );
     let prefix: LocalRecordNode[] = [];
     let after: string | undefined;
     let bucketFilter: SqlExpression = sql`1 = 1`;
@@ -277,7 +281,13 @@ export async function fetchRankedRecords(
     const field = primary && fields[primary.fieldId];
     // Before locale-aware secondary sorting, SQL can discard whole later
     // option groups. Keep all rows in the group that intersects the limit.
-    if (exact && primary && field && isOptionSortedFieldType(field.type)) {
+    if (
+      !input.manualOrder?.length &&
+      exact &&
+      primary &&
+      field &&
+      isOptionSortedFieldType(field.type)
+    ) {
       const rank = optionRank(field);
       const direction = primary.direction === 'desc' ? sql`DESC` : sql`ASC`;
       const { rows } = await sql<{

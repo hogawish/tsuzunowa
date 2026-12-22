@@ -15,6 +15,8 @@ interface DatabaseViewContext {
   layout: DatabaseViewLayout;
   fields: ViewField[];
   filters: DatabaseViewFilterAttributes[];
+  keyword?: string;
+  setKeyword?: (value: string) => void;
   sorts: DatabaseViewSortAttributes[];
   groupBy: string | null | undefined;
   boardCardOrder?: Record<string, readonly string[]>;

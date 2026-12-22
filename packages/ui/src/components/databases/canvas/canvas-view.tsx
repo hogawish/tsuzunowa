@@ -22,7 +22,7 @@ export const CanvasView = ({
   const result = useRecordsQuery(view.filters, view.sorts);
   return (
     <>
-      <div className="flex flex-row justify-between border-b">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 border-b">
         <ViewTabs />
         <div className="flex shrink-0 items-center justify-end">
           <ViewSettings />

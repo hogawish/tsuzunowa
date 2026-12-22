@@ -64,7 +64,10 @@ export const DatabaseViews = ({
       }}
     >
       {activeView ? (
-        <View view={activeView} />
+        <View
+          key={JSON.stringify([workspace.userId, database.id, activeView.id])}
+          view={activeView}
+        />
       ) : !databaseViewListQuery.isLoading ? (
         <div className="flex items-center border-b">
           <ViewTabs />

@@ -8,10 +8,9 @@ import {
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { BoardViewColumn } from '@colanode/ui/components/databases/boards/board-view-column';
 import { BoardViewContext } from '@colanode/ui/contexts/board-view';
-import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { useLiveQuery } from '@colanode/ui/hooks/use-live-query';
+import { useRecordCounts } from '@colanode/ui/hooks/use-record-counts';
 
 interface BoardViewColumnsCollaboratorProps {
   field: CollaboratorFieldAttributes;
@@ -20,17 +19,9 @@ interface BoardViewColumnsCollaboratorProps {
 export const BoardViewColumnsCollaborator = ({
   field,
 }: BoardViewColumnsCollaboratorProps) => {
-  const workspace = useWorkspace();
-  const database = useDatabase();
   const view = useDatabaseView();
 
-  const collaboratorCountQuery = useLiveQuery({
-    type: 'record.field.value.count',
-    databaseId: database.id,
-    filters: view.filters,
-    fieldId: field.id,
-    userId: workspace.userId,
-  });
+  const collaboratorCountQuery = useRecordCounts(field, view.filters);
 
   if (collaboratorCountQuery.isPending) {
     return null;

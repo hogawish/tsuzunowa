@@ -1,7 +1,8 @@
-import { render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
+import { DatabaseViewContext } from '@colanode/ui/contexts/database-view';
 
 vi.mock('@colanode/ui/contexts/database', () => ({
   useDatabase: () => ({ canEdit: false, isLocked: true }),
@@ -33,4 +34,51 @@ it('keeps every tab name on one line and sends the overflow through the row', ()
   const tab = screen.getByText('Imported view 7').closest('div')!;
   expect(tab.className).toContain('shrink-0');
   expect(tab.className).toContain('whitespace-nowrap');
+});
+
+it('keeps read-only name search outside scrolling tabs, debounces IME and clears immediately', () => {
+  vi.useFakeTimers();
+  try {
+    const setKeyword = vi.fn();
+    const { container } = render(
+      <DatabaseViewContext.Provider
+        value={
+          { setKeyword } as unknown as React.ContextType<
+            typeof DatabaseViewContext
+          >
+        }
+      >
+        <ViewTabs />
+      </DatabaseViewContext.Provider>
+    );
+    const input = screen.getByRole('searchbox', {
+      name: 'Search records by name',
+    });
+    expect(container.querySelector('.database-view-tabs')).not.toContainElement(
+      input
+    );
+    setKeyword.mockClear();
+    fireEvent.compositionStart(input);
+    fireEvent.change(input, { target: { value: '企' } });
+    act(() => vi.advanceTimersByTime(500));
+    expect(setKeyword).not.toHaveBeenCalled();
+    fireEvent.compositionEnd(input);
+    fireEvent.change(input, { target: { value: ' 企画 ' } });
+    act(() => vi.advanceTimersByTime(249));
+    expect(setKeyword).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(1));
+    expect(setKeyword).toHaveBeenCalledExactlyOnceWith('企画');
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Clear record search' })
+    );
+    expect(input).toHaveFocus();
+    expect(setKeyword).toHaveBeenLastCalledWith('');
+    fireEvent.change(input, { target: { value: 'draft' } });
+    fireEvent.keyDown(input, { key: 'Escape' });
+    act(() => vi.advanceTimersByTime(500));
+    expect(input).toHaveValue('');
+    expect(setKeyword).not.toHaveBeenCalledWith('draft');
+  } finally {
+    vi.useRealTimers();
+  }
 });

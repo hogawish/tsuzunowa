@@ -7,6 +7,7 @@ import { expect, it } from 'vitest';
 import type { FieldAttributes } from '@colanode/core';
 
 import type { WorkspaceDatabaseSchema } from '../src/databases/workspace';
+import { RecordFieldValueCountQueryHandler } from '../src/handlers/queries/records/record-field-value-count';
 import { mapNode } from '../src/lib/mappers';
 import { fetchRankedRecords } from '../src/lib/ranked-records';
 import { buildRecordComparator } from '../src/lib/record-sorting';
@@ -336,6 +337,82 @@ it('keeps Unicode pattern matching exact in bounded worker batches', async () =>
       ids(expected.slice(0, 41))
     );
     expect(f.readSizes.every((size) => size <= 256)).toBe(true);
+  } finally {
+    await f.database.destroy();
+  }
+});
+
+it('searches all local names before limiting, including saved order and OR filters', async () => {
+  const f = fixture(12035);
+  try {
+    const search = (
+      keyword: string,
+      limit = 11,
+      extra: Partial<RankedRecordsQueryInput> = {}
+    ) =>
+      fetchRankedRecords(
+        f.database,
+        { ...request([], limit), keyword, ...extra },
+        true
+      );
+    const matches = f.source.filter(
+      (row) => row.type === 'record' && row.name?.includes('alpha')
+    );
+    for (const limit of [11, 21, 41]) {
+      expect(ids(await search('LPHa', limit))).toEqual(
+        ids(matches.slice(0, limit))
+      );
+    }
+    expect(f.readSizes).toEqual([11, 21, 41]);
+    expect(ids(await search('あ row-012034'))).toEqual(['row-012034']);
+    expect(await search('Other')).toEqual([]);
+    expect(await search('%_')).toEqual([]);
+    const manualOrder = ['row-012034', 'row-000004'];
+    expect(ids(await search('あ', 2, { manualOrder }))).toEqual(manualOrder);
+    const predicate = fn(
+      'or',
+      fn('eq', ref('id'), val('row-012034')),
+      fn('eq', ref('id'), val('row-000001'))
+    );
+    expect(ids(await search('あ', 11, { predicate }))).toEqual(['row-012034']);
+  } finally {
+    await f.database.destroy();
+  }
+}, 30000);
+
+it('keeps board counts scoped to the same database, record allowlist and literal name', async () => {
+  const f = fixture(200);
+  try {
+    f.sqlite
+      .prepare(
+        "INSERT INTO nodes(id,type,parent_id,attributes) VALUES('db','database','space',?)"
+      )
+      .run(JSON.stringify({ type: 'database', fields: { status: fields[0] } }));
+    const handler = new RecordFieldValueCountQueryHandler({
+      getWorkspace: () => ({
+        database: f.database,
+        chatEnabled: true,
+        userId: 'user',
+      }),
+    } as unknown as ConstructorParameters<
+      typeof RecordFieldValueCountQueryHandler
+    >[0]);
+    const count = (keyword: string) =>
+      handler.handleQuery({
+        type: 'record.field.value.count',
+        userId: 'user',
+        databaseId: 'db',
+        filters: [],
+        fieldId: 'status',
+        recordIds: ['row-000001', 'row-000007', 'row-000000', 'other'],
+        keyword,
+      });
+    expect((await count('ALPH')).values).toEqual([
+      { value: "x'quote", count: 1 },
+      { value: 'z', count: 1 },
+    ]);
+    expect((await count('Other')).values).toEqual([]);
+    expect((await count('%')).values).toEqual([]);
   } finally {
     await f.database.destroy();
   }

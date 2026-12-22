@@ -1,6 +1,7 @@
 import { RawBuilder, sql } from 'kysely';
 
 import { WorkspaceQueryHandlerBase } from '@colanode/client/handlers/queries/workspace-query-handler-base';
+import { cachedNodeOutsideChat } from '@colanode/client/lib/chat-policy';
 import { mapNode } from '@colanode/client/lib/mappers';
 import { buildFiltersQuery } from '@colanode/client/lib/records';
 import { ChangeCheckResult, QueryHandler } from '@colanode/client/lib/types';
@@ -122,12 +123,17 @@ export class RecordFieldValueCountQueryHandler
       };
     }
 
-    const filterQuery = buildFiltersQuery(
+    const saved = buildFiltersQuery(
       input.filters,
       database.fields,
       workspace.userId
     );
 
+    const filterQuery = sql`${saved}
+ AND json_extract(n.attributes, '$.databaseId') = ${input.databaseId}
+ ${input.recordIds ? sql`AND n.id IN (SELECT value FROM json_each(${JSON.stringify(input.recordIds)}))` : sql``}
+ ${input.keyword ? sql`AND instr(lower(json_extract(n.attributes, '$.name')), lower(${input.keyword})) > 0` : sql``}
+ ${workspace.chatEnabled === false ? sql`AND ${cachedNodeOutsideChat(sql.ref('n.id'))}` : sql``}`;
     const query = this.buildQuery(input.databaseId, field, filterQuery).compile(
       workspace.database
     );
