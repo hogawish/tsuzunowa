@@ -135,6 +135,20 @@ class SqliteWasmDriver implements Driver {
 
     mark?.('open-start');
     this.database = new pool.OpfsSAHPoolDb(this.options.path);
+    // A first sync applies one node per write transaction, and with the
+    // default settings each of those transactions creates a rollback journal
+    // file in the OPFS pool, writes it, flushes it, and deletes it again.
+    // Measured against a seeded workspace that journal work, not the data,
+    // is where the initial sync spends its time. Desktop avoids it with WAL,
+    // which this VFS cannot offer, so do the two things WAL would have done:
+    // keep one journal file and reuse it instead of creating and deleting it
+    // per transaction, and stop flushing it to storage on every commit.
+    // The journal still exists on disk, so a killed worker or a closed tab
+    // still rolls back cleanly. Only an OS crash or a power cut can leave the
+    // database inconsistent, and this database is a replica the client
+    // refetches from the server when it is lost.
+    this.database.exec('PRAGMA journal_mode = PERSIST;');
+    this.database.exec('PRAGMA synchronous = OFF;');
     mark?.('open-ready');
     this.connection = new SqliteConnection(this.database);
   }
