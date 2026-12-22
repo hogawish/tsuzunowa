@@ -7,6 +7,7 @@ import {
   readBodySnapshot,
 } from '@colanode/server/lib/body-reads';
 import { searchBodies } from '@colanode/server/lib/body-search';
+import { searchSource } from '@colanode/server/lib/source-search';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,30}$/);
 const workspaceParams = z.object({ workspaceId: id });
@@ -163,5 +164,31 @@ export const bodyRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
     }
   );
 
+  instance.post(
+    '/source-search',
+    {
+      bodyLimit: 4096,
+      schema: {
+        params: workspaceParams,
+        body: z.object({
+          url: z.string().max(2048),
+          after: z
+            .string()
+            .regex(/^[a-z0-9]{28}$/)
+            .optional(),
+        }),
+      },
+    },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const result = await searchSource(request.workspace, request.body);
+      if (!result)
+        return reply.code(400).send({
+          code: ApiErrorCode.ValidationError,
+          message: 'Enter a valid Notion page or database URL.',
+        });
+      return result;
+    }
+  );
   done();
 };

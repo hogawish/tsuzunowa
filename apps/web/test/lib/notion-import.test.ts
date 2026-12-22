@@ -22,6 +22,53 @@ const archive = (files: Record<string, string | Uint8Array>) =>
     )
   );
 
+it('stores canonical origins only for verified filename IDs, never synthetic rows', async () => {
+  const a = 'a'.repeat(32),
+    b = 'b'.repeat(32),
+    c = 'c'.repeat(32);
+  const plan = previewNotionZip(
+    archive({
+      [`Home ${a}.html`]: '<p>Home</p>',
+      [`Home ${a}/Tasks ${b}_all.csv`]:
+        'Name,Status\nFirst,Ready\nSecond,Ready\n',
+      [`Home ${a}/Tasks ${b}_all/First ${c}.md`]: '# First\n\nBody',
+    })
+  );
+  const inputs: Record<string, unknown>[] = [];
+  vi.stubGlobal('colanode', {
+    executeMutation: vi.fn(async (input: Record<string, unknown>) => {
+      inputs.push(input);
+      return { success: true, output: {} };
+    }),
+  });
+  await importNotionPlan(plan, {
+    parentId: 'parent',
+    workspaceId: 'ws',
+    userId: 'user',
+  });
+  const attrs = inputs
+    .filter((i) => i.type === 'node.create')
+    .map(
+      (i) => i.attributes as { name: string; metadata?: Record<string, string> }
+    );
+  expect(attrs.find((a) => a.name === 'Home')?.metadata).toEqual({
+    'notion.id': a,
+    'notion.url': 'https://www.notion.so/' + a,
+  });
+  expect(attrs.find((a) => a.metadata?.['notion.id'] === b)?.metadata).toEqual({
+    'notion.id': b,
+    'notion.url': 'https://www.notion.so/' + b,
+  });
+  expect(attrs.find((a) => a.name === 'First')?.metadata).toEqual({
+    'notion.id': c,
+    'notion.url': 'https://www.notion.so/' + c,
+  });
+  expect(attrs.find((a) => a.name === 'Second')?.metadata).toBeUndefined();
+  expect(
+    attrs.find((a) => a.name === 'Notion import')?.metadata
+  ).toBeUndefined();
+});
+
 it('imports directly into the selected parent while preserving nested records and links', async () => {
   const plan = previewNotionZip(
     archive({

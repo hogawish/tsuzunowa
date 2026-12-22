@@ -18,6 +18,7 @@ export default defineConfig({
     globalSetup: [],
     setupFiles: [],
     include: [
+      'test/unit/source-search.test.ts',
       'test/unit/notion-migration.test.ts',
       'test/unit/notion-read-controls.test.ts',
       'test/unit/node-create-timing.test.ts',

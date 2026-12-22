@@ -11,6 +11,7 @@ import type { SharedDatabase, SharedPage } from '@colanode/client/mutations';
 import type { LocalNode } from '@colanode/client/types';
 import { Database } from '@colanode/ui/components/databases/database';
 import { DatabaseViews } from '@colanode/ui/components/databases/database-views';
+import { SharedRecordDialog } from '@colanode/ui/components/databases/shared-record-dialog';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { PageLinkContent } from '@colanode/ui/components/pages/page-link-content';
 import { Button } from '@colanode/ui/components/ui/button';
@@ -200,6 +201,7 @@ const SharedDatabaseContent = ({
   instanceId?: string;
 }) => {
   const workspace = useWorkspace();
+  const recordId = new URLSearchParams(window.location.search).get('record');
   const nodes = useMemo(
     () =>
       createCollection(
@@ -240,6 +242,16 @@ const SharedDatabaseContent = ({
           instanceId={instanceId}
           initialViewId={data.initialViewId}
         />
+        {recordId && (
+          <SharedRecordDialog
+            key={recordId}
+            recordId={recordId}
+            initialOpen
+            className="sr-only"
+          >
+            Open linked record
+          </SharedRecordDialog>
+        )}
       </Database>
     </WorkspaceContext.Provider>
   );

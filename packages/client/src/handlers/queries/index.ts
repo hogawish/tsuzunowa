@@ -27,6 +27,7 @@ import {
 } from './documents/document-presence';
 import { DocumentStateGetQueryHandler } from './documents/document-state-get';
 import { DocumentUpdatesListQueryHandler } from './documents/document-update-list';
+import { SourceSearchHandler } from './documents/source-search';
 import { EmojiCategoryListQueryHandler } from './emojis/emoji-category-list';
 import { EmojiGetQueryHandler } from './emojis/emoji-get';
 import { EmojiGetBySkinIdQueryHandler } from './emojis/emoji-get-by-skin-id';
@@ -107,6 +108,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'workspace.connection': new ConnectionQueryHandler(app),
     'document.presence': new DocumentPresenceQueryHandler(app),
     'body.search': new BodySearchQueryHandler(app),
+    'source.search': new SourceSearchHandler(app),
     'document.history': new DocumentHistoryQueryHandler(app),
     'document.state.get': new DocumentStateGetQueryHandler(app),
     'document.outbox.get': new DocumentOutboxGetQueryHandler(app),

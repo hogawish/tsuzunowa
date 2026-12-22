@@ -586,7 +586,9 @@ export const importNotionPlan = async (
     .filter((item) => item.kind === 'database' || item.kind === 'record')
     .map((item) => ({
       key: item.path,
-      sourceId: notionId(stem(item.path).replace(/_all$/i, '')) ?? null,
+      sourceId: item.path.includes('#')
+        ? null
+        : (notionId(stem(item.path).replace(/_all$/i, '')) ?? null),
       destinationId: ids.get(item.path)!,
       sourcePath: item.path,
       kind: item.kind as 'database' | 'record',
@@ -614,12 +616,22 @@ export const importNotionPlan = async (
     const item = pending.splice(index, 1)[0]!;
     const nodeId = ids.get(item.path)!;
     const parentId = ids.get(item.parent ?? '') ?? rootId;
+    const sourceId = item.path.includes('#')
+      ? null
+      : notionId(stem(item.path).replace(/_all$/i, ''));
+    const metadata = sourceId
+      ? {
+          'notion.id': sourceId,
+          'notion.url': 'https://www.notion.so/' + sourceId,
+        }
+      : undefined;
     if (item.kind === 'database') {
       const planned = plan.fields.get(item.path) ?? [];
       columns.set(item.path, planned);
       await create(nodeId, {
         type: 'database',
         name: item.name,
+        ...(metadata ? { metadata } : {}),
         parentId,
         nameField: { name: item.columns?.[0] || 'Name' },
         fields: Object.fromEntries(
@@ -641,11 +653,18 @@ export const importNotionPlan = async (
       await create(nodeId, {
         type: 'record',
         name: item.name,
+        ...(metadata ? { metadata } : {}),
         parentId,
         databaseId: parentId,
         fields: buildNotionRecordFields(columns.get(item.parent!) ?? [], item),
       });
-    } else await create(nodeId, { type: 'page', name: item.name, parentId });
+    } else
+      await create(nodeId, {
+        type: 'page',
+        name: item.name,
+        parentId,
+        ...(metadata ? { metadata } : {}),
+      });
     created.add(item.path);
   }
   for (const databaseId of new Set(mappings.map((item) => item.databaseId))) {

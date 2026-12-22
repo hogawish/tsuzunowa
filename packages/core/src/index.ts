@@ -42,6 +42,7 @@ export * from './types/mentions';
 export * from './types/avatars';
 export * from './types/build';
 export * from './lib/servers';
+export * from './lib/notion-source-url';
 export * from './types/auth';
 export * from './types/page-export';
 export * from './types/notion-migration';
