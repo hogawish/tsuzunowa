@@ -29,7 +29,7 @@ const app = buildTestApp();
 beforeAll(() => app.ready());
 afterAll(() => app.close());
 
-async function fixture() {
+async function fixture(ownInline = false) {
   const account = await createAccount();
   const workspace = await createWorkspace({ createdBy: account.id });
   const user = await createUser({
@@ -91,15 +91,16 @@ async function fixture() {
     name: 'Tasks',
     fields: {},
   });
-  const view = (name: string, index: string) =>
+  const view = (name: string, index: string, inline = false) =>
     node(IdType.DatabaseView, {
       type: 'database_view',
       parentId: databaseId,
       layout: 'table',
       name,
       index,
+      ...(inline && { inline: true }),
     });
-  const ownView = await view('Imported table', 'a0');
+  const ownView = await view('Imported table', 'a0', ownInline);
   const embeddedView = await view('Imported view 1', 'a1');
   const otherEmbeddedView = await view('Imported view 2', 'a2');
   const pageId = await node(IdType.Page, {
@@ -147,6 +148,7 @@ async function fixture() {
   return {
     ...scope,
     preview,
+    send,
     apply,
     saved,
     candidate,
@@ -227,6 +229,80 @@ describe('Marking the views that exist for a page embed', () => {
       { viewId: f.embeddedView, reason: 'made-by-somebody-else' },
     ]);
     expect((await f.saved(f.embeddedView)).stored.inline).toBeUndefined();
+  });
+
+  it('does not use a source page from a private Space the caller cannot read', async () => {
+    const f = await fixture();
+    const other = await createAccount();
+    const otherUser = await createUser({
+      account: other,
+      workspaceId: f.workspaceId,
+      role: 'collaborator',
+    });
+    const scope = { workspaceId: f.workspaceId, userId: otherUser.id };
+    const privateRoot = await createSpaceNode(scope);
+    const pageId = generateId(IdType.Page);
+    expect(
+      await createNode({
+        ...scope,
+        nodeId: pageId,
+        rootId: privateRoot,
+        attributes: {
+          type: 'page',
+          parentId: privateRoot,
+          name: 'Private source',
+        },
+      })
+    ).toBe(true);
+    const block = { ...f.blocks[0]!, parentId: pageId };
+    await createDocument({
+      ...scope,
+      nodeId: pageId,
+      content: { type: 'rich_text', blocks: { [block.id]: block } },
+    });
+    const candidate = {
+      kind: 'inline-views',
+      views: [
+        {
+          pageId,
+          blockId: block.id,
+          viewId: f.embeddedView,
+          databaseId: f.databaseId,
+        },
+      ],
+    };
+    const response = await f.send('preview', candidate);
+    expect(response.statusCode).toBe(403);
+    expect((await f.saved(f.embeddedView)).stored.inline).toBeUndefined();
+  });
+
+  it('requires a fresh preview when the source document revision changes', async () => {
+    const f = await fixture();
+    const candidate = f.candidate(f.embeddedView);
+    const preview = await f.preview(candidate);
+    expect(preview.status).toBe('ready');
+    await sql`update documents set revision = revision + 1 where id = ${f.pageId}`.execute(
+      database
+    );
+    const response = await f.send('apply', {
+      candidate,
+      approval: preview.approval,
+    });
+    expect(response.statusCode).toBe(409);
+    expect((await f.saved(f.embeddedView)).stored.inline).toBeUndefined();
+  });
+
+  it('keeps an ordinary database tab when a batch would hide all remaining tabs', async () => {
+    const f = await fixture(true);
+    const candidate = f.candidate(f.embeddedView, f.otherEmbeddedView);
+    const preview = await f.preview(candidate);
+    expect(preview.status).toBe('blocked');
+    expect(preview.details).toMatchObject({
+      refusedByReason: { 'last-database-view': 2 },
+      marked: 0,
+    });
+    expect((await f.saved(f.embeddedView)).stored.inline).toBeUndefined();
+    expect((await f.saved(f.otherEmbeddedView)).stored.inline).toBeUndefined();
   });
 
   it('marks nothing in a batch that holds one view it cannot verify', async () => {
