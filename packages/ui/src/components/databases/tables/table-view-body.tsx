@@ -310,56 +310,63 @@ const SelectableTableBody = ({
         />
       )}
       <div className="mt-2 w-full min-w-full max-w-full overflow-auto pr-5">
-        <TableViewHeader
-          showDragHandle={!!onReorder}
-          selection={
-            <Checkbox
-              aria-label="Select loaded rows"
-              checked={
-                records.length > 0 && selectedRecords.length === records.length
-                  ? true
-                  : selectedRecords.length > 0
-                    ? 'indeterminate'
-                    : false
-              }
-              disabled={records.length === 0}
-              onCheckedChange={(checked) =>
-                setSelected(
-                  checked
-                    ? new Set(records.map((record) => record.id))
-                    : new Set()
-                )
-              }
-            />
-          }
-        />
-        <div className="border-t">
-          {isError ? (
-            <p role="alert" className="p-4 text-sm text-muted-foreground">
-              Could not load records.
-            </p>
-          ) : !isReady || isFetchingNextPage ? (
-            <p role="status" className="p-4 text-sm text-muted-foreground">
-              Loading records…
-            </p>
-          ) : records.length === 0 && hasNextPage ? (
-            <p role="status" className="p-4 text-sm text-muted-foreground">
-              No matching records in this part. Load more to continue.
-            </p>
-          ) : records.length === 0 ? (
-            <TableViewEmptyPlaceholder />
-          ) : null}
-          {records.map((record, index) => (
-            <TableViewRow
-              key={record.id}
-              index={index}
-              record={record}
-              onReorder={onReorder}
-              selectedIds={selected.has(record.id) ? selectedIds : undefined}
-            />
-          ))}
+        {/* The columns decide how wide the table is. Inside the frame the
+            rows have to keep that width rather than be squeezed into it: a
+            cell carries a width of its own, but as a flex item it gives that
+            width up the moment the row is told to fit the page. */}
+        <div className="w-max min-w-full">
+          <TableViewHeader
+            showDragHandle={!!onReorder}
+            selection={
+              <Checkbox
+                aria-label="Select loaded rows"
+                checked={
+                  records.length > 0 &&
+                  selectedRecords.length === records.length
+                    ? true
+                    : selectedRecords.length > 0
+                      ? 'indeterminate'
+                      : false
+                }
+                disabled={records.length === 0}
+                onCheckedChange={(checked) =>
+                  setSelected(
+                    checked
+                      ? new Set(records.map((record) => record.id))
+                      : new Set()
+                  )
+                }
+              />
+            }
+          />
+          <div className="border-t">
+            {isError ? (
+              <p role="alert" className="p-4 text-sm text-muted-foreground">
+                Could not load records.
+              </p>
+            ) : !isReady || isFetchingNextPage ? (
+              <p role="status" className="p-4 text-sm text-muted-foreground">
+                Loading records…
+              </p>
+            ) : records.length === 0 && hasNextPage ? (
+              <p role="status" className="p-4 text-sm text-muted-foreground">
+                No matching records in this part. Load more to continue.
+              </p>
+            ) : records.length === 0 ? (
+              <TableViewEmptyPlaceholder />
+            ) : null}
+            {records.map((record, index) => (
+              <TableViewRow
+                key={record.id}
+                index={index}
+                record={record}
+                onReorder={onReorder}
+                selectedIds={selected.has(record.id) ? selectedIds : undefined}
+              />
+            ))}
+          </div>
+          <TableViewRecordCreateRow />
         </div>
-        <TableViewRecordCreateRow />
       </div>
       {/* Reading further is always a choice made here. The table reads the
           page it was asked for and then holds still. */}
