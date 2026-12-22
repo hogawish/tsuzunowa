@@ -30,7 +30,7 @@ export function createDatabaseConverter(generateNKeysBetween) {
       pink: 'pink',
       purple: 'purple',
       gray: 'gray',
-      brown: 'orange',
+      brown: 'brown',
       orange: 'orange',
       yellow: 'yellow',
       green: 'green',
@@ -555,11 +555,6 @@ export function createDatabaseConverter(generateNKeysBetween) {
           options.map((option, order) => {
             const optionId = stableId('so', fieldId, option.id);
             field.optionIds.set(option.id, optionId);
-            if (option.color === 'brown')
-              note(
-                'database-field-format',
-                source.name + ' (brown option color)'
-              );
             return {
               id: optionId,
               name: option.name,

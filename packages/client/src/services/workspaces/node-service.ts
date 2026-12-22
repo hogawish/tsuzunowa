@@ -124,12 +124,21 @@ export class NodeService {
    * Asks the server for the states of the given nodes and keeps what comes
    * back. An id the server does not answer for is left out: the node is gone,
    * or this user may not read it.
+   *
+   * `inBackground` is for the readahead, which stores a whole page at once
+   * while someone may be waiting on a query. A caller that needs the state
+   * to carry on with a read leaves it off, so it is not made to wait for
+   * turns it has no use for.
    */
   public async fetchNodeStates(
-    nodeIds: string[]
+    nodeIds: string[],
+    inBackground = false
   ): Promise<Map<string, SelectNodeState>> {
     const result = new Map<string, SelectNodeState>();
     const ids = [...new Set(nodeIds)];
+    const scheduler = inBackground
+      ? this.workspace.account.app.syncScheduler
+      : undefined;
 
     for (let index = 0; index < ids.length; index += nodeStatesPageSize) {
       const batch = ids.slice(index, index + nodeStatesPageSize);
@@ -154,6 +163,12 @@ export class NodeService {
           .execute();
 
         result.set(row.id, row);
+
+        // Decoding and storing a state is synchronous work, so a page of
+        // them would otherwise run as one uninterrupted turn and keep the
+        // worker from reading any query message until the page is done.
+        const turn = scheduler?.afterUpdate();
+        if (turn) await turn;
       }
     }
 
@@ -186,7 +201,10 @@ export class NodeService {
         return;
       }
 
-      await this.fetchNodeStates(missing.map((row) => row.id));
+      await this.fetchNodeStates(
+        missing.map((row) => row.id),
+        true
+      );
     } catch (error) {
       debug(`Failed to prepare node states: ${error}`);
     }

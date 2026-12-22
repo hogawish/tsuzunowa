@@ -84,6 +84,30 @@ export const notionRepairFollowupInputSchema = z.discriminatedUnion('kind', [
           : !value.multiSelectFormat,
       'Specify the format for a multi-select column.'
     ),
+  // A view made for a table embedded in a page is marked inline, so the
+  // database it reads does not offer it as a tab to everyone. Views
+  // imported before the mark existed carry none. Each entry names the
+  // block that shows the view, so the server can see for itself that the
+  // view belongs to that block and not to the database's own tabs.
+  z.strictObject({
+    kind: z.literal('inline-views'),
+    views: z
+      .array(
+        z.strictObject({
+          pageId: id,
+          blockId: id,
+          viewId: id,
+          databaseId: id,
+        })
+      )
+      .min(1)
+      .max(200)
+      .refine(
+        (views) =>
+          new Set(views.map((view) => view.viewId)).size === views.length,
+        'Mark each view once.'
+      ),
+  }),
 ]);
 export const notionRepairFollowupApplySchema = z.strictObject({
   candidate: notionRepairFollowupInputSchema,

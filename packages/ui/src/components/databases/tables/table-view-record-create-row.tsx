@@ -14,7 +14,7 @@ export const TableViewRecordCreateRow = () => {
   return (
     <button
       type="button"
-      className="animate-fade-in flex h-8 w-full cursor-pointer flex-row items-center gap-1 border-b pl-2 text-muted-foreground hover:bg-accent"
+      className="database-table-add-row animate-fade-in flex h-8 w-full cursor-pointer flex-row items-center gap-1 border-b pl-2 text-muted-foreground hover:bg-accent"
       onClick={() => view.createRecord()}
     >
       <Plus className="size-4" />

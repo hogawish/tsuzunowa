@@ -341,6 +341,13 @@ async function main() {
             );
           }
         }
+        if (found.candidate.kind === 'inline-views') {
+          assert.equal(
+            readback.details.alreadyMarked,
+            found.candidate.views.length,
+            'Not every selected view carries the mark.'
+          );
+        }
         // Use the post-commit state in the report and omit full body copies.
         const {
           sourceBody: _,
