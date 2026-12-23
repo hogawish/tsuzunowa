@@ -1,5 +1,5 @@
 import { Check, Laptop, Moon, Sun } from 'lucide-react';
-import { type CSSProperties, useRef } from 'react';
+import { type CSSProperties, useId, useRef } from 'react';
 import { toast } from 'sonner';
 
 import { ThemeColor, ThemeMode } from '@colanode/client/types';
@@ -253,28 +253,35 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
 // waits for the worker: a busy worker used to hold this select for as long as
 // it took to answer, and the font only changed when it did.
 const AppearanceFontOptions = ({ accountId }: { accountId: string }) => {
+  const descriptionId = useId();
   const [saved, setFont] = useMetadata<AppearanceFont>(
     accountId,
     APPEARANCE_FONT_KEY
   );
+  const font = resolveAppearanceFont(saved);
   return (
     <div className="max-w-2xl space-y-2">
       <label className="block text-sm font-medium">
         Font
         <select
           className="mt-2 block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
-          value={resolveAppearanceFont(saved)}
+          aria-describedby={descriptionId}
+          value={font}
           onChange={(event) => {
             setFont(resolveAppearanceFont(event.target.value));
           }}
         >
-          <option value="introduction">Introduction page (default)</option>
-          <option value="system">System (original)</option>
+          <option value="introduction">
+            Noto Serif JP &amp; Fraunces (default)
+          </option>
+          <option value="system">Device sans-serif</option>
         </select>
       </label>
-      <p className="text-sm text-muted-foreground">
-        Choose the introduction page’s serif fonts or the original system font
-        for this account on this device.
+      <p id={descriptionId} className="text-sm text-muted-foreground">
+        {font === 'system'
+          ? 'Use your device’s default sans-serif font.'
+          : 'Use Noto Serif JP for body text and Japanese headings, and Fraunces for Latin headings.'}{' '}
+        This choice applies to this account on this device.
       </p>
     </div>
   );

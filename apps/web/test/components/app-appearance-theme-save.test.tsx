@@ -136,17 +136,31 @@ it('defaults to the introduction font and applies a new font without waiting for
   // A worker that never answers. The font must still change.
   state.execute.mockReset().mockImplementation(() => new Promise(() => {}));
   Object.assign(window, { colanode: { executeMutation: state.execute } });
-  render(<AppAppearanceContainer />);
-  const font = screen.getByRole('combobox', { name: 'Font' });
+  let view = render(<AppAppearanceContainer />);
+  const control = () => screen.getByRole('combobox', { name: 'Font' });
+  const serif = 'Noto Serif JP & Fraunces (default)';
+  expect(control()).toHaveDisplayValue(serif);
+  expect(control()).toHaveAccessibleDescription(
+    /Noto Serif JP for body text and Japanese headings, and Fraunces for Latin headings/
+  );
+  const font = control();
   expect(font).toHaveValue('introduction');
   expect(state.setFont).not.toHaveBeenCalled();
   for (const value of ['system', 'introduction']) {
     act(() => {
-      fireEvent.change(font, { target: { value } });
+      fireEvent.change(control(), { target: { value } });
     });
     expect(state.setFont).toHaveBeenLastCalledWith(value);
-    expect(font).toHaveValue(value);
-    expect(font).toBeEnabled();
+    const label = value === 'system' ? 'Device sans-serif' : serif;
+    expect(control()).toHaveDisplayValue(label);
+    expect(control()).toBeEnabled();
+    view.unmount();
+    view = render(<AppAppearanceContainer />);
+    expect(control()).toHaveValue(value);
+    expect(control()).toHaveDisplayValue(label);
+    expect(control()).toHaveAccessibleDescription(
+      value === 'system' ? /device’s default sans-serif font/ : /Fraunces/
+    );
     expect(screen.getByRole('button', { name: /^Classic/ })).toHaveAttribute(
       'aria-pressed',
       'true'
