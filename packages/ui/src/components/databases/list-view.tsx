@@ -38,12 +38,12 @@ export const ListView = () => {
       </div>
       <ViewSearchBar />
       {query.isError && (
-        <p role="alert" className="p-3">
+        <p role="alert" data-export-database-error className="p-3">
           Could not load records.
         </p>
       )}
-      {!query.isReady && (
-        <p role="status" className="p-3">
+      {!query.isError && !query.isReady && (
+        <p role="status" data-export-file-loading className="p-3">
           Loading records…
         </p>
       )}

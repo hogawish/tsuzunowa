@@ -110,5 +110,12 @@ export function useRecordCounts(
       noValueCount,
     };
   }, [database.shared, local.data, keyword, field.id, field.type]);
-  return database.shared ? { data, isPending: !local.isReady } : remote;
+  return database.shared
+    ? {
+        data,
+        isPending: !local.isReady,
+        isError: local.isError,
+        isFetching: false,
+      }
+    : remote;
 }

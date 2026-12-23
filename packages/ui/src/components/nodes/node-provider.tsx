@@ -46,7 +46,22 @@ type NodeProviderProps = {
   nodeId: string;
   children: ReactNode;
   fallback?: ReactNode;
+  /** Shown while the node is being read. Nothing is, if left out. */
+  loading?: ReactNode;
+  readError?: ReactNode;
 };
+
+// Subscribe only for missing embeds. A resolved permission denial goes
+// straight to the fallback, even while another root is still syncing.
+const MissingEmbed = ({
+  userId,
+  loading,
+  fallback,
+}: {
+  userId: string;
+  loading: ReactNode;
+  fallback: ReactNode;
+}) => (useRootsSyncing(userId) ? loading : fallback);
 
 const MissingNodeStatus = ({ userId }: { userId: string }) => {
   const syncing = useRootsSyncing(userId);
@@ -105,6 +120,8 @@ const NodeLookup = ({
   nodeId,
   children,
   fallback,
+  loading,
+  readError,
   ancestor,
 }: NodeProviderProps & { ancestor: NodeContextValue | null }) => {
   const workspace = useWorkspace();
@@ -141,11 +158,21 @@ const NodeLookup = ({
     );
   }
 
+  if (nodeQuery.isError && readError !== undefined) return readError;
+
   if (nodeQuery.isLoading) {
-    return null;
+    return loading ?? null;
   }
 
   if (!node) {
+    if (loading !== undefined && fallback !== undefined)
+      return (
+        <MissingEmbed
+          userId={workspace.userId}
+          loading={loading}
+          fallback={fallback}
+        />
+      );
     return fallback ?? <MissingNodeStatus userId={workspace.userId} />;
   }
 
@@ -178,7 +205,12 @@ const NodeLookup = ({
     }
 
     return (
-      <NodeProvider nodeId={node.parentId} fallback={fallback}>
+      <NodeProvider
+        nodeId={node.parentId}
+        fallback={fallback}
+        loading={loading}
+        readError={readError}
+      >
         <NodeContext.Consumer>{renderNode}</NodeContext.Consumer>
       </NodeProvider>
     );

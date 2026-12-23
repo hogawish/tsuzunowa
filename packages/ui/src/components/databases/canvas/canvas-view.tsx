@@ -31,9 +31,13 @@ export const CanvasView = ({
       </div>
       <ViewSearchBar />
       {result.isError ? (
-        <p role="alert">Could not load records.</p>
+        <p role="alert" data-export-database-error>
+          Could not load records.
+        </p>
       ) : !result.isReady ? (
-        <p role="status">Loading records…</p>
+        <p role="status" data-export-file-loading>
+          Loading records…
+        </p>
       ) : (
         <CanvasSurface
           key={viewNode.id}

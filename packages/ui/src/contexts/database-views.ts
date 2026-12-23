@@ -7,6 +7,8 @@ interface DatabaseViewsContext {
   activeViewId: string;
   onActiveViewChange: (viewId: string) => void;
   inline: boolean;
+  /** The view on show is known, but the other tabs are still being read. */
+  isLoading?: boolean;
 }
 
 export const DatabaseViewsContext = createContext<DatabaseViewsContext>(

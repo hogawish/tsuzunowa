@@ -2,6 +2,7 @@ import { CircleDashed } from 'lucide-react';
 
 import { DatabaseViewFilterAttributes, FieldAttributes } from '@colanode/core';
 import { CalendarViewNoValueList } from '@colanode/ui/components/databases/calendars/calendar-view-no-value-list';
+import { DatabaseExportStatus } from '@colanode/ui/components/databases/database-export-status';
 import {
   Dialog,
   DialogTrigger,
@@ -41,11 +42,12 @@ export const CalendarViewNoValueCount = ({
 
   const noValueCount = noValueCountQuery.data?.noValueCount ?? 0;
   if (noValueCount === 0) {
-    return null;
+    return <DatabaseExportStatus query={noValueCountQuery} />;
   }
 
   return (
     <Dialog>
+      <DatabaseExportStatus query={noValueCountQuery} />
       <DialogTrigger asChild>
         <div
           className="flex flex-row items-center gap-1 text-sm mr-2 hover:bg-muted hover:cursor-pointer rounded-md p-1"

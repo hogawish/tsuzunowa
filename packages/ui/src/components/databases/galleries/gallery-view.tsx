@@ -47,12 +47,12 @@ export const GalleryView = ({
       </div>
       <ViewSearchBar />
       {query.isError ? (
-        <p role="alert" className="p-4">
+        <p role="alert" data-export-database-error className="p-4">
           Could not load records.
         </p>
       ) : null}
-      {!query.isReady ? (
-        <p role="status" className="p-4">
+      {!query.isError && !query.isReady ? (
+        <p role="status" data-export-file-loading className="p-4">
           Loading records…
         </p>
       ) : null}

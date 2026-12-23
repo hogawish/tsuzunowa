@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import type { LocalRecordNode } from '@colanode/client/types';
+import { TABLE_ROW_HEIGHT } from '@colanode/ui/components/databases/database-frame';
 import { TableBulkActions } from '@colanode/ui/components/databases/tables/table-bulk-actions';
 import { TableSelectionContext } from '@colanode/ui/components/databases/tables/table-selection';
 import { TableViewEmptyPlaceholder } from '@colanode/ui/components/databases/tables/table-view-empty-placeholder';
@@ -11,6 +12,7 @@ import { TableViewRow } from '@colanode/ui/components/databases/tables/table-vie
 import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
+import { useDatabaseViews } from '@colanode/ui/contexts/database-views';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 import {
@@ -234,6 +236,19 @@ const SelectableTableBody = ({
     isError,
   } = query;
   const records = data;
+  const view = useDatabaseView();
+  const rowsPerPage = useRowsPerPage();
+  const { inline } = useDatabaseViews();
+  // On a page there is text below the table. Hold the room its rows will take
+  // so that text stays put when they arrive.
+  const reservedRows =
+    inline && records.length === 0
+      ? Math.min(
+          rowsPerPage,
+          view.recordIds?.length ?? rowsPerPage,
+          savedOrder || rowsPerPage
+        )
+      : 0;
   const { userId } = useWorkspace();
   const database = useDatabase();
   const [rootCaughtUp] = useMetadata<boolean>(
@@ -330,6 +345,7 @@ const SelectableTableBody = ({
         },
       }}
     >
+      {readingAll && <span hidden data-export-file-loading />}
       <TableBulkActions
         records={selectedRecords}
         request={request}
@@ -389,11 +405,24 @@ const SelectableTableBody = ({
           />
           <div className="border-t">
             {isError ? (
-              <p role="alert" className="p-4 text-sm text-muted-foreground">
+              <p
+                role="alert"
+                data-export-database-error
+                className="p-4 text-sm text-muted-foreground"
+              >
                 Could not load records.
               </p>
             ) : !isReady || isFetchingNextPage ? (
-              <p role="status" className="p-4 text-sm text-muted-foreground">
+              <p
+                role="status"
+                data-export-file-loading
+                className="p-4 text-sm text-muted-foreground"
+                style={
+                  reservedRows
+                    ? { minHeight: reservedRows * TABLE_ROW_HEIGHT }
+                    : undefined
+                }
+              >
                 Loading records…
               </p>
             ) : records.length === 0 && hasNextPage ? (

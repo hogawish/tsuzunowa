@@ -6,6 +6,7 @@ import {
   SelectOptionAttributes,
 } from '@colanode/core';
 import { BoardViewColumn } from '@colanode/ui/components/databases/boards/board-view-column';
+import { DatabaseExportStatus } from '@colanode/ui/components/databases/database-export-status';
 import { SelectOptionBadge } from '@colanode/ui/components/databases/fields/select-option-badge';
 import { BoardViewContext } from '@colanode/ui/contexts/board-view';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
@@ -41,6 +42,7 @@ export const BoardViewColumnsSelect = ({
 
   return (
     <>
+      <DatabaseExportStatus query={selectOptionCountQuery} />
       {selectOptions.map((option) => {
         const filter: DatabaseViewFilterAttributes = {
           id: '1',
