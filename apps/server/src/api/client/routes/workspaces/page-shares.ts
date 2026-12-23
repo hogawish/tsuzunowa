@@ -8,6 +8,7 @@ import {
   extractNodeRole,
   FileStatus,
   type FileSubtype,
+  getBlockIndent,
   hasNodeRole,
   hasWorkspaceRole,
   type Node,
@@ -86,6 +87,16 @@ const linkedDatabaseId = (block?: Block) =>
   typeof block.attrs?.sourceDatabaseId === 'string'
     ? block.attrs.sourceDatabaseId
     : null;
+
+const placeBlock = (id: string, block: Block) => {
+  const indent = getBlockIndent(block.attrs);
+  return {
+    id,
+    parentId: block.parentId,
+    index: block.index,
+    ...(indent && { indent }),
+  };
+};
 
 const readDatabase = async (db: SelectNode) => {
   const children = await database
@@ -358,7 +369,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         !isInSharedPageBody(pageId, block.parentId, body)
       )
         return [];
-      return [{ id, parentId: block.parentId, index: block.index }];
+      return [placeBlock(id, block)];
     });
     const databasePlacements = databases.flatMap(({ id }) => {
       const block = content.data?.blocks[id];
@@ -372,18 +383,14 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         return [];
       return [
         {
-          id,
-          parentId: block.parentId,
-          index: block.index,
+          ...placeBlock(id, block),
           inline: block.attrs?.inline === true,
         },
       ];
     });
     const filePlacements = files.flatMap(({ id }) => {
       const block = content.data?.blocks[id];
-      return block
-        ? [{ id, parentId: block.parentId, index: block.index }]
-        : [];
+      return block ? [placeBlock(id, block)] : [];
     });
     const linkedDatabasePlacements =
       body && content.data
@@ -391,7 +398,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
             id === block.id &&
             linkedDatabaseId(block) &&
             isInSharedPageBody(pageId, block.parentId, body)
-              ? [{ id, parentId: block.parentId, index: block.index }]
+              ? [placeBlock(id, block)]
               : []
           )
         : [];

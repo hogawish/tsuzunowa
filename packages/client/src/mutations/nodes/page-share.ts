@@ -11,7 +11,9 @@ import type {
 
 type NamedItem = { id: string; name: string };
 type SharedChild = NamedItem & { avatar?: string };
-type Placement = Pick<Block, 'id' | 'parentId' | 'index'>;
+export type SharedPlacement = Pick<Block, 'id' | 'parentId' | 'index'> & {
+  indent?: number;
+};
 export type SharedDatabase = {
   database: DatabaseNode;
   nodes: (DatabaseViewNode | RecordNode | FileNode)[];
@@ -29,12 +31,12 @@ export type SharedPage = {
   canEdit: boolean;
   groupSources?: import('@colanode/core').GroupAccessSource[];
   pages: SharedChild[];
-  pagePlacements?: Placement[];
+  pagePlacements?: SharedPlacement[];
   databases?: SharedChild[];
-  databasePlacements?: (Placement & { inline: boolean })[];
-  linkedDatabasePlacements?: Placement[];
+  databasePlacements?: (SharedPlacement & { inline: boolean })[];
+  linkedDatabasePlacements?: SharedPlacement[];
   files: SharedFile[];
-  filePlacements?: Placement[];
+  filePlacements?: SharedPlacement[];
 };
 export type PageShareRole = 'viewer' | 'editor';
 export type PageShareInvitation = { email: string; role: PageShareRole };

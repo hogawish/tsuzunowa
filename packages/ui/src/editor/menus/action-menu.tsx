@@ -14,6 +14,7 @@ import { copyBlock } from '@colanode/ui/editor/copy-block';
 import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
 import { useCopyBlockLink } from '@colanode/ui/hooks/use-copy-block-link';
 import { isInBlockHandleCorridor } from '@colanode/ui/lib/block-handle';
+import { nodeIndent, selectedBlockSlice } from '@colanode/ui/lib/block-indent';
 
 interface ActionMenuProps {
   editor: Editor | null;
@@ -191,7 +192,8 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
       const editorRect = editor.view.dom.getBoundingClientRect();
       // Top-level blocks keep the handle at the editor's left edge; nested
       // blocks (list items, children of a toggle, ...) get it next to them.
-      const x = target.depth <= 1 ? editorRect.x - 10 : nodeRect.x - 34;
+      const atEdge = target.depth <= 1 && !nodeIndent(target.node);
+      const x = atEdge ? editorRect.x - 10 : nodeRect.x - 34;
       const menuRect = DOMRect.fromRect({
         x,
         y: nodeRect.y,
@@ -315,7 +317,7 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
                   )
                 );
 
-                const slice = view.current.state.selection.content();
+                const slice = selectedBlockSlice(view.current.state);
                 const { dom, text } = view.current.serializeForClipboard(slice);
 
                 event.dataTransfer.clearData();

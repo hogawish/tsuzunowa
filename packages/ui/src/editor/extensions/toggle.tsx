@@ -6,6 +6,7 @@ import { ReactNodeViewRenderer } from '@tiptap/react';
 import { getToggleHeadingLevel, type ToggleHeadingLevel } from '@colanode/core';
 import { defaultClasses } from '@colanode/ui/editor/classes';
 import { ToggleNodeView } from '@colanode/ui/editor/views/toggle';
+import { nestedEndIndex } from '@colanode/ui/lib/block-indent';
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -30,7 +31,7 @@ const TOGGLE = 'toggle';
  * - A run that starts at a toggle's summary line is widened to the whole
  *   toggle, because the summary can't be separated from its toggle.
  */
-const findTargetRun = (
+export const findTargetRun = (
   state: EditorState
 ): { depth: number; startIndex: number; endIndex: number } | null => {
   const { $from, $to } = state.selection;
@@ -68,6 +69,8 @@ const findTargetRun = (
     endIndex = $to.indexAfter(depth);
   }
 
+  // Blocks nested under the run belong to it and move along.
+  endIndex = nestedEndIndex($from.node(depth), startIndex, endIndex);
   return { depth, startIndex, endIndex };
 };
 

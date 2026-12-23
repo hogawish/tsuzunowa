@@ -5,11 +5,13 @@ import { Plugin, PluginKey } from 'prosemirror-state';
 import {
   EditorNodeTypes,
   generateId,
+  getBlockIndent,
   getToggleHeadingLevel,
   IdType,
 } from '@colanode/core';
 import { toggleHeadingClasses } from '@colanode/ui/editor/classes';
 import { blockBackgroundClass } from '@colanode/ui/lib/block-formatting';
+import { blockIndentStyle } from '@colanode/ui/lib/block-indent';
 
 const types = [
   EditorNodeTypes.Paragraph,
@@ -95,6 +97,14 @@ export const IdExtension = Extension.create({
                 decorations.push(
                   Decoration.node(pos, pos + node.nodeSize, {
                     class: background,
+                  })
+                );
+              // A decoration also reaches blocks drawn by their own node view.
+              const indent = getBlockIndent(node.attrs);
+              if (node.isBlock && indent)
+                decorations.push(
+                  Decoration.node(pos, pos + node.nodeSize, {
+                    style: `display: block; margin-inline-start: ${blockIndentStyle(indent)}`,
                   })
                 );
               const level =
