@@ -6,10 +6,12 @@ import { createNotionApi } from './notion-api.mjs';
 import { convertDatabase, dateRangeProperties } from './database.mjs';
 import { normalizeMcpDatabase } from './mcp-database.mjs';
 import { notionToggleMarkdown } from '../../packages/notion-migration/src/toggle-markdown.mjs';
+import { calloutAppearance, notionCalloutMarkdown, safeCalloutLink } from '../../packages/notion-migration/src/callout.mjs';
 
 const uuid = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 const notionUrlId = /(?:^|[-/])([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i;
-export const API_TREE_VERSION = 3;
+export const API_TREE_VERSION = 4;
+export const PLUGIN_TREE_VERSION = 1;
 export const UNAVAILABLE_DATABASE = 'database-source-unavailable';
 
 export function notionId(value) {
@@ -26,14 +28,19 @@ export function safeLink(value) {
   if (typeof value !== 'string') return undefined;
   if (value.startsWith('/') && !value.startsWith('//')) {
     const relative = new URL(value, 'https://www.notion.so');
-    if (relative.origin === 'https://www.notion.so' && notionId(relative.href)) return relative.href;
+    if (relative.origin === 'https://www.notion.so' && notionId(relative.href)) return safeCalloutLink(relative.href);
   }
-  if (!URL.canParse(value)) return undefined;
-  const url = new URL(value);
-  if (url.username || url.password || !['http:', 'https:', 'mailto:', 'tel:'].includes(url.protocol)) return undefined;
-  // Signed Notion attachment links expire and can grant access to private files.
-  if ([...url.searchParams.keys()].some((key) => /^(x-amz-|x-goog-|signature$|awsaccesskeyid$)/i.test(key))) return undefined;
-  return url.href;
+  return safeCalloutLink(value);
+}
+
+function colorBody(body, color) {
+  for (const entry of body) {
+    for (const run of entry.runs ?? [])
+      if (!run.color && !run.marks?.includes('code')) run.color = color;
+    if (entry.block) colorBody(entry.block.body, color);
+    if (entry.toggle) colorBody(entry.toggle, color);
+    for (const column of entry.columns ?? []) colorBody(column, color);
+  }
 }
 
 export function createNotionReader(token, options) {
@@ -149,10 +156,79 @@ export function createNotionReader(token, options) {
       details.push(...converted.details);
       for (const { code } of details) differences.add(code);
     }
-    async function collect(blockId, depth = 0, destination = body, flattened = false) {
+    function runsOf(items, colored = false) {
+      return items.map((item) => {
+        const annotations = item.annotations ?? {};
+        const appearance = calloutAppearance(null, annotations.color);
+        const unsupportedHighlight = appearance.attrs.blockBackground === 'brown';
+        if (item.type === 'equation' || (annotations.color && annotations.color !== 'default' &&
+          (!colored || appearance.differences.length || unsupportedHighlight))) differences.add('inline-format');
+        if (colored && (appearance.differences.length || unsupportedHighlight)) differences.add('callout-color');
+        const href = safeLink(item.href ?? item.text?.link?.url);
+        if ((item.href || item.text?.link?.url) && !href) differences.add('unusable-link');
+        const mention = item.mention;
+        const page = ['page', 'database'].includes(mention?.type) ? notionId(mention[mention.type]?.id) : null;
+        const marks = ['bold', 'italic', 'underline', 'strikethrough', 'code']
+          .filter((mark) => annotations[mark]).map((mark) => mark === 'strikethrough' ? 'strike' : mark);
+        // The editor's inline code mark excludes every other mark.
+        const hasCode = colored && marks.includes('code');
+        const code = hasCode && !href && !page;
+        if (hasCode && (marks.length > 1 || href || page || appearance.textColor || appearance.attrs.blockBackground))
+          differences.add('inline-format');
+        return { text: item.plain_text ?? item.text?.content ?? '',
+          href, page: page ?? undefined,
+          marks: code ? ['code'] : hasCode ? marks.filter(mark => mark !== 'code') : marks,
+          ...(colored && !code && appearance.textColor && { color: appearance.textColor }),
+          ...(colored && !code && appearance.attrs.blockBackground && !unsupportedHighlight && { highlight: appearance.attrs.blockBackground }) };
+      });
+    }
+    const placedNodes = new Set();
+    const nativeNode = (destination, node, inContainer) => {
+      if (inContainer && !placedNodes.has(node.id)) {
+        placedNodes.add(node.id);
+        destination.push({ node });
+      } else destination.push({ runs: [{ text: node.title, page: node.id }] });
+    };
+    async function collect(blockId, depth = 0, destination = body, flattened = false, inContainer = false) {
       if (depth > 30) throw new Error('Notion block nesting exceeded the supported depth');
       for await (const block of paginate('/blocks/' + blockId + '/children')) {
         const data = block[block.type] ?? {};
+        if (block.type === 'callout') {
+          const appearance = calloutAppearance(data.icon, data.color);
+          appearance.differences.forEach(code => differences.add(code));
+          if (Object.keys(data).some(key => !['rich_text', 'icon', 'color', 'children'].includes(key)))
+            differences.add('callout-attributes');
+          const content = [];
+          const runs = runsOf(data.rich_text ?? [], true);
+          if (runs.some(run => run.text)) content.push({ runs });
+          if (block.has_children)
+            await collect(notionId(block.id) ?? assert.fail('Notion returned an invalid Callout ID'), depth + 1, content, false, true);
+          if (appearance.textColor) colorBody(content, appearance.textColor);
+          destination.push({ block: { type: 'blockquote', attrs: appearance.attrs, body: content } });
+          continue;
+        }
+        if (inContainer && ['bulleted_list_item', 'numbered_list_item', 'to_do', 'quote'].includes(block.type)) {
+          const content = [{ runs: runsOf(data.rich_text ?? [], true) }];
+          if (block.has_children)
+            await collect(notionId(block.id) ?? assert.fail('Notion returned an invalid child block ID'), depth + 1, content, false, true);
+          if (block.type === 'quote') destination.push({ block: { type: 'blockquote', body: content } });
+          else {
+            const type = block.type === 'to_do' ? 'taskList' : block.type === 'numbered_list_item' ? 'orderedList' : 'bulletList';
+            const item = { block: { type: type === 'taskList' ? 'taskItem' : 'listItem',
+              ...(type === 'taskList' && { attrs: { checked: !!data.checked } }), body: content } };
+            const last = destination.at(-1);
+            if (last?.block?.type === type) last.block.body.push(item);
+            else destination.push({ block: { type, body: [item] } });
+          }
+          continue;
+        }
+        if (inContainer && ['image', 'file', 'pdf', 'video', 'audio'].includes(block.type)) {
+          differences.add('block:' + block.type);
+          differences.add('callout-attachment-unavailable');
+          const href = safeLink(data[data.type]?.url) ?? 'https://www.notion.so/' + id + '#' + (notionId(block.id) ?? '');
+          destination.push({ runs: [{ text: '[' + block.type + '] ', href }, ...runsOf(data.caption ?? [], true)] });
+          continue;
+        }
         if (block.type === 'column_list') {
           const columns = [];
           const ratios = [];
@@ -162,7 +238,7 @@ export function createNotionReader(token, options) {
             const columnId = notionId(column.id);
             assert(column.type === 'column' && columnId, 'Notion returned an invalid column');
             const contents = [];
-            await collect(columnId, depth + 2, contents);
+            await collect(columnId, depth + 2, contents, false, inContainer);
             columns.push(contents);
             ratios.push(column.column?.width_ratio);
           }
@@ -202,14 +278,14 @@ export function createNotionReader(token, options) {
           databaseMetadata.set(database, metadata);
           entities.push({ id: database, kind: 'database',
             ...(sourceBlockId && { sourceBlockId }) });
-          destination.push({ runs: [{ text: data.title || 'Database', page: database }] });
+          nativeNode(destination, { id: database, kind: 'database', title: data.title || 'Database' }, inContainer);
           continue;
         }
         if (block.type === 'child_page') {
           const child = notionId(block.id);
           assert(child, 'Notion returned an invalid child page ID');
           pages.push(child);
-          destination.push({ runs: [{ text: data.title || 'Child page', page: child }] });
+          nativeNode(destination, { id: child, kind: 'page', title: data.title || 'Child page' }, inContainer);
           continue;
         }
         if (block.type === 'link_to_page' && ['page_id', 'database_id'].includes(data.type)) {
@@ -228,32 +304,22 @@ export function createNotionReader(token, options) {
           to_do: data.checked ? '☑ ' : '☐ ', quote: '> ' }[block.type];
         if (!supported || prefix || flattened || block.type === 'code') differences.add('block:' + block.type);
         if (Array.isArray(data.rich_text)) {
-          const runs = data.rich_text.map((item) => {
-            const annotations = item.annotations ?? {};
-            if (item.type === 'equation' || (annotations.color && annotations.color !== 'default'))
-              differences.add('inline-format');
-            const href = safeLink(item.href ?? item.text?.link?.url);
-            if ((item.href || item.text?.link?.url) && !href) differences.add('unusable-link');
-            const mention = item.mention;
-            const page = ['page', 'database'].includes(mention?.type) ? notionId(mention[mention.type]?.id) : null;
-            const marks = ['bold', 'italic', 'underline', 'strikethrough', 'code']
-              .filter((mark) => annotations[mark]).map((mark) => mark === 'strikethrough' ? 'strike' : mark);
-            return { text: item.plain_text ?? item.text?.content ?? '', href, page: page ?? undefined, marks };
-          });
+          const runs = runsOf(data.rich_text, inContainer);
           if (prefix) runs.unshift({ text: prefix });
           if (toggle) {
             const children = [];
             if (block.has_children)
-              await collect(notionId(block.id) ?? assert.fail('Notion returned an invalid toggle ID'), depth + 1, children);
+              await collect(notionId(block.id) ?? assert.fail('Notion returned an invalid toggle ID'), depth + 1, children, false, inContainer);
             destination.push({ runs, level, toggle: children });
             continue;
           }
-          if (runs.some((run) => run.text)) destination.push({ runs, level });
+          if (runs.some((run) => run.text) || (inContainer && block.type === 'paragraph'))
+            destination.push({ runs, level });
         }
         // Follow content owned by an original synced block, never its mirrors.
         if (block.has_children && block.type !== 'child_database' &&
             (block.type !== 'synced_block' || data.synced_from === null))
-          await collect(notionId(block.id) ?? assert.fail('Notion returned an invalid block ID'), depth + 1, destination, true);
+          await collect(notionId(block.id) ?? assert.fail('Notion returned an invalid block ID'), depth + 1, destination, true, inContainer);
       }
     }
     await collect(id);
@@ -266,7 +332,15 @@ export function createNotionReader(token, options) {
 
 // The connector returns unindented Notion Markdown. Earlier captures used tab indentation.
 const pluginMarkdown = new Marked({
-  extensions: [notionToggleMarkdown, {
+  extensions: [notionCalloutMarkdown, notionToggleMarkdown, {
+    name: 'notionEmptyParagraph',
+    level: 'block',
+    start: (src) => /^<p\s*\/>[ \t]*$/im.exec(src)?.index,
+    tokenizer(src) {
+      const match = /^<p\s*\/>[ \t]*(?:\r?\n|$)/i.exec(src);
+      if (match) return { type: 'notionEmptyParagraph', raw: match[0] };
+    },
+  }, {
     name: 'notionColumns',
     level: 'block',
     start: (src) => /^<columns>[ \t]*$/m.exec(src)?.index,
@@ -382,20 +456,20 @@ export function createPluginReader(snapshot) {
     });
     const tagUrl = (tag) => tag.match(/\surl="([^"]+)"/)?.[1];
     const inlineTagMarks = { b: 'bold', i: 'italic', s: 'strike', u: 'underline' };
-    function inline(tokens, marks = [], href) {
+    function inline(tokens, marks = [], href, inContainer = false) {
       let mention;
       const htmlMarks = [];
       const runs = tokens.flatMap((token) => {
         const link = mention ?? href;
         const activeMarks = [...new Set([...marks, ...htmlMarks])];
         switch (token.type) {
-          case 'strong': return inline(token.tokens, [...activeMarks, 'bold'], link);
-          case 'em': return inline(token.tokens, [...activeMarks, 'italic'], link);
-          case 'del': return inline(token.tokens, [...activeMarks, 'strike'], link);
+          case 'strong': return inline(token.tokens, [...activeMarks, 'bold'], link, inContainer);
+          case 'em': return inline(token.tokens, [...activeMarks, 'italic'], link, inContainer);
+          case 'del': return inline(token.tokens, [...activeMarks, 'strike'], link, inContainer);
           case 'link': {
             const target = safeLink(token.href);
             if (!target) differences.add('unusable-link');
-            return inline(token.tokens, activeMarks, target);
+            return inline(token.tokens, activeMarks, target, inContainer);
           }
           case 'html': {
             const tag = /^<(\/?)(b|i|s|u)>$/i.exec(token.raw);
@@ -425,10 +499,20 @@ export function createPluginReader(snapshot) {
             differences.add('markdown:html');
             return [];
           }
-          case 'codespan': return [{ text: token.text, marks: [...activeMarks, 'code'], href: link }];
+          case 'codespan':
+            if (inContainer && (activeMarks.length || link)) differences.add('inline-format');
+            return [{ text: token.text,
+              marks: inContainer ? link ? activeMarks.filter(mark => mark !== 'code') : ['code'] : [...activeMarks, 'code'],
+              href: link }];
           case 'br': return [{ text: '\n' }];
           case 'text':
-          case 'escape': return token.tokens ? inline(token.tokens, activeMarks, link) : [{ text: token.text, marks: activeMarks, href: link }];
+          case 'escape': return token.tokens ? inline(token.tokens, activeMarks, link, inContainer) : [{ text: token.text, marks: activeMarks, href: link }];
+          case 'image': {
+            differences.add('markdown:image');
+            if (!inContainer) return [];
+            differences.add('callout-attachment-unavailable');
+            return [{ text: '[image] ' + (token.text ?? ''), href: safeLink(token.href) }];
+          }
           default:
             differences.add('markdown:' + token.type);
             return [];
@@ -437,33 +521,50 @@ export function createPluginReader(snapshot) {
       if (htmlMarks.length) differences.add('markdown:html');
       return runs;
     }
-    function blocks(tokens, destination = body) {
-      for (const token of tokens) {
+    function blocks(tokens, destination = body, inContainer = false) {
+      for (const original of tokens) {
+        // Marked treats custom tags on one line as paragraph inline HTML.
+        // Only a complete standalone native child is a block reference.
+        const token = inContainer && original.type === 'paragraph' &&
+          (/^<(page|database|image|file|pdf|video|audio)\b[^<>]*(?:\/>|>[^<>]*<\/\1>)\s*$/i.test(original.raw.trim()) ||
+            /^(?:<p\s*\/>\s*)+$/i.test(original.raw.trim()))
+          ? { ...original, type: 'html' } : original;
         if (token.type === 'space') continue;
-        if (token.type === 'notionColumns') {
+        if (token.type === 'notionEmptyParagraph') {
+          if (inContainer) destination.push({ runs: [] });
+        } else if (token.type === 'notionCallout') {
+          const appearance = calloutAppearance(token.icon, token.color);
+          for (const code of [...token.differences, ...appearance.differences]) differences.add(code);
+          const content = [];
+          blocks(pluginMarkdown.lexer(token.body), content, true);
+          if (appearance.textColor) colorBody(content, appearance.textColor);
+          destination.push({ block: { type: 'blockquote', attrs: appearance.attrs, body: content } });
+        } else if (token.type === 'notionColumns') {
           if (token.columns.some(({ ratio }) => ratio != null && Math.abs(ratio - 100 / token.columns.length) > 0.1))
             differences.add('column-width');
           const columns = token.columns.map(({ markdown }) => {
             const contents = [];
-            blocks(pluginMarkdown.lexer(markdown), contents);
+            blocks(pluginMarkdown.lexer(markdown), contents, inContainer);
             return contents;
           });
           destination.push({ columns });
         } else if (token.type === 'notionToggle') {
           if (token.level > 3) differences.add('markdown:heading-depth');
-          const runs = inline(pluginMarkdown.Lexer.lexInline(token.title));
+          const runs = inline(pluginMarkdown.Lexer.lexInline(token.title), [], undefined, inContainer);
           const children = [];
-          blocks(pluginMarkdown.lexer(token.body), children);
+          blocks(pluginMarkdown.lexer(token.body), children, inContainer);
           destination.push({ runs, level: token.level ? Math.min(3, token.level) : undefined, toggle: children });
         } else if (['paragraph', 'heading', 'text'].includes(token.type)) {
           if (token.depth > 3) differences.add('markdown:heading-depth');
-          const runs = inline(token.tokens ?? [token]);
+          const runs = inline(token.tokens ?? [token], [], undefined, inContainer);
           if (runs.some((run) => run.text)) destination.push({ runs, level: token.depth ? Math.min(3, token.depth) : undefined });
         } else if (token.type === 'html' && /^<page\b[^<>]*>[\s\S]*<\/page>\s*$/i.test(token.raw)) {
           const child = notionId(tagUrl(token.raw));
           assert(children.includes(child), 'The Notion plugin snapshot omitted a native child page');
           if (destination !== body) {
-            destination.push({ runs: [{ text: pages.get(child).title, page: child }] });
+            destination.push(inContainer && !placed.has(child)
+              ? { node: { id: child, kind: 'page', title: pages.get(child).title } }
+              : { runs: [{ text: pages.get(child).title, page: child }] });
             placed.add(child);
           }
         } else if (token.type === 'html' && /^<database\b/i.test(token.raw.trim())) {
@@ -475,24 +576,62 @@ export function createPluginReader(snapshot) {
             if (safeLink(url)) destination.push({ runs: [{ text: 'Database', href: safeLink(url) }] });
           } else if (destination !== body) {
             const databaseId = notionId(url);
-            destination.push({ runs: [{ text: database.input.title || 'Database', page: databaseId }] });
+            destination.push(inContainer && !placed.has(databaseId)
+              ? { node: { id: databaseId, kind: 'database', title: database.input.title || 'Database' } }
+              : { runs: [{ text: database.input.title || 'Database', page: databaseId }] });
             placed.add(databaseId);
           }
-        } else if (token.type === 'html' && /^<p\s*\/>\s*$/i.test(token.raw)) {
+        } else if (token.type === 'html' && /^(?:<p\s*\/>\s*)+$/i.test(token.raw)) {
+          if (inContainer)
+            for (const _ of token.raw.matchAll(/<p\s*\/>/gi)) destination.push({ runs: [] });
           continue;
         } else if (token.type === 'html' && /^<mention\b[^<>]*\/\s*>\s*$/i.test(token.raw)) {
           const runs = inline([{ ...token, raw: token.raw.trim() }]);
           if (runs.length) destination.push({ runs });
+        } else if (inContainer && token.type === 'html' && /^<(image|file|pdf|video|audio)\b/i.test(token.raw.trim())) {
+          differences.add('markdown:html');
+          differences.add('callout-attachment-unavailable');
+          const kind = /^<(\w+)/.exec(token.raw.trim())[1];
+          const url = /\b(?:src|source|url)="([^"]*)"/i.exec(token.raw)?.[1];
+          const caption = token.raw.replace(/<[^>]*>/g, '').trim();
+          destination.push({ runs: [{ text: '[' + kind + '] ' + caption, href: safeLink(url) }] });
         } else if (token.type === 'list') {
-          differences.add('markdown:list');
-          for (const item of token.items) blocks(item.tokens, destination);
+          if (inContainer) {
+            const task = token.items.every(item => item.task);
+            destination.push({ block: { type: task ? 'taskList' : token.ordered ? 'orderedList' : 'bulletList',
+              ...(token.ordered && { attrs: { start: token.start } }),
+              body: token.items.map(item => {
+                const content = [];
+                blocks(item.tokens, content, true);
+                return { block: { type: task ? 'taskItem' : 'listItem',
+                  ...(task && { attrs: { checked: !!item.checked } }), body: content } };
+              }) } });
+          } else {
+            differences.add('markdown:list');
+            for (const item of token.items) blocks(item.tokens, destination);
+          }
         } else if (token.type === 'blockquote') {
-          differences.add('markdown:blockquote');
-          blocks(token.tokens, destination);
+          if (inContainer) {
+            const content = [];
+            blocks(token.tokens, content, true);
+            destination.push({ block: { type: 'blockquote', body: content } });
+          } else {
+            differences.add('markdown:blockquote');
+            blocks(token.tokens, destination);
+          }
         } else if (token.type === 'code') {
           differences.add('markdown:code');
           destination.push({ runs: [{ text: token.text, marks: ['code'] }] });
-        } else differences.add('markdown:' + token.type);
+        } else {
+          differences.add('markdown:' + token.type);
+          if (token.type === 'html' && /<\/?callout\b/i.test(token.raw)) {
+            differences.add('callout-structure');
+            destination.push({ runs: [{ text: token.raw.replace(/<[^>]*>/g, '') }] });
+          } else if (inContainer && token.type === 'html') {
+            const text = token.raw.replace(/<[^>]*>/g, '').trim();
+            if (text) destination.push({ runs: [{ text }] });
+          }
+        }
       }
     }
     blocks(pluginMarkdown.lexer(page.markdown));
@@ -508,7 +647,7 @@ export function createPluginReader(snapshot) {
       differences.add(detail.code);
       details.push(detail);
     }
-    return { title: page.title.trim() || 'Untitled', url: safeLink(page.url),
+    return { title: page.title.trim() || 'Untitled', url: safeLink(page.url), pluginTreeVersion: PLUGIN_TREE_VERSION,
       children, body, differences: [...differences], ...(details.length && { details }),
       ...(entities.length && { entities }), ...(row && { record: converted.fields }) };
   };

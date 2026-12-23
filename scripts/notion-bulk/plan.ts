@@ -237,6 +237,7 @@ export type PlanSummary = {
   rootId: string;
   sourceConflicts?: SourceConflict[];
   sourceAliases?: number;
+  calloutDifferences?: { path: string; code: string }[];
   archiveEntries: number;
   pages: number;
   databases: number;
@@ -368,6 +369,11 @@ function viewFor(
  */
 export function planDifferences(plan: PlanSummary): PlanDifference[] {
   return [
+    ...(plan.calloutDifferences ?? []).map(({ path, code }) => ({
+      code,
+      source: { path },
+      message: 'Unsupported Callout decoration or structure; content retained.',
+    })),
     ...(plan.unassignedExportAttachments
       ? [
           {
@@ -1602,6 +1608,10 @@ async function planWithDocument(
               }
             }
             content = reader.blocks(fragment.childNodes, item.html);
+            if (reader.calloutDifferences.length)
+              (totals.calloutDifferences ??= []).push(
+                ...reader.calloutDifferences
+              );
           }
         } catch (error) {
           recordNestingFailure(error, item.html);

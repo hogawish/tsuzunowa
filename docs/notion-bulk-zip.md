@@ -12,6 +12,10 @@ the imported page. Use **Code** to edit the source or **Split** to edit while
 viewing the diagram. If the diagram cannot render, the code remains available.
 An explicitly marked block with no source is listed in the plan's ZIP warnings.
 
+New plans convert supported Notion Callouts to Containers while keeping child
+content and ZIP attachments. See [Callout migration](notion-callout-migration.md)
+for supported decoration, difference reports and existing-checkpoint behavior.
+
 Keep **Create folders for subpages** on when possible. In a flat HTML export,
 the importer can recover a parent when a child-page block identifies the
 exact exported page by its Notion ID. Top-level items stay directly under

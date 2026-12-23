@@ -75,6 +75,7 @@ export type NotionImportPlan = {
   /** Columns kept as text because the export was ambiguous or unsupported. */
   fieldFallbacks: { path: string; name: string }[];
   linkedDatabaseViews: number;
+  calloutDifferences?: { path: string; code: string }[];
   linkedDatabaseDifferences: {
     code: LinkedDatabaseDifference;
     path: string;
@@ -399,12 +400,13 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     );
   }
   for (const [path, item] of aliases) byPath.set(path, item);
-  const { blocks, references, attachments } = readNotionBlocks({
-    document,
-    byPath,
-    hasFile: (path) => Object.hasOwn(normalized, path),
-    warnings,
-  });
+  const { blocks, references, attachments, calloutDifferences } =
+    readNotionBlocks({
+      document,
+      byPath,
+      hasFile: (path) => Object.hasOwn(normalized, path),
+      warnings,
+    });
   for (const item of planned) {
     if (!item.parent) {
       const parents = planned
@@ -484,6 +486,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     fieldFallbacks,
     linkedDatabaseViews,
     linkedDatabaseDifferences,
+    ...(calloutDifferences.length && { calloutDifferences }),
   };
 };
 
@@ -496,6 +499,11 @@ export function notionZipPreviewReport(
   }
 ) {
   const differences = [
+    ...(plan.calloutDifferences ?? []).map(({ path, code }) => ({
+      code,
+      source: { path },
+      message: 'Unsupported Callout decoration or structure; content retained.',
+    })),
     ...plan.linkedDatabaseDifferences.map(({ code, path, table }) => ({
       code,
       source: { path },

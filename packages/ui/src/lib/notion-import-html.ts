@@ -10,6 +10,13 @@ import {
 import { readImportedImageLayout } from './image-layout';
 import { attachmentMime, attachmentSubtype } from './notion-attachments';
 import {
+  calloutAppearance,
+  calloutColors,
+  notionCalloutMarkdown,
+  safeCalloutLink,
+  type NotionCalloutToken,
+} from '../../../notion-migration/src/callout.mjs';
+import {
   notionToggleMarkdown,
   type NotionToggleToken,
 } from '../../../notion-migration/src/toggle-markdown.mjs';
@@ -17,6 +24,33 @@ import {
 // Editor Markdown extensions must not change the migration file parser.
 const notionMarkdown: Marked = new Marked({
   extensions: [
+    {
+      ...notionCalloutMarkdown,
+      renderer(token): string {
+        const value = token as NotionCalloutToken;
+        const appearance = calloutAppearance(value.icon, value.color);
+        const issues = [
+          ...new Set([...value.differences, ...appearance.differences]),
+        ];
+        const { icon, blockBackground } = appearance.attrs;
+        return (
+          '<blockquote data-type="container"' +
+          (icon ? ' data-icon="' + icon + '"' : '') +
+          (blockBackground
+            ? ' data-block-background="' + blockBackground + '"'
+            : '') +
+          (appearance.textColor
+            ? ' data-notion-callout-color="' + appearance.textColor + '"'
+            : '') +
+          (issues.length
+            ? ' data-notion-callout-differences="' + issues.join(' ') + '"'
+            : '') +
+          '>' +
+          notionMarkdown.parse(value.body, { async: false }) +
+          '</blockquote>\n'
+        );
+      },
+    },
     {
       ...notionToggleMarkdown,
       renderer(token): string {
@@ -499,6 +533,54 @@ export function readNotionBlocks({
     string,
     { path: string; name: string; mimeType: string; subtype: FileSubtype }
   >();
+  const calloutDifferences: { path: string; code: string }[] = [];
+  const calloutIssue = (path: string, code: string) => {
+    calloutDifferences.push({ path, code });
+    warnings.add('Notion Callout: ' + code + '; content was preserved.');
+  };
+  const inheritColor = (
+    content: JSONContent[],
+    color: string | null,
+    base: string
+  ) => {
+    const visit = (block: JSONContent) => {
+      // CodeBlock's real editor schema allows no marks; inline Code excludes
+      // other marks. Keep source text editable after serialization/reload.
+      if (block.type === 'codeBlock') return;
+      const code = block.marks?.find((mark) => mark.type === 'code');
+      if (block.type === 'text' && code) {
+        if (block.marks!.length > 1) calloutIssue(base, 'callout-format');
+        const reference = block.marks?.find((mark) => mark.type === 'link');
+        const href = reference?.attrs?.href;
+        const safe =
+          typeof href === 'string' && href.startsWith('import:')
+            ? href
+            : safeCalloutLink(href);
+        if (reference && safe) {
+          // Prefer the recoverable reference to an incompatible decoration.
+          block.marks = block.marks!.filter(
+            (mark) => mark.type !== 'code' && mark.type !== 'link'
+          );
+          block.marks.push({ type: 'link', attrs: { href: safe } });
+        } else {
+          if (reference) calloutIssue(base, 'unusable-link');
+          block.marks = [code];
+          return;
+        }
+      }
+      if (
+        color &&
+        block.type === 'text' &&
+        !block.marks?.some((mark) => mark.type === 'color')
+      )
+        block.marks = [
+          ...(block.marks ?? []),
+          { type: 'color', attrs: { color } },
+        ];
+      for (const child of block.content ?? []) visit(child);
+    };
+    content.forEach(visit);
+  };
   const fileBlock = (path: string, node: Element): JSONContent[] => {
     const figure = node.closest('figure');
     const name =
@@ -554,16 +636,35 @@ export function readNotionBlocks({
       };
       let next = marks;
       if (tags[node.tagName]) next = [...marks, { type: tags[node.tagName]! }];
+      const textColor =
+        node.getAttribute('data-color') ??
+        Array.from(node.classList)
+          .find((name) => /^color-[a-z]+$/.test(name))
+          ?.replace('color-', '');
+      if (
+        textColor === 'brown' &&
+        node.closest('figure.callout,blockquote[data-type="container"]')
+      )
+        calloutIssue(base, 'callout-color');
+      if (
+        textColor &&
+        textColor !== 'brown' &&
+        calloutColors.includes(textColor)
+      )
+        next = [
+          ...next.filter((mark) => mark.type !== 'color'),
+          { type: 'color', attrs: { color: textColor } },
+        ];
       if (node.tagName === 'A') {
         const href = node.getAttribute('href') ?? '';
         const item = resolvePage(base, href);
         if (item)
           next = [
-            ...marks,
+            ...next,
             { type: 'link', attrs: { href: `import:${item.path}` } },
           ];
         else if (safeLink(href))
-          next = [...marks, { type: 'link', attrs: { href } }];
+          next = [...next, { type: 'link', attrs: { href } }];
         else if (href && !href.startsWith('#'))
           warnings.add(
             'Some local links are missing from the ZIP and were kept as text.'
@@ -650,21 +751,127 @@ export function readNotionBlocks({
               (name) => name.toLowerCase() === 'language-mermaid'
             )
         );
-        if (isMermaid) {
-          const source = (code ?? node).cloneNode(true) as Element;
-          source.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
-          const text = source.textContent ?? '';
-          if (!text.trim())
-            warnings.add(`Mermaid source was empty in ${base}.`);
-          return [
-            {
-              type: 'codeBlock',
-              attrs: { language: 'mermaid' },
-              content: text ? [{ type: 'text', text }] : [],
-            },
-          ];
-        }
+        const source = (code ?? node).cloneNode(true) as Element;
+        source.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+        const text = source.textContent ?? '';
+        if (isMermaid && !text.trim())
+          warnings.add(`Mermaid source was empty in ${base}.`);
+        const background = Array.from(node.classList)
+          .find((name) => /^block-color-\w+_background$/.test(name))
+          ?.replace('block-color-', '')
+          .replace('_background', '');
+        return [
+          {
+            type: 'codeBlock',
+            ...((isMermaid || background) && {
+              attrs: {
+                ...(isMermaid && { language: 'mermaid' }),
+                ...(background && { blockBackground: background }),
+              },
+            }),
+            content: text ? [{ type: 'text', text }] : [],
+          },
+        ];
       }
+      if (node.matches('figure.callout, blockquote[data-type="container"]')) {
+        const native = node.tagName === 'BLOCKQUOTE';
+        const copy = node.cloneNode(true) as Element;
+        let icon: unknown = native ? node.getAttribute('data-icon') : null;
+        const issues = new Set<string>();
+        if (!native) {
+          const meaningful = Array.from(copy.childNodes).filter(
+            (child) => child.nodeType !== 3 || child.textContent?.trim()
+          );
+          const first = meaningful[0];
+          const next = meaningful[1];
+          if (first && isElement(first)) {
+            const inner = first.matches('.icon')
+              ? first
+              : first.tagName === 'DIV' &&
+                  first.children.length === 1 &&
+                  first.firstElementChild?.matches('.icon') &&
+                  Array.from(first.childNodes).every(
+                    (child) => isElement(child) || !child.textContent?.trim()
+                  )
+                ? first.firstElementChild
+                : null;
+            if (inner) {
+              const iconChildren = Array.from(inner.childNodes).filter(
+                (child) => isElement(child) || child.textContent?.trim()
+              );
+              const singleGraphic =
+                inner.matches('img,svg') ||
+                (inner.matches('span,div') &&
+                  iconChildren.length === 1 &&
+                  isElement(iconChildren[0]!) &&
+                  iconChildren[0]!.matches('img,svg'));
+              const textOnly =
+                !inner.matches('img,svg,object,video,audio') &&
+                Array.from(inner.childNodes).every(
+                  (child) => child.nodeType === 3
+                );
+              if (textOnly) {
+                const text = inner.textContent?.trim() || null;
+                if (!text || calloutAppearance(text, null).attrs.icon) {
+                  icon = text;
+                  first.remove();
+                } else {
+                  // A styled body label must not be discarded as decoration.
+                  issues.add('callout-icon');
+                  issues.add('callout-structure');
+                }
+              } else if (
+                first.tagName === 'DIV' &&
+                next &&
+                isElement(next) &&
+                next.tagName === 'DIV' &&
+                singleGraphic
+              ) {
+                // A proven leading icon slot; never copy or fetch its URL.
+                icon = { type: 'unsupported' };
+                first.remove();
+              } else issues.add('callout-structure');
+            }
+          }
+        }
+        const color = native
+          ? node.getAttribute('data-block-background')
+            ? node.getAttribute('data-block-background') + '_background'
+            : node.getAttribute('data-notion-callout-color')
+          : (Array.from(node.classList)
+              .find((name) => name.startsWith('block-color-'))
+              ?.replace('block-color-', '') ??
+            ((node as HTMLElement).style?.backgroundColor ||
+            (node as HTMLElement).style?.color
+              ? 'unsupported-style'
+              : null));
+        const appearance = calloutAppearance(icon, color);
+        appearance.differences.forEach((code) => issues.add(code));
+        for (const code of node
+          .getAttribute('data-notion-callout-differences')
+          ?.split(' ') ?? [])
+          if (
+            [
+              'callout-icon',
+              'callout-color',
+              'callout-attributes',
+              'callout-structure',
+            ].includes(code)
+          )
+            issues.add(code);
+        for (const code of issues) calloutIssue(base, code);
+        const content = blocks(copy.childNodes, base, depth + 1);
+        inheritColor(content, appearance.textColor, base);
+        return [
+          {
+            type: 'blockquote',
+            attrs: appearance.attrs,
+            content: content.length ? content : [{ type: 'paragraph' }],
+          },
+        ];
+      }
+      if (node.tagName === 'CALLOUT' || node.matches('.callout'))
+        calloutIssue(base, 'callout-structure');
       if (node.matches('figure') && contentMedia(node).length > 0) {
         const sources = new Set(
           contentMedia(node, mediaSources)
@@ -897,7 +1104,7 @@ export function readNotionBlocks({
       return blocks(node.childNodes, base, depth + 1);
     });
   };
-  return { blocks, references, attachments, nesting };
+  return { blocks, references, attachments, nesting, calloutDifferences };
 }
 
 export const parseNotionCsv = (text: string): string[][] => {
