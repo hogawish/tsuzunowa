@@ -1,6 +1,7 @@
 // How far from the edge scrolling starts, and how fast it gets at the edge.
+// Chrome adds some speed of its own in the last 20px or so.
 const EDGE = 80;
-const MAX_SPEED = 1200; // px per second
+const MAX_SPEED = 900; // px per second
 // Browsers repeat `dragover` while the pointer rests, at least every 350ms or
 // so. Silence for longer means the pointer has left the window.
 const SILENCE = 700;
