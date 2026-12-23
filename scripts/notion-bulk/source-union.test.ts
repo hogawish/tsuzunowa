@@ -140,3 +140,24 @@ test('actual parent contradictions are not silently replaced and source paths ca
       assert.equal(sameArchiveSource(files, first, second), false);
     }
   ));
+
+test('explicit CSV row IDs with two owning databases are held even for a single flat body', async (t) =>
+  sources(
+    t,
+    [
+      {
+        ['Tasks ' + own + '.csv']: 'Name,Body page\nTwin,Row ' + row + '.html',
+        ['Row ' + row + '.html']: page('<p>Original</p>'),
+      },
+      {
+        ['Tasks ' + other + '.csv']:
+          'Name,Body page\nTwin,Row ' + row + '.html',
+      },
+    ],
+    async (files) => {
+      const result = await buildSourceUnion(files);
+      assert.equal(result.conflicts[0]!.id, row);
+      assert.equal(result.conflicts[0]!.reason, 'row-owner-conflict');
+      assert.equal(result.conflicts[0]!.owners?.length, 2);
+    }
+  ));

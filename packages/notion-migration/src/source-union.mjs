@@ -47,14 +47,29 @@ export function unifyNotionSources(candidates) {
   for (const [id, entries] of [...identities].sort(([a], [b]) =>
     compare(a, b)
   )) {
-    if (new Set(entries.map(({ kind }) => kind).filter(Boolean)).size > 1) {
+    const owners = new Set(entries.flatMap((entry) => entry.owners ?? []));
+    const parents = new Set(entries.flatMap((entry) => entry.parents ?? []));
+    const reason =
+      new Set(entries.map(({ kind }) => kind).filter(Boolean)).size > 1
+        ? 'source-kind-conflict'
+        : owners.size > 1
+          ? 'row-owner-conflict'
+          : parents.size > 1 || (parents.size > 0 && owners.size > 0)
+            ? 'parent-conflict'
+            : null;
+    if (reason) {
       incompatible.add(id);
       entries.forEach(({ path }) => held.add(path));
       conflicts.push({
         id,
-        format: 'mixed',
-        reason: 'source-kind-conflict',
+        format:
+          new Set(entries.map(({ format }) => format)).size > 1
+            ? 'mixed'
+            : entries[0].format,
+        reason,
         paths: entries.map(({ path }) => path).sort(),
+        ...(owners.size > 0 && { owners: [...owners].sort() }),
+        ...(parents.size > 0 && { parents: [...parents].sort() }),
       });
     }
   }

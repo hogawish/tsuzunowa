@@ -206,6 +206,14 @@ async function runCheckpoint<T>(
       );
       CREATE INDEX IF NOT EXISTS node_files ON files(owner);
       CREATE INDEX IF NOT EXISTS pending_files ON files(hash) WHERE hash IS NULL;
+      CREATE TABLE IF NOT EXISTS zip_source_entries (
+        virtual_path TEXT PRIMARY KEY, source_sha TEXT NOT NULL, archive_path TEXT NOT NULL,
+        canonical_path TEXT NOT NULL, notion_id TEXT, entry_kind TEXT NOT NULL,
+        state TEXT NOT NULL, size INTEGER NOT NULL,
+        UNIQUE(source_sha, archive_path)
+      );
+      CREATE INDEX IF NOT EXISTS zip_source_identity ON zip_source_entries(notion_id)
+        WHERE notion_id IS NOT NULL;
     `);
     // Upgrade successful or interrupted plans from the first preview.
     const { user_version } = db.prepare('PRAGMA user_version').get()!;
@@ -242,6 +250,7 @@ async function runCheckpoint<T>(
         COMMIT;
       `);
     }
+    if (Number(user_version) < 5) db.exec('PRAGMA user_version = 5');
     return await run(db);
   } finally {
     try {
@@ -299,8 +308,9 @@ export function clearPlan(db: DatabaseSync) {
     db.exec('DELETE FROM body_updates');
     db.exec('DELETE FROM files');
     db.exec('DELETE FROM nodes');
+    db.exec('DELETE FROM zip_source_entries');
     db.exec(
-      "DELETE FROM meta WHERE name IN ('summary', 'database-column-types', 'verification', 'portableDestination')"
+      "DELETE FROM meta WHERE name IN ('summary', 'database-column-types', 'verification', 'portableDestination', 'source-roots')"
     );
   });
 }
@@ -311,6 +321,22 @@ export function requireCompletedPlan(db: DatabaseSync) {
       'Plan with harvest is incomplete. Resume plan --harvest with the same ZIP, configuration and output.'
     );
   requireVerifiedZipChecks(db);
+  requireConsistentSources(db);
+}
+
+/** Conflicting snapshots never become an arbitrary winner during apply. */
+export function requireConsistentSources(db: DatabaseSync) {
+  const conflicts = meta<{ sourceConflicts?: unknown }>(
+    db,
+    'summary'
+  )?.sourceConflicts;
+  if (
+    conflicts !== undefined &&
+    (!Array.isArray(conflicts) || conflicts.length)
+  )
+    throw new Error(
+      'Source ZIP variants conflict. Review the source differences and choose a consistent input set in a new output directory.'
+    );
 }
 
 export function meta<T>(db: DatabaseSync, name: string): T | undefined {

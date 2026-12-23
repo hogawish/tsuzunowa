@@ -21,7 +21,10 @@ import {
   scanNotionAttachments,
   stem,
 } from '../../packages/ui/src/lib/notion-import-html';
-import { readCollections } from '../../packages/ui/src/lib/notion-import-rows';
+import {
+  linkedNotionId,
+  readCollections,
+} from '../../packages/ui/src/lib/notion-import-rows';
 
 const hash = (value: unknown) =>
   createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -32,6 +35,7 @@ export type SourceUnion = {
   held: Set<string>;
   conflicts: SourceConflict[];
   representatives: string[];
+  roots: { id: string; kind: 'page' | 'database' }[];
 };
 
 /** A relative reference may not escape into another source's namespace. */
@@ -125,6 +129,32 @@ export async function buildSourceUnion(
         .map((key) => key.slice(4))
     );
     const candidates: SourceCandidate[] = [];
+    const roots = new Map<string, 'page' | 'database'>();
+    // Only explicit row-ID references establish ownership across archives.
+    // Titles and a matching filename without a source ID are never evidence.
+    const declaredOwners = new Map<string, Set<string>>();
+    for (const [path, entry] of archive) {
+      const owner =
+        /\.csv$/i.test(path) && !attachments.has(path)
+          ? sourceId(path)
+          : undefined;
+      if (!owner) continue;
+      const rows = parseNotionCsv(await documentText(entry));
+      const header = rows[0] ?? [];
+      const column = header.indexOf('Body page');
+      if (column < 0 || header.lastIndexOf('Body page') !== column) continue;
+      for (const row of rows.slice(1)) {
+        const reference = row[column];
+        if (!reference) continue;
+        const local = localPath(path, reference);
+        const id =
+          (local ? sourceId(local) : undefined) ?? linkedNotionId(reference);
+        if (!id) continue;
+        const claims = declaredOwners.get(id) ?? new Set<string>();
+        claims.add('database:' + owner);
+        declaredOwners.set(id, claims);
+      }
+    }
     for (const [key, paths] of groups) {
       const [format, id] = key.split(':') as [
         SourceCandidate['format'],
@@ -132,9 +162,13 @@ export async function buildSourceUnion(
       ];
       for (const path of paths) {
         const parentClaims: string[] = [],
-          ownerClaims: string[] = [];
+          ownerClaims =
+            format === 'document' ? [...(declaredOwners.get(id) ?? [])] : [];
         const folder = knownParents.get(dir(path).slice(0, -1));
-        if (folder && (folder.database || !metadata.get(path)?.row))
+        if (
+          folder &&
+          (folder.database || (!metadata.get(path)?.row && !ownerClaims.length))
+        )
           (folder.database ? ownerClaims : parentClaims).push(
             (folder.database ? 'database:' : 'page:') + folder.id
           );
@@ -216,7 +250,7 @@ export async function buildSourceUnion(
           kind:
             format === 'csv'
               ? 'database'
-              : metadata.get(path)?.row
+              : metadata.get(path)?.row || ownerClaims.length > 0
                 ? 'record'
                 : metadata.get(path)?.database || csvIds.has(id)
                   ? 'database'
@@ -227,9 +261,24 @@ export async function buildSourceUnion(
           parents: parentClaims,
           owners: ownerClaims,
         });
+        if (!folder || folder.id.startsWith('unproven:')) {
+          const kind =
+            format === 'csv' || csvIds.has(id) || metadata.get(path)?.database
+              ? 'database'
+              : 'page';
+          if (!roots.has(id) || kind === 'database') roots.set(id, kind);
+        }
       }
     }
-    return unifyNotionSources(candidates);
+    const decision = unifyNotionSources(candidates);
+    const heldIds = new Set(decision.conflicts.map(({ id }) => id));
+    return {
+      ...decision,
+      roots: [...roots]
+        .filter(([id]) => !heldIds.has(id))
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([id, kind]) => ({ id, kind })),
+    };
   } finally {
     dom.window.close();
   }

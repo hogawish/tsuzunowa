@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 
-import { saveHarvestCheckpoint } from './checkpoint';
+import { meta, saveHarvestCheckpoint } from './checkpoint';
 import {
   harvestParents,
   parentsFileSchema,
@@ -90,6 +90,11 @@ export async function harvestForPlan({
     if (row.parent_id !== summary.rootId && !unresolved.has(row.path)) continue;
     if (own) items.set(own, { id: own, kind });
   }
+  for (const seed of meta<{ id: string; kind: NotionKind }[]>(
+    db,
+    'source-roots'
+  ) ?? [])
+    if (!items.has(seed.id)) items.set(seed.id, seed);
   for (const [id, item] of items) item.kind = knownKinds.get(id) ?? item.kind;
   const asked = new Set(items.keys());
   const file = join(output, 'notion-parents.json');

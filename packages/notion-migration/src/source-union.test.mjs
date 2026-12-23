@@ -71,3 +71,20 @@ test('one source ID cannot be both a record and a database, including across rep
     /evidence/
   );
 });
+
+test('CSV and HTML database representations cannot disagree about the actual parent', () => {
+  const result = unifyNotionSources([
+    { ...one, kind: 'database', parents: ['page:one'] },
+    {
+      ...one,
+      kind: 'database',
+      format: 'csv',
+      path: 'b/DB.csv',
+      parents: ['page:two'],
+    },
+  ]);
+  assert.equal(result.conflicts[0].reason, 'parent-conflict');
+  assert.equal(result.conflicts[0].format, 'mixed');
+  assert.equal(result.held.size, 2);
+  assert.equal(result.representatives.length, 0);
+});

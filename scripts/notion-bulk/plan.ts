@@ -351,6 +351,12 @@ function viewFor(
  */
 export function planDifferences(plan: PlanSummary): PlanDifference[] {
   return [
+    ...(plan.sourceConflicts ?? []).map(({ id, reason, paths }) => ({
+      code: 'source-' + reason,
+      source: { path: paths[0]! },
+      setting: id,
+      message: 'Conflicting source evidence is held: ' + paths.join(', '),
+    })),
     ...plan.unresolvedParents.map((path) => ({
       code: 'parent-unresolved',
       source: { path },
@@ -1186,6 +1192,10 @@ async function planWithDocument(
   // For items the archive could not place, follow harvested Notion parents.
   // Joining a database also decides a row's fields, which the archive owns.
   for (const [notionId, item] of notionParents?.size ? parentNodes : []) {
+    // A flat export's link-to-page inference is weaker than harvested ownership.
+    // Multi-source folder contradictions were already held by source-union.
+    if (sourceUnion && notionParents?.has(notionId) && item.kind !== 'record')
+      delete item.parent;
     if (item.parent) continue;
     // Walk up until the chain reaches something the archive also holds:
     // a container may sit between the two without being exported.
@@ -1317,10 +1327,18 @@ async function planWithDocument(
     if (parent?.parent === null) confirmedRoots.add(item.path);
     else if (item.row || parent?.parent) uncertain.add(item.path);
   }
-  totals.unresolvedParents = unresolvedNotionParents(
-    [...items.values()].filter((item) => !item.standIn),
-    uncertain,
-    confirmedRoots
+  const origins = new Map<string, Item[]>();
+  for (const item of items.values()) {
+    if (item.standIn) continue;
+    const origin = sourceUnion
+      ? (archive.get(item.html ?? item.path)?.origin?.source ?? '')
+      : '';
+    const group = origins.get(origin) ?? [];
+    group.push(item);
+    origins.set(origin, group);
+  }
+  totals.unresolvedParents = [...origins.values()].flatMap((group) =>
+    unresolvedNotionParents(group, uncertain, confirmedRoots)
   );
   const unresolved = new Set(totals.unresolvedParents);
   const unresolvedId = unresolved.size ? generateId(IdType.Page) : rootId;
@@ -1722,6 +1740,46 @@ async function planWithDocument(
 
   db.exec('BEGIN');
   try {
+    if (sourceUnion) {
+      const representatives = new Set(sourceUnion.representatives);
+      const insertSource = db.prepare(
+        'INSERT INTO zip_source_entries VALUES (?,?,?,?,?,?,?,?)'
+      );
+      for (const [path, entry] of archive) {
+        const origin = entry.origin;
+        if (!origin) throw new Error('Missing source ZIP provenance.');
+        const alias = sourceUnion.aliases.get(path);
+        const held = sourceUnion.held.has(path);
+        const identified = !!alias || held || representatives.has(path);
+        const kind = /\.csv$/i.test(path)
+          ? 'csv'
+          : /\.(html?|md)$/i.test(path)
+            ? 'document'
+            : 'file';
+        insertSource.run(
+          path,
+          origin.source,
+          origin.path,
+          alias ?? path,
+          identified ? (archiveSourceId(path) ?? null) : null,
+          kind,
+          alias
+            ? 'alias'
+            : held
+              ? 'conflict'
+              : representatives.has(path)
+                ? 'canonical'
+                : kind === 'file'
+                  ? 'file'
+                  : 'unidentified',
+          entry.size
+        );
+      }
+      if (sourceUnion.conflicts.length)
+        warnings.add(
+          'Conflicting source variants are held. Applying this input set is blocked until those differences are resolved.'
+        );
+    }
     // The destination parent, like the workspace a link points into, is
     // apply's to fill in.
     add(rootId, '#root', {
@@ -1748,6 +1806,7 @@ async function planWithDocument(
       );
     totals.warnings = [...warnings];
     totals.reservedNodes = recordReservations(db, totals);
+    if (sourceUnion) putMeta(db, 'source-roots', sourceUnion.roots);
     putMeta(db, 'database-column-types', columnTypes);
     putMeta(db, 'portableDestination', true);
     putMeta(db, 'summary', totals);

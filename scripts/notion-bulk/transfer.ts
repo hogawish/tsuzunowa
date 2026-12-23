@@ -28,6 +28,7 @@ import {
   bodyMutations,
   commit,
   requireVerifiedZipChecks,
+  requireConsistentSources,
   type BodyMutation,
   type PlannedFile,
   type PlannedNode,
@@ -802,6 +803,7 @@ export async function applyPlan(
   // Nothing is written from a plan whose ZIP checks were reused. The CLI
   // refuses such a run earlier; this is the gate on the writes themselves.
   requireVerifiedZipChecks(db);
+  requireConsistentSources(db);
   bindDestination(db, client.target);
   let operations = 0;
   // One report per phase per interval, read through the connection that is

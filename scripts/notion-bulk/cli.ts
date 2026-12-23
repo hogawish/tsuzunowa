@@ -14,7 +14,13 @@ import {
   withArchive,
   type FingerprintedZip,
   type PendingZip,
+  type ArchiveFile,
 } from './archive';
+import {
+  archiveSetHash,
+  withArchiveSet,
+  type ArchiveSource,
+} from './archive-set';
 import {
   clearPlan,
   commit,
@@ -23,6 +29,7 @@ import {
   putMeta,
   requireCheckedZip,
   requireCompletedPlan,
+  requireConsistentSources,
   type SkippedZipChecks,
   unverifiedZipChecks,
   withCheckpoint,
@@ -44,6 +51,7 @@ import {
   readFollowupCandidate,
   readLinkedRepairCandidate,
 } from './repair-preview';
+import { buildSourceUnion } from './source-union';
 import {
   applyPlan,
   oversizedAttachments,
@@ -96,58 +104,64 @@ const targetSchema = z.strictObject({
   parentId: id,
 });
 
-const configSchema = z.strictObject({
-  zip: z.string().refine(isAbsolute),
-  output: z.string().refine(isAbsolute),
-  // Where the checks made on the ZIP, and the parts taken out of a wrapped
-  // export, are kept. Name a private directory of its own, outside every
-  // output directory: each plan gets a fresh output directory, and these
-  // are far too large to write out again for each of them. Left out, they
-  // stay in the run's own output directory, as they always did.
-  zipCache: z.string().refine(isAbsolute).optional(),
-  title: z.string().trim().min(1).max(200).default('Notion import'),
-  target: targetSchema,
-  // Confirm the exact isolated test destination and accept that a failed
-  // hash check can leave partially created nodes there.
-  overlapZipHash: z
-    .strictObject({
-      isolatedTarget: targetSchema,
-      confirmIsolated: z.boolean().default(false),
-      acceptPartialNodes: z.boolean().default(false),
-    })
-    .optional(),
-  batchSize: z.number().int().min(1).max(100).default(25),
-  // How often apply says where it is. 0 turns the reports off.
-  progressSeconds: z.number().int().min(0).max(3600).default(30),
-  // How many attachments are in the air at once. One is the old behaviour.
-  uploadConcurrency: z.number().int().min(1).max(16).default(4),
-  // How many batches of nodes or document updates are in the air at once.
-  // One is the old behaviour. The server answers each batch from a Postgres
-  // pool of ten connections, so past about eight this waits on that pool.
-  mutationConcurrency: z.number().int().min(1).max(8).default(4),
-  maxEntries: z.number().int().positive().default(100_000),
-  maxExpandedBytes: z
-    .number()
-    .int()
-    .positive()
-    .default(100 * 1024 ** 3),
-  maxFileBytes: z.number().int().positive().optional(),
-  parents: z.string().refine(isAbsolute).optional(),
-  rows: z.string().refine(isAbsolute).optional(),
-  // A title is weak evidence; the run says whether this archive needs it.
-  pairRowsByTitle: z.boolean().default(false),
-  sync: deltaSchema.optional(),
-  enrichment: enrichmentSchema.optional(),
-  repairPreview: z
-    .union([
-      followupSelectionSchema,
-      z.strictObject({
-        proposedOutput: z.string().refine(isAbsolute),
-        tablePath: z.string().min(1).optional(),
-      }),
-    ])
-    .optional(),
-});
+const configSchema = z
+  .strictObject({
+    zip: z.string().refine(isAbsolute).optional(),
+    zips: z.array(z.string().refine(isAbsolute)).min(1).optional(),
+    output: z.string().refine(isAbsolute),
+    // Where the checks made on the ZIP, and the parts taken out of a wrapped
+    // export, are kept. Name a private directory of its own, outside every
+    // output directory: each plan gets a fresh output directory, and these
+    // are far too large to write out again for each of them. Left out, they
+    // stay in the run's own output directory, as they always did.
+    zipCache: z.string().refine(isAbsolute).optional(),
+    title: z.string().trim().min(1).max(200).default('Notion import'),
+    target: targetSchema,
+    // Confirm the exact isolated test destination and accept that a failed
+    // hash check can leave partially created nodes there.
+    overlapZipHash: z
+      .strictObject({
+        isolatedTarget: targetSchema,
+        confirmIsolated: z.boolean().default(false),
+        acceptPartialNodes: z.boolean().default(false),
+      })
+      .optional(),
+    batchSize: z.number().int().min(1).max(100).default(25),
+    // How often apply says where it is. 0 turns the reports off.
+    progressSeconds: z.number().int().min(0).max(3600).default(30),
+    // How many attachments are in the air at once. One is the old behaviour.
+    uploadConcurrency: z.number().int().min(1).max(16).default(4),
+    // How many batches of nodes or document updates are in the air at once.
+    // One is the old behaviour. The server answers each batch from a Postgres
+    // pool of ten connections, so past about eight this waits on that pool.
+    mutationConcurrency: z.number().int().min(1).max(8).default(4),
+    maxEntries: z.number().int().positive().default(100_000),
+    maxExpandedBytes: z
+      .number()
+      .int()
+      .positive()
+      .default(100 * 1024 ** 3),
+    maxFileBytes: z.number().int().positive().optional(),
+    parents: z.string().refine(isAbsolute).optional(),
+    rows: z.string().refine(isAbsolute).optional(),
+    // A title is weak evidence; the run says whether this archive needs it.
+    pairRowsByTitle: z.boolean().default(false),
+    sync: deltaSchema.optional(),
+    enrichment: enrichmentSchema.optional(),
+    repairPreview: z
+      .union([
+        followupSelectionSchema,
+        z.strictObject({
+          proposedOutput: z.string().refine(isAbsolute),
+          tablePath: z.string().min(1).optional(),
+        }),
+      ])
+      .optional(),
+  })
+  .refine(
+    (value) => (value.zip !== undefined) !== (value.zips !== undefined),
+    'Specify exactly one of zip or zips.'
+  );
 
 function write(value: unknown) {
   console.log(JSON.stringify(value, null, 2));
@@ -264,7 +278,13 @@ async function main() {
     maxExpandedBytes,
     maxFileBytes,
   } = config;
+  const multiple = config.zips !== undefined;
+  const inputs = multiple ? [...new Set(config.zips!)].sort() : [zip!];
   if (overlap) {
+    assert(
+      !multiple,
+      '--overlap-zip-hash supports a single ZIP; use ordinary apply for a ZIP set.'
+    );
     assert(
       config.overlapZipHash,
       '--overlap-zip-hash requires explicit overlapZipHash approval for an isolated test target.'
@@ -282,24 +302,90 @@ async function main() {
   }
   const limits = { maxEntries, maxExpandedBytes };
   const selection = {
-    format: 1,
-    zip,
+    format: multiple ? 2 : 1,
+    ...(multiple ? { zips: inputs } : { zip: zip! }),
     title,
     target,
     limits,
     maxFileBytes: maxFileBytes ?? null,
   };
-  const options = { selection, sha256: '' };
+  const options: {
+    selection: typeof selection;
+    sha256: string;
+    archives?: ArchiveSource[];
+  } = { selection, sha256: '' };
+  let archiveSources: FingerprintedZip[] | undefined;
   let archiveSource: FingerprintedZip | undefined;
   let pendingSource: Omit<PendingZip, 'expectedSha256'> | undefined;
   let cache: ZipCache | undefined;
-  if (repairAction) {
-    const source = await realpath(zip);
-    const before = await stat(source);
-    assert(before.isFile(), 'ZIP must be a regular file.');
-    archiveSource = await fingerprintZip(source, before);
-    options.sha256 = archiveSource.sha256;
-  }
+  const fingerprintInputs = async (reportTiming = false) => {
+    const sources: FingerprintedZip[] = [];
+    for (const input of inputs) {
+      const physical = await realpath(input);
+      const before = await stat(physical);
+      assert(before.isFile(), 'ZIP must be a regular file.');
+      const measured = archiveTiming();
+      sources.push(
+        await fingerprintZip(
+          physical,
+          before,
+          cache,
+          reportTiming ? measured : undefined
+        )
+      );
+      if (reportTiming) {
+        timing.hash.ms += measured.hash.ms;
+        timing.hash.bytes += measured.hash.bytes;
+        timing.hash.taken ||= measured.hash.taken;
+        timing.hash.reused ||= measured.hash.reused;
+      }
+    }
+    if (multiple) {
+      archiveSources = sources;
+      options.archives = sources.map((source) => ({
+        path: source.path,
+        sha256: source.sha256,
+        size: source.identity.size,
+      }));
+      options.sha256 = archiveSetHash(options.archives);
+    } else {
+      archiveSource = sources[0]!;
+      options.sha256 = archiveSource.sha256;
+    }
+  };
+  const openArchive = async <T>(
+    source: FingerprintedZip | PendingZip | undefined,
+    run: (archive: ReadonlyMap<string, ArchiveFile>) => Promise<T>,
+    timed = false
+  ) => {
+    if (archiveSources) {
+      const started = performance.now();
+      return withArchiveSet(
+        archiveSources,
+        output,
+        limits,
+        async (archive) => {
+          if (timed)
+            timing.open = {
+              ms: performance.now() - started,
+              entries: archive.size,
+            };
+          return run(archive);
+        },
+        cache
+      );
+    }
+    assert(source, 'Missing ZIP fingerprint.');
+    return withArchive(
+      source,
+      output,
+      limits,
+      run,
+      cache,
+      timed ? timing : undefined
+    );
+  };
+  if (repairAction) await fingerprintInputs();
 
   if (repairAction) {
     const repair = config.repairPreview;
@@ -493,29 +579,17 @@ async function main() {
       (previewPlan || (!summary && !pendingHarvestPlan));
     const replacePreview = action === 'plan' && previewPlan && !reuseZipChecks;
     if (action === 'plan' || action === 'apply') {
-      const source = await realpath(zip);
-      const before = await stat(source);
-      assert(before.isFile(), 'ZIP must be a regular file.');
-      // Check the destination before spending time hashing a large export,
-      // but reject a preview before either network access or hashing.
       if (action === 'apply') await withClient(target, true, async () => {});
-      // The checks and the parts live wherever the configuration says, and
-      // in the run's own directory when it says nothing. Only a plan that
-      // asked may take an answer from there instead of making it.
       cache = await openZipCache(config.zipCache ?? output, {
         sourceHash: useReuse && reuseScope === 'all',
         parts: useReuse,
       });
-      if (overlap) pendingSource = { path: source, identity: before };
-      else {
-        archiveSource = await fingerprintZip(
-          source,
-          before,
-          cache,
-          action === 'plan' ? timing : undefined
-        );
-        options.sha256 = archiveSource.sha256;
-      }
+      if (overlap) {
+        const physical = await realpath(zip!);
+        const before = await stat(physical);
+        assert(before.isFile(), 'ZIP must be a regular file.');
+        pendingSource = { path: physical, identity: before };
+      } else await fingerprintInputs(action === 'plan');
     }
     const saved = meta<typeof options>(db, 'binding');
     if (summary || pendingHarvestPlan || previewPlan || action !== 'plan') {
@@ -598,7 +672,9 @@ async function main() {
         status:
           phase === 'verify'
             ? (destinationVerification?.status ?? 'verified')
-            : plan.blockedDocuments || skippedChecks
+            : plan.blockedDocuments ||
+                plan.sourceConflicts?.length ||
+                skippedChecks
               ? 'blocked'
               : 'planned',
         mode: 'zip',
@@ -607,7 +683,12 @@ async function main() {
           hierarchyVerification: destinationVerification.hierarchyVerification,
         }),
         runner: 'bulk',
-        source: { sha256 },
+        source: {
+          sha256,
+          ...((options.archives ?? saved?.archives) && {
+            archives: options.archives ?? saved?.archives,
+          }),
+        },
         destination: {
           workspaceId: target.workspaceId,
           parentId: target.parentId,
@@ -665,6 +746,10 @@ async function main() {
             reusedChecks: unverifiedZipChecks(db),
           }),
           zipSha256: options.sha256,
+          ...(multiple && {
+            sourceSetSha256: options.sha256,
+            archives: options.archives,
+          }),
           stages: {
             outcome: 'existing-plan-returned' as const,
             ...timing,
@@ -684,7 +769,7 @@ async function main() {
       const notionRows = config.rows
         ? rowsFileSchema.parse(JSON.parse(await readFile(config.rows, 'utf8')))
         : undefined;
-      assert(archiveSource, 'Missing ZIP fingerprint.');
+      assert(archiveSource || archiveSources, 'Missing ZIP fingerprint.');
       let firstPlanMs = 0;
       let harvestMs = 0;
       let secondPlanMs = 0;
@@ -709,24 +794,27 @@ async function main() {
           } satisfies SkippedZipChecks);
         }
       });
-      const result = await withArchive(
+      const result = await openArchive(
         archiveSource,
-        output,
-        limits,
         async (archive) => {
-          const plan = (
+          const plan = async (
             parents: typeof notionParents,
             rows: typeof notionRows
-          ) =>
-            buildPlan(
+          ) => {
+            const union = archiveSources
+              ? await buildSourceUnion(archive, parents)
+              : undefined;
+            return buildPlan(
               db,
               archive,
               title,
               maxFileBytes,
               parents,
               config.pairRowsByTitle,
-              rows
+              rows,
+              union
             );
+          };
           const firstStarted = performance.now();
           const first = summary ?? (await plan(notionParents, notionRows));
           if (!summary) firstPlanMs = since(firstStarted);
@@ -754,8 +842,7 @@ async function main() {
           secondPlanMs = since(againStarted);
           return again;
         },
-        cache,
-        timing
+        true
       );
       // Do not expose the first pass (or a cleared/failed replacement) as an
       // applicable plan. Only release the hold after the final plan is saved.
@@ -784,6 +871,10 @@ async function main() {
           reusedChecks: { format: 1, ...skipped },
         }),
         zipSha256: options.sha256,
+        ...(multiple && {
+          sourceSetSha256: options.sha256,
+          archives: options.archives,
+        }),
         stages: {
           outcome: replacePreview
             ? 'strict-preview-replaced'
@@ -808,6 +899,9 @@ async function main() {
         ...progress(db),
         ...(pendingZipCheck && { complete: false }),
         blockedDocuments: summary!.blockedDocuments,
+        ...(summary!.sourceConflicts && {
+          sourceConflicts: summary!.sourceConflicts,
+        }),
         verification: meta(db, 'verification') ?? null,
       });
 
@@ -825,6 +919,8 @@ async function main() {
       });
       return write({ phase: 'harvested', ...harvest.counts });
     }
+
+    requireConsistentSources(db);
 
     if (action === 'sync') {
       const sync = config.sync;
@@ -953,42 +1049,36 @@ async function main() {
         const source = pendingSource
           ? { ...pendingSource, expectedSha256: saved!.sha256 }
           : archiveSource;
-        assert(source, 'Missing ZIP fingerprint.');
+        assert(source || archiveSources, 'Missing ZIP fingerprint.');
         bindDestination(db, target);
-        const done = await withArchive(
-          source,
-          output,
-          limits,
-          async (archive) => {
-            const run = (failed?: () => boolean, wait?: () => Promise<void>) =>
-              applyPlan(
-                db,
-                client,
-                archive,
-                batchSize,
-                () => interrupted || !!failed?.(),
-                limit ? Number(limit) : undefined,
-                deferUploadVerification,
-                config.uploadConcurrency,
-                config.mutationConcurrency,
-                config.progressSeconds ? announce : undefined,
-                config.progressSeconds * 1000,
-                undefined, // clock
-                undefined, // retry delays
-                wait
-              );
-            if ('expectedSha256' in source) {
-              console.error(
-                'Checking ZIP SHA-256 during node creation. A failed check requires manual review.'
-              );
-              return withZipCheck(db, source, run);
-            }
-            // The normal fingerprint comparison and all part checks passed.
-            if (recover) clearZipCheck(db);
-            return run();
-          },
-          cache
-        );
+        const done = await openArchive(source, async (archive) => {
+          const run = (failed?: () => boolean, wait?: () => Promise<void>) =>
+            applyPlan(
+              db,
+              client,
+              archive,
+              batchSize,
+              () => interrupted || !!failed?.(),
+              limit ? Number(limit) : undefined,
+              deferUploadVerification,
+              config.uploadConcurrency,
+              config.mutationConcurrency,
+              config.progressSeconds ? announce : undefined,
+              config.progressSeconds * 1000,
+              undefined, // clock
+              undefined, // retry delays
+              wait
+            );
+          if (source && 'expectedSha256' in source) {
+            console.error(
+              'Checking ZIP SHA-256 during node creation. A failed check requires manual review.'
+            );
+            return withZipCheck(db, source, run);
+          }
+          // The normal fingerprint comparison and all part checks passed.
+          if (recover) clearZipCheck(db);
+          return run();
+        });
         rateLimit = {
           waits: client.rateLimitWaits,
           waitMs: client.rateLimitWaitMs,
