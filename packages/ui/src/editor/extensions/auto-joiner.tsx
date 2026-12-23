@@ -1,4 +1,5 @@
 import { Extension } from '@tiptap/core';
+import { isHistoryTransaction } from '@tiptap/pm/history';
 import { Plugin, PluginKey, type Transaction } from '@tiptap/pm/state';
 import { canJoin } from '@tiptap/pm/transform';
 
@@ -31,6 +32,17 @@ export const AutoJoiner = Extension.create({
         key: new PluginKey('autoJoiner'),
         appendTransaction(transactions, _old, state) {
           if (!transactions.some((tr) => tr.docChanged)) return null;
+          const roots = transactions.map(
+            (tr): Transaction => tr.getMeta('appendedTransaction') ?? tr
+          );
+          if (
+            roots.some(
+              (tr) =>
+                tr.getMeta('preventUpdate') !== undefined ||
+                isHistoryTransaction(tr)
+            )
+          )
+            return null;
           const ranges = changedRanges(transactions);
           if (!ranges.length) return null;
           const positions: number[] = [];

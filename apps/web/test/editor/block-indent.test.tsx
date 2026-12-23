@@ -83,6 +83,34 @@ it('still merges adjacent lists at the same level', () => {
   ).toHaveLength(1);
 });
 
+it('preserves existing list IDs on synced edits and through undo and redo', () => {
+  const list = (id: string) =>
+    block('bulletList', id, [
+      block('listItem', `${id}-item`, [p(`${id}-text`)]),
+    ]);
+  const editor = create([list('first'), p('gap'), list('second')]);
+  const gap = findNodePosById(editor.state.doc, 'gap')!;
+  editor.view.dispatch(
+    editor.state.tr
+      .delete(gap, gap + editor.state.doc.nodeAt(gap)!.nodeSize)
+      .setMeta('preventUpdate', true)
+  );
+  expect(
+    editor
+      .getJSON()
+      .content?.filter((node) => node.type === 'bulletList')
+      .map((node) => node.attrs?.id)
+  ).toEqual(['first', 'second']);
+  expect(editor.commands.undo()).toBe(true);
+  expect(editor.commands.redo()).toBe(true);
+  expect(
+    editor
+      .getJSON()
+      .content?.filter((node) => node.type === 'bulletList')
+      .map((node) => node.attrs?.id)
+  ).toEqual(['first', 'second']);
+});
+
 it('joins nested and root list pairs from one edit without shifting later positions', () => {
   const list = (id: string) =>
     block('bulletList', id, [
