@@ -55,10 +55,11 @@ it('resolves only the active server, honors each account override and clears on 
   const metadata = createCollection(
     localOnlyCollectionOptions({
       getKey: (item: { namespace: string; key: string; value: string }) =>
-        item.namespace,
+        item.namespace + '.' + item.key,
       initialData: [
         { namespace: 'c', key: 'theme.appearance', value: '"classic"' },
         { namespace: 'a', key: 'theme.font', value: '"system"' },
+        { namespace: 'b', key: 'theme.font', value: '"introduction"' },
       ],
     })
   );
@@ -72,7 +73,9 @@ it('resolves only the active server, honors each account override and clears on 
       }
     />
   );
-  const view = render(route('a'));
+  const view = render(route('unknown'));
+  expect(document.documentElement).not.toHaveClass('font-introduction');
+  view.rerender(route('a'));
   const check = (on: boolean) =>
     waitFor(() =>
       expect(
@@ -92,10 +95,12 @@ it('resolves only the active server, honors each account override and clears on 
     }).isPersisted.promise;
   });
   await check(true);
+  expect(document.documentElement).toHaveClass('font-introduction');
   view.rerender(route('c'));
   await check(false);
+  expect(document.documentElement).not.toHaveClass('font-introduction');
   await act(async () => {
-    await metadata.delete('c').isPersisted.promise;
+    await metadata.delete('c.theme.appearance').isPersisted.promise;
   });
   await check(true);
   await act(async () => {
@@ -106,6 +111,22 @@ it('resolves only the active server, honors each account override and clears on 
   await check(false);
   view.rerender(route('b'));
   await check(true);
+  expect(document.documentElement).toHaveClass('font-introduction');
+  for (const value of ['"unknown"', 'null', '{broken']) {
+    await act(async () => {
+      await metadata.update('b.theme.font', (row) => {
+        row.value = value;
+      }).isPersisted.promise;
+    });
+    expect(document.documentElement).not.toHaveClass('font-introduction');
+    expect(document.documentElement).toHaveClass('theme-tsuzunowa');
+    await act(async () => {
+      await metadata.update('b.theme.font', (row) => {
+        row.value = '"introduction"';
+      }).isPersisted.promise;
+    });
+    expect(document.documentElement).toHaveClass('font-introduction');
+  }
   await act(async () => {
     await accounts.update('b', (a) => {
       a.token = '';

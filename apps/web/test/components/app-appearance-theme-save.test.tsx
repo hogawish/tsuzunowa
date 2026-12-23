@@ -129,24 +129,40 @@ it('persists both choices with the same update operation and prevents a concurre
   ).toHaveAttribute('aria-pressed', 'true');
 });
 
-it('defaults to the introduction font and applies a new font without waiting for a save', async () => {
+it('defaults to device sans-serif and applies a new font without waiting for a save', async () => {
   state.value = 'classic';
   state.font = undefined;
   state.setFont.mockClear();
   // A worker that never answers. The font must still change.
   state.execute.mockReset().mockImplementation(() => new Promise(() => {}));
   Object.assign(window, { colanode: { executeMutation: state.execute } });
-  render(<AppAppearanceContainer />);
-  const font = screen.getByRole('combobox', { name: 'Font' });
-  expect(font).toHaveValue('introduction');
+  let view = render(<AppAppearanceContainer />);
+  const control = () => screen.getByRole('combobox', { name: 'Font' });
+  const serif = 'Noto Serif JP & Fraunces';
+  const sans = 'Device sans-serif (default)';
+  expect(control()).toHaveDisplayValue(sans);
+  expect(control()).toHaveAccessibleDescription(
+    /device’s default sans-serif font/
+  );
+  expect(control()).toHaveValue('system');
   expect(state.setFont).not.toHaveBeenCalled();
-  for (const value of ['system', 'introduction']) {
+  for (const value of ['introduction', 'system']) {
     act(() => {
-      fireEvent.change(font, { target: { value } });
+      fireEvent.change(control(), { target: { value } });
     });
     expect(state.setFont).toHaveBeenLastCalledWith(value);
-    expect(font).toHaveValue(value);
-    expect(font).toBeEnabled();
+    const label = value === 'system' ? sans : serif;
+    expect(control()).toHaveDisplayValue(label);
+    expect(control()).toBeEnabled();
+    view.unmount();
+    view = render(<AppAppearanceContainer />);
+    expect(control()).toHaveValue(value);
+    expect(control()).toHaveDisplayValue(label);
+    expect(control()).toHaveAccessibleDescription(
+      value === 'system'
+        ? /device’s default sans-serif font/
+        : /Noto Serif JP for body text and Japanese headings, and Fraunces for Latin headings/
+    );
     expect(screen.getByRole('button', { name: /^Classic/ })).toHaveAttribute(
       'aria-pressed',
       'true'

@@ -3,6 +3,7 @@ import { useCallback } from 'react';
 
 import { collections } from '@colanode/ui/collections';
 import { buildMetadataKey } from '@colanode/ui/collections/metadata';
+import { APPEARANCE_FONT_KEY } from '@colanode/ui/lib/themes';
 
 export const useMetadata = <T = string,>(
   namespace: string | undefined,
@@ -60,9 +61,16 @@ export const useMetadata = <T = string,>(
     [namespace, key]
   );
 
-  const parsedValue = metadataQuery.data?.value
-    ? (JSON.parse(metadataQuery.data.value) as T)
-    : undefined;
+  let parsedValue: T | undefined;
+  const raw = metadataQuery.data?.value;
+  if (raw) {
+    try {
+      parsedValue = JSON.parse(raw) as T;
+    } catch (error) {
+      // A damaged font preference must not block opening Appearance to fix it.
+      if (key !== APPEARANCE_FONT_KEY) throw error;
+    }
+  }
 
   return [parsedValue, setValue];
 };
