@@ -55,6 +55,152 @@ const children = (id: string, href: string, label: string) =>
 const list = (results: unknown[]) => ({ has_more: false, results });
 const page = (html: string) => '<div class="page-body">' + html + '</div>';
 
+test('ZIP timeline enrichment uses checkpoint range IDs and replays without field or body writes', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'notion-range-binding-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const zip = new Zip(),
+    range = 'January 5, 2026 → January 9, 2026';
+  zip.addFile(dbPath + '.csv', Buffer.from('Name,Term\nBuild,"' + range + '"'));
+  zip.addFile(
+    dbPath + '/' + rowPath,
+    Buffer.from(
+      '<table class="properties"><tr class="property-row-date"><th>Term</th><td>' +
+        range +
+        '</td></tr></table>' +
+        page('<p>Range body sentinel</p>')
+    )
+  );
+  const path = join(dir, 'range.zip');
+  zip.writeZip(path);
+  await withCheckpoint(dir, async (db) => {
+    await withArchive(
+      path,
+      dir,
+      { maxEntries: 20, maxExpandedBytes: 1e6 },
+      (archive) => buildPlan(db, archive, 'Range')
+    );
+    db.exec('UPDATE nodes SET created=1');
+    putMeta(db, 'verification', { fixture: true });
+    const row = db
+      .prepare(
+        "SELECT * FROM nodes WHERE json_extract(attrs,'$.type')='database'"
+      )
+      .get() as PlannedNode;
+    const attrs = attributes(row);
+    assert.equal(attrs.type, 'database');
+    if (attrs.type !== 'database') throw Error('expected DB');
+    const views: EnrichmentDatabase['views'] = [];
+    const fields = structuredClone(attrs.fields);
+    const client = {
+      enrichmentDatabase: async () => ({
+        id: row.id,
+        parentId: row.parent_id,
+        fields,
+        views: structuredClone(views),
+      }),
+      mutate: async (mutations: Mutation[]) => {
+        for (const mutation of mutations) {
+          assert.equal(mutation.type, 'node.create');
+          if (mutation.type !== 'node.create') throw Error('no record writes');
+          const next = new YDoc(
+            mutation.data.data
+          ).getObject<DatabaseViewAttributes>();
+          assert.equal(next.type, 'database_view');
+          views.push({ id: mutation.data.nodeId, attributes: next });
+        }
+        return mutations.map(({ id }) => ({ id, status: 200 }));
+      },
+    } as unknown as Parameters<typeof enrichDatabase>[1];
+    const api = createNotionApi('synthetic', {
+      spacingMs: 0,
+      request: async (input) => {
+        const url = new URL(String(input)),
+          p = url.pathname.replace(/^\/v1/, '');
+        if (p === '/data_sources/' + sourceId)
+          return Response.json({
+            object: 'data_source',
+            id: sourceId,
+            parent: { database_id: dbId },
+            properties: {
+              Term: { id: 'term', name: 'Term', type: 'date', date: {} },
+            },
+          });
+        if (p === '/views') return Response.json(list([{ id: tableId }]));
+        assert.equal(p, '/views/' + tableId);
+        return Response.json({
+          object: 'view',
+          id: tableId,
+          parent: { database_id: dbId },
+          data_source_id: sourceId,
+          name: 'Range timeline',
+          type: 'timeline',
+          configuration: { date_property_id: 'term', group_by: null },
+        });
+      },
+    });
+    const before = db.prepare('SELECT attrs FROM nodes ORDER BY rowid').all();
+    const first = await enrichDatabase(
+      db,
+      client,
+      target,
+      { databaseId: row.id, dataSourceId: sourceId },
+      dir,
+      false,
+      api
+    );
+    assert.equal(first.viewsAdded, 1);
+    const end = Object.values(fields).find(
+      ({ name }) => name === 'Term(終了)'
+    )!;
+    assert.equal(views[0]!.attributes.timeline?.endFieldId, end.id);
+    assert.equal(
+      (
+        await enrichDatabase(
+          db,
+          client,
+          target,
+          { databaseId: row.id, dataSourceId: sourceId },
+          dir,
+          false,
+          api
+        )
+      ).viewsAdded,
+      0
+    );
+    assert.deepEqual(
+      db.prepare('SELECT attrs FROM nodes ORDER BY rowid').all(),
+      before
+    );
+    assert.deepEqual(fields, attrs.fields);
+    fields[end.id] = { ...fields[end.id]!, name: 'Human custom end' };
+    const oldViews = structuredClone(views);
+    await enrichDatabase(
+      db,
+      client,
+      target,
+      { databaseId: row.id, dataSourceId: sourceId },
+      dir,
+      false,
+      api
+    );
+    const report = JSON.parse(
+      await readFile(join(dir, 'migration-report.enrich.json'), 'utf8')
+    );
+    assert(
+      report.differences.some(
+        ({ setting }: { setting?: string }) =>
+          setting === 'unverified timeline range end: Term(終了)'
+      )
+    );
+    assert.deepEqual(
+      views,
+      oldViews,
+      'existing view is retained when its end definition changed'
+    );
+    assert.equal(fields[end.id]!.name, 'Human custom end');
+  });
+});
+
 test('typed ZIP and API enrichment preserve the row body and hierarchy and converge on retry', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'tsuzunowa-zip-enrich-'));
   try {
