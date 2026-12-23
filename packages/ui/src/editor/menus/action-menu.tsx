@@ -14,6 +14,7 @@ import { copyBlock } from '@colanode/ui/editor/copy-block';
 import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
 import { useCopyBlockLink } from '@colanode/ui/hooks/use-copy-block-link';
 import { isInBlockHandleCorridor } from '@colanode/ui/lib/block-handle';
+import { startDragAutoScroll } from '@colanode/ui/lib/drag-auto-scroll';
 
 interface ActionMenuProps {
   editor: Editor | null;
@@ -96,6 +97,8 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
   const dragging = useRef(false);
+  const stopAutoScroll = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopAutoScroll.current?.(), []);
   const view = useRef(editor!.view!);
   const [menuState, setMenuState] = useState<MenuState>({
     show: false,
@@ -325,8 +328,20 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
                 event.dataTransfer.setDragImage(menuState.domNode, 0, 0);
 
                 view.current.dragging = { slice, move: true };
+
+                // The page or the modal this editor is in, never the page
+                // behind the modal.
+                const viewport = view.current.dom.closest<HTMLElement>(
+                  '[data-slot="scroll-area-viewport"]'
+                );
+                stopAutoScroll.current?.();
+                stopAutoScroll.current = viewport
+                  ? startDragAutoScroll(viewport)
+                  : null;
               }}
               onDragEnd={() => {
+                stopAutoScroll.current?.();
+                stopAutoScroll.current = null;
                 view.current.dispatch(
                   view.current.state.tr.setSelection(
                     TextSelection.create(view.current.state.doc, 1)
