@@ -28,7 +28,7 @@ export type SplitExport = {
 };
 
 const PART =
-  /(?:^|\/)(Export(?:Block)?-(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))-Part-(\d{1,5})\.zip$/i;
+  /(?:^|\/)(Export(?:Block)?-(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))-Part-([^/]+)\.zip$/i;
 
 const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const ATTACHMENT = new RegExp(
@@ -67,9 +67,19 @@ export function exportPart(
   entry: { uncompressedSize: number; crc32: number }
 ): ExportPart | undefined {
   const match = name.match(PART);
+  if (match)
+    assert(
+      /^[1-9]\d{0,4}$/.test(match[2]!),
+      'Export part numbers must be canonical positive integers (1-99999).'
+    );
   return match
     ? {
-        exportId: match[1]!.toLowerCase(),
+        exportId: match[1]!
+          .toLowerCase()
+          .replace(
+            /([a-f0-9]{8})-([a-f0-9]{4})-([a-f0-9]{4})-([a-f0-9]{4})-([a-f0-9]{12})$/,
+            '$1$2$3$4$5'
+          ),
         number: Number(match[2]),
         size: entry.uncompressedSize,
         crc32: entry.crc32,
@@ -93,6 +103,7 @@ export function partRanges(numbers: readonly number[]) {
 /** Gather the parts of each export, wherever they were found. */
 export function splitExports(
   sources: readonly { path: string; parts: readonly ExportPart[] }[],
+  maxMissingNumbers = 100_000,
   /** The export of every copy that was left out. */
   repeated: readonly string[] = []
 ): SplitExport[] {
@@ -109,6 +120,11 @@ export function splitExports(
       const sorted = (numbers: number[]) =>
         [...new Set(numbers)].sort((a, b) => a - b);
       const parts = sorted(found.map(({ number }) => number));
+      maxMissingNumbers -= parts.at(-1)! - parts.length;
+      assert(
+        maxMissingNumbers >= 0,
+        'Export missing-part inventory exceeds the configured metadata limit.'
+      );
       const present = new Set(parts);
       return {
         exportId,
@@ -146,8 +162,8 @@ export function assertDistinctParts(
           'Part ' +
             part.number +
             ' of one Notion export is present twice, with ' +
-            (same ? 'the same' : 'different') +
-            ' contents: ' +
+            (same ? 'matching' : 'different') +
+            ' size/CRC metadata: ' +
             [...new Set([other.path, path])].join(' and ') +
             (same
               ? '. Keep one copy of each part.'
@@ -204,19 +220,14 @@ export function splitExportDifferences(exports: readonly SplitExport[]) {
           },
         ]
       : []),
-    // An ordinary small export is a single ExportBlock part. Anything else
-    // was split, and may have been split further than what is here.
-    ...(parts.length > 1 || parts[0] !== 1 || !/^exportblock-/.test(exportId)
-      ? [
-          {
-            code: 'export-last-part-unconfirmed',
-            setting: exportId,
-            message:
-              'Part ' +
-              parts.at(-1) +
-              ' is the last one found. The ZIPs do not state the total, so a missing final bundle cannot be detected. Compare with the downloads Notion offered.',
-          },
-        ]
-      : []),
+    // Neither Export nor ExportBlock states the total, even for Part-1.
+    {
+      code: 'export-last-part-unconfirmed',
+      setting: exportId,
+      message:
+        'Part ' +
+        parts.at(-1) +
+        ' is the last one found. The ZIPs do not state the total, so a missing final bundle cannot be detected. Compare with the downloads Notion offered.',
+    },
   ]);
 }

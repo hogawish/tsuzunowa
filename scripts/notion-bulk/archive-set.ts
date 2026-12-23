@@ -74,7 +74,10 @@ function namespaces(indexed: readonly Indexed[]) {
       );
     // The order of the parts, as in an export that was never divided.
     const first = ({ usage }: Indexed) =>
-      Math.min(...usage.parts.map(({ number }) => number));
+      usage.parts.reduce(
+        (minimum, { number }) => Math.min(minimum, number),
+        Infinity
+      );
     items.sort((a, b) => first(a) - first(b));
     const key = createHash('sha256')
       .update(
@@ -113,7 +116,8 @@ export async function withArchiveSet<T>(
     layout: ArchiveSetLayout
   ) => Promise<T>,
   cache?: ZipCache,
-  separate = false
+  separate = false,
+  unpackParts = separate
 ) {
   assert(sources.length, 'Choose at least one ZIP.');
   const unique = new Map<string, FingerprintedZip>();
@@ -144,7 +148,7 @@ export async function withArchiveSet<T>(
       },
       cache,
       undefined,
-      separate
+      unpackParts
     );
   }
   const found = indexed.map(({ source, usage }) => ({
@@ -188,7 +192,7 @@ export async function withArchiveSet<T>(
   await unchanged(sources);
   try {
     return await run(files, {
-      splitExports: splitExports(found, repeated),
+      splitExports: splitExports(found, limits.maxEntries, repeated),
       whole,
     });
   } finally {
