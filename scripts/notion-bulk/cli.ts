@@ -11,6 +11,7 @@ import { notionLinkedRepairInputSchema } from '@colanode/core';
 import {
   archiveTiming,
   fingerprintZip,
+  listedParts,
   withArchive,
   type FingerprintedZip,
   type PendingZip,
@@ -19,6 +20,7 @@ import {
 import {
   archiveSetHash,
   withArchiveSet,
+  type ArchiveSetLayout,
   type ArchiveSource,
 } from './archive-set';
 import {
@@ -52,6 +54,14 @@ import {
   readLinkedRepairCandidate,
 } from './repair-preview';
 import { buildSourceUnion } from './source-union';
+import {
+  assertDistinctParts,
+  assertNoMissingParts,
+  splitExportDifferences,
+  splitExports,
+  type ExportPart,
+  type SplitExport,
+} from './split-export';
 import {
   applyPlan,
   oversizedAttachments,
@@ -142,6 +152,8 @@ const configSchema = z
       .positive()
       .default(100 * 1024 ** 3),
     maxFileBytes: z.number().int().positive().optional(),
+    // Plan a split export although some of its numbered parts are absent.
+    allowMissingParts: z.boolean().default(false),
     parents: z.string().refine(isAbsolute).optional(),
     rows: z.string().refine(isAbsolute).optional(),
     // A title is weak evidence; the run says whether this archive needs it.
@@ -313,7 +325,15 @@ async function main() {
     selection: typeof selection;
     sha256: string;
     archives?: ArchiveSource[];
-  } = { selection, sha256: '' };
+    // Set on plans that read the ZIPs of one split export as one source.
+    // Earlier plans recorded separate paths for them, and resume with those.
+    joinsSplitExports?: true;
+  } = {
+    selection,
+    sha256: '',
+    ...(multiple && { joinsSplitExports: true as const }),
+  };
+  let separateSources = false;
   let archiveSources: FingerprintedZip[] | undefined;
   let archiveSource: FingerprintedZip | undefined;
   let pendingSource: Omit<PendingZip, 'expectedSha256'> | undefined;
@@ -355,7 +375,10 @@ async function main() {
   };
   const openArchive = async <T>(
     source: FingerprintedZip | PendingZip | undefined,
-    run: (archive: ReadonlyMap<string, ArchiveFile>) => Promise<T>,
+    run: (
+      archive: ReadonlyMap<string, ArchiveFile>,
+      layout: ArchiveSetLayout
+    ) => Promise<T>,
     timed = false
   ) => {
     if (archiveSources) {
@@ -364,15 +387,16 @@ async function main() {
         archiveSources,
         output,
         limits,
-        async (archive) => {
+        async (archive, layout) => {
           if (timed)
             timing.open = {
               ms: performance.now() - started,
               entries: archive.size,
             };
-          return run(archive);
+          return run(archive, layout);
         },
-        cache
+        cache,
+        separateSources
       );
     }
     assert(source, 'Missing ZIP fingerprint.');
@@ -380,7 +404,12 @@ async function main() {
       source,
       output,
       limits,
-      run,
+      (archive, { parts }) => {
+        const found = [{ path: source.path, parts }];
+        // Apply reads what a plan has already accepted.
+        if (action === 'plan') assertDistinctParts(found);
+        return run(archive, { splitExports: splitExports(found), whole: true });
+      },
       cache,
       timed ? timing : undefined
     );
@@ -578,6 +607,21 @@ async function main() {
       reuseZipChecks &&
       (previewPlan || (!summary && !pendingHarvestPlan));
     const replacePreview = action === 'plan' && previewPlan && !reuseZipChecks;
+    if (
+      action === 'plan' &&
+      !config.allowMissingParts &&
+      (!summary || replacePreview)
+    ) {
+      // Say so before hours go into hashing and unpacking. Whatever cannot
+      // be told from the outside is checked again once the ZIPs are open.
+      const listed: { path: string; parts: ExportPart[] }[] = [];
+      for (const path of inputs) {
+        const parts = await listedParts(path).catch(() => undefined);
+        if (parts) listed.push({ path, parts });
+      }
+      if (listed.length === inputs.length)
+        assertNoMissingParts(splitExports(listed));
+    }
     if (action === 'plan' || action === 'apply') {
       if (action === 'apply') await withClient(target, true, async () => {});
       cache = await openZipCache(config.zipCache ?? output, {
@@ -631,6 +675,13 @@ async function main() {
           'A source ZIP changed since planning. Review each input fingerprint.'
         );
     }
+    // A plan being built anew is not held to how an earlier one read the set.
+    separateSources =
+      multiple &&
+      !!saved &&
+      !saved.joinsSplitExports &&
+      (action !== 'plan' || pendingHarvestPlan) &&
+      !replacePreview;
     if (action === 'status' && previewPlan)
       return write({
         phase: 'preview',
@@ -658,6 +709,10 @@ async function main() {
         verification: null,
       });
 
+    const splitReport = () => {
+      const found = meta<SplitExport[]>(db, 'split-exports');
+      return found && { splitExports: found };
+    };
     const report = (
       plan: PlanSummary,
       phase: 'plan' | 'verify',
@@ -694,6 +749,7 @@ async function main() {
           ...((options.archives ?? saved?.archives) && {
             archives: options.archives ?? saved?.archives,
           }),
+          ...splitReport(),
         },
         destination: {
           workspaceId: target.workspaceId,
@@ -715,6 +771,7 @@ async function main() {
           title: plan.titlePairedRows ?? 0,
         },
         differences: [
+          ...splitExportDifferences(splitReport()?.splitExports ?? []),
           ...planDifferences(plan),
           ...(destinationVerification?.differences ?? []),
           ...(skippedChecks
@@ -756,6 +813,7 @@ async function main() {
             sourceSetSha256: options.sha256,
             archives: options.archives,
           }),
+          ...splitReport(),
           stages: {
             outcome: 'existing-plan-returned' as const,
             ...timing,
@@ -800,14 +858,22 @@ async function main() {
           } satisfies SkippedZipChecks);
         }
       });
+      let split: SplitExport[] = [];
       const result = await openArchive(
         archiveSource,
-        async (archive) => {
+        async (archive, layout) => {
+          split = layout.splitExports;
+          if (!config.allowMissingParts) assertNoMissingParts(split);
+          assert(
+            !separateSources ||
+              split.every(({ sources }) => sources.length === 1),
+            'This unfinished plan was started by an earlier version that reads the bundles of one export separately. Plan again in a new empty output directory.'
+          );
           const plan = async (
             parents: typeof notionParents,
             rows: typeof notionRows
           ) => {
-            const union = archiveSources
+            const union = !layout.whole
               ? await buildSourceUnion(archive, parents)
               : undefined;
             return buildPlan(
@@ -854,6 +920,8 @@ async function main() {
       // applicable plan. Only release the hold after the final plan is saved.
       const skipped = cache?.skipped ?? { sourceHash: 0, parts: 0 };
       commit(db, () => {
+        if (split.length) putMeta(db, 'split-exports', split);
+        else db.exec("DELETE FROM meta WHERE name='split-exports'");
         if (wantsHarvest)
           db.exec("DELETE FROM meta WHERE name='pendingHarvestPlan'");
         if (useReuse)
@@ -881,6 +949,7 @@ async function main() {
           sourceSetSha256: options.sha256,
           archives: options.archives,
         }),
+        ...splitReport(),
         stages: {
           outcome: replacePreview
             ? 'strict-preview-replaced'
@@ -1057,7 +1126,14 @@ async function main() {
           : archiveSource;
         assert(source || archiveSources, 'Missing ZIP fingerprint.');
         bindDestination(db, target);
-        const done = await openArchive(source, async (archive) => {
+        const done = await openArchive(source, async (archive, layout) => {
+          if (
+            separateSources &&
+            layout.splitExports.some(({ sources }) => sources.length > 1)
+          )
+            console.error(
+              'This plan reads the bundles of one export separately, so links and files between them are missing. A new plan in an empty output directory joins them.'
+            );
           const run = (failed?: () => boolean, wait?: () => Promise<void>) =>
             applyPlan(
               db,
