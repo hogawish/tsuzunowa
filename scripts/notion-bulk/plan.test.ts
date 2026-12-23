@@ -3773,3 +3773,142 @@ test('a column the export never filled is written as a blank, not left out', asy
     [id]: { type: 'text', value: '  ' },
   });
 });
+
+test('keeps blocks nested under a paragraph at their level', async () => {
+  // The wrapper is opened inside the paragraph, as Notion writes it.
+  await planZipRows(
+    {
+      'Nested.html': page(
+        '<p id="1" class="">Parent<div class="indented">' +
+          '<p id="2" class="">Child<div class="indented">' +
+          '<p id="3" class="">Grandchild</p></div></p>' +
+          '<ul id="4" class="bulleted_list"><li>Item</li></ul></div></p>' +
+          '<p id="5" class="">Next</p>'
+      ),
+    },
+    (_summary, fetch, body) => {
+      const { blocks } = JSON.parse(body(fetch('Nested.html')!)) as {
+        blocks: Record<
+          string,
+          {
+            type: string;
+            parentId: string;
+            index: string;
+            attrs?: { indent?: number };
+            content?: { text?: string }[];
+          }
+        >;
+      };
+      const items = new Set(
+        Object.entries(blocks)
+          .filter(([, block]) =>
+            ['bulletList', 'listItem'].includes(block.type)
+          )
+          .map(([id]) => id)
+      );
+      assert.deepEqual(
+        Object.values(blocks)
+          .filter((block) => !items.has(block.parentId))
+          .sort((a, b) => (a.index < b.index ? -1 : 1))
+          .map((block) => [
+            block.type,
+            block.content?.[0]?.text ?? null,
+            block.attrs?.indent ?? 0,
+          ]),
+        [
+          ['paragraph', 'Parent', 0],
+          ['paragraph', 'Child', 1],
+          ['paragraph', 'Grandchild', 2],
+          ['bulletList', null, 1],
+          ['paragraph', 'Next', 0],
+        ]
+      );
+    }
+  );
+});
+
+const dateRow = (text: string, csv = text) => ({
+  values: ['Row', csv, 'x'],
+  properties: new Map([
+    ['Term', { type: 'date', tags: [], text, checked: undefined }],
+  ]),
+});
+const planTerm = (
+  rows: ReturnType<typeof dateRow>[],
+  headings = ['Name', 'Term', 'Memo']
+) => planNotionFields(headings, rows, new Set<string>(), 'Tasks');
+
+test('a date range is split into a start column and an end column', () => {
+  const rows = [
+    dateRow(
+      '@January 5, 2026 → January 9, 2026',
+      'January 5, 2026 → January 9, 2026'
+    ),
+    dateRow('January 12, 2026'),
+    dateRow(''),
+  ];
+  const columns = planTerm(rows);
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [
+      ['Term', 'date'],
+      ['Memo', 'text'],
+      ['Term(終了)', 'date'],
+    ]
+  );
+  const [term, memo, end] = columns.map(({ field }) => field);
+  assert(term!.index! < end!.index! && end!.index! < memo!.index!);
+  const values = rows.map((row) => buildNotionRecordFields(columns, row));
+  assert.equal(values[0]![term!.id]!.value, '2026-01-05T00:00:00.000Z');
+  assert.equal(values[0]![end!.id]!.value, '2026-01-09T00:00:00.000Z');
+  assert.equal(values[1]![term!.id]!.value, '2026-01-12T00:00:00.000Z');
+  assert.equal(values[1]![end!.id], undefined);
+  assert.equal(values[2]![term!.id], undefined);
+});
+
+test('a date range that cannot be split keeps its whole text', () => {
+  const range = 'January 5, 2026 → January 9, 2026';
+  for (const [rows, headings] of [
+    [[dateRow(range), dateRow('January 5, 2026 9:00 AM → January 6, 2026')]],
+    [[dateRow('2026-01-05T23:00:00-08:00 → 2026-01-06T23:00:00-08:00')]],
+    [[dateRow(range, 'January 5, 2026 → January 8, 2026')]],
+    [[dateRow('January 9, 2026 → January 5, 2026')]],
+    // The name the end column would take is already in use.
+    [[dateRow(range)], ['Name', 'Term', 'Term(終了)']],
+  ] as const) {
+    const columns = planTerm([...rows], headings && [...headings]);
+    assert.equal(columns.length, 2);
+    assert.equal(columns[0]!.field.type, 'text');
+    assert.equal(
+      buildNotionRecordFields(columns, rows[0]!)[columns[0]!.field.id]!.value,
+      rows[0]!.values[1]
+    );
+  }
+});
+
+test('an imported table shows the end column beside its start', async () => {
+  const termRow = (term: string) =>
+    '<table class="properties"><tr class="property-row property-row-date">' +
+    '<th>Term</th><td><time>@' +
+    term +
+    '</time></td></tr></table>' +
+    page('<p>Body</p>');
+  await planZipRows(
+    {
+      'Plan.csv':
+        'Name,Term,Memo\nFirst,"January 5, 2026 → January 9, 2026",x\nSecond,"January 12, 2026",y\n',
+      'Plan/First.html': termRow('January 5, 2026 → January 9, 2026'),
+      'Plan/Second.html': termRow('January 12, 2026'),
+    },
+    (_, fetch) => {
+      const database = JSON.parse(fetch('Plan.csv')!.attrs);
+      const view = JSON.parse(fetch('Plan.csv#table-view')!.attrs);
+      const shown = Object.values(
+        view.fields as Record<string, { id: string; index: string }>
+      )
+        .sort((a, b) => (a.index < b.index ? -1 : 1))
+        .map(({ id }) => database.fields[id]?.name ?? id);
+      assert.deepEqual(shown, ['name', 'Term', 'Term(終了)', 'Memo']);
+    }
+  );
+});

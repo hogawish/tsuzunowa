@@ -73,6 +73,36 @@ function readDate(raw: string) {
   return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }
 
+// Notion exports a range as "January 1, 2026 → January 5, 2026".
+function readDateRange(
+  raw: string,
+  property?: NotionRowProperty | null
+): { start: string; end: string } | null | undefined {
+  const texts = [raw, property?.text ?? '']
+    .map((text) => text.trim())
+    .filter(Boolean);
+  if (!texts.some((text) => text.includes('→'))) return null;
+  // A date-only column cannot retain a timed range's instant or timezone.
+  if (texts.some((text) => /T\d{2}:\d{2}/i.test(text))) return undefined;
+  const [first, ...rest] = texts.map((text) => {
+    const [start, end, ...more] = text
+      .split('→')
+      .map((part) => readDate(part.trim()));
+    return start && end && more.length === 0 && start <= end
+      ? { start, end }
+      : undefined;
+  });
+  if (!first) return undefined;
+  if (
+    (property?.date && readDate(property.date) !== first.start) ||
+    (property?.dateEnd && readDate(property.dateEnd) !== first.end)
+  )
+    return undefined;
+  return rest.every((e) => e?.start === first.start && e.end === first.end)
+    ? first
+    : undefined;
+}
+
 function readValue(
   type: ImportedType,
   raw: string,
@@ -90,6 +120,8 @@ function readValue(
     return property.checked;
   }
   if (type === 'date') {
+    const range = readDateRange(raw, property);
+    if (range !== null) return range?.start;
     const html = property?.date || property?.text;
     if (!html) return value ? readDate(value) : null;
     const date = readDate(html);
@@ -133,6 +165,8 @@ type PlannedColumn = {
   name: string;
   field: FieldAttributes;
   options?: Map<string, SelectOptionAttributes>;
+  /** Holds the last day of the date ranges in this column. */
+  isRangeEnd?: boolean;
 };
 
 export function planNotionFields(
@@ -151,6 +185,7 @@ export function planNotionFields(
     if (headingsSeen.has(name)) duplicateHeadings.add(name);
     headingsSeen.add(name);
   }
+  const rangeEnds: PlannedColumn[] = [];
   const columns = headings.slice(1).map<PlannedColumn>((heading, offset) => {
     const column = offset + 1;
     const name = heading.trim().normalize('NFC');
@@ -187,6 +222,32 @@ export function planNotionFields(
     ) {
       fallbackColumns.push(common.name);
       return { column, name, field: { ...common, type: 'text' } };
+    }
+    if (
+      candidate === 'date' &&
+      rows.some((row) =>
+        readDateRange(row.values?.[column] ?? '', row.properties?.get(name))
+      )
+    ) {
+      // A date column here holds one day, so the last day gets its own. Kept
+      // as text when that name is taken, rather than dropping the last day.
+      const endName = common.name + '(終了)';
+      if (headingsSeen.has(endName.trim().normalize('NFC'))) {
+        fallbackColumns.push(common.name);
+        return { column, name, field: { ...common, type: 'text' } };
+      }
+      index = generateFractionalIndex(index, null);
+      rangeEnds.push({
+        column,
+        name,
+        isRangeEnd: true,
+        field: {
+          id: generateId(IdType.Field),
+          name: endName,
+          index,
+          type: 'date',
+        },
+      });
     }
     if (candidate !== 'select' && candidate !== 'multi_select')
       return { column, name, field: { ...common, type: candidate } };
@@ -241,7 +302,8 @@ export function planNotionFields(
       `${databaseName}: kept ${fallbackColumns.join(', ')} as text because the exported types or values were ambiguous or unsupported.`
     );
   }
-  return columns;
+  // After the others, so a column's place still follows its heading's.
+  return [...columns, ...rangeEnds];
 }
 
 export function buildNotionRecordFields(
@@ -249,9 +311,12 @@ export function buildNotionRecordFields(
   row: NotionImportRow
 ): Record<string, FieldValue> {
   const fields: Record<string, FieldValue> = {};
-  for (const { column, name, field, options } of columns) {
+  for (const { column, name, field, options, isRangeEnd } of columns) {
     const raw = row.values?.[column] ?? '';
-    if (field.type === 'text') {
+    if (isRangeEnd) {
+      const range = readDateRange(raw, row.properties?.get(name));
+      if (range) fields[field.id] = { type: 'string', value: range.end };
+    } else if (field.type === 'text') {
       const source = row.properties?.get(name);
       fields[field.id] = { type: 'text', value: raw || source?.text || '' };
     } else if (field.type === 'select' || field.type === 'multi_select') {

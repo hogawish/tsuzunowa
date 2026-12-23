@@ -24,7 +24,8 @@ export function convertExistingView(
   properties: unknown,
   destinationFields: Record<string, FieldAttributes>,
   // An own binding with an empty ID explicitly leaves a conflicted source unbound.
-  bindings?: Record<string, string>
+  bindings?: Record<string, string>,
+  rangeBindings?: Record<string, string>
 ): {
   settings: Omit<
     DatabaseViewAttributes,
@@ -36,6 +37,10 @@ export function convertTypedField(
   property: unknown,
   existing: FieldAttributes
 ): FieldAttributes | null;
+// The IDs of the date properties that hold a range in any of these records.
+export function dateRangeProperties(
+  records: { properties?: unknown }[]
+): string[];
 export function convertDatabase(
   id: string,
   database: unknown

@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildEditorContent, mapContentsToBlocks } from '@colanode/client/lib';
 import { RichTextContent, richTextContentSchema } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
+import { BlockIndentExtension } from '@colanode/ui/editor/extensions/block-indent';
 import {
   ColumnListNode,
   ColumnNode,
@@ -45,6 +46,7 @@ const create = (content: JSONContent[]) => {
       ToggleNode,
       ColumnListNode,
       ColumnNode,
+      BlockIndentExtension,
       TrailingNode,
       IdExtension,
       reference('page', []),
@@ -77,6 +79,37 @@ afterEach(() => {
 });
 
 describe('merging columns', () => {
+  it('keeps nested paragraph IDs and depth when a nested layout is merged', () => {
+    const layout = columns(
+      'layout',
+      [text('a'), text('a-child')],
+      [text('blank', ''), text('b')]
+    );
+    layout.attrs = { ...layout.attrs, indent: 1 };
+    layout.content![0]!.content![1]!.attrs = { id: 'a-child', indent: 1 };
+    layout.content![1]!.content![0]!.attrs = {
+      id: 'blank',
+      externalRef: { type: 'link', url: 'https://example.com' },
+    };
+    const editor = create([text('parent'), layout, text('after')]);
+    expect(mergeColumns(editor, 'a')).toBe(true);
+    expect(outline(editor)).toEqual([
+      'parent',
+      'a',
+      'a-child',
+      'blank',
+      'b',
+      'after',
+    ]);
+    expect(editor.state.doc.child(2).attrs.indent).toBeGreaterThan(
+      editor.state.doc.child(1).attrs.indent
+    );
+    expect(editor.state.doc.child(3).attrs.id).toBe('blank');
+    expect(editor.state.doc.child(3).attrs.externalRef).toEqual({
+      type: 'link',
+      url: 'https://example.com',
+    });
+  });
   it('stacks every column in reading order and keeps references and IDs', () => {
     const table = {
       type: 'database',
@@ -108,7 +141,7 @@ describe('merging columns', () => {
       'c',
       'after',
     ]);
-    expect(editor.state.doc.child(2).attrs).toEqual(table.attrs);
+    expect(editor.state.doc.child(2).attrs).toMatchObject(table.attrs);
   });
 
   it('preserves blank blocks and their attributes even in empty columns', () => {
@@ -233,7 +266,14 @@ describe('merging columns', () => {
 
     mergeColumns(editor, 'a');
     save(ydoc);
-    expect(outline(open(ydoc))).toEqual(['before', 'a', 'b', 'c', 'blank', 'after']);
+    expect(outline(open(ydoc))).toEqual([
+      'before',
+      'a',
+      'b',
+      'c',
+      'blank',
+      'after',
+    ]);
 
     expect(ydoc.undo()).not.toBeNull();
     expect(open(ydoc).getJSON()).toEqual(original);

@@ -1,7 +1,7 @@
 import type { JSONContent } from '@tiptap/core';
 
 import { buildEditorContent } from '@colanode/client/lib';
-import type { PageExportSnapshot } from '@colanode/core';
+import { getBlockIndent, type PageExportSnapshot } from '@colanode/core';
 import { readExternalReference } from '@colanode/ui/lib/external-reference';
 import { readImageLayout } from '@colanode/ui/lib/image-layout';
 import { markExportAttachment } from '@colanode/ui/lib/notion-attachments';
@@ -60,6 +60,23 @@ export const renderNotionExportDocument = (
     link.textContent = items.get(id)?.name ?? fallback;
     link.href = sourceUrl(id);
     return link;
+  };
+  // Nested blocks follow the paragraph they belong to inside the wrapper that
+  // Notion's own export uses, so the file keeps its levels when read back.
+  const appendBlocks = (parent: HTMLElement, blocks: JSONContent[]) => {
+    const targets = [parent];
+    for (const block of blocks) {
+      const level = getBlockIndent(block.attrs);
+      targets.length = Math.min(targets.length, level + 1);
+      while (targets.length <= level) {
+        const wrapper = document.createElement('div');
+        wrapper.className = 'indented';
+        wrapper.style.paddingLeft = '1.5em';
+        targets.at(-1)!.appendChild(wrapper);
+        targets.push(wrapper);
+      }
+      targets.at(-1)!.appendChild(render(block));
+    }
   };
   const render = (node: JSONContent): Node => {
     if (node.type === 'text') {
@@ -175,7 +192,7 @@ export const renderNotionExportDocument = (
       element.textContent = String(
         node.attrs?.label ?? node.attrs?.name ?? node.attrs?.id ?? 'Mention'
       );
-    for (const child of children) element.appendChild(render(child));
+    appendBlocks(element, children);
     const external = readExternalReference(node.attrs?.externalRef);
     if (external?.provider === 'direct-image') {
       const image = document.createElement('img');

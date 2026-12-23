@@ -119,6 +119,7 @@ it('a deferred stream asks for nothing until it is let go', async () => {
     const caughtUpChanges: boolean[] = [];
     synchronizer.onCaughtUpChange = (value) => caughtUpChanges.push(value);
     expect(synchronizer.caughtUp).toBe(false);
+    expect(synchronizer.readingFirst).toBe(true);
     eventBus.publish({
       type: 'account.connection.message.received',
       accountId: 'account',
@@ -131,6 +132,7 @@ it('a deferred stream asks for nothing until it is let go', async () => {
     });
     await (synchronizer as unknown as { processing: Promise<void> }).processing;
     expect(synchronizer.caughtUp).toBe(true);
+    expect(synchronizer.readingFirst).toBe(false);
     // Reported once, so the reader is told the space is complete.
     expect(caughtUpChanges).toEqual([true]);
     // And it does not turn around and ask again: that would be a loop.
@@ -157,7 +159,14 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     database,
     meta: { type: 'desktop' },
   });
-  const active = new Set(['pending', 'other']);
+  const active = new Set([
+    'pending',
+    'other',
+    'legacy',
+    'disconnected',
+    'interrupted',
+    'warm',
+  ]);
   const noop = async () => {};
   Object.assign(workspace, {
     users: { syncServerUser: noop },
@@ -184,6 +193,8 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
   ).rootSynchronizers;
   const read = async (key: string) =>
     (await metadata.get('sync.root', key))?.value;
+  const initial = async (key: string) =>
+    (await metadata.get('sync.root.initial', 'member.' + key))?.value;
   const event = (
     type: 'collaboration.created' | 'collaboration.deleted',
     nodeId: string
@@ -201,7 +212,48 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     for (const key of ['member.revoked', 'member.pending', 'member2.revoked'])
       await metadata.set('sync.root', key, false);
     await metadata.set('sync.root', 'member.complete', true);
+    for (const root of ['legacy', 'disconnected', 'interrupted', 'warm']) {
+      await database
+        .insertInto('cursors')
+        .values({
+          key: root + '.node.updates',
+          value: '42',
+          created_at: new Date().toISOString(),
+        })
+        .execute();
+      await metadata.set('sync.root', 'member.' + root, root === 'legacy');
+    }
+    await metadata.set('sync.root.initial', 'member.interrupted', false);
+    await metadata.set('sync.root.initial', 'member.warm', true);
+    await metadata.set('sync.root.initial', 'member2.pending', true);
     await service.init();
+    expect(await initial('pending')).toBe('false');
+    expect(await initial('legacy')).toBe('true');
+    expect(await initial('disconnected')).toBeUndefined();
+    expect(await initial('interrupted')).toBe('false');
+    expect(await initial('warm')).toBe('true');
+    const progress = roots.get('interrupted')!.nodeUpdates.onCaughtUpChange;
+    progress(true);
+    await vi.waitFor(async () =>
+      expect(await read('member.interrupted')).toBe('true')
+    );
+    progress(false);
+    await vi.waitFor(async () =>
+      expect(await read('member.interrupted')).toBe('false')
+    );
+    expect(await initial('interrupted')).toBe('true');
+    expect(await initial('other')).toBe('false');
+    expect(
+      (await metadata.get('sync.root.initial', 'member2.pending'))?.value
+    ).toBe('true');
+    const legacy = roots.get('disconnected')!.nodeUpdates.onCaughtUpChange;
+    legacy(true);
+    await vi.waitFor(async () =>
+      expect(await initial('disconnected')).toBe('true')
+    );
+    await vi.waitFor(async () =>
+      expect(await read('member.disconnected')).toBe('true')
+    );
     expect(await read('member.revoked')).toBeUndefined();
     expect(await read('member2.revoked')).toBe('false');
     expect(await read('member.complete')).toBe('true');
@@ -227,6 +279,7 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     const revoked = service.revokeRoot('pending');
     release();
     await revoked;
+    expect(await initial('pending')).toBeUndefined();
     old(false);
     expect(await read('member.pending')).toBeUndefined();
     expect(await read('member.other')).toBe('false');
@@ -235,6 +288,7 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     await vi.waitFor(async () =>
       expect(await read('member.pending')).toBe('false')
     );
+    expect(await initial('pending')).toBe('false');
     old(true);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(await read('member.pending')).toBe('false');
@@ -256,7 +310,9 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     release();
     await vi.waitFor(() =>
       expect(
-        spy.mock.calls.filter(([, k]) => k === 'member.pending').length
+        spy.mock.calls.filter(
+          ([ns, k]) => ns === 'sync.root' && k === 'member.pending'
+        ).length
       ).toBeGreaterThanOrEqual(3)
     );
     await vi.waitFor(async () =>
@@ -266,10 +322,19 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
     await vi.waitFor(async () =>
       expect(await read('member.pending')).toBe('true')
     );
+    expect(await initial('pending')).toBe('true');
     active.delete('pending');
     event('collaboration.deleted', 'pending');
     await vi.waitFor(async () =>
       expect(await read('member.pending')).toBeUndefined()
+    );
+    await vi.waitFor(async () =>
+      expect(await initial('pending')).toBeUndefined()
+    );
+    active.add('pending');
+    event('collaboration.created', 'pending');
+    await vi.waitFor(async () =>
+      expect(await initial('pending')).toBe('false')
     );
     expect(await read('member.other')).toBe('false');
   } finally {

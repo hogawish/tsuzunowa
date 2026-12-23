@@ -2,6 +2,7 @@ import { JSONContent } from '@tiptap/core';
 import { ReactElement } from 'react';
 import { match } from 'ts-pattern';
 
+import { getBlockIndent } from '@colanode/core';
 import { SharedDatabaseBlock } from '@colanode/ui/components/pages/shared-database';
 import { BlockquoteRenderer } from '@colanode/ui/editor/renderers/blockquote';
 import { BulletListRenderer } from '@colanode/ui/editor/renderers/bullet-list';
@@ -28,6 +29,7 @@ import { TaskItemRenderer } from '@colanode/ui/editor/renderers/task-item';
 import { TaskListRenderer } from '@colanode/ui/editor/renderers/task-list';
 import { TextRenderer } from '@colanode/ui/editor/renderers/text';
 import { ToggleRenderer } from '@colanode/ui/editor/renderers/toggle';
+import { blockIndentStyle } from '@colanode/ui/lib/block-indent';
 
 interface NodeRendererProps {
   node: JSONContent;
@@ -35,6 +37,19 @@ interface NodeRendererProps {
 }
 
 export const NodeRenderer = ({
+  node,
+  keyPrefix,
+}: NodeRendererProps): ReactElement => {
+  const indent = getBlockIndent(node.attrs);
+  const block = <BlockRenderer node={node} keyPrefix={keyPrefix} />;
+  return indent ? (
+    <div style={{ marginInlineStart: blockIndentStyle(indent) }}>{block}</div>
+  ) : (
+    block
+  );
+};
+
+const BlockRenderer = ({
   node,
   keyPrefix,
 }: NodeRendererProps): ReactElement => {

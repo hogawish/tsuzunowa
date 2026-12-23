@@ -61,6 +61,7 @@ import {
   LinkedDatabaseDialog,
 } from '@colanode/ui/editor/commands/linked-database';
 import {
+  BlockIndentExtension,
   BlockquoteNode,
   BoldMark,
   BulletListNode,
@@ -297,6 +298,7 @@ export const DocumentEditor = ({
     {
       extensions: [
         IdExtension,
+        BlockIndentExtension,
         ParserExtension,
         Markdown,
         DocumentNode,
