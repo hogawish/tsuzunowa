@@ -1069,7 +1069,8 @@ export async function runNotionPageTransfer(
     if (request.action === 'reconcile')
       await reconcilePageOperation(
         row.id,
-        request.input.confirmObserved === true
+        request.input.confirmObserved === true,
+        account
       );
     row = await database
       .selectFrom('notion_page_operations')
@@ -1633,7 +1634,8 @@ function observedStep(
 }
 export async function reconcilePageOperation(
   operationId: string,
-  confirmObserved = false
+  confirmObserved = false,
+  currentAccount?: AccountContext
 ) {
   const row = await database
     .selectFrom('notion_page_operations')
@@ -1649,12 +1651,13 @@ export async function reconcilePageOperation(
   if (!link) return;
   if (link.version !== row.data.version || link.actor_id !== row.actor_id)
     throw failure('Operation source approval changed.', 403);
-  await authorized(link.workspace_id, link.page_id, row.data.account, link);
+  const actor = currentAccount ?? row.data.account;
+  await authorized(link.workspace_id, link.page_id, actor, link);
   const api = await sourceApi(
     link.connection_id,
     link.workspace_id,
     async () => {
-      await authorized(link.workspace_id, link.page_id, row.data.account, link);
+      await authorized(link.workspace_id, link.page_id, actor, link);
     }
   );
   const source = await sourcePage(api, link.source_id);

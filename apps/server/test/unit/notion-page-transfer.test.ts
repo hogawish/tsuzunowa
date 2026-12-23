@@ -1083,6 +1083,28 @@ it('an actual in-flight request cannot be administratively closed after credenti
   ).toBe('closed');
   expect(provider.writes).toBe(1);
 });
+it('the same approved actor can inspect from a fresh valid device after the original session is revoked', async () => {
+  const p = await preview('push');
+  provider.loseAck = true;
+  const unknown = await apply(p);
+  const freshDevice = generateId(IdType.Device);
+  await db.deleteFrom('devices').where('id', '=', deviceId).execute();
+  await pg.query('INSERT INTO devices VALUES($1,$2)', [freshDevice, accountId]);
+  const result = (await run(
+    workspaceId,
+    pageId,
+    { id: accountId, deviceId: freshDevice },
+    { action: 'reconcile', input: { operationId: unknown.id } }
+  )) as NotionPageOperation;
+  expect(result.status).toBe('completed');
+  expect(provider.writes).toBe(1);
+  await expect(
+    run(workspaceId, pageId, account, {
+      action: 'operation',
+      input: { operationId: unknown.id },
+    })
+  ).rejects.toThrow(/unavailable/);
+});
 it('comparison and visual source selection never write either body or the read connection', async () => {
   const original = await db.selectFrom('documents').selectAll().execute();
   const comparison = await compare();
