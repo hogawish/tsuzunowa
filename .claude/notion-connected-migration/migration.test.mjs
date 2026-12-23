@@ -20,6 +20,10 @@ const target = targetOf({ target: {
 const json = (data, init) => Response.json(data, init);
 const text = (plain_text, href) => ({ type: 'text', plain_text, href });
 const block = (type, attrs, id = '4'.repeat(32)) => ({ type, id, [type]: attrs });
+const allBodyRuns = (body) => body.flatMap(entry => [
+  ...(entry.runs ?? []), ...allBodyRuns(entry.block?.body ?? []),
+  ...allBodyRuns(entry.toggle ?? []), ...(entry.columns ?? []).flatMap(allBodyRuns),
+]);
 
 function nestedDatabaseFixture({ synced = false, foreign = false, duplicate = false } = {}) {
   const container = 'd'.repeat(32);
@@ -56,10 +60,11 @@ async function fixtureDirectory(t) {
   return output;
 }
 
-function bridgeFixture({ interrupt = false, activeWorkspace = true, rejectCreate = false } = {}) {
+function bridgeFixture({ interrupt = false, activeWorkspace = true, rejectCreate = false, databaseSupport = false } = {}) {
   let creates = 0;
   let patches = 0;
   const pages = new Map();
+  const native = new Map();
   const bridge = createBridge(target, 'fixture-key', async (input, options) => {
     const url = new URL(input);
     assert.equal(url.origin, target.bridgeUrl);
@@ -71,7 +76,28 @@ function bridgeFixture({ interrupt = false, activeWorkspace = true, rejectCreate
       { workspaceId: 'workspace02', userId: 'migrationuser02', accountId: 'account01' },
     ]);
     if (type === 'users') return json([{ id: activeWorkspace ? target.userId : 'migrationuser02' }]);
-    if (type === 'migration' && id === 'capabilities') return json({}, { status: 404 });
+    if (type === 'migration' && id === 'capabilities')
+      return databaseSupport ? json({ database_nodes: 1 }) : json({}, { status: 404 });
+    if (databaseSupport && type === 'migration' && id === 'nodes') {
+      assert.equal(options.method, 'POST');
+      assert(!native.has(action));
+      const body = JSON.parse(options.body);
+      const node = { id: action, type: body.kind, parentId: body.parent_id, name: body.name,
+        ...body.settings, ...(body.kind === 'record' && { databaseId: body.parent_id }), serverRevision: 1 };
+      native.set(action, { node, document: null });
+      return json(node);
+    }
+    if (type === 'nodes' && native.has(id)) return json(native.get(id).node);
+    if (databaseSupport && type === 'nodes' && options.method === 'GET' && id !== target.parentId && !pages.has(id))
+      return json({}, { status: 404 });
+    if (databaseSupport && type === 'records' && native.has(id)) {
+      const item = native.get(id);
+      if (options.method === 'PUT') {
+        patches++;
+        item.document = { content: JSON.parse(options.body).content, serverRevision: 1 };
+      }
+      return json({ record: item.node, document: item.document });
+    }
     if (type === 'nodes' && action === 'pages' && options.method === 'POST') {
       if (rejectCreate) return json({}, { status: 403 });
       const body = JSON.parse(options.body);
@@ -95,8 +121,194 @@ function bridgeFixture({ interrupt = false, activeWorkspace = true, rejectCreate
     }
     assert.fail('Unexpected Bridge call ' + url.pathname);
   });
-  return { bridge, pages, counters: () => ({ creates, patches }), allowWrites: () => { rejectCreate = false; } };
+  return { bridge, pages, native, counters: () => ({ creates, patches }), allowWrites: () => { rejectCreate = false; } };
 }
+
+test('connected Callouts keep a verified native database and row bodies through apply, verify and repeat', async (t) => {
+  const fixture = nestedDatabaseFixture();
+  const capture = pluginFixture();
+  capture.pages[0].markdown = '<callout icon="💡" color="green_bg">\n<database url="https://www.notion.so/' + databaseId + '">Tasks</database>\n</callout>';
+  for (const row of capture.pages[0].databases[0].records)
+    row.markdown = '<callout color="blue_bg">\nRow body sentinel\n</callout>';
+  for (const [mode, readPage] of [['api', createNotionReader('fixture', fixture)], ['plugin', createPluginReader(capture)]]) {
+    const output = await fixtureDirectory(t), mock = bridgeFixture({ databaseSupport: true });
+    const args = { output, root: rootId, target, mode, readPage, bridge: mock.bridge };
+    const plan = await planMigration(args);
+    assert.deepEqual([plan.databases, plan.records], [1, 4]);
+    await transfer({ ...args, apply: true, allowDifferences: true });
+    assert.equal((await transfer(args)).verified, 6);
+    const receipt = await readJson(join(output, 'receipt.json'));
+    const blocks = Object.values(mock.pages.get(receipt.pages[rootId].id).document.content.blocks);
+    const container = blocks.find(b => b.attrs?.container);
+    assert.equal(blocks.find(b => b.type === 'database').id, receipt.pages[databaseId].id);
+    assert.equal(blocks.find(b => b.type === 'database').parentId, container.id);
+    assert.equal([...mock.native.values()].filter(({ node }) => node.type === 'record').length, 4);
+    for (const { node, document } of mock.native.values()) {
+      if (node.type !== 'record') continue;
+      assert.equal(node.parentId, receipt.pages[databaseId].id);
+      assert(Object.keys(document.content.blocks).length);
+      if (mode === 'plugin') assert(JSON.stringify(document.content).includes('Row body sentinel'));
+    }
+    const before = JSON.stringify([...mock.native]), writes = mock.counters();
+    await transfer({ ...args, apply: true, allowDifferences: true });
+    assert.equal((await transfer(args)).verified, 6);
+    assert.equal(JSON.stringify([...mock.native]), before);
+    assert.deepEqual(mock.counters(), writes);
+  }
+});
+
+test('API and both saved Markdown versions retain Callout children, marks and native page IDs through replay', async (t) => {
+  const outer = 'a'.repeat(32), inner = 'b'.repeat(32), quote = 'c'.repeat(32);
+  const children = new Map([
+    [root, [block('paragraph', { rich_text: [text('Before')] }),
+      { ...block('callout', { icon: { type: 'emoji', emoji: '💡' }, color: 'yellow_background',
+        rich_text: [text('Body')] }, outer), has_children: true },
+      block('quote', { rich_text: [text('Ordinary quote')] }),
+      block('paragraph', { rich_text: [text('After')] })]],
+    [outer, [block('heading_2', { rich_text: [text('Heading')] }),
+      block('bulleted_list_item', { rich_text: [text('List one')] }),
+      block('bulleted_list_item', { rich_text: [text('List two')] }),
+      { ...block('quote', { rich_text: [text('Nested quote')] }, quote), has_children: true },
+      { ...block('callout', { icon: { type: 'emoji', emoji: '✨' }, color: 'blue', rich_text: [text('Inner')] }, inner), has_children: true },
+      block('child_page', { title: 'Child' }, child)]],
+    [quote, [block('paragraph', { rich_text: [text('Quote child')] })]],
+    [inner, [block('paragraph', { rich_text: [{ ...text('Red'), annotations: { color: 'red', bold: true } }] })]],
+    [child, [block('paragraph', { rich_text: [text('Child body')] })]],
+  ]);
+  const api = createNotionReader('fixture', { request: async (input) => {
+    const { origin, pathname } = new URL(input);
+    assert.equal(origin, 'https://api.notion.com');
+    const [, , route, id] = pathname.split('/');
+    if (route === 'pages') {
+      assert([root, child].includes(id));
+      return json({ object: 'page', id, url: notion(id), properties: { title: { type: 'title', title: [text(id === root ? 'Root' : 'Child')] } } });
+    }
+    assert.equal(route, 'blocks');
+    assert(children.has(id), 'Only owned children may be read');
+    return json({ results: children.get(id), has_more: false });
+  } });
+  const markdown = [
+    'Body', '', '## Heading', '', '- List one', '- List two', '',
+    '> Nested quote', '>', '> Quote child', '',
+    '<callout icon="✨" color="blue">', 'Inner', '', '**Red**', '</callout>', '',
+    '<page url="' + notion(child) + '">', 'Child', '</page>',
+  ];
+  const readers = [['api', api], ...[false, true].map(tabs => ['plugin', createPluginReader({ pages: [{
+    url: notion(root), title: 'Root', children: [notion(child)], differences: [],
+    markdown: ['Before', '', '<callout icon="💡" color="yellow_bg">',
+      ...markdown.map(line => tabs && line ? '\t' + line : line), '</callout>', '', '> Ordinary quote', '', 'After'].join('\n'),
+  }, { url: notion(child), title: 'Child', children: [], differences: [], markdown: 'Child body' }] })])];
+  for (const [mode, readPage] of readers) {
+    const output = await fixtureDirectory(t), mock = bridgeFixture();
+    const args = { output, root, target, mode, readPage };
+    const plan = await planMigration(args);
+    assert.equal(plan.differences['block:callout'], undefined);
+    await transfer({ ...args, bridge: mock.bridge, apply: true, allowDifferences: true });
+    const result = await transfer({ ...args, bridge: mock.bridge });
+    assert.equal(result.verified, 2);
+    const receipt = await readJson(join(output, 'receipt.json'));
+    const stored = mock.pages.get(receipt.pages[root].id).document.content;
+    const blocks = Object.values(stored.blocks);
+    const containers = blocks.filter(b => b.attrs?.container);
+    assert.equal(containers.length, 2);
+    const outer = containers.find(b => b.attrs.icon === '💡');
+    assert.equal(outer.attrs.blockBackground, 'yellow');
+    const inner = containers.find(b => b.attrs.icon === '✨');
+    assert.equal(inner.parentId, outer.id);
+    const colored = blocks.filter(b => b.parentId === inner.id).flatMap(b => b.content ?? []);
+    assert.equal(colored[0].text, 'Inner');
+    assert(colored[0].marks.some(m => m.type === 'color' && m.attrs.color === 'blue'));
+    const childNode = stored.blocks[receipt.pages[child].id];
+    assert.equal(childNode.type, 'page');
+    assert.equal(childNode.parentId, outer.id);
+    const list = blocks.find(b => b.type === 'bulletList');
+    assert.equal(list.parentId, outer.id);
+    assert.equal(blocks.filter(b => b.type === 'listItem' && b.parentId === list.id).length, 2);
+    assert(blocks.some(b => b.type === 'blockquote' && !b.attrs?.container && b.parentId === outer.id));
+    assert(blocks.some(b => b.content?.some(run => run.text === 'Before')));
+    assert(blocks.some(b => b.content?.some(run => run.text === 'After')));
+    if (mode === 'api') {
+      const red = colored.find(run => run.text === 'Red');
+      assert(red.marks.some(m => m.type === 'color' && m.attrs.color === 'red'));
+      assert(red.marks.some(m => m.type === 'bold'));
+    }
+    const snapshot = JSON.stringify(stored);
+    await planMigration({ ...args, readPage: () => assert.fail('A complete old plan must not be rewritten') });
+    await transfer({ ...args, bridge: mock.bridge, apply: true, allowDifferences: true });
+    assert.deepEqual(mock.counters(), { creates: 2, patches: 2 });
+    assert.equal(JSON.stringify(mock.pages.get(receipt.pages[root].id).document.content), snapshot);
+  }
+});
+
+test('Callout unsupported decoration and media leave safe content and differences without fetching secrets', async (t) => {
+  const callout = 'a'.repeat(32), media = 'b'.repeat(32);
+  const api = createNotionReader('fixture', { request: async (input) => {
+    const { origin, pathname } = new URL(input);
+    assert.equal(origin, 'https://api.notion.com', 'No external icon/media requests');
+    if (pathname === '/v1/pages/' + root)
+      return json({ object: 'page', id: root, properties: {} });
+    if (pathname === '/v1/blocks/' + root + '/children')
+      return json({ results: [{ ...block('callout', { rich_text: [text('Safe body')], color: 'future_color',
+        icon: { type: 'external', external: { url: 'https://example.invalid/icon?signature=private-fixture' } } }, callout), has_children: true }], has_more: false });
+    assert.equal(pathname, '/v1/blocks/' + callout + '/children');
+    return json({ results: [block('image', { type: 'file', file: { url: 'https://example.invalid/image?X-Amz-Signature=private-fixture' }, caption: [text('Image caption')] }, media)], has_more: false });
+  } });
+  const plugin = createPluginReader({ pages: [{ url: notion(root), title: 'Root', children: [], differences: [],
+    markdown: '<callout icon="https://example.invalid/icon?signature=private-fixture" color="future_color">\nSafe body\n\n![Image caption](https://example.invalid/image?X-Amz-Signature=private-fixture)\n</callout>' }] });
+  for (const [mode, readPage] of [['api', api], ['plugin', plugin]]) {
+    const output = await fixtureDirectory(t), mock = bridgeFixture();
+    const plan = await planMigration({ output, root, target, mode, readPage });
+    for (const code of ['callout-icon', 'callout-color', 'callout-attachment-unavailable']) assert.equal(plan.differences[code], 1);
+    const source = await readFile(join(output, 'pages', root + '.json'), 'utf8');
+    assert(!source.includes('private-fixture'));
+    assert(source.includes('Safe body') && source.includes('Image caption'));
+    await assert.rejects(transfer({ output, root, target, bridge: mock.bridge, apply: true }), /Review the plan differences/);
+    assert.deepEqual(mock.counters(), { creates: 0, patches: 0 });
+    await transfer({ output, root, target, bridge: mock.bridge, apply: true, allowDifferences: true });
+    assert.equal((await transfer({ output, root, target, bridge: mock.bridge })).verified, 1);
+    const report = await readJson(join(output, 'migration-report.verify.json'));
+    assert(report.differences.some(entry => entry.code === 'callout-icon'));
+    assert(!JSON.stringify(report).includes('private-fixture'));
+  }
+});
+
+test('only unfinished pre-Callout caches are refreshed; complete old plans and receipts keep their original content', async (t) => {
+  for (const mode of ['api', 'plugin']) {
+    const output = await fixtureDirectory(t);
+    const args = { output, root, target, mode };
+    const oldPage = { title: 'Root', url: notion(root), children: [child],
+      body: [{ runs: [{ text: 'Old flattened body' }] }],
+      differences: [mode === 'api' ? 'block:callout' : 'markdown:html'] };
+    await assert.rejects(planMigration({ ...args, readPage: async id => {
+      if (id === child) throw new Error('Original collection interrupted');
+      return oldPage;
+    } }), /collection interrupted/);
+    const started = await readJson(join(output, 'source.json'));
+    const updated = { ...oldPage, differences: [], apiTreeVersion: 4, pluginTreeVersion: 1,
+      body: [{ block: { type: 'blockquote', attrs: { container: true, icon: '💡', blockBackground: null }, body: oldPage.body } }] };
+    const read = [];
+    await planMigration({ ...args, readPage: async id => {
+      read.push(id);
+      return id === root ? updated : { title: 'Child', url: notion(child), children: [], body: [], differences: [] };
+    } });
+    assert.deepEqual(read, [root, child]);
+    assert.equal((await readJson(join(output, 'source.json'))).runId, started.runId);
+    const complete = await readFile(join(output, 'plan.json'), 'utf8');
+    const mock = bridgeFixture();
+    await transfer({ ...args, bridge: mock.bridge, apply: true });
+    await planMigration({ ...args, readPage: () => assert.fail('A complete plan is immutable') });
+    assert.equal(await readFile(join(output, 'plan.json'), 'utf8'), complete);
+    await transfer({ ...args, bridge: mock.bridge, apply: true });
+    assert.deepEqual(mock.counters(), { creates: 2, patches: 2 });
+
+    const legacyOutput = await fixtureDirectory(t);
+    await planMigration({ ...args, output: legacyOutput, readPage: async id => id === root ? oldPage :
+      { title: 'Child', url: notion(child), children: [], body: [], differences: [] } });
+    const oldSnapshot = await readFile(join(legacyOutput, 'pages', root + '.json'), 'utf8');
+    await planMigration({ ...args, output: legacyOutput, readPage: () => assert.fail('Do not rewrite legacy completed plans') });
+    assert.equal(await readFile(join(legacyOutput, 'pages', root + '.json'), 'utf8'), oldSnapshot);
+  }
+});
 
 test('API and plugin migrations read, save and verify Notion columns in order', async (t) => {
   const list = 'a'.repeat(32);
@@ -293,7 +505,14 @@ test('owned databases inside a nested callout or original synced block can be pl
     assert.deepEqual([plan.pages, plan.databases, plan.records, plan.views, plan.insideLinks], [1, 1, 4, 3, 5]);
     const saved = await readJson(join(output, 'plan.json'));
     assert.equal(saved.inventory.find(({ id }) => id === databaseId).parent, rootId);
-    assert.equal(plan.differences[synced ? 'block:synced_block' : 'block:callout'], 1);
+    if (synced) assert.equal(plan.differences['block:synced_block'], 1);
+    else {
+      assert.equal(plan.differences['block:callout'], undefined);
+      const page = await readJson(join(output, 'pages', rootId + '.json'));
+      const container = page.body[0].block;
+      assert.equal(container.attrs.container, true);
+      assert.deepEqual(container.body[0].node, { id: databaseId, kind: 'database', title: 'Tasks' });
+    }
   }
 });
 
@@ -363,7 +582,7 @@ test('a linked database stays a Notion link, even if Notion lists its block as a
   assert.equal(plan.differences['linked-database'], 1);
   const page = await readJson(join(output, 'pages', rootId + '.json'));
   assert.deepEqual(page.details, [{ code: 'linked-database', setting: 'Linked view' }]);
-  assert(page.body.some(({ runs }) => runs.some(({ href }) => href === notion(linkedDatabase))));
+  assert(allBodyRuns(page.body).some(({ href }) => href === notion(linkedDatabase)));
 });
 
 test('a page plan lists each database with no data sources and continues with its healthy sibling', async (t) => {
@@ -409,7 +628,7 @@ test('a page plan lists each database with no data sources and continues with it
   assert(!saved.inventory.some(({ id }) => unavailableIds.includes(id)));
   const page = await readJson(join(output, 'pages', rootId + '.json'));
   for (const { sourceUrl } of expected)
-    assert(page.body.some(({ runs }) => runs.some(({ href }) => href === sourceUrl)));
+    assert(allBodyRuns(page.body).some(({ href }) => href === sourceUrl));
   const status = await migrationStatus(args);
   assert.equal(status.phase, 'ready-to-apply');
   assert.equal(status.unavailableDatabases, 2);
@@ -428,7 +647,7 @@ test('a page plan lists each database with no data sources and continues with it
   assert.deepEqual(mock.counters(), { creates: 1, patches: 1 });
   const [{ document }] = mock.pages.values();
   const hrefs = Object.values(document.content.blocks).flatMap(({ content }) =>
-    content.flatMap(({ marks }) => (marks ?? []).filter(({ type }) => type === 'link').map(({ attrs }) => attrs.href)));
+    (content ?? []).flatMap(({ marks }) => (marks ?? []).filter(({ type }) => type === 'link').map(({ attrs }) => attrs.href)));
   assert.deepEqual(hrefs, unavailableIds.map(notion));
   const ledger = await readJson(join(withoutHealthy.output, 'migration-ledger.json'));
   const report = await readJson(join(withoutHealthy.output, 'migration-report.verify.json'));
@@ -634,15 +853,13 @@ test('Notion API pagination, throttle and child scope feed a resumable transfer'
   assert.deepEqual(requested.slice(calledBeforeResume), [child, child]);
   assert.equal(summary.pages, 2);
   assert.equal(summary.outsideLinks, 1);
-  assert.deepEqual(summary.differences, { 'block:callout': 1 });
+  assert.deepEqual(summary.differences, {});
   assert.deepEqual(sleeps, [2000]);
   assert(requested.length >= 6);
   assert(!((await readFile(join(output, 'pages', root + '.json'), 'utf8')).includes('notion-fixture')));
 
   const mock = bridgeFixture({ interrupt: true });
   const args = { output, root, target, bridge: mock.bridge, apply: true, delay: async () => {} };
-  await assert.rejects(transfer(args), /Review the plan/);
-  assert.deepEqual(mock.counters(), { creates: 0, patches: 0 });
   await assert.rejects(transfer({ ...args, allowDifferences: true }), /Response lost after create/);
   assert.equal((await migrationStatus(base)).pendingCreates, 1);
   await transfer({ ...args, allowDifferences: true });
@@ -652,7 +869,7 @@ test('Notion API pagination, throttle and child scope feed a resumable transfer'
   assert.deepEqual(mock.counters(), { creates: 2, patches: 2 });
   const receipt = await readJson(join(output, 'receipt.json'));
   const fields = [...mock.pages.values()].flatMap(({ document }) =>
-    Object.values(document.content.blocks).flatMap(({ content }) => content));
+    Object.values(document.content.blocks).flatMap(({ content }) => content ?? []));
   const links = Object.fromEntries(fields.map((run) => [run.text, run.marks?.find((mark) => mark.type === 'link')?.attrs.href]));
   assert.equal(links['Child link'], receipt.pages[child].destinationUrl);
   assert.equal(links.Back, receipt.pages[root].destinationUrl);

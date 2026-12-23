@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { generateNKeysBetween } from 'fractional-indexing';
 import { writeMigrationReport } from '../skills/notion-to-tsuzunowa/migration-report.mjs';
-import { API_TREE_VERSION, UNAVAILABLE_DATABASE, notionId } from './source.mjs';
+import { API_TREE_VERSION, PLUGIN_TREE_VERSION, UNAVAILABLE_DATABASE, notionId } from './source.mjs';
 import { stableId } from './database.mjs';
 
 export const hash = (text) => createHash('sha256').update(text).digest('hex');
@@ -232,10 +232,11 @@ export async function planMigration({ output, root, rootKind, target, mode, read
     // without database locations, synced children, column or toggle boundaries.
     const hasHeading = (body) => body.some((block) =>
       block.level || block.columns?.some(hasHeading));
-    const needsRefresh = mode === 'api' && cached && cached.apiTreeVersion !== API_TREE_VERSION &&
+    const needsRefresh = cached && ((mode === 'api' && cached.apiTreeVersion !== API_TREE_VERSION &&
       (cached.entities?.some(({ kind }) => kind === 'database') ||
-        cached.differences.some((code) => ['block:synced_block', 'block:column_list', 'block:column', 'block:toggle', 'block:heading_1', 'block:heading_2', 'block:heading_3'].includes(code)) ||
-        hasHeading(cached.body));
+        cached.differences.some((code) => ['block:callout', 'block:synced_block', 'block:column_list', 'block:column', 'block:toggle', 'block:heading_1', 'block:heading_2', 'block:heading_3'].includes(code)) ||
+        hasHeading(cached.body))) || (mode === 'plugin' && cached.pluginTreeVersion !== PLUGIN_TREE_VERSION &&
+        cached.differences.includes('markdown:html')));
     return cached && !needsRefresh ? cached : readPage(id, entry, databases.get(entry.parent));
   }
   for await (const { id, parent, kind, page } of walkPages(root, readSource, rootKind)) {
@@ -369,7 +370,9 @@ function* bodyRuns(body) {
     if (block.columns) {
       for (const column of block.columns) yield* bodyRuns(column);
     } else {
-      yield* block.runs;
+      yield* block.runs ?? [];
+      if (block.node) yield { page: block.node.id };
+      if (block.block) yield* bodyRuns(block.block.body);
       if (block.toggle) yield* bodyRuns(block.toggle);
     }
   }
@@ -380,9 +383,24 @@ function toContent(page, targetId, links, target) {
   function addBody(body, parentId) {
     const entries = body.length ? body : [{ runs: [] }];
     const indexes = generateNKeysBetween(null, null, entries.length);
-    for (const [position, { runs, level, columns, toggle }] of entries.entries()) {
+    for (const [position, { runs, level, columns, toggle, block, node }] of entries.entries()) {
       const id = '0' + hash(parentId + ':' + position).slice(0, 25) + 'bl';
       const index = indexes[position];
+      if (node) {
+        const destination = links[node.id]?.id;
+        assert(destination && ['page', 'database'].includes(node.kind) && !blocks[destination],
+          'A native child reference must have one planned destination');
+        blocks[destination] = { id: destination, type: node.kind, parentId, index,
+          ...(node.kind === 'database' && { attrs: { inline: true } }) };
+        continue;
+      }
+      if (block) {
+        assert(['blockquote', 'bulletList', 'orderedList', 'taskList', 'listItem', 'taskItem'].includes(block.type),
+          'Unsupported hierarchical source block');
+        blocks[id] = { id, type: block.type, parentId, index, ...(block.attrs && { attrs: block.attrs }) };
+        addBody(block.body, id);
+        continue;
+      }
       if (columns) {
         blocks[id] = { id, type: 'columnList', parentId, index };
         const columnIndexes = generateNKeysBetween(null, null, columns.length);
@@ -406,6 +424,8 @@ function toContent(page, targetId, links, target) {
         content: runs.filter(({ text }) => text).map((run) => {
           const href = destinationLink(run, links, target);
           const marks = (run.marks ?? []).map((type) => ({ type }));
+          if (run.color) marks.push({ type: 'color', attrs: { color: run.color } });
+          if (run.highlight) marks.push({ type: 'highlight', attrs: { highlight: run.highlight } });
           if (href) marks.push({ type: 'link', attrs: { href } });
           return { type: 'text', text: run.text, ...(marks.length ? { marks } : {}) };
         }),

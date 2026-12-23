@@ -142,7 +142,7 @@ The CLI command names, configs, checkpoints and report format remain available.
 The server and CLI use the same view-conversion engine and Notion read adapter.
 When packaging standalone connected skills, also include
 `packages/notion-migration/src/database-engine.mjs`, `notion-api.mjs`, and
-`toggle-markdown.mjs` at their
+`toggle-markdown.mjs` and `callout.mjs` at their
 repository-relative paths. The legacy adapter still resolves its own installed
 `fractional-indexing` dependency.
 
