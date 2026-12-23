@@ -10,28 +10,16 @@ export const buildMetadataKey = (namespace: string, key: string) => {
 };
 
 export const createMetadataCollection = () => {
-  // Keep immediate optimistic updates, but send font saves in account order.
-  // A failed write must reject the transaction so the collection rolls back.
-  const writes = new Map<string, Promise<void>>();
+  // Dispatch immediately. The worker orders font saves with account logout.
   const saveFont = async (namespace: string, value: string) => {
-    const previous = writes.get(namespace);
-    const write = async () => {
-      const result = await window.colanode.executeMutation({
-        type: 'metadata.update',
-        namespace,
-        key: APPEARANCE_FONT_KEY,
-        value,
-      });
-      if (!result.success || !result.output.success)
-        throw new Error('Could not save font.');
-    };
-    const next = previous ? previous.then(write, write) : write();
-    writes.set(namespace, next);
-    try {
-      await next;
-    } finally {
-      if (writes.get(namespace) === next) writes.delete(namespace);
-    }
+    const result = await window.colanode.executeMutation({
+      type: 'metadata.update',
+      namespace,
+      key: APPEARANCE_FONT_KEY,
+      value,
+    });
+    if (!result.success || !result.output.success)
+      throw new Error('Could not save font.');
   };
   const reportFailure = () => {
     toast.error('Could not save font.');

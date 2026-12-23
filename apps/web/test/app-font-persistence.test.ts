@@ -5,7 +5,7 @@ import { createMetadataCollection } from '@colanode/ui/collections/metadata';
 
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
 
-it('serializes rapid choices only within an account and restores persisted data on a failed save', async () => {
+it('dispatches rapid choices immediately across accounts and restores persisted data on a failed save', async () => {
   const key = 'theme.font';
   const rows = new Map<
     string,
@@ -66,14 +66,15 @@ it('serializes rapid choices only within an account and restores persisted data 
     expect(collection.get('a.theme.font')?.value).toBe('"introduction"');
     expect(executeMutation.mock.calls.map(([i]) => i.namespace)).toEqual([
       'a',
+      'a',
       'b',
     ]);
-    pending[1]!(true);
+    pending[2]!(true);
     await other;
     pending[0]!(true);
     await first;
-    expect(executeMutation.mock.calls[2]![0].value).toBe('"introduction"');
-    pending[2]!(true);
+    expect(executeMutation.mock.calls[1]![0].value).toBe('"introduction"');
+    pending[1]!(true);
     await second;
     const failed = collection.update('a.theme.font', (row) => {
       row.value = '"system"';
@@ -86,6 +87,25 @@ it('serializes rapid choices only within an account and restores persisted data 
     pending[4]!(false);
     await expect(rejected).rejects.toThrow('Could not save font');
     expect(collection.has('c.theme.font')).toBe(false);
+    for (const success of [true, false]) {
+      const namespace = success ? 'd' : 'e';
+      const index = pending.length;
+      const initial = insert(namespace);
+      const latest = collection.update(namespace + '.theme.font', (row) => {
+        row.value = '"introduction"';
+      }).isPersisted.promise;
+      pending[index]!(false);
+      await expect(initial).rejects.toThrow('Could not save font');
+      expect(collection.get(namespace + '.theme.font')?.value).toBe(
+        '"introduction"'
+      );
+      pending[index + 1]!(success);
+      if (success) await latest;
+      else await expect(latest).rejects.toThrow('Could not save font');
+      expect(collection.get(namespace + '.theme.font')?.value).toBe(
+        success ? '"introduction"' : undefined
+      );
+    }
     const reload = createMetadataCollection();
     await reload.preload();
     expect(reload.get('a.theme.font')?.value).toBe('"introduction"');
