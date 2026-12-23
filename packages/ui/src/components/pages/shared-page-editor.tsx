@@ -7,7 +7,7 @@ import { isEqual } from 'lodash-es';
 import { useEffect, useRef, useState } from 'react';
 
 import { buildEditorContent, mapContentsToBlocks } from '@colanode/client/lib';
-import type { RichTextContent } from '@colanode/core';
+import { getBlockIndent, type RichTextContent } from '@colanode/core';
 import { DocumentBlockMenu } from '@colanode/ui/components/documents/document-block-menu';
 import { Button } from '@colanode/ui/components/ui/button';
 import { sharedDocumentEditorClass } from '@colanode/ui/editor/classes';
@@ -35,6 +35,7 @@ import {
 } from '@colanode/ui/editor/commands/external-reference';
 import {
   AutoJoiner,
+  BlockIndentExtension,
   BlockquoteNode,
   BoldMark,
   BulletListNode,
@@ -113,6 +114,7 @@ export const SharedPageEditor = ({
   const editor = useEditor({
     extensions: [
       IdExtension,
+      BlockIndentExtension,
       ParserExtension,
       Markdown,
       DocumentNode,
@@ -239,7 +241,8 @@ export const SharedPageEditor = ({
             return (
               !current ||
               current.parentId !== reference.parentId ||
-              current.index !== reference.index
+              current.index !== reference.index ||
+              getBlockIndent(current.attrs) !== getBlockIndent(reference.attrs)
             );
           })
         ) {

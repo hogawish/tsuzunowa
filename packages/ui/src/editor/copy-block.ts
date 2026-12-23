@@ -3,6 +3,7 @@ import { NodeSelection } from '@tiptap/pm/state';
 import { toast } from 'sonner';
 
 import { findNodePosById } from '@colanode/client/lib';
+import { nestedBlockEnd } from '@colanode/ui/lib/block-indent';
 
 const referenceTypes = new Set([
   'page',
@@ -19,8 +20,10 @@ export const copyBlock = async (editor: Editor, blockId: string | null) => {
   if (pos == null) return;
 
   const selection = NodeSelection.create(state.doc, pos);
-  let hasReference = referenceTypes.has(selection.node.type.name);
-  selection.node.descendants((node) => {
+  // Blocks nested under this one are copied with it.
+  const end = nestedBlockEnd(state.doc, pos);
+  let hasReference = false;
+  state.doc.nodesBetween(pos, end, (node) => {
     if (referenceTypes.has(node.type.name)) hasReference = true;
     return !hasReference;
   });
@@ -30,7 +33,9 @@ export const copyBlock = async (editor: Editor, blockId: string | null) => {
   }
 
   try {
-    const { dom, text } = view.serializeForClipboard(selection.content());
+    const { dom, text } = view.serializeForClipboard(
+      end === selection.to ? selection.content() : state.doc.slice(pos, end)
+    );
     dom
       .querySelectorAll('[data-id]')
       .forEach((node) => node.removeAttribute('data-id'));

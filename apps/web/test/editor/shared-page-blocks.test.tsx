@@ -68,6 +68,27 @@ beforeEach(() => {
 });
 
 describe('shared page blocks', () => {
+  it('shows an embedded file at the level it is nested at', async () => {
+    vi.stubGlobal('colanode', {
+      executeQuery: vi.fn().mockResolvedValue({ url: '/f', headers: {} }),
+    });
+    render(
+      <SharedPageDocument
+        pageId="page"
+        content={content}
+        files={[{ id: 'nestedfi', name: 'Example.pdf', subtype: 'other' }]}
+        filePlacements={[
+          { id: 'nestedfi', parentId: 'page', index: 'a2', indent: 1 },
+        ]}
+      />
+    );
+    expect(
+      (await screen.findAllByText('Example.pdf'))[0]!.closest(
+        '[style*="1.5rem"]'
+      )
+    ).not.toBeNull();
+  });
+
   it('shows a shared image inline using its authenticated file request', async () => {
     const query = vi
       .fn()
