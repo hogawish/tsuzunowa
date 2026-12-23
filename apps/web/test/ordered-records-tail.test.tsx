@@ -1,4 +1,4 @@
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ComponentProps } from 'react';
 import { expect, it, vi } from 'vitest';
 
@@ -6,6 +6,7 @@ import type { LocalNode } from '@colanode/client/types';
 import type { DatabaseViewFilterAttributes } from '@colanode/core';
 import { createNodesCollection } from '@colanode/ui/collections/nodes';
 import { DatabaseContext } from '@colanode/ui/contexts/database';
+import { DatabaseViewContext } from '@colanode/ui/contexts/database-view';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
 import { useOrderedRecordsQuery } from '@colanode/ui/hooks/use-ordered-records-query';
 
@@ -42,33 +43,46 @@ const record = (id: string, done = false): LocalNode =>
   }) as LocalNode;
 
 const hideDone = [
-  { id: 'f', type: 'field', fieldId: 'done', operator: 'is_false', value: null },
+  {
+    id: 'f',
+    type: 'field',
+    fieldId: 'done',
+    operator: 'is_false',
+    value: null,
+  },
 ] as DatabaseViewFilterAttributes[];
 
 const mount = (
   rows: LocalNode[],
   order: readonly string[],
   shown: number,
-  filters: DatabaseViewFilterAttributes[] = []
+  filters: DatabaseViewFilterAttributes[] = [],
+  keyword?: string
 ) => {
-  const executeQuery = vi.fn(async (query: BackendQuery) => {
-    const isRecords = query.filters.some(
-      (filter) => filter.field[0] === 'databaseId'
-    );
-    if (!isRecords) return [];
-    const result = rows.filter((row) =>
-      query.filters.every((filter) => {
-        const value = readField(row, filter.field);
-        if (filter.operator === 'eq') return value === filter.value;
-        if (filter.operator === 'in')
-          return Array.isArray(filter.value) && filter.value.includes(value);
-        if (filter.operator === 'not_in')
-          return !(Array.isArray(filter.value) && filter.value.includes(value));
-        throw new Error(`Unexpected test backend filter: ${filter.operator}`);
-      })
-    );
-    return query.limit ? result.slice(0, query.limit) : result;
-  });
+  const ranked = vi.fn(async (_limit: number): Promise<LocalNode[]> => []);
+  const executeQuery = vi.fn(
+    async (query: BackendQuery & { type?: string }) => {
+      if (query.type === 'record.ranked.list') return ranked(query.limit!);
+      const isRecords = query.filters.some(
+        (filter) => filter.field[0] === 'databaseId'
+      );
+      if (!isRecords) return [];
+      const result = rows.filter((row) =>
+        query.filters.every((filter) => {
+          const value = readField(row, filter.field);
+          if (filter.operator === 'eq') return value === filter.value;
+          if (filter.operator === 'in')
+            return Array.isArray(filter.value) && filter.value.includes(value);
+          if (filter.operator === 'not_in')
+            return !(
+              Array.isArray(filter.value) && filter.value.includes(value)
+            );
+          throw new Error(`Unexpected test backend filter: ${filter.operator}`);
+        })
+      );
+      return query.limit ? result.slice(0, query.limit) : result;
+    }
+  );
   Object.assign(window, {
     colanode: { executeQuery },
     eventBus: { subscribe: () => 'test', unsubscribe: vi.fn() },
@@ -89,15 +103,24 @@ const mount = (
   const wrapper = ({ children }: { children: React.ReactNode }) => (
     <WorkspaceContext.Provider value={workspace}>
       <DatabaseContext.Provider value={database}>
-        {children}
+        <DatabaseViewContext.Provider
+          value={
+            { keyword } as ComponentProps<
+              typeof DatabaseViewContext.Provider
+            >['value']
+          }
+        >
+          {children}
+        </DatabaseViewContext.Provider>
       </DatabaseContext.Provider>
     </WorkspaceContext.Provider>
   );
   const hook = renderHook(
-    () => useOrderedRecordsQuery(filters, [], order, shown, () => {}),
-    { wrapper }
+    (count: number) =>
+      useOrderedRecordsQuery(filters, [], order, count, () => {}),
+    { wrapper, initialProps: shown }
   );
-  return { ...hook, executeQuery };
+  return { ...hook, executeQuery, ranked };
 };
 
 const idFilters = (executeQuery: ReturnType<typeof vi.fn>) =>
@@ -181,4 +204,33 @@ it('skips a saved id that is no longer a row', async () => {
     expect(hook.result.current.data.map((row) => row.id)).toEqual(['a', 'c'])
   );
   expect(hook.result.current.isReady).toBe(true);
+});
+
+it('does not reuse a stale ranked tail after returning to the saved prefix', async () => {
+  const hook = mount([], ['a', 'b', 'c'], 2, [], 'search');
+  await waitFor(() => expect(hook.result.current.isReady).toBe(true));
+  expect(hook.ranked).toHaveBeenCalledTimes(1);
+  // The one-slot tail asks for a second row to detect the next page.
+  hook.ranked.mockImplementation(async (limit) =>
+    limit === 2 ? [record('loose')] : []
+  );
+  hook.rerender(4);
+  await waitFor(() =>
+    expect(hook.result.current.data.map((row) => row.id)).toEqual(['loose'])
+  );
+  hook.rerender(2);
+  await waitFor(() => expect(hook.result.current.isReady).toBe(true));
+  expect(hook.result.current.data).toEqual([]);
+  let finish!: (rows: LocalNode[]) => void;
+  const pending = new Promise<LocalNode[]>((resolve) => {
+    finish = resolve;
+  });
+  hook.ranked.mockImplementation(async (limit) => (limit === 2 ? pending : []));
+  await act(async () => hook.rerender(4));
+  expect(hook.result.current.data).toEqual([]);
+  expect(hook.result.current.isReady).toBe(false);
+  await act(async () => finish([]));
+  await waitFor(() => expect(hook.result.current.isReady).toBe(true));
+  expect(hook.result.current.hasNextPage).toBe(false);
+  expect(hook.result.current.data).toEqual([]);
 });

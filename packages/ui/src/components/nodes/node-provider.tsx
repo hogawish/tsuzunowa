@@ -9,6 +9,17 @@ import { useChatEnabled } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useRootsSyncing } from '@colanode/ui/hooks/use-roots-syncing';
 
+// Only this provider can attest to the workspace and chat policy under
+// which the live ancestor was resolved. Shared pages replace the workspace
+// context (including its node collection) even for the same user.
+const source = Symbol('node source');
+type ResolvedNode = NodeContextValue & {
+  [source]?: {
+    workspace: ReturnType<typeof useWorkspace>;
+    chatEnabled: boolean;
+  };
+};
+
 const buildContextValue = (
   node: LocalNode,
   parentContext: NodeContextValue | null,
@@ -66,8 +77,20 @@ const MissingNodeStatus = ({ userId }: { userId: string }) => {
  * one worker that also has to read the rows.
  */
 export const NodeProvider = (props: NodeProviderProps) => {
-  const ancestor = useContext(NodeContext);
-  if (ancestor && ancestor.node.id === props.nodeId) {
+  const workspace = useWorkspace();
+  const chatEnabled = useChatEnabled();
+  const context: ResolvedNode | null = useContext(NodeContext);
+  const origin = context?.[source];
+  const ancestor =
+    origin?.workspace === workspace && origin.chatEnabled === chatEnabled
+      ? context
+      : null;
+  if (
+    ancestor &&
+    ancestor.node.id === props.nodeId &&
+    extractNodeRole(ancestor.root, workspace.userId, workspace.groupRoles) ===
+      ancestor.role
+  ) {
     return (
       <NodeContext.Provider value={ancestor}>
         {props.children}
@@ -93,7 +116,13 @@ const NodeLookup = ({
         .from({ nodes: workspace.collections.nodes })
         .where(({ nodes }) => eq(nodes.id, nodeId))
         .findOne(),
-    [workspace.userId, nodeId]
+    [
+      workspace.accountId,
+      workspace.workspaceId,
+      workspace.userId,
+      workspace.collections.nodes,
+      nodeId,
+    ]
   );
 
   const node = nodeQuery.data;
@@ -121,7 +150,7 @@ const NodeLookup = ({
   }
 
   const renderNode = (parentContext: NodeContextValue | null) => {
-    const value = buildContextValue(
+    const value: ResolvedNode | null = buildContextValue(
       node,
       parentContext,
       workspace.userId,
@@ -135,6 +164,7 @@ const NodeLookup = ({
         </p>
       );
     }
+    value[source] = { workspace, chatEnabled };
     return (
       <NodeContext.Provider value={value}>{children}</NodeContext.Provider>
     );

@@ -252,6 +252,7 @@ export const useRecordsQuery = (
   const waitingForExpansion =
     pageCount > 1 && !result.isReady && !result.isError;
   if (!enabled) {
+    previous.current = null;
     return {
       ...result,
       data: EMPTY_ROWS,
