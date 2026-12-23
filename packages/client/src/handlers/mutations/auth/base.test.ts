@@ -28,6 +28,7 @@ import type { Account, Event, Workspace } from '../../../types';
 import { AccountListQueryHandler } from '../../queries/accounts/accounts-list';
 import { WorkspaceListQueryHandler } from '../../queries/workspaces/workspace-list';
 import { AccountLogoutMutationHandler } from '../accounts/account-logout';
+import { MetadataUpdateMutationHandler } from '../apps/metadata-update';
 
 class TestHandler extends AuthMutationHandlerBase {
   public capture() {
@@ -196,6 +197,52 @@ async function fixture() {
 }
 
 describe('signing in again on an account this device already holds', () => {
+  it('orders font writes with logout and rejects a stale choice after account replacement', async () => {
+    const f = await fixture();
+    await f.handler.run(login(), f.primary);
+    const handler = new MetadataUpdateMutationHandler(f.app);
+    const id = 'account-1';
+    const save = (value: string) =>
+      handler.handleMutation({
+        type: 'metadata.update',
+        namespace: id,
+        key: 'theme.font',
+        value,
+      });
+    const read = async () =>
+      (
+        await f.database
+          .selectFrom('metadata')
+          .select('value')
+          .where('namespace', '=', id)
+          .where('key', '=', 'theme.font')
+          .executeTakeFirst()
+      )?.value;
+    const first = save('first');
+    const second = save('second');
+    await Promise.all([first, second]);
+    expect(await read()).toBe('second');
+    const pending = save('pending');
+    const logout = f.app.getAccount(id)!.logout();
+    const queued = save('queued');
+    expect((await pending).success).toBe(true);
+    await logout;
+    expect((await queued).success).toBe(false);
+    expect((await save('deleted')).success).toBe(false);
+    expect(await read()).toBeUndefined();
+    await f.handler.run(login('next'), f.primary);
+    const gate = deferred();
+    const held = f.app.accountSessions.run(id, () => gate.promise);
+    const replacement = f.handler.run(login('replacement'), f.primary);
+    const stale = save('stale');
+    gate.resolve();
+    await held;
+    await replacement;
+    expect((await stale).success).toBe(false);
+    expect((await save('fresh')).success).toBe(true);
+    expect(await read()).toBe('fresh');
+  });
+
   it('reuses the account row after the last workspace is removed', async () => {
     const f = await fixture();
     await f.handler.run(login('old-token'), f.primary);

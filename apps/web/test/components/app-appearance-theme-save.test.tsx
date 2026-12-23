@@ -16,6 +16,7 @@ const state = vi.hoisted(() => ({
   font: undefined as string | undefined,
   listeners: new Set<() => void>(),
   execute: vi.fn(),
+  setFont: vi.fn(),
   release: undefined as (() => void) | undefined,
 }));
 
@@ -33,6 +34,16 @@ vi.mock('@colanode/ui/hooks/use-metadata', () => ({
             ? state.font
             : undefined
     );
+    if (key === 'theme.font') {
+      return [
+        value,
+        (next: string | undefined) => {
+          state.setFont(next);
+          state.font = next;
+          for (const listener of state.listeners) listener();
+        },
+      ];
+    }
     return [value, vi.fn()];
   },
 }));
@@ -118,34 +129,29 @@ it('persists both choices with the same update operation and prevents a concurre
   ).toHaveAttribute('aria-pressed', 'true');
 });
 
-it('defaults to the introduction font and stores only the account font independently of theme', async () => {
+it('defaults to the introduction font and applies a new font without waiting for a save', async () => {
   state.value = 'classic';
   state.font = undefined;
-  state.execute
-    .mockReset()
-    .mockImplementation(async (input: { value: string }) => {
-      state.font = JSON.parse(input.value);
-      for (const listener of state.listeners) listener();
-      return { success: true, output: { success: true } };
-    });
+  state.setFont.mockClear();
+  // A worker that never answers. The font must still change.
+  state.execute.mockReset().mockImplementation(() => new Promise(() => {}));
   Object.assign(window, { colanode: { executeMutation: state.execute } });
   render(<AppAppearanceContainer />);
   const font = screen.getByRole('combobox', { name: 'Font' });
   expect(font).toHaveValue('introduction');
-  expect(state.execute).not.toHaveBeenCalled();
+  expect(state.setFont).not.toHaveBeenCalled();
   for (const value of ['system', 'introduction']) {
-    fireEvent.change(font, { target: { value } });
-    await waitFor(() => expect(font).toBeEnabled());
-    expect(state.execute).toHaveBeenLastCalledWith({
-      type: 'metadata.update',
-      namespace: 'test-account',
-      key: 'theme.font',
-      value: JSON.stringify(value),
+    act(() => {
+      fireEvent.change(font, { target: { value } });
     });
+    expect(state.setFont).toHaveBeenLastCalledWith(value);
     expect(font).toHaveValue(value);
+    expect(font).toBeEnabled();
     expect(screen.getByRole('button', { name: /^Classic/ })).toHaveAttribute(
       'aria-pressed',
       'true'
     );
   }
+  // The theme save is a separate operation and is untouched by the font.
+  expect(state.execute).not.toHaveBeenCalled();
 });

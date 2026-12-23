@@ -5,7 +5,57 @@ import { describe, expect, it } from 'vitest';
 
 import { DatabaseViewFilterAttributes, FieldAttributes } from '@colanode/core';
 
+import { convertExistingView } from '../../notion-migration/src/database.mjs';
 import { buildFiltersQuery } from '../src/lib/records';
+
+it('executes the imported mixed-field OR with its real option bindings', () => {
+  const properties = Object.fromEntries(
+    ['status', 'priority'].map((key) => [
+      key,
+      {
+        id: key,
+        name: key === 'status' ? 'Status' : 'Priority',
+        type: 'select',
+        select: {
+          options:
+            key === 'status'
+              ? [
+                  { id: 'done', name: 'Done' },
+                  { id: 'todo', name: 'Todo' },
+                ]
+              : [
+                  { id: 'high', name: 'High' },
+                  { id: 'low', name: 'Low' },
+                ],
+        },
+      },
+    ])
+  );
+  const converted = convertExistingView(
+    'database',
+    {
+      id: 'source-view',
+      type: 'table',
+      filter: {
+        or: [
+          { property: 'status', select: { equals: 'Done' } },
+          { property: 'priority', select: { equals: 'High' } },
+        ],
+      },
+    },
+    properties,
+    fields
+  );
+  expect(converted.details).toEqual([]);
+  const filters = Object.values(converted.settings?.filters ?? {});
+  expect(select(filters)).toEqual(['record-a', 'record-b']);
+  expect(
+    select([
+      ...filters,
+      fieldFilter('outside', 'f-priority', 'is_in', ['o-low']),
+    ])
+  ).toEqual(['record-a']);
+});
 
 const fields: Record<string, FieldAttributes> = {
   'f-status': {
