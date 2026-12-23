@@ -1,4 +1,5 @@
 import { LocalDatabaseViewNode } from '@colanode/client/types';
+import { getDatabaseViewLayout } from '@colanode/core';
 import { ViewIcon } from '@colanode/ui/components/databases/view-icon';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -35,7 +36,7 @@ export const ViewSidebarItem = ({ view }: ViewSidebarItemProps) => {
           id={view.id}
           name={view.name}
           avatar={view.avatar}
-          layout={view.layout}
+          layout={getDatabaseViewLayout(view)}
           className="size-4 shrink-0"
         />
         <span className="line-clamp-1 w-full grow text-left">
