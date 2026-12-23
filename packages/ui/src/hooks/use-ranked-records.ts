@@ -17,7 +17,12 @@ export function useRankedRecords(
 ) {
   const [state, setState] = useState<State>();
   useEffect(() => {
-    if (!input) return;
+    if (!input) {
+      // An ordered tail can be disabled and later requested with the same
+      // key. Its old rows are no longer live while unsubscribed.
+      setState(undefined);
+      return;
+    }
     let cancelled = false;
     let running = false;
     let dirty = false;

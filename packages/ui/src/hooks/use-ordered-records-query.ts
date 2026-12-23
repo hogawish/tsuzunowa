@@ -32,13 +32,20 @@ export const useOrderedRecordsQuery = (
   });
   // Avoid reading the unsaved tail until the saved prefix is exhausted.
   // At an exact boundary, read a single candidate to detect another page.
+  //
+  // While the saved order still has entries left, the tail can hold nothing:
+  // its capacity is what the page asked for beyond the saved order, and there
+  // is none. Reading it anyway sent one query per table that could only come
+  // back empty, and the rows waited for that answer before they were shown.
   const unranked = useRecordsQuery(
     filters,
     sorts,
     Math.max(1, tailCapacity),
     moreOrdered
       ? { mode: 'include', values: NO_IDS }
-      : { mode: 'exclude', values: order }
+      : { mode: 'exclude', values: order },
+    undefined,
+    !moreOrdered
   );
   const byId = new Map(ranked.data.map((record) => [record.id, record]));
   const tail = unranked.data.slice(0, tailCapacity);

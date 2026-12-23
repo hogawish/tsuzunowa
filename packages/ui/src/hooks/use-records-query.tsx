@@ -66,6 +66,8 @@ type NumberValueExpression = ExpressionValue<number>;
 type BooleanValueExpression = ExpressionValue<boolean>;
 type ArrayValueExpression = ExpressionValue<string[]>;
 
+const EMPTY_ROWS: LocalRecordNode[] = [];
+
 const DEFAULT_ORDERING: OrderByDefinition = {
   direction: 'asc',
   selector: (record) => record.id,
@@ -76,7 +78,11 @@ export const useRecordsQuery = (
   sorts: DatabaseViewSortAttributes[],
   count?: number,
   ids?: { mode: 'include' | 'exclude'; values: readonly string[] },
-  manualOrder?: readonly string[]
+  manualOrder?: readonly string[],
+  // A caller that knows the answer in advance can keep the read from being
+  // issued at all. The hooks still run, so this is not a conditional hook;
+  // only the query is skipped, and the result reports itself settled and empty.
+  enabled: boolean = true
 ) => {
   const workspace = useWorkspace();
   const database = useDatabase();
@@ -120,7 +126,7 @@ export const useRecordsQuery = (
     hasNext: boolean;
   } | null>(null);
   const ranked = hasOptionSort(sorts, fieldsById);
-  const workerRanked = (ranked || !!keyword) && !database.shared;
+  const workerRanked = enabled && (ranked || !!keyword) && !database.shared;
   const rankedInput = useMemo((): RankedRecordsQueryInput | undefined => {
     if (!workerRanked) return undefined;
     let predicate: BooleanExpression = eq(1, 1);
@@ -168,7 +174,7 @@ export const useRecordsQuery = (
   const rankedResult = useRankedRecords(rankedInput, queryKey + ':' + shown);
   const liveResult = useLiveQuery(
     (q) => {
-      if (workerRanked) return undefined;
+      if (!enabled || workerRanked) return undefined;
       let query = q
         .from({ nodes: workspace.collections.nodes })
         .where(({ nodes }) => eq(nodes.type, 'record'))
@@ -224,7 +230,7 @@ export const useRecordsQuery = (
 
       return query.limit(shown + 1);
     },
-    [queryKey, shown, ranked]
+    [queryKey, shown, ranked, enabled]
   );
 
   const result = workerRanked ? rankedResult : liveResult;
@@ -245,6 +251,19 @@ export const useRecordsQuery = (
     previous.current?.key === queryKey ? previous.current : null;
   const waitingForExpansion =
     pageCount > 1 && !result.isReady && !result.isError;
+  if (!enabled) {
+    previous.current = null;
+    return {
+      ...result,
+      data: EMPTY_ROWS,
+      hasNextPage: false,
+      isLoading: false,
+      isFetchingNextPage: false,
+      isReady: true,
+      isError: false,
+      fetchNextPage: () => {},
+    };
+  }
   return {
     ...result,
     data: waitingForExpansion && lastReady ? lastReady.rows : readyRows,
