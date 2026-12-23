@@ -1,16 +1,8 @@
-import {
-  act,
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useSyncExternalStore } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { AppAppearanceContainer } from '@colanode/ui/components/app/app-appearance-container';
-import { whenIntroductionFontReady } from '@colanode/ui/lib/appearance-font-loader';
 
 const state = vi.hoisted(() => ({
   value: undefined as string | undefined,
@@ -114,22 +106,26 @@ it('applies each theme choice at once, without waiting for a save', () => {
   ).toHaveAccessibleName(/Tsuzunowa/);
 });
 
-it('says that the font is loading until its files arrive', async () => {
-  const arrivals: Array<() => void> = [];
-  const load = () => new Promise<void>((resolve) => arrivals.push(resolve));
+it('fetches font files when the reader reaches for the control, and not before', () => {
+  state.font = undefined;
+  const load = vi.fn(() => Promise.resolve());
   Object.assign(document, { fonts: { load } });
   render(<AppAppearanceContainer />);
-  expect(screen.getByRole('status')).toBeEmptyDOMElement();
+  const control = screen.getByRole('combobox', { name: 'Font' });
+  expect(load).not.toHaveBeenCalled();
+
+  fireEvent.pointerEnter(control);
+  expect(load).toHaveBeenCalledTimes(2);
+  fireEvent.focus(control);
+  expect(load).toHaveBeenCalledTimes(4);
+  expect(state.font).toBeUndefined();
 
   act(() => {
-    whenIntroductionFontReady(vi.fn());
+    fireEvent.change(control, { target: { value: 'introduction' } });
   });
-  expect(screen.getByRole('status')).toHaveTextContent('Loading font…');
-  // The control keeps its own name and still takes another choice.
-  expect(screen.getByRole('combobox', { name: 'Font' })).toBeEnabled();
-
-  await act(async () => arrivals.forEach((arrive) => arrive()));
-  await waitFor(() => expect(screen.getByRole('status')).toBeEmptyDOMElement());
+  load.mockClear();
+  fireEvent.pointerEnter(control);
+  expect(load).not.toHaveBeenCalled();
 });
 
 it('defaults to device sans-serif and applies a new font without waiting for a save', async () => {

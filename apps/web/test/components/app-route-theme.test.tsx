@@ -3,7 +3,7 @@ import {
   localOnlyCollectionOptions,
 } from '@tanstack/react-db';
 import type { AnyRouter } from '@tanstack/react-router';
-import { act, render, waitFor } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 
 import { AppRouteTheme } from '@colanode/ui/components/app/app-theme-provider';
@@ -136,7 +136,7 @@ it('resolves only the active server, honors each account override and clears on 
   expect(document.documentElement).not.toHaveClass('font-introduction');
 });
 
-it('opens with the saved font, and keeps the current one while a newly chosen font loads', async () => {
+it('opens with the saved font, and shows a loading screen while a newly chosen font loads', async () => {
   const collection = <T extends object>(
     getKey: (item: T) => string,
     initialData: T[]
@@ -189,6 +189,8 @@ it('opens with the saved font, and keeps the current one while a newly chosen fo
     );
     await waitFor(() => expect(root).toHaveClass('font-introduction'));
     expect(load).not.toHaveBeenCalled();
+    const status = screen.getByRole('status');
+    expect(status).toBeEmptyDOMElement();
 
     await choose('system');
     expect(root).not.toHaveClass('font-introduction');
@@ -196,13 +198,19 @@ it('opens with the saved font, and keeps the current one while a newly chosen fo
     await choose('introduction');
     expect(load).toHaveBeenCalled();
     expect(root).not.toHaveClass('font-introduction');
+    // A short wait shows nothing, so that the screen does not flicker.
+    expect(status).toBeEmptyDOMElement();
+    await waitFor(() => expect(status).toHaveTextContent('Loading theme…'));
     await arrive();
     expect(root).toHaveClass('font-introduction');
+    expect(status).toBeEmptyDOMElement();
 
     // Going back before the files arrive leaves the device font in place.
     await choose('system');
     await choose('introduction');
+    await waitFor(() => expect(status).toHaveTextContent('Loading theme…'));
     await choose('system');
+    expect(status).toBeEmptyDOMElement();
     await arrive();
     expect(root).not.toHaveClass('font-introduction');
   } finally {
