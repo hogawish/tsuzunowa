@@ -2,7 +2,7 @@
 
 New browser ZIP imports, bulk ZIP plans, and connected page-tree migrations
 convert supported Notion Callouts to Tsuzunowa Containers. HTML exports use
-`figure.callout`; saved Notion Markdown can use a `<callout>` wrapper with
+`aside.callout`, or `figure.callout` in older ones; saved Notion Markdown can use a `<callout>` wrapper with
 tab-indented or unindented children. The API reader uses the Callout block's
 rich text and owned children. These parsers do not fetch external icons.
 
@@ -15,10 +15,12 @@ database properties and views; it continues to preserve existing record bodies.
 
 Emoji icons and the named text/background palette are supported. URL, file,
 custom and native Notion icons are omitted with `callout-icon`; unknown colors
-use `callout-color`. Unsupported wrapper attributes and structures use
+use `callout-color`. HTML exports call green `teal`, and `default_background`
+means no background. Unsupported wrapper attributes and structures use
 `callout-attributes` or `callout-structure`. The common migration report carries
 these differences without copying an icon URL or credential into the message.
-Ordinary quotes remain ordinary quotes.
+Ordinary quotes remain ordinary quotes. A list item that starts with a Callout
+gets an empty first line, because the editor needs one there.
 
 Explicit empty child paragraphs retain their positions. Brown Container
 backgrounds are supported; brown text and inline highlights use

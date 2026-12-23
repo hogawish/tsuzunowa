@@ -512,6 +512,10 @@ const isLeftoverParagraph = (node: Element) =>
  */
 export const maxNestingDepth = 1000;
 
+/** Notion's exports write a Callout as an aside, older ones as a figure. */
+const notionCallout = 'figure.callout,aside.callout';
+const containerSource = notionCallout + ',blockquote[data-type="container"]';
+
 export function readNotionBlocks({
   document,
   byPath,
@@ -641,10 +645,7 @@ export function readNotionBlocks({
         Array.from(node.classList)
           .find((name) => /^color-[a-z]+$/.test(name))
           ?.replace('color-', '');
-      if (
-        textColor === 'brown' &&
-        node.closest('figure.callout,blockquote[data-type="container"]')
-      )
+      if (textColor === 'brown' && node.closest(containerSource))
         calloutIssue(base, 'callout-color');
       if (
         textColor &&
@@ -773,7 +774,7 @@ export function readNotionBlocks({
           },
         ];
       }
-      if (node.matches('figure.callout, blockquote[data-type="container"]')) {
+      if (node.matches(containerSource)) {
         const native = node.tagName === 'BLOCKQUOTE';
         const copy = node.cloneNode(true) as Element;
         let icon: unknown = native ? node.getAttribute('data-icon') : null;
@@ -813,7 +814,8 @@ export function readNotionBlocks({
               if (textOnly) {
                 const text = inner.textContent?.trim() || null;
                 if (!text || calloutAppearance(text, null).attrs.icon) {
-                  icon = text;
+                  // An aside names its emoji in an attribute of an empty span.
+                  icon = text ?? inner.getAttribute('data-emoji');
                   first.remove();
                 } else {
                   // A styled body label must not be discarded as decoration.
@@ -1095,6 +1097,9 @@ export function readNotionBlocks({
           !content.length
         )
           content = [{ type: 'paragraph' }];
+        // A list item starts with its own line, which a Container is not.
+        if (container === 'listItem' && content[0]?.attrs?.container === true)
+          content = [{ type: 'paragraph' }, ...content];
         return [{ type: container, content }];
       }
       if (node.tagName === 'INPUT') {
