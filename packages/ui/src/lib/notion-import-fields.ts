@@ -93,6 +93,11 @@ function readDateRange(
       : undefined;
   });
   if (!first) return undefined;
+  if (
+    (property?.date && readDate(property.date) !== first.start) ||
+    (property?.dateEnd && readDate(property.dateEnd) !== first.end)
+  )
+    return undefined;
   return rest.every((e) => e?.start === first.start && e.end === first.end)
     ? first
     : undefined;
