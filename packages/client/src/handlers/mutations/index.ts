@@ -61,6 +61,7 @@ import { UserRoleUpdateMutationHandler } from './users/user-role-update';
 import { UserStorageUpdateMutationHandler } from './users/user-storage-update';
 import { UsersCreateMutationHandler } from './users/users-create';
 import { NotionMigrationHandler } from './workspaces/notion-migration';
+import { NotionPageTransferHandler } from './workspaces/notion-page-transfer';
 import { SpaceCreationPolicyMutationHandler } from './workspaces/space-creation-policy';
 import { BrowsePinMutationHandler } from './workspaces/workspace-browse-pin';
 import { WorkspaceCreateMutationHandler } from './workspaces/workspace-create';
@@ -86,6 +87,7 @@ export const buildMutationHandlerMap = (
     'node.move': new NodeMoveMutationHandler(app),
     'content.review': new ContentReviewMutationHandler(app),
     'notion.migration': new NotionMigrationHandler(app),
+    'notion.page-transfer': new NotionPageTransferHandler(app),
     'page.share': new PageShareMutationHandler(app),
     'page.invitation.accept': new PageInvitationAcceptHandler(app),
     'space.invitation': new SpaceInvitationHandler(app),
