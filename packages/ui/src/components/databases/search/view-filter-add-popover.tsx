@@ -1,5 +1,5 @@
-import { Type } from 'lucide-react';
-import { useState } from 'react';
+import { ListChecks, Type } from 'lucide-react';
+import { useRef, useState } from 'react';
 
 import { SpecialId } from '@colanode/core';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
@@ -18,6 +18,7 @@ import {
 } from '@colanode/ui/components/ui/popover';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
+import { useChosenRows } from '@colanode/ui/hooks/use-chosen-rows';
 
 interface ViewFilterAddPopoverProps {
   children: React.ReactNode;
@@ -28,6 +29,11 @@ export const ViewFilterAddPopover = ({
 }: ViewFilterAddPopoverProps) => {
   const database = useDatabase();
   const view = useDatabaseView();
+
+  const { canEdit: canChooseRows } = useChosenRows();
+  // A view that already has chosen rows shows them beside its filters.
+  const offerChosenRows = canChooseRows && !view.chosenRows;
+  const openingChosenRows = useRef(false);
 
   const [open, setOpen] = useState(false);
   const fieldsWithoutFilters = database.fields.filter(
@@ -41,14 +47,26 @@ export const ViewFilterAddPopover = ({
     (filter) => filter.type === 'field' && filter.fieldId === SpecialId.Name
   );
 
-  if (fieldsWithoutFilters.length === 0 && isFilteredByName) {
+  if (
+    fieldsWithoutFilters.length === 0 &&
+    isFilteredByName &&
+    !offerChosenRows
+  ) {
     return null;
   }
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>{children}</PopoverTrigger>
-      <PopoverContent className="w-96 p-1">
+      <PopoverContent
+        className="w-96 p-1"
+        onCloseAutoFocus={(event) => {
+          // Returning the focus to this button would close the editor that
+          // has just been opened in its place.
+          if (openingChosenRows.current) event.preventDefault();
+          openingChosenRows.current = false;
+        }}
+      >
         <Command className="min-h-min">
           <CommandInput placeholder="Search fields..." className="h-9" />
           <CommandEmpty>No field found.</CommandEmpty>
@@ -83,6 +101,26 @@ export const ViewFilterAddPopover = ({
                 </CommandItem>
               ))}
             </CommandGroup>
+            {offerChosenRows && (
+              <CommandGroup className="h-min border-t">
+                <CommandItem
+                  value="Chosen rows"
+                  onSelect={() => {
+                    openingChosenRows.current = true;
+                    setOpen(false);
+                    view.setChosenRowsOpened?.(true);
+                  }}
+                >
+                  <div className="flex w-full flex-row items-center gap-2">
+                    <ListChecks className="size-4" />
+                    <p>Chosen rows</p>
+                    <p className="text-xs text-muted-foreground">
+                      Pick rows one by one
+                    </p>
+                  </div>
+                </CommandItem>
+              </CommandGroup>
+            )}
           </CommandList>
         </Command>
       </PopoverContent>

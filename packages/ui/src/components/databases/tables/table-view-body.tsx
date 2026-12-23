@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import type { LocalRecordNode } from '@colanode/client/types';
@@ -13,7 +13,10 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
-import { useOrderedRecordsQuery } from '@colanode/ui/hooks/use-ordered-records-query';
+import {
+  orderWithin,
+  useOrderedRecordsQuery,
+} from '@colanode/ui/hooks/use-ordered-records-query';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
 import { cn } from '@colanode/ui/lib/utils';
@@ -158,7 +161,10 @@ const ManualTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
   const view = useDatabaseView();
   const workspace = useWorkspace();
   const database = useDatabase();
-  const order = view.manualRowOrder ?? EMPTY_ORDER;
+  const order = useMemo(
+    () => orderWithin(view.manualRowOrder ?? EMPTY_ORDER, view.recordIds),
+    [view.manualRowOrder, view.recordIds]
+  );
   const [shown, setShown] = useState(rowsPerPage);
   const step = rowsPerPage;
   const query = useOrderedRecordsQuery(

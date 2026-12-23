@@ -24,8 +24,13 @@ interface DatabaseViewContext {
   manualRowOrder?: readonly string[];
   /** The rows the view is narrowed to. Undefined when it is not narrowed. */
   recordIds?: readonly string[];
-  /** The saved selection, including while it is turned off. */
-  chosenRows?: { ids: readonly string[]; enabled: boolean };
+  /**
+   * The selection, including while it is turned off. Not saved yet while its
+   * first row is being picked.
+   */
+  chosenRows?: { ids: readonly string[]; enabled: boolean; saved: boolean };
+  isChosenRowsOpened?: boolean;
+  setChosenRowsOpened?: (open: boolean) => void;
   rowsPerPage?: number | null;
   nameWidth: number;
   isSearchBarOpened: boolean;

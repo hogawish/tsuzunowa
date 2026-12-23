@@ -1,5 +1,6 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
+import { toast } from 'sonner';
 import { match } from 'ts-pattern';
 
 import {
@@ -67,6 +68,7 @@ export const View = ({ view }: ViewProps) => {
   const [keyword, setKeyword] = useState('');
   const [isSearchBarOpened, setIsSearchBarOpened] = useState(false);
   const [isSortsOpened, setIsSortsOpened] = useState(false);
+  const [isChosenRowsOpened, setChosenRowsOpened] = useState(false);
   const [openedFieldFilters, setOpenedFieldFilters] = useState<string[]>([]);
 
   return (
@@ -89,10 +91,17 @@ export const View = ({ view }: ViewProps) => {
         // is turned off is off in all layouts alike.
         recordIds: chosenRowsEnabled ? view.recordIds : undefined,
         // A guest sees the published rows and is not told how they were chosen.
-        chosenRows:
-          view.recordIds && !database.shared
-            ? { ids: view.recordIds, enabled: chosenRowsEnabled }
-            : undefined,
+        chosenRows: database.shared
+          ? undefined
+          : view.recordIds
+            ? { ids: view.recordIds, enabled: chosenRowsEnabled, saved: true }
+            : isChosenRowsOpened
+              ? // Someone is about to pick the first row. Nothing is saved
+                // yet, so closing the editor leaves the view as it was.
+                { ids: [], enabled: false, saved: false }
+              : undefined,
+        isChosenRowsOpened,
+        setChosenRowsOpened,
         rowsPerPage: view.rowsPerPage,
         nameWidth: view.nameWidth ?? getDefaultNameWidth(),
         isSearchBarOpened: isSearchBarOpened || openedFieldFilters.length > 0,
@@ -245,9 +254,12 @@ export const View = ({ view }: ViewProps) => {
           // While the selection is off the new row is visible anyway, and
           // turning it on again must bring back the rows that were chosen.
           if (view.recordIds && chosenRowsEnabled) {
-            nodes.update(view.id, (draft) => {
+            const transaction = nodes.update(view.id, (draft) => {
               if (draft.type === 'database_view' && draft.recordIds)
                 draft.recordIds = [...draft.recordIds, recordId];
+            });
+            void transaction.isPersisted.promise.catch(() => {
+              toast.error('Could not add the new record to the chosen rows.');
             });
           }
 

@@ -12,7 +12,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
-import type { ComponentProps } from 'react';
+import { type ComponentProps, useContext } from 'react';
 import { DndProvider } from 'react-dnd';
 import { HTML5Backend } from 'react-dnd-html5-backend';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -24,6 +24,7 @@ import type {
   LocalRecordNode,
 } from '@colanode/client/types';
 import { SpecialId, databaseViewAttributesSchema } from '@colanode/core';
+import { TableSelectionContext } from '@colanode/ui/components/databases/tables/table-selection';
 import { View } from '@colanode/ui/components/databases/view';
 import { DatabaseContext } from '@colanode/ui/contexts/database';
 import {
@@ -50,9 +51,18 @@ vi.mock('@colanode/ui/components/databases/database-record-link', () => ({
   ),
 }));
 vi.mock('@colanode/ui/components/databases/tables/table-view-row', () => ({
-  TableViewRow: ({ record }: { record: { id: string } }) => (
-    <div data-testid="row">{record.id}</div>
-  ),
+  TableViewRow: ({ record }: { record: LocalRecordNode }) => {
+    const selection = useContext(TableSelectionContext);
+    return (
+      <>
+        <button
+          aria-label={'Select ' + record.id}
+          onClick={() => selection?.toggle(record)}
+        />
+        <div data-testid="row">{record.id}</div>
+      </>
+    );
+  },
 }));
 vi.mock('@colanode/ui/components/databases/tables/table-view-header', () => ({
   TableViewHeader: ({ selection }: { selection: React.ReactNode }) => (
@@ -184,6 +194,8 @@ const listed = () =>
     .map((row) => row.querySelector('span')?.textContent);
 
 beforeEach(() => {
+  // The field list scrolls to its active item, which jsdom cannot do.
+  Element.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal(
     'IntersectionObserver',
     class {
@@ -402,3 +414,189 @@ it('pages a large hidden list without rendering the full database', async () => 
   await waitFor(() => expect(listed()).toHaveLength(50));
   expect(shownRows()).toEqual(CHOSEN);
 }, 15000);
+
+const ordinary = {
+  recordIds: undefined,
+  manualSort: false,
+  manualRowOrder: undefined,
+};
+const tick = (...ids: string[]) =>
+  ids.forEach((row) =>
+    fireEvent.click(screen.getByRole('button', { name: 'Select ' + row }))
+  );
+
+it('narrows an ordinary view to the ticked rows after saying it is for everyone', async () => {
+  const { readView } = setup({ view: ordinary });
+  await waitFor(() => expect(shownRows()).toHaveLength(25));
+  tick('row-03', 'row-07');
+  open(/Show only selected/);
+  expect(screen.getByText(/everyone using it/)).toBeInTheDocument();
+  expect(readView().recordIds).toBeUndefined();
+
+  open(/^Show only 2 rows$/);
+  await waitFor(() => expect(shownRows()).toEqual(['row-03', 'row-07']));
+  expect(readView()).toMatchObject({
+    recordIds: ['row-03', 'row-07'],
+    recordIdsEnabled: true,
+  });
+  expect(screen.getByText('Only chosen rows (2)')).toBeInTheDocument();
+  expect(screen.queryByRole('toolbar')).toBeNull();
+});
+
+it('asks whether to add to or replace a list that is turned off', async () => {
+  const off = { ...ordinary, recordIds: CHOSEN, recordIdsEnabled: false };
+  const { readView } = setup({ view: off });
+  await waitFor(() => expect(shownRows()).toHaveLength(25));
+  tick('row-01', 'row-05');
+  open(/Show only selected/);
+  expect(
+    screen.getByText(/list of 2 rows, turned off.*takes 1 row off/)
+  ).toBeInTheDocument();
+  open(/^Add to the list \(3 rows\)$/);
+  await waitFor(() => expect(shownRows()).toHaveLength(3));
+  expect(readView()).toMatchObject({
+    recordIds: [...CHOSEN, 'row-01'],
+    recordIdsEnabled: true,
+  });
+
+  cleanup();
+  const second = setup({ view: off });
+  await waitFor(() => expect(shownRows()).toHaveLength(25));
+  tick('row-01', 'row-05');
+  open(/Show only selected/);
+  open(/^Replace the list \(2 rows\)$/);
+  await waitFor(() => expect(shownRows()).toEqual(['row-01', 'row-05']));
+  expect(second.readView().recordIds).toEqual(['row-01', 'row-05']);
+});
+
+it('says what leaves the list when a narrowed view is narrowed further', async () => {
+  const { readView } = setup();
+  await waitFor(() => expect(shownRows()).toEqual(CHOSEN));
+  tick('row-05');
+  open(/Show only selected/);
+  expect(screen.queryByRole('button', { name: /Add to the list/ })).toBeNull();
+  expect(screen.getByText(/takes 1 row off the list/)).toBeInTheDocument();
+  open(/^Replace the list \(1 row\)$/);
+  await waitFor(() => expect(shownRows()).toEqual(['row-05']));
+  expect(readView().recordIds).toEqual(['row-05']);
+});
+
+const startFromFilters = async () => {
+  fireEvent.click(
+    document.querySelector('.lucide-funnel, .lucide-filter')!.closest('button')!
+  );
+  fireEvent.click(await screen.findByText('Chosen rows'));
+};
+
+it.each(['table', 'board', 'calendar', 'canvas', 'gallery', 'list'] as const)(
+  'starts from the filters of a %s without ever emptying the view',
+  async (layout) => {
+    const { readView } = setup({ view: { ...ordinary, layout } });
+    await startFromFilters();
+    // Nothing is saved until a row is picked, and there is nothing to turn on.
+    expect(readView().recordIds).toBeUndefined();
+    const toggle = await screen.findByRole('checkbox', {
+      name: 'Show only chosen rows',
+    });
+    expect(toggle).toBeDisabled();
+    expect(
+      screen.queryByRole('button', { name: /Remove chosen rows/ })
+    ).toBeNull();
+
+    await waitFor(() => expect(listed()).toHaveLength(25));
+    open(/Add Name row-02/);
+    await waitFor(() => expect(toggle).toBeEnabled());
+    expect(readView()).toMatchObject({
+      recordIds: ['row-02'],
+      recordIdsEnabled: false,
+    });
+    fireEvent.click(toggle);
+    await waitFor(() => expect(readView().recordIdsEnabled).toBe(true));
+    expect((seen.view as { recordIds?: readonly string[] }).recordIds).toEqual([
+      'row-02',
+    ]);
+  }
+);
+
+it('leaves the view as it was when no row is picked', async () => {
+  const { readView } = setup({ view: ordinary });
+  const before = readView();
+  await startFromFilters();
+  await screen.findByRole('checkbox', { name: 'Show only chosen rows' });
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+  await waitFor(() =>
+    expect(screen.queryByText(/Chosen rows: off/)).toBeNull()
+  );
+  expect(readView()).toEqual(before);
+});
+
+it('offers chosen rows even when every column has a filter', async () => {
+  setup({
+    view: {
+      ...ordinary,
+      filters: {
+        f: {
+          id: 'f',
+          type: 'field',
+          fieldId: SpecialId.Name,
+          operator: 'contains',
+          value: 'row',
+        },
+      },
+    },
+  });
+  fireEvent.click(
+    document.querySelector('.lucide-funnel, .lucide-filter')!.closest('button')!
+  );
+  fireEvent.click(await screen.findByText('Add filter'));
+  expect(await screen.findByText('Chosen rows')).toBeInTheDocument();
+});
+
+it('turns the view back into an ordinary one only after a second click', async () => {
+  const { readView } = setup();
+  open(/Only chosen rows/);
+  open(/Remove chosen rows from this view/);
+  expect(readView().recordIds).toEqual(CHOSEN);
+  open(/^Remove list$/);
+  await waitFor(() => expect(shownRows()).toHaveLength(25));
+  expect(readView().recordIds).toBeUndefined();
+  expect(readView().recordIdsEnabled).toBeUndefined();
+  expect(screen.queryByText(/chosen rows/i)).toBeNull();
+});
+
+it.each([
+  ['a reader', { canEdit: false }],
+  ['a locked database', { isLocked: true }],
+  ['a guest of a shared page', { canEdit: true, shared: true }],
+])('offers no way to start or remove a selection to %s', async (_, access) => {
+  setup({ view: ordinary, database: access as { canEdit: boolean } });
+  await waitFor(() => expect(shownRows()).toHaveLength(25));
+  tick('row-03');
+  const action = screen.queryByRole('button', { name: /Show only selected/ });
+  if (action) expect(action).toBeDisabled();
+  fireEvent.click(
+    document.querySelector('.lucide-funnel, .lucide-filter')!.closest('button')!
+  );
+  await screen.findByPlaceholderText('Search fields...');
+  expect(screen.queryByText('Chosen rows')).toBeNull();
+  cleanup();
+  setup({ database: access as { canEdit: boolean } });
+  if (screen.queryByRole('button', { name: /Only chosen rows/ }))
+    open(/Only chosen rows/);
+  expect(
+    screen.queryByRole('button', { name: /Remove chosen rows/ })
+  ).toBeNull();
+});
+
+it('shows chosen rows at once however late they come in a saved order', async () => {
+  const order = Array.from({ length: TOTAL }, (_, index) => id(index));
+  setup({
+    view: {
+      manualSort: true,
+      manualRowOrder: order,
+      recordIds: ['row-58', 'row-55'],
+    },
+  });
+  await waitFor(() => expect(shownRows()).toEqual(['row-55', 'row-58']));
+  expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+});
