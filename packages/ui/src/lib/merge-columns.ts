@@ -25,13 +25,6 @@ const findColumnList = (
   return null;
 };
 
-// A column cannot hold nothing, so one without content holds blank paragraphs.
-const isEmptyColumn = (column: PMNode) =>
-  column.children.every(
-    (block) =>
-      block.type.name === EditorNodeTypes.Paragraph && block.content.size === 0
-  );
-
 export const isInColumns = (editor: Editor, blockId: string | null) =>
   findColumnList(editor, blockId) !== null;
 
@@ -43,11 +36,10 @@ export const mergeColumns = (editor: Editor, blockId: string | null) => {
 
   let content = Fragment.empty;
   layout.node.forEach((column) => {
-    if (!isEmptyColumn(column)) content = content.append(column.content);
+    // Empty paragraphs can carry previews, formatting and stable block IDs.
+    // Preserve them as well as the visible text and other blocks.
+    content = content.append(column.content);
   });
-  // Nothing in any column: leave one line to write on.
-  if (!content.size)
-    content = Fragment.from(layout.node.firstChild!.firstChild!);
 
   const { tr } = editor.state;
   const $pos = tr.doc.resolve(layout.pos);

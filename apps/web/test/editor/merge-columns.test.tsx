@@ -111,12 +111,18 @@ describe('merging columns', () => {
     expect(editor.state.doc.child(2).attrs).toEqual(table.attrs);
   });
 
-  it('leaves no blank line for an empty column', () => {
+  it('preserves blank blocks and their attributes even in empty columns', () => {
+    const preview = text('blank', '');
+    preview.attrs = {
+      ...preview.attrs,
+      externalRef: { url: 'https://example.com', type: 'link' },
+      blockBackground: 'yellow',
+    };
     const editor = create([
       columns(
         'layout',
         [text('a')],
-        [text('blank', '')],
+        [preview],
         [text('b1'), text('gap', ''), text('b2')]
       ),
       text('after'),
@@ -124,16 +130,17 @@ describe('merging columns', () => {
     // Reached from the empty column itself. A blank line somebody left
     // between two blocks is theirs and stays.
     expect(mergeColumns(editor, 'blank')).toBe(true);
-    expect(outline(editor)).toEqual(['a', 'b1', 'gap', 'b2', 'after']);
+    expect(outline(editor)).toEqual(['a', 'blank', 'b1', 'gap', 'b2', 'after']);
+    expect(editor.state.doc.child(1).attrs).toMatchObject(preview.attrs);
   });
 
-  it('leaves one line when every column is empty', () => {
+  it('preserves each blank block ID when every column is empty', () => {
     const editor = create([
       columns('layout', [text('one', '')], [text('two', '')]),
       text('after'),
     ]);
     expect(mergeColumns(editor, 'two')).toBe(true);
-    expect(outline(editor)).toEqual(['one', 'after']);
+    expect(outline(editor)).toEqual(['one', 'two', 'after']);
   });
 
   it('finds the layout from a nested block and merges only the innermost one', () => {
@@ -176,9 +183,9 @@ describe('merging columns', () => {
       text('after'),
     ]);
     expect(mergeColumns(editor, 'table')).toBe(true);
-    expect(editor.state.selection.$from.parent.attrs.id).toBe('after');
+    expect(editor.state.selection.$from.parent.attrs.id).toBe('blank');
     editor.view.dispatch(editor.state.tr.insertText('x'));
-    expect(outline(editor)).toEqual(['table', 'after']);
+    expect(outline(editor)).toEqual(['table', 'blank', 'after']);
   });
 
   it('does nothing outside columns or without editing access', () => {
@@ -226,7 +233,7 @@ describe('merging columns', () => {
 
     mergeColumns(editor, 'a');
     save(ydoc);
-    expect(outline(open(ydoc))).toEqual(['before', 'a', 'b', 'c', 'after']);
+    expect(outline(open(ydoc))).toEqual(['before', 'a', 'b', 'c', 'blank', 'after']);
 
     expect(ydoc.undo()).not.toBeNull();
     expect(open(ydoc).getJSON()).toEqual(original);
@@ -259,7 +266,7 @@ describe('the block menu', () => {
     fireEvent.click(
       screen.getByRole('menuitem', { name: 'Merge into one column' })
     );
-    expect(outline(editor)).toEqual(['a', 'after']);
+    expect(outline(editor)).toEqual(['a', 'blank', 'after']);
     expect(screen.queryByRole('menu')).toBeNull();
   });
 
