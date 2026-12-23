@@ -10,7 +10,7 @@ import { join } from 'node:path';
  * @typedef {{ mode: 'zip' | 'api' | 'plugin', runner: 'bulk' | 'browser' | 'connected',
  *   phase: 'plan' | 'apply' | 'verify' | 'sync' | 'enrich', status: 'planned' | 'blocked' | 'applied' | 'paused' | 'verified' | 'incomplete',
  *   source: { id?: string, sha256?: string, archives?: { path: string, sha256: string, size: number }[],
- *     splitExports?: { exportId: string, parts: number[], missing: number[], totalKnown: false, repeatedFiles: number,
+ *     splitExports?: { exportId: string, parts: number[], missing: number[], totalKnown: false, repeatedFiles?: number,
  *       sources: { path: string, parts: number[] }[] }[],
  *     sourceComplete?: false, legacySeparated?: boolean, legacyLayoutUnchecked?: boolean },
  *   destination: { workspaceId: string, parentId: string, rootId?: string, url?: string },

@@ -11,7 +11,8 @@ import { crc32 } from 'node:zlib';
 
 import {
   exportPart,
-  repeatsPartFile,
+  isExportAttachment,
+  isPartFileRepeatCandidate,
   type ExportPart,
   type PartFile,
 } from './split-export';
@@ -57,6 +58,52 @@ export async function sha256(stream: AsyncIterable<Buffer>) {
   const hash = createHash('sha256');
   for await (const chunk of stream) hash.update(chunk);
   return hash.digest('hex');
+}
+
+export type ArchiveDigestCache = WeakMap<ArchiveFile, Promise<string>>;
+
+/** Cache only inside one fingerprint-checked archive inventory. Entries that
+ * never repeat are not read here; candidates are consumed one stream at a time. */
+export async function repeatsPartFileBytes(
+  a: ArchiveFile & PartFile,
+  b: ArchiveFile & PartFile,
+  hashes: ArchiveDigestCache
+) {
+  if (!isPartFileRepeatCandidate(a, b)) return false;
+  const digest = (file: ArchiveFile) => {
+    let kept = hashes.get(file);
+    if (!kept) {
+      kept = (async () => {
+        const stream = await (file.reopen?.() ?? file.stream());
+        const checked = (async function* () {
+          let bytes = 0;
+          for await (const chunk of stream) {
+            assert(
+              Buffer.isBuffer(chunk),
+              'ZIP entry reader returned non-byte content.'
+            );
+            bytes += chunk.length;
+            // Every declared size has already reserved its share of the
+            // aggregate expanded-byte budget before this reader is opened.
+            assert(
+              Number.isSafeInteger(bytes) && bytes <= file.size,
+              'ZIP entry exceeds declared size.'
+            );
+            yield chunk;
+          }
+          assert.equal(
+            bytes,
+            file.size,
+            'ZIP entry differs from declared size.'
+          );
+        })();
+        return sha256(checked);
+      })();
+      hashes.set(file, kept);
+    }
+    return kept;
+  };
+  return (await digest(a)) === (await digest(b));
 }
 
 export function zipHash(path: string) {
@@ -316,7 +363,8 @@ export async function withArchive<T>(
   cache?: ZipCache,
   timing?: ArchiveTiming,
   // Earlier plans also unpacked a numbered part that held only ZIP files.
-  unpackParts = false
+  unpackParts = false,
+  hashes: ArchiveDigestCache = new WeakMap()
 ): Promise<T> {
   const source =
     typeof input === 'string'
@@ -360,15 +408,32 @@ export async function withArchive<T>(
       const name = contentEntry(entry, seen);
       if (name) entries.set(name, entry);
     }
-    // The ZIP files inside a numbered part are attachments, not envelopes.
     if (
-      (!inPart || unpackParts) &&
       entries.size > 0 &&
       [...entries.keys()].every((name) => /\.zip$/i.test(name))
     ) {
+      // Explicit uploads remain files, including a directly supplied part.
+      // A nested numbered ZIP is a known envelope. Unknown ZIP-only part
+      // contents cannot be guessed to be either uploads or more pages.
+      const wrappers = [...entries].filter(
+        ([name]) => unpackParts || !isExportAttachment(name)
+      );
+      if (inPart && !unpackParts) {
+        const ambiguous = wrappers.filter(
+          ([name, entry]) => !exportPart(name, entry)
+        );
+        assert(
+          !ambiguous.length,
+          'Ambiguous ZIP-only part contents: ' +
+            ambiguous
+              .map(([name]) => [...ancestry, name].join(' > '))
+              .join(', ') +
+            '. The original export/upload layout needs review; no plan was saved.'
+        );
+      }
       // Cache only parts of the exact source ZIP. Each full wrapper entry
       // path has its own filename, independent of traversal order.
-      if (scratch === undefined) {
+      if (wrappers.length && scratch === undefined) {
         // The parts belong to the ZIP, not to one plan's output directory.
         // A named shared cache lets the next plan, in its own directory,
         // find the ones this run wrote.
@@ -377,12 +442,12 @@ export async function withArchive<T>(
         scratch = join(root, cacheKey);
         await cacheDirectory(scratch);
       }
-      for (const [name, entry] of entries) {
+      for (const [name, entry] of wrappers) {
         const entryPath = [...ancestry, name];
         const key = createHash('sha256')
           .update(JSON.stringify(entryPath))
           .digest('hex');
-        const part = join(scratch, key + '.zip');
+        const part = join(scratch!, key + '.zip');
         if (cacheOnly) {
           assert(
             await validPart(part, entry),
@@ -401,27 +466,18 @@ export async function withArchive<T>(
         const numbered = inPart ? undefined : exportPart(name, entry);
         if (numbered) parts.push(numbered);
         await visit(part, entryPath, inPart ?? numbered);
+        entries.delete(name);
       }
-      return;
+      if (!entries.size) return;
     }
     if (!inPart) onlyParts = false;
     for (const [name, entry] of entries) {
-      const content: PartFile = {
+      const content: ArchiveFile & PartFile = {
         size: entry.uncompressedSize,
         crc32: entry.crc32,
         ...(inPart && {
           part: { exportId: inPart.exportId, number: inPart.number },
         }),
-      };
-      const other = files.get(name);
-      if (other) {
-        if (!repeatsPartFile(other, content))
-          throw new Error('Duplicate path across ZIP parts: ' + name);
-        repeated.push(inPart!.exportId);
-        continue;
-      }
-      files.set(name, {
-        ...content,
         stream: () => zip.openReadStreamPromise(entry),
         // Multi-source inventory must release one ZIP before indexing the next.
         // Reopen only while consuming an entry; bytes are never buffered here.
@@ -441,7 +497,15 @@ export async function withArchive<T>(
             })(),
             { objectMode: false }
           ),
-      });
+      };
+      const other = files.get(name);
+      if (other) {
+        if (!(await repeatsPartFileBytes(other, content, hashes)))
+          throw new Error('Duplicate path across ZIP parts: ' + name);
+        repeated.push(inPart!.exportId);
+        continue;
+      }
+      files.set(name, content);
     }
   }
 

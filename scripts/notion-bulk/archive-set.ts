@@ -4,13 +4,14 @@ import { stat } from 'node:fs/promises';
 
 import {
   withArchive,
+  repeatsPartFileBytes,
+  type ArchiveDigestCache,
   type ArchiveFile,
   type ArchiveUsage,
   type FingerprintedZip,
 } from './archive';
 import {
   assertDistinctParts,
-  repeatsPartFile,
   splitExports,
   type PartFile,
   type SplitExport,
@@ -131,6 +132,8 @@ export async function withArchiveSet<T>(
     if (!unique.has(source.sha256)) unique.set(source.sha256, source);
   }
   const indexed: Indexed[] = [];
+  // The cache cannot escape this immutable-source inventory or a later run.
+  const hashes: ArchiveDigestCache = new WeakMap();
   let entries = 0,
     expandedBytes = 0;
   for (const [, source] of [...unique].sort(([a], [b]) => a.localeCompare(b))) {
@@ -148,7 +151,8 @@ export async function withArchiveSet<T>(
       },
       cache,
       undefined,
-      unpackParts
+      unpackParts,
+      hashes
     );
   }
   const found = indexed.map(({ source, usage }) => ({
@@ -163,14 +167,14 @@ export async function withArchiveSet<T>(
   const files = new Map<string, ArchiveFile>();
   const repeated = indexed.flatMap(({ usage }) => usage.repeated);
   for (const [key, items] of spaces) {
-    const seen = new Map<string, PartFile>();
+    const seen = new Map<string, ArchiveFile & PartFile>();
     for (const { source, files: archive } of items)
       for (const [path, file] of archive) {
         assert(file.reopen, 'Missing detached archive reader.');
         const name = whole ? path : sourcePrefix(key) + path;
         const other = seen.get(path);
         if (other) {
-          if (!repeatsPartFile(other, file))
+          if (!(await repeatsPartFileBytes(other, file, hashes)))
             throw new Error('Duplicate path across ZIP parts: ' + path);
           repeated.push(file.part!.exportId);
           continue;

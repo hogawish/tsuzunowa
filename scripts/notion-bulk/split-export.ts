@@ -23,7 +23,7 @@ export type SplitExport = {
   /** Nothing in a download states how many parts there are in all. */
   totalKnown: false;
   /** Copies left out because another part holds the same file. */
-  repeatedFiles: number;
+  repeatedFiles?: number;
   sources: { path: string; parts: number[] }[];
 };
 
@@ -43,15 +43,15 @@ const ATTACHMENT = new RegExp(
  */
 export const isExportAttachment = (path: string) => ATTACHMENT.test(path);
 
-/** What an archive entry has to show for a second copy to be the same file. */
+/** Metadata can reject a repeat; it never proves byte equality. */
 export type PartFile = {
   size: number;
   crc32: number;
   part?: { exportId: string; number: number };
 };
 
-/** Notion may write one file into several parts of an export. */
-export function repeatsPartFile(a: PartFile, b: PartFile) {
+/** Candidate scope for a streamed byte comparison between export parts. */
+export function isPartFileRepeatCandidate(a: PartFile, b: PartFile) {
   return (
     !!a.part &&
     !!b.part &&
@@ -107,6 +107,9 @@ export function splitExports(
   /** The export of every copy that was left out. */
   repeated: readonly string[] = []
 ): SplitExport[] {
+  const repeatCounts = new Map<string, number>();
+  for (const id of repeated)
+    repeatCounts.set(id, (repeatCounts.get(id) ?? 0) + 1);
   const exports = new Map<string, { number: number; path: string }[]>();
   for (const { path, parts } of sources)
     for (const { exportId, number } of parts) {
@@ -134,7 +137,7 @@ export function splitExports(
           (_, index) => index + 1
         ).filter((number) => !present.has(number)),
         totalKnown: false as const,
-        repeatedFiles: repeated.filter((id) => id === exportId).length,
+        repeatedFiles: repeatCounts.get(exportId) ?? 0,
         sources: [...new Set(found.map(({ path }) => path))].map((path) => ({
           path,
           parts: sorted(
@@ -203,7 +206,7 @@ export function splitExportDifferences(exports: readonly SplitExport[]) {
             setting: exportId,
             count: repeatedFiles,
             message:
-              'Several parts hold a file at the same path with the same size and CRC-32. One copy of each is used.',
+              'Several parts hold a file at the same path with matching streamed SHA-256 bytes. One verified copy of each is used.',
           },
         ]
       : []),
