@@ -38,26 +38,27 @@ export const readDatabaseAhead = async (
   workspace: WorkspaceContext,
   input: DatabaseAheadInput
 ): Promise<DatabaseAheadOutput> => {
-  const node = await database
-    .selectFrom('nodes')
-    .select(['root_id', 'attributes'])
-    .where('id', '=', input.databaseId)
-    .where('workspace_id', '=', workspace.id)
-    .where('type', '=', 'database')
-    .executeTakeFirst();
-  if (!node || node.attributes.type !== 'database') return NOTHING;
-
-  // The gate the sync stream itself puts on a root.
-  const rootId = node.root_id;
-  if (!(await canSyncRoot(workspace.id, workspace.user.id, rootId)))
-    return NOTHING;
-
-  const fields = node.attributes.fields;
   return database
     .transaction()
     .setIsolationLevel('repeatable read')
     .setAccessMode('read only')
     .execute(async (trx) => {
+      // Check membership, root and rows against the same snapshot.
+      const node = await trx
+        .selectFrom('nodes')
+        .select(['root_id', 'attributes'])
+        .where('id', '=', input.databaseId)
+        .where('workspace_id', '=', workspace.id)
+        .where('type', '=', 'database')
+        .executeTakeFirst();
+      if (!node || node.attributes.type !== 'database') return NOTHING;
+
+      // The gate the sync stream itself puts on a root.
+      const rootId = node.root_id;
+      if (!(await canSyncRoot(workspace.id, workspace.user.id, rootId, trx)))
+        return NOTHING;
+
+      const fields = node.attributes.fields;
       const ids: string[] = [];
       if (input.definition)
         ids.push(...(await findDefinition(trx, workspace.id, input)));

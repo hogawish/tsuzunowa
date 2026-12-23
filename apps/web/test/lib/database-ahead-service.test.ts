@@ -149,7 +149,17 @@ const build = async () => {
       rootId,
       rows: { filters: [], sorts: [], offset: 0, limit: 25, ...rows },
     });
-  return { database, workspace, server, post, access, reading, readRows, page };
+  return {
+    service,
+    database,
+    workspace,
+    server,
+    post,
+    access,
+    reading,
+    readRows,
+    page,
+  };
 };
 
 let f: Awaited<ReturnType<typeof build>>;
@@ -251,6 +261,28 @@ it('writes nothing for a space the reader has lost meanwhile', async () => {
   f.server.rows = [buildRow(1, 10).ahead];
   f.access.granted = false;
   await f.page();
+  expect(await f.readRows()).toEqual([]);
+});
+
+it('discards an older reply even if access was granted again', async () => {
+  f.server.rows = [buildRow(1, 10).ahead];
+  const old = f.page();
+  f.service.invalidate();
+  expect(await old).toMatchObject({ status: 'failed' });
+  expect(await f.readRows()).toEqual([]);
+  expect(await f.page()).toMatchObject({ status: 'ready' });
+  expect(await f.readRows()).toHaveLength(1);
+});
+
+it('rejects replies from another root and inactive memberships', async () => {
+  const row = buildRow(1, 10).ahead;
+  f.server.rows = [{ ...row, rootId: 'different' }];
+  expect(await f.page()).toMatchObject({ status: 'failed' });
+  f.server.rows = [row];
+  Object.assign(f.workspace.collaborations, {
+    getCollaboration: () => ({ deleted_at: createdAt }),
+  });
+  expect(await f.page()).toMatchObject({ status: 'failed' });
   expect(await f.readRows()).toEqual([]);
 });
 

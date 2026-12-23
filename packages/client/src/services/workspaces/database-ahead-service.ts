@@ -23,6 +23,15 @@ export class DatabaseAheadService {
   // so does a page that is left and opened again.
   private readonly answers = new Map<string, Promise<Answer>>();
 
+  private generation = 0;
+
+  // A definition request may not know its root until the reply arrives.
+  // Retire outstanding replies and their deduplication keys on access loss.
+  public invalidate() {
+    this.generation++;
+    this.answers.clear();
+  }
+
   constructor(private readonly workspace: WorkspaceService) {}
 
   public async fetch(request: Request): Promise<Answer> {
@@ -39,16 +48,22 @@ export class DatabaseAheadService {
     const existing = this.answers.get(key);
     if (existing) return existing;
 
-    const answer = this.ask(request).catch((error): Answer => {
+    const generation = this.generation;
+    const answer = this.ask(request, generation).catch((error): Answer => {
       debug(`Could not read database ${request.databaseId} ahead: ${error}`);
-      this.answers.delete(key);
+      if (this.answers.get(key) === answer) this.answers.delete(key);
       return { status: 'failed', rowCount: 0, hasMore: false };
     });
+    if (this.answers.size >= 128)
+      this.answers.delete(this.answers.keys().next().value!);
     this.answers.set(key, answer);
     return answer;
   }
 
-  private async ask({ rootId: _rootId, ...request }: Request): Promise<Answer> {
+  private async ask(
+    { rootId: _rootId, ...request }: Request,
+    generation: number
+  ): Promise<Answer> {
     if (request.definition && (await this.holdsDefinition(request)))
       request.definition = undefined;
 
@@ -59,34 +74,60 @@ export class DatabaseAheadService {
       const held = await this.heldIds(rows.include);
       const missing = rows.include.filter((id) => !held.has(id));
       if (missing.length > 0)
-        await this.request({
-          ...request,
-          rows: { ...rows, include: missing },
-        });
+        await this.request(
+          {
+            ...request,
+            rows: { ...rows, include: missing },
+          },
+          generation,
+          _rootId
+        );
       return { status: 'ready', rowCount: count, hasMore: false };
     }
 
     if (!rows && !request.definition)
       return { status: 'ready', rowCount: 0, hasMore: false };
-    const { rowCount, hasMore } = await this.request(request);
+    const { rowCount, hasMore } = await this.request(
+      request,
+      generation,
+      _rootId
+    );
     return { status: 'ready', rowCount, hasMore };
   }
 
-  private async request(input: DatabaseAheadInput) {
+  private async request(
+    input: DatabaseAheadInput,
+    generation: number,
+    expectedRoot?: string
+  ) {
+    if (generation !== this.generation) throw new Error('Workspace changed.');
     const output = await this.workspace.account.client
       .post(`v1/workspaces/${this.workspace.workspaceId}/database-ahead`, {
         json: input,
       })
       .json<DatabaseAheadOutput>();
 
-    const rootId = output.nodes[0]?.rootId;
+    const rootId = output.nodes[0]?.rootId ?? expectedRoot;
+    if (
+      generation !== this.generation ||
+      (expectedRoot && rootId !== expectedRoot) ||
+      output.nodes.some((node) => node.rootId !== rootId)
+    )
+      throw new Error('Database scope changed.');
     if (rootId) {
-      // Access can end while the answer is on its way, and nothing would
-      // clear away rows written after that.
-      await this.workspace.nodes.createNodesAhead(
-        output.nodes,
-        () => !!this.workspace.collaborations.getCollaboration(rootId)
-      );
+      const current = () => {
+        const membership =
+          this.workspace.collaborations.getCollaboration(rootId);
+        return (
+          generation === this.generation &&
+          !!membership &&
+          !membership.deleted_at
+        );
+      };
+      if (!current()) throw new Error('Access changed.');
+      if (output.nodes.length)
+        await this.workspace.nodes.createNodesAhead(output.nodes, current);
+      if (!current()) throw new Error('Access changed.');
     }
     return output;
   }

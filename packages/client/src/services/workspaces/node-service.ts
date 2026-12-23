@@ -1076,13 +1076,7 @@ export class NodeService {
       }
       const creation = creations[index]!;
       try {
-        const gone = await this.workspace.database
-          .selectFrom('tombstones')
-          .select('id')
-          .where('id', '=', creation.nodeId)
-          .executeTakeFirst();
-        // One that has arrived meanwhile fails on its ID and stays as it is.
-        if (!gone && canContinue()) await this.tryCreateServerNode(creation);
+        await this.tryCreateServerNode(creation, canContinue);
       } catch (error) {
         debug(`Could not create node ${creation.nodeId} ahead: ${error}`);
       }
@@ -1128,15 +1122,33 @@ export class NodeService {
   }
 
   private async tryCreateServerNode(
-    update: ServerNodeCreation
+    update: ServerNodeCreation,
+    canContinue?: () => boolean
   ): Promise<boolean> {
     const ydoc = new YDoc(update.data);
     const attributes = ydoc.getObject<NodeAttributes>();
     const created = await this.workspace.database
       .transaction()
-      .execute((trx) =>
-        this.writeServerNodeCreation(trx, update, ydoc, attributes)
-      );
+      .execute(async (trx) => {
+        if (canContinue) {
+          const deleted = await trx
+            .selectFrom('tombstones')
+            .select('id')
+            .where('id', '=', update.nodeId)
+            .executeTakeFirst();
+          if (deleted || !canContinue()) return null;
+        }
+        const node = await this.writeServerNodeCreation(
+          trx,
+          update,
+          ydoc,
+          attributes
+        );
+        if (canContinue && !canContinue())
+          throw new Error('Synchronization scope changed.');
+        return node;
+      });
+    if (!created || (canContinue && !canContinue())) return false;
     this.publishServerNodeCreation(created);
     await this.workspace.nodeCounters.checkCountersForCreatedNode(
       created.createdNode,
