@@ -1,5 +1,6 @@
 import {
   Calendar,
+  ChartGantt,
   Database,
   SquareKanban,
   Table,
@@ -8,13 +9,14 @@ import {
   List,
 } from 'lucide-react';
 
+import type { DatabaseViewLayout } from '@colanode/core';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 
 interface ViewIconProps {
   id: string;
   name: string;
   avatar: string | null | undefined;
-  layout: 'table' | 'board' | 'calendar' | 'canvas' | 'gallery' | 'list';
+  layout: DatabaseViewLayout;
   className?: string;
 }
 
@@ -31,6 +33,7 @@ export const ViewIcon = ({
 
   if (layout === 'canvas') return <Network className={className} />;
   if (layout === 'list') return <List className={className} />;
+  if (layout === 'timeline') return <ChartGantt className={className} />;
   if (layout === 'gallery') return <Images className={className} />;
 
   if (layout === 'table') {

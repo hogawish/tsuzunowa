@@ -63,6 +63,21 @@ export type DatabaseViewFilterAttributes = z.infer<
   typeof databaseViewFilterAttributesSchema
 >;
 
+export const databaseTimelineSchema = z.object({
+  // The date a bar starts on. Left out until somebody picks a field.
+  startFieldId: z.string().nullable().optional(),
+  // The last day a bar covers, that day included. Without it, or on a record
+  // that leaves it blank, a bar is one day long.
+  endFieldId: z.string().nullable().optional(),
+  // The zoom a reader starts from.
+  scale: z.enum(['day', 'week', 'month']).nullable().optional(),
+});
+
+export type DatabaseTimelineAttributes = z.infer<typeof databaseTimelineSchema>;
+export type DatabaseTimelineScale = NonNullable<
+  DatabaseTimelineAttributes['scale']
+>;
+
 export const databaseViewAttributesSchema = z.object({
   type: z.literal('database_view'),
   metadata: nodeMetadataSchema.optional(),
@@ -103,6 +118,12 @@ export const databaseViewAttributesSchema = z.object({
     .record(z.string(), z.array(z.string()).readonly())
     .optional(),
   canvas: databaseCanvasSchema.optional(),
+  // Draws a table's rows as bars over time. It is stored beside the 'table'
+  // layout and not as a layout of its own: an open tab keeps its old code
+  // until its reader accepts an update, and a layout that code has never
+  // heard of replaces the whole page with an error. This way it shows the
+  // same rows as a table. Read it through getDatabaseViewLayout.
+  timeline: databaseTimelineSchema.nullable().optional(),
   // How many rows the view reads before the reader asks for more. Left out
   // when the view follows each reader's own default.
   rowsPerPage: z.number().int().positive().nullable().optional(),
@@ -122,7 +143,14 @@ export type DatabaseViewLayout =
   | 'calendar'
   | 'canvas'
   | 'gallery'
-  | 'list';
+  | 'list'
+  | 'timeline';
+
+/** The layout a view is drawn in, which is not always the one it stores. */
+export const getDatabaseViewLayout = (
+  view: Pick<DatabaseViewAttributes, 'layout' | 'timeline'>
+): DatabaseViewLayout =>
+  view.layout === 'table' && view.timeline ? 'timeline' : view.layout;
 
 export const databaseViewModel: NodeModel = {
   type: 'database_view',
