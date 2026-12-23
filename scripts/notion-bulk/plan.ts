@@ -26,7 +26,11 @@ import {
   type NotionDatabase,
   type RowsFile,
 } from './notion-rows';
-import { sameArchiveSource, type SourceUnion } from './source-union';
+import {
+  archiveNamespace,
+  sameArchiveSource,
+  type SourceUnion,
+} from './source-union';
 import { mapContentsToBlocks } from '../../packages/client/src/lib/editor';
 import type { SourceConflict } from '../../packages/notion-migration/src/source-union.mjs';
 import { readImageLayout } from '../../packages/ui/src/lib/image-layout';
@@ -1349,9 +1353,8 @@ async function planWithDocument(
   const origins = new Map<string, Item[]>();
   for (const item of items.values()) {
     if (item.standIn) continue;
-    const origin = sourceUnion
-      ? (archive.get(item.html ?? item.path)?.origin?.source ?? '')
-      : '';
+    const source = archive.get(item.html ?? item.path)?.origin;
+    const origin = sourceUnion && source ? archiveNamespace(source) : '';
     const group = origins.get(origin) ?? [];
     group.push(item);
     origins.set(origin, group);

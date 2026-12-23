@@ -5,8 +5,14 @@ import { stat } from 'node:fs/promises';
 import {
   withArchive,
   type ArchiveFile,
+  type ArchiveUsage,
   type FingerprintedZip,
 } from './archive';
+import {
+  assertDistinctParts,
+  splitExports,
+  type SplitExport,
+} from './split-export';
 import { identityOf, sameFile, type ZipCache } from './zip-cache';
 
 export const sourcePrefix = (sha256: string) => '@sources/' + sha256 + '/';
@@ -35,14 +41,80 @@ async function unchanged(sources: readonly FingerprintedZip[]) {
     );
 }
 
+type Indexed = {
+  source: FingerprintedZip;
+  files: ReadonlyMap<string, ArchiveFile>;
+  usage: ArchiveUsage;
+};
+
+/**
+ * Which ZIPs read as one. A ZIP stands alone unless it holds nothing but the
+ * parts of one export and another ZIP holds more parts of that same export.
+ */
+function namespaces(indexed: readonly Indexed[]) {
+  const holders = new Map<string, Indexed[]>();
+  for (const item of indexed)
+    for (const exportId of new Set(
+      item.usage.parts.map((part) => part.exportId)
+    ))
+      holders.set(exportId, [...(holders.get(exportId) ?? []), item]);
+  const groups = new Map<string, Indexed[]>();
+  const joined = new Set<Indexed>();
+  for (const items of holders.values()) {
+    if (items.length === 1) continue;
+    for (const { source, usage } of items)
+      assert(
+        usage.onlyParts &&
+          new Set(usage.parts.map(({ exportId }) => exportId)).size === 1,
+        'A ZIP mixes parts of a split Notion export with other contents: ' +
+          source.path +
+          '. List the ZIPs as Notion provided them.'
+      );
+    // The order of the parts, as in an export that was never divided.
+    const first = ({ usage }: Indexed) =>
+      usage.parts.reduce(
+        (minimum, { number }) => Math.min(minimum, number),
+        Infinity
+      );
+    items.sort((a, b) => first(a) - first(b));
+    const key = createHash('sha256')
+      .update(
+        JSON.stringify([
+          'notion-split-export-v1',
+          ...items.map(({ source }) => source.sha256).sort(),
+        ])
+      )
+      .digest('hex');
+    groups.set(key, items);
+    items.forEach((item) => joined.add(item));
+  }
+  for (const item of indexed)
+    if (!joined.has(item)) groups.set(item.source.sha256, [item]);
+  return [...groups].sort(([a], [b]) => a.localeCompare(b));
+}
+
+export type ArchiveSetLayout = {
+  splitExports: SplitExport[];
+  /** The whole set is one export: its paths carry no source prefix, and it
+   * is planned exactly as a single ZIP of the same parts would be. */
+  whole: boolean;
+};
+
 /** Index sequentially, then stream entries lazily. Open handles scale with
- * active readers, not with the number or size of ZIPs in the set. */
+ * active readers, not with the number or size of ZIPs in the set.
+ *
+ * `separate` keeps every ZIP in a namespace of its own, as plans made before
+ * split exports were joined recorded their paths. */
 export async function withArchiveSet<T>(
   sources: readonly FingerprintedZip[],
   workDirectory: string,
   limits: { maxEntries: number; maxExpandedBytes: number },
-  run: (files: ReadonlyMap<string, ArchiveFile>) => Promise<T>,
-  cache?: ZipCache
+  run: (
+    files: ReadonlyMap<string, ArchiveFile>,
+    layout: ArchiveSetLayout
+  ) => Promise<T>,
+  cache?: ZipCache,
+  separate = false
 ) {
   assert(sources.length, 'Choose at least one ZIP.');
   const unique = new Map<string, FingerprintedZip>();
@@ -55,12 +127,10 @@ export async function withArchiveSet<T>(
     );
     if (!unique.has(source.sha256)) unique.set(source.sha256, source);
   }
-  const files = new Map<string, ArchiveFile>();
+  const indexed: Indexed[] = [];
   let entries = 0,
     expandedBytes = 0;
-  for (const [sha256, source] of [...unique].sort(([a], [b]) =>
-    a.localeCompare(b)
-  )) {
+  for (const [, source] of [...unique].sort(([a], [b]) => a.localeCompare(b))) {
     await withArchive(
       source,
       workDirectory,
@@ -71,21 +141,46 @@ export async function withArchiveSet<T>(
       async (archive, usage) => {
         entries += usage.entries;
         expandedBytes += usage.expandedBytes;
-        for (const [path, file] of archive) {
-          assert(file.reopen, 'Missing detached archive reader.');
-          files.set(sourcePrefix(sha256) + path, {
-            size: file.size,
-            stream: file.reopen,
-            origin: { source: sha256, path },
-          });
-        }
+        indexed.push({ source, files: archive, usage });
       },
       cache
     );
   }
+  const found = indexed.map(({ source, usage }) => ({
+    path: source.path,
+    parts: usage.parts,
+  }));
+  if (!separate) assertDistinctParts(found);
+  const spaces = separate
+    ? indexed.map((item) => [item.source.sha256, [item]] as const)
+    : namespaces(indexed);
+  const whole = spaces.length === 1 && spaces[0]![1].length > 1;
+  const files = new Map<string, ArchiveFile>();
+  for (const [key, items] of spaces)
+    for (const { source, files: archive } of items)
+      for (const [path, file] of archive) {
+        assert(file.reopen, 'Missing detached archive reader.');
+        const name = whole ? path : sourcePrefix(key) + path;
+        if (files.has(name))
+          throw new Error('Duplicate path across ZIP parts: ' + path);
+        files.set(name, {
+          size: file.size,
+          stream: file.reopen,
+          ...(!whole && {
+            origin: {
+              source: source.sha256,
+              path,
+              ...(items.length > 1 && { group: key }),
+            },
+          }),
+        });
+      }
   await unchanged(sources);
   try {
-    return await run(files);
+    return await run(files, {
+      splitExports: splitExports(found, limits.maxEntries),
+      whole,
+    });
   } finally {
     await unchanged(sources);
   }

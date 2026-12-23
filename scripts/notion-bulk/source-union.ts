@@ -39,6 +39,10 @@ export type SourceUnion = {
   roots: { id: string; kind: 'page' | 'database' }[];
 };
 
+/** The ZIPs of one split export are a single source of relative paths. */
+export const archiveNamespace = (origin: NonNullable<ArchiveFile['origin']>) =>
+  origin.group ?? origin.source;
+
 /** A relative reference may not escape into another source's namespace. */
 export function sameArchiveSource(
   archive: ReadonlyMap<string, ArchiveFile>,
@@ -47,7 +51,8 @@ export function sameArchiveSource(
 ) {
   const origin = archive.get(source)?.origin;
   const other = archive.get(target)?.origin;
-  return origin ? other?.source === origin.source : !other;
+  if (!origin || !other) return !origin && !other;
+  return archiveNamespace(origin) === archiveNamespace(other);
 }
 
 /** Compare the representation that the importer actually parses. Relative

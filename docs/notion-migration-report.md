@@ -5,6 +5,8 @@ save the same versioned JSON format in the run's local output directory.
 Read `migration-report.plan.json` after planning and
 `migration-report.verify.json` after read-back. The two files let you compare
 what was expected with what was checked.
+The bulk CLI also writes `migration-report.apply.json` after apply/resume.
+Its `applied` or `paused` status describes transfer progress, not readback.
 The [one-way sync preview](notion-bulk-zip.md#sync-one-verified-database-from-notion)
 uses `migration-report.sync.json` for each batch's counts and conflicts.
 
@@ -12,11 +14,14 @@ uses `migration-report.sync.json` for each batch's counts and conflicts.
 the executable in `runner`, and the step in `phase`.
 `status` describes the check. A report marked `verified` can still contain
 known conversion differences, such as unavailable Notion views.
-`integrity.verified` says whether the plan made every integrity check on the
-ZIP itself. When it is `false`, `integrity.skipped` counts the checks it
+`integrity.verified` is false if ZIP checks were reused or source completeness
+cannot be established. When `integrity.skipped` is present, it counts checks
 accepted from the
 [shared ZIP cache](notion-bulk-zip.md#reuse-the-checks-made-on-an-unchanged-zip)
-instead, by kind. Nothing may be imported from such a plan.
+instead, by kind. Such a preview must pass strict ZIP checks before apply.
+For numbered exports, `integrity.archiveChecksVerified` separately records
+the ZIP byte checks and `integrity.sourceComplete: false` retains the source
+uncertainty. Missing-part opt-in does not turn this into a verified full export.
 `counts.pages` excludes a synthetic import container. The API and Plugin
 reports omit the attachment count because those routes do not migrate
 attachments.
@@ -27,6 +32,24 @@ identify them. It uses a ZIP-relative path for an archive item and a URL or
 ID for a Notion item. A plan may report an aggregate count if only a summary
 is available. A verification report can add per-item and per-view details.
 A general ZIP warning can apply to the whole run.
+For an export Notion split into numbered parts, `source.splitExports` lists
+the part numbers found in each ZIP. `export-parts-missing` names absent
+numbers, and `export-last-part-unconfirmed` is a reminder that the ZIPs do
+not state how many parts exist.
+Even a lone `ExportBlock-...-Part-1.zip` leaves the final part unconfirmed.
+Apply and verification keep `source.sourceComplete: false` and status
+`incomplete` for numbered exports, even when every planned destination item
+passes readback. Older single or multi-ZIP checkpoints can also report
+`export-legacy-layout-unchecked` or `export-legacy-separated`; neither a
+destination count nor successful file hashing repairs an older separated plan.
+For an unchecked legacy inventory, running apply with the original inputs
+checks their fingerprints and archive inventory. Completed runs send no new
+mutations. The next verify can confirm an ordinary ZIP, while numbered exports
+retain the unresolved final-part difference. A destination binding is retained
+as evidence of an attempted apply even if its last response was lost before
+any acknowledgment was saved.
+Without the original ZIPs, legacy readback remains available, but source
+inventory stays unconfirmed; this is distinct from a failed destination check.
 For ZIP row bodies, `row-body-owner-unconfirmed` identifies a body with
 unclear ownership. `row-body-csv-row-unconfirmed` identifies a known owning
 database whose CSV row still needs review. In that case `setting` contains

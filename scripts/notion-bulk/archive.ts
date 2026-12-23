@@ -9,6 +9,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
 
+import { exportPart, type ExportPart } from './split-export';
 import {
   flushZipCache,
   identityOf,
@@ -239,13 +240,71 @@ async function extractPartLocked(
   }
 }
 
+export type ArchiveUsage = {
+  entries: number;
+  expandedBytes: number;
+  /** The numbered parts of split Notion exports found in the envelopes. */
+  parts: ExportPart[];
+  /** Whether every file came out of one of those parts. */
+  onlyParts: boolean;
+};
+
+/** The checked name of an entry, or undefined when it carries no content. */
+function contentEntry(entry: ZipEntry, seen: Set<string>) {
+  const name = archivePath(entry.fileName);
+  if (seen.has(name)) throw new Error('Duplicate path in ZIP: ' + name);
+  seen.add(name);
+  const mode = (entry.externalFileAttributes >>> 16) & 0o170000;
+  if (mode === 0o120000 || entry.generalPurposeBitFlag & 1)
+    throw new Error('Symlinks and encrypted ZIP entries are unsupported.');
+  return name.endsWith('/') ||
+    name.split('/').some((part) => part.startsWith('.')) ||
+    name.startsWith('__MACOSX/')
+    ? undefined
+    : name;
+}
+
+/**
+ * The parts a ZIP's own directory lists, without hashing or unpacking it.
+ * Undefined when more may sit deeper, inside another envelope.
+ */
+export async function listedParts(
+  path: string,
+  budget = { remaining: 100_000 }
+) {
+  const zip = await yauzl.openPromise(path, {
+    autoClose: false,
+    strictFileNames: true,
+  });
+  try {
+    const parts: ExportPart[] = [];
+    const seen = new Set<string>();
+    let envelopes = 0;
+    for await (const entry of zip.eachEntry()) {
+      assert(
+        budget.remaining-- > 0,
+        'ZIP entry limit exceeded during part preflight.'
+      );
+      const name = contentEntry(entry, seen);
+      if (!name) continue;
+      if (!/\.zip$/i.test(name)) return [];
+      const part = exportPart(name, entry);
+      if (part) parts.push(part);
+      else envelopes++;
+    }
+    return envelopes ? undefined : parts;
+  } finally {
+    await closeArchive(zip);
+  }
+}
+
 export async function withArchive<T>(
   input: string | FingerprintedZip | PendingZip,
   workDirectory: string,
   limits: { maxEntries: number; maxExpandedBytes: number },
   run: (
     files: ReadonlyMap<string, ArchiveFile>,
-    usage: { entries: number; expandedBytes: number }
+    usage: ArchiveUsage
   ) => Promise<T>,
   cache?: ZipCache,
   timing?: ArchiveTiming
@@ -264,8 +323,10 @@ export async function withArchive<T>(
   let scratch: string | undefined;
   let count = 0;
   let expanded = 0;
+  const parts: ExportPart[] = [];
+  let onlyParts = true;
 
-  async function visit(file: string, ancestry: string[]) {
+  async function visit(file: string, ancestry: string[], inPart = false) {
     if (ancestry.length > 3)
       throw new Error('ZIP wrapper nesting exceeds 3 levels.');
     const zip = await yauzl.openPromise(file, {
@@ -276,12 +337,6 @@ export async function withArchive<T>(
     const entries = new Map<string, ZipEntry>();
     const seen = new Set<string>();
     for await (const entry of zip.eachEntry()) {
-      const name = archivePath(entry.fileName);
-      if (seen.has(name)) throw new Error('Duplicate path in ZIP: ' + name);
-      seen.add(name);
-      const mode = (entry.externalFileAttributes >>> 16) & 0o170000;
-      if (mode === 0o120000 || entry.generalPurposeBitFlag & 1)
-        throw new Error('Symlinks and encrypted ZIP entries are unsupported.');
       expanded += entry.uncompressedSize;
       if (
         ++count > limits.maxEntries ||
@@ -291,13 +346,9 @@ export async function withArchive<T>(
         throw new Error(
           'ZIP exceeds the configured entry or expanded-byte limit.'
         );
-      if (
-        name.endsWith('/') ||
-        name.split('/').some((part) => part.startsWith('.')) ||
-        name.startsWith('__MACOSX/')
-      )
-        continue;
-      entries.set(name, entry);
+      // Bound all directory metadata before adding even ignored paths.
+      const name = contentEntry(entry, seen);
+      if (name) entries.set(name, entry);
     }
     if (
       entries.size > 0 &&
@@ -335,10 +386,13 @@ export async function withArchive<T>(
             timing
           );
         }
-        await visit(part, entryPath);
+        const numbered = inPart ? undefined : exportPart(name, entry);
+        if (numbered) parts.push(numbered);
+        await visit(part, entryPath, inPart || !!numbered);
       }
       return;
     }
+    if (!inPart) onlyParts = false;
     for (const [name, entry] of entries) {
       if (files.has(name))
         throw new Error('Duplicate path across ZIP parts: ' + name);
@@ -381,7 +435,12 @@ export async function withArchive<T>(
         ms: performance.now() - openingStarted,
         entries: files.size,
       };
-    return await run(files, { entries: count, expandedBytes: expanded });
+    return await run(files, {
+      entries: count,
+      expandedBytes: expanded,
+      parts,
+      onlyParts: onlyParts && parts.length > 0,
+    });
   } finally {
     // Release all archive descriptors, including cached parts on Windows.
     await Promise.all(archives.map(closeArchive));
@@ -402,7 +461,8 @@ export type ArchiveFile = {
   stream(): Promise<Readable>;
   /** Safe to consume after the inventory callback has closed its ZIP. */
   reopen?(): Promise<Readable>;
-  origin?: { source: string; path: string };
+  /** `group` joins the ZIPs of one split export into a single namespace. */
+  origin?: { source: string; path: string; group?: string };
 };
 
 export async function documentText(file: ArchiveFile) {

@@ -211,6 +211,103 @@ module for future browser/Connector adapters; multi-file browser selection
 and server upload jobs are not added here. No destination permissions or
 Notion connection capabilities are changed by combining exports.
 
+### Import a large export that Notion split into bundles
+
+Notion divides a large export into numbered parts. It may offer them as one
+download, or as several bundles that each hold some of the parts:
+
+```text
+example_Export-<export-id>-bundle-1.zip
+  Export-<export-id>-Part-1.zip
+  Export-<export-id>-Part-2.zip
+example_Export-<export-id>-bundle-2.zip
+  Export-<export-id>-Part-3.zip
+```
+
+A page, its images, its child pages and its database rows can be in different
+parts, so the bundles only make sense together. Download every bundle Notion
+offers and list them all in `zips`, in any order:
+
+```json
+{
+  "zips": ["/private/bundle-1.zip", "/private/bundle-2.zip"],
+  "output": "/private/large-run",
+  "zipCache": "/private/zip-cache",
+  "title": "Notion import",
+  "maxEntries": 1000000,
+  "maxExpandedBytes": 1099511627776,
+  "target": {
+    "apiUrl": "https://tsuzunowa-api.example.com",
+    "workspaceId": "workspaceid",
+    "userId": "workspaceuserid",
+    "parentId": "savedpageid"
+  }
+}
+```
+
+If there is only one download, use `zip` as usual.
+
+- **How bundles are recognized.** ZIPs that contain nothing but parts with
+  the same export ID are read as one export. The ID comes from the part names
+  inside each ZIP, so the downloaded files may be renamed. Do not unpack them
+  or rename the parts. When the whole set is one export, the plan is the same
+  as for a single ZIP holding all of its parts. Independent exports can be
+  listed alongside the bundles and keep the behavior described above.
+  The label is export-format evidence, not an authenticated manifest. Every
+  physical ZIP is still fingerprinted, duplicate part numbers and paths stop
+  planning, and changing an input after planning stops apply. Keep downloads
+  from the same export request together; a label alone cannot prove provenance.
+- **Missing parts.** The plan stops when a part number is absent below the
+  highest one found, for `zip` and `zips` alike. This includes giving it only
+  a later bundle. Set `"allowMissingParts": true` to plan an incomplete export
+  on purpose; the report then lists `export-parts-missing`.
+- **A missing final bundle cannot be detected.** The ZIPs do not state how
+  many parts exist, so the first bundle on its own looks complete. The plan
+  prints the numbers it found in `splitExports`, and the report carries
+  `export-last-part-unconfirmed` with the last one. Compare it with the
+  downloads Notion offered before applying. This also applies to a single
+  `ExportBlock-...-Part-1.zip`. Reports and CLI output retain
+  `sourceComplete: false`; even a successful destination readback has status
+  `incomplete`, with `integrity.archiveChecksVerified` distinguishing ZIP
+  byte checks from proof that all source parts were supplied.
+- **Repeated parts.** The plan stops when the same part number, or the same
+  file path, is present in two bundles. Bundles from two separate export
+  requests have different export IDs and are not joined.
+- **Limits.** `maxEntries` and `maxExpandedBytes` cover all bundles together.
+  Directory preflight also has a shared `maxEntries` budget, including ignored
+  entries. Part numbers must be canonical positive integers from 1 to 99,999;
+  zero, leading zeroes and alternate numeric spellings are rejected. The total
+  missing-number inventory is bounded by `maxEntries` before allocation.
+  Each part counts once as a ZIP and again as its unpacked contents, so allow
+  at least the combined size of the bundles plus the size of everything in
+  them. For media-heavy exports that is a little over twice the bundles' size.
+- **Disk space.** Beside the original bundles, allow about their combined size
+  again for the extracted parts, plus the checkpoint. With `zipCache` the parts
+  are written once and shared by every output directory; without it, each
+  output directory gets its own copy. Pages and attachments are read from the
+  parts and are not unpacked to disk. Listing the bundles in `zips` needs less
+  space than wrapping them in another ZIP.
+
+A plan completed by an earlier version read each bundle separately. If it has
+not bound a destination or recorded any writes, apply refuses it: plan again
+in a new empty output directory. A checkpoint with a destination binding or
+prior writes can still resume using its original
+IDs and paths; apply/status and `migration-report.apply.json` retain
+`export-legacy-separated` and incomplete source status. It does not silently
+repair missing cross-bundle hierarchy, links or files. Verifying an older
+ZIP checkpoint without a checked part inventory reports
+`export-legacy-layout-unchecked`, for single and multiple inputs alike. Running
+apply with the original ZIPs checks their fingerprints and bounded inventory;
+completed checkpoints send no new mutations. A plain ZIP can then verify
+normally; a numbered export still cannot prove its final part exists.
+To join the bundles, review a new plan rather
+than replacing paths in an already applied checkpoint. An intentional subset
+requires `allowMissingParts: true` during apply as well as planning.
+Invalid envelope layouts are rejected before saving the planning fingerprint or
+harvest/preview holds, so the input can be corrected and planned again in the
+same output directory. Once a valid plan or attempted apply is saved, keep its
+original inputs and checkpoint for resume.
+
 ## Plan, apply, and verify
 
 Planning and read-back save the [local migration reports](notion-migration-report.md).
@@ -765,7 +862,8 @@ preserve the separate data rows. Use a fresh `output` directory to test the
 new assignment rules, since a saved plan keeps its original assignments.
 
 Default archive limits are 100,000 entries and 100 GiB of expanded data
-(including wrapper parts). The maximum nesting of ZIP-only envelopes is
+(including wrapper parts). [Large split exports](#import-a-large-export-that-notion-split-into-bundles)
+usually need higher values. The maximum nesting of ZIP-only envelopes is
 three, and individual HTML/CSV entries are limited to 16 MiB. Body write
 requests are capped at 8 MiB, and large documents use multiple requests. Use
 `maxEntries`, `maxExpandedBytes`, or `maxFileBytes` in the run JSON to
