@@ -82,6 +82,38 @@ it('still merges adjacent lists at the same level', () => {
     editor.getJSON().content?.filter((node) => node.type === 'bulletList')
   ).toHaveLength(1);
 });
+
+it('joins nested and root list pairs from one edit without shifting later positions', () => {
+  const list = (id: string) =>
+    block('bulletList', id, [
+      block('listItem', `${id}-item`, [p(`${id}-text`)]),
+    ]);
+  const editor = create([
+    block('toggle', 'toggle', [
+      p('label'),
+      list('inner-a'),
+      p('inner-gap'),
+      list('inner-b'),
+    ]),
+    list('outer-a'),
+    p('outer-gap'),
+    list('outer-b'),
+  ]);
+  const inner = findNodePosById(editor.state.doc, 'inner-gap')!;
+  const outer = findNodePosById(editor.state.doc, 'outer-gap')!;
+  const tr = editor.state.tr;
+  tr.delete(outer, outer + editor.state.doc.nodeAt(outer)!.nodeSize);
+  tr.delete(inner, inner + editor.state.doc.nodeAt(inner)!.nodeSize);
+  editor.view.dispatch(tr);
+  expect(
+    editor.getJSON().content?.filter((node) => node.type === 'bulletList')
+  ).toHaveLength(1);
+  expect(
+    editor
+      .getJSON()
+      .content?.[0]?.content?.filter((node) => node.type === 'bulletList')
+  ).toHaveLength(1);
+});
 const p = (id: string, indent = 0, text = id): JSONContent => ({
   type: 'paragraph',
   attrs: { id, ...(indent && { indent }) },

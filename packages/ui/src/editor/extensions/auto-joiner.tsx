@@ -57,7 +57,7 @@ export const AutoJoiner = Extension.create({
           state.doc.descendants(scan);
           if (!positions.length) return null;
           const tr = state.tr;
-          for (const pos of positions.reverse()) tr.join(pos);
+          for (const pos of positions.sort((a, b) => b - a)) tr.join(pos);
           return tr;
         },
       }),
