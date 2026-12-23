@@ -34,7 +34,8 @@ is available. A verification report can add per-item and per-view details.
 A general ZIP warning can apply to the whole run.
 For an export Notion split into numbered parts, `source.splitExports` lists
 the part numbers found in each ZIP. `export-parts-missing` names absent
-numbers, and `export-last-part-unconfirmed` is a reminder that the ZIPs do
+numbers, `export-files-repeated` counts copies of a file that several parts
+hold, and `export-last-part-unconfirmed` is a reminder that the ZIPs do
 not state how many parts exist.
 Even a lone `ExportBlock-...-Part-1.zip` leaves the final part unconfirmed.
 Apply and verification keep `source.sourceComplete: false` and status
@@ -42,6 +43,11 @@ Apply and verification keep `source.sourceComplete: false` and status
 passes readback. Older single or multi-ZIP checkpoints can also report
 `export-legacy-layout-unchecked` or `export-legacy-separated`; neither a
 destination count nor successful file hashing repairs an older separated plan.
+`export-files-repeated` counts copies verified by streamed SHA-256 at the same
+path in distinct parts of one export. `export-attachment-unassigned` counts
+uploads without a supported destination reference, including unreferenced
+uploads and unsupported file-property references. They remain in the original
+ZIP; the importer assigns no guessed owner and does not treat them as pages.
 For an unchecked legacy inventory, running apply with the original inputs
 checks their fingerprints and archive inventory. Completed runs send no new
 mutations. The next verify can confirm an ordinary ZIP, while numbered exports

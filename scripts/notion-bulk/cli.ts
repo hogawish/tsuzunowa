@@ -328,12 +328,17 @@ async function main() {
     // Set on plans that read the ZIPs of one split export as one source.
     // Earlier plans recorded separate paths for them, and resume with those.
     joinsSplitExports?: true;
+    // Set on plans that leave the ZIP files inside a numbered part packed.
+    // Earlier plans unpacked a part that held nothing else.
+    keepsZipAttachments?: true;
   } = {
     selection,
     sha256: '',
     ...(multiple && { joinsSplitExports: true as const }),
+    keepsZipAttachments: true,
   };
   let separateSources = false;
+  let unpackParts = false;
   let archiveSources: FingerprintedZip[] | undefined;
   let archiveSource: FingerprintedZip | undefined;
   let pendingSource: Omit<PendingZip, 'expectedSha256'> | undefined;
@@ -396,7 +401,8 @@ async function main() {
           return run(archive, layout);
         },
         cache,
-        separateSources
+        separateSources,
+        unpackParts
       );
     }
     assert(source, 'Missing ZIP fingerprint.');
@@ -404,17 +410,18 @@ async function main() {
       source,
       output,
       limits,
-      (archive, { parts }) => {
+      (archive, { parts, repeated }) => {
         const found = [{ path: source.path, parts }];
         // Apply reads what a plan has already accepted.
         if (action === 'plan') assertDistinctParts(found);
         return run(archive, {
-          splitExports: splitExports(found, limits.maxEntries),
+          splitExports: splitExports(found, limits.maxEntries, repeated),
           whole: true,
         });
       },
       cache,
-      timed ? timing : undefined
+      timed ? timing : undefined,
+      unpackParts
     );
   };
   if (repairAction) await fingerprintInputs();
@@ -675,13 +682,11 @@ async function main() {
           'A source ZIP changed since planning. Review each input fingerprint.'
         );
     }
-    // A plan being built anew is not held to how an earlier one read the set.
-    separateSources =
-      multiple &&
-      !!saved &&
-      !saved.joinsSplitExports &&
-      (action !== 'plan' || pendingHarvestPlan) &&
-      !replacePreview;
+    // A plan being built anew is not held to how an earlier one read the ZIPs.
+    const resumes =
+      !!saved && (action !== 'plan' || pendingHarvestPlan) && !replacePreview;
+    separateSources = resumes && multiple && !saved.joinsSplitExports;
+    unpackParts = resumes && !saved.keepsZipAttachments;
     if (action === 'status' && previewPlan)
       return write({
         phase: 'preview',

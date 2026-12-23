@@ -4,6 +4,8 @@ import { stat } from 'node:fs/promises';
 
 import {
   withArchive,
+  repeatsPartFileBytes,
+  type ArchiveDigestCache,
   type ArchiveFile,
   type ArchiveUsage,
   type FingerprintedZip,
@@ -11,6 +13,7 @@ import {
 import {
   assertDistinctParts,
   splitExports,
+  type PartFile,
   type SplitExport,
 } from './split-export';
 import { identityOf, sameFile, type ZipCache } from './zip-cache';
@@ -43,7 +46,7 @@ async function unchanged(sources: readonly FingerprintedZip[]) {
 
 type Indexed = {
   source: FingerprintedZip;
-  files: ReadonlyMap<string, ArchiveFile>;
+  files: ReadonlyMap<string, ArchiveFile & PartFile>;
   usage: ArchiveUsage;
 };
 
@@ -114,7 +117,8 @@ export async function withArchiveSet<T>(
     layout: ArchiveSetLayout
   ) => Promise<T>,
   cache?: ZipCache,
-  separate = false
+  separate = false,
+  unpackParts = separate
 ) {
   assert(sources.length, 'Choose at least one ZIP.');
   const unique = new Map<string, FingerprintedZip>();
@@ -128,6 +132,8 @@ export async function withArchiveSet<T>(
     if (!unique.has(source.sha256)) unique.set(source.sha256, source);
   }
   const indexed: Indexed[] = [];
+  // The cache cannot escape this immutable-source inventory or a later run.
+  const hashes: ArchiveDigestCache = new WeakMap();
   let entries = 0,
     expandedBytes = 0;
   for (const [, source] of [...unique].sort(([a], [b]) => a.localeCompare(b))) {
@@ -143,7 +149,10 @@ export async function withArchiveSet<T>(
         expandedBytes += usage.expandedBytes;
         indexed.push({ source, files: archive, usage });
       },
-      cache
+      cache,
+      undefined,
+      unpackParts,
+      hashes
     );
   }
   const found = indexed.map(({ source, usage }) => ({
@@ -156,13 +165,21 @@ export async function withArchiveSet<T>(
     : namespaces(indexed);
   const whole = spaces.length === 1 && spaces[0]![1].length > 1;
   const files = new Map<string, ArchiveFile>();
-  for (const [key, items] of spaces)
+  const repeated = indexed.flatMap(({ usage }) => usage.repeated);
+  for (const [key, items] of spaces) {
+    const seen = new Map<string, ArchiveFile & PartFile>();
     for (const { source, files: archive } of items)
       for (const [path, file] of archive) {
         assert(file.reopen, 'Missing detached archive reader.');
         const name = whole ? path : sourcePrefix(key) + path;
-        if (files.has(name))
-          throw new Error('Duplicate path across ZIP parts: ' + path);
+        const other = seen.get(path);
+        if (other) {
+          if (!(await repeatsPartFileBytes(other, file, hashes)))
+            throw new Error('Duplicate path across ZIP parts: ' + path);
+          repeated.push(file.part!.exportId);
+          continue;
+        }
+        seen.set(path, file);
         files.set(name, {
           size: file.size,
           stream: file.reopen,
@@ -175,10 +192,11 @@ export async function withArchiveSet<T>(
           }),
         });
       }
+  }
   await unchanged(sources);
   try {
     return await run(files, {
-      splitExports: splitExports(found, limits.maxEntries),
+      splitExports: splitExports(found, limits.maxEntries, repeated),
       whole,
     });
   } finally {

@@ -31,6 +31,7 @@ import {
   sameArchiveSource,
   type SourceUnion,
 } from './source-union';
+import { isExportAttachment } from './split-export';
 import { mapContentsToBlocks } from '../../packages/client/src/lib/editor';
 import type { SourceConflict } from '../../packages/notion-migration/src/source-union.mjs';
 import { readImageLayout } from '../../packages/ui/src/lib/image-layout';
@@ -225,6 +226,7 @@ export const archiveSourceId = archiveDatabaseId;
 
 export type PlanDifference = {
   code: string;
+  count?: number;
   source?: { path: string };
   setting?: string;
   message?: string;
@@ -277,6 +279,8 @@ export type PlanSummary = {
     extraColumns?: boolean;
   }[];
   attachments: number;
+  /** Export-folder uploads with no supported imported attachment reference. */
+  unassignedExportAttachments?: number;
   attachmentBytes: number;
   rewrittenLinks: number;
   largeDocuments: {
@@ -364,6 +368,16 @@ function viewFor(
  */
 export function planDifferences(plan: PlanSummary): PlanDifference[] {
   return [
+    ...(plan.unassignedExportAttachments
+      ? [
+          {
+            code: 'export-attachment-unassigned',
+            count: plan.unassignedExportAttachments,
+            message:
+              'Export uploads without a supported imported attachment reference were not assigned to a guessed owner. Their bytes remain in the source ZIP; review unreferenced uploads and unsupported file-property references.',
+          },
+        ]
+      : []),
     ...(plan.sourceConflicts ?? []).map(({ id, reason, paths }) => ({
       code: 'source-' + reason,
       source: { path: paths[0]! },
@@ -555,8 +569,15 @@ async function planWithDocument(
     });
   }
 
+  for (const path of archive.keys())
+    if (isExportAttachment(path)) explicitAttachments.add(path);
   for (const [path, entry] of archive) {
-    if (excluded(path) || !/\.(?:html?|md)$/i.test(path)) continue;
+    if (
+      excluded(path) ||
+      isExportAttachment(path) ||
+      !/\.(?:html?|md)$/i.test(path)
+    )
+      continue;
     const text = await documentText(entry);
     try {
       for (const target of scanNotionAttachments(document, path, text))
@@ -1829,6 +1850,22 @@ async function planWithDocument(
         parentId: rootId,
       });
     for (const item of items.values()) await visit(item);
+    const assignedFiles = new Set(
+      db
+        .prepare('SELECT DISTINCT path FROM files')
+        .all()
+        .map((row) => String(row.path))
+    );
+    let unassignedUploads = 0;
+    for (const path of archive.keys())
+      if (
+        isExportAttachment(path) &&
+        !assignedFiles.has(path) &&
+        !oversizedPaths.has(path)
+      )
+        unassignedUploads++;
+    if (unassignedUploads)
+      totals.unassignedExportAttachments = unassignedUploads;
     if (totals.blockedDocuments)
       warnings.add(
         'Some document metadata cannot fit in a bounded API update. The plan is complete, and apply is blocked until those documents can be migrated without loss.'

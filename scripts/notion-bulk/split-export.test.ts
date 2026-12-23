@@ -4,9 +4,11 @@ import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { Readable } from 'node:stream';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { crc32 } from 'node:zlib';
 
 import Zip from 'adm-zip';
 
@@ -16,6 +18,7 @@ import { YDoc } from '@colanode/crdt';
 import {
   fingerprintZip,
   listedParts,
+  repeatsPartFileBytes,
   withArchive,
   type ArchiveFile,
   type FingerprintedZip,
@@ -29,7 +32,7 @@ import {
   withCheckpoint,
   type PlannedNode,
 } from './checkpoint';
-import { buildPlan } from './plan';
+import { buildPlan, planDifferences } from './plan';
 import { buildSourceUnion } from './source-union';
 import {
   assertDistinctParts,
@@ -177,9 +180,10 @@ async function planned(
       archive: ReadonlyMap<string, ArchiveFile>,
       whole: boolean
     ) => Promise<unknown>
-  ) => Promise<unknown>
+  ) => Promise<unknown>,
+  parents?: Parameters<typeof buildPlan>[4]
 ) {
-  await mkdir(output);
+  await mkdir(output, { recursive: true });
   let result: unknown;
   await withCheckpoint(output, (db) =>
     open(async (archive, whole) => {
@@ -188,20 +192,28 @@ async function planned(
         archive,
         'Trial',
         undefined,
-        undefined,
+        parents,
         false,
         undefined,
         whole ? undefined : await buildSourceUnion(archive)
       );
       result = { summary, plan: describe(db) };
+      if (summary.unassignedExportAttachments)
+        assert.equal(
+          planDifferences(summary).find(
+            ({ code }) => code === 'export-attachment-unassigned'
+          )?.count,
+          summary.unassignedExportAttachments
+        );
     })
   );
   const { summary, plan } = result as {
     summary: Awaited<ReturnType<typeof buildPlan>>;
     plan: ReturnType<typeof describe>;
   };
-  const { rootId: _, ...counts } = summary;
-  return { counts, plan };
+  // Of several equally deep pages, the first one read is named.
+  const { rootId: _, deepestNesting, ...counts } = summary;
+  return { counts: { ...counts, depth: deepestNesting?.depth }, plan };
 }
 
 test('part names are read inside the ZIP, and only Notion part names count', () => {
@@ -391,6 +403,331 @@ test('a bundle of nothing but attachments belongs to the pages of another one', 
   );
 });
 
+// The layout that keeps every upload in one folder, away from the pages.
+const INNER = '7'.repeat(32),
+  TEAM = '8'.repeat(32),
+  UPLOADED = '9'.repeat(32);
+const exportFolder = EXPORT + '/';
+const upload = (number: number, name: string) =>
+  `attachments/00000000-0000-4000-9000-00000000000${number}/${name}`;
+const shown = (path: string) =>
+  `<figure class="block file"><a href="${path}">${path.split('/').at(-1)}</a></figure>`;
+const uploads: Files = {
+  [upload(1, 'photo.png')]: 'a photo',
+  [upload(2, 'saved page.html')]: page('Not a Notion page', '<p>Upload</p>'),
+  [upload(3, 'numbers.csv')]: 'Name,Amount\nNot a row,1\n',
+  [upload(4, 'pack.zip')]: zipped({ 'Inside.html': page('Packed', '') }),
+  [upload(5, 'everywhere.png')]: 'in two parts of one bundle',
+  [upload(6, 'across.png')]: 'in two bundles',
+  // Shown by a link in a property, or by nothing at all.
+  [upload(7, `Draft ${UPLOADED}.html`)]: page('Linked upload', ''),
+  [upload(8, 'Forgotten.html')]: page('Unused upload', ''),
+  [upload(9, 'forgotten.csv')]: 'Name\nUnused\n',
+};
+const documents: Files = {
+  [folder + `Parent ${PARENT}.html`]: page(
+    'Parent',
+    `<p>Parent text</p><img src="../${upload(1, 'photo.png')}"><img src="../${upload(5, 'everywhere.png')}">` +
+      `<p><a href="https://app.notion.com/p/Child-${CHILD}">To the child</a> <a href="https://app.notion.com/p/Guide-${TOP}?pvs=4">To the guide</a></p>`
+  ),
+  [folder + `Parent/Tasks ${TASKS}.csv`]: 'Name,State\nRow,Ready\n',
+  [folder + `Parent/Tasks/Row ${ROW}.html`]: page(
+    'Row',
+    `<p>Row text</p>${shown('../../../' + upload(3, 'numbers.csv'))}`,
+    `<table class="properties"><tbody><tr class="property-row property-row-select"><th>State</th><td><span class="selected-value">Ready</span></td></tr><tr class="property-row property-row-file"><th>Files</th><td><a href="../../../${encodeURI(upload(7, `Draft ${UPLOADED}.html`))}">Draft</a></td></tr></tbody></table>`
+  ),
+  [folder + `Parent/Child ${CHILD}.html`]: page(
+    'Child',
+    `<p>Child text</p>${shown(encodeURI('../../' + upload(2, 'saved page.html')))}<img src="../../${upload(6, 'across.png')}">`
+  ),
+  [`Team One/${TEAM}/Guide ${TOP}.html`]: page(
+    'Guide',
+    `<p>Guide text</p>${shown('../../' + upload(4, 'pack.zip'))}<a href="Guide/Inner%20${INNER}.html">Inner</a>`
+  ),
+  [`Team One/${TEAM}/Guide/Inner ${INNER}.html`]: page(
+    'Inner',
+    `<p>Inner text</p><img src="../../../${upload(1, 'photo.png')}">`
+  ),
+};
+const under = (files: Files): Files =>
+  Object.fromEntries(
+    Object.entries(files).map(([name, content]) => [
+      exportFolder + name,
+      content,
+    ])
+  );
+const choose = (files: Files, ...words: string[]): Files =>
+  Object.fromEntries(
+    Object.entries(files).filter(([name]) =>
+      words.some((word) => name.includes(word))
+    )
+  );
+const collected = [
+  {
+    ...choose(documents, 'Parent ', 'Tasks'),
+    ...choose(uploads, 'everywhere'),
+  },
+  {
+    ...choose(documents, 'Child', 'Team One'),
+    ...choose(uploads, 'everywhere', 'across'),
+  },
+  choose(uploads, 'photo', 'saved', 'numbers', 'across', 'Draft', 'orgotten'),
+  // A part whose only file is itself a ZIP somebody uploaded.
+  choose(uploads, 'pack'),
+].map(under);
+
+test('uploads kept in one folder reach their pages from any part or bundle', async (t) => {
+  const { root, save } = await workspace(t);
+  const single = (path: string, parents?: Parameters<typeof buildPlan>[4]) =>
+    planned(
+      path + (parents ? '-placed' : '-out'),
+      (run) =>
+        withArchive(path, path + '-out', limits, (archive) =>
+          run(archive, true)
+        ),
+      parents
+    );
+  const whole = await save(
+    'whole.zip',
+    zipped(Object.assign({}, ...collected))
+  );
+  const expected = await single(whole);
+  assert.equal(expected.counts.pages, 4, 'no upload became a page');
+  assert.equal(expected.counts.databases, 1);
+  assert.equal(expected.counts.records, 1);
+  assert.equal(expected.counts.attachments, 7);
+  assert.equal(expected.counts.unassignedExportAttachments, 3);
+  assert.equal(expected.counts.rewrittenLinks, 3);
+  assert.deepEqual(expected.counts.rowBodyDifferences, []);
+  const text = JSON.stringify(expected.plan);
+  for (const name of ['Not a Notion page', 'Packed', 'upload"', 'Not a row'])
+    assert(!text.includes(name), name);
+
+  // The export's own folder changes nothing but the paths.
+  const bare = await single(
+    await save('bare.zip', zipped({ ...documents, ...uploads }))
+  );
+  // Without that folder an upload cannot be told from a page by its place.
+  assert.equal(
+    expected.counts.unresolvedParents.length,
+    bare.counts.unresolvedParents.filter(
+      (path) => !path.startsWith('attachments/')
+    ).length
+  );
+  const placed = await single(
+    whole,
+    new Map(
+      [PARENT, TOP].map((id) => [id, { kind: 'page' as const, parent: null }])
+    )
+  );
+  assert.deepEqual(placed.counts.unresolvedParents, []);
+  assert(
+    !JSON.stringify(placed.plan.nodes.map(({ parent }) => parent)).includes(
+      EXPORT + '>'
+    )
+  );
+
+  assert.deepEqual(
+    await single(
+      await save('parts.zip', bundle([1, 2, 3, 4], EXPORT, collected))
+    ),
+    expected
+  );
+  const sources = await Promise.all(
+    [
+      await save('pages.zip', bundle([1, 2], EXPORT, collected)),
+      await save('uploads.zip', bundle([3, 4], EXPORT, collected)),
+    ].map((path) => fingerprintZip(path))
+  );
+  const joined = join(root, 'joined');
+  assert.deepEqual(
+    await planned(joined, (run) =>
+      withArchiveSet(sources, joined, limits, (archive, layout) => {
+        assert.equal(layout.whole, true);
+        assert.equal(layout.splitExports[0]!.repeatedFiles, 2);
+        return run(archive, layout.whole);
+      })
+    ),
+    expected
+  );
+
+  const other = await fingerprintZip(
+    await save(
+      'other.zip',
+      zipped({ [`Other ${OTHER}.html`]: page('Other', '<p>Other text</p>') })
+    )
+  );
+  const mixed = join(root, 'mixed');
+  const { counts } = await planned(mixed, (run) =>
+    withArchiveSet([...sources, other], mixed, limits, (archive, layout) =>
+      run(archive, layout.whole)
+    )
+  );
+  assert.deepEqual(counts.sourceConflicts, []);
+  assert.equal(counts.pages, expected.counts.pages + 1);
+  assert.equal(counts.databases, 1);
+  assert.equal(counts.attachments, 7);
+  assert.equal(counts.rewrittenLinks, 3);
+});
+
+test('a part of nothing but ZIP uploads is unpacked only for earlier plans', async (t) => {
+  const { root, save } = await workspace(t);
+  const path = await save('uploads.zip', bundle([4], EXPORT, collected));
+  const names = (unpackParts: boolean) =>
+    withArchive(
+      path,
+      root,
+      limits,
+      async (files) => [...files.keys()],
+      undefined,
+      undefined,
+      unpackParts
+    );
+  assert.deepEqual(await names(false), [exportFolder + upload(4, 'pack.zip')]);
+  assert.deepEqual(await names(true), ['Inside.html']);
+});
+
+test('repeat byte checks stream candidates once within an inventory and do not read unrelated entries', async () => {
+  const reads = [0, 0, 0, 0];
+  const file = (index: number) => ({
+    size: 4,
+    crc32: crc32(Buffer.from('same')),
+    part: { exportId: EXPORT, number: index + 1 },
+    stream: async () => {
+      throw new Error('Detached readers must reopen');
+    },
+    reopen: async () => {
+      reads[index] = (reads[index] ?? 0) + 1;
+      return Readable.from(
+        (async function* () {
+          yield Buffer.from('sa');
+          yield Buffer.from('me');
+        })()
+      );
+    },
+  });
+  const [first, second, third, unrelated] = [0, 1, 2, 3].map(file);
+  const hashes = new WeakMap();
+  assert(await repeatsPartFileBytes(first!, second!, hashes));
+  assert(await repeatsPartFileBytes(first!, third!, hashes));
+  assert.deepEqual(reads, [1, 1, 1, 0]);
+  assert.equal(
+    await repeatsPartFileBytes(first!, { ...unrelated!, size: 5 }, hashes),
+    false
+  );
+  assert.equal(
+    await repeatsPartFileBytes(
+      first!,
+      { ...unrelated!, part: { exportId: ELSEWHERE, number: 4 } },
+      hashes
+    ),
+    false
+  );
+  assert.deepEqual(reads, [1, 1, 1, 0]);
+  assert(await repeatsPartFileBytes(first!, second!, new WeakMap()));
+  assert.deepEqual(
+    reads,
+    [2, 2, 1, 0],
+    'a new inventory does not reuse a previous fingerprint scope'
+  );
+});
+
+test('CRC-matching repeated paths still reject different file bytes', async (t) => {
+  const { root, save } = await workspace(t);
+  // Synthetic equal-length checksum collision. SHA-256 is used only to
+  // verify that these payload bytes remain distinct during deduplication.
+  const a = Buffer.from('8c418704ae2e8cd0', 'hex');
+  const b = Buffer.from('2e72406813c87cd1', 'hex');
+  assert.equal(a.length, b.length);
+  assert.equal(crc32(a), crc32(b));
+  assert.notEqual(
+    createHash('sha256').update(a).digest('hex'),
+    createHash('sha256').update(b).digest('hex')
+  );
+  const path = exportFolder + upload(1, 'same.bin');
+  const from: Files[] = [
+    { [path]: a, 'One.html': page('One', '') },
+    { [path]: b, 'Two.html': page('Two', '') },
+  ];
+  const together = await save('together.zip', bundle([1, 2], EXPORT, from));
+  const apart = await Promise.all(
+    [1, 2].map(async (n) =>
+      fingerprintZip(await save(n + '.zip', bundle([n], EXPORT, from)))
+    )
+  );
+  await t.test('inside one bundle', async () => {
+    await assert.rejects(
+      withArchive(together, root, limits, async () => {}),
+      /Duplicate path across ZIP parts/
+    );
+  });
+  await t.test('across bundles', async () => {
+    await assert.rejects(
+      withArchiveSet(apart, root, limits, async () => {}),
+      /Duplicate path across ZIP parts/
+    );
+  });
+});
+
+test('a path in two parts is one file only when checked bytes agree', async (t) => {
+  const { root, save } = await workspace(t);
+  const name = exportFolder + upload(1, 'photo.png');
+  const holding = (content: string, extra: string): Files => ({
+    [name]: content,
+    [exportFolder + extra + '.html']: page(extra, ''),
+  });
+  for (const [index, [second, message]] of (
+    [
+      ['a photo', undefined],
+      ['b photo', /Duplicate path across ZIP parts/],
+      ['a longer photo', /Duplicate path across ZIP parts/],
+    ] as const
+  ).entries()) {
+    const from = [holding('a photo', 'One'), holding(second, 'Two')];
+    const one = await save(index + '.zip', bundle([1, 2], EXPORT, from));
+    const apart = await Promise.all(
+      [1, 2].map(async (number) =>
+        fingerprintZip(
+          await save(`${index}-${number}.zip`, bundle([number], EXPORT, from))
+        )
+      )
+    );
+    for (const open of [
+      () =>
+        withArchive(one, root, limits, async (files, { repeated }) => [
+          files.size,
+          repeated.length,
+        ]),
+      () =>
+        withArchiveSet(apart, root, limits, async (files, layout) => [
+          files.size,
+          layout.splitExports[0]!.repeatedFiles,
+        ]),
+    ]) {
+      if (message) await assert.rejects(open(), message);
+      else assert.deepEqual(await open(), [3, 1]);
+    }
+  }
+  // One part never repeats itself, even with the same bytes.
+  const twice = new Zip();
+  twice.addFile('a.txt', Buffer.from('same'));
+  twice.addFile('b.txt', Buffer.from('same'));
+  const bytes = twice.toBuffer();
+  for (let at = bytes.indexOf('b.txt'); at >= 0; at = bytes.indexOf('b.txt'))
+    bytes.write('a', at);
+  const envelope = new Zip();
+  envelope.addFile(EXPORT + '-Part-1.zip', bytes);
+  await assert.rejects(
+    withArchive(
+      await save('twice.zip', envelope.toBuffer()),
+      root,
+      limits,
+      async () => {}
+    ),
+    /Duplicate path in ZIP/
+  );
+});
+
 test('bundles join one another beside an independent export that stays apart', async (t) => {
   const { root, save } = await workspace(t);
   const separate = await save(
@@ -470,7 +807,9 @@ test('a part or a path that is present twice stops the set', async (t) => {
     open(bundle([1, 2]), bundle([2, 3], EXPORT, altered)),
     /Part 2 .* twice, with different size\/CRC metadata/
   );
-  const repeated = parts.with(2, parts[0]!);
+  const repeated = parts.with(2, {
+    [folder + `Parent ${PARENT}.html`]: page('Parent', 'Another version'),
+  });
   await assert.rejects(
     open(bundle([1, 2]), bundle([3], EXPORT, repeated)),
     /Duplicate path across ZIP parts/
@@ -686,6 +1025,268 @@ async function command(t: TestContext) {
 }
 
 test(
+  'nested numbered wrappers apply once and ambiguous parts leave no planning binding',
+  { timeout: 120_000 },
+  async (t) => {
+    const { root, save, log, configure, cli } = await command(t);
+    const leaf = zipped({
+      [`Page ${PARENT}.html`]: page('Page', '<p>nested wrapper marker</p>'),
+    });
+    const nested = zipped({
+      [EXPORT + '-Part-1.zip']: zipped({ [ELSEWHERE + '-Part-1.zip']: leaf }),
+    });
+    const source = await save(
+      'source.zip',
+      zipped({ [EXPORT + '-Part-1.zip']: zipped({ 'unknown.zip': leaf }) })
+    );
+    const config = await configure('nested', { zip: source });
+    await assert.rejects(
+      cli(['plan', config, '--harvest']),
+      /Ambiguous ZIP-only part/
+    );
+    await withCheckpoint(join(root, 'nested'), async (db) => {
+      for (const key of [
+        'binding',
+        'destination',
+        'pendingHarvestPlan',
+        'unverifiedZipPlan',
+      ])
+        assert.equal(meta(db, key), undefined);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM nodes').get()!.n, 0);
+    });
+    assert.equal(await readFile(log, 'utf8'), '');
+    await writeFile(
+      source,
+      zipped({
+        [EXPORT + '-Part-1.zip']: zipped({
+          [ELSEWHERE + '-Part-1.zip']: leaf,
+          [exportFolder + upload(1, 'photo.txt')]: 'mixed upload',
+        }),
+      })
+    );
+    await assert.rejects(
+      cli(['plan', config, '--harvest']),
+      /Mixed numbered ZIP wrapper/
+    );
+    await withCheckpoint(join(root, 'nested'), async (db) => {
+      for (const key of [
+        'binding',
+        'destination',
+        'pendingHarvestPlan',
+        'unverifiedZipPlan',
+      ])
+        assert.equal(meta(db, key), undefined);
+    });
+    await writeFile(source, nested);
+    assert.equal((await cli(['plan', config, '--harvest'])).pages, 1);
+    await cli(['apply', config]);
+    assert.equal((await cli(['verify', config])).pages, 2); // import container + page
+    const before = await readFile(log, 'utf8');
+    assert.equal((await cli(['apply', config])).operations, 0);
+    assert.equal(await readFile(log, 'utf8'), before);
+  }
+);
+
+test(
+  'CRC-matching byte conflicts stop before bindings and corrected sources reuse the same output',
+  { timeout: 120_000 },
+  async (t) => {
+    const { root, save, log, configure, cli } = await command(t);
+    const a = Buffer.from('8c418704ae2e8cd0', 'hex'),
+      b = Buffer.from('2e72406813c87cd1', 'hex');
+    const path = exportFolder + upload(1, 'data.bin');
+    const part = (name: string, id: string, value: Buffer): Files => ({
+      [path]: value,
+      [`${name} ${id}.html`]: page(name, `<a download href="${path}">data</a>`),
+    });
+    const from = [part('One', PARENT, a), part('Two', CHILD, b)];
+    const zips = [
+      await save('one.zip', bundle([1], EXPORT, from)),
+      await save('two.zip', bundle([2], EXPORT, from)),
+    ];
+    const config = await configure('crc-conflict', { zips });
+    await assert.rejects(
+      cli(['plan', config, '--harvest']),
+      /Duplicate path across ZIP parts/
+    );
+    await withCheckpoint(join(root, 'crc-conflict'), async (db) => {
+      for (const key of ['binding', 'destination', 'pendingHarvestPlan'])
+        assert.equal(meta(db, key), undefined);
+      assert.equal(db.prepare('SELECT count(*) AS n FROM nodes').get()!.n, 0);
+    });
+    assert.equal(await readFile(log, 'utf8'), '');
+    await writeFile(
+      zips[1]!,
+      bundle([2], EXPORT, [from[0]!, part('Two', CHILD, a)])
+    );
+    const plan = await cli(['plan', config, '--harvest']);
+    assert.equal(plan.pages, 2);
+    assert.equal(plan.attachments, 2);
+    await cli(['apply', config]);
+    assert.equal((await cli(['verify', config])).attachments, 2);
+    const before = await readFile(log, 'utf8');
+    assert.equal((await cli(['apply', config])).operations, 0);
+    assert.equal(await readFile(log, 'utf8'), before);
+  }
+);
+
+test(
+  'uploaded HTML CSV and ZIP roundtrip as files and unassigned uploads stay reported',
+  { timeout: 120_000 },
+  async (t) => {
+    const { root, save, log, configure, cli, report } = await command(t);
+    const zips = [
+      await save('one.zip', bundle([1, 2], EXPORT, collected)),
+      await save('two.zip', bundle([3, 4], EXPORT, collected)),
+    ];
+    const config = await configure('uploads-roundtrip', { zips });
+    const plan = await cli(['plan', config]);
+    assert.equal(plan.pages, 4);
+    assert.equal(plan.records, 1);
+    assert.equal(plan.attachments, 7);
+    assert.equal(plan.unassignedExportAttachments, 3);
+    assert.equal(
+      (await report('uploads-roundtrip')).differenceCounts[
+        'export-attachment-unassigned'
+      ],
+      3
+    );
+    await cli(['apply', config]);
+    const verified = await cli(['verify', config]);
+    assert.equal(verified.attachments, 7);
+    const reportAfter = JSON.parse(
+      await readFile(
+        join(root, 'uploads-roundtrip', 'migration-report.verify.json'),
+        'utf8'
+      )
+    );
+    assert.equal(
+      reportAfter.differenceCounts['export-attachment-unassigned'],
+      3
+    );
+    const remote = JSON.parse(await readFile(log + '.state.json', 'utf8'));
+    const hash = (value: Buffer) =>
+      createHash('sha256').update(value).digest('hex');
+    const expected = [
+      'photo.png',
+      'photo.png',
+      'saved page.html',
+      'numbers.csv',
+      'pack.zip',
+      'everywhere.png',
+      'across.png',
+    ]
+      .map((name) => {
+        const value = Object.entries(uploads).find(([path]) =>
+          path.endsWith('/' + name)
+        )![1];
+        return hash(Buffer.from(value as string));
+      })
+      .sort();
+    assert.deepEqual(
+      Object.values(remote.files)
+        .map((value) => hash(Buffer.from(value as string, 'base64')))
+        .sort(),
+      expected
+    );
+    const before = await readFile(log, 'utf8');
+    assert.equal((await cli(['apply', config])).operations, 0);
+    assert.equal(await readFile(log, 'utf8'), before);
+  }
+);
+
+test(
+  'legacy unpacked ZIP-upload checkpoints resume their original IDs while new plans keep bytes packed',
+  { timeout: 120_000 },
+  async (t) => {
+    const { root, save, log, target, configure, cli } = await command(t);
+    const packed = zipped({
+      'Inside.html': page('Inside', '<p>inside bytes</p>'),
+    });
+    const zipPath = exportFolder + upload(1, 'pack.zip');
+    const from: Files[] = [
+      {
+        [exportFolder + `Page ${PARENT}.html`]: page(
+          'Page',
+          `<a download href="${upload(1, 'pack.zip')}">Pack</a>`
+        ),
+      },
+      { [zipPath]: packed },
+    ];
+    const zip = await save('source.zip', bundle([1, 2], EXPORT, from));
+    const fresh = await configure('packed', { zip });
+    const freshPlan = await cli(['plan', fresh]);
+    assert.equal(freshPlan.pages, 1);
+    assert.equal(freshPlan.attachments, 1);
+    let binding: Record<string, unknown> | undefined;
+    await withCheckpoint(join(root, 'packed'), async (db) => {
+      binding = meta(db, 'binding');
+    });
+    const { keepsZipAttachments, ...legacyBinding } = binding!;
+    assert.equal(keepsZipAttachments, true);
+    const output = join(root, 'legacy-unpacked');
+    await mkdir(output);
+    let oldNodes: unknown;
+    await withCheckpoint(output, (db) =>
+      withArchive(
+        zip,
+        output,
+        limits,
+        async (archive) => {
+          putMeta(db, 'binding', legacyBinding);
+          const summary = await buildPlan(db, archive, 'Notion import');
+          assert.equal(summary.pages, 2);
+          assert.equal(summary.attachments, 0);
+          const partial = {
+            target,
+            mutate: async (mutations: Mutation[]) => {
+              await writeFile(
+                log + '.state.json',
+                JSON.stringify({ mutations, files: {} })
+              );
+              return mutations.map(({ id }) => ({ id, status: 200 }));
+            },
+          } as unknown as Parameters<typeof applyPlan>[1];
+          assert.equal(
+            await applyPlan(db, partial, archive, 1, () => false, 1),
+            1
+          );
+          oldNodes = db.prepare('SELECT id,path FROM nodes ORDER BY id').all();
+        },
+        undefined,
+        undefined,
+        true
+      )
+    );
+    const old = await configure('legacy-unpacked', { zip });
+    assert.equal((await cli(['apply', old])).phase, 'applied');
+    await cli(['verify', old]);
+    await withCheckpoint(output, async (db) => {
+      assert.deepEqual(
+        db.prepare('SELECT id,path FROM nodes ORDER BY id').all(),
+        oldNodes
+      );
+      assert.equal(
+        meta<Record<string, unknown>>(db, 'binding')!.keepsZipAttachments,
+        undefined
+      );
+    });
+    await cli(['apply', fresh]);
+    await cli(['verify', fresh]);
+    const remote = JSON.parse(await readFile(log + '.state.json', 'utf8'));
+    assert.equal(Object.keys(remote.files).length, 1);
+    assert.deepEqual(
+      Buffer.from(Object.values(remote.files)[0] as string, 'base64'),
+      packed
+    );
+    const before = await readFile(log, 'utf8');
+    assert.equal((await cli(['apply', old])).operations, 0);
+    assert.equal((await cli(['apply', fresh])).operations, 0);
+    assert.equal(await readFile(log, 'utf8'), before);
+  }
+);
+
+test(
   'the CLI refuses a visible gap, and says that a missing tail is not visible',
   { timeout: 240_000 },
   async (t) => {
@@ -742,6 +1343,22 @@ test(
         assert(found.includes('export-last-part-unconfirmed'));
         assert(!found.includes('export-parts-missing'));
       }),
+      // Files repeated between parts are counted.
+      (async () => {
+        const zip = await save(
+          'repeats.zip',
+          bundle([1, 2], EXPORT, collected)
+        );
+        await cli(['plan', await configure('repeats', { zip })]);
+        const { differenceCounts, differences } = await report('repeats');
+        assert.equal(differenceCounts['export-files-repeated'], 1);
+        assert.match(
+          differences.find(
+            ({ code }: { code: string }) => code === 'export-files-repeated'
+          ).message,
+          /SHA-256/
+        );
+      })(),
       // A numbered ExportBlock also cannot prove that the final download exists.
       (async () => {
         const zip = await save('small.zip', bundle([1], ELSEWHERE));

@@ -270,9 +270,31 @@ If there is only one download, use `zip` as usual.
   `sourceComplete: false`; even a successful destination readback has status
   `incomplete`, with `integrity.archiveChecksVerified` distinguishing ZIP
   byte checks from proof that all source parts were supplied.
-- **Repeated parts.** The plan stops when the same part number, or the same
-  file path, is present in two bundles. Bundles from two separate export
-  requests have different export IDs and are not joined.
+- **Repeated parts and files.** The plan stops when the same part number is
+  present twice. Notion may write one file into several parts; copies at the
+  same path count as one file only after their streamed SHA-256 digests agree,
+  in addition to size/CRC metadata and distinct-part checks. Only repeated
+  candidates are read for this comparison, with digests cached for that
+  fingerprint-checked inventory. The report
+  gives their number as `export-files-repeated`. Different contents at one
+  path stop the plan. Bundles from two separate export requests have different
+  export IDs and are not joined.
+  The extra candidate reads are included in archive-open timing, and happen
+  again on strict apply; their digests are not trusted across runs.
+- **Uploaded files.** Some exports keep uploads in
+  `Export-<export-id>/attachments/` instead of beside their pages. HTML, CSV
+  and ZIP files in that folder are attachments. They are not imported as pages
+  or databases. Explicit upload ZIPs stay packed, even without an outer
+  envelope. Nested ZIPs whose names identify numbered export parts are still
+  opened. An unknown ZIP-only layout inside a part stops planning with its
+  path rather than guessing whether it is an upload or another wrapper.
+  A numbered wrapper mixed with non-ZIP content also stops before a new
+  planning binding; legacy checkpoints retain the old inventory paths.
+  Uploads without a supported imported attachment reference are counted in
+  `unassignedExportAttachments` and reported as `export-attachment-unassigned`.
+  This includes unreferenced files and unsupported file-property references.
+  The importer does not guess an owning page; their bytes remain in the source
+  ZIP for review. Existing oversized-file differences remain separate.
 - **Limits.** `maxEntries` and `maxExpandedBytes` cover all bundles together.
   Directory preflight also has a shared `maxEntries` budget, including ignored
   entries. Part numbers must be canonical positive integers from 1 to 99,999;

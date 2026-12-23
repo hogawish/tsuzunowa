@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom';
 
 import { documentText, sha256, type ArchiveFile } from './archive';
 import type { NotionParent } from './plan';
+import { isExportAttachment } from './split-export';
 import {
   unifyNotionSources,
   type SourceCandidate,
@@ -71,7 +72,12 @@ export async function buildSourceUnion(
       { title: string; row: boolean; database: boolean }
     >();
     for (const [path, entry] of archive) {
-      if (!/\.(?:html?|md)$/i.test(path)) continue;
+      if (!/\.(?:html?|md|csv)$/i.test(path)) continue;
+      if (isExportAttachment(path)) {
+        attachments.add(path);
+        continue;
+      }
+      if (/\.csv$/i.test(path)) continue;
       const text = await documentText(entry);
       for (const target of scanNotionAttachments(document, path, text))
         if (sameArchiveSource(archive, path, target)) attachments.add(target);
