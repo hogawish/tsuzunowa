@@ -271,10 +271,8 @@ const AppearanceFontOptions = ({ accountId }: { accountId: string }) => {
             setFont(resolveAppearanceFont(event.target.value));
           }}
         >
-          <option value="introduction">
-            Noto Serif JP &amp; Fraunces (default)
-          </option>
-          <option value="system">Device sans-serif</option>
+          <option value="system">Device sans-serif (default)</option>
+          <option value="introduction">Noto Serif JP &amp; Fraunces</option>
         </select>
       </label>
       <p id={descriptionId} className="text-sm text-muted-foreground">
