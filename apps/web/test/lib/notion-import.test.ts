@@ -1229,3 +1229,37 @@ it('keeps a column with conflicting exported types as text and reports it', asyn
     setting: 'Mixed',
   });
 });
+
+it('leaves out the icons Notion draws beside property names, people and page links', () => {
+  const plan = previewNotionZip(
+    archive({
+      'Page.html':
+        '<div class="page-body"><table><tr>' +
+        '<th><span class="icon property-icon">' +
+        '<img src="https://app.notion.com/icons/font_gray.svg"/></span>Name</th>' +
+        '<th><span class="icon property-icon">' +
+        '<img src="https://app.notion.com/icons/friends_gray.svg"/></span>Owners</th>' +
+        '</tr><tr><td><a href="Page/Linked.html">' +
+        '<img class="icon" src="Page/favicon.png"/>Linked</a></td>' +
+        '<td><span class="user">' +
+        '<img class="icon user-icon" src="https://lh3.googleusercontent.com/a/AAA=s100"/>' +
+        'First</span><span class="user">' +
+        '<img class="icon user-icon" src="Page/avatar.png"/>Second</span></td>' +
+        '</tr></table></div>',
+      'Page/Linked.html': '<div class="page-body"><p>Linked body</p></div>',
+      'Page/favicon.png': 'favicon-bytes',
+      'Page/avatar.png': 'avatar-bytes',
+    })
+  );
+  const body = JSON.stringify(
+    plan.items.find((item) => item.path === 'Page.html')!.body
+  );
+  expect(body).not.toContain('app.notion.com/icons');
+  expect(body).not.toContain('googleusercontent');
+  expect(body).not.toContain('importAttachmentPath');
+  expect(body).not.toContain('imageAlign');
+  for (const text of ['Name', 'Owners', 'First', 'Second'])
+    expect(body).toContain(text);
+  expect(plan.attachments).toEqual([]);
+  expect(plan.images).toEqual([]);
+});

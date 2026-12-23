@@ -1157,6 +1157,13 @@ export function linkedDatabaseOwner<
         ? linkedNotionId(href)
         : undefined;
     const byId = row.notionId ? archiveBodies?.get(row.notionId) : undefined;
+    // A row with an empty title is written as a link to the database's own
+    // page, not to a page of its own, and that page is absent from an export
+    // whose database is a CSV. The link names no row, so it is not evidence
+    // that this row belongs to another database: reading it as a conflict
+    // refuses the whole table over rows that were only left untitled.
+    if (table.ownerId && linkId === table.ownerId && !(path && items.has(path)))
+      continue;
     if (row.notionId && linkId && row.notionId !== linkId) {
       if (
         (path && folders.folded.has(dir(path).slice(0, -1))) ||
