@@ -688,7 +688,7 @@ export function createDatabaseConverter(generateNKeysBetween) {
         )
           field.endFieldId = verifiedEnd;
         else if (
-          ends.length &&
+          (ends.length || Object.hasOwn(rangeBindings, source.id)) &&
           view.type === 'timeline' &&
           !view.configuration?.end_date_property_id
         )

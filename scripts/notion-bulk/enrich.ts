@@ -550,6 +550,7 @@ export async function enrichDatabase(
           const endId = rangeColumns.find(
             (column) => column.destination?.id === start.id
           )?.destination?.rangeEndId;
+          if (endId) rangeBindings[property.id] = ''; // Preserve a changed pair as explicitly unbound.
           if (
             endId &&
             importedDatabase.fields[endId]?.type === 'date' &&

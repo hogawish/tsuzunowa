@@ -172,6 +172,32 @@ test('ZIP timeline enrichment uses checkpoint range IDs and replays without fiel
       before
     );
     assert.deepEqual(fields, attrs.fields);
+    fields[end.id] = { ...fields[end.id]!, name: 'Human custom end' };
+    const oldViews = structuredClone(views);
+    await enrichDatabase(
+      db,
+      client,
+      target,
+      { databaseId: row.id, dataSourceId: sourceId },
+      dir,
+      false,
+      api
+    );
+    const report = JSON.parse(
+      await readFile(join(dir, 'migration-report.enrich.json'), 'utf8')
+    );
+    assert(
+      report.differences.some(
+        ({ setting }: { setting?: string }) =>
+          setting === 'unverified timeline range end: Term(終了)'
+      )
+    );
+    assert.deepEqual(
+      views,
+      oldViews,
+      'existing view is retained when its end definition changed'
+    );
+    assert.equal(fields[end.id]!.name, 'Human custom end');
   });
 });
 
