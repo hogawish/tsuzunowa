@@ -187,9 +187,27 @@ references can reuse that database and its records. Missing or ambiguous
 owners retain the existing table fallback and difference report; this mode
 does not infer ownership from a matching title.
 
+A workspace export and a page exported alone write the same page differently:
+an embedded database as a link or as a table, files under other names, and
+some properties only in one of them. None of that counts as a difference.
+Equal copies are taken from the export that holds the most pages. Where a page
+was edited in between, the copy with the later entry time in its ZIP is used
+and reported as `source-newer-used`. Rebuilding a ZIP can change those times;
+list the ZIPs as Notion provided them.
+
+The rows of a database exported more than once are joined. The `_all` CSV is
+the base, as any other CSV may hold only the rows one view showed. Columns and
+rows that only the other copy has are added, a later value replaces an earlier
+one, and a blank replaces nothing. A row deleted between the exports therefore
+stays. `source-rows-joined` lists the columns and the number of rows added;
+`source-rows-unmatched` counts rows that fit several rows equally well, whose
+extra values are not imported. A file listed only in the joined copy is not
+attached.
+
 Review `sourceConflicts` in plan/status and the common
-`migration-report.plan.json`. Different versions, referenced bytes, source
-kinds, parents or explicit row owners are reported with their source paths.
+`migration-report.plan.json`. Versions whose times do not single out the later
+one, and different source kinds, parents or explicit row owners, are reported
+with their source paths.
 **Any source conflict blocks the entire apply**, including apparently safe
 items. Select a consistent set or obtain a new export and plan in a new output
 directory. Conflicting inputs are not silently resolved by ZIP order.

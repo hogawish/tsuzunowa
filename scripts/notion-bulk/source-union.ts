@@ -5,11 +5,18 @@ import { JSDOM } from 'jsdom';
 
 import { documentText, sha256, type ArchiveFile } from './archive';
 import type { NotionParent } from './plan';
+import {
+  comparableCell,
+  mergeTables,
+  type MergedTable,
+  type TableVersion,
+} from './source-tables';
 import { isExportAttachment } from './split-export';
 import {
   unifyNotionSources,
   type SourceCandidate,
   type SourceConflict,
+  type SourceVersion,
 } from '../../packages/notion-migration/src/source-union.mjs';
 import {
   cleanName,
@@ -21,6 +28,7 @@ import {
   parseNotionDocument,
   scanNotionAttachments,
   stem,
+  type NotionRowProperty,
 } from '../../packages/ui/src/lib/notion-import-html';
 import {
   linkedNotionId,
@@ -37,6 +45,11 @@ export type SourceUnion = {
   held: Set<string>;
   conflicts: SourceConflict[];
   representatives: string[];
+  versions: SourceVersion[];
+  /** The joined rows of a database exported more than once. */
+  tables: Map<string, MergedTable & { name: string }>;
+  /** Row properties that only the other copies of a page show. */
+  properties: Map<string, Map<string, NotionRowProperty | null>>;
   roots: { id: string; kind: 'page' | 'database' }[];
 };
 
@@ -56,9 +69,52 @@ export function sameArchiveSource(
   return archiveNamespace(origin) === archiveNamespace(other);
 }
 
-/** Compare the representation that the importer actually parses. Relative
- * page links use exact source IDs, media use names + bytes, and ID-less
- * documents keep their source context instead of being guessed equivalent. */
+/** Exports write an embedded database as a table of its rows or as a link to
+ * them. Either stands for the same block. */
+function foldDatabases(
+  fragment: DocumentFragment,
+  document: Document,
+  database: boolean
+) {
+  const fold = (node: Element, id: string) => {
+    const mark = document.createElement('notion-database');
+    mark.id = id;
+    node.replaceWith(mark);
+  };
+  for (const block of fragment.querySelectorAll('div.collection-content[id]'))
+    if (fragment.contains(block)) fold(block, block.id.replaceAll('-', ''));
+  // The database's own page has no block for it. A page that only shows
+  // another database is left alone: its table says more than its link.
+  if (!database) return;
+  const body = fragment.querySelector('.page-body') ?? fragment;
+  const [first, ...rest] = [...body.children].filter(
+    ({ tagName }) => tagName !== 'BR'
+  );
+  if (!first) return;
+  const table = first.matches('.collection-content-wrapper');
+  const link =
+    first.matches('a[href]') &&
+    first.children.length === 1 &&
+    first.firstElementChild!.tagName === 'CODE' &&
+    /\.(?:html?|csv)$/i.test(first.textContent ?? '');
+  if (
+    (table && !rest.length) ||
+    (link &&
+      rest.every(
+        (node) =>
+          node.tagName === 'DIV' &&
+          !!node.querySelector(':scope > b') &&
+          !!node.querySelector('table')
+      ))
+  )
+    body.replaceChildren(document.createElement('notion-database'));
+}
+
+/** Compare the representation that the importer actually parses. Page links
+ * use exact source IDs, media use their bytes, and ID-less documents keep
+ * their source context instead of being guessed equivalent. What one export
+ * writes and another leaves out is not a difference: the form of an embedded
+ * database, or a property only one of them lists. */
 export async function buildSourceUnion(
   archive: ReadonlyMap<string, ArchiveFile>,
   parents?: ReadonlyMap<string, NotionParent>
@@ -153,6 +209,38 @@ export async function buildSourceUnion(
         .filter((key) => key.startsWith('csv:'))
         .map((key) => key.slice(4))
     );
+    const sourceOf = (path: string) => {
+      const origin = archive.get(path)?.origin;
+      return origin && archiveNamespace(origin);
+    };
+    const weights = new Map<string | undefined, number>();
+    // The titles of the pages in each source, by page ID.
+    const titles = new Map<string | undefined, Map<string, string>>();
+    for (const [key, paths] of groups)
+      for (const path of paths) {
+        const source = sourceOf(path);
+        weights.set(source, (weights.get(source) ?? 0) + 1);
+        const title = metadata.get(path)?.title;
+        if (!title) continue;
+        const known = titles.get(source) ?? new Map<string, string>();
+        titles.set(source, known.set(key.split(':')[1]!, title));
+      }
+    /** The titles pages have in one source, by their title in another. */
+    const renamed = (from?: string, to?: string) => {
+      const result = new Map<string, string>();
+      const repeated = new Set<string>();
+      for (const [id, title] of titles.get(from) ?? []) {
+        const other = titles.get(to)?.get(id);
+        const key = comparableCell(title);
+        if (!other || comparableCell(other) === key) continue;
+        if (result.has(key)) repeated.add(key);
+        result.set(key, other);
+      }
+      repeated.forEach((key) => result.delete(key));
+      return result;
+    };
+    const tables: SourceUnion['tables'] = new Map();
+    const properties = new Map<string, Map<string, NotionRowProperty | null>>();
     const candidates: SourceCandidate[] = [];
     const roots = new Map<string, 'page' | 'database'>();
     // Only explicit row-ID references establish ownership across archives.
@@ -185,6 +273,71 @@ export async function buildSourceUnion(
         SourceCandidate['format'],
         string,
       ];
+      let table: MergedTable | undefined;
+      if (format === 'csv' && paths.length > 1) {
+        const versions: (TableVersion & { path: string })[] = [];
+        for (const path of [
+          ...paths,
+          ...[...shadowed].flatMap(([all, main]) =>
+            paths.includes(main) ? [all] : []
+          ),
+        ])
+          versions.push({
+            path,
+            whole: /_all\.csv$/i.test(path),
+            modified: archive.get(path)!.modified,
+            weight: weights.get(sourceOf(path)) ?? 0,
+            rows: parseNotionCsv(await documentText(archive.get(path)!)),
+          });
+        table = mergeTables(versions, (from, to) =>
+          renamed(
+            sourceOf((from as (typeof versions)[number]).path),
+            sourceOf((to as (typeof versions)[number]).path)
+          )
+        );
+        // The name in the latest export, or in the fullest of those.
+        const named = paths.reduce((best, path) => {
+          const [a, b] = [best, path].map((each) => ({
+            time: archive.get(each)!.modified ?? 0,
+            weight: weights.get(sourceOf(each)) ?? 0,
+          }));
+          return b!.time > a!.time ||
+            (b!.time === a!.time && b!.weight > a!.weight)
+            ? path
+            : best;
+        });
+        const name = cleanName(named.replace(/_all(?=\.csv$)/i, ''));
+        if (!table.undecided)
+          for (const path of paths) tables.set(path, { ...table, name });
+      }
+      const documents = new Map<
+        string,
+        ReturnType<typeof parseNotionDocument>
+      >();
+      if (format === 'document' && paths.length > 1)
+        for (const path of paths)
+          documents.set(
+            path,
+            parseNotionDocument(
+              document,
+              path,
+              await documentText(archive.get(path)!)
+            )
+          );
+      const listed = new Map<string, NotionRowProperty | null>();
+      for (const { properties } of documents.values())
+        for (const [name, property] of properties)
+          if (!listed.has(name)) listed.set(name, property);
+      if (listed.size) for (const path of paths) properties.set(path, listed);
+      const shared = [...listed.keys()]
+        .filter((name) =>
+          [...documents.values()].every(
+            ({ properties }) =>
+              properties.has(name) &&
+              properties.get(name)?.type === listed.get(name)?.type
+          )
+        )
+        .sort((a, b) => a.localeCompare(b));
       for (const path of paths) {
         const parentClaims: string[] = [],
           ownerClaims =
@@ -214,18 +367,16 @@ export async function buildSourceUnion(
           references = 'unique';
         if (paths.length > 1) {
           if (format === 'csv') {
-            content = hash({
-              title: cleanName(path.replace(/_all(?=\.csv$)/i, '')),
-              rows: parseNotionCsv(await documentText(archive.get(path)!)),
-            });
+            content = table!.undecided ? hash(path) : 'joined';
             references = hash([]);
           } else {
-            const parsed = parseNotionDocument(
-              document,
-              path,
-              await documentText(archive.get(path)!)
-            );
+            const parsed = documents.get(path)!;
             const fragment = parsed.fragment;
+            foldDatabases(
+              fragment,
+              document,
+              csvIds.has(id) || !!metadata.get(path)?.database
+            );
             fragment.querySelectorAll('img').forEach((image) => {
               if (isNotionDecoration(image)) image.remove();
             });
@@ -236,15 +387,32 @@ export async function buildSourceUnion(
               for (const attr of ['href', 'src', 'data']) {
                 const href = node.getAttribute(attr);
                 if (!href) continue;
-                const local = localPath(path, href);
-                if (!local) continue; // No network fetch: external URLs remain literal.
+                // No network fetch: external URLs remain literal, but an
+                // address of a Notion page names the page a file may hold.
+                if (
+                  /^https:\/\/app\.notion\.com(?:undefined)?\/?$/.test(href)
+                ) {
+                  // What an export leaves of an address it could not write.
+                  node.setAttribute(attr, '');
+                  continue;
+                }
+                const linked = linkedNotionId(href);
+                if (linked) {
+                  node.setAttribute(attr, 'notion-source:' + linked);
+                  continue;
+                }
+                let local = localPath(path, href);
+                // Notion leaves a # in a folder's name as it is.
+                if (href.includes('#') && !(local && archive.has(local))) {
+                  const whole = localPath(path, href.replaceAll('#', '%23'));
+                  if (whole && archive.has(whole)) local = whole;
+                }
+                if (!local) continue;
                 const target = sameArchiveSource(archive, path, local)
                   ? archive.get(local)
                   : undefined;
                 const own =
-                  target &&
-                  !attachments.has(local) &&
-                  /\.(html?|md|csv)$/i.test(local)
+                  !attachments.has(local) && /\.(html?|md|csv)$/i.test(local)
                     ? sourceId(local)
                     : undefined;
                 if (own) node.setAttribute(attr, 'notion-source:' + own);
@@ -252,23 +420,26 @@ export async function buildSourceUnion(
                   (target && !/\.(html?|md|csv)$/i.test(local)) ||
                   (target && attachments.has(local))
                 ) {
-                  const token = 'media:' + basename(local);
-                  node.setAttribute(attr, token);
-                  refs.push(token + ':' + (await bytes(local)));
+                  // The same file has another name in another export.
+                  node.setAttribute(attr, 'media');
+                  refs.push(await bytes(local));
                 } else if (target) {
                   // Equal names/bytes do not identify two ID-less source pages.
                   node.setAttribute(attr, 'unproven-source:' + local);
-                } else refs.push('missing:' + href);
+                } else {
+                  node.setAttribute(attr, 'missing');
+                  refs.push('missing:' + basename(local));
+                }
               }
             }
+            for (const node of fragment.querySelectorAll('*'))
+              for (const { name } of [...node.attributes])
+                if (name.startsWith('data-notion-')) node.removeAttribute(name);
             const container = document.createElement('div');
             container.append(fragment);
             content = hash({
               title: parsed.title,
-              row: parsed.row,
-              properties: [...parsed.properties].sort(([a], [b]) =>
-                a.localeCompare(b)
-              ),
+              properties: shared.map((name) => parsed.properties.get(name)),
               body: container.innerHTML,
             });
             // Retain DOM/attribute traversal order: sorting hashes could hide
@@ -293,6 +464,9 @@ export async function buildSourceUnion(
           parents: parentClaims,
           owners: ownerClaims,
           localHierarchy,
+          source: sourceOf(path),
+          modified: archive.get(path)!.modified,
+          weight: weights.get(sourceOf(path)),
         });
         if (!folder || folder.id.startsWith('unproven:')) {
           const kind =
@@ -312,6 +486,8 @@ export async function buildSourceUnion(
     return {
       ...decision,
       attachments,
+      tables,
+      properties,
       roots: [...roots]
         .filter(([id]) => !heldIds.has(id))
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))

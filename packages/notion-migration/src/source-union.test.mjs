@@ -69,6 +69,42 @@ test('versions, reference bytes, actual parents and row owners are held without 
     assert.equal(result.aliases.size, 0);
   }
 });
+test('the copy written last is used when copies of different exports differ', () => {
+  const old = { ...one, source: 'a', modified: 1, weight: 9 };
+  const later = {
+    ...one,
+    path: 'b/Page.html',
+    content: 'new body',
+    source: 'b',
+    modified: 2,
+    weight: 1,
+  };
+  const result = unifyNotionSources([old, later]);
+  assert.deepEqual(result.conflicts, []);
+  assert.deepEqual(result.representatives, [later.path]);
+  assert.deepEqual([...result.aliases], [[old.path, later.path]]);
+  assert.deepEqual(result.versions, [
+    {
+      id: one.id,
+      format: 'document',
+      path: later.path,
+      older: [old.path],
+    },
+  ]);
+  // Equal copies stay with the fullest export, however late the other is.
+  const equal = unifyNotionSources([old, { ...later, content: 'body' }]);
+  assert.deepEqual(equal.representatives, [old.path]);
+  assert.deepEqual(equal.versions, []);
+  for (const change of [
+    { modified: 1 },
+    { modified: undefined },
+    { source: 'a' },
+  ])
+    assert.equal(
+      unifyNotionSources([old, { ...later, ...change }]).conflicts[0].reason,
+      'content-conflict'
+    );
+});
 test('a CSV and its HTML companion remain distinct representations of one logical database', () => {
   const result = unifyNotionSources([
     one,

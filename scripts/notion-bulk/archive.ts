@@ -37,6 +37,7 @@ type ZipEntry = {
   crc32: number;
   externalFileAttributes: number;
   generalPurposeBitFlag: number;
+  getLastModDate(options?: { timezone?: 'local' | 'UTC' }): Date;
 };
 
 type Zip = {
@@ -489,6 +490,7 @@ export async function withArchive<T>(
       const content: ArchiveFile & PartFile = {
         size: entry.uncompressedSize,
         crc32: entry.crc32,
+        modified: entry.getLastModDate({ timezone: 'UTC' }).getTime(),
         ...(inPart && {
           part: { exportId: inPart.exportId, number: inPart.number },
         }),
@@ -561,6 +563,8 @@ function closeArchive(zip: Zip) {
 
 export type ArchiveFile = {
   size: number;
+  /** When its export wrote the entry. */
+  modified?: number;
   stream(): Promise<Readable>;
   /** Safe to consume after the inventory callback has closed its ZIP. */
   reopen?(): Promise<Readable>;

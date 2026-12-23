@@ -26,6 +26,7 @@ import {
   type NotionDatabase,
   type RowsFile,
 } from './notion-rows';
+import type { MergedTable } from './source-tables';
 import {
   archiveNamespace,
   sameArchiveSource,
@@ -33,7 +34,10 @@ import {
 } from './source-union';
 import { isExportAttachment } from './split-export';
 import { mapContentsToBlocks } from '../../packages/client/src/lib/editor';
-import type { SourceConflict } from '../../packages/notion-migration/src/source-union.mjs';
+import type {
+  SourceConflict,
+  SourceVersion,
+} from '../../packages/notion-migration/src/source-union.mjs';
 import { readImageLayout } from '../../packages/ui/src/lib/image-layout';
 import {
   databaseEmbedMessages,
@@ -251,6 +255,13 @@ export type PlanSummary = {
   rootId: string;
   sourceConflicts?: SourceConflict[];
   sourceAliases?: number;
+  /** Pages whose exports differ, and the one written last, which is used. */
+  sourceVersions?: SourceVersion[];
+  /** Databases exported more than once, and what joining their rows did. */
+  sourceTables?: ({ path: string } & Pick<
+    MergedTable,
+    'columns' | 'changed' | 'added' | 'unplaced'
+  >)[];
   calloutDifferences?: { path: string; code: string }[];
   archiveEntries: number;
   pages: number;
@@ -419,6 +430,36 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
       setting: id,
       message: 'Conflicting source evidence is held: ' + paths.join(', '),
     })),
+    ...(plan.sourceVersions ?? []).map(({ path, older }) => ({
+      code: 'source-newer-used',
+      source: { path },
+      message: 'The exports of this page differ. Not used: ' + older.join(', '),
+    })),
+    ...(plan.sourceTables ?? []).flatMap(
+      ({ path, columns, changed, added, unplaced }) => [
+        ...(columns.length || changed || added
+          ? [
+              {
+                code: 'source-rows-joined',
+                source: { path },
+                setting: columns.join(', '),
+                message: `Rows added from another export: ${added}. Values replaced by later ones: ${changed}.`,
+              },
+            ]
+          : []),
+        ...(unplaced
+          ? [
+              {
+                code: 'source-rows-unmatched',
+                count: unplaced,
+                source: { path },
+                message:
+                  'These rows of another export fit more than one row here. Values only they hold are not imported.',
+              },
+            ]
+          : []),
+      ]
+    ),
     ...plan.unresolvedParents.map((path) => ({
       code: 'parent-unresolved',
       source: { path },
@@ -550,6 +591,13 @@ async function planWithDocument(
     ...(sourceUnion && {
       sourceConflicts: sourceUnion.conflicts,
       sourceAliases: sourceUnion.aliases.size,
+      sourceVersions: sourceUnion.versions,
+      sourceTables: sourceUnion.representatives.flatMap((path) => {
+        const table = sourceUnion.tables.get(path);
+        if (!table) return [];
+        const { columns, changed, added, unplaced } = table;
+        return [{ path, columns, changed, added, unplaced }];
+      }),
     }),
     archiveEntries: archive.size,
     pages: 0,
@@ -626,6 +674,9 @@ async function planWithDocument(
           explicitAttachments.add(target);
       const { title, fragment, row, properties, ambiguousPropertyTypes } =
         parseNotionDocument(document, path, text);
+      // Another export of the row may list properties this one left out.
+      for (const [name, property] of sourceUnion?.properties.get(path) ?? [])
+        if (!properties.has(name)) properties.set(name, property);
       const children = readNotionChildPaths(fragment, path);
       if (children.length)
         childPaths.set(
@@ -709,15 +760,18 @@ async function planWithDocument(
     const database: Item = companion ?? {
       id: '',
       path,
-      name: cleanName(sourceUnion ? main : path),
+      name:
+        sourceUnion?.tables.get(path)?.name ??
+        cleanName(sourceUnion ? main : path),
       kind: 'database',
     };
     database.kind = 'database';
     items.set(database.path, database);
     aliases.set(path, database);
-    const rows = parseNotionCsv(await documentText(entry)).map((values) => ({
-      values,
-    }));
+    const rows = (
+      sourceUnion?.tables.get(path)?.rows ??
+      parseNotionCsv(await documentText(entry))
+    ).map((values) => ({ values }));
     csvTables.push({ path, database, rows });
   }
 
@@ -861,6 +915,7 @@ async function planWithDocument(
       folders,
       {
         pairByTitle: pairRowsByTitle,
+        pathAliases: sourceUnion ? aliases : undefined,
         resolveApiRow: notionRows && resolveApiRow,
       }
     );

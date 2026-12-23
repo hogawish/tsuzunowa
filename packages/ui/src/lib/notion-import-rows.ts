@@ -460,9 +460,13 @@ export function selectRowBodies<T extends Item>(
   {
     pairByTitle = false,
     allowUnmarkedInlineChildren = false,
+    pathAliases,
     resolveApiRow,
   }: {
     pairByTitle?: boolean;
+    /** Where other exports of the same items keep them. A database and its
+     * row pages may each be taken from a different one. */
+    pathAliases?: ReadonlyMap<string, T>;
     allowUnmarkedInlineChildren?: boolean;
     resolveApiRow?: (
       body: T,
@@ -479,6 +483,13 @@ export function selectRowBodies<T extends Item>(
   for (const item of items.values()) {
     if (item.kind === 'page')
       group(folderBodies, dir(item.path) + '\0' + cleanName(item.path), item);
+  }
+  const tablePaths = new Map<T, string[]>();
+  for (const [path, item] of pathAliases ?? []) {
+    if (path === item.path || items.get(item.path) !== item) continue;
+    if (item.kind === 'database') group(tablePaths, item, path);
+    else if (item.kind === 'page')
+      group(folderBodies, dir(path) + '\0' + cleanName(path), item);
   }
   for (const [parent, children] of childPaths) {
     if (items.get(parent)?.kind !== 'page') continue;
@@ -529,22 +540,44 @@ export function selectRowBodies<T extends Item>(
   const inferred = new Map<T, Claim<T>>();
   for (const table of csvTables) {
     const { path, database, rows } = table;
-    const full = stem(path);
-    const useDirect =
-      !folders.folded.has(full) || folders.exact.get(full) === database;
-    const alternate = notionCsvFolderStem(path);
-    const databaseId = notionId(alternate);
-    const useAlternate =
-      alternate !== full &&
-      !!databaseId &&
-      csvById.get(databaseId) === table &&
-      (!folders.exact.has(alternate) ||
-        folders.exact.get(alternate) === database);
-    // A database written inside a page keeps its rows under the unfolded
-    // name, which is neither the file's name nor the shortened one.
-    const unfolded = inlineFolderStem(path);
-    const useUnfolded = !!unfolded && folders.exact.get(unfolded) === database;
-    const short = shortStem(path);
+    // A database's page and its CSV can have different names, and the folder
+    // of its rows has the name of the page.
+    const places = [
+      ...new Set([path, database.path, ...(tablePaths.get(database) ?? [])]),
+    ].map((path) => {
+      const full = stem(path);
+      const alternate = notionCsvFolderStem(path);
+      const databaseId = notionId(alternate);
+      // A database written inside a page keeps its rows under the unfolded
+      // name, which is neither the file's name nor the shortened one.
+      const unfolded = inlineFolderStem(path);
+      return {
+        full,
+        useDirect:
+          !folders.folded.has(full) || folders.exact.get(full) === database,
+        alternate,
+        useAlternate:
+          alternate !== full &&
+          !!databaseId &&
+          csvById.get(databaseId) === table &&
+          (!folders.exact.has(alternate) ||
+            folders.exact.get(alternate) === database),
+        unfolded,
+        useUnfolded: !!unfolded && folders.exact.get(unfolded) === database,
+        short: shortStem(path),
+      };
+    });
+    const inFolders = (
+      name: string,
+      folder: (place: (typeof places)[number]) => string | false | undefined
+    ) => [
+      ...new Set(
+        places.flatMap((place) => {
+          const path = folder(place);
+          return path ? (folderBodies.get(path + '/\0' + name) ?? []) : [];
+        })
+      ),
+    ];
     const columns = rows[0]?.values ?? [];
     const bodyColumn = columns.indexOf('Body page');
     const companion = database.collections?.find(
@@ -603,29 +636,22 @@ export function selectRowBodies<T extends Item>(
     }
     for (const row of rows.slice(1)) {
       const name = normalized(row.values[0]);
-      const direct = useDirect
-        ? (folderBodies.get(full + '/\0' + name) ?? [])
-        : [];
-      const alternateBodies = useAlternate
-        ? folderBodies.get(alternate + '/\0' + name)
-        : undefined;
-      const unfoldedBodies = useUnfolded
-        ? folderBodies.get(unfolded + '/\0' + name)
-        : undefined;
-      const inFolder =
-        alternateBodies || unfoldedBodies
-          ? [
-              ...new Set([
-                ...direct,
-                ...(alternateBodies ?? []),
-                ...(unfoldedBodies ?? []),
-              ]),
-            ]
-          : direct;
+      const direct = inFolders(name, (place) => place.useDirect && place.full);
+      const alternateBodies = inFolders(
+        name,
+        (place) => place.useAlternate && place.alternate
+      );
+      const unfoldedBodies = inFolders(
+        name,
+        (place) => place.useUnfolded && place.unfolded
+      );
+      const inFolder = [
+        ...new Set([...direct, ...alternateBodies, ...unfoldedBodies]),
+      ];
       const folderBody = inFolder.length === 1 ? inFolder[0] : undefined;
       if (
         inFolder.length > 1 &&
-        (alternateBodies?.length || (unfoldedBodies?.length && direct.length))
+        (alternateBodies.length || (unfoldedBodies.length && direct.length))
       )
         for (const body of inFolder) contested.add(body);
       const namedRows = named.get(name);
@@ -639,13 +665,17 @@ export function selectRowBodies<T extends Item>(
         !inFolder.length &&
         !namedRows &&
         name &&
-        names.get(name) === 1 &&
-        short !== stem(path) &&
-        !folders.exact.has(short) &&
-        folders.shortened.get(short) === database
+        names.get(name) === 1
       ) {
-        const group = folderBodies.get(short + '/\0' + name);
-        const body = group?.length === 1 ? group[0] : undefined;
+        const group = inFolders(
+          name,
+          ({ short, full }) =>
+            short !== full &&
+            !folders.exact.has(short) &&
+            folders.shortened.get(short) === database &&
+            short
+        );
+        const body = group.length === 1 ? group[0] : undefined;
         if (
           body &&
           !linked.has(body.path) &&
@@ -758,6 +788,13 @@ export function selectRowBodies<T extends Item>(
     ]);
     for (const view of observed)
       if (view.hasIdentity && view.csv) owners.add(view.csv);
+    // A table that names no database only shows the row. Its folder says
+    // where the row is kept.
+    const stored =
+      !owners.size && observed.every((view) => view.hasIdentity && !view.csv)
+        ? inferred.get(body)
+        : undefined;
+    if (stored) owners.add(stored.table);
     if (owners.size === 1) {
       const owner = [...owners][0]!;
       const blocked = contested.has(body)
@@ -791,6 +828,7 @@ export function selectRowBodies<T extends Item>(
         csvIndexes.set(owner, lookup);
       }
       const matched = new Set(csvClaims.map(({ row }) => row));
+      if (stored) matched.add(stored.row);
       for (const view of ownedViews) {
         // With no populated supporting field, require the folder claim
         // and a title link to the same identified body as the row ID.
