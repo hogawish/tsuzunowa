@@ -7,6 +7,7 @@ import { z } from 'zod/v4';
 import {
   ApiErrorCode,
   UserStatus,
+  fieldAttributesSchema,
   generateFractionalIndex,
   getNodeModel,
 } from '@colanode/core';
@@ -26,6 +27,42 @@ const conflict = {
   code: ApiErrorCode.BadRequest,
   message: 'Destination changed or is already in use.',
 };
+
+// A text column the ZIP import guessed may become one of these. Each one
+// stores its value in its own shape, so the column has to be empty first;
+// the route below proves that from the records themselves. The computed
+// types (created_at, updated_at, created_by, updated_by) are left out on
+// purpose: they read the row's own history, not the column, so a Notion
+// timestamp moved into one would read as the day of the import. Relation
+// and rollup are left out because they need a second database named.
+const retypable = new Set([
+  'boolean',
+  'date',
+  'email',
+  'multi_select',
+  'number',
+  'phone',
+  'select',
+  'url',
+]);
+
+// Field IDs that at least one record in this database carries a value for.
+async function fieldsInUse(workspaceId: string, databaseId: string) {
+  const { rows } = await sql<{ key: string }>`
+    SELECT DISTINCT key
+    FROM nodes,
+      LATERAL jsonb_object_keys(
+        COALESCE(attributes -> 'fields', '{}'::jsonb)
+      ) AS key
+    WHERE workspace_id = ${workspaceId}
+      AND type = 'record'
+      AND (
+        parent_id = ${databaseId}
+        OR attributes ->> 'databaseId' = ${databaseId}
+      )
+  `.execute(database);
+  return rows.map((row) => row.key);
+}
 
 export async function editableDatabase(
   workspace: WorkspaceContext,
@@ -78,6 +115,7 @@ export const notionEnrichmentRoutes: FastifyPluginCallbackZod = (
         id: node.id,
         parentId: node.parentId,
         fields: node.fields,
+        usedFields: await fieldsInUse(workspace.id, databaseId),
         views,
       };
     }
@@ -172,6 +210,71 @@ export const notionEnrichmentRoutes: FastifyPluginCallbackZod = (
                 index: generateFractionalIndex(last, null),
               },
             },
+          };
+        },
+      });
+      if (saved || unchanged) return reply.code(204).send();
+      return reply.code(409).send(conflict);
+    }
+  );
+
+  // Give a guessed text column the type Notion says it has. The column must
+  // still be empty in every record: a value written as text cannot be read
+  // back as a date or an option, and silently dropping it would lose what the
+  // import carried. The caller sends the whole field, and only its type and
+  // options may differ from what is stored.
+  instance.put(
+    '/:databaseId/fields/:fieldId/type',
+    {
+      schema: {
+        params: params.extend({ fieldId: id }),
+        body: fieldAttributesSchema,
+      },
+    },
+    async (request, reply) => {
+      const {
+        workspace,
+        params: { databaseId, fieldId },
+        body: field,
+      } = request;
+      const node = await editableDatabase(workspace, databaseId);
+      if (!node || field.id !== fieldId || !retypable.has(field.type))
+        return reply.code(404).send(unavailable);
+      const current = node.fields[fieldId];
+      if (
+        current?.type !== 'text' ||
+        current.name !== field.name ||
+        current.index !== field.index
+      )
+        return reply.code(409).send(conflict);
+      if ((await fieldsInUse(workspace.id, databaseId)).includes(fieldId))
+        return reply.code(409).send(conflict);
+      let unchanged = false;
+      const saved = await updateNode({
+        nodeId: databaseId,
+        workspaceId: workspace.id,
+        userId: workspace.user.id,
+        updater: (stored) => {
+          unchanged = false;
+          if (
+            stored.type !== 'database' ||
+            stored.parentId !== node.parentId ||
+            stored.publicationId ||
+            stored.locked
+          )
+            return null;
+          const existing = stored.fields[fieldId];
+          unchanged = isDeepStrictEqual(existing, field);
+          if (unchanged) return null;
+          if (
+            existing?.type !== 'text' ||
+            existing.name !== field.name ||
+            existing.index !== field.index
+          )
+            return null;
+          return {
+            ...stored,
+            fields: { ...stored.fields, [fieldId]: field },
           };
         },
       });

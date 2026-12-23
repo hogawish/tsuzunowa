@@ -10,6 +10,7 @@ import {
   type NodeAttributes,
   type Mutation,
   type DatabaseViewAttributes,
+  type FieldAttributes,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 
@@ -124,10 +125,22 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
       ).getObject();
       assert.match(JSON.stringify(savedBody), /Keep the original row body/);
 
+      const emptyColumn: FieldAttributes = {
+        id: 'stage-field',
+        name: 'Stage',
+        type: 'text',
+        index: 'a8',
+      };
       const destination: EnrichmentDatabase = {
         id: databaseRow.id,
         parentId: db.parentId,
-        fields: structuredClone(db.fields),
+        fields: {
+          ...structuredClone(db.fields),
+          // A column every ZIP row left empty: the import had no value to
+          // read a type from, so it wrote text.
+          [emptyColumn.id]: structuredClone(emptyColumn),
+        },
+        usedFields: Object.keys(record.fields),
         views: [
           {
             id: 'initial-table',
@@ -165,7 +178,12 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
           assert.equal(id, databaseRow.id);
           const fieldId = path.split('/').at(-1)!;
           writes++;
-          if (path.startsWith('/fields/')) {
+          if (path.endsWith('/type')) {
+            const target = path.split('/').at(-2)!;
+            assert.equal(destination.fields[target]?.type, 'text');
+            assert(!Object.keys(storedRecord.fields).includes(target));
+            destination.fields[target] = payload as FieldAttributes;
+          } else if (path.startsWith('/fields/')) {
             assert(!destination.fields[fieldId]);
             const { name } = payload as { name: string };
             destination.fields[fieldId] = {
@@ -214,6 +232,12 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         },
         Owner: { id: 'owner', name: 'Owner', type: 'people' },
         Notes: { id: 'notes', name: 'Notes', type: 'rich_text' },
+        Stage: {
+          id: 'stage',
+          name: 'Stage',
+          type: 'select',
+          select: { options: [{ id: 'source-todo', name: 'To do' }] },
+        },
       };
       const notion = createNotionApi('fixture', {
         request: async (input: string, init: RequestInit) => {
@@ -283,7 +307,7 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
             configuration: {
               properties: [{ property_id: 'tags', visible: true }],
               ...(type === 'board' && {
-                group_by: { property_id: 'tags', type: 'multi_select' },
+                group_by: { property_id: 'stage', type: 'select' },
               }),
             },
           });
@@ -303,6 +327,9 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
       );
       assert.equal(writes, 0);
       assert.equal(dryRun.wouldAdd, 5);
+      // The guessed column is counted apart from what is added, so a run
+      // can be read as how many columns change type and how many do not.
+      assert.equal(dryRun.wouldRetype, 1);
       await assert.rejects(
         enrichDatabase(checkpoint, client, target, config, dir, false, notion),
         /lost view response/
@@ -350,7 +377,24 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         ]),
         [['name', 'asc']]
       );
-      assert.equal(board.groupBy, labels.id);
+      // The board groups by a column the ZIP could only guess at. Once the
+      // field carries Notion's type, the board has columns to draw and stays
+      // a board instead of falling back to a table.
+      assert.equal(board.groupBy, emptyColumn.id);
+      const stage = destination.fields[emptyColumn.id]!;
+      assert.equal(stage.type, 'select');
+      assert.equal(stage.name, emptyColumn.name);
+      assert.deepEqual(
+        Object.values(stage.type === 'select' ? (stage.options ?? {}) : {}).map(
+          ({ name }) => name
+        ),
+        ['To do']
+      );
+      // The column that already holds text keeps its type, and says so.
+      assert.equal(
+        destination.fields[labels.id]?.type,
+        'multi_select'
+      );
       assert.deepEqual(
         Object.values(table.filters ?? {}).map((filter) =>
           filter.type === 'field' ? filter.value : undefined
@@ -432,6 +476,7 @@ test('an inline database is enriched through the ID the plan kept', async () => 
           id: 'databaseid',
           parentId: 'parentid',
           fields: {},
+          usedFields: [],
           views: [],
           records: new Map<string, RecordMetadata>(),
         }),

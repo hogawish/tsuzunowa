@@ -11,6 +11,7 @@ import { z } from 'zod/v4';
 
 import {
   convertExistingView,
+  convertFieldType,
   stableId,
 } from '../../.claude/notion-connected-migration/database.mjs';
 import { createNotionApi } from '../../.claude/notion-connected-migration/notion-api.mjs';
@@ -127,15 +128,82 @@ export async function enrichDatabase(
   const differences: Difference[] = [];
   const counts = {
     fieldsAdded: 0,
+    fieldsRetyped: 0,
     assignmentsAdded: 0,
     viewsAdded: 0,
     unchanged: 0,
     wouldAdd: 0,
+    wouldRetype: 0,
     records: 0,
   };
   const bindings = new Map<string, { id: string; name: string }>();
   let completed = false;
   try {
+    // The ZIP infers a column's type from its values. A column that was
+    // empty in every row left no clue, so the import wrote it as text, and a
+    // text column cannot be grouped, sorted or filtered the way the Notion
+    // one was. Notion still knows the type. Give it to the field, but only
+    // while the column is empty here too, so no value is reinterpreted.
+    assert(
+      Array.isArray(targetDb.usedFields),
+      'This Tsuzunowa cannot say which columns hold values.'
+    );
+    const used = new Set(targetDb.usedFields);
+    for (const property of properties) {
+      const matches = Object.values(virtualFields).filter(
+        (candidate) => candidate.name === property.name
+      );
+      const existing = matches.length === 1 ? matches[0] : undefined;
+      if (!existing || existing.type !== 'text') {
+        // A name that matches two fields, or none, says nothing about which
+        // one Notion means. Leaving it alone costs only the old behaviour.
+        if (matches.length > 1)
+          differences.push({
+            code: 'field-type-ambiguous',
+            setting: property.name,
+          });
+        continue;
+      }
+      const next = convertFieldType(property, existing);
+      if (!next) continue;
+      if (used.has(existing.id)) {
+        // Values are already written as text. Reading them back as dates or
+        // options is the part nobody has designed yet, so the column keeps
+        // the type it has and this says so out loud.
+        differences.push({
+          code: 'field-type-kept-text',
+          setting: property.name,
+          destination: { id: existing.id },
+        });
+        continue;
+      }
+      if (dryRun) {
+        counts.wouldRetype++;
+        virtualFields[existing.id] = next;
+        continue;
+      }
+      if (
+        !(await client.putEnrichment(
+          databaseId,
+          '/fields/' + existing.id + '/type',
+          next
+        ))
+      ) {
+        differences.push({
+          code: 'field-type-conflict',
+          setting: property.name,
+          destination: { id: existing.id },
+        });
+        continue;
+      }
+      const saved = (await client.enrichmentDatabase(databaseId)).fields[
+        existing.id
+      ];
+      assert(isDeepStrictEqual(saved, next), 'Field type read-back differs');
+      counts.fieldsRetyped++;
+      virtualFields[existing.id] = saved;
+    }
+
     for (const property of properties.filter(({ type }) => type === 'people')) {
       const fieldId = stableId('fd', databaseId, 'notion-people', property.id);
       const existing = virtualFields[fieldId];

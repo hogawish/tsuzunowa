@@ -31,6 +31,10 @@ export function convertExistingView(
   > | null;
   details: ConversionDifference[];
 };
+export function convertFieldType(
+  property: unknown,
+  existing: FieldAttributes
+): FieldAttributes | null;
 export function convertDatabase(
   id: string,
   database: unknown

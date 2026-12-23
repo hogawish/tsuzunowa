@@ -4,7 +4,8 @@ import { generateNKeysBetween } from 'fractional-indexing';
 
 import { createDatabaseConverter } from './database-engine.mjs';
 
-const { convertExistingView } = createDatabaseConverter(generateNKeysBetween);
+const { convertExistingView, convertFieldType } =
+  createDatabaseConverter(generateNKeysBetween);
 const properties = {
   title: { id: 'title', name: 'Name', type: 'title' },
   tags: { id: 'tags', name: 'Tags', type: 'multi_select' },
@@ -344,4 +345,74 @@ test('sorts and columns this converter cannot keep do not hold a view back', () 
   assert(result.details.some(({ code }) => code === 'view-sort'));
   assert(result.details.some(({ code }) => code === 'view-columns'));
   assert(result.details.every(({ approximate }) => approximate === true));
+});
+
+const emptyText = { id: 'f1', name: 'Stage', type: 'text', index: 'a0' };
+
+test('an empty text column takes the type and options Notion gives it', () => {
+  const next = convertFieldType(boardProperties.stage, emptyText);
+  assert.equal(next.type, 'select');
+  // The field keeps its own identity, so every view, filter and sort that
+  // already points at this column still points at it afterwards.
+  assert.equal(next.id, emptyText.id);
+  assert.equal(next.name, emptyText.name);
+  assert.equal(next.index, emptyText.index);
+  const options = Object.values(next.options);
+  assert.deepEqual(
+    options.map(({ name }) => name),
+    ['To do']
+  );
+  // Running it twice has to name the option the same way, or a second pass
+  // would write a different database than the first.
+  assert.deepEqual(convertFieldType(boardProperties.stage, emptyText), next);
+});
+
+test('a column that is not text, or has no counterpart here, is left alone', () => {
+  assert.equal(
+    convertFieldType(boardProperties.stage, { ...emptyText, type: 'select' }),
+    null
+  );
+  // rich_text is already text, and a formula has nothing to become.
+  assert.equal(
+    convertFieldType({ id: 'p', name: 'Stage', type: 'rich_text' }, emptyText),
+    null
+  );
+  assert.equal(
+    convertFieldType({ id: 'p', name: 'Stage', type: 'formula' }, emptyText),
+    null
+  );
+  // The title is the record's own name, not a column that can be retyped.
+  assert.equal(convertFieldType(boardProperties.title, emptyText), null);
+});
+
+test('a board grouped by a person keeps its columns', () => {
+  const grouped = (fields) =>
+    convertExistingView(
+      'db-1',
+      {
+        id: 'board-3',
+        type: 'board',
+        name: 'By owner',
+        configuration: { group_by: { property_id: 'owner' } },
+      },
+      boardProperties,
+      fields
+    );
+  // The app groups a board by a collaborator column, so a Notion board
+  // grouped by a person has a counterpart here and stays a board.
+  const withPerson = grouped({
+    ...boardFields,
+    owner: { id: 'owner-field', name: 'Owner', type: 'collaborator' },
+  });
+  assert.equal(withPerson.settings.layout, 'board');
+  assert.equal(withPerson.settings.groupBy, 'owner-field');
+  assert.equal(
+    withPerson.details.some(({ code }) => code === 'view-group'),
+    false
+  );
+  // Without that column there is nothing to draw the columns from, and the
+  // view still has to show every record, so it reads as a table.
+  const without = grouped(boardFields);
+  assert.equal(without.settings.layout, 'table');
+  assert.ok(without.details.some(({ code }) => code === 'view-group'));
 });

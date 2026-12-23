@@ -57,6 +57,9 @@ export type EnrichmentDatabase = {
   id: string;
   parentId: string;
   fields: Extract<NodeAttributes, { type: 'database' }>['fields'];
+  // Field IDs at least one record carries a value for. A field outside this
+  // list is empty, and may still be given the type Notion says it has.
+  usedFields: string[];
   views: {
     id: string;
     attributes: Extract<NodeAttributes, { type: 'database_view' }>;
