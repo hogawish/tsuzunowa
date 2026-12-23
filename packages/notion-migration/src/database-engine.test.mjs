@@ -347,7 +347,6 @@ test('sorts and columns this converter cannot keep do not hold a view back', () 
   assert(result.details.every(({ approximate }) => approximate === true));
 });
 
-<<<<<<< HEAD
 const emptyText = { id: 'f1', name: 'Stage', type: 'text', index: 'a0' };
 
 test('an empty text column takes the type and options Notion gives it', () => {
@@ -416,7 +415,8 @@ test('a board grouped by a person keeps its columns', () => {
   const without = grouped(boardFields);
   assert.equal(without.settings.layout, 'table');
   assert.ok(without.details.some(({ code }) => code === 'view-group'));
-=======
+});
+
 // Notion's builder lets an OR mix fields and operators freely. A saved view
 // here holds one level of grouping, so an OR whose every branch converts is
 // kept as that group rather than thrown away.
@@ -497,5 +497,4 @@ test('an OR of one branch is kept, not dropped as unreadable', () => {
   assert.equal(filters.length, 1);
   assert.equal(filters[0]?.operator, 'or');
   assert.equal(filters[0]?.filters?.[0]?.fieldId, 'done-field');
->>>>>>> origin/main
 });
