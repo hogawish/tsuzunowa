@@ -241,6 +241,10 @@ export const notionEnrichmentRoutes: FastifyPluginCallbackZod = (
       if (!node || field.id !== fieldId || !retypable.has(field.type))
         return reply.code(404).send(unavailable);
       const current = node.fields[fieldId];
+      // The same write arriving twice has already been done, so it is not a
+      // conflict. A run that stops partway is repeated from the start, and
+      // the columns it already converted must not stop it.
+      if (isDeepStrictEqual(current, field)) return reply.code(204).send();
       if (
         current?.type !== 'text' ||
         current.name !== field.name ||

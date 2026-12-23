@@ -100,7 +100,7 @@ const asSelect = (stage: FieldAttributes): FieldAttributes => ({
 describe('notion enrichment field types', () => {
   it('reports which columns hold a value', async () => {
     const empty = await fixture(false);
-    expect(empty.read().then((r) => r.json().usedFields)).resolves.toEqual([]);
+    expect((await empty.read()).json().usedFields).toEqual([]);
     const filled = await fixture(true);
     const used = (await filled.read()).json().usedFields;
     expect(used).toEqual([filled.stage.id]);
