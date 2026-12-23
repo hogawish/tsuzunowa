@@ -116,6 +116,8 @@ export class CollaborationService {
         .where('root_id', '=', collaboration.nodeId)
         .execute();
 
+      // A later grant may have started a new synchronizer during cleanup.
+      if (this.collaborations.has(collaboration.nodeId)) return;
       eventBus.publish({
         type: 'collaboration.deleted',
         workspace: {

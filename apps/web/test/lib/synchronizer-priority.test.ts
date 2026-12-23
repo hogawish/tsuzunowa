@@ -1,12 +1,13 @@
 import { createRequire } from 'node:module';
 import type { SQLInputValue } from 'node:sqlite';
 
-import { Kysely, Migrator, SqliteDialect } from 'kysely';
+import { Kysely, Migrator, SqliteDialect, sql } from 'kysely';
 import { expect, it, vi } from 'vitest';
 
 import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspace/migrations';
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { MetadataService } from '@colanode/client/services/metadata-service';
 import { SyncService } from '@colanode/client/services/workspaces/sync-service';
 import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -136,6 +137,143 @@ it('a deferred stream asks for nothing until it is let go', async () => {
     expect(send).toHaveBeenCalledTimes(1);
   } finally {
     synchronizer.destroy();
+    await database.destroy();
+  }
+});
+
+it('repairs revoked pending roots and orders delayed writes, removal and re-grant per workspace', async () => {
+  const { database, workspace } = build();
+  const migration = await new Migrator({
+    db: database,
+    provider: { getMigrations: async () => workspaceDatabaseMigrations },
+  }).migrateToLatest();
+  expect(migration.error).toBeUndefined();
+  await sql`CREATE TABLE metadata (namespace TEXT, key TEXT, value TEXT, created_at TEXT, updated_at TEXT, PRIMARY KEY(namespace,key))`.execute(
+    database
+  );
+  const metadata = new MetadataService({ database } as never);
+  Object.assign(workspace.account.app, {
+    metadata,
+    database,
+    meta: { type: 'desktop' },
+  });
+  const active = new Set(['pending', 'other']);
+  const noop = async () => {};
+  Object.assign(workspace, {
+    users: { syncServerUser: noop },
+    collaborations: {
+      syncServerCollaboration: noop,
+      getActiveCollaborations: () =>
+        [...active].map((node_id) => ({ node_id })),
+      getCollaboration: (id: string) =>
+        active.has(id) ? { node_id: id } : undefined,
+    },
+    nodes: { syncServerNodeUpdate: noop, syncServerNodeDelete: noop },
+    nodeInteractions: { syncServerNodeInteraction: noop },
+    nodeReactions: { syncServerNodeReaction: noop },
+    documents: { syncServerDocumentUpdate: noop },
+  });
+  const service = new SyncService(workspace);
+  const roots = (
+    service as unknown as {
+      rootSynchronizers: Map<
+        string,
+        { nodeUpdates: { onCaughtUpChange: (ready: boolean) => void } }
+      >;
+    }
+  ).rootSynchronizers;
+  const read = async (key: string) =>
+    (await metadata.get('sync.root', key))?.value;
+  const event = (
+    type: 'collaboration.created' | 'collaboration.deleted',
+    nodeId: string
+  ) =>
+    eventBus.publish({
+      type,
+      nodeId,
+      workspace: {
+        userId: 'member',
+        workspaceId: 'workspace',
+        accountId: 'account',
+      },
+    });
+  try {
+    for (const key of ['member.revoked', 'member.pending', 'member2.revoked'])
+      await metadata.set('sync.root', key, false);
+    await metadata.set('sync.root', 'member.complete', true);
+    await service.init();
+    expect(await read('member.revoked')).toBeUndefined();
+    expect(await read('member2.revoked')).toBe('false');
+    expect(await read('member.complete')).toBe('true');
+    expect(await read('member.pending')).toBe('false');
+    await metadata.set('sync.root', 'member.orphan', false);
+    await service.revokeRoot('orphan');
+    expect(await read('member.orphan')).toBeUndefined();
+    const old = roots.get('pending')!.nodeUpdates.onCaughtUpChange;
+    let release!: () => void;
+    const held = new Promise<void>((r) => {
+      release = r;
+    });
+    const set = metadata.set.bind(metadata);
+    const spy = vi
+      .spyOn(metadata, 'set')
+      .mockImplementationOnce(async (...args) => {
+        await held;
+        await set(...args);
+      });
+    old(false);
+    await vi.waitFor(() => expect(spy).toHaveBeenCalled());
+    active.delete('pending');
+    const revoked = service.revokeRoot('pending');
+    release();
+    await revoked;
+    old(false);
+    expect(await read('member.pending')).toBeUndefined();
+    expect(await read('member.other')).toBe('false');
+    active.add('pending');
+    event('collaboration.created', 'pending');
+    await vi.waitFor(async () =>
+      expect(await read('member.pending')).toBe('false')
+    );
+    old(true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(await read('member.pending')).toBe('false');
+    const remove = metadata.delete.bind(metadata);
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const deletes = vi
+      .spyOn(metadata, 'delete')
+      .mockImplementationOnce(async (...args) => {
+        await blocked;
+        await remove(...args);
+      });
+    active.delete('pending');
+    event('collaboration.deleted', 'pending');
+    await vi.waitFor(() => expect(deletes).toHaveBeenCalled());
+    active.add('pending');
+    event('collaboration.created', 'pending');
+    release();
+    await vi.waitFor(() =>
+      expect(
+        spy.mock.calls.filter(([, k]) => k === 'member.pending').length
+      ).toBeGreaterThanOrEqual(3)
+    );
+    await vi.waitFor(async () =>
+      expect(await read('member.pending')).toBe('false')
+    );
+    roots.get('pending')!.nodeUpdates.onCaughtUpChange(true);
+    await vi.waitFor(async () =>
+      expect(await read('member.pending')).toBe('true')
+    );
+    active.delete('pending');
+    event('collaboration.deleted', 'pending');
+    await vi.waitFor(async () =>
+      expect(await read('member.pending')).toBeUndefined()
+    );
+    expect(await read('member.other')).toBe('false');
+  } finally {
+    service.destroy();
     await database.destroy();
   }
 });

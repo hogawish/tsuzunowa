@@ -1,3 +1,4 @@
+import AsyncLock from 'async-lock';
 import { sql } from 'kysely';
 
 import { eventBus } from '@colanode/client/lib/event-bus';
@@ -60,6 +61,7 @@ export class SyncService {
   private readonly rootSynchronizers: Map<string, RootSynchronizers> =
     new Map();
 
+  private readonly rootFlagWrites = new AsyncLock();
   private readonly openDocuments = new Map<string, OpenDocument>();
 
   // The root of the page the reader has open. While it is behind, the other
@@ -165,8 +167,11 @@ export class SyncService {
       this.workspace.collaborations.getActiveCollaborations();
 
     for (const collaboration of collaborations) {
-      await this.initRootSynchronizers(collaboration.node_id);
+      // An earlier root can take long enough for another to be revoked.
+      if (this.workspace.collaborations.getCollaboration(collaboration.node_id))
+        await this.initRootSynchronizers(collaboration.node_id);
     }
+    await this.clearRevokedPendingRoots();
     if (this.workspace.syncOpenDocuments)
       await this.workspace.mutations.schedulePending();
   }
@@ -183,6 +188,7 @@ export class SyncService {
     for (const rootSynchronizers of this.rootSynchronizers.values()) {
       this.destroyRootSynchronizers(rootSynchronizers);
     }
+    this.rootSynchronizers.clear();
   }
 
   // No reordering survives a root that never drains, so the others wait at
@@ -191,15 +197,46 @@ export class SyncService {
 
   // What the reader is shown depends on this: a node that has not arrived
   // yet must not be reported as a node that does not exist.
-  private async recordRootSync(rootId: string, caughtUp: boolean) {
+  private async recordRootSync(rootId: string, caughtUp?: boolean) {
+    // A stale write must finish before removal, and a new generation must
+    // publish its own state after any delete already in progress.
+    const owner = this.rootSynchronizers.get(rootId);
+    const key = this.workspace.userId + '.' + rootId;
     try {
-      await this.workspace.account.app.metadata.set(
-        'sync.root',
-        `${this.workspace.userId}.${rootId}`,
-        caughtUp
-      );
+      await this.rootFlagWrites.acquire(rootId, async () => {
+        if (this.rootSynchronizers.get(rootId) !== owner) return;
+        const metadata = this.workspace.account.app.metadata;
+        if (caughtUp === undefined) {
+          if (!owner) await metadata.delete('sync.root', key);
+        } else if (owner) await metadata.set('sync.root', key, caughtUp);
+      });
     } catch (error) {
       debug(`Could not record sync state for root ${rootId}: ${error}`);
+    }
+  }
+
+  // Earlier clients could leave pending flags behind after access ended.
+  // Membership is authoritative even before the first root node arrives.
+  private async clearRevokedPendingRoots() {
+    const prefix = this.workspace.userId + '.';
+    try {
+      const pending = await this.workspace.account.app.database
+        .selectFrom('metadata')
+        .select('key')
+        .where('namespace', '=', 'sync.root')
+        .where('value', '=', 'false')
+        .where('key', 'like', prefix + '%')
+        .execute();
+      for (const { key } of pending) {
+        if (!key.startsWith(prefix)) continue;
+        const id = key.slice(prefix.length);
+        const collaboration =
+          this.workspace.collaborations.getCollaboration(id);
+        if (!collaboration || collaboration.deleted_at)
+          await this.recordRootSync(id);
+      }
+    } catch (error) {
+      debug('Could not check pending root flags', error);
     }
   }
 
@@ -293,14 +330,15 @@ export class SyncService {
     }
 
     rootSynchronizers.nodeUpdates.onCaughtUpChange = (caughtUp) => {
+      if (this.rootSynchronizers.get(rootId) !== rootSynchronizers) return;
       void this.recordRootSync(rootId, caughtUp);
       if (caughtUp && rootId === this.activeRootId) {
         this.stopPriorityWatch();
         this.releaseRoots();
       }
     };
-    void this.recordRootSync(rootId, false);
     this.rootSynchronizers.set(rootId, rootSynchronizers);
+    void this.recordRootSync(rootId, false);
     // A root that appears while a page is being read waits its turn too.
     if (this.priorityTimer !== undefined && this.activeRootId !== rootId)
       rootSynchronizers.nodeUpdates.defer();
@@ -582,6 +620,10 @@ export class SyncService {
   }
 
   public async revokeRoot(rootId: string): Promise<void> {
+    const synchronizers = this.rootSynchronizers.get(rootId);
+    this.rootSynchronizers.delete(rootId);
+    if (this.activeRootId === rootId) this.prioritizeRoot(undefined);
+    const clearFlag = this.recordRootSync(rootId);
     for (const [id, lease] of this.openDocuments) {
       if (lease.rootId !== rootId) continue;
       const stream = lease.stream;
@@ -591,23 +633,19 @@ export class SyncService {
       if (this.openDocuments.get(id) === lease && lease.closing)
         this.openDocuments.delete(id);
     }
-    const synchronizers = this.rootSynchronizers.get(rootId);
-    if (!synchronizers) return;
-    this.rootSynchronizers.delete(rootId);
-    if (this.activeRootId === rootId) this.prioritizeRoot(undefined);
-    await Promise.all(
-      Object.values(synchronizers).map((synchronizer) => synchronizer?.delete())
-    );
+    await Promise.all([
+      clearFlag,
+      ...Object.values(synchronizers ?? {}).map((synchronizer) =>
+        synchronizer?.delete()
+      ),
+    ]);
   }
 
   private removeRootSynchronizers(rootId: string): void {
     const rootSynchronizers = this.rootSynchronizers.get(rootId);
-    if (!rootSynchronizers) {
-      return;
-    }
-
-    this.destroyRootSynchronizers(rootSynchronizers);
     this.rootSynchronizers.delete(rootId);
+    void this.recordRootSync(rootId);
+    if (rootSynchronizers) this.destroyRootSynchronizers(rootSynchronizers);
     if (this.activeRootId === rootId) this.prioritizeRoot(undefined);
   }
 }

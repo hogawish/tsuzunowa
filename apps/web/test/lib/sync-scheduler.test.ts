@@ -130,6 +130,7 @@ it.each(['document.updates', 'node.updates'] as const)(
       users: { syncServerUser: noop },
       collaborations: {
         syncServerCollaboration: noop,
+        getCollaboration: () => ({ node_id: 'root' }),
         getActiveCollaborations: () => [{ node_id: 'root' }],
       },
       nodes: {
