@@ -611,7 +611,16 @@ export function readNotionBlocks({
         Array.from(node.classList)
           .find((name) => /^color-[a-z]+$/.test(name))
           ?.replace('color-', '');
-      if (textColor && calloutColors.includes(textColor))
+      if (
+        textColor === 'brown' &&
+        node.closest('figure.callout,blockquote[data-type="container"]')
+      )
+        calloutIssue(base, 'callout-color');
+      if (
+        textColor &&
+        textColor !== 'brown' &&
+        calloutColors.includes(textColor)
+      )
         next = [
           ...next.filter((mark) => mark.type !== 'color'),
           { type: 'color', attrs: { color: textColor } },
@@ -621,11 +630,11 @@ export function readNotionBlocks({
         const item = resolvePage(base, href);
         if (item)
           next = [
-            ...marks,
+            ...next,
             { type: 'link', attrs: { href: `import:${item.path}` } },
           ];
         else if (safeLink(href))
-          next = [...marks, { type: 'link', attrs: { href } }];
+          next = [...next, { type: 'link', attrs: { href } }];
         else if (href && !href.startsWith('#'))
           warnings.add(
             'Some local links are missing from the ZIP and were kept as text.'
@@ -750,6 +759,15 @@ export function readNotionBlocks({
                 ? first.firstElementChild
                 : null;
             if (inner) {
+              const iconChildren = Array.from(inner.childNodes).filter(
+                (child) => isElement(child) || child.textContent?.trim()
+              );
+              const singleGraphic =
+                inner.matches('img,svg') ||
+                (inner.matches('span,div') &&
+                  iconChildren.length === 1 &&
+                  isElement(iconChildren[0]!) &&
+                  iconChildren[0]!.matches('img,svg'));
               const textOnly =
                 !inner.matches('img,svg,object,video,audio') &&
                 Array.from(inner.childNodes).every(
@@ -769,7 +787,8 @@ export function readNotionBlocks({
                 first.tagName === 'DIV' &&
                 next &&
                 isElement(next) &&
-                next.tagName === 'DIV'
+                next.tagName === 'DIV' &&
+                singleGraphic
               ) {
                 // A proven leading icon slot; never copy or fetch its URL.
                 icon = { type: 'unsupported' };
@@ -785,7 +804,8 @@ export function readNotionBlocks({
           : (Array.from(node.classList)
               .find((name) => name.startsWith('block-color-'))
               ?.replace('block-color-', '') ??
-            ((node as HTMLElement).style?.backgroundColor
+            ((node as HTMLElement).style?.backgroundColor ||
+            (node as HTMLElement).style?.color
               ? 'unsupported-style'
               : null));
         const appearance = calloutAppearance(icon, color);

@@ -11,6 +11,13 @@ test('Callout appearance preserves emoji and known palette without interpreting 
     );
   assert.equal(calloutAppearance('👩🏽‍💻', 'red').textColor, 'red');
   assert.deepEqual(calloutAppearance(null, 'default').differences, []);
+  assert.equal(
+    calloutAppearance(null, 'brown_background').attrs.blockBackground,
+    'brown'
+  );
+  assert.deepEqual(calloutAppearance(null, 'brown').differences, [
+    'callout-color',
+  ]);
   for (const icon of [
     'https://example.invalid/icon.png',
     {

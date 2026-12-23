@@ -20,6 +20,10 @@ use `callout-color`. Unsupported wrapper attributes and structures use
 these differences without copying an icon URL or credential into the message.
 Ordinary quotes remain ordinary quotes.
 
+Explicit empty child paragraphs retain their positions. Brown Container
+backgrounds are supported; brown text and inline highlights use
+`callout-color` because the current inline palette cannot display them.
+
 ZIP body attachments use the existing file importer and preserve their original
 bytes. Connected API and plugin migrations do not gain attachment downloads in
 this change: supported captions and safe reference links are retained, with

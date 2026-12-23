@@ -164,8 +164,10 @@ export function createNotionReader(token, options) {
       return items.map((item) => {
         const annotations = item.annotations ?? {};
         const appearance = calloutAppearance(null, annotations.color);
+        const unsupportedHighlight = appearance.attrs.blockBackground === 'brown';
         if (item.type === 'equation' || (annotations.color && annotations.color !== 'default' &&
-          (!colored || appearance.differences.length))) differences.add('inline-format');
+          (!colored || appearance.differences.length || unsupportedHighlight))) differences.add('inline-format');
+        if (colored && (appearance.differences.length || unsupportedHighlight)) differences.add('callout-color');
         const href = safeLink(item.href ?? item.text?.link?.url);
         if ((item.href || item.text?.link?.url) && !href) differences.add('unusable-link');
         const mention = item.mention;
@@ -174,7 +176,7 @@ export function createNotionReader(token, options) {
           .filter((mark) => annotations[mark]).map((mark) => mark === 'strikethrough' ? 'strike' : mark);
         return { text: item.plain_text ?? item.text?.content ?? '', href, page: page ?? undefined, marks,
           ...(colored && appearance.textColor && { color: appearance.textColor }),
-          ...(colored && appearance.attrs.blockBackground && { highlight: appearance.attrs.blockBackground }) };
+          ...(colored && appearance.attrs.blockBackground && !unsupportedHighlight && { highlight: appearance.attrs.blockBackground }) };
       });
     }
     const placedNodes = new Set();
@@ -308,7 +310,8 @@ export function createNotionReader(token, options) {
             destination.push({ runs, level, toggle: children });
             continue;
           }
-          if (runs.some((run) => run.text)) destination.push({ runs, level });
+          if (runs.some((run) => run.text) || (inContainer && block.type === 'paragraph'))
+            destination.push({ runs, level });
         }
         // Follow content owned by an original synced block, never its mirrors.
         if (block.has_children && block.type !== 'child_database' &&
@@ -327,6 +330,14 @@ export function createNotionReader(token, options) {
 // The connector returns unindented Notion Markdown. Earlier captures used tab indentation.
 const pluginMarkdown = new Marked({
   extensions: [notionCalloutMarkdown, notionToggleMarkdown, {
+    name: 'notionEmptyParagraph',
+    level: 'block',
+    start: (src) => /^<p\s*\/>[ \t]*$/im.exec(src)?.index,
+    tokenizer(src) {
+      const match = /^<p\s*\/>[ \t]*(?:\r?\n|$)/i.exec(src);
+      if (match) return { type: 'notionEmptyParagraph', raw: match[0] };
+    },
+  }, {
     name: 'notionColumns',
     level: 'block',
     start: (src) => /^<columns>[ \t]*$/m.exec(src)?.index,
@@ -508,10 +519,13 @@ export function createPluginReader(snapshot) {
         // Marked treats custom tags on one line as paragraph inline HTML.
         // Only a complete standalone native child is a block reference.
         const token = inContainer && original.type === 'paragraph' &&
-          /^<(page|database)\b[^<>]*>[^<>]*<\/\1>\s*$/i.test(original.raw.trim())
+          (/^<(page|database|image|file|pdf|video|audio)\b[^<>]*(?:\/>|>[^<>]*<\/\1>)\s*$/i.test(original.raw.trim()) ||
+            /^(?:<p\s*\/>\s*)+$/i.test(original.raw.trim()))
           ? { ...original, type: 'html' } : original;
         if (token.type === 'space') continue;
-        if (token.type === 'notionCallout') {
+        if (token.type === 'notionEmptyParagraph') {
+          if (inContainer) destination.push({ runs: [] });
+        } else if (token.type === 'notionCallout') {
           const appearance = calloutAppearance(token.icon, token.color);
           for (const code of [...token.differences, ...appearance.differences]) differences.add(code);
           const content = [];
@@ -560,7 +574,9 @@ export function createPluginReader(snapshot) {
               : { runs: [{ text: database.input.title || 'Database', page: databaseId }] });
             placed.add(databaseId);
           }
-        } else if (token.type === 'html' && /^<p\s*\/>\s*$/i.test(token.raw)) {
+        } else if (token.type === 'html' && /^(?:<p\s*\/>\s*)+$/i.test(token.raw)) {
+          if (inContainer)
+            for (const _ of token.raw.matchAll(/<p\s*\/>/gi)) destination.push({ runs: [] });
           continue;
         } else if (token.type === 'html' && /^<mention\b[^<>]*\/\s*>\s*$/i.test(token.raw)) {
           const runs = inline([{ ...token, raw: token.raw.trim() }]);

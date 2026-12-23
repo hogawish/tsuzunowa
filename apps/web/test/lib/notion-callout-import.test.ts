@@ -33,6 +33,47 @@ const read = (
   extra: Record<string, string | Uint8Array> = {}
 ) => previewNotionZip(archive({ [PAGE]: content, ...extra }));
 
+it('retains mixed body text and media in a leading icon-class wrapper', () => {
+  const plan = read(
+    '<figure class="callout"><div class="icon"><img src="body.png"/><p>Actual body sentinel</p></div><div><p>Next</p></div></figure>',
+    { 'body.png': new Uint8Array([1, 2, 3]) }
+  );
+  const outer = containers(plan.items[0]!.body)[0]!;
+  expect(JSON.stringify(outer)).toContain('Actual body sentinel');
+  expect(JSON.stringify(outer)).toContain('Next');
+  expect(outer.content?.some((block) => block.type === 'file')).toBe(true);
+  expect(plan.attachments.map((file) => file.path)).toEqual(['body.png']);
+  expect(
+    plan.calloutDifferences?.some((entry) => entry.code === 'callout-structure')
+  ).toBe(true);
+});
+
+it('retains explicit empty child paragraphs and reports unsupported foreground colors while keeping brown backgrounds', () => {
+  const plan = read(
+    '<figure class="callout block-color-brown"><p></p><p></p><p>Brown text</p></figure><figure class="callout block-color-brown_background"><p>Brown background</p></figure><figure class="callout" style="color:rgb(80,50,30)"><p><span class="color-brown">Inline brown</span></p></figure>'
+  );
+  const kept = containers(plan.items[0]!.body);
+  expect(kept[0]!.content?.map((block) => block.type)).toEqual([
+    'paragraph',
+    'paragraph',
+    'paragraph',
+  ]);
+  expect(kept[1]!.attrs?.blockBackground).toBe('brown');
+  expect(JSON.stringify(kept[0])).not.toContain('"color":"brown"');
+  expect(JSON.stringify(kept[2])).toContain('Inline brown');
+  expect(JSON.stringify(kept[2])).not.toContain('"color":"brown"');
+  expect(
+    plan.calloutDifferences?.filter((entry) => entry.code === 'callout-color')
+      .length
+  ).toBeGreaterThanOrEqual(3);
+  const markdown = previewNotionZip(
+    archive({ 'Empty.md': '<callout>\n<p/>\n<p/>\n\nText\n</callout>' })
+  );
+  expect(
+    containers(markdown.items[0]!.body)[0]!.content?.map((block) => block.type)
+  ).toEqual(['paragraph', 'paragraph', 'paragraph']);
+});
+
 it('imports a Container with native DB/row/page references and exact image bytes into a CRDT document', async () => {
   const page = 'a'.repeat(32),
     db = 'b'.repeat(32),

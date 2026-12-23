@@ -310,6 +310,44 @@ test('only unfinished pre-Callout caches are refreshed; complete old plans and r
   }
 });
 
+test('Callout explicit empty paragraphs retain order and unsupported brown ink/highlight is reported', async (t) => {
+  const containerId = 'a'.repeat(32);
+  const api = createNotionReader('fixture', { request: async input => {
+    const path = new URL(input).pathname;
+    if (path === '/v1/pages/' + root) return json({ object: 'page', id: root, properties: {} });
+    if (path === '/v1/blocks/' + root + '/children')
+      return json({ results: [{ ...block('callout', { color: 'brown_background', rich_text: [] }, containerId), has_children: true }], has_more: false });
+    assert.equal(path, '/v1/blocks/' + containerId + '/children');
+    return json({ results: [block('paragraph', { rich_text: [] }), block('paragraph', { rich_text: [] }),
+      block('paragraph', { rich_text: [
+        { ...text('Brown text'), annotations: { color: 'brown' } },
+        { ...text('Brown highlight'), annotations: { color: 'brown_background' } },
+      ] }), block('paragraph', { rich_text: [] })], has_more: false });
+  } });
+  const plugin = createPluginReader({ pages: [{ title: 'Root', url: notion(root), children: [], differences: [],
+    markdown: '<callout color="brown_bg">\n<p/>\n<p/>\nText\n\n<callout color="brown">\nBrown text\n</callout>\n<p/>\n</callout>' }] });
+  for (const [mode, readPage] of [['api', api], ['plugin', plugin]]) {
+    const output = await fixtureDirectory(t), mock = bridgeFixture();
+    const args = { output, root, target, mode, readPage, bridge: mock.bridge };
+    const plan = await planMigration(args);
+    assert.equal(plan.differences['callout-color'], 1);
+    const source = await readJson(join(output, 'pages', root + '.json'));
+    const outer = source.body[0].block;
+    assert.equal(outer.attrs.blockBackground, 'brown');
+    assert.deepEqual(outer.body.slice(0, 2), [{ runs: [] }, { runs: [] }]);
+    assert.deepEqual(outer.body.at(-1), { runs: [] });
+    assert(!JSON.stringify(source.body).includes('"color":"brown"'));
+    assert(!JSON.stringify(source.body).includes('"highlight":"brown"'));
+    await transfer({ ...args, apply: true, allowDifferences: true });
+    assert.equal((await transfer(args)).verified, 1);
+    const blocks = [...mock.pages.values()][0].document.content.blocks;
+    const container = Object.values(blocks).find(b => b.attrs?.container);
+    const children = Object.values(blocks).filter(b => b.parentId === container.id).sort((a, b) => a.index < b.index ? -1 : 1);
+    assert.deepEqual(children.slice(0, 2).map(b => [b.type, b.content]), [['paragraph', []], ['paragraph', []]]);
+    assert.deepEqual([children.at(-1).type, children.at(-1).content], ['paragraph', []]);
+  }
+});
+
 test('API and plugin migrations read, save and verify Notion columns in order', async (t) => {
   const list = 'a'.repeat(32);
   const left = 'b'.repeat(32);

@@ -16,7 +16,8 @@ import { buildPlan, planDifferences } from './plan';
 import { applyPlan, verifyPlan } from './transfer';
 
 test('HTML and Markdown Callouts retain native DB/row/page IDs, body attachments and checkpoint replay', async (t) => {
-  for (const markdown of [false, true]) {
+  for (const sourceKind of ['html', 'markdown', 'mixed-icon-body']) {
+    const markdown = sourceKind === 'markdown';
     const output = await mkdtemp(join(tmpdir(), 'notion-callout-'));
     t.after(() => rm(output, { recursive: true, force: true }));
     const p = 'a'.repeat(32),
@@ -27,7 +28,7 @@ test('HTML and Markdown Callouts retain native DB/row/page IDs, body attachments
       dbPath = stem + '/Tasks ' + d;
     const image = Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]);
     const zip = new Zip();
-    const html =
+    let html =
       '<p>Before</p><figure class="callout block-color-yellow_background"><span class="icon">💡</span><div><p>Body sentinel</p><a href="' +
       dbPath +
       '.csv">Tasks</a><figure class="image"><img src="image.png"/></figure><a href="' +
@@ -41,6 +42,13 @@ test('HTML and Markdown Callouts retain native DB/row/page IDs, body attachments
       ')\n\n![Image](image.png)\n\n[Child](' +
       encodeURI(stem + '/Child ' + c + '.html') +
       ')\n\n<callout color="blue_bg">\nInner sentinel\n</callout>\n</callout>\n\nAfter';
+    if (sourceKind === 'mixed-icon-body')
+      html = html
+        .replace(
+          '<span class="icon">💡</span>',
+          '<div class="icon"><img src="image.png"/><p>Actual body sentinel</p></div>'
+        )
+        .replace('<figure class="image"><img src="image.png"/></figure>', '');
     zip.addFile(
       stem + (markdown ? '.md' : '.html'),
       Buffer.from(markdown ? md : html)
@@ -66,10 +74,11 @@ test('HTML and Markdown Callouts retain native DB/row/page IDs, body attachments
           assert.equal(plan.databases, 1);
           assert.equal(plan.records, 1);
           assert.equal(plan.attachments, 1);
-          assert(
-            !planDifferences(plan).some((entry) =>
-              entry.code.startsWith('callout-')
-            )
+          assert.equal(
+            planDifferences(plan).some(
+              (entry) => entry.code === 'callout-structure'
+            ),
+            sourceKind === 'mixed-icon-body'
           );
           const nodes = db
             .prepare('SELECT * FROM nodes')
@@ -177,13 +186,15 @@ test('HTML and Markdown Callouts retain native DB/row/page IDs, body attachments
             >;
           };
           const blocks = Object.values(content.blocks),
-            outer = blocks.find((b) => b.attrs?.icon === '💡')!;
+            outer = blocks.find((b) => b.attrs?.container)!;
           assert.equal(blocks.filter((b) => b.attrs?.container).length, 2);
           assert.equal(content.blocks[database.id]?.parentId, outer.id);
           assert.equal(content.blocks[child.id]?.parentId, outer.id);
           const file = blocks.find((b) => b.type === 'file')!;
           assert.equal(file.parentId, outer.id);
           assert(files.has(file.id));
+          if (sourceKind === 'mixed-icon-body')
+            assert(JSON.stringify(content).includes('Actual body sentinel'));
           assert(
             JSON.stringify(documents.get(record.id)!.getObject()).includes(
               'Row body sentinel'
