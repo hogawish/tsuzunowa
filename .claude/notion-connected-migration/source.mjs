@@ -28,7 +28,7 @@ export function safeLink(value) {
   if (typeof value !== 'string') return undefined;
   if (value.startsWith('/') && !value.startsWith('//')) {
     const relative = new URL(value, 'https://www.notion.so');
-    if (relative.origin === 'https://www.notion.so' && notionId(relative.href)) return relative.href;
+    if (relative.origin === 'https://www.notion.so' && notionId(relative.href)) return safeCalloutLink(relative.href);
   }
   return safeCalloutLink(value);
 }
