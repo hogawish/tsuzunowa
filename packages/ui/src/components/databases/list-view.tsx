@@ -42,7 +42,7 @@ export const ListView = () => {
           Could not load records.
         </p>
       )}
-      {!query.isError && (!query.isReady || query.isAwaitingRows) && (
+      {!query.isError && !query.isReady && (
         <p role="status" data-export-file-loading className="p-3">
           Loading records…
         </p>
@@ -84,12 +84,9 @@ export const ListView = () => {
           );
         })}
       </ul>
-      {query.isReady &&
-        !query.isError &&
-        !query.isAwaitingRows &&
-        !query.data.length && (
-          <p className="p-3 text-sm text-muted-foreground">No records</p>
-        )}
+      {query.isReady && !query.isError && !query.data.length && (
+        <p className="p-3 text-sm text-muted-foreground">No records</p>
+      )}
       <div className="flex flex-wrap items-center gap-2 p-2">
         {query.hasNextPage && (
           <Button

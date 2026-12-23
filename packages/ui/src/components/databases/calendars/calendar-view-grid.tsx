@@ -212,15 +212,6 @@ export const CalendarViewGrid = ({ field }: CalendarViewGridProps) => {
   return (
     <>
       <DatabaseExportStatus query={query} />
-      {query.isAwaitingRows && !query.isError && (
-        <p
-          role="status"
-          data-export-file-loading
-          className="p-3 text-sm text-muted-foreground"
-        >
-          Loading records…
-        </p>
-      )}
       {grid}
     </>
   );

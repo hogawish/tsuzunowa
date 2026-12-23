@@ -8,7 +8,6 @@ import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { DatabaseViewsContext } from '@colanode/ui/contexts/database-views';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { useDatabaseSyncing } from '@colanode/ui/hooks/use-database-syncing';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 
 interface DatabaseViewsProps {
@@ -31,7 +30,6 @@ export const DatabaseViews = ({
   );
 
   const nodes = workspace.collections.nodes;
-  const syncing = useDatabaseSyncing();
 
   // A view marked inline belongs to one embedded block on one page, which
   // names it through initialViewId.
@@ -124,7 +122,7 @@ export const DatabaseViews = ({
           key={JSON.stringify([workspace.userId, database.id, activeView.id])}
           view={activeView}
         />
-      ) : listLoaded && !(inline && syncing) ? (
+      ) : listLoaded ? (
         <div className="flex items-center border-b">
           <ViewTabs />
         </div>

@@ -81,8 +81,5 @@ export const useOrderedRecordsQuery = (
       ranked.isFetchingNextPage || unranked.isFetchingNextPage,
     isReady: ranked.isReady && unranked.isReady,
     isError: ranked.isError || unranked.isError,
-    isAwaitingRows:
-      records.length === 0 &&
-      (ranked.isAwaitingRows || unranked.isAwaitingRows),
   };
 };

@@ -1,10 +1,9 @@
 import { Outlet } from '@tanstack/react-router';
 import { useEffect } from 'react';
 
-import { hasNodeRole, IdType, isIdOfType } from '@colanode/core';
+import { hasNodeRole } from '@colanode/core';
 import { ChannelContainer } from '@colanode/ui/components/channels/channel-container';
 import { ChatContainer } from '@colanode/ui/components/chats/chat-container';
-import { DatabaseAhead } from '@colanode/ui/components/databases/database-ahead';
 import { DatabaseContainer } from '@colanode/ui/components/databases/database-container';
 import { DocumentHistoryDialog } from '@colanode/ui/components/documents/document-history-dialog';
 import { FileContainer } from '@colanode/ui/components/files/file-container';
@@ -118,9 +117,6 @@ export const NodeContainer = ({
 }: NodeContainerProps) => {
   return (
     <>
-      {isIdOfType(nodeId, IdType.Database) && (
-        <DatabaseAhead databaseId={nodeId} />
-      )}
       <NodeProvider nodeId={nodeId}>
         <PageExportProvider key={nodeId}>
           <NodeContent type={type} onFullscreen={onFullscreen} />

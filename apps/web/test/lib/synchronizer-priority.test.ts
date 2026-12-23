@@ -119,6 +119,7 @@ it('a deferred stream asks for nothing until it is let go', async () => {
     const caughtUpChanges: boolean[] = [];
     synchronizer.onCaughtUpChange = (value) => caughtUpChanges.push(value);
     expect(synchronizer.caughtUp).toBe(false);
+    expect(synchronizer.readingFirst).toBe(true);
     eventBus.publish({
       type: 'account.connection.message.received',
       accountId: 'account',
@@ -131,6 +132,7 @@ it('a deferred stream asks for nothing until it is let go', async () => {
     });
     await (synchronizer as unknown as { processing: Promise<void> }).processing;
     expect(synchronizer.caughtUp).toBe(true);
+    expect(synchronizer.readingFirst).toBe(false);
     // Reported once, so the reader is told the space is complete.
     expect(caughtUpChanges).toEqual([true]);
     // And it does not turn around and ask again: that would be a loop.

@@ -1538,6 +1538,8 @@ export class NodeService {
   }
 
   public async syncServerNodeDelete(tombstone: SyncNodeTombstoneData) {
+    // A reply taken before this delete must not resurrect an absent row.
+    this.workspace.databaseAhead?.invalidate(tombstone.rootId);
     debug(
       `Applying server delete transaction ${tombstone.id} for node ${tombstone.id}`
     );

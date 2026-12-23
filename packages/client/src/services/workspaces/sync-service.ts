@@ -70,10 +70,6 @@ export class SyncService {
   private activeRootId: string | undefined;
   private priorityTimer: ReturnType<typeof setTimeout> | undefined;
 
-  // Roots this device has read to the end at least once. All such a root can
-  // be missing is what changed while the device was away.
-  private readonly readRoots = new Set<string>();
-
   private readonly syncHandlers: SyncHandlers;
 
   private userSynchronizer: Synchronizer<SyncUsersInput> | undefined;
@@ -180,6 +176,12 @@ export class SyncService {
       await this.workspace.mutations.schedulePending();
   }
 
+  public isReadingFirst(rootId: string) {
+    return (
+      this.rootSynchronizers.get(rootId)?.nodeUpdates.readingFirst === true
+    );
+  }
+
   public destroy(): void {
     this.workspace.databaseAhead?.invalidate();
     this.stopPriorityWatch();
@@ -217,57 +219,6 @@ export class SyncService {
       });
     } catch (error) {
       debug(`Could not record sync state for root ${rootId}: ${error}`);
-    }
-  }
-
-  /**
-   * Whether this device is still reading the root for the first time, which
-   * is when its rows are worth asking for out of turn.
-   */
-  public isReadingFirst(rootId: string): boolean {
-    const root = this.rootSynchronizers.get(rootId);
-    return !!root && !root.nodeUpdates.caughtUp && !this.readRoots.has(rootId);
-  }
-
-  public get isReadingAnyFirst(): boolean {
-    return [...this.rootSynchronizers.keys()].some((id) =>
-      this.isReadingFirst(id)
-    );
-  }
-
-  // Kept beside the cursors, so it goes when the data it describes does.
-  private readRootKey(rootId: string) {
-    return `${rootId}.node.updates.read`;
-  }
-
-  private async loadReadRoot(rootId: string) {
-    try {
-      const row = await this.workspace.database
-        .selectFrom('cursors')
-        .select('key')
-        .where('key', '=', this.readRootKey(rootId))
-        .executeTakeFirst();
-      if (row && this.rootSynchronizers.has(rootId)) this.readRoots.add(rootId);
-    } catch (error) {
-      debug(`Could not check whether root ${rootId} was read: ${error}`);
-    }
-  }
-
-  private async recordReadRoot(rootId: string) {
-    if (this.readRoots.has(rootId)) return;
-    this.readRoots.add(rootId);
-    try {
-      await this.workspace.database
-        .insertInto('cursors')
-        .values({
-          key: this.readRootKey(rootId),
-          value: '1',
-          created_at: new Date().toISOString(),
-        })
-        .onConflict((conflict) => conflict.doNothing())
-        .execute();
-    } catch (error) {
-      debug(`Could not record that root ${rootId} was read: ${error}`);
     }
   }
 
@@ -387,8 +338,8 @@ export class SyncService {
 
     rootSynchronizers.nodeUpdates.onCaughtUpChange = (caughtUp) => {
       if (this.rootSynchronizers.get(rootId) !== rootSynchronizers) return;
+      if (caughtUp) this.workspace.databaseAhead?.invalidate(rootId);
       void this.recordRootSync(rootId, caughtUp);
-      if (caughtUp) void this.recordReadRoot(rootId);
       if (caughtUp && rootId === this.activeRootId) {
         this.stopPriorityWatch();
         this.releaseRoots();
@@ -399,12 +350,11 @@ export class SyncService {
     // A root that appears while a page is being read waits its turn too.
     if (this.priorityTimer !== undefined && this.activeRootId !== rootId)
       rootSynchronizers.nodeUpdates.defer();
-    await Promise.all([
-      this.loadReadRoot(rootId),
-      ...Object.values(rootSynchronizers).map((synchronizer) =>
+    await Promise.all(
+      Object.values(rootSynchronizers).map((synchronizer) =>
         synchronizer?.init()
-      ),
-    ]);
+      )
+    );
   }
 
   private get syncLegacyDocuments(): boolean {
@@ -678,7 +628,7 @@ export class SyncService {
   }
 
   public async revokeRoot(rootId: string): Promise<void> {
-    this.workspace.databaseAhead?.invalidate();
+    this.workspace.databaseAhead?.invalidate(rootId);
     const synchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     if (this.activeRootId === rootId) this.prioritizeRoot(undefined);
@@ -698,18 +648,12 @@ export class SyncService {
         synchronizer?.delete()
       ),
     ]);
-    this.readRoots.delete(rootId);
-    await this.workspace.database
-      .deleteFrom('cursors')
-      .where('key', '=', this.readRootKey(rootId))
-      .execute();
   }
 
   private removeRootSynchronizers(rootId: string): void {
-    this.workspace.databaseAhead?.invalidate();
+    this.workspace.databaseAhead?.invalidate(rootId);
     const rootSynchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
-    this.readRoots.delete(rootId);
     void this.recordRootSync(rootId);
     if (rootSynchronizers) this.destroyRootSynchronizers(rootSynchronizers);
     if (this.activeRootId === rootId) this.prioritizeRoot(undefined);

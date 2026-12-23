@@ -17,13 +17,8 @@ export const CalendarViewNoValueList = ({
 }: CalendarViewNoValueListProps) => {
   const view = useDatabaseView();
 
-  const {
-    data,
-    fetchNextPage,
-    hasNextPage,
-    isFetchingNextPage,
-    isAwaitingRows,
-  } = useRecordsQuery(filters, view.sorts);
+  const { data, fetchNextPage, hasNextPage, isFetchingNextPage } =
+    useRecordsQuery(filters, view.sorts);
 
   const records = data;
 
@@ -31,9 +26,7 @@ export const CalendarViewNoValueList = ({
     <div className="flex flex-col gap-2 overflow-y-auto">
       {records.length === 0 && (
         <div className="text-center text-sm text-muted-foreground">
-          {isAwaitingRows
-            ? 'Loading records…'
-            : `No records with no ${field.name} value`}
+          No records with no {field.name} value
         </div>
       )}
       {records.map((record) => {

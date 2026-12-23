@@ -14,11 +14,12 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useDatabaseViews } from '@colanode/ui/contexts/database-views';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { useDatabaseSyncing } from '@colanode/ui/hooks/use-database-syncing';
+import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 import {
   orderWithin,
   useOrderedRecordsQuery,
 } from '@colanode/ui/hooks/use-ordered-records-query';
+import { useRecordsAhead } from '@colanode/ui/hooks/use-records-ahead';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
 import { cn } from '@colanode/ui/lib/utils';
@@ -237,7 +238,6 @@ const SelectableTableBody = ({
     isFetchingNextPage,
     isReady,
     isError,
-    isAwaitingRows,
   } = query;
   const records = data;
   const view = useDatabaseView();
@@ -253,7 +253,16 @@ const SelectableTableBody = ({
           savedOrder || rowsPerPage
         )
       : 0;
-  const syncing = useDatabaseSyncing();
+  const { userId } = useWorkspace();
+  const database = useDatabase();
+  const [rootCaughtUp] = useMetadata<boolean>(
+    'sync.root',
+    database.rootId && !database.shared
+      ? userId + '.' + database.rootId
+      : undefined
+  );
+  const syncing = !database.shared && rootCaughtUp === false;
+  const visibleTable = useRecordsAhead(syncing, rowsPerPage);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [request, setRequest] = useState<{
     action: 'edit' | 'delete';
@@ -341,7 +350,7 @@ const SelectableTableBody = ({
         },
       }}
     >
-      {readingAll && <span hidden data-export-file-loading />}
+      {(readingAll || syncing) && <span hidden data-export-file-loading />}
       <TableBulkActions
         records={selectedRecords}
         request={request}
@@ -369,7 +378,10 @@ const SelectableTableBody = ({
           onStop={() => setReadingAll(false)}
         />
       )}
-      <div className="database-table-scroll mt-2 w-full min-w-full max-w-full overflow-auto pr-5">
+      <div
+        ref={visibleTable}
+        className="database-table-scroll mt-2 w-full min-w-full max-w-full overflow-auto pr-5"
+      >
         {/* The columns decide how wide the table is. Inside the frame the
             rows have to keep that width rather than be squeezed into it: a
             cell carries a width of its own, but as a flex item it gives that
@@ -408,7 +420,9 @@ const SelectableTableBody = ({
               >
                 Could not load records.
               </p>
-            ) : !isReady || isFetchingNextPage || isAwaitingRows ? (
+            ) : !isReady ||
+              isFetchingNextPage ||
+              (syncing && records.length === 0) ? (
               <p
                 role="status"
                 data-export-file-loading

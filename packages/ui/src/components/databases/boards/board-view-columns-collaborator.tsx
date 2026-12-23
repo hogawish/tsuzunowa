@@ -8,7 +8,6 @@ import {
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { BoardViewColumn } from '@colanode/ui/components/databases/boards/board-view-column';
 import { DatabaseExportStatus } from '@colanode/ui/components/databases/database-export-status';
-import { RecordCount } from '@colanode/ui/components/databases/record-count';
 import { BoardViewContext } from '@colanode/ui/contexts/board-view';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -121,7 +120,7 @@ const BoardViewColumnCollaboratorHeader = ({
         <CircleDashed className="size-5" />
         <p className="text-muted-foreground">No {field.name}</p>
         <p className="text-muted-foreground text-sm ml-1">
-          <RecordCount count={count} />
+          {count.toLocaleString()}
         </p>
       </div>
     );
@@ -136,7 +135,7 @@ const BoardViewColumnCollaboratorHeader = ({
         <CircleAlert className="size-5" />
         <p className="text-muted-foreground">Unknown</p>
         <p className="text-muted-foreground text-sm ml-1">
-          <RecordCount count={count} />
+          {count.toLocaleString()}
         </p>
       </div>
     );
@@ -152,7 +151,7 @@ const BoardViewColumnCollaboratorHeader = ({
       />
       <p>{user.name}</p>
       <p className="text-muted-foreground text-sm ml-1">
-        <RecordCount count={count} />
+        {count.toLocaleString()}
       </p>
     </div>
   );

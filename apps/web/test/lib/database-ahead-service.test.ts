@@ -8,7 +8,6 @@ import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspac
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
 import { DatabaseAheadService } from '@colanode/client/services/workspaces/database-ahead-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
-import { SyncService } from '@colanode/client/services/workspaces/sync-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   generateId,
@@ -101,11 +100,12 @@ const build = async () => {
     (_path: string, options: { json: DatabaseAheadInput }) => ({
       json: async () => {
         if (server.down) throw new Error('offline');
-        const include = options.json.rows?.include;
-        const nodes = server.rows.filter(
-          (row) => !include || include.includes(row.id)
-        );
-        return { nodes, rowCount: nodes.length, hasMore: false };
+        const nodes = server.rows.slice(0, options.json.rows.limit);
+        return {
+          nodes,
+          rowCount: nodes.length,
+          hasMore: server.rows.length > nodes.length,
+        };
       },
     })
   );
@@ -126,12 +126,10 @@ const build = async () => {
     nodes: new NodeService(workspace),
     synchronizer: {
       isReadingFirst: () => reading.first,
-      get isReadingAnyFirst() {
-        return reading.first;
-      },
     },
   });
   const service = new DatabaseAheadService(workspace);
+  Object.assign(workspace, { databaseAhead: service });
   const readRows = async () =>
     (
       await database
@@ -147,7 +145,7 @@ const build = async () => {
     service.fetch({
       databaseId,
       rootId,
-      rows: { filters: [], sorts: [], offset: 0, limit: 25, ...rows },
+      rows: { limit: 25, ...rows },
     });
   return {
     service,
@@ -220,20 +218,12 @@ it('leaves a row that is already here, or was deleted here, as it is', async () 
   });
 });
 
-it('does not ask for the same rows twice, nor for named rows it holds', async () => {
+it('does not ask for the same rows twice', async () => {
   const [a, b] = [buildRow(1, 10), buildRow(2, 11)];
   f.server.rows = [a.ahead, b.ahead];
   await Promise.all([f.page({ limit: 1 }), f.page({ limit: 1 })]);
   await f.page({ limit: 1 });
   expect(f.post).toHaveBeenCalledTimes(1);
-
-  const c = buildRow(3, 12);
-  f.server.rows.push(c.ahead);
-  await f.page({ include: [a.id, c.id] });
-  expect(f.post).toHaveBeenCalledTimes(2);
-  expect(f.post.mock.lastCall![1].json.rows?.include).toEqual([c.id]);
-  await f.page({ include: [b.id, c.id] });
-  expect(f.post).toHaveBeenCalledTimes(2);
 });
 
 it('says so when there is no answer, and may ask again', async () => {
@@ -282,37 +272,64 @@ it('rejects replies from another root and inactive memberships', async () => {
   Object.assign(f.workspace.collaborations, {
     getCollaboration: () => ({ deleted_at: createdAt }),
   });
-  expect(await f.page()).toMatchObject({ status: 'failed' });
+  expect(await f.page()).toMatchObject({ status: 'skipped' });
   expect(await f.readRows()).toEqual([]);
 });
 
-it('remembers across restarts that a space was read, until access ends', async () => {
-  const start = () => {
-    const service = new SyncService(
-      Object.assign(Object.create(f.workspace), {
-        users: { syncServerUser: () => {} },
-        collaborations: { syncServerCollaboration: () => {} },
-        nodeInteractions: { syncServerNodeInteraction: () => {} },
-        nodeReactions: { syncServerNodeReaction: () => {} },
-        documents: { syncServerDocumentUpdate: () => {} },
-      }) as WorkspaceService
-    ) as unknown as {
-      rootSynchronizers: Map<string, { nodeUpdates: { caughtUp: boolean } }>;
-      isReadingFirst: (id: string) => boolean;
-      loadReadRoot: (id: string) => Promise<void>;
-      recordReadRoot: (id: string) => Promise<void>;
-    };
-    service.rootSynchronizers.set(rootId, { nodeUpdates: { caughtUp: false } });
-    return service;
-  };
-  const first = start();
-  await first.loadReadRoot(rootId);
-  expect(first.isReadingFirst(rootId)).toBe(true);
-  await first.recordReadRoot(rootId);
-  expect(first.isReadingFirst(rootId)).toBe(false);
+it('does not resurrect a row when an ordinary delete overtakes the reply', async () => {
+  const row = buildRow(1, 10);
+  f.server.rows = [row.ahead];
+  const pending = f.page();
+  await f.workspace.nodes.syncServerNodeDelete({
+    id: row.id,
+    rootId,
+    workspaceId: 'workspace',
+    deletedAt: createdAt,
+    deletedBy: 'owner',
+    revision: '11',
+  });
+  expect(await pending).toMatchObject({ status: 'failed' });
+  expect(await f.readRows()).toEqual([]);
+});
 
-  const second = start();
-  await second.loadReadRoot(rootId);
-  expect(second.isReadingFirst(rootId)).toBe(false);
-  expect(second.isReadingFirst(generateId(IdType.Space))).toBe(false);
+it('keeps an unrelated root in flight when another is retired', async () => {
+  f.server.rows = [buildRow(1, 10).ahead];
+  const pending = f.page();
+  f.service.invalidate('other');
+  expect(await pending).toMatchObject({ status: 'ready' });
+  expect(await f.readRows()).toHaveLength(1);
+});
+
+it('shows the first page before a delayed stream, then converges with all revisions and no new cursor', async () => {
+  const rows = Array.from({ length: 64 }, (_, i) =>
+    buildRow(i + 1, 100 + i)
+  ).sort((a, b) => (a.id < b.id ? -1 : 1));
+  f.server.rows = rows.map((r) => r.ahead);
+  let resume!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    resume = resolve;
+  });
+  const stream = (async () => {
+    await gate;
+    for (const row of [...rows].reverse())
+      for (const update of row.stream)
+        await f.workspace.nodes.syncServerNodeUpdate(update);
+  })();
+  expect(await f.readRows()).toEqual([]);
+  await f.page();
+  expect((await f.readRows()).map((r) => r.id).sort()).toEqual(
+    rows.slice(0, 25).map((r) => r.id)
+  );
+  expect(await f.database.selectFrom('cursors').selectAll().execute()).toEqual(
+    []
+  );
+  resume();
+  await stream;
+  expect((await f.readRows()).sort((a, b) => (a.id < b.id ? -1 : 1))).toEqual(
+    rows.map((r) => ({ id: r.id, name: 'second', revision: r.ahead.revision }))
+  );
+  expect(f.post.mock.calls[0]![1].json).toEqual({
+    databaseId,
+    rows: { limit: 25 },
+  });
 });

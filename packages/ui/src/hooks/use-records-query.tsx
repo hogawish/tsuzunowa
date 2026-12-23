@@ -35,7 +35,6 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useRankedRecords } from '@colanode/ui/hooks/use-ranked-records';
-import { useRecordsAhead } from '@colanode/ui/hooks/use-records-ahead';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
 
 type BooleanExpression = ReturnType<typeof eq>;
@@ -234,16 +233,6 @@ export const useRecordsQuery = (
     [queryKey, shown, ranked, enabled]
   );
 
-  const ahead = useRecordsAhead({
-    filters,
-    sorts,
-    ids,
-    recordIds,
-    shown,
-    // The server is not asked to search.
-    enabled: enabled && !keyword,
-  });
-
   const result = workerRanked ? rankedResult : liveResult;
   const currentRows = useMemo(() => {
     let rows = (result.data ?? []).map((node) => node as LocalRecordNode);
@@ -262,11 +251,6 @@ export const useRecordsQuery = (
     previous.current?.key === queryKey ? previous.current : null;
   const waitingForExpansion =
     pageCount > 1 && !result.isReady && !result.isError;
-  const waitingForRows =
-    ahead.asking &&
-    readyRows.length > 0 &&
-    readyRows.length <
-      (ids?.mode === 'include' ? Math.min(shown, ids.values.length) : shown);
   if (!enabled) {
     previous.current = null;
     return {
@@ -277,24 +261,16 @@ export const useRecordsQuery = (
       isFetchingNextPage: false,
       isReady: true,
       isError: false,
-      isAwaitingRows: false,
       fetchNextPage: () => {},
     };
   }
   return {
     ...result,
     data: waitingForExpansion && lastReady ? lastReady.rows : readyRows,
-    hasNextPage:
-      waitingForExpansion && lastReady
-        ? lastReady.hasNext
-        : hasNext || ahead.hasMore,
-    isFetchingNextPage: waitingForExpansion || waitingForRows,
-    // Nothing to show because the space is still being read, which is not the
-    // same as there being nothing.
-    isAwaitingRows:
-      readyRows.length === 0 && ahead.syncing && !ahead.isKnownEmpty,
+    hasNextPage: waitingForExpansion && lastReady ? lastReady.hasNext : hasNext,
+    isFetchingNextPage: waitingForExpansion,
     fetchNextPage: () => {
-      if (!result.isReady || !(hasNext || ahead.hasMore)) return;
+      if (!result.isReady || !hasNext) return;
       setPage((current) => ({
         key: queryKey,
         count: Math.max(

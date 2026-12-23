@@ -3,7 +3,7 @@ import type {
   DatabaseAheadFetchMutationOutput,
 } from '@colanode/client/mutations';
 
-// A board asks once per column. Leave room for the other tables on the page.
+// Bound concurrent first pages across visible tables.
 const MAX_RUNNING = 4;
 
 const waiting: (() => void)[] = [];

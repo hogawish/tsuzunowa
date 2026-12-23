@@ -18,7 +18,10 @@ const manual = vi.hoisted(() => ({
   unranked: { isReady: false, isError: false },
 }));
 vi.mock('@colanode/ui/hooks/use-metadata', () => ({
-  useMetadata: () => [undefined, vi.fn()],
+  useMetadata: (ns: string) => [
+    ns === 'sync.root' && state.isAwaitingRows ? false : undefined,
+    vi.fn(),
+  ],
 }));
 vi.mock('@colanode/ui/hooks/use-records-query', () => ({
   useRecordsQuery: (
@@ -76,7 +79,11 @@ it('does not call a table empty while its rows are still on the way', () => {
   state.isReady = true;
   state.isAwaitingRows = true;
   const view = render(<TableViewBody />);
-  expect(screen.getByRole('status')).toHaveTextContent('Loading records');
+  expect(screen.getByText('Loading records…')).toBeVisible();
+  expect(screen.getAllByText('Syncing workspace…').length).toBeGreaterThan(0);
+  expect(
+    view.container.querySelector('[data-export-file-loading]')
+  ).not.toBeNull();
   expect(screen.queryByText('No records')).toBeNull();
   state.isAwaitingRows = false;
   view.rerender(<TableViewBody />);

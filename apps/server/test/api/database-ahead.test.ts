@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, expect, it } from 'vitest';
 
 import {
   databaseAheadRowLimit,
@@ -166,10 +166,7 @@ const build = async () => {
     return response.json();
   };
   const askRows = (rows: Partial<DatabaseAheadRows> = {}, as = headers) =>
-    ask(
-      { rows: { filters: [], sorts: [], offset: 0, limit: 25, ...rows } },
-      as
-    );
+    ask({ rows: { limit: 25, ...rows } }, as);
 
   return {
     workspace,
@@ -182,6 +179,7 @@ const build = async () => {
     row,
     ask,
     askRows,
+    headers,
     outsiderHeaders,
   };
 };
@@ -191,7 +189,7 @@ const read = (node: DatabaseAheadOutput['nodes'][number]) =>
 const names = (output: DatabaseAheadOutput) =>
   output.nodes.map((node) => read(node).name);
 
-it('hands over whole rows at their current revision, a page at a time', async () => {
+it('hands over whole rows at their current revision, in the first page', async () => {
   const f = await build();
   const ids: string[] = [];
   for (const name of ['a', 'b', 'c']) ids.push(await f.row(name));
@@ -213,33 +211,36 @@ it('hands over whole rows at their current revision, a page at a time', async ()
     BigInt(first.nodes[1]!.revision)
   );
   expect(first.nodes[0]!.updatedBy).toBe(f.owner.id);
-
-  const second = await f.askRows({ limit: 2, offset: 2 });
-  expect(second.nodes.map((node) => node.id)).toEqual(ids.slice(2));
-  expect(second).toMatchObject({ rowCount: 1, hasMore: false });
 });
 
-it('keeps to the rows named, and leaves out the ones named', async () => {
+it('only accepts the fixed order or a single Name direction', async () => {
   const f = await build();
-  const [a, b, c] = [await f.row('a'), await f.row('b'), await f.row('c')];
-  expect(new Set(names(await f.askRows({ include: [a, c] })))).toEqual(
-    new Set(['a', 'c'])
-  );
-  expect(names(await f.askRows({ exclude: [a, c] }))).toEqual(['b']);
-  expect(await f.askRows({ include: [] })).toMatchObject({ rowCount: 0 });
-  // A row of another database is not reached by naming it here.
-  const other = await f.add(generateId(IdType.Database), {
-    type: 'database',
-    parentId: f.page,
-    name: 'Other',
-    fields: {},
-  });
+  await f.row('Beta');
+  await f.row('Alpha');
   expect(
-    await f.ask({
-      databaseId: other,
-      rows: { filters: [], sorts: [], include: [b], offset: 0, limit: 5 },
-    })
-  ).toMatchObject({ nodes: [], rowCount: 0 });
+    names(await f.askRows({ nameDirection: 'asc', locale: 'ja' }))
+  ).toEqual(['Alpha', 'Beta']);
+  expect(names(await f.askRows({ nameDirection: 'desc' }))).toEqual([
+    'Beta',
+    'Alpha',
+  ]);
+  for (const extra of [
+    { filters: [{ fieldId: field.state }] },
+    { sorts: [{ fieldId: field.tags }] },
+    { include: ['row'] },
+    { exclude: [] },
+    { offset: 25 },
+    { keyword: 'foo' },
+    { nameDirection: 'other' },
+  ]) {
+    const response = await app.inject({
+      method: 'POST',
+      url: '/client/v1/workspaces/' + f.workspace.id + '/database-ahead',
+      headers: f.headers,
+      payload: { databaseId: f.database, rows: { limit: 2, ...extra } },
+    });
+    expect(response.statusCode).toBe(400);
+  }
 });
 
 it('hands nothing to a user who is not in the space', async () => {
@@ -249,27 +250,11 @@ it('hands nothing to a user who is not in the space', async () => {
   expect(
     await f.ask(
       {
-        definition: {},
-        rows: { filters: [], sorts: [], offset: 0, limit: 5 },
+        rows: { limit: 5 },
       },
       f.outsiderHeaders
     )
   ).toEqual({ nodes: [], rowCount: 0, hasMore: false });
-});
-
-it('hands over what a database is drawn with, outermost first', async () => {
-  const f = await build();
-  const inline = await f.view('a0', { inline: true });
-  const second = await f.view('a2');
-  const first = await f.view('a1');
-  const path = [f.space, f.page, f.database];
-
-  const ids = async (viewId?: string) =>
-    (await f.ask({ definition: { viewId } })).nodes.map((node) => node.id);
-  expect(await ids()).toEqual([...path, first]);
-  expect(await ids(second)).toEqual([...path, second]);
-  expect(await ids(inline)).toEqual([...path, inline]);
-  expect(await ids(generateId(IdType.DatabaseView))).toEqual([...path, first]);
 });
 
 it('refuses more rows than one request may ask for', async () => {
@@ -281,9 +266,6 @@ it('refuses more rows than one request may ask for', async () => {
     payload: {
       databaseId: f.database,
       rows: {
-        filters: [],
-        sorts: [],
-        offset: 0,
         limit: databaseAheadRowLimit + 1,
       },
     },
@@ -314,106 +296,15 @@ it('applies the chat policy the stream applies', async () => {
   const ask = () =>
     f.ask({
       databaseId: database,
-      rows: { filters: [], sorts: [], offset: 0, limit: 5 },
+      rows: { limit: 5 },
     });
   const original = config.chat.enabled;
   try {
     config.chat.enabled = true;
-    expect(names(await ask())).toEqual(['Hidden row']);
+    expect(names(await ask())).toEqual([]);
     config.chat.enabled = false;
     expect(await ask()).toEqual({ nodes: [], rowCount: 0, hasMore: false });
   } finally {
     config.chat.enabled = original;
   }
-});
-
-let shelf: Awaited<ReturnType<typeof build>>;
-beforeAll(async () => {
-  shelf = await build();
-  await shelf.row('ten', {
-    [field.title]: { type: 'text', value: 'Banana' },
-    [field.score]: { type: 'number', value: 10 },
-    [field.state]: { type: 'string', value: option.second },
-    [field.tags]: { type: 'string_array', value: [option.first] },
-    [field.day]: { type: 'string', value: '2026-03-10' },
-    [field.done]: { type: 'boolean', value: true },
-  });
-  await shelf.row('nine', {
-    [field.title]: { type: 'text', value: 'apple' },
-    [field.score]: { type: 'number', value: 9 },
-    [field.state]: { type: 'string', value: option.first },
-    [field.tags]: {
-      type: 'string_array',
-      value: [option.second, option.first],
-    },
-    [field.day]: { type: 'string', value: '2026-03-20' },
-    [field.done]: { type: 'boolean', value: false },
-  });
-  await shelf.row('blank');
-});
-
-const sortBy = (fieldId: string, direction: 'asc' | 'desc' = 'asc') => ({
-  sorts: [{ id: 's', fieldId, direction }],
-});
-
-it.each([
-  ['a name', sortBy('name'), ['blank', 'nine', 'ten']],
-  // As words rather than as bytes, where capitals would come first.
-  ['text', sortBy(field.title), ['blank', 'nine', 'ten']],
-  ['numbers as numbers', sortBy(field.score), ['blank', 'nine', 'ten']],
-  ['numbers down', sortBy(field.score, 'desc'), ['blank', 'ten', 'nine']],
-  ['options as defined', sortBy(field.state), ['nine', 'ten', 'blank']],
-  ['options down', sortBy(field.state, 'desc'), ['ten', 'nine', 'blank']],
-  ['the first tag', sortBy(field.tags), ['ten', 'nine', 'blank']],
-  ['a checkbox', sortBy(field.done), ['blank', 'nine', 'ten']],
-])('sorts by %s the way the table does', async (_name, rows, expected) => {
-  expect(names(await shelf.askRows(rows))).toEqual(expected);
-});
-
-it('sorts for a reader in Japanese', async () => {
-  const output = await shelf.askRows({ ...sortBy('name'), locale: 'ja-JP' });
-  expect(names(output)).toEqual(['blank', 'nine', 'ten']);
-});
-
-const filterBy = (fieldId: string, operator: string, value?: unknown) => ({
-  id: operator,
-  type: 'field' as const,
-  fieldId,
-  operator,
-  value: value as string,
-});
-
-it.each([
-  [filterBy('name', 'contains', 'N'), ['blank', 'nine', 'ten']],
-  [filterBy('name', 'starts_with', 'ni'), ['nine']],
-  [filterBy(field.title, 'is_empty'), ['blank']],
-  [filterBy(field.title, 'is_not_equal_to', 'apple'), ['ten']],
-  [filterBy(field.score, 'is_greater_than', 9), ['ten']],
-  [filterBy(field.score, 'is_less_than_or_equal_to', 9), ['nine']],
-  [filterBy(field.state, 'is_in', [option.first]), ['nine']],
-  [filterBy(field.state, 'is_not_empty'), ['nine', 'ten']],
-  [filterBy(field.tags, 'is_in', [option.second]), ['nine']],
-  [filterBy(field.tags, 'is_not_in', [option.second]), ['blank', 'ten']],
-  [filterBy(field.tags, 'is_empty'), ['blank']],
-  [filterBy(field.day, 'is_after', '2026-03-10'), ['nine']],
-  [filterBy(field.day, 'is_on_or_before', '2026-03-10'), ['ten']],
-  [filterBy(field.done, 'is_true'), ['ten']],
-  [filterBy(field.done, 'is_false'), ['blank', 'nine']],
-  // One the table cannot read is one it does not apply.
-  [filterBy(field.score, 'is_equal_to', 'text'), ['blank', 'nine', 'ten']],
-  [filterBy('gone', 'is_empty'), ['blank', 'nine', 'ten']],
-])('filters by $operator', async (filter, expected) => {
-  const output = await shelf.askRows({ filters: [filter] });
-  expect(names(output).sort()).toEqual(expected);
-});
-
-it('combines filters, and joins a group with "or"', async () => {
-  const nine = filterBy(field.score, 'is_equal_to', 9);
-  const ten = filterBy(field.score, 'is_equal_to', 10);
-  const both = await shelf.askRows({ filters: [nine, ten] });
-  expect(both).toMatchObject({ rowCount: 0, hasMore: false });
-  const either = await shelf.askRows({
-    filters: [{ id: 'g', type: 'group', operator: 'or', filters: [nine, ten] }],
-  });
-  expect(names(either).sort()).toEqual(['nine', 'ten']);
 });
