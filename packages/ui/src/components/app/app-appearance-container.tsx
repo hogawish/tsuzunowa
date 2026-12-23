@@ -5,6 +5,7 @@ import { ThemeColor, ThemeMode } from '@colanode/client/types';
 import { AppAppearanceBreadcrumb } from '@colanode/ui/components/app/app-appearance-breadcrumb';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { Button } from '@colanode/ui/components/ui/button';
+import { DelayedComponent } from '@colanode/ui/components/ui/delayed-component';
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { Spinner } from '@colanode/ui/components/ui/spinner';
 import { useServer } from '@colanode/ui/contexts/server';
@@ -19,6 +20,7 @@ import {
 } from '@colanode/ui/hooks/use-rows-per-page';
 import {
   isFontLoading,
+  preloadIntroductionFont,
   subscribeToFontLoading,
 } from '@colanode/ui/lib/appearance-font-loader';
 import {
@@ -223,7 +225,9 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
 const AppearanceFontOptions = ({ accountId }: { accountId: string }) => {
   const controlId = useId();
   const descriptionId = useId();
-  const loading = useSyncExternalStore(subscribeToFontLoading, isFontLoading);
+  const loading = useSyncExternalStore(subscribeToFontLoading, () =>
+    isFontLoading(accountId)
+  );
   const [saved, setFont] = useMetadata<AppearanceFont>(
     accountId,
     APPEARANCE_FONT_KEY
@@ -240,10 +244,10 @@ const AppearanceFontOptions = ({ accountId }: { accountId: string }) => {
           className="flex items-center gap-2 text-sm text-muted-foreground"
         >
           {loading && (
-            <>
+            <DelayedComponent delay={300}>
               <Spinner aria-hidden="true" />
               Loading font…
-            </>
+            </DelayedComponent>
           )}
         </span>
       </div>
@@ -252,6 +256,8 @@ const AppearanceFontOptions = ({ accountId }: { accountId: string }) => {
         className="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
         aria-describedby={descriptionId}
         value={font}
+        onPointerEnter={font === 'system' ? preloadIntroductionFont : undefined}
+        onFocus={font === 'system' ? preloadIntroductionFont : undefined}
         onChange={(event) => {
           setFont(resolveAppearanceFont(event.target.value));
         }}

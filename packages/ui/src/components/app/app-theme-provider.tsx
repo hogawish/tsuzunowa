@@ -65,7 +65,9 @@ const AccountTheme = ({
     const apply = () => root.classList.add('font-introduction');
     // A page that opens with this font has nothing better to show meanwhile.
     // A page already on screen keeps its font until the new one is ready.
-    const cancel = change ? whenIntroductionFontReady(apply) : apply();
+    const cancel = change
+      ? whenIntroductionFontReady(apply, accountId)
+      : apply();
     return () => {
       cancel?.();
       root.classList.remove('font-introduction');
