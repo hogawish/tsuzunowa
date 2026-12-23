@@ -624,6 +624,12 @@ async function main() {
           saved.sha256,
           'The ZIP changed since planning.'
         );
+      if (options.archives && !replacePreview)
+        assert.deepEqual(
+          options.archives,
+          saved!.archives,
+          'A source ZIP changed since planning. Review each input fingerprint.'
+        );
     }
     if (action === 'status' && previewPlan)
       return write({

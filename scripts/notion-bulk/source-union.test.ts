@@ -161,3 +161,20 @@ test('explicit CSV row IDs with two owning databases are held even for a single 
       assert.equal(result.conflicts[0]!.owners?.length, 2);
     }
   ));
+
+test('same-named media swapped between body positions are conflicting references', async (t) =>
+  sources(
+    t,
+    [false, true].map((swapped) => ({
+      ['Doc ' + own + '.html']: page(
+        '<p>Before</p><img src="one/photo.png"><p>After</p><img src="two/photo.png">'
+      ),
+      'one/photo.png': swapped ? 'orange bytes' : 'blue bytes',
+      'two/photo.png': swapped ? 'blue bytes' : 'orange bytes',
+    })),
+    async (files) => {
+      const result = await buildSourceUnion(files);
+      assert.equal(result.aliases.size, 0);
+      assert.equal(result.conflicts[0]!.reason, 'reference-conflict');
+    }
+  ));

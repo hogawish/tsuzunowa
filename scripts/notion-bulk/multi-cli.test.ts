@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import {
+  copyFile,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -177,6 +184,20 @@ globalThis.fetch = async (input, options = {}) => {
       ({ method }) => method !== 'GET'
     ).length;
     assert(writesBeforeNegative > 0);
+
+    // Keep the same distinct content set, but replace one physical alias.
+    // Aggregate set identity alone cannot detect this source-manifest change.
+    const alias = join(root, 'parent-copy.zip'),
+      aliasConfig = join(root, 'aliases.json');
+    await copyFile(paths[0]!, alias);
+    await configure([...paths, alias], join(root, 'aliases'), aliasConfig);
+    const aliasPlan = await cli('plan', aliasConfig);
+    await copyFile(paths[1]!, alias);
+    await assert.rejects(
+      cli('apply', aliasConfig),
+      /A source ZIP changed since planning/
+    );
+    assert.equal(aliasPlan.archives.length, 3);
 
     writeZip(paths[1]!, {
       ['Child ' + childId + '.html']: page('Changed sentinel'),

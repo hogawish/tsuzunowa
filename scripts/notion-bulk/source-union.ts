@@ -255,7 +255,9 @@ export async function buildSourceUnion(
               ),
               body: container.innerHTML,
             });
-            references = hash(refs.sort());
+            // Retain DOM/attribute traversal order: sorting hashes could hide
+            // different same-named images swapped between two body positions.
+            references = hash(refs);
           }
         }
         candidates.push({
