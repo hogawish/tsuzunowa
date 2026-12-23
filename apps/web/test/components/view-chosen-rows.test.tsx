@@ -1,0 +1,339 @@
+import {
+  BasicIndex,
+  createCollection,
+  localOnlyCollectionOptions,
+} from '@tanstack/react-db';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import type { ComponentProps } from 'react';
+import { DndProvider } from 'react-dnd';
+import { HTML5Backend } from 'react-dnd-html5-backend';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import type { RankedRecordsQueryInput } from '@colanode/client/queries';
+import type {
+  LocalDatabaseViewNode,
+  LocalNode,
+  LocalRecordNode,
+} from '@colanode/client/types';
+import { databaseViewAttributesSchema } from '@colanode/core';
+import { View } from '@colanode/ui/components/databases/view';
+import { DatabaseContext } from '@colanode/ui/contexts/database';
+import {
+  type DatabaseViewContext,
+  useDatabaseView,
+} from '@colanode/ui/contexts/database-view';
+import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
+
+const TOTAL = 60;
+const CHOSEN = ['row-40', 'row-05'];
+
+const seen = vi.hoisted(() => ({ view: null as unknown }));
+
+vi.mock(import('@tanstack/react-router'), async (original) => ({
+  ...(await original()),
+  useNavigate: () => vi.fn(),
+}));
+vi.mock('@colanode/ui/hooks/use-metadata', () => ({
+  useMetadata: () => [undefined, vi.fn()],
+}));
+vi.mock('@colanode/ui/components/databases/database-record-link', () => ({
+  DatabaseRecordLink: ({ recordId }: { recordId: string }) => (
+    <div data-testid="row">{recordId}</div>
+  ),
+}));
+vi.mock('@colanode/ui/components/databases/tables/table-view-row', () => ({
+  TableViewRow: ({ record }: { record: { id: string } }) => (
+    <div data-testid="row">{record.id}</div>
+  ),
+}));
+vi.mock('@colanode/ui/components/databases/tables/table-view-header', () => ({
+  TableViewHeader: () => null,
+}));
+vi.mock('@colanode/ui/components/databases/galleries/gallery-cover', () => ({
+  GalleryCover: () => null,
+}));
+// The toolbar beside the filters is not under test. This stands in for it to
+// expose what every layout is given.
+vi.mock('@colanode/ui/components/databases/view-tabs', () => ({
+  ViewTabs: () => {
+    seen.view = useDatabaseView();
+    return null;
+  },
+}));
+vi.mock('@colanode/ui/components/databases/view-settings', () => ({
+  ViewSettings: () => null,
+}));
+vi.mock('@colanode/ui/components/databases/galleries/gallery-settings', () => ({
+  GallerySettings: () => null,
+}));
+vi.mock('@colanode/ui/components/databases/view-fullscreen-button', () => ({
+  ViewFullscreenButton: () => null,
+}));
+
+const id = (index: number) => 'row-' + String(index).padStart(2, '0');
+
+const setup = ({
+  view: attributes = {},
+  database: access = {},
+}: {
+  view?: Partial<LocalDatabaseViewNode>;
+  database?: Partial<ComponentProps<typeof DatabaseContext.Provider>['value']>;
+} = {}) => {
+  const rows = Array.from(
+    { length: TOTAL },
+    (_, index) =>
+      ({
+        id: id(index),
+        type: 'record',
+        databaseId: 'db',
+        name: 'Name ' + id(index),
+        fields: {},
+      }) as LocalRecordNode
+  );
+  const nodes = createCollection(
+    localOnlyCollectionOptions<LocalNode>({
+      getKey: (node) => node.id,
+      defaultIndexType: BasicIndex,
+      autoIndex: 'eager',
+      initialData: [
+        ...rows,
+        {
+          id: 'view',
+          type: 'database_view',
+          parentId: 'db',
+          name: 'Imported view 1',
+          layout: 'table',
+          index: 'a0',
+          manualSort: true,
+          manualRowOrder: CHOSEN,
+          recordIds: CHOSEN,
+          ...attributes,
+        } as LocalDatabaseViewNode,
+      ],
+    })
+  );
+  // A name search is answered by the local worker.
+  const executeQuery = vi.fn(async (input: RankedRecordsQueryInput) =>
+    rows
+      .filter((row) => row.name.includes(input.keyword ?? ''))
+      .slice(0, input.limit)
+  );
+  vi.stubGlobal('colanode', { executeQuery });
+  vi.stubGlobal('eventBus', { subscribe: vi.fn(), unsubscribe: vi.fn() });
+
+  const readView = () => nodes.get('view') as LocalDatabaseViewNode;
+  const workspace = {
+    userId: 'user',
+    groupRoles: {},
+    collections: { nodes },
+  } as unknown as ComponentProps<typeof WorkspaceContext.Provider>['value'];
+  const database = {
+    id: 'db',
+    rootId: 'root',
+    role: 'editor',
+    fields: [],
+    canEdit: true,
+    canCreateRecord: true,
+    isLocked: false,
+    ...access,
+  } as unknown as ComponentProps<typeof DatabaseContext.Provider>['value'];
+  const tree = () => (
+    <QueryClientProvider client={new QueryClient()}>
+      <DndProvider backend={HTML5Backend}>
+        <WorkspaceContext.Provider value={workspace}>
+          <DatabaseContext.Provider value={database}>
+            <View view={readView()} />
+          </DatabaseContext.Provider>
+        </WorkspaceContext.Provider>
+      </DndProvider>
+    </QueryClientProvider>
+  );
+  const screenTree = render(tree());
+  const subscription = nodes.subscribeChanges(() =>
+    screenTree.rerender(tree())
+  );
+  return {
+    nodes,
+    readView,
+    executeQuery,
+    stop: () => subscription.unsubscribe(),
+  };
+};
+
+const shownRows = () =>
+  screen.queryAllByTestId('row').map((row) => row.textContent);
+const open = (name: RegExp) =>
+  fireEvent.click(screen.getByRole('button', { name }));
+const openTab = (name: RegExp) =>
+  fireEvent.mouseDown(screen.getByRole('tab', { name }), { button: 0 });
+const listed = () =>
+  within(screen.getByRole('tabpanel'))
+    .queryAllByRole('listitem')
+    .map((row) => row.querySelector('span')?.textContent);
+
+beforeEach(() => {
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      thresholds = [0];
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  );
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  );
+});
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+it('keeps a stored view without the new setting valid and narrowed', () => {
+  const stored = {
+    type: 'database_view',
+    parentId: 'db',
+    name: 'Imported view 1',
+    layout: 'table',
+    index: 'a0',
+    recordIds: CHOSEN,
+  };
+  expect(databaseViewAttributesSchema.parse(stored)).toEqual(stored);
+  expect(
+    databaseViewAttributesSchema.parse({ ...stored, recordIdsEnabled: false })
+  ).toEqual({ ...stored, recordIdsEnabled: false });
+});
+
+it('turns the selection off and on again without losing the chosen rows', async () => {
+  const { readView } = setup();
+  await waitFor(() => expect(shownRows()).toEqual(CHOSEN));
+
+  open(/Only chosen rows \(2\)/);
+  fireEvent.click(screen.getByRole('checkbox', { name: /only chosen rows/i }));
+
+  // The saved order comes first and everything else follows it, still one
+  // ordinary page at a time.
+  await waitFor(() => expect(shownRows()).toHaveLength(25));
+  expect(shownRows().slice(0, 4)).toEqual([...CHOSEN, 'row-00', 'row-01']);
+  expect(readView()).toMatchObject({
+    recordIds: CHOSEN,
+    recordIdsEnabled: false,
+  });
+  expect(screen.getByText('Chosen rows: off (2)')).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole('checkbox', { name: /only chosen rows/i }));
+  await waitFor(() => expect(shownRows()).toEqual(CHOSEN));
+  expect(readView().recordIds).toEqual(CHOSEN);
+});
+
+it.each(['table', 'list', 'gallery'] as const)(
+  'applies the selection to the %s layout only while it is on',
+  async (layout) => {
+    setup({ view: { layout } });
+    await waitFor(() => expect(shownRows().sort()).toEqual([...CHOSEN].sort()));
+    cleanup();
+    setup({ view: { layout, recordIdsEnabled: false } });
+    await waitFor(() => expect(shownRows()).toHaveLength(25));
+  }
+);
+
+it('lists the hidden rows a page at a time and moves rows in and out', async () => {
+  const { readView } = setup();
+  await waitFor(() => expect(shownRows()).toEqual(CHOSEN));
+  open(/Only chosen rows/);
+  await waitFor(() => expect(listed()).toHaveLength(2));
+
+  openTab(/Hidden rows/);
+  await waitFor(() => expect(listed()).toHaveLength(25));
+  expect(listed()).not.toContain('Name row-05');
+  open(/Load more rows/);
+  await waitFor(() => expect(listed()).toHaveLength(50));
+
+  open(/Add Name row-00/);
+  await waitFor(() => expect(shownRows()).toEqual([...CHOSEN, 'row-00']));
+  expect(listed()).not.toContain('Name row-00');
+
+  openTab(/Chosen \(3\)/);
+  await waitFor(() => expect(listed()).toHaveLength(3));
+  open(/Remove Name row-40/);
+  await waitFor(() => expect(shownRows()).toEqual(['row-05', 'row-00']));
+  expect(readView().recordIds).toEqual(['row-05', 'row-00']);
+});
+
+it('finds a hidden row by name without searching the table itself', async () => {
+  const { executeQuery } = setup();
+  open(/Only chosen rows/);
+  openTab(/Hidden rows/);
+  fireEvent.change(screen.getByLabelText('Search rows by name'), {
+    target: { value: 'row-33' },
+  });
+  await waitFor(() => expect(listed()).toEqual(['Name row-33']));
+  expect(executeQuery.mock.calls.at(-1)?.[0]).toMatchObject({
+    keyword: 'row-33',
+    limit: 26,
+  });
+  expect(shownRows()).toEqual(CHOSEN);
+});
+
+it('says when a chosen row no longer exists', async () => {
+  setup({ view: { recordIds: [...CHOSEN, 'deleted-row'] } });
+  open(/Only chosen rows \(3\)/);
+  expect(
+    await screen.findByText(/1 chosen row is not available/)
+  ).toBeInTheDocument();
+});
+
+it.each([
+  ['a reader', { canEdit: false }],
+  ['a locked database', { isLocked: true }],
+])('shows but does not change the selection for %s', async (_, access) => {
+  const { readView } = setup({ database: access });
+  open(/Only chosen rows \(2\)/);
+  const toggle = screen.getByRole('checkbox', { name: /only chosen rows/i });
+  expect(toggle).toBeDisabled();
+  await waitFor(() => expect(listed()).toHaveLength(2));
+  expect(screen.queryByRole('button', { name: /^Remove/ })).toBeNull();
+  openTab(/Hidden rows/);
+  await waitFor(() => expect(listed()).toHaveLength(25));
+  expect(screen.queryByRole('button', { name: /^Add Name / })).toBeNull();
+  expect(readView().recordIdsEnabled).toBeUndefined();
+});
+
+it.each([
+  { enabled: undefined, added: true },
+  { enabled: false, added: false },
+])(
+  'adds a new row to the selection only while it is on ($enabled)',
+  async ({ enabled, added }) => {
+    const { nodes, readView } = setup({ view: { recordIdsEnabled: enabled } });
+    const before = new Set(nodes.keys());
+    (
+      seen.view as ComponentProps<typeof DatabaseViewContext.Provider>['value']
+    ).createRecord();
+    const created = [...nodes.keys()].find((key) => !before.has(key));
+    expect(created).toBeDefined();
+    expect(readView().recordIds).toEqual(added ? [...CHOSEN, created] : CHOSEN);
+  }
+);
+
+it('shows nothing for an ordinary view or to a guest of a shared page', () => {
+  setup({ view: { recordIds: undefined } });
+  expect(screen.queryByText(/chosen rows/i)).toBeNull();
+  cleanup();
+  setup({ database: { shared: true, canEdit: false } });
+  expect(screen.queryByText(/chosen rows/i)).toBeNull();
+});
