@@ -170,6 +170,7 @@ async function main() {
   // shut out with it. This keeps every other check, insists nothing the
   // import made has gone, and reports what has moved on or been added.
   const inUseFlag = '--destination-in-use';
+  const editedBodiesFlag = '--allow-edited-bodies';
   // Reading the archive is the long part of a plan, and a plan is what
   // says which pages and rows Notion still has to answer for. Asking
   // while the archive is still open spares a second reading of it.
@@ -223,7 +224,11 @@ async function main() {
         flags.length === 1 &&
         flags[0] === '--dry-run'
       ) &&
-      !(action === 'verify' && flags.length === 1 && flags[0] === inUseFlag) &&
+      !(
+        action === 'verify' &&
+        flags.length === 1 &&
+        [inUseFlag, editedBodiesFlag].includes(flags[0]!)
+      ) &&
       !(
         action === 'plan' &&
         new Set(flags).size === flags.length &&
@@ -244,7 +249,7 @@ async function main() {
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--reuse-zip-checks[=parts|all]] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--destination-in-use] [--dry-run] [--approve=SHA256]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--reuse-zip-checks[=parts|all]] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--allow-edited-bodies|--destination-in-use] [--dry-run] [--approve=SHA256]'
     );
   }
 
@@ -580,6 +585,8 @@ async function main() {
       verification?: Awaited<ReturnType<typeof verifyPlan>>
     ) => {
       const skippedChecks = unverifiedZipChecks(db);
+      const destinationVerification =
+        verification && verificationReport(verification);
       return writeMigrationReport(output, {
         // A report that names no skipped check was written from a plan that
         // made every one of them itself.
@@ -590,13 +597,14 @@ async function main() {
         phase,
         status:
           phase === 'verify'
-            ? verificationReport(verification ?? {}).status
+            ? (destinationVerification?.status ?? 'verified')
             : plan.blockedDocuments || skippedChecks
               ? 'blocked'
               : 'planned',
         mode: 'zip',
-        ...(verification && {
-          bodyVerification: verificationReport(verification).bodyVerification,
+        ...(destinationVerification && {
+          bodyVerification: destinationVerification.bodyVerification,
+          hierarchyVerification: destinationVerification.hierarchyVerification,
         }),
         runner: 'bulk',
         source: { sha256 },
@@ -621,7 +629,7 @@ async function main() {
         },
         differences: [
           ...planDifferences(plan),
-          ...(verification ? verificationReport(verification).differences : []),
+          ...(destinationVerification?.differences ?? []),
           ...(skippedChecks
             ? [
                 {
@@ -851,6 +859,7 @@ async function main() {
           client,
           target,
           summary!.rootId,
+          flags.includes(editedBodiesFlag) || flags.includes(inUseFlag),
           flags.includes(inUseFlag)
         )
       );

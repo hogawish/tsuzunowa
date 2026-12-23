@@ -521,10 +521,13 @@ nodes added since in `addedNodes`, in the checkpoint/output instead of ending
 the run. The common
 `migration-report.verify.json` also records `bodyVerification` and one
 `body-comparison-mismatch` difference per page, plus one
-`destination-node-added` per added node; its status is `incomplete`
-when any body differs. This explicitly does not prove that changed bodies
+`destination-node-added` per added node and `hierarchyVerification`; its
+status is `incomplete` whenever a body differs or an added node is found.
+Existing `--allow-edited-bodies` runs keep strict hierarchy verification.
+This explicitly does not prove that changed bodies
 retain all source text. Missing or invalid bodies still fail, even with the
-flag; a valid empty body is a reportable edit. Use a
+flag; a valid empty body is a reportable edit. Imported nodes found under
+the wrong parent also fail. Use a
 Tsuzunowa API built from this branch, an
 account that can edit the imported database, and a read-only
 Notion integration connected to the original database. Use the same ZIP run

@@ -1148,6 +1148,9 @@ export function verificationReport(result: {
     bodyVerification: {
       mode: result.editedBodies ? 'allow-edited' : 'strict',
       mismatches: editedBodies,
+    },
+    hierarchyVerification: {
+      mode: result.addedNodes ? 'allow-added' : 'strict',
       addedNodes,
     },
     differences: [
@@ -1161,7 +1164,7 @@ export function verificationReport(result: {
         code: 'destination-node-added',
         destination: { id },
         message:
-          'The destination holds a node the import did not create; it was added after the import.',
+          'The destination holds a child not present in the saved import plan.',
       })),
     ],
   };
@@ -1180,7 +1183,8 @@ export async function verifyPlan(
   // first -- adding the saved views -- is shut out for good. Here that drift
   // is listed instead of ending the run. Nothing the import made may be gone,
   // and every other check still has to pass.
-  destinationInUse = false
+  allowEditedBodies = false,
+  allowAddedNodes = false
 ) {
   assert(progress(db).complete, 'Finish apply before verification.');
   const counts = {
@@ -1188,13 +1192,14 @@ export async function verifyPlan(
     databases: 0,
     records: 0,
     attachments: 0,
-    ...(destinationInUse
-      ? { editedBodies: [] as string[], addedNodes: [] as string[] }
-      : {}),
+    ...(allowEditedBodies ? { editedBodies: [] as string[] } : {}),
+    ...(allowAddedNodes ? { addedNodes: [] as string[] } : {}),
   };
   const children = db.prepare(
     "SELECT id FROM nodes WHERE parent_id=? AND json_extract(attrs,'$.type') IN ('page','database','record')"
   );
+  const plannedNode = db.prepare('SELECT 1 FROM nodes WHERE id=?');
+  const addedNodes = new Set<string>();
   const ownFiles = db.prepare('SELECT id FROM files WHERE owner=?');
 
   const parent = await client.snapshot(target.parentId);
@@ -1277,7 +1282,16 @@ export async function verifyPlan(
       // it is counted so the growth is on the record.
       const missing = [...planned].filter((id) => !actual.has(id));
       assert.deepEqual(missing, [], 'Hierarchy mismatch: ' + row.path);
-      for (const id of actual) if (!planned.has(id)) counts.addedNodes.push(id);
+      for (const id of actual) {
+        if (planned.has(id)) continue;
+        // An imported node in the wrong parent is not a new child.
+        assert(
+          !plannedNode.get(id) && !addedNodes.has(id),
+          'Hierarchy mismatch: ' + row.path
+        );
+        addedNodes.add(id);
+        counts.addedNodes.push(id);
+      }
     } else {
       assert.deepEqual(actual, planned, 'Hierarchy mismatch: ' + row.path);
     }

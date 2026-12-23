@@ -213,7 +213,7 @@ test('a copied plan binds to two destinations once, preserving text and external
           true
         );
         assert.deepEqual(tolerant.editedBodies, [a.path]);
-        assert.deepEqual(tolerant.addedNodes, []);
+        assert.equal(tolerant.addedNodes, undefined);
         assert.ok(tolerant.pages > 0);
 
         // Someone types a row the import never made. Strict verification must
@@ -221,12 +221,24 @@ test('a copied plan binds to two destinations once, preserving text and external
         // did make is still required: take one away and even the tolerant run
         // has to fail.
         const typed = '01mae6x0tfkbcjvn1e9ktjkn0jrc';
+        const importedDb = (
+          db.prepare('SELECT * FROM nodes').all() as PlannedNode[]
+        ).find((item) => attributes(item).type === 'database')!;
+        assert(importedDb);
         documents.set(a.id, {
           getObject: () => edited,
         } as unknown as NonNullable<ReturnType<typeof documents.get>>);
-        nodes.set(typed, { type: 'record', parentId: a.id, name: 'typed' });
+        nodes.set(typed, {
+          type: 'record',
+          parentId: importedDb.id,
+          name: 'typed',
+        });
         await assert.rejects(
           () => verifyPlan(db, client, target, row('#root').id),
+          /Hierarchy mismatch/
+        );
+        await assert.rejects(
+          () => verifyPlan(db, client, target, row('#root').id, true),
           /Hierarchy mismatch/
         );
         const grown = await verifyPlan(
@@ -234,9 +246,25 @@ test('a copied plan binds to two destinations once, preserving text and external
           client,
           target,
           row('#root').id,
+          true,
           true
         );
         assert.deepEqual(grown.addedNodes, [typed]);
+        assert.deepEqual(grown.editedBodies, []);
+        const grownReport = verificationReport(grown);
+        assert.equal(grownReport.status, 'incomplete');
+        assert.deepEqual(grownReport.hierarchyVerification, {
+          mode: 'allow-added',
+          addedNodes: [typed],
+        });
+        assert.deepEqual(grownReport.differences, [
+          {
+            code: 'destination-node-added',
+            destination: { id: typed },
+            message:
+              'The destination holds a child not present in the saved import plan.',
+          },
+        ]);
         nodes.delete(typed);
 
         // A child the import made going missing still fails, tolerant or not.
@@ -248,7 +276,25 @@ test('a copied plan binds to two destinations once, preserving text and external
           ) as PageExportSnapshot;
         };
         await assert.rejects(
-          () => verifyPlan(db, client, target, row('#root').id, true),
+          () => verifyPlan(db, client, target, row('#root').id, true, true),
+          /Hierarchy mismatch/
+        );
+        // A planned child on the wrong parent cannot be classified as added,
+        // even if the expected parent still returns it in another snapshot.
+        client.snapshot = async (id: string, offset?: number) => {
+          const snapshot = await strictSnapshot(id, offset);
+          return id === a.id
+            ? {
+                ...snapshot,
+                children: [
+                  ...snapshot.children,
+                  { id: b.id, name: 'B', kind: 'page' },
+                ],
+              }
+            : snapshot;
+        };
+        await assert.rejects(
+          () => verifyPlan(db, client, target, row('#root').id, true, true),
           /Hierarchy mismatch/
         );
         client.snapshot = strictSnapshot;
@@ -276,6 +322,8 @@ test('a copied plan binds to two destinations once, preserving text and external
         assert.deepEqual(reported.bodyVerification.mismatches, [a.path]);
         assert.equal(reported.differenceCounts['body-comparison-mismatch'], 1);
         assert.equal(reported.differences[0].source.path, a.path);
+        assert.equal(reported.hierarchyVerification.mode, 'strict');
+        assert.deepEqual(reported.hierarchyVerification.addedNodes, []);
         for (const invalid of [
           null,
           undefined,
@@ -284,6 +332,10 @@ test('a copied plan binds to two destinations once, preserving text and external
           documents.set(a.id, { getObject: () => invalid } as unknown as YDoc);
           await assert.rejects(
             () => verifyPlan(db, client, target, row('#root').id, true),
+            /Missing or invalid destination body/
+          );
+          await assert.rejects(
+            () => verifyPlan(db, client, target, row('#root').id, true, true),
             /Missing or invalid destination body/
           );
         }
@@ -313,6 +365,10 @@ test('a copied plan binds to two destinations once, preserving text and external
             () => verifyPlan(db, client, target, row('#root').id, true),
             reason
           );
+          await assert.rejects(
+            () => verifyPlan(db, client, target, row('#root').id, true, true),
+            reason
+          );
         }
         client.snapshot = originalSnapshot;
         const allRows = db
@@ -338,6 +394,12 @@ test('a copied plan binds to two destinations once, preserving text and external
               ? /Database field mismatch/
               : /Record values differ/
           );
+          await assert.rejects(
+            () => verifyPlan(db, client, target, row('#root').id, true, true),
+            kind === 'database'
+              ? /Database field mismatch/
+              : /Record values differ/
+          );
         }
         client.snapshot = originalSnapshot;
         // A verified upload's bytes still have to match, even in tolerant mode.
@@ -352,6 +414,10 @@ test('a copied plan binds to two destinations once, preserving text and external
         client.download = async () => new Response('wrong bytes').body;
         await assert.rejects(
           () => verifyPlan(db, client, target, row('#root').id, true),
+          /Attachment SHA-256 mismatch/
+        );
+        await assert.rejects(
+          () => verifyPlan(db, client, target, row('#root').id, true, true),
           /Attachment SHA-256 mismatch/
         );
         db.prepare('DELETE FROM files WHERE id=?').run('test-file');
