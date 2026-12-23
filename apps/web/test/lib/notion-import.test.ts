@@ -1263,3 +1263,25 @@ it('leaves out the icons Notion draws beside property names, people and page lin
   expect(plan.attachments).toEqual([]);
   expect(plan.images).toEqual([]);
 });
+
+it('retains content images with icon classes outside export decoration contexts', () => {
+  const plan = previewNotionZip(
+    archive({
+      'Page.html':
+        '<div class="page-body"><figure class="image"><img class="icon" src="Page/content.png"/></figure><p><img class="icon" src="Page/standalone.png"/></p><div class="icon"><img src="Page/other.png"/></div></div>',
+      'Page/content.png': 'content',
+      'Page/standalone.png': 'standalone',
+      'Page/other.png': 'other',
+    })
+  );
+  expect(plan.attachments.map((x) => x.path).sort()).toEqual([
+    'Page/content.png',
+    'Page/other.png',
+    'Page/standalone.png',
+  ]);
+  const body = JSON.stringify(
+    plan.items.find((x) => x.path === 'Page.html')!.body
+  );
+  for (const name of ['content.png', 'standalone.png', 'other.png'])
+    expect(body).toContain(name);
+});

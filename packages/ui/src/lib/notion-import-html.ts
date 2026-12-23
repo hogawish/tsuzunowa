@@ -122,13 +122,22 @@ const safeLink = (value: string) =>
  * and on the span around it for a property's glyph. Content images carry no
  * class at all.
  */
-const decoration = 'img.icon,.icon img';
+const decoration =
+  '.property-icon img,.user img.icon,a[href] > img.icon,.bookmark img.icon';
+const isDecoration = (node: Element) => {
+  const figure = node.closest('figure');
+  // A dedicated content image is retained even if it happens to carry an
+  // icon class. Only recognized surrounding export chrome is discarded.
+  if (figure && !figure.matches('.bookmark') && !node.closest('table'))
+    return false;
+  return node.matches(decoration);
+};
 const media = 'img,video,audio,object,embed';
 const mediaSources = 'img,video,audio,source,object,embed';
 /** Media that stands for itself, with Notion's own chrome left out. */
 const contentMedia = (node: Element | DocumentFragment, selector = media) =>
   Array.from(node.querySelectorAll(selector)).filter(
-    (child) => !child.matches(decoration)
+    (child) => !isDecoration(child)
   );
 
 export class NotionNestingError extends Error {
@@ -663,7 +672,7 @@ export function readNotionBlocks({
       // Notion's own chrome. The thing it decorates is imported from what it
       // is, so the glyph itself is dropped rather than kept as a file nobody
       // asked for or, where the export does not carry it, as a bare URL.
-      if (node.matches(decoration)) return [];
+      if (isDecoration(node)) return [];
       if (node.matches(media)) {
         const source =
           node.getAttribute('src') ??

@@ -1162,7 +1162,18 @@ export function linkedDatabaseOwner<
     // whose database is a CSV. The link names no row, so it is not evidence
     // that this row belongs to another database: reading it as a conflict
     // refuses the whole table over rows that were only left untitled.
-    if (table.ownerId && linkId === table.ownerId && !(path && items.has(path)))
+    if (
+      !explicit &&
+      declared?.kind === 'database' &&
+      table.ownerId &&
+      notionId(stem(declared.path).replace(/_all$/i, '')) === table.ownerId &&
+      linkId === table.ownerId &&
+      byId === undefined &&
+      !references?.has(row) &&
+      (!row.values[titleColumn]?.trim() ||
+        /^(?:untitled|無題)$/i.test(row.values[titleColumn]!.trim())) &&
+      !(path && items.has(path))
+    )
       continue;
     if (row.notionId && linkId && row.notionId !== linkId) {
       if (
