@@ -525,7 +525,7 @@ async function planWithDocument(
     }
   };
   const childPaths = new Map<string, string[]>();
-  const explicitAttachments = new Set<string>();
+  const explicitAttachments = new Set<string>(sourceUnion?.attachments);
   const oversizedPaths = new Set<string>();
 
   const nestingFailures = new Map<
@@ -1751,11 +1751,13 @@ async function planWithDocument(
         const alias = sourceUnion.aliases.get(path);
         const held = sourceUnion.held.has(path);
         const identified = !!alias || held || representatives.has(path);
-        const kind = /\.csv$/i.test(path)
-          ? 'csv'
-          : /\.(html?|md)$/i.test(path)
-            ? 'document'
-            : 'file';
+        const kind = sourceUnion.attachments.has(path)
+          ? 'file'
+          : /\.csv$/i.test(path)
+            ? 'csv'
+            : /\.(html?|md)$/i.test(path)
+              ? 'document'
+              : 'file';
         insertSource.run(
           path,
           origin.source,

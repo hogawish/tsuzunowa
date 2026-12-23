@@ -16,7 +16,7 @@ test('canonical identity and matching evidence merge once, independent of input 
   const forward = unifyNotionSources(copies),
     reverse = unifyNotionSources([...copies].reverse());
   assert.deepEqual(forward, reverse);
-  assert.deepEqual([...forward.aliases], [['b/Page.html', 'a/Page.html']]);
+  assert.deepEqual([...forward.aliases], [['a/Page.html', 'b/Page.html']]);
   assert.deepEqual(forward.conflicts, []);
   assert.deepEqual(
     unifyNotionSources([

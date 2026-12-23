@@ -162,6 +162,12 @@ from different exports cannot replace one another. Duplicate document bodies
 are compared after parsing, including properties and referenced media hashes;
 CSV snapshots must have equivalent parsed values. This is conservative:
 different formatting, row order or unresolved references can require review.
+Within each ZIP, a visible-view `X.csv` takes precedence over its `X_all.csv`
+sibling as in a single-ZIP run; only that selected representation is compared
+with other sources. A duplicate document's attachments retain their file
+classification even when that document is an excluded alias. The canonical
+copy prefers confirmed parent/row-owner evidence over a standalone copy, so
+folder relationships do not depend on which ZIP hash sorts first.
 
 Use `plan --harvest` with your read-only `NOTION_TOKEN` to recover parents
 across independently exported roots. It asks about apparent roots in every

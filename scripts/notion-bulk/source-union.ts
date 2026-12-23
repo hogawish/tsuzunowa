@@ -31,6 +31,7 @@ const hash = (value: unknown) =>
 const sourceId = (path: string) => notionId(stem(path).replace(/_all$/i, ''));
 
 export type SourceUnion = {
+  attachments: Set<string>;
   aliases: Map<string, string>;
   held: Set<string>;
   conflicts: SourceConflict[];
@@ -82,9 +83,22 @@ export async function buildSourceUnion(
       });
     }
     const groups = new Map<string, string[]>();
+    // Match the legacy selection inside each source before comparing sources.
+    // A local visible-view CSV wins over its technical _all sibling.
+    const shadowed = new Map<string, string>();
+    for (const [path] of archive) {
+      if (!/_all\.csv$/i.test(path) || attachments.has(path)) continue;
+      const main = path.replace(/_all\.csv$/i, '.csv');
+      if (
+        archive.has(main) &&
+        !attachments.has(main) &&
+        sameArchiveSource(archive, path, main)
+      )
+        shadowed.set(path, main);
+    }
     const knownParents = new Map<string, { id: string; database: boolean }>();
     for (const [path] of archive) {
-      if (attachments.has(path)) continue;
+      if (attachments.has(path) || shadowed.has(path)) continue;
       const format = /\.csv$/i.test(path)
         ? 'csv'
         : /\.(html?|md)$/i.test(path)
@@ -135,7 +149,7 @@ export async function buildSourceUnion(
     const declaredOwners = new Map<string, Set<string>>();
     for (const [path, entry] of archive) {
       const owner =
-        /\.csv$/i.test(path) && !attachments.has(path)
+        /\.csv$/i.test(path) && !attachments.has(path) && !shadowed.has(path)
           ? sourceId(path)
           : undefined;
       if (!owner) continue;
@@ -271,9 +285,14 @@ export async function buildSourceUnion(
       }
     }
     const decision = unifyNotionSources(candidates);
+    for (const [path, main] of shadowed) {
+      if (decision.held.has(main)) decision.held.add(path);
+      else decision.aliases.set(path, decision.aliases.get(main) ?? main);
+    }
     const heldIds = new Set(decision.conflicts.map(({ id }) => id));
     return {
       ...decision,
+      attachments,
       roots: [...roots]
         .filter(([id]) => !heldIds.has(id))
         .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
