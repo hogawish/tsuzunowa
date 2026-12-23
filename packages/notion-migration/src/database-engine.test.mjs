@@ -4,7 +4,8 @@ import { generateNKeysBetween } from 'fractional-indexing';
 
 import { createDatabaseConverter } from './database-engine.mjs';
 
-const { convertExistingView } = createDatabaseConverter(generateNKeysBetween);
+const { convertExistingView, convertTypedField } =
+  createDatabaseConverter(generateNKeysBetween);
 const properties = {
   title: { id: 'title', name: 'Name', type: 'title' },
   tags: { id: 'tags', name: 'Tags', type: 'multi_select' },
@@ -346,6 +347,80 @@ test('sorts and columns this converter cannot keep do not hold a view back', () 
   assert(result.details.every(({ approximate }) => approximate === true));
 });
 
+const emptyText = {
+  id: 'new-companion',
+  name: 'Stage (Notion)',
+  type: 'text',
+  index: 'a1',
+};
+
+test('builds the separate companion definition with the supplied new identity and source options', () => {
+  const next = convertTypedField(boardProperties.stage, emptyText);
+  assert.equal(next.type, 'select');
+  // This is a new-field template, not the original imported text field.
+  assert.equal(next.id, emptyText.id);
+  assert.equal(next.name, emptyText.name);
+  assert.equal(next.index, emptyText.index);
+  const options = Object.values(next.options);
+  assert.deepEqual(
+    options.map(({ name }) => name),
+    ['To do']
+  );
+  // Running it twice has to name the option the same way, or a second pass
+  // would write a different database than the first.
+  assert.deepEqual(convertTypedField(boardProperties.stage, emptyText), next);
+});
+
+test('a column that is not text, or has no counterpart here, is left alone', () => {
+  assert.equal(
+    convertTypedField(boardProperties.stage, { ...emptyText, type: 'select' }),
+    null
+  );
+  // rich_text is already text, and a formula has nothing to become.
+  assert.equal(
+    convertTypedField({ id: 'p', name: 'Stage', type: 'rich_text' }, emptyText),
+    null
+  );
+  assert.equal(
+    convertTypedField({ id: 'p', name: 'Stage', type: 'formula' }, emptyText),
+    null
+  );
+  // The title is the record's own name, not a column that can be retyped.
+  assert.equal(convertTypedField(boardProperties.title, emptyText), null);
+});
+
+test('a board grouped by a person keeps its columns', () => {
+  const grouped = (fields) =>
+    convertExistingView(
+      'db-1',
+      {
+        id: 'board-3',
+        type: 'board',
+        name: 'By owner',
+        configuration: { group_by: { property_id: 'owner' } },
+      },
+      boardProperties,
+      fields
+    );
+  // The app groups a board by a collaborator column, so a Notion board
+  // grouped by a person has a counterpart here and stays a board.
+  const withPerson = grouped({
+    ...boardFields,
+    owner: { id: 'owner-field', name: 'Owner', type: 'collaborator' },
+  });
+  assert.equal(withPerson.settings.layout, 'board');
+  assert.equal(withPerson.settings.groupBy, 'owner-field');
+  assert.equal(
+    withPerson.details.some(({ code }) => code === 'view-group'),
+    false
+  );
+  // Without that column there is nothing to draw the columns from, and the
+  // view still has to show every record, so it reads as a table.
+  const without = grouped(boardFields);
+  assert.equal(without.settings.layout, 'table');
+  assert.ok(without.details.some(({ code }) => code === 'view-group'));
+});
+
 // Notion's builder lets an OR mix fields and operators freely. A saved view
 // here holds one level of grouping, so an OR whose every branch converts is
 // kept as that group rather than thrown away.
@@ -397,7 +472,12 @@ test('an OR group and its branches each carry an id of their own', () => {
     filter: { and: [{ or: [stageIs, stageEmpty] }] },
     configuration: { group_by: { property_id: 'stage' } },
   };
-  const result = convertExistingView('db-1', source, doneProperties, doneFields);
+  const result = convertExistingView(
+    'db-1',
+    source,
+    doneProperties,
+    doneFields
+  );
   const [id, group] = Object.entries(result.settings?.filters ?? {})[0] ?? [];
   assert.equal(group?.id, id);
   // Both branches read the same field, so positional ids keep them apart.
@@ -426,4 +506,25 @@ test('an OR of one branch is kept, not dropped as unreadable', () => {
   assert.equal(filters.length, 1);
   assert.equal(filters[0]?.operator, 'or');
   assert.equal(filters[0]?.filters?.[0]?.fieldId, 'done-field');
+});
+
+test('an explicitly unbound source never borrows a same-name native column after a conflict', () => {
+  const native = {
+    ...boardFields,
+    owner: { id: 'local-person', name: 'Owner', type: 'collaborator' },
+  };
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'conflicting-board',
+      name: 'Owner board',
+      type: 'board',
+      configuration: { group_by: { property_id: 'owner' } },
+    },
+    boardProperties,
+    native,
+    { owner: '' }
+  );
+  assert.equal(result.settings.layout, 'table');
+  assert(result.details.some(({ code }) => code === 'view-group'));
 });

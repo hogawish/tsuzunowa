@@ -58,6 +58,10 @@ export type EnrichmentDatabase = {
   id: string;
   parentId: string;
   fields: Extract<NodeAttributes, { type: 'database' }>['fields'];
+  // Field IDs at least one record carries a value for. A field outside this
+  // list is empty, and may still be given the type Notion says it has.
+  usedFields?: string[];
+  supportsTextCompanions?: boolean;
   views: {
     id: string;
     attributes: Extract<NodeAttributes, { type: 'database_view' }>;
@@ -355,9 +359,13 @@ class Client {
     return true;
   }
 
-  enrichmentDatabase(id: string) {
+  enrichmentDatabase(id: string, includeUsage = false) {
     return this.json<EnrichmentDatabase>(
-      this.base + '/notion-enrichment/' + id
+      this.base +
+        '/notion-enrichment/' +
+        id +
+        '?includeUsage=' +
+        String(includeUsage)
     );
   }
 

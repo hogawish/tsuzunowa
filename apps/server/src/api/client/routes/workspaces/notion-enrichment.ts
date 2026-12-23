@@ -7,11 +7,17 @@ import { z } from 'zod/v4';
 import {
   ApiErrorCode,
   UserStatus,
+  fieldAttributesSchema,
   generateFractionalIndex,
   getNodeModel,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { fetchNodeTree, mapNode, updateNode } from '@colanode/server/lib/nodes';
+import {
+  addNotionTypedCopy,
+  enrichmentRecordScope,
+} from '@colanode/server/lib/notion-enrichment-typed-copy';
+import { NotionRepairError } from '@colanode/server/lib/notion-repair-context';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 import { editableRecord } from './records';
@@ -26,6 +32,21 @@ const conflict = {
   code: ApiErrorCode.BadRequest,
   message: 'Destination changed or is already in use.',
 };
+
+// Field IDs that at least one record in this database carries a value for.
+async function fieldsInUse(workspaceId: string, databaseId: string) {
+  const { rows } = await sql<{ key: string }>`
+    SELECT DISTINCT key
+    FROM nodes,
+      LATERAL jsonb_object_keys(
+        COALESCE(attributes -> 'fields', '{}'::jsonb)
+      ) AS key
+    WHERE workspace_id = ${workspaceId}
+      AND type = 'record'
+      AND ${enrichmentRecordScope(databaseId)}
+  `.execute(database);
+  return rows.map((row) => row.key);
+}
 
 export async function editableDatabase(
   workspace: WorkspaceContext,
@@ -59,7 +80,14 @@ export const notionEnrichmentRoutes: FastifyPluginCallbackZod = (
 
   instance.get(
     '/:databaseId',
-    { schema: { params } },
+    {
+      schema: {
+        params,
+        querystring: z.object({
+          includeUsage: z.enum(['true', 'false']).optional(),
+        }),
+      },
+    },
     async (request, reply) => {
       const {
         workspace,
@@ -78,6 +106,10 @@ export const notionEnrichmentRoutes: FastifyPluginCallbackZod = (
         id: node.id,
         parentId: node.parentId,
         fields: node.fields,
+        ...(request.query.includeUsage !== 'false' && {
+          usedFields: await fieldsInUse(workspace.id, databaseId),
+        }),
+        supportsTextCompanions: true,
         views,
       };
     }
@@ -177,6 +209,50 @@ export const notionEnrichmentRoutes: FastifyPluginCallbackZod = (
       });
       if (saved || unchanged) return reply.code(204).send();
       return reply.code(409).send(conflict);
+    }
+  );
+
+  // Preserve the ZIP text column and add a separate typed definition.
+  instance.put(
+    '/:databaseId/fields/:fieldId/typed-copy',
+    {
+      schema: {
+        params: params.extend({ fieldId: id }),
+        body: z.object({
+          sourceName: z.string().min(1).max(250),
+          sourceField: fieldAttributesSchema,
+          field: fieldAttributesSchema,
+        }),
+      },
+    },
+    async (request, reply) => {
+      const {
+        workspace,
+        params: { databaseId, fieldId },
+        body,
+      } = request;
+      if (body.field.id !== fieldId) return reply.code(409).send(conflict);
+      try {
+        await addNotionTypedCopy(
+          workspace.id,
+          request.account,
+          databaseId,
+          body.sourceName,
+          body.sourceField,
+          body.field
+        );
+        return reply.code(204).send();
+      } catch (error) {
+        if (error instanceof NotionRepairError)
+          return reply
+            .code(error.status)
+            .send(
+              error.status === 403
+                ? { ...unavailable, code: ApiErrorCode.Forbidden }
+                : conflict
+            );
+        throw error;
+      }
     }
   );
 

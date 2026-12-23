@@ -550,6 +550,47 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
 node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts enrich /absolute/private/location/run.json
 ```
 
+When a uniquely matched ZIP text column has no stored values, CLI enrichment
+can add a separate typed column with the original Notion property name. It
+renames the old column to `<name>(文字列変換)` while retaining its field ID,
+type, position and all values, including an empty original column. For example,
+`Stage` becomes the Select column and `Stage(文字列変換)` remains text.
+Rename and creation commit together; text is never copied or reinterpreted.
+Delayed offline text writes remain visible under the preserved field ID.
+
+The checkpoint's original field ID, a current full field snapshot and current
+permissions must agree. A matching preserved suffix is accepted on rerun;
+arbitrary renames, occupied suffixes, existing native names or changed companion
+definitions are held and reported. New saved views explicitly bind Board,
+AND/OR filters, sorts and visible properties to the new field ID. Existing view
+definitions retain their old field IDs and are not patched or overwritten.
+A conflicting source is explicitly unbound instead of borrowing another native
+column with the same name. Stable companion IDs prevent duplicates on rerun.
+
+People follows the same naming rule when the ZIP has an identified text column.
+Its original text may contain values; a separate Collaborator column uses the
+original property name and the existing unique-member assignment rules. Existing
+People-column conflicts are held. General nonempty, ambiguous or unverified
+text columns are skipped; this does not add relation inference or conversion of
+arbitrary text values. Reports include `field-type-original-text-preserved`,
+`people-original-text-preserved`, `field-type-kept-text` and conflict reasons.
+`typedFieldsAdded`/`typedFieldsWouldAdd` count non-People companions;
+`fieldsAdded`/`wouldAdd` include all new columns, and
+`textFieldsRenamed`/`textFieldsWouldRename` count preserved-column renames.
+Older APIs without `supportsTextCompanions` skip the atomic rename/add step with
+`companion-endpoint-unavailable`, retaining existing enrichment operations
+that do not require it. Browser supplementation retains its existing naming
+behavior; this CLI change does not rename browser-created columns.
+
+The CLI requests record-usage metadata once per database and opts out during
+field/view read-back. The endpoint keeps usage enabled by default for older
+callers; `includeUsage=false` returns fields, views and capabilities without
+that query. Migration 57 adds a partial index for records whose parent and
+`databaseId` differ, so the conservative check can include malformed records
+without scanning every record in the Workspace. Normal records use the
+existing parent index. Building this index scans `nodes` and can block writes
+during the transactional migration; allow an upgrade window for a large server.
+
 The API reads only the selected database's metadata, rows and saved views,
 plus user details for People values where needed. The ZIP's Notion row IDs
 anchor assignments to existing records. People are matched to a unique active

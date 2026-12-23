@@ -10,6 +10,7 @@ import {
   type NodeAttributes,
   type Mutation,
   type DatabaseViewAttributes,
+  type FieldAttributes,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 
@@ -24,6 +25,7 @@ import {
 import { enrichDatabase } from './enrich';
 import { buildPlan } from './plan';
 import type { EnrichmentDatabase, RecordMetadata } from './transfer';
+import { stableId } from '../../.claude/notion-connected-migration/database.mjs';
 import { createNotionApi } from '../../.claude/notion-connected-migration/notion-api.mjs';
 
 const parent = 'Parent 11111111111111111111111111111111';
@@ -83,12 +85,7 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         zipPath,
         dir,
         { maxEntries: 50, maxExpandedBytes: 1e6 },
-        (archive) =>
-          buildPlan(
-            checkpoint,
-            archive,
-            'Test'
-          )
+        (archive) => buildPlan(checkpoint, archive, 'Test')
       );
       assert.equal(planned.records, 1);
       const node = (path: string) =>
@@ -124,10 +121,23 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
       ).getObject();
       assert.match(JSON.stringify(savedBody), /Keep the original row body/);
 
+      const emptyColumn: FieldAttributes = {
+        id: 'stage-field',
+        name: 'Stage',
+        type: 'text',
+        index: 'a8',
+      };
       const destination: EnrichmentDatabase = {
         id: databaseRow.id,
         parentId: db.parentId,
-        fields: structuredClone(db.fields),
+        fields: {
+          ...structuredClone(db.fields),
+          // A column every ZIP row left empty: the import had no value to
+          // read a type from, so it wrote text.
+          [emptyColumn.id]: structuredClone(emptyColumn),
+        },
+        usedFields: Object.keys(record.fields),
+        supportsTextCompanions: true,
         views: [
           {
             id: 'initial-table',
@@ -147,6 +157,13 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         name: record.name,
         fields: structuredClone(record.fields),
       };
+      checkpoint.prepare('UPDATE nodes SET attrs=? WHERE id=?').run(
+        JSON.stringify({
+          ...db,
+          fields: structuredClone(destination.fields),
+        }),
+        databaseRow.id
+      );
       let writes = 0;
       let loseViewReply = true;
       const client = {
@@ -165,7 +182,22 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
           assert.equal(id, databaseRow.id);
           const fieldId = path.split('/').at(-1)!;
           writes++;
-          if (path.startsWith('/fields/')) {
+          if (path.endsWith('/typed-copy')) {
+            const { sourceField, field, sourceName } = payload as {
+              sourceName: string;
+              sourceField: FieldAttributes;
+              field: FieldAttributes;
+            };
+            assert.deepEqual(destination.fields[sourceField.id], sourceField);
+            if (field.type !== 'collaborator')
+              assert(!Object.hasOwn(storedRecord.fields, sourceField.id));
+            assert(!destination.fields[field.id]);
+            destination.fields[sourceField.id] = {
+              ...sourceField,
+              name: sourceName + '(文字列変換)',
+            };
+            destination.fields[field.id] = field;
+          } else if (path.startsWith('/fields/')) {
             assert(!destination.fields[fieldId]);
             const { name } = payload as { name: string };
             destination.fields[fieldId] = {
@@ -214,6 +246,12 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         },
         Owner: { id: 'owner', name: 'Owner', type: 'people' },
         Notes: { id: 'notes', name: 'Notes', type: 'rich_text' },
+        Stage: {
+          id: 'stage',
+          name: 'Stage',
+          type: 'select',
+          select: { options: [{ id: 'source-todo', name: 'To do' }] },
+        },
       };
       const notion = createNotionApi('fixture', {
         request: async (input: string, init: RequestInit) => {
@@ -278,12 +316,20 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
             name: type,
             parent: { database_id: dbId },
             data_source_id: sourceId,
-            filter: { property: 'tags', multi_select: { contains: 'A' } },
+            filter:
+              type === 'board'
+                ? {
+                    or: [
+                      { property: 'tags', multi_select: { contains: 'A' } },
+                      { property: 'stage', select: { is_empty: true } },
+                    ],
+                  }
+                : { property: 'tags', multi_select: { contains: 'A' } },
             sorts: [{ property: 'title', direction: 'ascending' }],
             configuration: {
               properties: [{ property_id: 'tags', visible: true }],
               ...(type === 'board' && {
-                group_by: { property_id: 'tags', type: 'multi_select' },
+                group_by: { property_id: 'stage', type: 'select' },
               }),
             },
           });
@@ -302,7 +348,9 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         notion
       );
       assert.equal(writes, 0);
-      assert.equal(dryRun.wouldAdd, 5);
+      assert.equal(dryRun.wouldAdd, 6);
+      assert.equal(dryRun.typedFieldsWouldAdd, 1);
+      assert.equal(dryRun.textFieldsWouldRename, 2);
       await assert.rejects(
         enrichDatabase(checkpoint, client, target, config, dir, false, notion),
         /lost view response/
@@ -316,6 +364,17 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         false,
         notion
       );
+      // A delayed old-client write must remain visible on the original field.
+      storedRecord.fields[emptyColumn.id] = {
+        type: 'text',
+        value: 'late offline text',
+      };
+      destination.usedFields!.push(emptyColumn.id);
+      const localView = destination.views.find(
+        ({ attributes }) => attributes.layout === 'board'
+      )!;
+      localView.attributes.name = 'Local edited board';
+      const localViewSnapshot = structuredClone(localView);
       const recordedWrites = writes;
       const replay = await enrichDatabase(
         checkpoint,
@@ -327,6 +386,10 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         notion
       );
       assert.equal(writes, recordedWrites);
+      assert.deepEqual(
+        destination.views.find(({ id }) => id === localView.id),
+        localViewSnapshot
+      );
       assert.deepEqual(
         [replay.fieldsAdded, replay.assignmentsAdded, replay.viewsAdded],
         [0, 0, 0]
@@ -350,7 +413,49 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         ]),
         [['name', 'asc']]
       );
-      assert.equal(board.groupBy, labels.id);
+      // The board groups by a column the ZIP could only guess at. Once the
+      // field carries Notion's type, the board has columns to draw and stays
+      // a board instead of falling back to a table.
+      const typedId = stableId(
+        'fd',
+        databaseRow.id,
+        'notion-typed-copy',
+        'stage'
+      );
+      assert.equal(board.groupBy, typedId);
+      const group = Object.values(board.filters ?? {})[0];
+      assert(group?.type === 'group' && group.operator === 'or');
+      assert(group.filters.some((filter) => filter.fieldId === typedId));
+      assert.deepEqual(destination.fields[emptyColumn.id], {
+        ...emptyColumn,
+        name: 'Stage(文字列変換)',
+      });
+      assert.deepEqual(storedRecord.fields[emptyColumn.id], {
+        type: 'text',
+        value: 'late offline text',
+      });
+      assert.equal(storedRecord.fields[typedId], undefined);
+      assert.deepEqual(destination.views[0], {
+        id: 'initial-table',
+        attributes: {
+          type: 'database_view',
+          layout: 'table',
+          parentId: databaseRow.id,
+          name: 'Imported table',
+          index: 'a0',
+        },
+      });
+      const stage = destination.fields[typedId]!;
+      assert.equal(stage.type, 'select');
+      assert.equal(stage.name, emptyColumn.name);
+      assert.deepEqual(
+        Object.values(stage.type === 'select' ? (stage.options ?? {}) : {}).map(
+          ({ name }) => name
+        ),
+        ['To do']
+      );
+      // The column that already holds text keeps its type, and says so.
+      assert.equal(destination.fields[labels.id]?.type, 'multi_select');
       assert.deepEqual(
         Object.values(table.filters ?? {}).map((filter) =>
           filter.type === 'field' ? filter.value : undefined
@@ -368,7 +473,14 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
       const people = Object.values(destination.fields).find(
         ({ type }) => type === 'collaborator'
       )!;
-      assert.equal(people.name, 'Owner (Notion People)');
+      assert.equal(people.name, 'Owner');
+      const originalOwner = Object.values(db.fields).find(
+        ({ name }) => name === 'Owner'
+      )!;
+      assert.deepEqual(destination.fields[originalOwner.id], {
+        ...originalOwner,
+        name: 'Owner(文字列変換)',
+      });
       assert.deepEqual(storedRecord.fields[people.id], {
         type: 'string_array',
         value: [member],
@@ -390,6 +502,10 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
       const report = JSON.parse(reportText);
       assert.equal(report.status, 'verified');
       assert.deepEqual(report.differenceCounts, {
+        'field-type-original-text-preserved': 1,
+        'people-original-text-preserved': 1,
+        'field-type-kept-text': 1,
+        'view-destination-conflict': 1,
         'people-email-unavailable': 1,
         'people-email-unmatched': 1,
         'view-presentation': 1,
@@ -432,6 +548,7 @@ test('an inline database is enriched through the ID the plan kept', async () => 
           id: 'databaseid',
           parentId: 'parentid',
           fields: {},
+          usedFields: [],
           views: [],
           records: new Map<string, RecordMetadata>(),
         }),
@@ -472,5 +589,179 @@ test('an inline database is enriched through the ID the plan kept', async () => 
     });
   } finally {
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('typed companions skip nonempty, ambiguous, unverified and conflicting destinations without copying text', async (t) => {
+  for (const mode of [
+    'nonempty',
+    'ambiguous',
+    'unverified',
+    'unsupported-server',
+    'name-conflict',
+    'changed-companion',
+    'suffix-collision',
+    'renamed-original',
+    'people-native-conflict',
+    'people-suffix-conflict',
+    'people-edited-companion',
+    'late-write',
+  ] as const) {
+    await t.test(mode, async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'tsuzunowa-companion-'));
+      try {
+        await withCheckpoint(dir, async (checkpoint) => {
+          const databaseId = 'databaseid';
+          const original: FieldAttributes = {
+            id: 'old-text',
+            name: 'Stage',
+            type: 'text',
+            index: 'a0',
+          };
+          const fields: EnrichmentDatabase['fields'] = {
+            [original.id]: original,
+          };
+          const people = mode.startsWith('people-');
+          const typedId = stableId(
+            'fd',
+            databaseId,
+            people ? 'notion-people' : 'notion-typed-copy',
+            'stage'
+          );
+          if (mode === 'ambiguous') fields.other = { ...original, id: 'other' };
+          if (mode === 'name-conflict')
+            fields.other = {
+              ...original,
+              id: 'other',
+              name: 'Stage',
+              type: 'number',
+            };
+          if (mode === 'changed-companion')
+            fields[typedId] = {
+              id: typedId,
+              name: 'Local edit',
+              type: 'number',
+              index: 'a1',
+            };
+          if (mode === 'suffix-collision' || mode === 'people-suffix-conflict')
+            fields.other = {
+              ...original,
+              id: 'other',
+              name: 'Stage(文字列変換)',
+            };
+          if (mode === 'people-native-conflict')
+            fields.other = {
+              id: 'other',
+              name: 'Stage',
+              index: 'a1',
+              type: 'collaborator',
+            };
+          if (mode === 'people-edited-companion')
+            fields[typedId] = {
+              id: typedId,
+              name: 'Stage (Notion People)',
+              index: 'a1',
+              type: 'collaborator',
+            };
+          if (mode === 'renamed-original')
+            fields[original.id] = { ...original, name: 'Local edit' };
+          checkpoint
+            .prepare(
+              'INSERT INTO nodes(id,path,parent_id,attrs,created) VALUES (?,?,?,?,1)'
+            )
+            .run(
+              databaseId,
+              dbPath + '.csv',
+              'parentid',
+              JSON.stringify({
+                type: 'database',
+                name: 'Tasks',
+                parentId: 'parentid',
+                fields:
+                  mode === 'ambiguous' ? fields : { [original.id]: original },
+                nameField: { name: 'Name' },
+              })
+            );
+          putMeta(checkpoint, 'verification', { records: 0 });
+          let rowText = mode === 'nonempty' ? 'keep existing text' : '';
+          let calls = 0;
+          const before = structuredClone(fields);
+          const client = {
+            enrichmentDatabase: async () => ({
+              id: databaseId,
+              parentId: 'parentid',
+              fields: structuredClone(fields),
+              supportsTextCompanions: mode !== 'unsupported-server',
+              usedFields:
+                mode === 'unverified'
+                  ? undefined
+                  : rowText
+                    ? [original.id]
+                    : [],
+              views: [],
+            }),
+            putEnrichment: async (_id: string, path: string) => {
+              calls++;
+              assert.equal(mode, 'late-write');
+              assert(path.endsWith('/typed-copy'));
+              rowText = 'late text before companion commit';
+              return false;
+            },
+          } as unknown as Parameters<typeof enrichDatabase>[1];
+          const notion = createNotionApi('fixture', {
+            request: async (input: RequestInfo | URL) => {
+              const path = new URL(String(input)).pathname.replace('/v1', '');
+              if (path === '/data_sources/' + sourceId)
+                return Response.json({
+                  object: 'data_source',
+                  id: sourceId,
+                  parent: { database_id: dbId },
+                  properties: {
+                    Stage: {
+                      id: 'stage',
+                      name: 'Stage',
+                      type: people ? 'people' : 'select',
+                      select: { options: [{ id: 'done', name: 'Done' }] },
+                    },
+                  },
+                });
+              if (path === '/views') return Response.json(list([]));
+              throw Error('unexpected source read ' + path);
+            },
+          });
+          const counts = await enrichDatabase(
+            checkpoint,
+            client,
+            target,
+            { databaseId, dataSourceId: sourceId },
+            dir,
+            false,
+            notion
+          );
+          assert.equal(counts.fieldsAdded, 0);
+          assert.equal(calls, mode === 'late-write' ? 1 : 0);
+          assert.deepEqual(fields, before);
+          if (mode === 'late-write' || mode === 'nonempty')
+            assert(rowText.length > 0);
+          const report = JSON.parse(
+            await readFile(join(dir, 'migration-report.enrich.json'), 'utf8')
+          );
+          const code = people
+            ? 'people-field-conflict'
+            : mode === 'unsupported-server'
+              ? 'companion-endpoint-unavailable'
+              : mode === 'nonempty'
+                ? 'field-type-kept-text'
+                : mode === 'unverified'
+                  ? 'field-type-unverified'
+                  : mode === 'ambiguous'
+                    ? 'field-type-ambiguous'
+                    : 'field-type-conflict';
+          assert.equal(report.differenceCounts[code], 1);
+        });
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
   }
 });

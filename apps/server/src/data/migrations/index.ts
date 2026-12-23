@@ -56,6 +56,7 @@ import { createNotionSync } from './00053-create-notion-sync';
 import { alterDevicesVersionColumn } from './00054-alter-devices-version-column';
 import { createServerAppearance } from './00055-create-server-appearance';
 import { indexSourceBindings } from './00056-index-source-bindings';
+import { indexRecordDatabaseMismatches } from './00057-index-record-database-mismatches';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -119,4 +120,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00054_alter_devices_version_column': alterDevicesVersionColumn,
   '00055_create_server_appearance': createServerAppearance,
   '00056_index_source_bindings': indexSourceBindings,
+  '00057_index_record_database_mismatches': indexRecordDatabaseMismatches,
 };

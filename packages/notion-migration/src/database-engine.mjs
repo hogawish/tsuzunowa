@@ -24,6 +24,9 @@ export function createDatabaseConverter(generateNKeysBetween) {
       phone_number: 'phone',
     })
   );
+  // A resolved People field can also group a board. Notion's original author
+  // is not the Tsuzunowa importer, so computed author fields stay unbound.
+  const boardGroupFields = ['select', 'multi_select', 'collaborator'];
   const colours = new Map(
     Object.entries({
       default: 'gray',
@@ -412,7 +415,7 @@ export function createDatabaseConverter(generateNKeysBetween) {
     const group = configuration.group_by;
     if (group || layout === 'board') {
       const field = fields.get(group?.property_id);
-      if (layout === 'board' && ['select', 'multi_select'].includes(field?.type)) {
+      if (layout === 'board' && boardGroupFields.includes(field?.type)) {
         attributes.groupBy = field.id;
         if (group.type === 'status' && group.group_by === 'group')
           note(
@@ -517,6 +520,40 @@ export function createDatabaseConverter(generateNKeysBetween) {
     return attributes;
   }
 
+  // Build a separate typed companion definition. The caller supplies its new
+  // ID, name and position; the original field and record values stay intact.
+  function convertTypedField(property, existing) {
+    assert(
+      existing &&
+        typeof existing.id === 'string' &&
+        typeof existing.name === 'string' &&
+        typeof existing.index === 'string',
+      'Invalid destination field'
+    );
+    const type = fieldTypes.get(property?.type);
+    if (!type || type === 'name' || type === 'text') return null;
+    if (existing.type !== 'text') return null;
+    const next = {
+      id: existing.id,
+      type,
+      name: existing.name,
+      index: existing.index,
+    };
+    if (['select', 'multi_select'].includes(type)) {
+      const options = property[property.type]?.options ?? [];
+      const optionOrder = orderedKeys(options);
+      next.options = orderedObject(
+        options.map((option, order) => ({
+          id: stableId('so', existing.id, option.id),
+          name: option.name,
+          index: optionOrder[order],
+          color: colours.get(option.color) ?? 'gray',
+        }))
+      );
+    }
+    return next;
+  }
+
   // A ZIP import already has field and option IDs. Bind compatible Notion
   // properties to those IDs before reusing the saved-view converter.
   function convertExistingView(
@@ -532,8 +569,10 @@ export function createDatabaseConverter(generateNKeysBetween) {
       const type =
         source.type === 'people' ? 'collaborator' : fieldTypes.get(source.type);
       const explicit = bindings[source.id];
-      const matches = explicit
-        ? [destinationFields[explicit]].filter((entry) => entry?.type === type)
+      const matches = Object.hasOwn(bindings, source.id)
+        ? (explicit ? [destinationFields[explicit]] : []).filter(
+            (entry) => entry?.type === type
+          )
         : type === 'name'
           ? [{ id: 'name', type }]
           : Object.values(destinationFields).filter(
@@ -701,5 +740,10 @@ export function createDatabaseConverter(generateNKeysBetween) {
     };
   }
 
-  return { stableId, convertExistingView, convertDatabase };
+  return {
+    stableId,
+    convertExistingView,
+    convertDatabase,
+    convertTypedField,
+  };
 }

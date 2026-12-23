@@ -90,6 +90,19 @@ test('config discovery works before login on direct and prefixed servers', async
               workspace + '/page-shares/' + target.parentId + '/export?offset=5'
             )
               return Response.json({ kind: 'page' });
+            if (path.startsWith(workspace + '/notion-enrichment/databaseid?')) {
+              assert(
+                ['true', 'false'].includes(
+                  input.searchParams.get('includeUsage') ?? ''
+                )
+              );
+              return Response.json({
+                id: 'databaseid',
+                ...(input.searchParams.get('includeUsage') === 'true' && {
+                  usedFields: ['original'],
+                }),
+              });
+            }
             assert.equal(path, base + '/auth/logout');
             assert.equal(options.method, 'DELETE');
             return new Response(null, { status: 204 });
@@ -100,6 +113,14 @@ test('config discovery works before login on direct and prefixed servers', async
             (await client.snapshot(target.parentId, 5)).kind,
             'page'
           );
+          assert.deepEqual(
+            (await client.enrichmentDatabase('databaseid', true)).usedFields,
+            ['original']
+          );
+          assert.equal(
+            (await client.enrichmentDatabase('databaseid')).usedFields,
+            undefined
+          );
         });
         assert.deepEqual(seen, [
           '/config',
@@ -108,6 +129,8 @@ test('config discovery works before login on direct and prefixed servers', async
           workspace + '/',
           workspace + '/page-shares/' + target.parentId,
           workspace + '/page-shares/' + target.parentId + '/export?offset=5',
+          workspace + '/notion-enrichment/databaseid?includeUsage=true',
+          workspace + '/notion-enrichment/databaseid?includeUsage=false',
           base + '/auth/logout',
         ]);
       }

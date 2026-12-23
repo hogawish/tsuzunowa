@@ -2,20 +2,15 @@ import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 
-import {
-  generateFractionalIndex,
-  type DatabaseViewAttributes,
-  type Mutation,
-} from '@colanode/core';
 import { z } from 'zod/v4';
 
 import {
-  convertExistingView,
-  stableId,
-} from '../../.claude/notion-connected-migration/database.mjs';
-import { createNotionApi } from '../../.claude/notion-connected-migration/notion-api.mjs';
-import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
-import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
+  generateFractionalIndex,
+  type DatabaseViewAttributes,
+  type FieldAttributes,
+  type Mutation,
+} from '@colanode/core';
+
 import { attributes, meta, type PlannedNode } from './checkpoint';
 import {
   creation,
@@ -23,6 +18,14 @@ import {
   type EnrichmentDatabase,
   type RecordMetadata,
 } from './transfer';
+import {
+  convertExistingView,
+  convertTypedField,
+  stableId,
+} from '../../.claude/notion-connected-migration/database.mjs';
+import { createNotionApi } from '../../.claude/notion-connected-migration/notion-api.mjs';
+import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
+import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
 
 export const enrichmentSchema = z.strictObject({
   databaseId: z.string().regex(/^[a-z0-9]{28}$/),
@@ -34,7 +37,10 @@ export const enrichmentSchema = z.strictObject({
 
 type Enrichment = z.infer<typeof enrichmentSchema>;
 type EnrichmentClient = {
-  enrichmentDatabase(id: string): Promise<EnrichmentDatabase>;
+  enrichmentDatabase(
+    id: string,
+    includeUsage?: boolean
+  ): Promise<EnrichmentDatabase>;
   enrichmentMembers(
     id: string,
     emails: string[]
@@ -106,11 +112,13 @@ export async function enrichDatabase(
     'The Notion data source does not own the ZIP database.'
   );
 
-  const targetDb = await client.enrichmentDatabase(databaseId);
+  const targetDb = await client.enrichmentDatabase(databaseId, true);
   assert(
     targetDb.id === databaseId && targetDb.parentId === imported.parent_id,
     'The destination database moved since the ZIP import.'
   );
+  const importedDatabase = attributes(imported);
+  assert(importedDatabase.type === 'database');
   let views = targetDb.views;
   const virtualFields = { ...targetDb.fields };
   const properties = Object.values(source.properties ?? {}) as SourceProperty[];
@@ -127,64 +135,179 @@ export async function enrichDatabase(
   const differences: Difference[] = [];
   const counts = {
     fieldsAdded: 0,
+    typedFieldsAdded: 0,
     assignmentsAdded: 0,
     viewsAdded: 0,
     unchanged: 0,
     wouldAdd: 0,
+    typedFieldsWouldAdd: 0,
+    textFieldsRenamed: 0,
+    textFieldsWouldRename: 0,
     records: 0,
   };
   const bindings = new Map<string, { id: string; name: string }>();
+  const viewBindings: Record<string, string> = {};
   let completed = false;
   try {
-    for (const property of properties.filter(({ type }) => type === 'people')) {
-      const fieldId = stableId('fd', databaseId, 'notion-people', property.id);
-      const existing = virtualFields[fieldId];
-      const name = Object.values(virtualFields).some(
-        (field) => field.id !== fieldId && field.name === property.name
-      )
-        ? property.name + ' (Notion People)'
-        : property.name;
-      const difference = {
-        code: 'people-field-conflict',
-        setting: property.name,
+    // The checkpoint proves the original field ID; a name alone cannot prove
+    // that a renamed column still belongs to the import. IDs and values stay
+    // unchanged. Rename and companion creation commit atomically on the server.
+    const used = Array.isArray(targetDb.usedFields)
+      ? new Set(targetDb.usedFields)
+      : null;
+    const companion = async (property: SourceProperty, people: boolean) => {
+      const code = people ? 'people-field-conflict' : 'field-type-conflict';
+      const note = (reason: string, original?: FieldAttributes) =>
+        differences.push({
+          code: reason,
+          setting: property.name,
+          ...(original && { destination: { id: original.id } }),
+        });
+      const fail = (reason: string, original?: FieldAttributes) => {
+        viewBindings[property.id] = ''; // Explicitly unbound; never borrow a colliding native field.
+        note(reason, original);
+        return null;
       };
       if (
+        properties.filter(
+          (item) => item.id === property.id || item.name === property.name
+        ).length !== 1
+      ) {
+        return fail(people ? code : 'field-type-ambiguous');
+      }
+      const planned = Object.values(importedDatabase.fields).filter(
+        (field) => field.name === property.name
+      );
+      if (planned.length > 1) {
+        return fail(people ? code : 'field-type-ambiguous');
+      }
+      const before = planned[0];
+      if (before && before.type !== 'text') {
+        if (people) return fail(code);
+        return null;
+      }
+      const original = before ? virtualFields[before.id] : undefined;
+      const preservedName = property.name + '(文字列変換)';
+      if (
+        before &&
+        (!original ||
+          original.type !== 'text' ||
+          ![property.name, preservedName].includes(original.name))
+      ) {
+        return fail(code, original);
+      }
+      if (!people && !original) return null;
+      const fieldId = stableId(
+        'fd',
+        databaseId,
+        people ? 'notion-people' : 'notion-typed-copy',
+        property.id
+      );
+      const existing = virtualFields[fieldId];
+      const last =
+        Object.values(virtualFields)
+          .map(({ index }) => index)
+          .sort()
+          .at(-1) ?? null;
+      const template = {
+        id: fieldId,
+        name: property.name,
+        index: existing?.index ?? generateFractionalIndex(last, null),
+      };
+      const next: FieldAttributes | null = people
+        ? { ...template, type: 'collaborator' }
+        : convertTypedField(property, { ...template, type: 'text' });
+      if (!next) return null;
+      if (
         (existing &&
-          (existing.type !== 'collaborator' || existing.name !== name)) ||
+          (!isDeepStrictEqual(existing, next) ||
+            (original && original.name !== preservedName))) ||
         Object.values(virtualFields).some(
-          (field) => field.id !== fieldId && field.name === name
+          (field) =>
+            (field.id !== fieldId &&
+              field.id !== original?.id &&
+              field.name === property.name) ||
+            (field.id !== original?.id && field.name === preservedName)
         )
       ) {
-        differences.push(difference);
-        continue;
+        return fail(code, original);
       }
+      if (
+        !existing &&
+        !people &&
+        (!used || used.has(original!.id) || used.has(fieldId))
+      ) {
+        return fail(
+          used ? 'field-type-kept-text' : 'field-type-unverified',
+          original
+        );
+      }
+      const renamed = original && { ...original, name: preservedName };
       if (!existing) {
-        if (!dryRun) {
-          if (
-            !(await client.putEnrichment(databaseId, '/fields/' + fieldId, {
-              name,
-            }))
-          ) {
-            differences.push(difference);
-            continue;
+        if (original && targetDb.supportsTextCompanions !== true)
+          return fail('companion-endpoint-unavailable', original);
+        if (dryRun) {
+          counts.wouldAdd++;
+          if (!people) counts.typedFieldsWouldAdd++;
+          if (original && original.name !== preservedName)
+            counts.textFieldsWouldRename++;
+        } else {
+          const saved = original
+            ? await client.putEnrichment(
+                databaseId,
+                '/fields/' + fieldId + '/typed-copy',
+                {
+                  sourceName: property.name,
+                  sourceField: original,
+                  field: next,
+                }
+              )
+            : await client.putEnrichment(databaseId, '/fields/' + fieldId, {
+                name: property.name,
+              });
+          if (!saved) {
+            return fail(code, original);
           }
-          const saved = (await client.enrichmentDatabase(databaseId)).fields[
-            fieldId
-          ];
+          const readBack = await client.enrichmentDatabase(databaseId);
+          const savedField = readBack.fields[fieldId];
           assert(
-            saved?.type === 'collaborator' && saved.name === name,
-            'People field read-back differs'
+            savedField &&
+              (original
+                ? isDeepStrictEqual(savedField, next)
+                : savedField.type === next.type &&
+                  savedField.name === next.name) &&
+              (!original ||
+                isDeepStrictEqual(readBack.fields[original.id], renamed)),
+            'Companion field read-back differs'
           );
+          // The existing standalone People route chooses its own position.
+          next.index = savedField.index;
           counts.fieldsAdded++;
-        } else counts.wouldAdd++;
-        virtualFields[fieldId] = {
-          id: fieldId,
-          name,
-          type: 'collaborator',
-          index: 'a0',
-        };
+          if (!people) counts.typedFieldsAdded++;
+          if (original && original.name !== preservedName)
+            counts.textFieldsRenamed++;
+        }
       }
-      bindings.set(property.id, { id: fieldId, name: property.name });
+      virtualFields[fieldId] = next;
+      if (original && renamed) {
+        virtualFields[original.id] = renamed;
+        note(
+          people
+            ? 'people-original-text-preserved'
+            : 'field-type-original-text-preserved',
+          original
+        );
+        if (!people && used?.has(original.id))
+          note('field-type-kept-text', original);
+      }
+      viewBindings[property.id] = fieldId;
+      return { id: fieldId, name: property.name };
+    };
+    for (const property of properties.filter(({ type }) => type !== 'people'))
+      await companion(property, false);
+    for (const property of properties.filter(({ type }) => type === 'people')) {
+      const field = await companion(property, true);
+      if (field) bindings.set(property.id, field);
     }
 
     if (bindings.size) {
@@ -416,7 +539,8 @@ export async function enrichDatabase(
           databaseId,
           { ...view, id },
           source.properties,
-          virtualFields
+          virtualFields,
+          viewBindings
         );
         differences.push(
           ...details.map((detail: Difference) => ({
