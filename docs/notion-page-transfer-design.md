@@ -21,6 +21,8 @@ views, child references and local decoration remain intact.
 
 Per-pair status is `unbased`, `same`, `local-change`, `notion-change`, `conflict`
 or `unavailable`, using the last explicitly accepted values on both sides.
+An unchanged baseline whose two sides differ stays `accepted-difference`;
+`same` means the current comparable content actually agrees.
 Unpaired content remains visible. Compare and accepting an initial baseline
 write auxiliary comparison state only, never either page's content. A user may
 choose either direction and may enter replacement text. Custom text is shown
