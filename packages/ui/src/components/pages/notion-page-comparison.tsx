@@ -19,15 +19,17 @@ export type PickRegion = {
 };
 const labels = { local: 'Tsuzunowa', notion: 'Notion' };
 const sides = ['local', 'notion'] as const;
-const statuses: Record<NotionPagePairStatus | 'accepted-difference', string> = {
-  unbased: 'No baseline',
-  same: 'Compared text matches',
-  'accepted-difference': 'Different texts · unchanged since baseline',
-  'local-change': 'Changed in Tsuzunowa',
-  'notion-change': 'Changed in Notion',
-  conflict: 'Conflict · both changed',
-  unavailable: 'Unavailable',
-};
+const statuses: Record<NotionPagePairStatus | 'unchanged-difference', string> =
+  {
+    unbased: 'Different texts',
+    same: 'Compared text matches',
+    'accepted-difference': 'Different texts · unchanged since baseline',
+    'unchanged-difference': 'Different texts · unchanged since last comparison',
+    'local-change': 'Changed in Tsuzunowa',
+    'notion-change': 'Changed in Notion',
+    conflict: 'Conflict · both changed',
+    unavailable: 'Unavailable',
+  };
 export function Differences({ items }: { items: NotionPageDifference[] }) {
   if (!items.length) return null;
   return (
@@ -63,7 +65,11 @@ export const Comparison = memo(function Comparison({
   canEdit: boolean;
   canPush: boolean;
 }) {
-  const { page } = data;
+  const page: NotionPageComparison['page'] & {
+    reference?: { kind: 'last-comparison'; at: string };
+  } = data.page;
+  const previous = page.reference?.at;
+  const hasReference = page.reference?.kind === 'last-comparison';
   const grid = useRef<HTMLDivElement>(null);
   const [current, setCurrent] = useState(-1);
   const counters = {
@@ -124,6 +130,25 @@ export const Comparison = memo(function Comparison({
           ...data.notion.differences,
         ]}
       />
+      <div className="mb-2 text-xs text-muted-foreground">
+        {hasReference ? (
+          <>
+            Changes since last comparison
+            {previous && Number.isFinite(Date.parse(previous)) && (
+              <>
+                {' '}
+                ·{' '}
+                <time dateTime={previous}>
+                  {new Date(previous).toLocaleString()}
+                </time>
+              </>
+            )}
+          </>
+        ) : (
+          'First comparison'
+        )}{' '}
+        · Comparison does not imply approval or synchronization.
+      </div>
       <div className="sticky top-0 z-10 border-y bg-background">
         <div className="flex flex-wrap items-center justify-between gap-1 py-1 text-xs">
           <span role="status">

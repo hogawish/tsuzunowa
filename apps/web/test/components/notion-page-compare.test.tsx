@@ -83,6 +83,7 @@ const session = {
   page: {
     rows: [row],
     status: 'conflict',
+    reference: { kind: 'last-comparison', at: '2026-12-01T15:30:00.000Z' },
     similarity: 89,
     scope: 'Page text',
     localCharacters: 20,
@@ -263,6 +264,39 @@ it('distinguishes text changes within styled runs, preserving surrogate pairs', 
       (n) => n.textContent
     )
   ).toEqual(['💡', '📌']);
+});
+it.each(['local-change', 'notion-change', 'conflict', 'unchanged-difference'])(
+  'dates %s from the last observation without implying consent',
+  async (status) => {
+    const { api } = setup();
+    api.compare.mockResolvedValue({
+      ...session,
+      page: { ...session.page, status },
+    });
+    await compare();
+    const note = screen.getByText(/Changes since last comparison/);
+    expect(note.querySelector('time')?.dateTime).toBe(
+      session.page.reference.at
+    );
+    expect(note.textContent).toContain(
+      'does not imply approval or synchronization'
+    );
+    if (status === 'unchanged-difference')
+      expect(
+        screen.getByText('Different texts · unchanged since last comparison')
+      ).toBeTruthy();
+    expect(screen.queryByText(/First comparison/)).toBeNull();
+  }
+);
+it('identifies a first comparison without a saved observation', async () => {
+  const { api } = setup();
+  api.compare.mockResolvedValue({
+    ...session,
+    page: { ...session.page, status: 'unbased', reference: undefined },
+  });
+  await compare();
+  expect(screen.getByText(/First comparison/)).toBeTruthy();
+  expect(screen.queryByText(/baseline|since last comparison/i)).toBeNull();
 });
 it('blocks stale local state before any write', async () => {
   const { api } = setup();
