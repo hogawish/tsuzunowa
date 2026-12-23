@@ -5,7 +5,7 @@ import { lstat, mkdir, rename, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { Transform, type Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
 
@@ -243,7 +243,10 @@ export async function withArchive<T>(
   input: string | FingerprintedZip | PendingZip,
   workDirectory: string,
   limits: { maxEntries: number; maxExpandedBytes: number },
-  run: (files: ReadonlyMap<string, ArchiveFile>) => Promise<T>,
+  run: (
+    files: ReadonlyMap<string, ArchiveFile>,
+    usage: { entries: number; expandedBytes: number }
+  ) => Promise<T>,
   cache?: ZipCache,
   timing?: ArchiveTiming
 ): Promise<T> {
@@ -342,6 +345,24 @@ export async function withArchive<T>(
       files.set(name, {
         size: entry.uncompressedSize,
         stream: () => zip.openReadStreamPromise(entry),
+        // Multi-source inventory must release one ZIP before indexing the next.
+        // Reopen only while consuming an entry; bytes are never buffered here.
+        reopen: async () =>
+          Readable.from(
+            (async function* () {
+              const reader = await yauzl.openPromise(file, {
+                autoClose: false,
+                strictFileNames: true,
+              });
+              try {
+                const stream = await reader.openReadStreamPromise(entry);
+                for await (const chunk of stream) yield chunk;
+              } finally {
+                await closeArchive(reader);
+              }
+            })(),
+            { objectMode: false }
+          ),
       });
     }
   }
@@ -360,24 +381,29 @@ export async function withArchive<T>(
         ms: performance.now() - openingStarted,
         entries: files.size,
       };
-    return await run(files);
+    return await run(files, { entries: count, expandedBytes: expanded });
   } finally {
     // Release all archive descriptors, including cached parts on Windows.
-    await Promise.all(
-      archives.map(
-        (zip) =>
-          new Promise<void>((resolve, reject) => {
-            const events = zip as Zip & NodeJS.EventEmitter;
-            events.once('close', resolve);
-            events.once('error', reject);
-            zip.close();
-          })
-      )
-    );
+    await Promise.all(archives.map(closeArchive));
   }
 }
 
-export type ArchiveFile = { size: number; stream(): Promise<Readable> };
+function closeArchive(zip: Zip) {
+  return new Promise<void>((resolve, reject) => {
+    const events = zip as Zip & NodeJS.EventEmitter;
+    events.once('close', resolve);
+    events.once('error', reject);
+    zip.close();
+  });
+}
+
+export type ArchiveFile = {
+  size: number;
+  stream(): Promise<Readable>;
+  /** Safe to consume after the inventory callback has closed its ZIP. */
+  reopen?(): Promise<Readable>;
+  origin?: { source: string; path: string };
+};
 
 export async function documentText(file: ArchiveFile) {
   if (file.size > 16 * MiB)

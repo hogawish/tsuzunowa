@@ -370,7 +370,8 @@ type FolderIndex<T extends Item> = {
 
 export function folderIndex<T extends Item>(
   items: ReadonlyMap<string, T>,
-  csvTables: readonly CsvTable<T>[]
+  csvTables: readonly CsvTable<T>[],
+  pathAliases?: ReadonlyMap<string, T>
 ): FolderIndex<T> {
   const exact = new Map<string, T | null>();
   const shortened = new Map<string, T | null>();
@@ -381,10 +382,24 @@ export function folderIndex<T extends Item>(
     if (short !== full)
       shortened.set(short, shortened.has(short) ? null : item);
   }
+  const aliases = new Map(
+    csvTables.map(({ path, database }) => [path, database])
+  );
+  for (const [path, item] of pathAliases ?? []) {
+    if (!items.has(item.path)) continue;
+    const mark = (index: Map<string, T | null>, key: string) =>
+      index.set(key, index.has(key) && index.get(key) !== item ? null : item);
+    mark(exact, stem(path));
+    mark(shortened, shortStem(path));
+    if (/\.csv$/i.test(path)) {
+      mark(exact, notionCsvFolderStem(path));
+      if (item.kind === 'database') aliases.set(path, item);
+    }
+  }
   // A CSV and its HTML companion are one database. Register aliases from
   // the actual CSV paths, then point them at the canonical database item.
   const folded = new Map<string, Set<T | null>>();
-  for (const { path, database } of csvTables) {
+  for (const [path, database] of aliases) {
     const inline = inlineFolderStem(path);
     if (!inline) continue;
     const candidates = folded.get(inline) ?? new Set<T | null>();
