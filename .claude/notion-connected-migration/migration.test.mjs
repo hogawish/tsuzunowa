@@ -609,7 +609,15 @@ test('Notion API pagination, throttle and child scope feed a resumable transfer'
   assert.equal(summary.pages, 2);
   assert.equal(summary.outsideLinks, 1);
   assert.deepEqual(summary.differences, { 'block:callout': 1 });
-  assert.deepEqual(sleeps, [2000]);
+  // Notion names a retry time, and the wait is what is left of it when the
+  // sleep starts, so the millisecond the rest of the retry takes is gone
+  // from it. Asking for exactly the two seconds the header named fails on a
+  // slow machine for a reason that has nothing to do with the code.
+  assert.equal(sleeps.length, 1);
+  assert(
+    sleeps[0] > 1000 && sleeps[0] <= 2000,
+    'waited ' + sleeps[0] + 'ms for a two-second retry'
+  );
   assert(requested.length >= 6);
   assert(!((await readFile(join(output, 'pages', root + '.json'), 'utf8')).includes('notion-fixture')));
 
