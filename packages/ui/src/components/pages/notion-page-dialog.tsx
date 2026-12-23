@@ -41,6 +41,9 @@ function useExpired(expires?: string) {
   }, [time]);
   return !(time > Date.now());
 }
+type JournalState = NotionPageTransferState & {
+  recentOperations?: NotionPageOperation[];
+};
 export function NotionPageDialog({
   page,
   onClose,
@@ -52,7 +55,7 @@ export function NotionPageDialog({
 }) {
   const { userId } = useWorkspace();
   const [client] = useState(() => api);
-  const [state, setState] = useState<NotionPageTransferState>();
+  const [state, setState] = useState<JournalState>();
   const [connections, setConnections] = useState<NotionConnection[]>([]);
   const [connectionId, setConnectionId] = useState('');
   const [source, setSource] = useState('');
@@ -62,6 +65,25 @@ export function NotionPageDialog({
   const [selections, change] = useState<NotionPageSelection[]>([]);
   const [preview, setPreview] = useState<NotionPagePreview>();
   const [operation, setOperation] = useState<NotionPageOperation>();
+  const [unknownPreview, setUnknownPreview] = useState<string>();
+  const recent = state?.canCompare ? (state.recentOperations ?? []) : [];
+  const inspect = (result: NotionPageOperation) => {
+    setOperation(result);
+    setState(
+      (previous) =>
+        previous && {
+          ...previous,
+          recentOperations: [
+            result,
+            ...(previous.recentOperations ?? []).filter(
+              (op) => op.id !== result.id
+            ),
+          ].slice(0, 10),
+        }
+    );
+    if (result.previewId === unknownPreview) setUnknownPreview(undefined);
+    start();
+  };
   const [approval, setApproval] = useState<NotionPagePushApproval>();
   const [confirmed, setConfirmed] = useState(false);
   const [race, setRace] = useState(false);
@@ -107,16 +129,24 @@ export function NotionPageDialog({
     const id = ++sequence.current;
     void Promise.all([
       client.state(),
-      window.colanode.executeMutation({
-        type: 'notion.migration',
-        action: 'connections',
-        userId,
-      }),
+      window.colanode
+        .executeMutation({
+          type: 'notion.migration',
+          action: 'connections',
+          userId,
+        })
+        .catch(() => null),
     ])
       .then(([s, r]) => {
         if (id !== sequence.current) return;
-        if (!s.canCompare || !r.success) throw Error();
+        if (!s.canCompare) throw Error();
         setState(s);
+        if (!r?.success) {
+          setError(
+            'Connections unavailable. You can still check recent transfers.'
+          );
+          return;
+        }
         setConnections(
           (r.output.connections ?? []).filter(
             (c) => c.enabled && !c.credentialsUnavailable && !c.restricted
@@ -138,6 +168,24 @@ export function NotionPageDialog({
       sequence.current++;
     };
   }, [client, userId]);
+  // Only restore an exact match. A concurrent transfer may be newer.
+  const restore = (snapshot: JournalState, previewId: string) => {
+    setState(snapshot);
+    if (!snapshot.canCompare) {
+      setUnknownPreview(undefined);
+      setOperation(undefined);
+      setError('Comparison access changed.');
+      return;
+    }
+    const match = snapshot.recentOperations?.find(
+      (op) => op.previewId === previewId
+    );
+    if (match) {
+      setOperation(match);
+      setUnknownPreview(undefined);
+      setError('');
+    }
+  };
   const run = async (label: string, operation: () => Promise<() => void>) => {
     if (lock.current) return;
     lock.current = true;
@@ -157,6 +205,12 @@ export function NotionPageDialog({
         );
         if (label === 'Applying changes…' || label === 'Comparing pages…')
           show();
+        if (label === 'Applying changes…' && preview) {
+          setUnknownPreview(preview.id);
+          const snapshot = await client.state().catch(() => null);
+          if (snapshot && id === sequence.current)
+            restore(snapshot, preview.id);
+        }
       }
     } finally {
       lock.current = false;
@@ -310,7 +364,7 @@ export function NotionPageDialog({
       });
       return () => {
         show();
-        setOperation(result);
+        inspect(result);
       };
     });
 
@@ -337,6 +391,53 @@ export function NotionPageDialog({
           className="min-h-0 overflow-y-auto px-1 py-1 text-sm [overflow-wrap:anywhere]"
         >
           {!state && !error && <p role="status">Loading connections…</p>}
+
+          {!data && unknownPreview && (
+            <section className="mb-3 space-y-2 rounded-md border p-3">
+              <p>
+                Waiting for a confirmed result for preview {unknownPreview}.
+                Check again without resending the changes.
+              </p>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!!busy}
+                onClick={() =>
+                  run('Checking transfer history…', async () => {
+                    const snapshot = await client.state();
+                    return () => restore(snapshot, unknownPreview);
+                  })
+                }
+              >
+                Check transfer history
+              </Button>
+            </section>
+          )}
+          {!data && !operation && recent.length > 0 && (
+            <section className="mb-3 space-y-2 rounded-md border p-3">
+              <h3 className="font-semibold">Recent transfers</h3>
+              {recent.map((op) => (
+                <button
+                  type="button"
+                  key={op.id}
+                  disabled={!!busy}
+                  className="block w-full rounded-md p-2 text-left hover:bg-muted focus-visible:outline-ring"
+                  onClick={() => {
+                    setError('');
+                    setOperation(op);
+                    start();
+                  }}
+                >
+                  <span className="block font-medium">
+                    {op.status} · {op.completed} of {op.total}
+                  </span>
+                  <span className="block text-xs text-muted-foreground">
+                    View transfer {op.id}
+                  </span>
+                </button>
+              ))}
+            </section>
+          )}
           {state?.canCompare && !data && !operation && (
             <>
               <fieldset
@@ -558,7 +659,22 @@ export function NotionPageDialog({
               <h3 role="status" className="font-medium">
                 {operation.status} · {operation.completed} of {operation.total}
               </h3>
+              <p className="text-xs text-muted-foreground">
+                Transfer {operation.id}
+              </p>
               <p>{operation.message}</p>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={!!busy}
+                onClick={() => {
+                  setOperation(undefined);
+                  setError('');
+                  start();
+                }}
+              >
+                Back to transfers
+              </Button>
               {operation.status === 'uncertain' && (
                 <p>
                   Inspect the result before making another change. Do not repeat
@@ -571,38 +687,42 @@ export function NotionPageDialog({
                 </p>
               )}
               <Differences items={operation.differences} />
-              {operation.status !== 'completed' && (
-                <Button
-                  variant="outline"
-                  disabled={!!busy}
-                  onClick={() =>
-                    run('Checking status…', async () => {
-                      const result = await client.operation(operation.id);
-                      return () => setOperation(result);
-                    })
-                  }
-                >
-                  Check status
-                </Button>
-              )}
-              {['uncertain', 'partially-applied'].includes(
-                operation.status
-              ) && (
-                <Button
-                  variant="outline"
-                  disabled={!!busy}
-                  onClick={() =>
-                    run('Checking both pages…', async () => {
-                      const result = await client.reconcile({
-                        operationId: operation.id,
-                      });
-                      return () => setOperation(result);
-                    })
-                  }
-                >
-                  Inspect result
-                </Button>
-              )}
+              <div className="flex flex-wrap gap-2">
+                {operation.status !== 'completed' && (
+                  <Button
+                    variant="outline"
+                    disabled={!!busy}
+                    onClick={() =>
+                      run('Checking status…', async () => {
+                        const result = await client.operation(operation.id);
+                        if (result.id !== operation.id) throw Error();
+                        return () => inspect(result);
+                      })
+                    }
+                  >
+                    Check status
+                  </Button>
+                )}
+                {['uncertain', 'partially-applied'].includes(
+                  operation.status
+                ) && (
+                  <Button
+                    variant="outline"
+                    disabled={!!busy}
+                    onClick={() =>
+                      run('Checking both pages…', async () => {
+                        const result = await client.reconcile({
+                          operationId: operation.id,
+                        });
+                        if (result.id !== operation.id) throw Error();
+                        return () => inspect(result);
+                      })
+                    }
+                  >
+                    Inspect result
+                  </Button>
+                )}
+              </div>
             </section>
           )}
         </div>

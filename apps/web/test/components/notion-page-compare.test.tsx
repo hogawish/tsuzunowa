@@ -393,3 +393,69 @@ it('previews an explicit append and reconciles an uncertain result without anoth
   expect(api.apply).toHaveBeenCalledTimes(1);
   expect(api.reconcile).toHaveBeenCalledWith({ operationId: 'op' });
 });
+
+const lost = {
+  ...result,
+  previewId: preview.id,
+  status: 'uncertain',
+  id: 'lost-id',
+  completed: 0,
+};
+const unrelated = { ...result, id: 'other-id', previewId: 'someone-else' };
+async function loseResponse(api: ReturnType<typeof setup>['api']) {
+  await compare();
+  select('Change', 'pull');
+  click('Preview (1)');
+  await screen.findByText('Review changes');
+  api.apply.mockRejectedValueOnce(new Error('Response lost'));
+  fireEvent.click(screen.getByRole('checkbox'));
+  click('Apply changes');
+}
+it('recovers the matching journal entry after Apply loses its response and never resends', async () => {
+  const { api } = setup();
+  api.state.mockResolvedValue({
+    ...state,
+    recentOperations: [unrelated, lost],
+  });
+  await loseResponse(api);
+  await screen.findByText('Transfer lost-id');
+  expect(screen.queryByText('Apply changes')).toBeNull();
+  api.reconcile.mockResolvedValueOnce({
+    ...lost,
+    status: 'completed',
+    completed: 1,
+  });
+  click('Inspect result');
+  await screen.findByText(/completed/);
+  expect(api.reconcile).toHaveBeenCalledWith({ operationId: lost.id });
+  expect(api.apply).toHaveBeenCalledTimes(1);
+});
+it('keeps the preview ID and rechecks history when only a different transfer is visible', async () => {
+  const { api } = setup();
+  api.state.mockResolvedValue({ ...state, recentOperations: [unrelated] });
+  await loseResponse(api);
+  await screen.findByText('View transfer other-id');
+  expect(screen.queryByText('Transfer other-id')).toBeNull();
+  api.state.mockResolvedValue({ ...state, recentOperations: [lost] });
+  click('Check transfer history');
+  await screen.findByText('Transfer lost-id');
+  expect(api.apply).toHaveBeenCalledTimes(1);
+});
+it('reopens a partially applied transfer from history even if connections cannot load', async () => {
+  const { api, unmount, executeMutation } = setup();
+  unmount();
+  executeMutation.mockRejectedValue(new Error('offline'));
+  api.state.mockResolvedValue({
+    ...state,
+    recentOperations: [{ ...lost, status: 'partially-applied' }],
+  });
+  api.operation.mockResolvedValue(lost);
+  render(<NotionPageDialog api={api} page={page} onClose={vi.fn()} />);
+  fireEvent.click(await screen.findByText('View transfer lost-id'));
+  click('Check status');
+  await screen.findByText(/uncertain/);
+  expect(api.operation).toHaveBeenCalledWith(lost.id);
+  click('Back to transfers');
+  expect(screen.getByText('View transfer lost-id')).toBeTruthy();
+  expect(api.apply).not.toHaveBeenCalled();
+});
