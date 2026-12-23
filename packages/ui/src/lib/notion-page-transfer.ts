@@ -23,6 +23,7 @@ export function createNotionPageTransferApi(
   };
   return {
     state: () => request({ action: 'state' }),
+    closePending: (input) => request({ action: 'close-pending', input }),
     link: (input) => request({ action: 'link', input }),
     compare: () => request({ action: 'compare' }),
     pair: (input) => request({ action: 'pair', input }),

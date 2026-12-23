@@ -74,6 +74,13 @@ an empty explicit source-approval form. This does not disclose the old binding,
 cached source contents or operation history. The selected source and connection
 are verified again; successful reapproval changes actor/generation. An unresolved
 old operation holds reapproval rather than silently abandoning or resending it.
+If its source authority has expired, current page editing plus Workspace admin
+authority can explicitly close it without checking the old source result. This
+recovery exposes only an opaque blocking-operation ID and whether it can close,
+not old source contents or history. It cannot close a running request or active
+worker/source lease. The journal stays closed/unverified, records the closing
+actor and retains hashes rather than old bodies; no request is sent or undone.
+Source reapproval remains a separate explicit step after that decision.
 
 For a multi-block Push, every selected block's current type and rich text are
 checked against that step's original before-value immediately before its PATCH.

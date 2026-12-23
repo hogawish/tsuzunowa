@@ -121,13 +121,21 @@ const provider: {
   tree: any[];
   version: number;
   writes: number;
+  reads: number;
   loseAck: boolean;
   blocked: boolean;
   beforeRead?: () => Promise<void>;
   beforeWrite?: () => Promise<void>;
   beforeWriterGuard?: () => Promise<void>;
   afterChildrenRead?: () => Promise<void>;
-} = { tree: [], version: 1, writes: 0, loseAck: false, blocked: false };
+} = {
+  tree: [],
+  version: 1,
+  writes: 0,
+  reads: 0,
+  loseAck: false,
+  blocked: false,
+};
 const remote = (id: string, text: string) => ({
   object: 'block',
   id,
@@ -141,6 +149,7 @@ function api(guard?: () => Promise<void>) {
   return {
     get: async (_path: string) => {
       await guard?.();
+      provider.reads++;
       if (provider.beforeRead) {
         const hook = provider.beforeRead;
         provider.beforeRead = undefined;
@@ -158,6 +167,7 @@ function api(guard?: () => Promise<void>) {
     },
     async *paginate(path: string) {
       await guard?.();
+      provider.reads++;
       const parent = path.match(/^\/blocks\/([0-9a-f]{32})\/children/)?.[1];
       const entries =
         parent === sourceId
@@ -231,22 +241,20 @@ async function setLocalBody(body: RichTextContent) {
   const delta = ydoc.update(richTextContentSchema, body)!;
   const { persistDocumentUpdate } =
     await import('@colanode/server/lib/documents');
-  await db
-    .transaction()
-    .execute((trx) =>
-      persistDocumentUpdate(
-        trx,
-        {
-          documentId: pageId,
-          workspaceId,
-          userId,
-          rootId,
-          expectedRevision: row.revision,
-        },
-        delta,
-        body
-      )
-    );
+  await db.transaction().execute((trx) =>
+    persistDocumentUpdate(
+      trx,
+      {
+        documentId: pageId,
+        workspaceId,
+        userId,
+        rootId,
+        expectedRevision: row.revision,
+      },
+      delta,
+      body
+    )
+  );
 }
 beforeAll(async () => {
   await pg.exec(`CREATE TABLE workspaces(id text PRIMARY KEY,status integer);CREATE TABLE accounts(id text PRIMARY KEY,status integer);CREATE TABLE devices(id text PRIMARY KEY,account_id text);CREATE TABLE users(id text PRIMARY KEY,account_id text,workspace_id text,status integer,role text);
@@ -334,6 +342,7 @@ beforeEach(async () => {
   ];
   provider.version = 1;
   provider.writes = 0;
+  provider.reads = 0;
   provider.loseAck = false;
   provider.blocked = false;
   provider.beforeRead = undefined;
@@ -804,6 +813,275 @@ it('an incompatible first-child insertion is rejected during preview without bod
     before
   );
   expect(provider.writes).toBe(0);
+});
+it.each(['link', 'bold-link', 'italic-highlight', 'bold-link-highlight'])(
+  'an unchanged %s target survives JSONB roundtrips and can be explicitly replaced',
+  async (kind) => {
+    const part: {
+      type: string;
+      text: { content: string; link?: { url: string } };
+      annotations: Record<string, unknown>;
+    } = { type: 'text', text: { content: 'Notion original' }, annotations: {} };
+    if (kind.includes('link'))
+      part.text.link = { url: 'https://example.com/original' };
+    if (kind.includes('bold')) part.annotations.bold = true;
+    if (kind.includes('italic')) part.annotations.italic = true;
+    if (kind.includes('highlight'))
+      part.annotations.color = 'yellow_background';
+    provider.tree[0].paragraph.rich_text = [part];
+    const p = await preview('push');
+    expect((await apply(p)).status).toBe('completed');
+    expect(provider.writes).toBe(1);
+    expect(provider.tree[0].paragraph.rich_text[0].text.content).toBe(
+      'Local original'
+    );
+  }
+);
+it('a changed target link is not hidden by canonical object ordering', async () => {
+  provider.tree[0].paragraph.rich_text[0].text.link = {
+    url: 'https://example.com/original',
+  };
+  const p = await preview('push');
+  provider.tree[0].paragraph.rich_text[0].text.link = {
+    url: 'https://example.com/concurrent',
+  };
+  provider.version++;
+  await expect(apply(p)).rejects.toThrow(/changed/);
+  expect(provider.writes).toBe(0);
+  expect(provider.tree[0].paragraph.rich_text[0].text.link.url).toBe(
+    'https://example.com/concurrent'
+  );
+});
+it('current local authority can close a revoked unknown result without source reads and explicitly reapprove', async () => {
+  const p = await preview('push', 'after');
+  provider.loseAck = true;
+  const unknown = await apply(p);
+  await db
+    .updateTable('notion_connections')
+    .set({ secret: 'rotated-read' })
+    .where('id', '=', connectionId)
+    .execute();
+  await db
+    .updateTable('notion_connection_identities')
+    .set({ secret_version: 'digest/rotated-read' })
+    .where('connection_id', '=', connectionId)
+    .execute();
+  const state = (await run(workspaceId, pageId, account, {
+    action: 'state',
+  })) as {
+    pendingTransfer: { id: string; status: string; canClose: boolean };
+    binding: unknown;
+    recentOperations: unknown[];
+  };
+  expect(state).toMatchObject({
+    binding: null,
+    recentOperations: [],
+    pendingTransfer: { id: unknown.id, status: 'uncertain', canClose: true },
+  });
+  expect(JSON.stringify(state)).not.toContain(sourceId);
+  const reads = provider.reads,
+    writes = provider.writes;
+  await expect(
+    run(workspaceId, pageId, account, {
+      action: 'close-pending',
+      input: { operationId: unknown.id, confirmUnverified: false },
+    } as never)
+  ).rejects.toThrow(/confirmation/);
+  const closed = (await run(workspaceId, pageId, account, {
+    action: 'close-pending',
+    input: { operationId: unknown.id, confirmUnverified: true },
+  })) as { requiresSourceApproval: boolean; pendingTransfer?: unknown };
+  expect(closed.requiresSourceApproval).toBe(true);
+  expect(closed.pendingTransfer).toBeUndefined();
+  expect(provider.reads).toBe(reads);
+  expect(provider.writes).toBe(writes);
+  const journal = await db
+    .selectFrom('notion_page_operations')
+    .selectAll()
+    .where('id', '=', unknown.id)
+    .executeTakeFirstOrThrow();
+  expect(journal.status).toBe('closed');
+  expect(journal.data.completed).toBe(0);
+  expect(journal.data.steps[0]?.state).toBe('uncertain');
+  expect(journal.data.steps[0]?.body).toEqual({});
+  expect(journal.data.closure).toMatchObject({
+    actorId: userId,
+    sourceResultVerified: false,
+  });
+  await run(workspaceId, pageId, account, {
+    action: 'link',
+    input: { connectionId, source: sourceId, confirm: true },
+  });
+  expect(
+    (
+      await db
+        .selectFrom('notion_page_links')
+        .select('version')
+        .executeTakeFirst()
+    )?.version
+  ).toBe(2);
+  expect(provider.writes).toBe(writes);
+});
+it('an administrator can close after actor departure without receiving the old source or journal', async () => {
+  const p = await preview('push');
+  provider.loseAck = true;
+  const unknown = await apply(p);
+  const other = generateId(IdType.Account),
+    member = generateId(IdType.User),
+    device = generateId(IdType.Device);
+  await pg.query('INSERT INTO accounts VALUES($1,1)', [other]);
+  await pg.query('INSERT INTO devices VALUES($1,$2)', [device, other]);
+  await pg.query('INSERT INTO users VALUES($1,$2,$3,1,$4)', [
+    member,
+    other,
+    workspaceId,
+    'admin',
+  ]);
+  await db
+    .updateTable('users')
+    .set({ status: 2 })
+    .where('id', '=', userId)
+    .execute();
+  await pg.query('UPDATE nodes SET attributes=$1 WHERE id=$2', [
+    JSON.stringify({ type: 'space', collaborators: { [member]: 'editor' } }),
+    rootId,
+  ]);
+  const actor = { id: other, deviceId: device };
+  const state = (await run(workspaceId, pageId, actor, {
+    action: 'state',
+  })) as { pendingTransfer: { id: string }; recentOperations: unknown[] };
+  expect(state.pendingTransfer.id).toBe(unknown.id);
+  expect(state.recentOperations).toHaveLength(0);
+  expect(JSON.stringify(state)).not.toContain(sourceId);
+  expect(JSON.stringify(state)).not.toContain('Local original');
+  const reads = provider.reads;
+  await run(workspaceId, pageId, actor, {
+    action: 'close-pending',
+    input: { operationId: unknown.id, confirmUnverified: true },
+  });
+  expect(provider.reads).toBe(reads);
+  expect(provider.writes).toBe(1);
+  await run(workspaceId, pageId, actor, {
+    action: 'link',
+    input: { connectionId, source: sourceId, confirm: true },
+  });
+  expect(
+    (
+      await db
+        .selectFrom('notion_page_links')
+        .select('actor_id')
+        .executeTakeFirst()
+    )?.actor_id
+  ).toBe(member);
+});
+it('unverified administrative close still requires both current editor and Workspace administrator authority', async () => {
+  const p = await preview('push');
+  provider.loseAck = true;
+  const unknown = await apply(p);
+  await db
+    .updateTable('notion_connections')
+    .set({ secret: 'revoked-for-close-test' })
+    .where('id', '=', connectionId)
+    .execute();
+  const reads = provider.reads;
+  await db
+    .updateTable('users')
+    .set({ role: 'collaborator' })
+    .where('id', '=', userId)
+    .execute();
+  await expect(
+    run(workspaceId, pageId, account, {
+      action: 'close-pending',
+      input: { operationId: unknown.id, confirmUnverified: true },
+    })
+  ).rejects.toThrow(/administrator/);
+  await db
+    .updateTable('users')
+    .set({ role: 'owner' })
+    .where('id', '=', userId)
+    .execute();
+  await pg.query('UPDATE nodes SET attributes=$1 WHERE id=$2', [
+    JSON.stringify({ type: 'space', collaborators: { [userId]: 'viewer' } }),
+    rootId,
+  ]);
+  await expect(
+    run(workspaceId, pageId, account, {
+      action: 'close-pending',
+      input: { operationId: unknown.id, confirmUnverified: true },
+    })
+  ).rejects.toThrow(/permission/);
+  expect(
+    (
+      await db
+        .selectFrom('notion_page_operations')
+        .select('status')
+        .where('id', '=', unknown.id)
+        .executeTakeFirst()
+    )?.status
+  ).toBe('uncertain');
+  expect(provider.reads).toBe(reads);
+  expect(provider.writes).toBe(1);
+});
+it('an actual in-flight request cannot be administratively closed after credentials are revoked', async () => {
+  const p = await preview('push');
+  let entered!: () => void, resume!: () => void;
+  const sending = new Promise<void>((resolve) => {
+      entered = resolve;
+    }),
+    gate = new Promise<void>((resolve) => {
+      resume = resolve;
+    });
+  provider.beforeWrite = async () => {
+    entered();
+    await gate;
+  };
+  const applying = apply(p);
+  await sending;
+  try {
+    await db
+      .updateTable('notion_connections')
+      .set({ secret: 'rotated-in-flight' })
+      .where('id', '=', connectionId)
+      .execute();
+    await db
+      .updateTable('notion_connection_identities')
+      .set({ secret_version: 'digest/rotated-in-flight' })
+      .where('connection_id', '=', connectionId)
+      .execute();
+    const state = (await run(workspaceId, pageId, account, {
+      action: 'state',
+    })) as { pendingTransfer: { id: string; canClose: boolean } };
+    expect(state.pendingTransfer.canClose).toBe(false);
+    await expect(
+      run(workspaceId, pageId, account, {
+        action: 'close-pending',
+        input: {
+          operationId: state.pendingTransfer.id,
+          confirmUnverified: true,
+        },
+      })
+    ).rejects.toThrow(/sending/);
+    expect(provider.writes).toBe(0);
+  } finally {
+    resume();
+  }
+  const result = await applying;
+  expect(result.status).toBe('uncertain');
+  expect(provider.writes).toBe(1);
+  await run(workspaceId, pageId, account, {
+    action: 'close-pending',
+    input: { operationId: result.id, confirmUnverified: true },
+  });
+  expect(
+    (
+      await db
+        .selectFrom('notion_page_operations')
+        .select('status')
+        .where('id', '=', result.id)
+        .executeTakeFirst()
+    )?.status
+  ).toBe('closed');
+  expect(provider.writes).toBe(1);
 });
 it('comparison and visual source selection never write either body or the read connection', async () => {
   const original = await db.selectFrom('documents').selectAll().execute();

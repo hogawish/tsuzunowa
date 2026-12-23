@@ -12,6 +12,10 @@ import { NotionRepairError } from '@colanode/server/lib/notion-repair-context';
 const confirm = z.literal(true),
   direction = z.enum(['pull', 'push']);
 const body = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('close-pending'),
+    input: z.object({ operationId: migrationId, confirmUnverified: confirm }),
+  }),
   z.object({ action: z.literal('state') }),
   z.object({ action: z.literal('compare') }),
   z.object({
@@ -89,22 +93,18 @@ export const notionPageRoutes: FastifyPluginCallbackZod = (
         );
       } catch (error) {
         if (error instanceof NotionRepairError)
-          return reply
-            .code(error.status)
-            .send({
-              code:
-                error.status === 403
-                  ? ApiErrorCode.Forbidden
-                  : ApiErrorCode.BadRequest,
-              message: error.message,
-            });
-        return reply
-          .code(409)
-          .send({
-            code: ApiErrorCode.BadRequest,
-            message:
-              'Page comparison is unavailable. Check the connection and retry the comparison.',
+          return reply.code(error.status).send({
+            code:
+              error.status === 403
+                ? ApiErrorCode.Forbidden
+                : ApiErrorCode.BadRequest,
+            message: error.message,
           });
+        return reply.code(409).send({
+          code: ApiErrorCode.BadRequest,
+          message:
+            'Page comparison is unavailable. Check the connection and retry the comparison.',
+        });
       }
     }
   );

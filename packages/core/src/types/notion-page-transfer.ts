@@ -87,6 +87,11 @@ export type NotionPageTransferState = {
   canCompare: boolean;
   canLink?: boolean;
   requiresSourceApproval?: boolean;
+  pendingTransfer?: {
+    id: string;
+    status: NotionPageOperationStatus;
+    canClose: boolean;
+  };
   canApprovePush: boolean;
   // A local pending edit disables Apply; its queue is never cleared here.
   localPending: boolean;
@@ -190,6 +195,10 @@ export type NotionPageOperation = {
  * component/query caches. Authorization remains actor/page/source scoped. */
 export interface NotionPageTransferApi {
   state(): Promise<NotionPageTransferState>;
+  closePending(input: {
+    operationId: string;
+    confirmUnverified: true;
+  }): Promise<NotionPageTransferState>;
   link(input: {
     connectionId: string;
     source: string;
@@ -235,6 +244,10 @@ export interface NotionPageTransferApi {
 
 export type NotionPageTransferRequest =
   | { action: 'state' | 'compare' }
+  | {
+      action: 'close-pending';
+      input: Parameters<NotionPageTransferApi['closePending']>[0];
+    }
   | { action: 'link'; input: Parameters<NotionPageTransferApi['link']>[0] }
   | { action: 'pair'; input: Parameters<NotionPageTransferApi['pair']>[0] }
   | {

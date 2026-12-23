@@ -94,6 +94,7 @@ type Step = {
   desiredHash?: string;
 };
 export type PageIntent = {
+  closure?: { actorId: string; at: string; sourceResultVerified: false };
   deadline: string;
   account: AccountContext;
   version: number;
@@ -533,7 +534,7 @@ export async function runNotionPageTransfer(
   await cleanExpiredPageCredentials();
   let a;
   try {
-    a = ['state', 'link'].includes(request.action)
+    a = ['state', 'link', 'close-pending'].includes(request.action)
       ? await reapprovalAuthority(workspaceId, pageId, account)
       : await authorized(workspaceId, pageId, account);
   } catch (error) {
@@ -570,6 +571,23 @@ export async function runNotionPageTransfer(
             .limit(10)
             .execute()
         : [];
+    const pending =
+      link && !usable
+        ? await database
+            .selectFrom('notion_page_operations')
+            .select(['id', 'status', 'lease_until'])
+            .where('link_id', '=', link.id)
+            .where('status', 'in', active)
+            .executeTakeFirst()
+        : undefined;
+    const pendingLease = pending
+      ? await database
+          .selectFrom('notion_page_source_leases')
+          .select('source_id')
+          .where('operation_id', '=', pending.id)
+          .where('expires_at', '>', new Date())
+          .executeTakeFirst()
+      : undefined;
     const metadata = 'metadata' in a.node ? a.node.metadata : undefined;
     const raw = metadata?.['notion.url'];
     const parsed = typeof raw === 'string' ? parseNotionSourceUrl(raw) : null;
@@ -596,10 +614,100 @@ export async function runNotionPageTransfer(
       requiresSourceApproval: !!link && !usable,
       canApprovePush: usable && !!config.notionMigration.encryptionKey,
       localPending: false,
+      pendingTransfer: pending
+        ? {
+            id: pending.id,
+            status: pending.status as NotionPageOperation['status'],
+            canClose:
+              pending.status !== 'running' &&
+              !(
+                pending.lease_until &&
+                pending.lease_until.getTime() > Date.now()
+              ) &&
+              !pendingLease,
+          }
+        : undefined,
       recentOperations: recent
         .filter((row) => row.data.version === link?.version)
         .map(operationSummary),
     };
+  }
+  if (request.action === 'close-pending') {
+    if (!request.input.confirmUnverified)
+      throw failure(
+        'Explicit confirmation of an unverified result is required.'
+      );
+    await database.transaction().execute(async (trx) => {
+      const current = await reapprovalAuthority(
+        workspaceId,
+        pageId,
+        account,
+        link,
+        true,
+        true,
+        trx
+      );
+      if (!current.link)
+        throw failure('No unresolved transfer is available.', 403);
+      const operation = await trx
+        .selectFrom('notion_page_operations')
+        .selectAll()
+        .where('id', '=', request.input.operationId)
+        .where('link_id', '=', current.link.id)
+        .where('status', 'in', active)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!operation)
+        throw failure('No unresolved transfer is available.', 403);
+      const sourceLease = await trx
+        .selectFrom('notion_page_source_leases')
+        .select('source_id')
+        .where('operation_id', '=', operation.id)
+        .where('expires_at', '>', new Date())
+        .forUpdate()
+        .executeTakeFirst();
+      if (
+        operation.status === 'running' ||
+        (operation.lease_until &&
+          operation.lease_until.getTime() > Date.now()) ||
+        sourceLease
+      )
+        throw failure(
+          'A transfer may still be sending a request. Wait until it stops before closing it.'
+        );
+      operation.data.closure = {
+        actorId: current.ctx.user.id,
+        at: new Date().toISOString(),
+        sourceResultVerified: false,
+      };
+      operation.data.message =
+        'Closed by a current page administrator without verifying the external result. No request was resent or undone; unconfirmed steps remain unconfirmed.';
+      operation.data.retryAt = null;
+      minimizeIntent(operation.data, true);
+      await trx
+        .updateTable('notion_page_operations')
+        .set({
+          status: 'closed',
+          generation: operation.generation + 1,
+          data: json(operation.data),
+          lease_until: null,
+        })
+        .where('id', '=', operation.id)
+        .where('generation', '=', operation.generation)
+        .execute();
+      await trx
+        .updateTable('notion_page_approvals')
+        .set({ secret: null })
+        .where('link_id', '=', current.link.id)
+        .execute();
+      await trx
+        .deleteFrom('notion_page_source_leases')
+        .where('operation_id', '=', operation.id)
+        .execute();
+    });
+    return runNotionPageTransfer(workspaceId, pageId, account, {
+      action: 'state',
+    });
   }
   if (request.action === 'link') {
     const source =

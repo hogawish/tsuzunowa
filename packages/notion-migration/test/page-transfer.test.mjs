@@ -9,6 +9,7 @@ import {
   insertLocalRegion,
   regionToNotion,
   normalizeRuns,
+  pageHash,
 } from '../src/page-transfer.mjs';
 import {
   createNotionPageWriter,
@@ -18,6 +19,30 @@ import { NotionRateError } from '../src/notion-api.mjs';
 
 const page = 'a'.repeat(32),
   rid = 'b'.repeat(32);
+test('intent hashes survive JSONB object-key ordering while preserving array order', () => {
+  const live = [
+    {
+      text: 'Linked',
+      marks: ['bold'],
+      href: 'https://example.com/',
+      highlight: 'yellow',
+    },
+  ];
+  const jsonb = [
+    {
+      href: 'https://example.com/',
+      text: 'Linked',
+      highlight: 'yellow',
+      marks: ['bold'],
+    },
+  ];
+  assert.equal(pageHash(live), pageHash(jsonb));
+  assert.equal(
+    pageHash({ a: { x: 1, y: 2 }, b: 3 }),
+    pageHash({ b: 3, a: { y: 2, x: 1 } })
+  );
+  assert.notEqual(pageHash(['a', 'b']), pageHash(['b', 'a']));
+});
 const block = (
   id,
   text,

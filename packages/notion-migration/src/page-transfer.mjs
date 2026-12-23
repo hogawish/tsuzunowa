@@ -6,7 +6,19 @@ import { diffArrays, diffChars } from 'diff';
 import { calloutAppearance, safeCalloutLink } from './callout.mjs';
 
 export const pageHash = (value) =>
-  createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  createHash('sha256')
+    .update(
+      JSON.stringify(value, (_key, item) =>
+        item !== null && typeof item === 'object' && !Array.isArray(item)
+          ? Object.fromEntries(
+              Object.entries(item).sort(([a], [b]) =>
+                a < b ? -1 : a > b ? 1 : 0
+              )
+            )
+          : item
+      )
+    )
+    .digest('hex');
 const localText = new Set(['paragraph', 'heading1', 'heading2', 'heading3']);
 const localContainers = new Set([
   'blockquote',
