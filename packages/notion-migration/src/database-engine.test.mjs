@@ -507,3 +507,24 @@ test('an OR of one branch is kept, not dropped as unreadable', () => {
   assert.equal(filters[0]?.operator, 'or');
   assert.equal(filters[0]?.filters?.[0]?.fieldId, 'done-field');
 });
+
+test('an explicitly unbound source never borrows a same-name native column after a conflict', () => {
+  const native = {
+    ...boardFields,
+    owner: { id: 'local-person', name: 'Owner', type: 'collaborator' },
+  };
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'conflicting-board',
+      name: 'Owner board',
+      type: 'board',
+      configuration: { group_by: { property_id: 'owner' } },
+    },
+    boardProperties,
+    native,
+    { owner: '' }
+  );
+  assert.equal(result.settings.layout, 'table');
+  assert(result.details.some(({ code }) => code === 'view-group'));
+});

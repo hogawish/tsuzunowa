@@ -23,6 +23,7 @@ export function convertExistingView(
   view: unknown,
   properties: unknown,
   destinationFields: Record<string, FieldAttributes>,
+  // An own binding with an empty ID explicitly leaves a conflicted source unbound.
   bindings?: Record<string, string>
 ): {
   settings: Omit<

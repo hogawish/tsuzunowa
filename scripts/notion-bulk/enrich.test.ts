@@ -137,6 +137,7 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
           [emptyColumn.id]: structuredClone(emptyColumn),
         },
         usedFields: Object.keys(record.fields),
+        supportsTextCompanions: true,
         views: [
           {
             id: 'initial-table',
@@ -156,6 +157,13 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         name: record.name,
         fields: structuredClone(record.fields),
       };
+      checkpoint.prepare('UPDATE nodes SET attrs=? WHERE id=?').run(
+        JSON.stringify({
+          ...db,
+          fields: structuredClone(destination.fields),
+        }),
+        databaseRow.id
+      );
       let writes = 0;
       let loseViewReply = true;
       const client = {
@@ -175,13 +183,19 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
           const fieldId = path.split('/').at(-1)!;
           writes++;
           if (path.endsWith('/typed-copy')) {
-            const { sourceField, field } = payload as {
+            const { sourceField, field, sourceName } = payload as {
+              sourceName: string;
               sourceField: FieldAttributes;
               field: FieldAttributes;
             };
             assert.deepEqual(destination.fields[sourceField.id], sourceField);
-            assert(!Object.hasOwn(storedRecord.fields, sourceField.id));
+            if (field.type !== 'collaborator')
+              assert(!Object.hasOwn(storedRecord.fields, sourceField.id));
             assert(!destination.fields[field.id]);
+            destination.fields[sourceField.id] = {
+              ...sourceField,
+              name: sourceName + '(文字列変換)',
+            };
             destination.fields[field.id] = field;
           } else if (path.startsWith('/fields/')) {
             assert(!destination.fields[fieldId]);
@@ -336,6 +350,7 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
       assert.equal(writes, 0);
       assert.equal(dryRun.wouldAdd, 6);
       assert.equal(dryRun.typedFieldsWouldAdd, 1);
+      assert.equal(dryRun.textFieldsWouldRename, 2);
       await assert.rejects(
         enrichDatabase(checkpoint, client, target, config, dir, false, notion),
         /lost view response/
@@ -411,7 +426,10 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
       const group = Object.values(board.filters ?? {})[0];
       assert(group?.type === 'group' && group.operator === 'or');
       assert(group.filters.some((filter) => filter.fieldId === typedId));
-      assert.deepEqual(destination.fields[emptyColumn.id], emptyColumn);
+      assert.deepEqual(destination.fields[emptyColumn.id], {
+        ...emptyColumn,
+        name: 'Stage(文字列変換)',
+      });
       assert.deepEqual(storedRecord.fields[emptyColumn.id], {
         type: 'text',
         value: 'late offline text',
@@ -429,7 +447,7 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
       });
       const stage = destination.fields[typedId]!;
       assert.equal(stage.type, 'select');
-      assert.equal(stage.name, emptyColumn.name + ' (Notion)');
+      assert.equal(stage.name, emptyColumn.name);
       assert.deepEqual(
         Object.values(stage.type === 'select' ? (stage.options ?? {}) : {}).map(
           ({ name }) => name
@@ -455,7 +473,14 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
       const people = Object.values(destination.fields).find(
         ({ type }) => type === 'collaborator'
       )!;
-      assert.equal(people.name, 'Owner (Notion People)');
+      assert.equal(people.name, 'Owner');
+      const originalOwner = Object.values(db.fields).find(
+        ({ name }) => name === 'Owner'
+      )!;
+      assert.deepEqual(destination.fields[originalOwner.id], {
+        ...originalOwner,
+        name: 'Owner(文字列変換)',
+      });
       assert.deepEqual(storedRecord.fields[people.id], {
         type: 'string_array',
         value: [member],
@@ -478,6 +503,7 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
       assert.equal(report.status, 'verified');
       assert.deepEqual(report.differenceCounts, {
         'field-type-original-text-preserved': 1,
+        'people-original-text-preserved': 1,
         'field-type-kept-text': 1,
         'view-destination-conflict': 1,
         'people-email-unavailable': 1,
@@ -571,8 +597,14 @@ test('typed companions skip nonempty, ambiguous, unverified and conflicting dest
     'nonempty',
     'ambiguous',
     'unverified',
+    'unsupported-server',
     'name-conflict',
     'changed-companion',
+    'suffix-collision',
+    'renamed-original',
+    'people-native-conflict',
+    'people-suffix-conflict',
+    'people-edited-companion',
     'late-write',
   ] as const) {
     await t.test(mode, async () => {
@@ -589,15 +621,21 @@ test('typed companions skip nonempty, ambiguous, unverified and conflicting dest
           const fields: EnrichmentDatabase['fields'] = {
             [original.id]: original,
           };
+          const people = mode.startsWith('people-');
           const typedId = stableId(
             'fd',
             databaseId,
-            'notion-typed-copy',
+            people ? 'notion-people' : 'notion-typed-copy',
             'stage'
           );
           if (mode === 'ambiguous') fields.other = { ...original, id: 'other' };
           if (mode === 'name-conflict')
-            fields.other = { ...original, id: 'other', name: 'Stage (Notion)' };
+            fields.other = {
+              ...original,
+              id: 'other',
+              name: 'Stage',
+              type: 'number',
+            };
           if (mode === 'changed-companion')
             fields[typedId] = {
               id: typedId,
@@ -605,6 +643,28 @@ test('typed companions skip nonempty, ambiguous, unverified and conflicting dest
               type: 'number',
               index: 'a1',
             };
+          if (mode === 'suffix-collision' || mode === 'people-suffix-conflict')
+            fields.other = {
+              ...original,
+              id: 'other',
+              name: 'Stage(文字列変換)',
+            };
+          if (mode === 'people-native-conflict')
+            fields.other = {
+              id: 'other',
+              name: 'Stage',
+              index: 'a1',
+              type: 'collaborator',
+            };
+          if (mode === 'people-edited-companion')
+            fields[typedId] = {
+              id: typedId,
+              name: 'Stage (Notion People)',
+              index: 'a1',
+              type: 'collaborator',
+            };
+          if (mode === 'renamed-original')
+            fields[original.id] = { ...original, name: 'Local edit' };
           checkpoint
             .prepare(
               'INSERT INTO nodes(id,path,parent_id,attrs,created) VALUES (?,?,?,?,1)'
@@ -617,7 +677,8 @@ test('typed companions skip nonempty, ambiguous, unverified and conflicting dest
                 type: 'database',
                 name: 'Tasks',
                 parentId: 'parentid',
-                fields,
+                fields:
+                  mode === 'ambiguous' ? fields : { [original.id]: original },
                 nameField: { name: 'Name' },
               })
             );
@@ -630,6 +691,7 @@ test('typed companions skip nonempty, ambiguous, unverified and conflicting dest
               id: databaseId,
               parentId: 'parentid',
               fields: structuredClone(fields),
+              supportsTextCompanions: mode !== 'unsupported-server',
               usedFields:
                 mode === 'unverified'
                   ? undefined
@@ -658,7 +720,7 @@ test('typed companions skip nonempty, ambiguous, unverified and conflicting dest
                     Stage: {
                       id: 'stage',
                       name: 'Stage',
-                      type: 'select',
+                      type: people ? 'people' : 'select',
                       select: { options: [{ id: 'done', name: 'Done' }] },
                     },
                   },
@@ -684,14 +746,17 @@ test('typed companions skip nonempty, ambiguous, unverified and conflicting dest
           const report = JSON.parse(
             await readFile(join(dir, 'migration-report.enrich.json'), 'utf8')
           );
-          const code =
-            mode === 'nonempty'
-              ? 'field-type-kept-text'
-              : mode === 'unverified'
-                ? 'field-type-unverified'
-                : mode === 'ambiguous'
-                  ? 'field-type-ambiguous'
-                  : 'field-type-conflict';
+          const code = people
+            ? 'people-field-conflict'
+            : mode === 'unsupported-server'
+              ? 'companion-endpoint-unavailable'
+              : mode === 'nonempty'
+                ? 'field-type-kept-text'
+                : mode === 'unverified'
+                  ? 'field-type-unverified'
+                  : mode === 'ambiguous'
+                    ? 'field-type-ambiguous'
+                    : 'field-type-conflict';
           assert.equal(report.differenceCounts[code], 1);
         });
       } finally {

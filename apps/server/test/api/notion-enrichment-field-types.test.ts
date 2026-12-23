@@ -110,10 +110,10 @@ afterAll(async () => {
   await app.close();
   await db.destroy();
 });
-async function fixture(withValue = false) {
+async function fixture(withValue = false, name = 'Stage') {
   const stage: FieldAttributes = {
     id: generateId(IdType.Field),
-    name: 'Stage',
+    name,
     type: 'text',
     index: 'a0',
   };
@@ -146,7 +146,7 @@ async function fixture(withValue = false) {
   });
   const field: FieldAttributes = {
     id: generateId(IdType.Field),
-    name: 'Stage (Notion)',
+    name,
     index: generateFractionalIndex('a0', null),
     type: 'select',
     options: {
@@ -154,12 +154,25 @@ async function fixture(withValue = false) {
     },
   };
   const base = `/${workspaceId}/notion-enrichment/${databaseId}`;
-  const copy = (payload: object = { sourceField: stage, field }) =>
-    app.inject({
+  const copy = async (payload?: object) => {
+    const current = await db
+      .selectFrom('nodes')
+      .select('attributes')
+      .where('id', '=', databaseId)
+      .executeTakeFirstOrThrow();
+    const attrs = current.attributes as Extract<
+      NodeAttributes,
+      { type: 'database' }
+    >;
+    return app.inject({
       method: 'PUT',
       url: base + '/fields/' + field.id + '/typed-copy',
-      payload,
+      payload: {
+        sourceName: name,
+        ...(payload ?? { sourceField: attrs.fields[stage.id], field }),
+      },
     });
+  };
   const read = async (id = databaseId) =>
     (
       await db
@@ -203,7 +216,7 @@ it('adds one typed companion, keeps original fields/views/records, and permits d
   expect(saved.type).toBe('database');
   if (saved.type !== 'database') throw Error('missing database');
   expect(saved.fields).toEqual({
-    [f.stage.id]: f.stage,
+    [f.stage.id]: { ...f.stage, name: 'Stage(文字列変換)' },
     [f.field.id]: f.field,
   });
   expect(
@@ -424,4 +437,86 @@ it('does not let orphan values in another database affect companion eligibility'
   expect(
     foreign.type === 'record' && foreign.fields[selected.field.id]
   ).toEqual({ type: 'text', value: 'another database' });
+});
+
+it('renames preserved text and adds the original-name People column atomically, retaining real assignments and text on replay', async () => {
+  const f = await fixture(true, 'アサイン');
+  const field: FieldAttributes = {
+    id: f.field.id,
+    name: 'アサイン',
+    index: f.field.index,
+    type: 'collaborator',
+  };
+  expect((await f.copy({ sourceField: f.stage, field })).statusCode).toBe(204);
+  const saved = await f.read();
+  expect(saved.type === 'database' && saved.fields[f.stage.id]).toEqual({
+    ...f.stage,
+    name: 'アサイン(文字列変換)',
+  });
+  const assignment = await app.inject({
+    method: 'PUT',
+    url: f.base + '/records/' + f.recordId + '/fields/' + field.id,
+    payload: { ids: [userId] },
+  });
+  expect(assignment.statusCode, assignment.body).toBe(204);
+  expect(
+    (
+      await f.copy({
+        sourceField: { ...f.stage, name: 'アサイン(文字列変換)' },
+        field,
+      })
+    ).statusCode
+  ).toBe(204);
+  const record = await f.read(f.recordId);
+  expect(record.type === 'record' && record.fields).toEqual({
+    [f.stage.id]: { type: 'text', value: 'keep text' },
+    [field.id]: { type: 'string_array', value: [userId] },
+  });
+  expect(await f.read()).toEqual(saved);
+});
+it('accepts the exact preserved suffix once, but rejects arbitrary renames and occupied suffixes or native names', async () => {
+  const f = await fixture();
+  await f.update(f.databaseId, (node) =>
+    node.type === 'database'
+      ? {
+          ...node,
+          fields: {
+            ...node.fields,
+            [f.stage.id]: { ...f.stage, name: 'Stage(文字列変換)' },
+          },
+        }
+      : null
+  );
+  expect((await f.copy()).statusCode).toBe(204);
+  expect((await f.copy()).statusCode).toBe(204);
+  const edited = await fixture();
+  await edited.update(edited.databaseId, (node) =>
+    node.type === 'database'
+      ? {
+          ...node,
+          fields: {
+            ...node.fields,
+            [edited.stage.id]: { ...edited.stage, name: 'Local text' },
+          },
+        }
+      : null
+  );
+  expect((await edited.copy()).statusCode).toBe(409);
+  for (const name of ['Stage', 'Stage(文字列変換)']) {
+    const blocked = await fixture();
+    await blocked.update(blocked.databaseId, (node) =>
+      node.type === 'database'
+        ? {
+            ...node,
+            fields: {
+              ...node.fields,
+              other: { ...blocked.stage, id: 'other', name },
+            },
+          }
+        : null
+    );
+    const before = await blocked.read();
+    expect((await blocked.copy()).statusCode).toBe(409);
+    expect(await blocked.read()).toEqual(before);
+  }
 });

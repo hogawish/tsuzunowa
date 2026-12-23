@@ -27,14 +27,17 @@ const supported = new Set([
   'phone',
   'select',
   'url',
+  'collaborator',
 ]);
 
-// Add a definition only. Never reinterpret or copy the original text values:
+// Rename the original label and add a new field atomically. Never reinterpret
+// or copy the original text values:
 // an offline client may still deliver a text write after this transaction.
 export async function addNotionTypedCopy(
   workspaceId: string,
   account: AccountContext,
   databaseId: string,
+  sourceName: string,
   sourceField: FieldAttributes,
   field: FieldAttributes
 ) {
@@ -59,19 +62,25 @@ export async function addNotionTypedCopy(
       sourceField.type !== 'text' ||
       field.id === sourceField.id ||
       !supported.has(field.type) ||
-      field.name !== sourceField.name + ' (Notion)' ||
+      field.name !== sourceName ||
+      ![sourceName, sourceName + '(文字列変換)'].includes(sourceField.name) ||
       !isDeepStrictEqual(node.fields[sourceField.id], sourceField) ||
-      Object.values(node.fields).filter(
-        (other) => other.name === sourceField.name
-      ).length !== 1 ||
       Object.values(node.fields).some(
-        (other) => other.id !== field.id && other.name === field.name
+        (other) =>
+          (other.id !== field.id &&
+            other.id !== sourceField.id &&
+            other.name === field.name) ||
+          (other.id !== sourceField.id &&
+            other.name === sourceName + '(文字列変換)')
       )
     )
       throw repairConflict('The original or companion column changed.');
     const existing = node.fields[field.id];
     if (existing) {
-      if (!isDeepStrictEqual(existing, field))
+      if (
+        !isDeepStrictEqual(existing, field) ||
+        sourceField.name !== sourceName + '(文字列変換)'
+      )
         throw repairConflict('The companion column changed.');
       return null;
     }
@@ -97,7 +106,7 @@ export async function addNotionTypedCopy(
         ])
       )
       .where(
-        sql<boolean>`((attributes -> 'fields') ? ${sourceField.id} OR (attributes -> 'fields') ? ${field.id})`
+        sql<boolean>`((${field.type !== 'collaborator'} AND (attributes -> 'fields') ? ${sourceField.id}) OR (attributes -> 'fields') ? ${field.id})`
       )
       .limit(1)
       .executeTakeFirst();
@@ -107,7 +116,11 @@ export async function addNotionTypedCopy(
       );
     return persistRepairAttributes(ctx, row, {
       ...node,
-      fields: { ...node.fields, [field.id]: field },
+      fields: {
+        ...node.fields,
+        [sourceField.id]: { ...sourceField, name: sourceName + '(文字列変換)' },
+        [field.id]: field,
+      },
     });
   });
   if (event) eventBus.publish(event);

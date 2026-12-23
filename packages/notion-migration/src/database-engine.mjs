@@ -569,8 +569,10 @@ export function createDatabaseConverter(generateNKeysBetween) {
       const type =
         source.type === 'people' ? 'collaborator' : fieldTypes.get(source.type);
       const explicit = bindings[source.id];
-      const matches = explicit
-        ? [destinationFields[explicit]].filter((entry) => entry?.type === type)
+      const matches = Object.hasOwn(bindings, source.id)
+        ? (explicit ? [destinationFields[explicit]] : []).filter(
+            (entry) => entry?.type === type
+          )
         : type === 'name'
           ? [{ id: 'name', type }]
           : Object.values(destinationFields).filter(

@@ -100,6 +100,7 @@ export const notionEnrichmentRoutes: FastifyPluginCallbackZod = (
         parentId: node.parentId,
         fields: node.fields,
         usedFields: await fieldsInUse(workspace.id, databaseId),
+        supportsTextCompanions: true,
         views,
       };
     }
@@ -209,6 +210,7 @@ export const notionEnrichmentRoutes: FastifyPluginCallbackZod = (
       schema: {
         params: params.extend({ fieldId: id }),
         body: z.object({
+          sourceName: z.string().min(1).max(250),
           sourceField: fieldAttributesSchema,
           field: fieldAttributesSchema,
         }),
@@ -226,6 +228,7 @@ export const notionEnrichmentRoutes: FastifyPluginCallbackZod = (
           workspace.id,
           request.account,
           databaseId,
+          body.sourceName,
           body.sourceField,
           body.field
         );
