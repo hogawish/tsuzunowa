@@ -80,7 +80,11 @@ const mapAndPushContentToBlock = (
   const index = indexMap.get(id);
   const attrs =
     (content.attrs &&
-      Object.entries(content.attrs).filter(([key]) => key !== 'id')) ??
+      Object.entries(content.attrs).filter(
+        // Level 0 is left out, so saving a page that nests nothing does not
+        // rewrite every block in it.
+        ([key, value]) => key !== 'id' && !(key === 'indent' && !value)
+      )) ??
     [];
 
   const isLeafBlock = leafBlockTypes.has(content.type);

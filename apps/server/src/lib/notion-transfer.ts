@@ -1,4 +1,4 @@
-import { getToggleHeadingLevel, type Block, type BlockLeaf, type PageExportSnapshot } from '@colanode/core';
+import { getBlockIndent, getToggleHeadingLevel, type Block, type BlockLeaf, type PageExportSnapshot } from '@colanode/core';
 
 type Json = Record<string, unknown>;
 type Result = {
@@ -212,11 +212,17 @@ export const transferToNotion = async (options: {
     const written = new Set<string>();
     const render = async (
       blocks: Block[],
-      target: string,
+      container: string,
       depth = 0
     ): Promise<void> => {
       if (depth > 30) throw new Error('Document nesting exceeds 30 levels.');
+      // Notion holds nested blocks as children of the paragraph above them.
+      const nesting: { indent: number; id: string }[] = [];
       for (const block of blocks) {
+        const indent = getBlockIndent(block.attrs);
+        while (nesting.length && nesting.at(-1)!.indent >= indent)
+          nesting.pop();
+        const target = nesting.at(-1)?.id ?? container;
         const children = sorted(snapshot, block.id);
         if (
           block.type === 'database' ||
@@ -401,6 +407,7 @@ export const transferToNotion = async (options: {
         )
           value.color = `${block.attrs!.blockBackground}_background`;
         const id = await append(target, type, value);
+        if (block.type === 'paragraph') nesting.push({ indent, id });
         await render(first ? children.slice(1) : children, id, depth + 1);
       }
     };

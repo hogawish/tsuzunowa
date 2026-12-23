@@ -31,6 +31,17 @@ export const getToggleHeadingLevel = (
 ): ToggleHeadingLevel | null =>
   value === 1 || value === 2 || value === 3 ? value : null;
 
+/** How many levels a block sits below the paragraph it is nested under. */
+export const MAX_BLOCK_INDENT = 32;
+export const getBlockIndent = (
+  attrs: Record<string, unknown> | null | undefined
+): number => {
+  const value = attrs?.indent;
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+    ? Math.min(value, MAX_BLOCK_INDENT)
+    : 0;
+};
+
 export type SortDirection = 'asc' | 'desc';
 
 export const ZOD_TEXT_DESCRIPTION = 'text';

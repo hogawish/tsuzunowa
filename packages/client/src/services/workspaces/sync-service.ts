@@ -27,6 +27,7 @@ import {
 } from '@colanode/core';
 
 interface RootSynchronizers {
+  initialComplete?: boolean;
   nodeUpdates: Synchronizer<SyncNodeUpdatesInput>;
   nodeInteractions: Synchronizer<SyncNodeInteractionsInput>;
   nodeReactions: Synchronizer<SyncNodeReactionsInput>;
@@ -119,7 +120,7 @@ export class SyncService {
       event.type === 'collaboration.created' &&
       event.workspace.userId === this.workspace.userId
     ) {
-      this.initRootSynchronizers(event.nodeId);
+      this.initRootSynchronizers(event.nodeId, true);
     } else if (
       event.type === 'server.updated' &&
       event.server.domain === this.workspace.account.server.domain &&
@@ -176,7 +177,14 @@ export class SyncService {
       await this.workspace.mutations.schedulePending();
   }
 
+  public isReadingFirst(rootId: string) {
+    return (
+      this.rootSynchronizers.get(rootId)?.nodeUpdates.readingFirst === true
+    );
+  }
+
   public destroy(): void {
+    this.workspace.databaseAhead?.invalidate();
     this.stopPriorityWatch();
     eventBus.unsubscribe(this.eventSubscriptionId);
     this.userSynchronizer?.destroy();
@@ -197,7 +205,11 @@ export class SyncService {
 
   // What the reader is shown depends on this: a node that has not arrived
   // yet must not be reported as a node that does not exist.
-  private async recordRootSync(rootId: string, caughtUp?: boolean) {
+  private async recordRootSync(
+    rootId: string,
+    caughtUp?: boolean,
+    opening?: { ready: Promise<void>; fresh: boolean }
+  ) {
     // A stale write must finish before removal, and a new generation must
     // publish its own state after any delete already in progress.
     const owner = this.rootSynchronizers.get(rootId);
@@ -207,8 +219,33 @@ export class SyncService {
         if (this.rootSynchronizers.get(rootId) !== owner) return;
         const metadata = this.workspace.account.app.metadata;
         if (caughtUp === undefined) {
-          if (!owner) await metadata.delete('sync.root', key);
-        } else if (owner) await metadata.set('sync.root', key, caughtUp);
+          if (!owner) {
+            await metadata.delete('sync.root', key);
+            await metadata.delete('sync.root.initial', key);
+          }
+        } else if (owner) {
+          // The live indicator also goes false offline. Keep evidence of the
+          // first complete local snapshot separately, under the same lock.
+          if (opening) {
+            await opening.ready;
+            if (this.rootSynchronizers.get(rootId) !== owner) return;
+            if (opening.fresh || owner.nodeUpdates.readingFirst) {
+              await metadata.set('sync.root.initial', key, false);
+            } else if (
+              (await metadata.get('sync.root', key))?.value === 'true'
+            ) {
+              // Older clients never stored initial progress. A non-zero
+              // checkpoint alone proves neither completion nor incompleteness.
+              await metadata.set('sync.root.initial', key, true);
+              owner.initialComplete = true;
+            }
+          } else if (caughtUp && !owner.initialComplete) {
+            await metadata.set('sync.root.initial', key, true);
+            owner.initialComplete = true;
+          }
+          if (this.rootSynchronizers.get(rootId) === owner)
+            await metadata.set('sync.root', key, caughtUp);
+        }
       });
     } catch (error) {
       debug(`Could not record sync state for root ${rootId}: ${error}`);
@@ -278,7 +315,10 @@ export class SyncService {
     rootSynchronizers.recordActivity?.destroy();
   }
 
-  private async initRootSynchronizers(rootId: string): Promise<void> {
+  private async initRootSynchronizers(
+    rootId: string,
+    fresh = false
+  ): Promise<void> {
     if (this.rootSynchronizers.has(rootId)) {
       return;
     }
@@ -331,6 +371,7 @@ export class SyncService {
 
     rootSynchronizers.nodeUpdates.onCaughtUpChange = (caughtUp) => {
       if (this.rootSynchronizers.get(rootId) !== rootSynchronizers) return;
+      if (caughtUp) this.workspace.databaseAhead?.stop(rootId);
       void this.recordRootSync(rootId, caughtUp);
       if (caughtUp && rootId === this.activeRootId) {
         this.stopPriorityWatch();
@@ -338,15 +379,17 @@ export class SyncService {
       }
     };
     this.rootSynchronizers.set(rootId, rootSynchronizers);
-    void this.recordRootSync(rootId, false);
+
     // A root that appears while a page is being read waits its turn too.
     if (this.priorityTimer !== undefined && this.activeRootId !== rootId)
       rootSynchronizers.nodeUpdates.defer();
-    await Promise.all(
-      Object.values(rootSynchronizers).map((synchronizer) =>
-        synchronizer?.init()
-      )
-    );
+    const { nodeUpdates, ...others } = rootSynchronizers;
+    const ready = nodeUpdates.init();
+    await Promise.all([
+      ready,
+      this.recordRootSync(rootId, false, { ready, fresh }),
+      ...Object.values(others).map((synchronizer) => synchronizer?.init()),
+    ]);
   }
 
   private get syncLegacyDocuments(): boolean {
@@ -620,6 +663,7 @@ export class SyncService {
   }
 
   public async revokeRoot(rootId: string): Promise<void> {
+    this.workspace.databaseAhead?.invalidate(rootId);
     const synchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     if (this.activeRootId === rootId) this.prioritizeRoot(undefined);
@@ -642,6 +686,7 @@ export class SyncService {
   }
 
   private removeRootSynchronizers(rootId: string): void {
+    this.workspace.databaseAhead?.invalidate(rootId);
     const rootSynchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     void this.recordRootSync(rootId);

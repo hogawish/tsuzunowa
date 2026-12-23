@@ -1,7 +1,11 @@
 import type { JSONContent } from '@tiptap/core';
 import { Marked } from 'marked';
 
-import { getToggleHeadingLevel, type FileSubtype } from '@colanode/core';
+import {
+  type FileSubtype,
+  getBlockIndent,
+  getToggleHeadingLevel,
+} from '@colanode/core';
 
 import { readImportedImageLayout } from './image-layout';
 import { attachmentMime, attachmentSubtype } from './notion-attachments';
@@ -443,6 +447,25 @@ export function restoreNotionChildParents(
 }
 
 /**
+ * Notion writes the blocks nested under a paragraph into a `div.indented`
+ * opened inside that paragraph. A paragraph cannot hold a div, so the parser
+ * ends the paragraph first and the wrapper arrives as its next sibling.
+ *
+ * Toggles, to-dos and list items use the same wrapper for their children. Those
+ * follow a summary or the item's text and are nested by their own block.
+ */
+const isNestedUnderParagraph = (node: Element) =>
+  node.matches('div.indented') && node.previousElementSibling?.tagName === 'P';
+
+/** The parser turns the closing tag left over from that into an empty one. */
+const isLeftoverParagraph = (node: Element) =>
+  node.tagName === 'P' &&
+  !node.attributes.length &&
+  !node.childNodes.length &&
+  !!node.previousElementSibling &&
+  isNestedUnderParagraph(node.previousElementSibling);
+
+/**
  * How deep the import follows HTML. This bounds the recursion, not the content:
  * a document deeper than this is refused by name rather than flattened, because
  * its nesting is part of what was written and cannot be put back afterwards.
@@ -611,6 +634,12 @@ export function readNotionBlocks({
           : [];
       if (!isElement(node)) return [];
       if (node.matches('script,style,iframe,link,meta')) return [];
+      if (isLeftoverParagraph(node)) return [];
+      if (isNestedUnderParagraph(node))
+        return blocks(node.childNodes, base, depth + 1).map((block) => ({
+          ...block,
+          attrs: { ...block.attrs, indent: getBlockIndent(block.attrs) + 1 },
+        }));
       if (node.tagName === 'PRE') {
         const code = node.querySelector(':scope > code');
         const isMermaid = [node, code].some(

@@ -48,6 +48,7 @@ export * from './types/page-export';
 export * from './types/notion-migration';
 export * from './types/notion-sync';
 export * from './types/node-catch-up';
+export * from './types/database-ahead';
 
 export * from './registry/nodes/database-canvas';
 export * from './registry/content-review';

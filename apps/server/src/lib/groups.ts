@@ -104,9 +104,10 @@ export const getGroupPageGrants = async (
 export const getRootSyncAccess = async (
   workspaceId: string,
   userId: string,
-  rootId: string
+  rootId: string,
+  db: Kysely<DatabaseSchema> = database
 ) => {
-  const member = await database
+  const member = await db
     .selectFrom('users')
     .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
     .select('users.id')
@@ -117,7 +118,7 @@ export const getRootSyncAccess = async (
     .where('workspaces.status', '=', WorkspaceStatus.Active)
     .executeTakeFirst();
   if (!member) return false;
-  const root = await database
+  const root = await db
     .selectFrom('nodes')
     .selectAll()
     .where('id', '=', rootId)
@@ -131,11 +132,11 @@ export const getRootSyncAccess = async (
     const role = extractNodeRole(
       { ...root.attributes, id: root.id } as Node,
       userId,
-      await getUserSpaceGroupRoles(workspaceId, userId)
+      await getUserSpaceGroupRoles(workspaceId, userId, db)
     );
     return role !== null && root.id;
   }
-  const collaboration = await database
+  const collaboration = await db
     .selectFrom('collaborations')
     .select('node_id')
     .where('workspace_id', '=', workspaceId)
@@ -149,8 +150,9 @@ export const getRootSyncAccess = async (
 export const canSyncRoot = async (
   workspaceId: string,
   userId: string,
-  rootId: string
-) => !!(await getRootSyncAccess(workspaceId, userId, rootId));
+  rootId: string,
+  db: Kysely<DatabaseSchema> = database
+) => !!(await getRootSyncAccess(workspaceId, userId, rootId, db));
 
 // Check each recipient against the scoped document and its current root in
 // one database snapshot. Return only matching recipient IDs.

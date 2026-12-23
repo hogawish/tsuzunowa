@@ -3,7 +3,7 @@ import { GripVertical, Link2 } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
 import { buildEditorContent } from '@colanode/client/lib';
-import type { SharedPage } from '@colanode/client/mutations';
+import type { SharedPage, SharedPlacement } from '@colanode/client/mutations';
 import type { RichTextContent } from '@colanode/core';
 import { SharedDatabasesContext } from '@colanode/ui/components/pages/shared-database';
 import { SharedFilesContext } from '@colanode/ui/components/pages/shared-file';
@@ -29,6 +29,16 @@ const findBlock = (target: EventTarget | null) =>
   target instanceof Element
     ? target.closest<HTMLElement>('[data-document-block]')
     : null;
+
+const placed = (
+  { id, parentId, index, indent }: SharedPlacement,
+  attrs?: Record<string, unknown>
+) => ({
+  id,
+  parentId,
+  index,
+  ...((attrs || indent) && { attrs: { ...attrs, ...(indent && { indent }) } }),
+});
 
 export const SharedPageDocument = ({
   pageId,
@@ -69,28 +79,26 @@ export const SharedPageDocument = ({
     const blocks = { ...content?.blocks };
     for (const placement of pagePlacements ?? []) {
       if (childPages.has(placement.id)) {
-        blocks[placement.id] = { ...placement, type: 'page' };
+        blocks[placement.id] = { ...placed(placement), type: 'page' };
       }
     }
     for (const { inline, ...placement } of databasePlacements ?? []) {
       if (childDatabases.has(placement.id)) {
         blocks[placement.id] = {
-          ...placement,
+          ...placed(placement, { inline }),
           type: 'database',
-          attrs: { inline },
         };
       }
     }
     for (const placement of linkedDatabasePlacements ?? []) {
       blocks[placement.id] = {
-        ...placement,
+        ...placed(placement, { linked: true }),
         type: 'database',
-        attrs: { linked: true },
       };
     }
     for (const placement of filePlacements ?? []) {
       if (childFiles.has(placement.id)) {
-        blocks[placement.id] = { ...placement, type: 'file' };
+        blocks[placement.id] = { ...placed(placement), type: 'file' };
       }
     }
     return { type: 'rich_text' as const, blocks };

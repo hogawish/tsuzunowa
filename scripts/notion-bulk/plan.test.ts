@@ -3774,6 +3774,59 @@ test('a column the export never filled is written as a blank, not left out', asy
   });
 });
 
+test('keeps blocks nested under a paragraph at their level', async () => {
+  // The wrapper is opened inside the paragraph, as Notion writes it.
+  await planZipRows(
+    {
+      'Nested.html': page(
+        '<p id="1" class="">Parent<div class="indented">' +
+          '<p id="2" class="">Child<div class="indented">' +
+          '<p id="3" class="">Grandchild</p></div></p>' +
+          '<ul id="4" class="bulleted_list"><li>Item</li></ul></div></p>' +
+          '<p id="5" class="">Next</p>'
+      ),
+    },
+    (_summary, fetch, body) => {
+      const { blocks } = JSON.parse(body(fetch('Nested.html')!)) as {
+        blocks: Record<
+          string,
+          {
+            type: string;
+            parentId: string;
+            index: string;
+            attrs?: { indent?: number };
+            content?: { text?: string }[];
+          }
+        >;
+      };
+      const items = new Set(
+        Object.entries(blocks)
+          .filter(([, block]) =>
+            ['bulletList', 'listItem'].includes(block.type)
+          )
+          .map(([id]) => id)
+      );
+      assert.deepEqual(
+        Object.values(blocks)
+          .filter((block) => !items.has(block.parentId))
+          .sort((a, b) => (a.index < b.index ? -1 : 1))
+          .map((block) => [
+            block.type,
+            block.content?.[0]?.text ?? null,
+            block.attrs?.indent ?? 0,
+          ]),
+        [
+          ['paragraph', 'Parent', 0],
+          ['paragraph', 'Child', 1],
+          ['paragraph', 'Grandchild', 2],
+          ['bulletList', null, 1],
+          ['paragraph', 'Next', 0],
+        ]
+      );
+    }
+  );
+});
+
 const dateRow = (text: string, csv = text) => ({
   values: ['Row', csv, 'x'],
   properties: new Map([

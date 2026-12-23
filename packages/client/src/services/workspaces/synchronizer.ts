@@ -48,6 +48,15 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   // While another root is being read first, this one asks for nothing.
   private deferred = false;
   private drained = false;
+  // Local eligibility only. Never save a second cursor or change delivery.
+  private initialRead = false;
+  public get readingFirst() {
+    return (
+      this.initialRead &&
+      !this.destroyed &&
+      this.cursorKey === this.requestedCursorKey()
+    );
+  }
   // Told when this stream starts or stops having something left to read.
   public onCaughtUpChange: ((caughtUp: boolean) => void) | undefined;
   // Given a whole batch before it is applied, so a processor that needs to
@@ -120,6 +129,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   public async init() {
     await this.loadCursor(this.requestedCursorKey());
     if (this.destroyed) return;
+    this.initialRead = this.cursor === '0';
     this.initialized = true;
     this.initConsumer();
     this.eventLoop.start();
@@ -294,6 +304,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
 
   private setCaughtUp(caughtUp: boolean): void {
     if (caughtUp === this.drained) return;
+    if (caughtUp) this.initialRead = false;
     this.drained = caughtUp;
     this.onCaughtUpChange?.(caughtUp);
   }

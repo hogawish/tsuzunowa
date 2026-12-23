@@ -19,6 +19,7 @@ import {
   orderWithin,
   useOrderedRecordsQuery,
 } from '@colanode/ui/hooks/use-ordered-records-query';
+import { useRecordsAhead } from '@colanode/ui/hooks/use-records-ahead';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
 import { cn } from '@colanode/ui/lib/utils';
@@ -72,7 +73,10 @@ const TableReadingBar = ({
       {busy
         ? `${loaded} rows · Reading…`
         : syncing
-          ? `${loaded} rows · Syncing workspace…`
+          ? // Not a total: more can still be on the way.
+            loaded > 0
+            ? `${loaded} rows so far · Syncing workspace…`
+            : 'Syncing workspace…'
           : !hasNextPage
             ? `End of table · ${loaded} rows`
             : savedOrder
@@ -251,13 +255,17 @@ const SelectableTableBody = ({
       : 0;
   const { userId } = useWorkspace();
   const database = useDatabase();
-  const [rootCaughtUp] = useMetadata<boolean>(
-    'sync.root',
+  const rootKey =
     database.rootId && !database.shared
-      ? `${userId}.${database.rootId}`
-      : undefined
-  );
+      ? userId + '.' + database.rootId
+      : undefined;
+  const [rootCaughtUp] = useMetadata<boolean>('sync.root', rootKey);
+  const [initialComplete] = useMetadata<boolean>('sync.root.initial', rootKey);
   const syncing = !database.shared && rootCaughtUp === false;
+  // Unknown legacy checkpoints keep their previous offline export behavior.
+  const awaitingFirst =
+    !database.shared && initialComplete === false && rootCaughtUp !== true;
+  const visibleTable = useRecordsAhead(awaitingFirst, rowsPerPage);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [request, setRequest] = useState<{
     action: 'edit' | 'delete';
@@ -345,7 +353,9 @@ const SelectableTableBody = ({
         },
       }}
     >
-      {readingAll && <span hidden data-export-file-loading />}
+      {(readingAll || awaitingFirst) && (
+        <span hidden data-export-file-loading />
+      )}
       <TableBulkActions
         records={selectedRecords}
         request={request}
@@ -373,7 +383,10 @@ const SelectableTableBody = ({
           onStop={() => setReadingAll(false)}
         />
       )}
-      <div className="database-table-scroll mt-2 w-full min-w-full max-w-full overflow-auto pr-5">
+      <div
+        ref={visibleTable}
+        className="database-table-scroll mt-2 w-full min-w-full max-w-full overflow-auto pr-5"
+      >
         {/* The columns decide how wide the table is. Inside the frame the
             rows have to keep that width rather than be squeezed into it: a
             cell carries a width of its own, but as a flex item it gives that
@@ -412,7 +425,9 @@ const SelectableTableBody = ({
               >
                 Could not load records.
               </p>
-            ) : !isReady || isFetchingNextPage ? (
+            ) : !isReady ||
+              isFetchingNextPage ||
+              (awaitingFirst && records.length === 0) ? (
               <p
                 role="status"
                 data-export-file-loading
