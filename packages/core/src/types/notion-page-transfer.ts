@@ -4,6 +4,7 @@ export type NotionPageDirection = 'pull' | 'push';
 export type NotionPagePairStatus =
   | 'unbased'
   | 'same'
+  | 'accepted-difference'
   | 'local-change'
   | 'notion-change'
   | 'conflict'
@@ -182,3 +183,32 @@ export interface NotionPageTransferApi {
     confirmObserved?: boolean;
   }): Promise<NotionPageOperation>;
 }
+
+export type NotionPageTransferRequest =
+  | { action: 'state' | 'compare' }
+  | { action: 'link'; input: Parameters<NotionPageTransferApi['link']>[0] }
+  | { action: 'pair'; input: Parameters<NotionPageTransferApi['pair']>[0] }
+  | {
+      action: 'baseline';
+      input: Parameters<NotionPageTransferApi['baseline']>[0];
+    }
+  | {
+      action: 'approve-push';
+      input: Parameters<NotionPageTransferApi['approvePush']>[0];
+    }
+  | {
+      action: 'preview';
+      input: Parameters<NotionPageTransferApi['preview']>[0];
+    }
+  | { action: 'apply'; input: Parameters<NotionPageTransferApi['apply']>[0] }
+  | { action: 'operation'; input: { operationId: string } }
+  | {
+      action: 'reconcile';
+      input: Parameters<NotionPageTransferApi['reconcile']>[0];
+    };
+export type NotionPageTransferResult =
+  | NotionPageTransferState
+  | NotionPageComparison
+  | NotionPagePushApproval
+  | NotionPagePreview
+  | NotionPageOperation;
