@@ -855,6 +855,30 @@ Notion filter. If a view cannot be reconstructed safely, its rows are kept as
 a separate table and matched rows link to the original records. The plan
 report identifies known fallback reasons against the embedded table paths.
 
+An export of a whole workspace does not write the rows of an embedded database
+into the page. It writes the name, a link to the database's file, and the
+columns its filters and sorts use. The planner finds the database by the Notion
+ID in the link, because the linked HTML file is often not in the export while
+the CSV with the same ID is. No database is copied:
+
+- A Notion database written inside a page has the ID of its block. Such a block
+  is shown as the database itself. If it is on one page only, that page also
+  becomes the parent of a database that an exact folder path does not place.
+- Any other block is a linked view. It is shown as a view of the database and
+  is never used to decide where the database belongs.
+- A sort is restored when the exported rows establish the column's type as
+  text, number, checkbox or date, or when it sorts by name. Other sorts are
+  reported as `linked-db-sorts`. This includes dates kept as text, options,
+  people, and columns whose type the export does not show.
+- The export leaves filter conditions empty. The view shows every row, and
+  `linked-db-filters` names the filtered columns.
+- If the database is not in the export, or its ID is not unique, the link and
+  its settings stay on the page as exported. The report records
+  `linked-db-source-missing` or `linked-db-source-ambiguous`. A block with an
+  unknown structure is also kept, as `linked-db-embed-unread`.
+
+`databaseEmbeds` in the plan summary counts these blocks.
+
 If a Notion export omits trailing IDs from directory names, the planner
 checks the immediate directory against unambiguous sibling filenames.
 An exact folder path takes priority over a name inferred by stripping a

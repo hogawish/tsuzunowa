@@ -198,6 +198,13 @@ export const NotionImportDialog = ({
                 copied. See the report for the affected pages and reasons.
               </p>
             )}
+            {plan.databaseEmbedDifferences.length > 0 && (
+              <p className="text-muted-foreground">
+                {plan.databaseEmbedDifferences.length} embedded database
+                settings or links cannot be restored in full. See the report for
+                the affected pages and reasons.
+              </p>
+            )}
             <Button
               variant="outline"
               disabled={busy}
