@@ -7,9 +7,10 @@ import {
   within,
 } from '@testing-library/react';
 import { useSyncExternalStore } from 'react';
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
 
 import { AppAppearanceContainer } from '@colanode/ui/components/app/app-appearance-container';
+import { whenIntroductionFontReady } from '@colanode/ui/lib/appearance-font-loader';
 
 const state = vi.hoisted(() => ({
   value: undefined as string | undefined,
@@ -17,7 +18,7 @@ const state = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   execute: vi.fn(),
   setFont: vi.fn(),
-  release: undefined as (() => void) | undefined,
+  setTheme: vi.fn(),
 }));
 
 vi.mock('@colanode/ui/hooks/use-metadata', () => ({
@@ -44,6 +45,16 @@ vi.mock('@colanode/ui/hooks/use-metadata', () => ({
         },
       ];
     }
+    if (key === 'theme.appearance') {
+      return [
+        value,
+        (next: string | undefined) => {
+          state.setTheme(next);
+          state.value = next;
+          for (const listener of state.listeners) listener();
+        },
+      ];
+    }
     return [value, vi.fn()];
   },
 }));
@@ -62,71 +73,63 @@ vi.mock('@colanode/ui/components/app/app-appearance-breadcrumb', () => ({
   AppAppearanceBreadcrumb: () => null,
 }));
 
-it('persists both choices with the same update operation and prevents a concurrent setting change before the first save completes', async () => {
+afterEach(() => {
+  Reflect.deleteProperty(document, 'fonts');
+});
+
+it('applies each theme choice at once, without waiting for a save', () => {
   state.value = undefined;
-  state.execute.mockImplementation(async (input: { value: string }) => {
-    await new Promise<void>((resolve) => {
-      state.release = resolve;
-    });
-    state.value =
-      input.value === undefined ? undefined : JSON.parse(input.value);
-    for (const listener of state.listeners) listener();
-    return { success: true, output: { success: true } };
-  });
+  // A worker that never answers. The theme must still change.
+  state.execute.mockReset().mockImplementation(() => new Promise(() => {}));
   Object.assign(window, { colanode: { executeMutation: state.execute } });
   const view = render(<AppAppearanceContainer />);
   const group = screen.getByRole('group', { name: 'Theme' });
-  const classic = within(group).getByRole('button', { name: /^Classic/ });
-  const inherit = within(group).getByRole('button', {
-    name: /Use server default/,
-  });
-  const tsuzunowa = within(group).getByRole('button', { name: /Tsuzunowa/ });
-  expect(inherit).toHaveAttribute('aria-pressed', 'true');
-  expect(classic).toHaveAttribute('aria-pressed', 'false');
+  const button = (name: RegExp) => within(group).getByRole('button', { name });
+  const inherit = /Use server default/;
+  expect(button(inherit)).toHaveAttribute('aria-pressed', 'true');
 
-  fireEvent.click(tsuzunowa);
-  expect(classic).toBeDisabled();
-  expect(tsuzunowa).toBeDisabled();
-  expect(group).toHaveAttribute('aria-busy', 'true');
-  fireEvent.click(classic);
-  expect(state.execute).toHaveBeenCalledTimes(1);
-  expect(state.execute).toHaveBeenLastCalledWith({
-    type: 'metadata.update',
-    namespace: 'test-account',
-    key: 'theme.appearance',
-    value: '"tsuzunowa"',
-  });
-  await act(async () => state.release!());
-  await waitFor(() =>
-    expect(tsuzunowa).toHaveAttribute('aria-pressed', 'true')
-  );
+  for (const [name, value] of [
+    [/^Tsuzunowa/, 'tsuzunowa'],
+    [/^Classic/, 'classic'],
+    [inherit, undefined],
+    [/^Tsuzunowa/, 'tsuzunowa'],
+  ] as const) {
+    fireEvent.click(button(name));
+    expect(state.setTheme).toHaveBeenLastCalledWith(value);
+    expect(button(name)).toHaveAttribute('aria-pressed', 'true');
+    expect(within(group).getAllByRole('button', { pressed: true })).toEqual([
+      button(name),
+    ]);
+    for (const option of within(group).getAllByRole('button')) {
+      expect(option).toBeEnabled();
+    }
+  }
 
-  fireEvent.click(classic);
-  expect(state.execute).toHaveBeenLastCalledWith({
-    type: 'metadata.update',
-    namespace: 'test-account',
-    key: 'theme.appearance',
-    value: '"classic"',
-  });
-  await act(async () => state.release!());
-  await waitFor(() => expect(classic).toHaveAttribute('aria-pressed', 'true'));
-  fireEvent.click(inherit);
-  expect(state.execute).toHaveBeenLastCalledWith({
-    type: 'metadata.delete',
-    namespace: 'test-account',
-    key: 'theme.appearance',
-  });
-  await act(async () => state.release!());
-  await waitFor(() => expect(inherit).toHaveAttribute('aria-pressed', 'true'));
-  fireEvent.click(tsuzunowa);
-  await act(async () => state.release!());
   view.unmount();
   render(<AppAppearanceContainer />);
   expect(
     within(screen.getByRole('group', { name: 'Theme' })).getByRole('button', {
-      name: /Tsuzunowa/,
+      pressed: true,
     })
-  ).toHaveAttribute('aria-pressed', 'true');
+  ).toHaveAccessibleName(/Tsuzunowa/);
+});
+
+it('says that the font is loading until its files arrive', async () => {
+  const arrivals: Array<() => void> = [];
+  const load = () => new Promise<void>((resolve) => arrivals.push(resolve));
+  Object.assign(document, { fonts: { load } });
+  render(<AppAppearanceContainer />);
+  expect(screen.getByRole('status')).toBeEmptyDOMElement();
+
+  act(() => {
+    whenIntroductionFontReady(vi.fn());
+  });
+  expect(screen.getByRole('status')).toHaveTextContent('Loading font…');
+  // The control keeps its own name and still takes another choice.
+  expect(screen.getByRole('combobox', { name: 'Font' })).toBeEnabled();
+
+  await act(async () => arrivals.forEach((arrive) => arrive()));
+  await waitFor(() => expect(screen.getByRole('status')).toBeEmptyDOMElement());
 });
 
 it('defaults to device sans-serif and applies a new font without waiting for a save', async () => {

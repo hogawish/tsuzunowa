@@ -135,3 +135,77 @@ it('resolves only the active server, honors each account override and clears on 
   await check(false);
   expect(document.documentElement).not.toHaveClass('font-introduction');
 });
+
+it('opens with the saved font, and keeps the current one while a newly chosen font loads', async () => {
+  const collection = <T extends object>(
+    getKey: (item: T) => string,
+    initialData: T[]
+  ) => createCollection(localOnlyCollectionOptions({ getKey, initialData }));
+  const metadata = collection(
+    (item: { namespace: string; key: string; value: string }) =>
+      item.namespace + '.' + item.key,
+    [{ namespace: 'a', key: 'theme.font', value: '"introduction"' }]
+  );
+  Object.assign(fixture, {
+    metadata,
+    accounts: collection(
+      (item: { id: string; server: string; token: string }) => item.id,
+      [{ id: 'a', server: 'new', token: 'test' }]
+    ),
+    workspaces: collection(
+      (item: { userId: string; accountId: string }) => item.userId,
+      [{ userId: 'a', accountId: 'a' }]
+    ),
+    servers: collection(
+      (item: { domain: string; attributes: object }) => item.domain,
+      [{ domain: 'new', attributes: {} }]
+    ),
+  });
+  const arrivals: Array<() => void> = [];
+  const load = vi.fn(
+    () => new Promise<void>((resolve) => arrivals.push(resolve))
+  );
+  Object.assign(document, { fonts: { load } });
+  const choose = (value: string) =>
+    act(async () => {
+      await metadata.update('a.theme.font', (row) => {
+        row.value = JSON.stringify(value);
+      }).isPersisted.promise;
+    });
+  const arrive = () =>
+    act(async () => arrivals.splice(0).forEach((resolve) => resolve()));
+  const root = document.documentElement;
+  try {
+    render(
+      <AppRouteTheme
+        activeRouter={
+          {
+            matches: [
+              { routeId: '/workspace/$userId', params: { userId: 'a' } },
+            ],
+          } as unknown as AnyRouter
+        }
+      />
+    );
+    await waitFor(() => expect(root).toHaveClass('font-introduction'));
+    expect(load).not.toHaveBeenCalled();
+
+    await choose('system');
+    expect(root).not.toHaveClass('font-introduction');
+
+    await choose('introduction');
+    expect(load).toHaveBeenCalled();
+    expect(root).not.toHaveClass('font-introduction');
+    await arrive();
+    expect(root).toHaveClass('font-introduction');
+
+    // Going back before the files arrive leaves the device font in place.
+    await choose('system');
+    await choose('introduction');
+    await choose('system');
+    await arrive();
+    expect(root).not.toHaveClass('font-introduction');
+  } finally {
+    Reflect.deleteProperty(document, 'fonts');
+  }
+});
