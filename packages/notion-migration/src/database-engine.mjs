@@ -643,7 +643,8 @@ export function createDatabaseConverter(generateNKeysBetween) {
     view,
     properties,
     destinationFields,
-    bindings = {}
+    bindings = {},
+    rangeBindings = {}
   ) {
     const details = [];
     const fields = new Map();
@@ -675,14 +676,28 @@ export function createDatabaseConverter(generateNKeysBetween) {
       }
       const field = { id: target.id, type, source, optionIds };
       const lastDay = endName(source.name);
-      if (
-        type === 'date' &&
-        !Object.values(properties).some(({ name }) => name === lastDay)
-      ) {
+      if (type === 'date') {
         const ends = Object.values(destinationFields).filter(
           (entry) => entry.type === 'date' && entry.name === lastDay
         );
-        if (ends.length === 1) field.endFieldId = ends[0].id;
+        const verifiedEnd = rangeBindings[source.id];
+        if (
+          verifiedEnd &&
+          destinationFields[verifiedEnd]?.type === 'date' &&
+          verifiedEnd !== target.id
+        )
+          field.endFieldId = verifiedEnd;
+        else if (
+          ends.length &&
+          view.type === 'timeline' &&
+          !view.configuration?.end_date_property_id
+        )
+          details.push({
+            code: 'view-group',
+            setting: 'unverified timeline range end: ' + lastDay,
+            view: view.name,
+            approximate: true,
+          });
       }
       fields.set(source.id, field);
       fields.set(decodedId(source.id), field);
@@ -731,6 +746,17 @@ export function createDatabaseConverter(generateNKeysBetween) {
     const fields = new Map();
     const definitions = [];
     const properties = Object.values(database.properties);
+    const reservedNames = new Set(
+      properties.map(({ name }) => name.trim().normalize('NFC'))
+    );
+    const rangeName = (name) => {
+      let result = endName(name),
+        suffix = 2;
+      while (reservedNames.has(result.trim().normalize('NFC')))
+        result = name + '(終了 ' + suffix++ + ')';
+      reservedNames.add(result.trim().normalize('NFC'));
+      return result;
+    };
     const propertyOrder = orderedKeys(properties);
     // A date gets its end column when a record holds a range, or when a
     // timeline takes both of its ends from that one date.
@@ -808,7 +834,7 @@ export function createDatabaseConverter(generateNKeysBetween) {
         definitions.push({
           id: field.endFieldId,
           type: 'date',
-          name: endName(source.name),
+          name: rangeName(source.name),
           index: endIndex,
         });
       }

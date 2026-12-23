@@ -659,6 +659,16 @@ lists each timeline for which Notion returned no grouping. The timeline is
 stored as a table with a `timeline` setting;
 apps that do not know the setting show the table.
 
+New API imports keep generated end-column names unique (for example,
+`<name>(終了 2)` when the original source already has `<name>(終了)`). Source
+properties and their values stay separate. ZIP enrichment only binds a
+generated end column using its recorded checkpoint field IDs and unchanged
+current definitions. A same-name manual column, an older checkpoint without
+that mapping, or an edited field is not sufficient evidence. Review the
+unverified-end difference and select the intended end field in timeline
+settings. Such views can otherwise show a one-day bar; the stored end values
+remain available in the database.
+
 People follows the same naming rule when the ZIP has an identified text column.
 Its original text may contain values; a separate Collaborator column uses the
 original property name and the existing unique-member assignment rules. Existing

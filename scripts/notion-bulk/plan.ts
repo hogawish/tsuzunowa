@@ -108,7 +108,7 @@ export type DatabaseColumnTypes = {
     sourceTypes: { type: string; rows: number }[];
     apiTypes?: { name: string; type: string; options?: string[] }[];
     ambiguousRows: number;
-    destination?: { id: string; type: string };
+    destination?: { id: string; type: string; rangeEndId?: string };
   }[];
 };
 
@@ -180,7 +180,17 @@ function describeColumns(
         sourceIndex,
         ...((occurrence.get(key(name)) ?? 0) > 1 && { ambiguousHeading: true }),
         ...describe(name),
-        destination: { id: field.id, type: field.type },
+        destination: {
+          id: field.id,
+          type: field.type,
+          ...(planned.find(
+            (entry) => entry.isRangeEnd && entry.column === sourceIndex
+          ) && {
+            rangeEndId: planned.find(
+              (entry) => entry.isRangeEnd && entry.column === sourceIndex
+            )!.field.id,
+          }),
+        },
       };
     }
   );

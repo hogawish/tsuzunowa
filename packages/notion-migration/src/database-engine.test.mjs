@@ -676,8 +676,10 @@ test('a timeline on one date takes its end from the column beside it', () => {
     calendarProperties,
     {
       ...calendarFields,
-      dueEnd: { id: 'due-end', name: 'Due(終了)', type: 'date' },
-    }
+      'due-end': { id: 'due-end', name: 'Due(終了)', type: 'date' },
+    },
+    {},
+    { due: 'due-end' }
   );
   assert.deepEqual(result.settings?.timeline, {
     startFieldId: 'due-field',
@@ -714,6 +716,58 @@ const day = (id, start, end = null) => ({
   id,
   type: 'date',
   date: { start, end, time_zone: null },
+});
+
+test('generated range ends avoid source names and retain stable IDs on resume', () => {
+  const input = {
+    properties: {
+      ...timelineProperties,
+      existing: { id: 'native-end', name: 'Due(終了)', type: 'date', date: {} },
+    },
+    views: [],
+    dateRanges: ['due'],
+  };
+  const first = convertDatabase('db-1', input),
+    again = convertDatabase('db-1', input);
+  assert.deepEqual(first.settings, again.settings);
+  const fields = Object.values(first.settings.fields);
+  assert.equal(new Set(fields.map(({ name }) => name)).size, fields.length);
+  assert(fields.some(({ name }) => name === 'Due(終了 2)'));
+  const values = first.record({
+    Due: day('due', '2026-01-05', '2026-01-09'),
+    existing: day('native-end', '2026-02-01'),
+  }).fields;
+  assert.equal(
+    values[fields.find(({ name }) => name === 'Due(終了 2)').id].value,
+    '2026-01-09'
+  );
+  assert.equal(
+    values[fields.find(({ name }) => name === 'Due(終了)').id].value,
+    '2026-02-01'
+  );
+});
+
+test('a same-name manually added end column is not evidence of a date range', () => {
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'view',
+      name: 'Timeline',
+      type: 'timeline',
+      configuration: { date_property_id: 'due' },
+    },
+    calendarProperties,
+    {
+      ...calendarFields,
+      manual: { id: 'manual', name: 'Due(終了)', type: 'date' },
+    }
+  );
+  assert.equal(result.settings.timeline.endFieldId, undefined);
+  assert(
+    result.details.some(
+      ({ setting }) => setting === 'unverified timeline range end: Due(終了)'
+    )
+  );
 });
 
 test('the last day of a date range is written to a column of its own', () => {

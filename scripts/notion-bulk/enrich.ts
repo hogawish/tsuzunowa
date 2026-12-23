@@ -12,6 +12,7 @@ import {
 } from '@colanode/core';
 
 import { attributes, meta, type PlannedNode } from './checkpoint';
+import type { DatabaseColumnTypes } from './plan';
 import {
   creation,
   type Target,
@@ -535,12 +536,38 @@ export async function enrichDatabase(
           });
           continue;
         }
+        const rangeBindings: Record<string, string> = {};
+        const rangeColumns =
+          meta<DatabaseColumnTypes[]>(db, 'database-column-types')?.find(
+            (entry) => entry.destination.id === databaseId
+          )?.columns ?? [];
+        for (const property of properties) {
+          const starts = Object.values(importedDatabase.fields).filter(
+            (field) => field.name === property.name && field.type === 'date'
+          );
+          if (starts.length !== 1) continue;
+          const start = starts[0]!;
+          const endId = rangeColumns.find(
+            (column) => column.destination?.id === start.id
+          )?.destination?.rangeEndId;
+          if (
+            endId &&
+            importedDatabase.fields[endId]?.type === 'date' &&
+            isDeepStrictEqual(virtualFields[start.id], start) &&
+            isDeepStrictEqual(
+              virtualFields[endId],
+              importedDatabase.fields[endId]
+            )
+          )
+            rangeBindings[property.id] = endId;
+        }
         const { settings, details } = convertExistingView(
           databaseId,
           { ...view, id },
           source.properties,
           virtualFields,
-          viewBindings
+          viewBindings,
+          rangeBindings
         );
         differences.push(
           ...details.map((detail: Difference) => ({

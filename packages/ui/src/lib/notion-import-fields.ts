@@ -82,6 +82,8 @@ function readDateRange(
     .map((text) => text.trim())
     .filter(Boolean);
   if (!texts.some((text) => text.includes('→'))) return null;
+  // A date-only column cannot retain a timed range's instant or timezone.
+  if (texts.some((text) => /T\d{2}:\d{2}/i.test(text))) return undefined;
   const [first, ...rest] = texts.map((text) => {
     const [start, end, ...more] = text
       .split('→')

@@ -3817,6 +3817,7 @@ test('a date range that cannot be split keeps its whole text', () => {
   const range = 'January 5, 2026 → January 9, 2026';
   for (const [rows, headings] of [
     [[dateRow(range), dateRow('January 5, 2026 9:00 AM → January 6, 2026')]],
+    [[dateRow('2026-01-05T23:00:00-08:00 → 2026-01-06T23:00:00-08:00')]],
     [[dateRow(range, 'January 5, 2026 → January 8, 2026')]],
     [[dateRow('January 9, 2026 → January 5, 2026')]],
     // The name the end column would take is already in use.
