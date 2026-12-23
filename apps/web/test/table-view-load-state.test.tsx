@@ -4,10 +4,11 @@ import { expect, it, vi } from 'vitest';
 import { TableViewBody } from '@colanode/ui/components/databases/tables/table-view-body';
 
 const state = vi.hoisted(() => ({
-  data: [],
+  data: [] as { id: string }[],
   isReady: false,
   isError: false,
   isAwaitingRows: false,
+  initial: undefined as boolean | undefined,
   hasNextPage: false,
   isFetchingNextPage: false,
   fetchNextPage: vi.fn(),
@@ -19,7 +20,11 @@ const manual = vi.hoisted(() => ({
 }));
 vi.mock('@colanode/ui/hooks/use-metadata', () => ({
   useMetadata: (ns: string) => [
-    ns === 'sync.root' && state.isAwaitingRows ? false : undefined,
+    ns === 'sync.root.initial'
+      ? state.initial
+      : ns === 'sync.root' && state.isAwaitingRows
+        ? false
+        : undefined,
     vi.fn(),
   ],
 }));
@@ -78,6 +83,7 @@ it('shows loading, failure and a confirmed empty result separately', () => {
 it('does not call a table empty while its rows are still on the way', () => {
   state.isReady = true;
   state.isAwaitingRows = true;
+  state.initial = false;
   const view = render(<TableViewBody />);
   expect(screen.getByText('Loading records…')).toBeVisible();
   expect(screen.getAllByText('Syncing workspace…').length).toBeGreaterThan(0);
@@ -85,9 +91,36 @@ it('does not call a table empty while its rows are still on the way', () => {
     view.container.querySelector('[data-export-file-loading]')
   ).not.toBeNull();
   expect(screen.queryByText('No records')).toBeNull();
+  for (const completed of [true, undefined]) {
+    state.initial = completed;
+    view.rerender(<TableViewBody />);
+    expect(
+      view.container.querySelector('[data-export-file-loading]')
+    ).toBeNull();
+    expect(screen.getByText('No records')).toBeVisible();
+  }
   state.isAwaitingRows = false;
   view.rerender(<TableViewBody />);
   expect(screen.getByText('No records')).toBeVisible();
+});
+
+it('exports locally complete rows offline but waits for an unfinished first page', () => {
+  state.data = [{ id: 'local' }];
+  state.isReady = true;
+  state.isAwaitingRows = true;
+  state.initial = false;
+  const view = render(<TableViewBody />);
+  const loading = () =>
+    view.container.querySelector('[data-export-file-loading]');
+  expect(loading()).not.toBeNull();
+  state.initial = true;
+  view.rerender(<TableViewBody />);
+  expect(loading()).toBeNull();
+  state.initial = undefined;
+  view.rerender(<TableViewBody />);
+  expect(loading()).toBeNull();
+  state.data = [];
+  state.isAwaitingRows = false;
 });
 
 it('waits for both manual-order queries and shows a failure from either query', () => {

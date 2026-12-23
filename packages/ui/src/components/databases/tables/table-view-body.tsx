@@ -255,14 +255,17 @@ const SelectableTableBody = ({
       : 0;
   const { userId } = useWorkspace();
   const database = useDatabase();
-  const [rootCaughtUp] = useMetadata<boolean>(
-    'sync.root',
+  const rootKey =
     database.rootId && !database.shared
       ? userId + '.' + database.rootId
-      : undefined
-  );
+      : undefined;
+  const [rootCaughtUp] = useMetadata<boolean>('sync.root', rootKey);
+  const [initialComplete] = useMetadata<boolean>('sync.root.initial', rootKey);
   const syncing = !database.shared && rootCaughtUp === false;
-  const visibleTable = useRecordsAhead(syncing, rowsPerPage);
+  // Unknown legacy checkpoints keep their previous offline export behavior.
+  const awaitingFirst =
+    !database.shared && initialComplete === false && rootCaughtUp !== true;
+  const visibleTable = useRecordsAhead(awaitingFirst, rowsPerPage);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [request, setRequest] = useState<{
     action: 'edit' | 'delete';
@@ -350,7 +353,9 @@ const SelectableTableBody = ({
         },
       }}
     >
-      {(readingAll || syncing) && <span hidden data-export-file-loading />}
+      {(readingAll || awaitingFirst) && (
+        <span hidden data-export-file-loading />
+      )}
       <TableBulkActions
         records={selectedRecords}
         request={request}
@@ -422,7 +427,7 @@ const SelectableTableBody = ({
               </p>
             ) : !isReady ||
               isFetchingNextPage ||
-              (syncing && records.length === 0) ? (
+              (awaitingFirst && records.length === 0) ? (
               <p
                 role="status"
                 data-export-file-loading
