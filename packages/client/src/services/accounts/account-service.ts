@@ -9,6 +9,7 @@ import {
   mapMetadata,
   mapWorkspace,
 } from '@colanode/client/lib/mappers';
+import { describeReauthenticationRefusal } from '@colanode/client/lib/reauthentication-refusal';
 import { syncMetrics } from '@colanode/client/lib/sync-metrics';
 import { AccountSocket } from '@colanode/client/services/accounts/account-socket';
 import { AppService } from '@colanode/client/services/app-service';
@@ -169,8 +170,19 @@ export class AccountService {
     login: LoginSuccessOutput,
     requireSignedOut: boolean
   ): Promise<void> {
-    if (login.account.id !== this.id || (requireSignedOut && this.token)) {
-      throw new SessionApplyError('Sign in with the original account.');
+    const refusal =
+      login.account.id !== this.id
+        ? 'account-id-mismatch'
+        : requireSignedOut && this.token
+          ? 'already-signed-in'
+          : null;
+    if (refusal) {
+      throw new SessionApplyError(
+        describeReauthenticationRefusal(refusal, {
+          savedAccountId: this.id,
+          serverAccountId: login.account.id,
+        })
+      );
     }
 
     const applied = await this.applySnapshot(login, this.token, {

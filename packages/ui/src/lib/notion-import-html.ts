@@ -113,6 +113,33 @@ export const localPath = (base: string, href: string): string | null => {
 const safeLink = (value: string) =>
   /^(https?:|mailto:|tel:)/i.test(value) ? value : null;
 
+/**
+ * Notion marks its own chrome with an `icon` class: the glyph that states a
+ * property's type, the avatar beside a person's name, the favicon of a page
+ * link or a bookmark. These are drawn from the thing they decorate, carry no
+ * content of their own, and their `src` is usually a Notion URL that the
+ * export never contains. The class sits on the image for a person's avatar
+ * and on the span around it for a property's glyph. Content images carry no
+ * class at all.
+ */
+const decoration =
+  '.property-icon img,.user img.icon,a[href] > img.icon,.bookmark img.icon';
+const isDecoration = (node: Element) => {
+  const figure = node.closest('figure');
+  // A dedicated content image is retained even if it happens to carry an
+  // icon class. Only recognized surrounding export chrome is discarded.
+  if (figure && !figure.matches('.bookmark') && !node.closest('table'))
+    return false;
+  return node.matches(decoration);
+};
+const media = 'img,video,audio,object,embed';
+const mediaSources = 'img,video,audio,source,object,embed';
+/** Media that stands for itself, with Notion's own chrome left out. */
+const contentMedia = (node: Element | DocumentFragment, selector = media) =>
+  Array.from(node.querySelectorAll(selector)).filter(
+    (child) => !isDecoration(child)
+  );
+
 export class NotionNestingError extends Error {
   constructor(
     readonly path: string,
@@ -156,10 +183,9 @@ export function scanNotionAttachments(
   text: string
 ) {
   const template = notionTemplate(document, path, text);
-  return Array.from(
-    template.content.querySelectorAll(
-      'img,video,audio,source,object,embed,a[download],figure.file a[href]'
-    )
+  return contentMedia(
+    template.content,
+    mediaSources + ',a[download],figure.file a[href]'
   ).flatMap((node) => {
     const target = localPath(
       path,
@@ -545,7 +571,7 @@ export function readNotionBlocks({
     for (const node of Array.from(nodes)) {
       const isReference =
         isElement(node) &&
-        (!!node.querySelector('img,video,audio,object,embed') ||
+        (contentMedia(node).length > 0 ||
           Array.from(
             node.matches('a[href]') ? [node] : node.querySelectorAll('a[href]')
           ).some((link) => {
@@ -606,18 +632,13 @@ export function readNotionBlocks({
           ];
         }
       }
-      if (
-        node.matches('figure') &&
-        node.querySelector('img,video,audio,object,embed')
-      ) {
+      if (node.matches('figure') && contentMedia(node).length > 0) {
         const sources = new Set(
-          Array.from(
-            node.querySelectorAll('img,video,audio,source,object,embed')
-          )
-            .map((media) =>
+          contentMedia(node, mediaSources)
+            .map((source) =>
               localPath(
                 base,
-                media.getAttribute('src') ?? media.getAttribute('data') ?? ''
+                source.getAttribute('src') ?? source.getAttribute('data') ?? ''
               )
             )
             .filter(Boolean)
@@ -648,7 +669,11 @@ export function readNotionBlocks({
             },
           },
         ];
-      if (node.matches('img,video,audio,object,embed')) {
+      // Notion's own chrome. The thing it decorates is imported from what it
+      // is, so the glyph itself is dropped rather than kept as a file nobody
+      // asked for or, where the export does not carry it, as a bare URL.
+      if (isDecoration(node)) return [];
+      if (node.matches(media)) {
         const source =
           node.getAttribute('src') ??
           node.getAttribute('data') ??
@@ -769,7 +794,7 @@ export function readNotionBlocks({
       if (node.matches('h1,h2,h3,p,pre,hr')) {
         // Image-only paragraphs must remain image blocks.
         if (
-          node.querySelector('img,video,audio,object,embed') ||
+          contentMedia(node).length > 0 ||
           (node.tagName === 'P' &&
             Array.from(node.querySelectorAll('a[href]')).some((a) => {
               const target =

@@ -1,5 +1,9 @@
 import { AuthMutationHandlerBase } from '@colanode/client/handlers/mutations/auth/base';
 import { parseApiError } from '@colanode/client/lib/ky';
+import {
+  describeReauthenticationRefusal,
+  ReauthenticationRefusal,
+} from '@colanode/client/lib/reauthentication-refusal';
 import { MutationHandler } from '@colanode/client/lib/types';
 import { MutationError, MutationErrorCode } from '@colanode/client/mutations';
 import { EmailLoginMutationInput } from '@colanode/client/mutations/auth/email-login';
@@ -38,17 +42,25 @@ export class EmailLoginMutationHandler
         .json<LoginOutput>();
 
       if (input.accountId) {
-        const account = this.app.getAccount(input.accountId);
-        if (
-          response.type !== 'success' ||
-          !account ||
-          account.server.domain !== server.domain ||
-          response.account.id !== account.id
-        ) {
-          throw new MutationError(
+        const savedAccountId = input.accountId;
+        const account = this.app.getAccount(savedAccountId);
+        const refuse = (reason: ReauthenticationRefusal) =>
+          new MutationError(
             MutationErrorCode.AccountLoginFailed,
-            'Sign in with the original account.'
+            describeReauthenticationRefusal(reason, {
+              savedAccountId,
+              serverAccountId:
+                response.type === 'success' ? response.account.id : undefined,
+            })
           );
+
+        if (response.type !== 'success') throw refuse('verification-required');
+        if (!account) throw refuse('account-not-loaded');
+        if (account.server.domain !== server.domain) {
+          throw refuse('server-mismatch');
+        }
+        if (response.account.id !== account.id) {
+          throw refuse('account-id-mismatch');
         }
         await this.handleRestoreSession(account, response, revision);
         return response;

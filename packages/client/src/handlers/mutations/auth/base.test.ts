@@ -18,14 +18,16 @@ import type {
 import { eventBus } from '../../../lib/event-bus';
 import { mapWorkspace } from '../../../lib/mappers';
 import { MutationError } from '../../../mutations';
+import { removeAccountFromDevice } from '../../../services/accounts/account-removal';
 import { AccountService } from '../../../services/accounts/account-service';
 import { AccountSessions } from '../../../services/accounts/account-sessions';
 import { AppService } from '../../../services/app-service';
 import type { ServerService } from '../../../services/server-service';
-import type { WorkspaceService } from '../../../services/workspaces/workspace-service';
+import { WorkspaceService } from '../../../services/workspaces/workspace-service';
 import type { Account, Event, Workspace } from '../../../types';
 import { AccountListQueryHandler } from '../../queries/accounts/accounts-list';
 import { WorkspaceListQueryHandler } from '../../queries/workspaces/workspace-list';
+import { AccountLogoutMutationHandler } from '../accounts/account-logout';
 import { MetadataUpdateMutationHandler } from '../apps/metadata-update';
 
 class TestHandler extends AuthMutationHandlerBase {
@@ -162,6 +164,12 @@ async function fixture() {
     ]),
     client: { extend: () => ({}) },
     jobs,
+    path: {
+      workspaceDatabase: (id: string) => id,
+      workspace: (id: string) => id,
+    },
+    kysely: { delete: vi.fn(async () => {}) },
+    fs: { delete: vi.fn(async () => {}) },
     initWorkspace: workspaceInit,
   });
   onTestFinished(async () => {
@@ -320,7 +328,7 @@ describe('signing in again on an account this device already holds', () => {
     await f.handler.run(login('old-token', 'account-1', true), f.primary);
     const account = f.app.getAccount('account-1')!;
     await expect(f.handler.restore(account, login())).rejects.toThrow(
-      /original account/
+      /already-signed-in/
     );
     const stale = f.handler.capture();
     await account.requireReauthentication('old-token');
@@ -336,6 +344,96 @@ describe('signing in again on an account this device already holds', () => {
       await f.database.selectFrom('workspaces').selectAll().execute()
     ).toHaveLength(1);
   });
+});
+
+it('keeps account and workspace rows after local deletion fails, then retries safely', async () => {
+  const f = await fixture();
+  await f.handler.run(login('token', 'account-1', true), f.primary);
+  const workspace = f.app.getWorkspace('member-account-1')!;
+  const originalDelete = workspace.delete.bind(workspace);
+  vi.spyOn(workspace, 'delete')
+    .mockRejectedValueOnce(new Error('synthetic disk fault'))
+    .mockImplementation(originalDelete);
+  await expect(removeAccountFromDevice(f.app, 'account-1')).rejects.toThrow(
+    'synthetic disk fault'
+  );
+  expect(await f.stored()).toBeDefined();
+  expect(
+    await f.database.selectFrom('workspaces').selectAll().execute()
+  ).toHaveLength(1);
+  await expect(removeAccountFromDevice(f.app, 'account-1')).resolves.toBe(true);
+  expect(await f.stored()).toBeUndefined();
+  expect(
+    await f.database.selectFrom('workspaces').selectAll().execute()
+  ).toHaveLength(0);
+});
+
+it('serializes explicit removal with a new sign-in and preserves other accounts', async () => {
+  const f = await fixture();
+  await f.handler.run(login('old-token'), f.primary);
+  await f.handler.run(login('other-token', 'account-2'), f.primary);
+  const entered = deferred(),
+    release = deferred();
+  f.jobs.removeJobSchedule.mockImplementationOnce(async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  const removal = removeAccountFromDevice(f.app, 'account-1');
+  await entered.promise;
+  const fresh = f.handler.run(login('fresh-token'), f.primary);
+  release.resolve();
+  await removal;
+  await fresh;
+  expect((await f.stored())?.token).toBe('fresh-token');
+  expect(
+    (
+      await f.database
+        .selectFrom('accounts')
+        .selectAll()
+        .where('id', '=', 'account-2')
+        .executeTakeFirst()
+    )?.token
+  ).toBe('other-token');
+});
+
+it('retries after a file deletion failure without disposing an open workspace twice', async () => {
+  const f = await fixture();
+  await f.handler.run(login('token', 'account-1', true), f.primary);
+  const service = f.app.getWorkspace('member-account-1')!;
+  const destroy = vi.fn(async () => {});
+  Object.assign(service, {
+    workspace: mapWorkspace(
+      await f.database
+        .selectFrom('workspaces')
+        .selectAll()
+        .executeTakeFirstOrThrow()
+    ),
+    database: { destroy },
+    synchronizer: { destroy: vi.fn() },
+    radar: { destroy: vi.fn() },
+    dispose: WorkspaceService.prototype.dispose,
+    delete: WorkspaceService.prototype.delete,
+  });
+  vi.mocked(f.app.fs.delete).mockRejectedValueOnce(
+    new Error('synthetic file fault')
+  );
+  await expect(removeAccountFromDevice(f.app, 'account-1')).rejects.toThrow(
+    'synthetic file fault'
+  );
+  expect(await f.stored()).toBeDefined();
+  expect(f.app.getWorkspace('member-account-1')).toBeNull();
+  await expect(removeAccountFromDevice(f.app, 'account-1')).resolves.toBe(true);
+  expect(destroy).toHaveBeenCalledTimes(1);
+  expect(await f.stored()).toBeUndefined();
+});
+
+it('requires a signed-out session for the reauthentication escape hatch', async () => {
+  const f = await fixture();
+  await f.handler.run(login('live-token'), f.primary);
+  await expect(
+    removeAccountFromDevice(f.app, 'account-1', true)
+  ).rejects.toThrow(/signed in again/);
+  expect((await f.stored())?.token).toBe('live-token');
 });
 
 describe('overlapping authentication and account lifecycle changes', () => {
@@ -568,4 +666,96 @@ it('does not apply an old account sync snapshot after replacing its session', as
   expect(
     await f.database.selectFrom('workspaces').selectAll().execute()
   ).toHaveLength(1);
+});
+
+describe('leaving a reauthentication that cannot succeed', () => {
+  /** A signed-out account whose email the server now knows under another ID. */
+  async function stuck() {
+    const f = await fixture();
+    await f.handler.run(login('old-token', 'account-1', true), f.primary);
+    await f.app.getAccount('account-1')!.requireReauthentication('old-token');
+    const removedFiles = vi.fn(async () => {});
+    Object.assign(f.app, {
+      kysely: { delete: removedFiles },
+      fs: { delete: vi.fn(async () => {}) },
+      path: {
+        workspace: (userId: string) => userId,
+        workspaceDatabase: (userId: string) => userId + '.db',
+      },
+      getServer: () => f.primary,
+    });
+    const signInAs = (id: string) => {
+      Object.assign(f.app, {
+        client: {
+          post: () => ({ json: async () => login('new-token', id, true) }),
+          extend: () => ({}),
+        },
+      });
+      return new EmailLoginMutationHandler(f.app);
+    };
+    const count = async (table: 'accounts' | 'workspaces') =>
+      (await f.database.selectFrom(table).selectAll().execute()).length;
+    return { ...f, removedFiles, signInAs, count };
+  }
+
+  const credentials = {
+    type: 'email.login' as const,
+    server: 'server.example',
+    email: 'test@example.invalid',
+    password: 'not-a-real-password',
+  };
+
+  it('names the mismatched IDs without recording credentials', async () => {
+    const f = await stuck();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+
+    await expect(
+      f.signInAs('account-2').handleMutation({
+        ...credentials,
+        accountId: 'account-1',
+      })
+    ).rejects.toThrow(/account-id-mismatch: saved account-1, server account-2/);
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(
+      /example\.invalid|not-a-real|token/
+    );
+  });
+
+  it.each([
+    ['its service is running', false],
+    ['it failed to open', true],
+  ])('removes the account when %s, then signs in', async (_, unopened) => {
+    const f = await stuck();
+    if (unopened) {
+      f.app.getAccount('account-1')!.dispose();
+      (f.app as unknown as { accounts: Map<string, unknown> }).accounts.clear();
+      (
+        f.app as unknown as { workspaces: Map<string, unknown> }
+      ).workspaces.clear();
+    }
+
+    await new AccountLogoutMutationHandler(f.app).handleMutation({
+      type: 'account.logout',
+      accountId: 'account-1',
+    });
+    expect(await f.count('accounts')).toBe(0);
+    expect(await f.count('workspaces')).toBe(0);
+    expect(f.app.getAccount('account-1')).toBeNull();
+    if (unopened) {
+      expect(f.removedFiles).toHaveBeenCalledWith('member-account-1.db');
+    }
+
+    await f.signInAs('account-2').handleMutation(credentials);
+    expect(f.app.getAccount('account-2')?.token).toBe('new-token');
+  });
+
+  it('still reports an account this device does not hold', async () => {
+    const f = await stuck();
+    await expect(
+      new AccountLogoutMutationHandler(f.app).handleMutation({
+        type: 'account.logout',
+        accountId: 'missing',
+      })
+    ).rejects.toThrow(/not found/);
+  });
 });

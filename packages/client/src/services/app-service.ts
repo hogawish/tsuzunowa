@@ -157,6 +157,11 @@ export class AppService {
     return this.workspaces.get(userId) ?? null;
   }
 
+  /** Stop returning a disposed workspace while its durable row awaits cleanup. */
+  public retireWorkspace(userId: string, service: WorkspaceService): void {
+    if (this.workspaces.get(userId) === service) this.workspaces.delete(userId);
+  }
+
   public getAccounts(): AccountService[] {
     return Array.from(this.accounts.values());
   }

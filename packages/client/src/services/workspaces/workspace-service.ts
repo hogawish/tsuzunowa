@@ -45,6 +45,7 @@ export class WorkspaceService {
   public readonly browseCache: BrowseCache;
 
   private readonly workspaceFilesCleanJobScheduleId: string;
+  private disposed = false;
 
   constructor(workspace: Workspace, account: AccountService) {
     debug(`Initializing workspace service ${workspace.workspaceId}`);
@@ -233,6 +234,7 @@ export class WorkspaceService {
 
   // Close only this local service. Retain saved data and unsent changes.
   public async dispose(): Promise<void> {
+    if (this.disposed) return;
     try {
       this.synchronizer.destroy();
     } finally {
@@ -240,13 +242,15 @@ export class WorkspaceService {
         this.radar.destroy();
       } finally {
         await this.database.destroy();
+        this.disposed = true;
       }
     }
   }
 
-  public async delete(): Promise<void> {
+  public async delete(strict = false): Promise<void> {
     try {
       await this.dispose();
+      if (strict) this.account.app.retireWorkspace(this.workspace.userId, this);
 
       const databasePath = this.account.app.path.workspaceDatabase(
         this.workspace.userId
@@ -259,11 +263,6 @@ export class WorkspaceService {
       );
 
       await this.account.app.fs.delete(workspacePath);
-
-      await this.account.app.database
-        .deleteFrom('workspaces')
-        .where('user_id', '=', this.workspace.userId)
-        .execute();
 
       const deletedMetadata = await this.account.app.database
         .deleteFrom('metadata')
@@ -284,12 +283,18 @@ export class WorkspaceService {
         this.workspaceFilesCleanJobScheduleId
       );
 
+      await this.account.app.database
+        .deleteFrom('workspaces')
+        .where('user_id', '=', this.workspace.userId)
+        .execute();
+
       eventBus.publish({
         type: 'workspace.deleted',
         workspace: this.workspace,
       });
     } catch (error) {
       debug(`Error deleting workspace ${this.workspace.workspaceId}: ${error}`);
+      if (strict) throw error;
     }
   }
 }
