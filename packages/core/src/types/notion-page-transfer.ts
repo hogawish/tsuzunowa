@@ -87,6 +87,8 @@ export type NotionPageSelection = {
   direction: NotionPageDirection;
   // Without a pair, explicitly copy the selected slot to the page end.
   sourceSlotId?: string;
+  // A wholly supported outline subtree can be copied with its structure.
+  sourceOutlineId?: string;
   mode: 'update' | 'append';
   // Human-entered text is previewed before applying; it does not merge itself.
   editedText?: string;
