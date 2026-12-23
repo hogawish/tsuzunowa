@@ -1,4 +1,5 @@
 import {
+  ArrowLeftRight,
   Copy,
   Image,
   Images,
@@ -19,6 +20,7 @@ import { NodeCollaboratorAudit } from '@colanode/ui/components/collaborators/nod
 import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
 import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
 import { NotionImportDialog } from '@colanode/ui/components/pages/notion-import-dialog';
+import { NotionPageDialog } from '@colanode/ui/components/pages/notion-page-dialog';
 import { PageExportMenuItem } from '@colanode/ui/components/pages/page-export';
 import { PageShareDialog } from '@colanode/ui/components/pages/page-share-dialog';
 import { PageUnusedImagesDialog } from '@colanode/ui/components/pages/page-unused-images-dialog';
@@ -33,6 +35,7 @@ import {
 } from '@colanode/ui/components/ui/dropdown-menu';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { createNotionPageTransferApi } from '@colanode/ui/lib/notion-page-transfer';
 
 interface PageSettingsProps {
   page: LocalPageNode;
@@ -47,12 +50,15 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
   const [showShareDialog, setShowShareDialog] = useState(false);
   const [showUnusedImages, setShowUnusedImages] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [comparison, setComparison] = useState<string | null>(null);
   const [showMove, setShowMove] = useState(false);
   const app = useApp();
-  const { workspaceId } = useWorkspace();
+  const { workspaceId, accountId, userId } = useWorkspace();
+  const scope = JSON.stringify([accountId, workspaceId, userId, page.id]);
   const canShare = app.type === 'web' && hasNodeRole(role, 'admin');
 
   const canEdit = hasNodeRole(role, 'editor');
+  const canCompare = canEdit && !page.publicationId;
   const canDelete = hasNodeRole(role, 'editor');
 
   return (
@@ -80,6 +86,11 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
             {canEdit && (
               <DropdownMenuItem onSelect={() => setShowImport(true)}>
                 <FileInput className="size-4" /> Import from Notion
+              </DropdownMenuItem>
+            )}
+            {canCompare && (
+              <DropdownMenuItem onSelect={() => setComparison(scope)}>
+                <ArrowLeftRight className="size-4" /> Compare with Notion
               </DropdownMenuItem>
             )}
             {canEdit && !page.publicationId && (
@@ -212,6 +223,14 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
         <NotionImportDialog
           parentId={page.id}
           onClose={() => setShowImport(false)}
+        />
+      )}
+      {canCompare && comparison === scope && (
+        <NotionPageDialog
+          key={scope}
+          page={page}
+          api={createNotionPageTransferApi(userId, page.id)}
+          onClose={() => setComparison(null)}
         />
       )}
       {showMove && (
