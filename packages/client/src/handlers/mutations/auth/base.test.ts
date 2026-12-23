@@ -3,7 +3,8 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { Kysely, Migrator, SqliteDialect } from 'kysely';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { AccountLogoutMutationHandler } from '../accounts/account-logout';
+import { WorkspaceStatus, type LoginSuccessOutput } from '@colanode/core';
+
 import { AuthMutationHandlerBase } from './base';
 import { EmailLoginMutationHandler } from './email-login';
 import { EmailRegisterMutationHandler } from './email-register';
@@ -14,18 +15,20 @@ import type {
   AppDatabaseSchema,
   SelectWorkspace,
 } from '../../../databases/app/schema';
-import { AccountListQueryHandler } from '../../queries/accounts/accounts-list';
-import { WorkspaceListQueryHandler } from '../../queries/workspaces/workspace-list';
 import { eventBus } from '../../../lib/event-bus';
 import { mapWorkspace } from '../../../lib/mappers';
 import { MutationError } from '../../../mutations';
+import { removeAccountFromDevice } from '../../../services/accounts/account-removal';
 import { AccountService } from '../../../services/accounts/account-service';
 import { AccountSessions } from '../../../services/accounts/account-sessions';
 import { AppService } from '../../../services/app-service';
 import type { ServerService } from '../../../services/server-service';
 import type { WorkspaceService } from '../../../services/workspaces/workspace-service';
 import type { Account, Event, Workspace } from '../../../types';
-import { WorkspaceStatus, type LoginSuccessOutput } from '@colanode/core';
+import { AccountListQueryHandler } from '../../queries/accounts/accounts-list';
+import { WorkspaceListQueryHandler } from '../../queries/workspaces/workspace-list';
+import { AccountLogoutMutationHandler } from '../accounts/account-logout';
+
 
 class TestHandler extends AuthMutationHandlerBase {
   public capture() {
@@ -161,6 +164,9 @@ async function fixture() {
     ]),
     client: { extend: () => ({}) },
     jobs,
+    path: { workspaceDatabase: (id: string) => id, workspace: (id: string) => id },
+    kysely: { delete: vi.fn(async () => {}) },
+    fs: { delete: vi.fn(async () => {}) },
     initWorkspace: workspaceInit,
   });
   onTestFinished(async () => {
@@ -289,6 +295,39 @@ describe('signing in again on an account this device already holds', () => {
       await f.database.selectFrom('workspaces').selectAll().execute()
     ).toHaveLength(1);
   });
+});
+
+it('keeps account and workspace rows after local deletion fails, then retries safely', async () => {
+  const f = await fixture();
+  await f.handler.run(login('token', 'account-1', true), f.primary);
+  const workspace = f.app.getWorkspace('member-account-1')!;
+  const originalDelete = workspace.delete.bind(workspace);
+  vi.spyOn(workspace, 'delete').mockRejectedValueOnce(new Error('synthetic disk fault')).mockImplementation(originalDelete);
+  await expect(removeAccountFromDevice(f.app, 'account-1')).rejects.toThrow('synthetic disk fault');
+  expect(await f.stored()).toBeDefined();
+  expect(await f.database.selectFrom('workspaces').selectAll().execute()).toHaveLength(1);
+  await expect(removeAccountFromDevice(f.app, 'account-1')).resolves.toBe(true);
+  expect(await f.stored()).toBeUndefined();
+  expect(await f.database.selectFrom('workspaces').selectAll().execute()).toHaveLength(0);
+});
+
+it('serializes explicit removal with a new sign-in and preserves other accounts', async () => {
+  const f = await fixture();
+  await f.handler.run(login('old-token'), f.primary);
+  await f.handler.run(login('other-token', 'account-2'), f.primary);
+  const entered = deferred(), release = deferred();
+  f.jobs.removeJobSchedule.mockImplementationOnce(async () => {
+    entered.resolve();
+    await release.promise;
+  });
+  const removal = removeAccountFromDevice(f.app, 'account-1');
+  await entered.promise;
+  const fresh = f.handler.run(login('fresh-token'), f.primary);
+  release.resolve();
+  await removal;
+  await fresh;
+  expect((await f.stored())?.token).toBe('fresh-token');
+  expect((await f.database.selectFrom('accounts').selectAll().where('id', '=', 'account-2').executeTakeFirst())?.token).toBe('other-token');
 });
 
 describe('overlapping authentication and account lifecycle changes', () => {

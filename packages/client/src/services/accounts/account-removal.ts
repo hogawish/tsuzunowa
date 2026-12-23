@@ -1,3 +1,5 @@
+import ms from 'ms';
+
 import { eventBus } from '@colanode/client/lib/event-bus';
 import {
   mapAccount,
@@ -16,12 +18,9 @@ export const removeAccountFromDevice = async (
   app: AppService,
   accountId: string
 ): Promise<boolean> => {
-  const account = app.getAccount(accountId);
-  // Reports success even when part of it failed; the rows below say what is left.
-  await account?.logout();
-
   return app.accountSessions.run(accountId, async () => {
-    // A sign-in that was already in flight must not bring the account back.
+    const account = app.getAccount(accountId);
+    // This revision and the complete deletion share the login/session lock.
     app.accountSessions.advance(accountId);
 
     const workspaces = await app.database
@@ -32,13 +31,19 @@ export const removeAccountFromDevice = async (
 
     for (const workspace of workspaces) {
       const userId = workspace.user_id;
+      const open = app.getWorkspace(userId);
+      if (open) {
+        await open.delete(true);
+        continue;
+      }
       await app.kysely.delete(app.path.workspaceDatabase(userId));
       await app.fs.delete(app.path.workspace(userId));
+      await app.jobs.removeJobSchedule(`workspace.files.clean.${accountId}.${workspace.workspace_id}`);
+      await deleteMetadata(app, userId);
       await app.database
         .deleteFrom('workspaces')
         .where('user_id', '=', userId)
         .execute();
-      await deleteMetadata(app, userId);
       eventBus.publish({
         type: 'workspace.deleted',
         workspace: mapWorkspace(workspace),
@@ -46,22 +51,26 @@ export const removeAccountFromDevice = async (
     }
 
     const row = await app.database
-      .deleteFrom('accounts')
-      .returningAll()
+      .selectFrom('accounts')
+      .selectAll()
       .where('id', '=', accountId)
       .executeTakeFirst();
 
     if (row) {
-      await deleteMetadata(app, accountId);
       if (row.token) {
         await app.jobs.addJob({
           type: 'token.delete',
           token: row.token,
           server: row.server,
+        }, {
+          retries: 10,
+          delay: ms('1 second'),
         });
       }
       await app.jobs.removeJobSchedule(`account.sync.${accountId}`);
-      app.getAccount(accountId)?.dispose();
+      await deleteMetadata(app, accountId);
+      await app.database.deleteFrom('accounts').where('id', '=', accountId).execute();
+      account?.dispose();
       eventBus.publish({ type: 'account.deleted', account: mapAccount(row) });
     }
 
