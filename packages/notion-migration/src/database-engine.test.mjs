@@ -528,3 +528,67 @@ test('an explicitly unbound source never borrows a same-name native column after
   assert.equal(result.settings.layout, 'table');
   assert(result.details.some(({ code }) => code === 'view-group'));
 });
+
+const calendarProperties = {
+  ...boardProperties,
+  due: { id: 'due', name: 'Due', type: 'date' },
+};
+const calendarFields = {
+  ...boardFields,
+  due: { id: 'due-field', name: 'Due', type: 'date' },
+};
+
+test('a calendar keeps its layout and lays out on its date field', () => {
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'calendar-1',
+      type: 'calendar',
+      name: 'Calendar',
+      configuration: { date_property_id: 'due', view_range: 'month' },
+    },
+    calendarProperties,
+    calendarFields
+  );
+  assert.equal(result.settings?.layout, 'calendar');
+  assert.equal(result.settings?.groupBy, 'due-field');
+  assert(!result.details.some(({ code }) => code === 'view-type'));
+});
+
+test('a calendar whose date field is gone is shown as a table', () => {
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'calendar-2',
+      type: 'calendar',
+      name: 'Calendar',
+      configuration: { date_property_id: 'deleted' },
+    },
+    calendarProperties,
+    calendarFields
+  );
+  assert.equal(result.settings?.layout, 'table');
+  assert.equal(result.settings?.groupBy, undefined);
+  assert(
+    result.details.some(
+      ({ code, setting }) =>
+        code === 'view-type' && setting === 'calendar shown as a table'
+    )
+  );
+});
+
+test('a calendar pointed at a column that is not a date falls back', () => {
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'calendar-3',
+      type: 'calendar',
+      name: 'Calendar',
+      configuration: { date_property_id: 'stage' },
+    },
+    calendarProperties,
+    calendarFields
+  );
+  assert.equal(result.settings?.layout, 'table');
+  assert.equal(result.settings?.groupBy, undefined);
+});

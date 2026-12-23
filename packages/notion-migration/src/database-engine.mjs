@@ -317,18 +317,36 @@ export function createDatabaseConverter(generateNKeysBetween) {
     // A table carries the view's name, its records and its conditions, so the
     // saved view survives in a readable form instead of vanishing. The type it
     // could not keep is reported.
-    let layout = ['table', 'board', 'gallery', 'list'].includes(view.type)
+    let layout = ['table', 'board', 'gallery', 'list', 'calendar'].includes(
+      view.type
+    )
       ? view.type
       : 'table';
+    const configuration = view.configuration ?? {};
+    let calendarDate = null;
+    // A calendar lays its records out on the date in one field, which this
+    // app reads from groupBy. Without that field there is no calendar to
+    // show, so such a view falls back to a table like any other type this
+    // app cannot keep.
+    if (layout === 'calendar') {
+      const date = fields.get(configuration.date_property_id);
+      if (date?.type === 'date') calendarDate = date.id;
+      else {
+        layout = 'table';
+        note('view-group', configuration.date_property_id ?? 'missing', true);
+        note('view-type', 'calendar shown as a table', true);
+      }
+    }
     if (layout !== view.type) {
       if (typeof view.type !== 'string' || !view.type) {
         note('view-type', 'missing');
         return null;
       }
-      note('view-type', view.type + ' shown as a table', true);
+      if (view.type !== 'calendar')
+        note('view-type', view.type + ' shown as a table', true);
     }
-    const configuration = view.configuration ?? {};
     const attributes = { layout };
+    if (calendarDate) attributes.groupBy = calendarDate;
     if (layout === 'gallery') {
       const cover = configuration.cover;
       if (
