@@ -1,4 +1,4 @@
-import { ListChecks, Minus, Plus } from 'lucide-react';
+import { ListChecks, Minus, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import type { DatabaseViewFilterAttributes } from '@colanode/core';
@@ -21,7 +21,7 @@ import {
   DatabaseViewContext,
   useDatabaseView,
 } from '@colanode/ui/contexts/database-view';
-import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useChosenRows } from '@colanode/ui/hooks/use-chosen-rows';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 import { cn } from '@colanode/ui/lib/utils';
 
@@ -37,7 +37,10 @@ export const ViewChosenRows = () => {
   if (!chosen) return null;
 
   return (
-    <Popover>
+    <Popover
+      open={!!view.isChosenRowsOpened}
+      onOpenChange={(open) => view.setChosenRowsOpened?.(open)}
+    >
       <PopoverTrigger asChild>
         <Button
           type="button"
@@ -60,7 +63,7 @@ export const ViewChosenRows = () => {
         collisionPadding={8}
         className="w-96 max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2"
       >
-        <ChosenRowsEditor ids={chosen.ids} enabled={chosen.enabled} />
+        <ChosenRowsEditor {...chosen} />
       </PopoverContent>
     </Popover>
   );
@@ -97,41 +100,41 @@ const RowSearch = ({ apply }: { apply: (value: string) => void }) => {
 const ChosenRowsEditor = ({
   ids,
   enabled,
+  saved,
 }: {
   ids: readonly string[];
   enabled: boolean;
+  saved: boolean;
 }) => {
-  const workspace = useWorkspace();
   const database = useDatabase();
   const view = useDatabaseView();
   const [search, setSearch] = useState('');
-  const canEdit = database.canEdit && !database.isLocked;
-
-  const setEnabled = (value: boolean) => {
-    if (!canEdit) return;
-    workspace.collections.nodes.update(view.id, (draft) => {
-      if (draft.type === 'database_view') draft.recordIdsEnabled = value;
-    });
-  };
-  const setChosen = (recordId: string, value: boolean) => {
-    if (!canEdit) return;
-    workspace.collections.nodes.update(view.id, (draft) => {
-      if (draft.type !== 'database_view') return;
-      const rest = (draft.recordIds ?? []).filter((id) => id !== recordId);
-      draft.recordIds = value ? [...rest, recordId] : rest;
-    });
-  };
+  const [removing, setRemoving] = useState(false);
+  const { canEdit, setEnabled, setChosen, remove } = useChosenRows();
+  // Turning on an empty selection would empty the view for everyone.
+  const nothingToShow = !enabled && ids.length === 0;
 
   return (
     <div className="flex flex-col gap-2 text-sm">
       <label className="flex items-center gap-2 p-1">
         <Checkbox
           checked={enabled}
-          disabled={!canEdit}
+          disabled={!canEdit || nothingToShow}
           onCheckedChange={(checked) => setEnabled(checked === true)}
         />
         Show only chosen rows
       </label>
+      {canEdit && (
+        <p className="px-1 text-xs text-muted-foreground">
+          {nothingToShow
+            ? 'Add rows first, then turn this on. Until then the view keeps showing every row.'
+            : ids.length === 0
+              ? 'No rows are chosen, so this view is empty for everyone.'
+              : enabled
+                ? 'Everyone using this view sees only these rows. Changes apply to them too.'
+                : 'Turning this on hides all other rows for everyone using this view.'}
+        </p>
+      )}
       {database.canEdit && database.isLocked && (
         <p className="px-1 text-xs text-muted-foreground">
           This database is locked. Unlock it to change the chosen rows.
@@ -142,7 +145,7 @@ const ChosenRowsEditor = ({
       <DatabaseViewContext.Provider
         value={{ ...view, recordIds: undefined, keyword: search }}
       >
-        <Tabs defaultValue="chosen">
+        <Tabs defaultValue={nothingToShow ? 'others' : 'chosen'}>
           <TabsList className="w-full">
             <TabsTrigger value="chosen">Chosen ({ids.length})</TabsTrigger>
             <TabsTrigger value="others">
@@ -165,6 +168,51 @@ const ChosenRowsEditor = ({
           </TabsContent>
         </Tabs>
       </DatabaseViewContext.Provider>
+      {canEdit && saved && (
+        <div className="border-t pt-2">
+          {removing ? (
+            <div className="flex flex-col gap-2 px-1">
+              <p className="text-xs text-muted-foreground">
+                The list of chosen rows is lost and the view shows every row
+                that matches its filters, for everyone. The rows themselves are
+                kept.
+              </p>
+              <div className="flex gap-2">
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  onClick={() => {
+                    view.setChosenRowsOpened?.(false);
+                    remove();
+                  }}
+                >
+                  Remove list
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setRemoving(false)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            </div>
+          ) : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="text-xs"
+              onClick={() => setRemoving(true)}
+            >
+              <Trash2 className="size-4" />
+              Remove chosen rows from this view
+            </Button>
+          )}
+        </div>
+      )}
     </div>
   );
 };
