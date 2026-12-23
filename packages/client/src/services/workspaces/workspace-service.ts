@@ -250,6 +250,7 @@ export class WorkspaceService {
   public async delete(strict = false): Promise<void> {
     try {
       await this.dispose();
+      if (strict) this.account.app.retireWorkspace(this.workspace.userId, this);
 
       const databasePath = this.account.app.path.workspaceDatabase(
         this.workspace.userId

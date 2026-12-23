@@ -57,5 +57,6 @@ it('removes the account and goes to the login screen', async () => {
   expect(executeMutation).toHaveBeenCalledExactlyOnceWith({
     type: 'account.logout',
     accountId: 'test-account',
+    requireSignedOut: true,
   });
 });

@@ -374,6 +374,7 @@ it('retries after a file deletion failure without disposing an open workspace tw
     'synthetic file fault'
   );
   expect(await f.stored()).toBeDefined();
+  expect(f.app.getWorkspace('member-account-1')).toBeNull();
   await expect(removeAccountFromDevice(f.app, 'account-1')).resolves.toBe(true);
   expect(destroy).toHaveBeenCalledTimes(1);
   expect(await f.stored()).toBeUndefined();
