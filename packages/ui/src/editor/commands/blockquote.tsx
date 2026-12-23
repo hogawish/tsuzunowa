@@ -11,13 +11,12 @@ export const BlockquoteCommand: EditorCommand = {
   icon: Quote,
   disabled: false,
   handler: ({ editor, range }) => {
-    editor
-      .chain()
-      .focus()
-      .deleteRange(range)
-      .toggleNode('paragraph', 'paragraph')
-      .toggleBlockquote()
-      .run();
+    // Setting a paragraph to the same type falls back to clearNodes(),
+    // which also lifts its parent, including a containing group.
+    const chain = editor.chain().focus().deleteRange(range);
+    if (!editor.isActive('paragraph'))
+      chain.toggleNode('paragraph', 'paragraph');
+    chain.toggleBlockquote().run();
   },
 };
 

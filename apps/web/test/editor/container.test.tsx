@@ -13,7 +13,10 @@ import {
 } from '@colanode/client/lib/editor';
 import { richTextContentSchema } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
-import { ContainerCommand } from '@colanode/ui/editor/commands/blockquote';
+import {
+  BlockquoteCommand,
+  ContainerCommand,
+} from '@colanode/ui/editor/commands/blockquote';
 import { BlockIndentExtension } from '@colanode/ui/editor/extensions/block-indent';
 import { BlockquoteNode } from '@colanode/ui/editor/extensions/blockquote';
 import { BulletListNode } from '@colanode/ui/editor/extensions/bullet-list';
@@ -328,4 +331,143 @@ it('rejects a range starting inside one subtree and ending at a shallower siblin
   editor.commands.setTextSelection({ from: 7, to: 11 });
   expect(wrapContainerSelection(editor)).toBe(false);
   expect(editor.getJSON()).toEqual(before);
+});
+
+const groupDoc = () =>
+  create({
+    type: 'doc',
+    content: [
+      {
+        type: 'blockquote',
+        attrs: { id: 'box', container: true, icon: '💡' },
+        content: [line('a', 'a'), line('b', 'b')],
+      },
+      line('c', '>'),
+    ],
+  });
+it('toggles a normal quote within a container without lifting the wrapper', () => {
+  const editor = groupDoc();
+  editor.commands.setTextSelection(2);
+  expect(editor.commands.unsetBlockquote()).toBe(false);
+  editor.commands.toggleBlockquote();
+  expect(editor.state.doc.firstChild?.attrs.id).toBe('box');
+  expect(editor.state.doc.firstChild?.firstChild?.type.name).toBe('blockquote');
+  editor.commands.toggleBlockquote();
+  expect(store(editor).a?.parentId).toBe('box');
+  expect(store(editor).b?.parentId).toBe('box');
+  editor.commands.setTextSelection(9);
+  editor.commands.toggleBlockquote();
+  expect(editor.state.doc.lastChild?.type.name).toBe('blockquote');
+  editor.commands.unsetBlockquote();
+  expect(store(editor).c?.parentId).toBe('page');
+});
+it.each([2, 5, 9])(
+  'does not split, lift or absorb across a container on Backspace at %i',
+  (pos) => {
+    const editor = groupDoc();
+    editor.commands.setTextSelection(pos);
+    editor.commands.keyboardShortcut('Backspace');
+    expect(editor.state.doc.firstChild?.attrs.id).toBe('box');
+    expect(editor.state.doc.firstChild?.textContent).toBe('ab');
+    expect(store(editor).c?.parentId).toBe('page');
+  }
+);
+it('keeps a quote typed after a container separate', () => {
+  const editor = groupDoc();
+  editor.commands.setTextSelection(10);
+  editor.view.someProp('handleTextInput', (f) =>
+    f(editor.view, 10, 10, ' ', () => editor.state.tr)
+  );
+  expect(editor.state.doc.childCount).toBe(2);
+  expect(editor.state.doc.lastChild?.type.name).toBe('blockquote');
+  expect(editor.state.doc.lastChild?.attrs.container).toBeNull();
+  expect(editor.state.doc.firstChild?.textContent).toBe('ab');
+});
+
+it('quotes via slash and keyboard without removing the outer container', () => {
+  const editor = create({
+    type: 'doc',
+    content: [
+      {
+        type: 'blockquote',
+        attrs: { id: 'box', container: true },
+        content: [line('a', '/quote')],
+      },
+    ],
+  });
+  editor.commands.setTextSelection(8);
+  BlockquoteCommand.handler({
+    editor,
+    range: { from: 2, to: 8 },
+    context: null,
+  });
+  expect(editor.state.doc.firstChild?.attrs.container).toBe(true);
+  expect(editor.state.doc.firstChild?.firstChild?.type.name).toBe('blockquote');
+  editor.commands.keyboardShortcut('Mod-Shift-b');
+  expect(store(editor).a?.parentId).toBe('box');
+  editor.commands.keyboardShortcut('Enter');
+  expect(editor.state.doc.firstChild?.attrs.id).toBe('box');
+});
+
+it('preserves ordinary quote input joins and Backspace lifting', () => {
+  const editor = create({
+    type: 'doc',
+    content: [
+      { type: 'blockquote', attrs: { id: 'q' }, content: [line('a', 'a')] },
+      line('b', '>'),
+    ],
+  });
+  editor.commands.setTextSelection(7);
+  editor.view.someProp('handleTextInput', (f) =>
+    f(editor.view, 7, 7, ' ', () => editor.state.tr)
+  );
+  expect(editor.state.doc.childCount).toBe(1);
+  expect(editor.state.doc.firstChild?.childCount).toBe(2);
+  editor.commands.keyboardShortcut('Backspace');
+  expect(editor.state.doc.childCount).toBe(2);
+  expect(editor.state.doc.lastChild?.type.name).toBe('paragraph');
+});
+
+it('does not pull an outside paragraph into the last line on Delete', () => {
+  const editor = groupDoc();
+  editor.commands.setTextSelection(6);
+  editor.commands.keyboardShortcut('Delete');
+  expect(store(editor).c?.parentId).toBe('page');
+  expect(editor.state.doc.firstChild?.textContent).toBe('ab');
+});
+
+it('only toggles the innermost ordinary quote across a text selection, even in a quoted container', () => {
+  const editor = create({
+    type: 'doc',
+    content: [
+      {
+        type: 'blockquote',
+        attrs: { id: 'outer' },
+        content: [
+          {
+            type: 'blockquote',
+            attrs: { id: 'box', container: true },
+            content: [
+              {
+                type: 'blockquote',
+                attrs: { id: 'inner' },
+                content: [line('a', 'abc'), line('b', 'def')],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  editor.commands.setTextSelection({ from: 5, to: 11 });
+  editor.commands.toggleBlockquote();
+  expect(store(editor).box?.parentId).toBe('outer');
+  expect(store(editor).inner).toBeUndefined();
+  expect(store(editor).a?.parentId).toBe('box');
+  expect(store(editor).b?.parentId).toBe('box');
+  editor.commands.toggleBlockquote();
+  const blocks = store(editor);
+  expect(blocks.box?.parentId).toBe('outer');
+  expect(blocks[blocks.a!.parentId]?.parentId).toBe('box');
+  expect(blocks.a?.parentId).toBe(blocks.b?.parentId);
 });
