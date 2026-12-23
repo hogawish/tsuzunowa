@@ -72,6 +72,7 @@ export type NotionPageTransferState = {
   canApprovePush: boolean;
   // A local pending edit disables Apply; its queue is never cleared here.
   localPending: boolean;
+  recentOperations?: NotionPageOperation[];
 };
 export type NotionPageComparison = {
   id: string;
@@ -82,6 +83,19 @@ export type NotionPageComparison = {
   differences: NotionPageDifference[];
   createdAt: string;
   expiresAt: string;
+  page: {
+    localText: string;
+    notionText: string;
+    status: NotionPagePairStatus;
+    similarity: number | null;
+    commonCharacters: number | null;
+    localCharacters: number;
+    notionCharacters: number;
+    diff: { kind: 'same' | 'added' | 'removed'; text: string }[];
+    truncated: boolean;
+    scope: string;
+    structureDifferent: boolean;
+  };
 };
 export type NotionPageSelection = {
   pairId?: string;
@@ -120,6 +134,9 @@ export type NotionPagePreview = {
   requiresPushApproval: boolean;
   // Public block PATCH has no documented document-generation CAS.
   requiresExternalRaceAcknowledgement: boolean;
+  direction: NotionPageDirection;
+  beforeText: string;
+  afterText: string;
 };
 export type NotionPageOperationStatus =
   | 'ready'
@@ -168,7 +185,8 @@ export interface NotionPageTransferApi {
   }): Promise<NotionPagePushApproval>;
   preview(input: {
     comparisonId: string;
-    selections: NotionPageSelection[];
+    direction: NotionPageDirection;
+    editedText?: string;
     pushApprovalId?: string;
   }): Promise<NotionPagePreview>;
   apply(input: {
