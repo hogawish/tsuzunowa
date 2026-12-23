@@ -46,6 +46,8 @@ type NodeProviderProps = {
   nodeId: string;
   children: ReactNode;
   fallback?: ReactNode;
+  /** Shown while the node is being read. Nothing is, if left out. */
+  loading?: ReactNode;
 };
 
 const MissingNodeStatus = ({ userId }: { userId: string }) => {
@@ -105,6 +107,7 @@ const NodeLookup = ({
   nodeId,
   children,
   fallback,
+  loading,
   ancestor,
 }: NodeProviderProps & { ancestor: NodeContextValue | null }) => {
   const workspace = useWorkspace();
@@ -142,7 +145,7 @@ const NodeLookup = ({
   }
 
   if (nodeQuery.isLoading) {
-    return null;
+    return loading ?? null;
   }
 
   if (!node) {
@@ -178,7 +181,11 @@ const NodeLookup = ({
     }
 
     return (
-      <NodeProvider nodeId={node.parentId} fallback={fallback}>
+      <NodeProvider
+        nodeId={node.parentId}
+        fallback={fallback}
+        loading={loading}
+      >
         <NodeContext.Consumer>{renderNode}</NodeContext.Consumer>
       </NodeProvider>
     );

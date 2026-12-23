@@ -1,5 +1,5 @@
 import { Search, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { ViewCreateButton } from '@colanode/ui/components/databases/view-create-button';
 import { ViewTab } from '@colanode/ui/components/databases/view-tab';
@@ -11,6 +11,24 @@ export const ViewTabs = () => {
   const database = useDatabase();
   const databaseViews = useDatabaseViews();
   const { setKeyword, keyword } = useDatabaseView();
+  const isLoading = !!databaseViews.isLoading;
+  const row = useRef<HTMLDivElement>(null);
+  const wasLoading = useRef(isLoading);
+
+  // The tab on show is drawn alone first. When the others arrive in front of
+  // it, keep it in the row's window instead of letting them carry it off.
+  useLayoutEffect(() => {
+    if (isLoading || !wasLoading.current) return;
+    wasLoading.current = false;
+    const current = row.current?.querySelector<HTMLElement>(
+      '.database-view-tab-current'
+    );
+    if (!row.current || !current) return;
+    const frame = row.current.getBoundingClientRect();
+    const tab = current.getBoundingClientRect();
+    if (tab.right > frame.right)
+      row.current.scrollLeft += tab.right - frame.right;
+  }, [isLoading]);
 
   return (
     // A view keeps its tab however many there are, so this row has to be
@@ -18,7 +36,10 @@ export const ViewTabs = () => {
     // the row wider than the page, taking the settings and filter controls out
     // of reach, or it squeezes each tab until its name reads downwards.
     <>
-      <div className="database-view-tabs flex min-w-0 grow basis-28 flex-row items-center gap-3 overflow-x-auto">
+      <div
+        ref={row}
+        className="database-view-tabs flex min-w-0 grow basis-28 flex-row items-center gap-3 overflow-x-auto"
+      >
         {databaseViews.views.map((view) => (
           <ViewTab
             key={view.id}
@@ -27,6 +48,15 @@ export const ViewTabs = () => {
             onClick={() => databaseViews.onActiveViewChange(view.id)}
           />
         ))}
+        {isLoading && (
+          <span
+            role="status"
+            data-export-file-loading
+            className="shrink-0 p-1 pl-0 text-sm text-muted-foreground"
+          >
+            Loading views…
+          </span>
+        )}
         {database.canEdit && !database.isLocked && <ViewCreateButton />}
       </div>
       {setKeyword && <QuickSearch initial={keyword ?? ''} apply={setKeyword} />}

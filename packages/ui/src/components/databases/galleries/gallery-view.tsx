@@ -52,7 +52,7 @@ export const GalleryView = ({
         </p>
       ) : null}
       {!query.isReady ? (
-        <p role="status" className="p-4">
+        <p role="status" data-export-file-loading className="p-4">
           Loading records…
         </p>
       ) : null}

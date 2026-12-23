@@ -1,3 +1,4 @@
+import { loadAllDeferred } from './deferred-loads';
 import { applyExportedImageLayout, readImageLayout } from './image-layout';
 
 // Export the current reader's page and its referenced images. No traversal
@@ -109,6 +110,7 @@ const imageData = async (source: string) => {
 
 // Node metadata may still be arriving when export opens. Wait for those file
 // blocks, rather than silently omitting an image whose DOM preview is absent.
+// An embedded database still being read is waited for in the same way.
 const waitForFiles = (source: HTMLElement) =>
   new Promise<void>((resolve, reject) => {
     const observer = new MutationObserver(check);
@@ -116,7 +118,7 @@ const waitForFiles = (source: HTMLElement) =>
       () =>
         finish(
           new Error(
-            'Some page files are still loading. Please try exporting again.'
+            'Some page content is still loading. Please try exporting again.'
           )
         ),
       15000
@@ -152,6 +154,7 @@ export const buildPageExport = async (
     includeAttachments?: boolean;
   }
 ) => {
+  loadAllDeferred();
   await waitForFiles(source);
   const output = document.implementation.createHTMLDocument(title);
   // Keep light/dark text readable without depending on the app's theme variables.

@@ -182,7 +182,11 @@ const BoardColumnCards = ({
           Could not load cards.
         </p>
       ) : !query.isReady ? (
-        <p role="status" className="px-2 text-sm text-muted-foreground">
+        <p
+          role="status"
+          data-export-file-loading
+          className="px-2 text-sm text-muted-foreground"
+        >
           Loading cards…
         </p>
       ) : null}

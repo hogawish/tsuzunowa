@@ -1,9 +1,12 @@
 import { type NodeViewProps } from '@tiptap/core';
 import { NodeViewWrapper } from '@tiptap/react';
+import type { ReactNode } from 'react';
 
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { Database } from '@colanode/ui/components/databases/database';
+import { DatabaseFrame } from '@colanode/ui/components/databases/database-frame';
 import { DatabaseViews } from '@colanode/ui/components/databases/database-views';
+import { DeferredDatabase } from '@colanode/ui/components/databases/deferred-database';
 import { NodeProvider } from '@colanode/ui/components/nodes/node-provider';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useNode } from '@colanode/ui/contexts/node';
@@ -12,6 +15,22 @@ import { isDatabaseRecordDrag } from '@colanode/ui/lib/database-drag';
 const UnavailableDatabase = ({ id }: { id: string }) => (
   <NodeViewWrapper data-id={id} className="my-4 text-sm text-muted-foreground">
     Linked database unavailable
+  </NodeViewWrapper>
+);
+
+const LoadingDatabase = ({
+  id,
+  linked,
+  children = <DatabaseFrame />,
+}: {
+  id: string;
+  linked?: boolean;
+  children?: ReactNode;
+}) => (
+  <NodeViewWrapper data-id={id} className="my-4 w-full" contentEditable={false}>
+    {/* The line the name of a linked database goes on. */}
+    {linked && <p className="mb-1 text-sm">&nbsp;</p>}
+    {children}
   </NodeViewWrapper>
 );
 
@@ -80,22 +99,46 @@ export const DatabaseNodeView = ({ node }: NodeViewProps) => {
   const sourceDatabaseId = node.attrs.sourceDatabaseId;
   if (typeof sourceDatabaseId === 'string' && sourceDatabaseId) {
     return (
-      <NodeProvider
-        nodeId={sourceDatabaseId}
-        fallback={<UnavailableDatabase id={id} />}
+      <DeferredDatabase
+        wrap={(frame) => (
+          <LoadingDatabase id={id} linked>
+            {frame}
+          </LoadingDatabase>
+        )}
       >
-        <DatabaseNodeViewContent
-          id={id}
-          inline
-          linked
-          initialViewId={node.attrs.sourceViewId ?? undefined}
-        />
-      </NodeProvider>
+        <NodeProvider
+          nodeId={sourceDatabaseId}
+          fallback={<UnavailableDatabase id={id} />}
+          loading={<LoadingDatabase id={id} linked />}
+        >
+          <DatabaseNodeViewContent
+            id={id}
+            inline
+            linked
+            initialViewId={node.attrs.sourceViewId ?? undefined}
+          />
+        </NodeProvider>
+      </DeferredDatabase>
+    );
+  }
+  if (node.attrs.inline) {
+    return (
+      <DeferredDatabase
+        wrap={(frame) => <LoadingDatabase id={id}>{frame}</LoadingDatabase>}
+      >
+        <NodeProvider
+          nodeId={id}
+          fallback={<UnavailableDatabase id={id} />}
+          loading={<LoadingDatabase id={id} />}
+        >
+          <DatabaseNodeViewContent id={id} inline />
+        </NodeProvider>
+      </DeferredDatabase>
     );
   }
   return (
     <NodeProvider nodeId={id} fallback={<UnavailableDatabase id={id} />}>
-      <DatabaseNodeViewContent id={id} inline={node.attrs.inline} />
+      <DatabaseNodeViewContent id={id} />
     </NodeProvider>
   );
 };

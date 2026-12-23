@@ -1,6 +1,8 @@
-import { eq, useLiveQuery } from '@tanstack/react-db';
+import { eq, inArray, useLiveQuery } from '@tanstack/react-db';
+import { useEffect, useState } from 'react';
 
 import { LocalDatabaseViewNode } from '@colanode/client/types';
+import { DatabaseFrame } from '@colanode/ui/components/databases/database-frame';
 import { View } from '@colanode/ui/components/databases/view';
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
 import { useDatabase } from '@colanode/ui/contexts/database';
@@ -27,32 +29,77 @@ export const DatabaseViews = ({
     `${instanceId ?? database.id}.activeViewId`
   );
 
-  const databaseViewListQuery = useLiveQuery(
-    (q) =>
-      q
-        .from({ nodes: workspace.collections.nodes })
-        .where(({ nodes }) => eq(nodes.type, 'database_view'))
-        .where(({ nodes }) => eq(nodes.parentId, database.id))
-        .orderBy(
-          ({ nodes }) => (nodes as unknown as LocalDatabaseViewNode).index,
-          'asc'
-        ),
-    [workspace.userId, database.id]
-  );
+  const nodes = workspace.collections.nodes;
 
-  const views = databaseViewListQuery.data.map(
-    (node) => node as LocalDatabaseViewNode
-  );
   // A view marked inline belongs to one embedded block on one page, which
-  // names it through initialViewId. It is resolved from the whole list, so
-  // the embed still shows exactly what it showed before.
+  // names it through initialViewId.
   const reachable = (view: LocalDatabaseViewNode) =>
     !view.inline || view.id === initialViewId;
-  const tabViews = views.filter(reachable);
-  const activeView =
-    tabViews.find((view) => view.id === activeViewId) ??
-    tabViews.find((view) => view.id === initialViewId) ??
-    tabViews[0];
+
+  // An embed usually names the view it shows, and a database remembers the
+  // last tab this device opened. Read those by ID first: a database can hold
+  // hundreds of views, and the rows need not wait for all of their tabs.
+  const namedIds = [activeViewId, initialViewId].filter(
+    (id): id is string => !!id
+  );
+  const namedQuery = useLiveQuery(
+    (q) =>
+      namedIds.length === 0
+        ? undefined
+        : q
+            .from({ nodes })
+            .where(({ nodes }) => eq(nodes.type, 'database_view'))
+            .where(({ nodes }) => eq(nodes.parentId, database.id))
+            .where(({ nodes }) => inArray(nodes.id, namedIds)),
+    [workspace.userId, nodes, database.id, namedIds.join()]
+  );
+  const namedViews = (namedQuery.data ?? [])
+    .map((node) => node as LocalDatabaseViewNode)
+    .filter(reachable);
+  // The remembered tab wins over the embed's own view, so the latter is only
+  // settled on once the former is known to be gone.
+  const namedView =
+    namedViews.find((view) => view.id === activeViewId) ??
+    (namedQuery.isLoading
+      ? undefined
+      : namedViews.find((view) => view.id === initialViewId));
+
+  // Asked for in an effect, which runs after the view below has asked for its
+  // rows. Reads are answered in order, so the rows come first.
+  const [rowsRequested, setRowsRequested] = useState(false);
+  const hasNamedView = !!namedView;
+  useEffect(() => {
+    if (hasNamedView) setRowsRequested(true);
+  }, [hasNamedView]);
+  const listEnabled = rowsRequested || (!hasNamedView && !namedQuery.isLoading);
+
+  const listQuery = useLiveQuery(
+    (q) =>
+      !listEnabled
+        ? undefined
+        : q
+            .from({ nodes })
+            .where(({ nodes }) => eq(nodes.type, 'database_view'))
+            .where(({ nodes }) => eq(nodes.parentId, database.id))
+            .orderBy(
+              ({ nodes }) => (nodes as unknown as LocalDatabaseViewNode).index,
+              'asc'
+            ),
+    [workspace.userId, nodes, database.id, listEnabled]
+  );
+  // Until the read ends the list may hold only the views read by ID above, and
+  // the first of those is not the first of the database.
+  const listLoaded = listEnabled && !listQuery.isLoading;
+
+  const listedViews = (listQuery.data ?? [])
+    .map((node) => node as LocalDatabaseViewNode)
+    .filter(reachable);
+  const activeView = listLoaded
+    ? (listedViews.find((view) => view.id === activeViewId) ??
+      listedViews.find((view) => view.id === initialViewId) ??
+      listedViews[0])
+    : namedView;
+  const tabViews = listLoaded ? listedViews : activeView ? [activeView] : [];
 
   return (
     <DatabaseViewsContext.Provider
@@ -61,6 +108,7 @@ export const DatabaseViews = ({
         activeViewId: activeView?.id ?? '',
         onActiveViewChange: setActiveViewId,
         inline,
+        isLoading: !listLoaded,
       }}
     >
       {activeView ? (
@@ -68,10 +116,12 @@ export const DatabaseViews = ({
           key={JSON.stringify([workspace.userId, database.id, activeView.id])}
           view={activeView}
         />
-      ) : !databaseViewListQuery.isLoading ? (
+      ) : listLoaded ? (
         <div className="flex items-center border-b">
           <ViewTabs />
         </div>
+      ) : inline ? (
+        <DatabaseFrame name={database.name} />
       ) : null}
     </DatabaseViewsContext.Provider>
   );

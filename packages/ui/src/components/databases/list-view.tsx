@@ -43,7 +43,7 @@ export const ListView = () => {
         </p>
       )}
       {!query.isReady && (
-        <p role="status" className="p-3">
+        <p role="status" data-export-file-loading className="p-3">
           Loading records…
         </p>
       )}
