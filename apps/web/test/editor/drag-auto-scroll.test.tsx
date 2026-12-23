@@ -131,10 +131,26 @@ describe('dragging a block by its handle', () => {
     expect(scrolledIn(300)).toBeGreaterThan(0);
   });
 
+  it('waits outside the viewport or over the page behind the modal', () => {
+    startDrag();
+    dragOver(695);
+    expect(scrolledIn(300)).toBeGreaterThan(0);
+    dragOver(695, page);
+    expect(scrolledIn(300)).toBe(0);
+    dragOver(80);
+    expect(scrolledIn(300)).toBe(0);
+    dragOver(720);
+    expect(scrolledIn(300)).toBe(0);
+    dragOver(695);
+    expect(scrolledIn(300)).toBeGreaterThan(0);
+    expect(page.scrollTop).toBe(500);
+  });
+
   it.each([
     ['a drop', () => window.dispatchEvent(new Event('drop'))],
     // Escape arrives as the end of the drag, too.
     ['the end of the drag', () => window.dispatchEvent(new Event('dragend'))],
+    ['window blur', () => window.dispatchEvent(new Event('blur'))],
     [
       'the pointer moving again, when the end was lost',
       () => window.dispatchEvent(new Event('pointermove')),

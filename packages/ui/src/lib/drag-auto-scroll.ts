@@ -41,9 +41,20 @@ export const startDragAutoScroll = (viewport: HTMLElement) => {
     const elapsed = last === null ? 0 : Math.min(now - last, 50);
     last = now;
 
-    if (!pointer || performance.now() - pointer.at > SILENCE) return;
+    if (!pointer || performance.now() - pointer.at > SILENCE) {
+      rest = 0;
+      return;
+    }
     const box = viewport.getBoundingClientRect();
-    if (pointer.x < box.left || pointer.x > box.right) return;
+    if (
+      pointer.x < box.left ||
+      pointer.x > box.right ||
+      pointer.y < box.top ||
+      pointer.y > box.bottom
+    ) {
+      rest = 0;
+      return;
+    }
 
     const speed = edgeScrollSpeed(pointer.y, box);
     if (!speed) {
@@ -69,12 +80,17 @@ export const startDragAutoScroll = (viewport: HTMLElement) => {
   window.addEventListener(
     'dragover',
     (event) => {
-      pointer = { x: event.clientX, y: event.clientY, at: performance.now() };
+      // A different page or modal can cover this viewport while sharing its
+      // coordinates. Only scroll when the drag is over this viewport.
+      pointer = event.composedPath().includes(viewport)
+        ? { x: event.clientX, y: event.clientY, at: performance.now() }
+        : null;
     },
     options
   );
   window.addEventListener('drop', stop, options);
   window.addEventListener('dragend', stop, options);
+  window.addEventListener('blur', stop, options);
   // The pointer only moves or presses again once the drag is over. This covers
   // a `dragend` lost because its source left the page while it was dragged.
   window.addEventListener('pointermove', stop, options);
