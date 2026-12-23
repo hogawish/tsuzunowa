@@ -27,6 +27,21 @@ export function createDatabaseConverter(generateNKeysBetween) {
   // A resolved People field can also group a board. Notion's original author
   // is not the Tsuzunowa importer, so computed author fields stay unbound.
   const boardGroupFields = ['select', 'multi_select', 'collaborator'];
+  // This app keeps one day per date column. The last day of a Notion date range
+  // goes into a second column, which the timeline takes as its end.
+  const endName = (name) => name + '(終了)';
+  // Notion names its zoom after the span in sight, this app after the unit it
+  // draws. A Notion month draws its days.
+  const timelineScales = {
+    hours: 'day',
+    day: 'day',
+    week: 'day',
+    bi_week: 'day',
+    month: 'day',
+    quarter: 'week',
+    year: 'month',
+    '5_years': 'month',
+  };
   const colours = new Map(
     Object.entries({
       default: 'gray',
@@ -105,7 +120,11 @@ export function createDatabaseConverter(generateNKeysBetween) {
         const day =
           typeof value.start === 'string' ? value.start.slice(0, 10) : null;
         if (normalDate(day)) {
-          if (value.start !== day || value.end || value.time_zone)
+          if (
+            value.start !== day ||
+            value.time_zone ||
+            (value.end && (!field.endFieldId || !normalDate(value.end)))
+          )
             note('record-date-time-or-range');
           return fieldValue('string', day);
         }
@@ -313,7 +332,7 @@ export function createDatabaseConverter(generateNKeysBetween) {
   function mapView(view, fields, makeId, report) {
     const note = (code, setting, approximate) =>
       report(code, setting, approximate ?? presentationOnly.has(code));
-    // Notion has view types this app has no answer for, timeline among them.
+    // Notion has view types this app has no answer for.
     // A table carries the view's name, its records and its conditions, so the
     // saved view survives in a readable form instead of vanishing. The type it
     // could not keep is reported.
@@ -324,6 +343,7 @@ export function createDatabaseConverter(generateNKeysBetween) {
       : 'table';
     const configuration = view.configuration ?? {};
     let calendarDate = null;
+    let timeline = null;
     // A calendar lays its records out on the date in one field, which this
     // app reads from groupBy. Without that field there is no calendar to
     // show, so such a view falls back to a table like any other type this
@@ -337,7 +357,30 @@ export function createDatabaseConverter(generateNKeysBetween) {
         note('view-type', 'calendar shown as a table', true);
       }
     }
-    if (layout !== view.type) {
+    // A timeline is stored as a table with a timeline setting, so an app that
+    // does not know the setting still shows the records.
+    if (view.type === 'timeline') {
+      const start = fields.get(configuration.date_property_id);
+      if (start?.type === 'date') {
+        timeline = { startFieldId: start.id };
+        if (configuration.end_date_property_id) {
+          const end = fields.get(configuration.end_date_property_id);
+          if (end?.type === 'date') timeline.endFieldId = end.id;
+          else
+            note(
+              'view-group',
+              'timeline end: ' + configuration.end_date_property_id,
+              true
+            );
+        } else if (start.endFieldId) timeline.endFieldId = start.endFieldId;
+        const zoom = configuration.preference?.zoom_level;
+        const scale = dictionaryValue(timelineScales, zoom);
+        if (scale) timeline.scale = scale;
+        else if (zoom) note('view-presentation', 'zoom_level');
+      } else
+        note('view-group', configuration.date_property_id ?? 'missing', true);
+    }
+    if (layout !== view.type && !timeline) {
       if (typeof view.type !== 'string' || !view.type) {
         note('view-type', 'missing');
         return null;
@@ -347,6 +390,7 @@ export function createDatabaseConverter(generateNKeysBetween) {
     }
     const attributes = { layout };
     if (calendarDate) attributes.groupBy = calendarDate;
+    if (timeline) attributes.timeline = timeline;
     if (layout === 'gallery') {
       const cover = configuration.cover;
       if (
@@ -433,7 +477,10 @@ export function createDatabaseConverter(generateNKeysBetween) {
     const group = configuration.group_by;
     if (group || layout === 'board') {
       const field = fields.get(group?.property_id);
-      if (layout === 'board' && boardGroupFields.includes(field?.type)) {
+      if (
+        (layout === 'board' || timeline) &&
+        boardGroupFields.includes(field?.type)
+      ) {
         attributes.groupBy = field.id;
         if (group.type === 'status' && group.group_by === 'group')
           note(
@@ -451,7 +498,15 @@ export function createDatabaseConverter(generateNKeysBetween) {
         )
           note('view-group', 'group order or visibility', true);
       } else {
-        note('view-group', group?.property_id ?? 'missing', true);
+        // Relations are not imported as a field, so a timeline grouped by one
+        // keeps its bars and says which grouping is missing.
+        note(
+          'view-group',
+          timeline
+            ? `timeline not grouped by ${group.type ?? 'unknown'}: ${group.property_name ?? group.property_id}`
+            : (group?.property_id ?? 'missing'),
+          true
+        );
         // A board with nothing to group by has no columns to draw. The records
         // and the conditions are the same either way, so it reads as a table.
         if (layout === 'board') {
@@ -461,6 +516,10 @@ export function createDatabaseConverter(generateNKeysBetween) {
         }
       }
     }
+    // Notion's API returns the grouping of a timeline but does not document it,
+    // so its absence is reported instead of read as "not grouped".
+    if (timeline && group === undefined)
+      note('view-group', 'timeline grouping was not supplied', true);
     // The second level of grouping has no counterpart here. The first level
     // still groups the board, and no record is hidden by its absence.
     if (configuration.sub_group_by) note('view-group', 'secondary group', true);
@@ -516,6 +575,11 @@ export function createDatabaseConverter(generateNKeysBetween) {
       }
     }
     if (presentation.length) attributes.fields = orderedObject(presentation);
+    if (timeline) {
+      if (configuration.arrows_by?.property_id)
+        note('view-presentation', 'arrows_by');
+      if (configuration.color_by) note('view-presentation', 'color_by');
+    }
     if (view.quick_filters && Object.keys(view.quick_filters).length)
       note('view-presentation', 'quick filters');
     for (const key of [
@@ -579,7 +643,8 @@ export function createDatabaseConverter(generateNKeysBetween) {
     view,
     properties,
     destinationFields,
-    bindings = {}
+    bindings = {},
+    rangeBindings = {}
   ) {
     const details = [];
     const fields = new Map();
@@ -610,6 +675,30 @@ export function createDatabaseConverter(generateNKeysBetween) {
         if (sameName.length === 1) optionIds.set(option.id, sameName[0].id);
       }
       const field = { id: target.id, type, source, optionIds };
+      const lastDay = endName(source.name);
+      if (type === 'date') {
+        const ends = Object.values(destinationFields).filter(
+          (entry) => entry.type === 'date' && entry.name === lastDay
+        );
+        const verifiedEnd = rangeBindings[source.id];
+        if (
+          verifiedEnd &&
+          destinationFields[verifiedEnd]?.type === 'date' &&
+          verifiedEnd !== target.id
+        )
+          field.endFieldId = verifiedEnd;
+        else if (
+          (ends.length || Object.hasOwn(rangeBindings, source.id)) &&
+          view.type === 'timeline' &&
+          !view.configuration?.end_date_property_id
+        )
+          details.push({
+            code: 'view-group',
+            setting: 'unverified timeline range end: ' + lastDay,
+            view: view.name,
+            approximate: true,
+          });
+      }
       fields.set(source.id, field);
       fields.set(decodedId(source.id), field);
     }
@@ -628,6 +717,19 @@ export function createDatabaseConverter(generateNKeysBetween) {
     return { settings, details };
   }
 
+  // The date properties that hold a range in any of these records.
+  function dateRangeProperties(records) {
+    return [
+      ...new Set(
+        records.flatMap(({ properties }) =>
+          Object.values(properties ?? {})
+            .filter(({ type, date }) => type === 'date' && date?.end)
+            .map(({ id }) => id)
+        )
+      ),
+    ];
+  }
+
   // The API reader and MCP capture supply the same property and view metadata.
   function convertDatabase(id, database) {
     assert(
@@ -644,7 +746,37 @@ export function createDatabaseConverter(generateNKeysBetween) {
     const fields = new Map();
     const definitions = [];
     const properties = Object.values(database.properties);
+    const reservedNames = new Set(
+      properties.map(({ name }) => name.trim().normalize('NFC'))
+    );
+    const rangeName = (name) => {
+      let result = endName(name),
+        suffix = 2;
+      while (reservedNames.has(result.trim().normalize('NFC')))
+        result = name + '(終了 ' + suffix++ + ')';
+      reservedNames.add(result.trim().normalize('NFC'));
+      return result;
+    };
     const propertyOrder = orderedKeys(properties);
+    // A date gets its end column when a record holds a range, or when a
+    // timeline takes both of its ends from that one date.
+    const ranges = new Set([
+      ...(database.dateRanges ?? []),
+      ...dateRangeProperties(database.records ?? []),
+      ...database.views
+        .filter(
+          ({ type, configuration }) =>
+            type === 'timeline' && !configuration?.end_date_property_id
+        )
+        .map(({ configuration }) => configuration?.date_property_id),
+    ]);
+    const hasRange = (source) =>
+      [...ranges].some(
+        (key) =>
+          key === source.id ||
+          key === source.name ||
+          (typeof key === 'string' && decodedId(key) === decodedId(source.id))
+      );
     let nameField = 'Name';
     for (const [index, source] of properties.entries()) {
       assert(
@@ -692,6 +824,20 @@ export function createDatabaseConverter(generateNKeysBetween) {
         );
       }
       definitions.push(base);
+      if (type === 'date' && hasRange(source)) {
+        field.endFieldId = stableId('fd', id, source.id, 'end');
+        const [endIndex] = generateNKeysBetween(
+          propertyOrder[index],
+          propertyOrder[index + 1] ?? null,
+          1
+        );
+        definitions.push({
+          id: field.endFieldId,
+          type: 'date',
+          name: rangeName(source.name),
+          index: endIndex,
+        });
+      }
     }
     for (const field of [...fields.values()]) {
       const alias = decodedId(field.source.id);
@@ -752,6 +898,12 @@ export function createDatabaseConverter(generateNKeysBetween) {
             details.push({ code, setting: field.source.name })
           );
           if (value) values.push([field.id, value]);
+          const end = property.date?.end;
+          if (value && field.endFieldId && typeof end === 'string') {
+            const day = end.slice(0, 10);
+            if (normalDate(day))
+              values.push([field.endFieldId, fieldValue('string', day)]);
+          }
         }
         return { fields: Object.fromEntries(values), details };
       },
@@ -763,5 +915,6 @@ export function createDatabaseConverter(generateNKeysBetween) {
     convertExistingView,
     convertDatabase,
     convertTypedField,
+    dateRangeProperties,
   };
 }
