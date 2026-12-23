@@ -44,12 +44,22 @@ export const applyNodeTransaction = async (
     } else if (mutation.type === 'update') {
       const node = cloneDeep(mutation.modified);
       const attributes = mapNodeAttributes(node);
-      await window.colanode.executeMutation({
+      const result = await window.colanode.executeMutation({
         type: 'node.update',
         userId,
         nodeId: mutation.key,
         attributes,
       });
+      // A chosen-row restriction changes a saved view for everyone. Its
+      // caller needs to distinguish a persisted change from a rejected write.
+      if (
+        node.type === 'database_view' &&
+        ('recordIds' in mutation.changes ||
+          'recordIdsEnabled' in mutation.changes) &&
+        (!result.success || !result.output.success)
+      ) {
+        throw new Error('Could not save chosen rows.');
+      }
     } else if (mutation.type === 'delete') {
       await window.colanode.executeMutation({
         type: 'node.delete',

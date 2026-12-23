@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 
 import type { LocalRecordNode } from '@colanode/client/types';
 import { extractNodeRole, hasNodeRole } from '@colanode/core';
+import { TableChosenRowsAction } from '@colanode/ui/components/databases/tables/table-chosen-rows-action';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Dialog,
@@ -158,6 +159,11 @@ export const TableBulkActions = ({
         >
           Delete selected
         </Button>
+        <TableChosenRowsAction
+          ids={records.map((record) => record.id)}
+          disabled={busy}
+          onDone={() => clearSelection()}
+        />
         <Button
           size="sm"
           variant="ghost"
