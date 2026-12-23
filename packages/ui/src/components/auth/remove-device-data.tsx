@@ -93,7 +93,11 @@ export const RemoveDeviceData = ({
             onClick={() => {
               setError('');
               void mutate({
-                input: { type: 'account.logout', accountId },
+                input: {
+                  type: 'account.logout',
+                  accountId,
+                  requireSignedOut: true,
+                },
                 onSuccess() {
                   void navigate({ to: '/auth/login', replace: true });
                 },

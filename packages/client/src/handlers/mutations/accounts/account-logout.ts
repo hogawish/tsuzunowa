@@ -7,9 +7,7 @@ import {
 import { removeAccountFromDevice } from '@colanode/client/services/accounts/account-removal';
 import { AppService } from '@colanode/client/services/app-service';
 
-export class AccountLogoutMutationHandler
-  implements MutationHandler<AccountLogoutMutationInput>
-{
+export class AccountLogoutMutationHandler implements MutationHandler<AccountLogoutMutationInput> {
   private readonly app: AppService;
 
   constructor(appService: AppService) {
@@ -19,7 +17,11 @@ export class AccountLogoutMutationHandler
   async handleMutation(
     input: AccountLogoutMutationInput
   ): Promise<AccountLogoutMutationOutput> {
-    const removed = await removeAccountFromDevice(this.app, input.accountId);
+    const removed = await removeAccountFromDevice(
+      this.app,
+      input.accountId,
+      input.requireSignedOut
+    );
 
     if (!removed) {
       throw new MutationError(

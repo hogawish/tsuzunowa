@@ -23,12 +23,11 @@ import { AccountService } from '../../../services/accounts/account-service';
 import { AccountSessions } from '../../../services/accounts/account-sessions';
 import { AppService } from '../../../services/app-service';
 import type { ServerService } from '../../../services/server-service';
-import type { WorkspaceService } from '../../../services/workspaces/workspace-service';
+import { WorkspaceService } from '../../../services/workspaces/workspace-service';
 import type { Account, Event, Workspace } from '../../../types';
 import { AccountListQueryHandler } from '../../queries/accounts/accounts-list';
 import { WorkspaceListQueryHandler } from '../../queries/workspaces/workspace-list';
 import { AccountLogoutMutationHandler } from '../accounts/account-logout';
-
 
 class TestHandler extends AuthMutationHandlerBase {
   public capture() {
@@ -164,7 +163,10 @@ async function fixture() {
     ]),
     client: { extend: () => ({}) },
     jobs,
-    path: { workspaceDatabase: (id: string) => id, workspace: (id: string) => id },
+    path: {
+      workspaceDatabase: (id: string) => id,
+      workspace: (id: string) => id,
+    },
     kysely: { delete: vi.fn(async () => {}) },
     fs: { delete: vi.fn(async () => {}) },
     initWorkspace: workspaceInit,
@@ -302,20 +304,29 @@ it('keeps account and workspace rows after local deletion fails, then retries sa
   await f.handler.run(login('token', 'account-1', true), f.primary);
   const workspace = f.app.getWorkspace('member-account-1')!;
   const originalDelete = workspace.delete.bind(workspace);
-  vi.spyOn(workspace, 'delete').mockRejectedValueOnce(new Error('synthetic disk fault')).mockImplementation(originalDelete);
-  await expect(removeAccountFromDevice(f.app, 'account-1')).rejects.toThrow('synthetic disk fault');
+  vi.spyOn(workspace, 'delete')
+    .mockRejectedValueOnce(new Error('synthetic disk fault'))
+    .mockImplementation(originalDelete);
+  await expect(removeAccountFromDevice(f.app, 'account-1')).rejects.toThrow(
+    'synthetic disk fault'
+  );
   expect(await f.stored()).toBeDefined();
-  expect(await f.database.selectFrom('workspaces').selectAll().execute()).toHaveLength(1);
+  expect(
+    await f.database.selectFrom('workspaces').selectAll().execute()
+  ).toHaveLength(1);
   await expect(removeAccountFromDevice(f.app, 'account-1')).resolves.toBe(true);
   expect(await f.stored()).toBeUndefined();
-  expect(await f.database.selectFrom('workspaces').selectAll().execute()).toHaveLength(0);
+  expect(
+    await f.database.selectFrom('workspaces').selectAll().execute()
+  ).toHaveLength(0);
 });
 
 it('serializes explicit removal with a new sign-in and preserves other accounts', async () => {
   const f = await fixture();
   await f.handler.run(login('old-token'), f.primary);
   await f.handler.run(login('other-token', 'account-2'), f.primary);
-  const entered = deferred(), release = deferred();
+  const entered = deferred(),
+    release = deferred();
   f.jobs.removeJobSchedule.mockImplementationOnce(async () => {
     entered.resolve();
     await release.promise;
@@ -327,7 +338,54 @@ it('serializes explicit removal with a new sign-in and preserves other accounts'
   await removal;
   await fresh;
   expect((await f.stored())?.token).toBe('fresh-token');
-  expect((await f.database.selectFrom('accounts').selectAll().where('id', '=', 'account-2').executeTakeFirst())?.token).toBe('other-token');
+  expect(
+    (
+      await f.database
+        .selectFrom('accounts')
+        .selectAll()
+        .where('id', '=', 'account-2')
+        .executeTakeFirst()
+    )?.token
+  ).toBe('other-token');
+});
+
+it('retries after a file deletion failure without disposing an open workspace twice', async () => {
+  const f = await fixture();
+  await f.handler.run(login('token', 'account-1', true), f.primary);
+  const service = f.app.getWorkspace('member-account-1')!;
+  const destroy = vi.fn(async () => {});
+  Object.assign(service, {
+    workspace: mapWorkspace(
+      await f.database
+        .selectFrom('workspaces')
+        .selectAll()
+        .executeTakeFirstOrThrow()
+    ),
+    database: { destroy },
+    synchronizer: { destroy: vi.fn() },
+    radar: { destroy: vi.fn() },
+    dispose: WorkspaceService.prototype.dispose,
+    delete: WorkspaceService.prototype.delete,
+  });
+  vi.mocked(f.app.fs.delete).mockRejectedValueOnce(
+    new Error('synthetic file fault')
+  );
+  await expect(removeAccountFromDevice(f.app, 'account-1')).rejects.toThrow(
+    'synthetic file fault'
+  );
+  expect(await f.stored()).toBeDefined();
+  await expect(removeAccountFromDevice(f.app, 'account-1')).resolves.toBe(true);
+  expect(destroy).toHaveBeenCalledTimes(1);
+  expect(await f.stored()).toBeUndefined();
+});
+
+it('requires a signed-out session for the reauthentication escape hatch', async () => {
+  const f = await fixture();
+  await f.handler.run(login('live-token'), f.primary);
+  await expect(
+    removeAccountFromDevice(f.app, 'account-1', true)
+  ).rejects.toThrow(/signed in again/);
+  expect((await f.stored())?.token).toBe('live-token');
 });
 
 describe('overlapping authentication and account lifecycle changes', () => {

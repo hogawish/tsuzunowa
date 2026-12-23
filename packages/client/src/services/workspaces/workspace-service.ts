@@ -45,6 +45,7 @@ export class WorkspaceService {
   public readonly browseCache: BrowseCache;
 
   private readonly workspaceFilesCleanJobScheduleId: string;
+  private disposed = false;
 
   constructor(workspace: Workspace, account: AccountService) {
     debug(`Initializing workspace service ${workspace.workspaceId}`);
@@ -233,6 +234,7 @@ export class WorkspaceService {
 
   // Close only this local service. Retain saved data and unsent changes.
   public async dispose(): Promise<void> {
+    if (this.disposed) return;
     try {
       this.synchronizer.destroy();
     } finally {
@@ -240,6 +242,7 @@ export class WorkspaceService {
         this.radar.destroy();
       } finally {
         await this.database.destroy();
+        this.disposed = true;
       }
     }
   }
