@@ -37,7 +37,22 @@ export type NotionPageOutline = {
   label: string;
   slotId?: string;
   supported: boolean;
+  runs?: NotionPageTextRun[];
+  icon?: string | null;
+  background?: string | null;
+  checked?: boolean;
   children: NotionPageOutline[];
+};
+export type NotionPageDisplayRow = {
+  id: string;
+  kind: string;
+  depth: number;
+  text: string;
+  runs: NotionPageTextRun[];
+  icon?: string | null;
+  background?: string | null;
+  checked?: boolean;
+  supported: boolean;
 };
 export type NotionPageSide = {
   id: string;
@@ -95,6 +110,11 @@ export type NotionPageComparison = {
     truncated: boolean;
     scope: string;
     structureDifferent: boolean;
+    rows: {
+      local?: NotionPageDisplayRow;
+      notion?: NotionPageDisplayRow;
+      change: 'same' | 'changed' | 'added' | 'removed';
+    }[];
   };
 };
 export type NotionPageSelection = {
@@ -186,6 +206,9 @@ export interface NotionPageTransferApi {
   preview(input: {
     comparisonId: string;
     direction: NotionPageDirection;
+    sourceOutlineId: string;
+    targetOutlineId?: string;
+    placement: 'replace' | 'before' | 'after' | 'end';
     editedText?: string;
     pushApprovalId?: string;
   }): Promise<NotionPagePreview>;
