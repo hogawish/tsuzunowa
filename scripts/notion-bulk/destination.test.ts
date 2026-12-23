@@ -174,6 +174,31 @@ test('a copied plan binds to two destinations once, preserving text and external
         assert.deepEqual(hrefs(sent), ['/' + target.workspaceId + '/' + b.id]);
         await verifyPlan(db, client, target, row('#root').id);
 
+        // Someone opens the page and the editor rewrites the body. Strict
+        // verification must say so; the tolerant one must name that page and
+        // still check everything else.
+        const edited = documents.get(a.id)!.getObject() as { blocks?: unknown };
+        const drifted = { ...edited, blocks: { ...(edited.blocks as object) } };
+        documents.set(a.id, {
+          getObject: () => ({ ...drifted, editedByHand: true }),
+        } as unknown as NonNullable<ReturnType<typeof documents.get>>);
+        await assert.rejects(
+          () => verifyPlan(db, client, target, row('#root').id),
+          /Body mismatch/
+        );
+        const tolerant = await verifyPlan(
+          db,
+          client,
+          target,
+          row('#root').id,
+          true
+        );
+        assert.deepEqual(tolerant.editedBodies, [a.path]);
+        assert.ok(tolerant.pages > 0);
+        documents.set(a.id, {
+          getObject: () => edited,
+        } as unknown as NonNullable<ReturnType<typeof documents.get>>);
+
         bindDestination(db, target);
         assert.deepEqual([...bodyMutations(db, a.id)], updates);
         assert.throws(

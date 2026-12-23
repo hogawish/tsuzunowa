@@ -163,6 +163,12 @@ async function main() {
   const limitFlag = flags.find((flag) => flag.startsWith('--max-operations='));
   const limit = limitFlag?.match(/^--max-operations=([1-9]\d*)$/)?.[1];
   const deferFlag = '--defer-upload-verification';
+  // Verification compares the destination with the plan, body and all. Once
+  // people work in the imported pages the editor rewrites those bodies, so a
+  // workspace in use can never be verified again -- and enrichment, which
+  // asks for a verification first, is shut out with it. This keeps every
+  // other check and reports the pages whose body has moved on.
+  const editedBodiesFlag = '--allow-edited-bodies';
   // Reading the archive is the long part of a plan, and a plan is what
   // says which pages and rows Notion still has to answer for. Asking
   // while the archive is still open spares a second reading of it.
@@ -217,6 +223,11 @@ async function main() {
         flags[0] === '--dry-run'
       ) &&
       !(
+        action === 'verify' &&
+        flags.length === 1 &&
+        flags[0] === editedBodiesFlag
+      ) &&
+      !(
         action === 'plan' &&
         new Set(flags).size === flags.length &&
         flags.every(
@@ -236,7 +247,7 @@ async function main() {
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--reuse-zip-checks[=parts|all]] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--dry-run] [--approve=SHA256]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--reuse-zip-checks[=parts|all]] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--allow-edited-bodies] [--dry-run] [--approve=SHA256]'
     );
   }
 
@@ -833,7 +844,13 @@ async function main() {
 
     if (action === 'verify') {
       const verified = await withClient(target, false, (client) =>
-        verifyPlan(db, client, target, summary!.rootId)
+        verifyPlan(
+          db,
+          client,
+          target,
+          summary!.rootId,
+          flags.includes(editedBodiesFlag)
+        )
       );
       putMeta(db, 'verification', verified);
       await report(summary!, 'verify', saved!.sha256);
