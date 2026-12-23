@@ -1,6 +1,7 @@
 export type AccountLogoutMutationInput = {
   type: 'account.logout';
   accountId: string;
+  requireSignedOut?: true;
 };
 
 export type AccountLogoutMutationOutput = {

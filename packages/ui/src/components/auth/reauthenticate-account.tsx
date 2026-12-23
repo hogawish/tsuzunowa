@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
 
+import { RemoveDeviceData } from '@colanode/ui/components/auth/remove-device-data';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Field, FieldLabel } from '@colanode/ui/components/ui/field';
 import { Input } from '@colanode/ui/components/ui/input';
@@ -78,6 +79,7 @@ export const ReauthenticateAccount = ({
             {isPending ? 'Signing in…' : 'Sign in'}
           </Button>
         </form>
+        <RemoveDeviceData accountId={accountId} email={email} />
       </section>
     </main>
   );

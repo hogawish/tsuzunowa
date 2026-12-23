@@ -1,5 +1,6 @@
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapAccount, mapWorkspace } from '@colanode/client/lib/mappers';
+import { describeReauthenticationRefusal } from '@colanode/client/lib/reauthentication-refusal';
 import { MutationError, MutationErrorCode } from '@colanode/client/mutations';
 import {
   AccountService,
@@ -37,12 +38,21 @@ export abstract class AuthMutationHandlerBase {
     revision: number
   ): Promise<void> {
     await this.applyLogin(account.id, revision, async () => {
-      if (
-        this.app.getAccount(account.id) !== account ||
-        account.token ||
+      const refusal =
         login.account.id !== account.id
-      ) {
-        throw new SessionApplyError('Sign in with the original account.');
+          ? 'account-id-mismatch'
+          : this.app.getAccount(account.id) !== account
+            ? 'account-replaced'
+            : account.token
+              ? 'already-signed-in'
+              : null;
+      if (refusal) {
+        throw new SessionApplyError(
+          describeReauthenticationRefusal(refusal, {
+            savedAccountId: account.id,
+            serverAccountId: login.account.id,
+          })
+        );
       }
       this.app.accountSessions.advance(account.id);
       await account.restoreSession(login);
