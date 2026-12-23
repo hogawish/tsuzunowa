@@ -64,6 +64,13 @@ export const ViewTabs = () => {
   );
 };
 
+// Letters typed with a Japanese IME stay full-width until they are converted,
+// and names are nearly always written with half-width ones.
+const halfWidth = (text: string) =>
+  text.replace(/[\uFF01-\uFF5E]/g, (letter) =>
+    String.fromCharCode(letter.charCodeAt(0) - 0xfee0)
+  );
+
 function QuickSearch({
   initial,
   apply,
@@ -72,18 +79,34 @@ function QuickSearch({
   apply: (value: string) => void;
 }) {
   const [value, setValue] = useState(initial);
-  const [composing, setComposing] = useState(false);
+  const [composition, setComposition] = useState<{
+    before: string;
+    after: string;
+  } | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  // Text still being converted is searched for as well. Only the term leaves
+  // this field: its value is what the IME wrote, so the conversion goes on.
   useEffect(() => {
-    if (composing) return;
-    const term = value.trim();
+    // Only fold the active conversion. Keep confirmed full-width names intact.
+    const before = composition?.before ?? '';
+    const after = composition?.after ?? '';
+    const term = (
+      composition &&
+      value.startsWith(before) &&
+      value.endsWith(after) &&
+      value.length >= before.length + after.length
+        ? before +
+          halfWidth(value.slice(before.length, value.length - after.length)) +
+          after
+        : value
+    ).trim();
     if (!term) {
       apply('');
       return;
     }
     const timer = setTimeout(() => apply(term), 250);
     return () => clearTimeout(timer);
-  }, [value, composing, apply]);
+  }, [value, composition, apply]);
   const clear = () => {
     setValue('');
     apply('');
@@ -104,14 +127,25 @@ function QuickSearch({
         className="h-full min-w-0 flex-1 bg-transparent pl-8 pr-1 text-sm text-foreground outline-none placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:hidden"
         value={value}
         onChange={(event) => setValue(event.target.value)}
-        onCompositionStart={() => setComposing(true)}
-        onCompositionEnd={() => setComposing(false)}
+        onCompositionStart={({ currentTarget: field }) => {
+          setComposition({
+            before: field.value.slice(0, field.selectionStart ?? 0),
+            after: field.value.slice(field.selectionEnd ?? field.value.length),
+          });
+        }}
+        onCompositionEnd={(event) => {
+          setComposition(null);
+          setValue(event.currentTarget.value);
+        }}
         onKeyDown={(event) => {
+          // While converting, Escape belongs to the IME. Safari has already
+          // ended the composition by then and only the key code still tells.
           if (
             event.key === 'Escape' &&
             value &&
-            !composing &&
-            !event.nativeEvent.isComposing
+            !composition &&
+            !event.nativeEvent.isComposing &&
+            event.keyCode !== 229
           ) {
             event.preventDefault();
             event.stopPropagation();
