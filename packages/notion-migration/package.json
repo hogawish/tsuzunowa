@@ -7,7 +7,8 @@
   "exports": {
     "./database": "./src/database.mjs",
     "./notion-api": "./src/notion-api.mjs",
-    "./sync": "./src/sync.mjs"
+    "./sync": "./src/sync.mjs",
+    "./source-union": "./src/source-union.mjs"
   },
   "dependencies": {
     "@colanode/core": "*",

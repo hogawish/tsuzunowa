@@ -1,5 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 
+import { JSDOM } from 'jsdom';
+
 import {
   generateFractionalIndex,
   generateId,
@@ -8,9 +10,25 @@ import {
   type DatabaseViewAttributes,
   FileStatus,
 } from '@colanode/core';
-import { JSDOM } from 'jsdom';
 
+import { documentText, type ArchiveFile } from './archive';
+import { putMeta } from './checkpoint';
+import {
+  DESTINATION_LINK_ATTRIBUTE,
+  PLACEHOLDER_PARENT_ID,
+  plannedHref,
+} from './destination';
+import { MUTATION_LIMIT, planDocument } from './document-updates';
+import type { ParentsFile } from './notion-parents';
+import {
+  archiveDatabaseId,
+  bindRows,
+  type NotionDatabase,
+  type RowsFile,
+} from './notion-rows';
+import { sameArchiveSource, type SourceUnion } from './source-union';
 import { mapContentsToBlocks } from '../../packages/client/src/lib/editor';
+import type { SourceConflict } from '../../packages/notion-migration/src/source-union.mjs';
 import { readImageLayout } from '../../packages/ui/src/lib/image-layout';
 import {
   buildNotionRecordFields,
@@ -50,21 +68,6 @@ import {
   type LinkedDatabaseProjection,
   type RowBodyDifference,
 } from '../../packages/ui/src/lib/notion-import-rows';
-import { documentText, type ArchiveFile } from './archive';
-import { putMeta } from './checkpoint';
-import {
-  DESTINATION_LINK_ATTRIBUTE,
-  PLACEHOLDER_PARENT_ID,
-  plannedHref,
-} from './destination';
-import { MUTATION_LIMIT, planDocument } from './document-updates';
-import type { ParentsFile } from './notion-parents';
-import {
-  archiveDatabaseId,
-  bindRows,
-  type NotionDatabase,
-  type RowsFile,
-} from './notion-rows';
 
 export type NotionParent = ParentsFile['parents'][string];
 
@@ -216,6 +219,8 @@ export type PlanDifference = {
 
 export type PlanSummary = {
   rootId: string;
+  sourceConflicts?: SourceConflict[];
+  sourceAliases?: number;
   archiveEntries: number;
   pages: number;
   databases: number;
@@ -346,6 +351,12 @@ function viewFor(
  */
 export function planDifferences(plan: PlanSummary): PlanDifference[] {
   return [
+    ...(plan.sourceConflicts ?? []).map(({ id, reason, paths }) => ({
+      code: 'source-' + reason,
+      source: { path: paths[0]! },
+      setting: id,
+      message: 'Conflicting source evidence is held: ' + paths.join(', '),
+    })),
     ...plan.unresolvedParents.map((path) => ({
       code: 'parent-unresolved',
       source: { path },
@@ -430,7 +441,8 @@ export async function buildPlan(
   maxFileBytes?: number,
   notionParents?: ReadonlyMap<string, NotionParent>,
   pairRowsByTitle = false,
-  notionRows?: RowsFile
+  notionRows?: RowsFile,
+  sourceUnion?: SourceUnion
 ): Promise<PlanSummary> {
   const dom = new JSDOM('');
   try {
@@ -442,7 +454,8 @@ export async function buildPlan(
       maxFileBytes,
       notionParents,
       pairRowsByTitle,
-      notionRows
+      notionRows,
+      sourceUnion
     );
   } finally {
     dom.window.close();
@@ -457,7 +470,8 @@ async function planWithDocument(
   maxFileBytes?: number,
   notionParents?: ReadonlyMap<string, NotionParent>,
   pairRowsByTitle = false,
-  notionRows?: RowsFile
+  notionRows?: RowsFile,
+  sourceUnion?: SourceUnion
 ): Promise<PlanSummary> {
   const rootId = generateId(IdType.Page);
   const warnings = new Set([
@@ -465,6 +479,10 @@ async function planWithDocument(
   ]);
   const totals: PlanSummary = {
     rootId,
+    ...(sourceUnion && {
+      sourceConflicts: sourceUnion.conflicts,
+      sourceAliases: sourceUnion.aliases.size,
+    }),
     archiveEntries: archive.size,
     pages: 0,
     databases: 0,
@@ -497,8 +515,17 @@ async function planWithDocument(
     notionBoundRows: 0,
   };
   const items = new Map<string, Item>();
+  const aliases = new Map<string, Item>();
+  const excluded = (path: string) =>
+    sourceUnion?.aliases.has(path) || sourceUnion?.held.has(path);
+  const addSourceAliases = () => {
+    for (const [from, to] of sourceUnion?.aliases ?? []) {
+      const item = items.get(to) ?? aliases.get(to);
+      if (item) aliases.set(from, item);
+    }
+  };
   const childPaths = new Map<string, string[]>();
-  const explicitAttachments = new Set<string>();
+  const explicitAttachments = new Set<string>(sourceUnion?.attachments);
   const oversizedPaths = new Set<string>();
 
   const nestingFailures = new Map<
@@ -516,15 +543,20 @@ async function planWithDocument(
   }
 
   for (const [path, entry] of archive) {
-    if (!/\.(?:html?|md)$/i.test(path)) continue;
+    if (excluded(path) || !/\.(?:html?|md)$/i.test(path)) continue;
     const text = await documentText(entry);
     try {
       for (const target of scanNotionAttachments(document, path, text))
-        explicitAttachments.add(target);
+        if (sameArchiveSource(archive, path, target))
+          explicitAttachments.add(target);
       const { title, fragment, row, properties, ambiguousPropertyTypes } =
         parseNotionDocument(document, path, text);
       const children = readNotionChildPaths(fragment, path);
-      if (children.length) childPaths.set(path, children);
+      if (children.length)
+        childPaths.set(
+          path,
+          children.filter((child) => sameArchiveSource(archive, path, child))
+        );
       items.set(path, {
         id: '',
         path,
@@ -562,21 +594,46 @@ async function planWithDocument(
     if (id) bodiesByNotionId.set(id, bodiesByNotionId.has(id) ? null : item);
   }
 
-  const aliases = new Map<string, Item>();
+  addSourceAliases();
+  for (const [path, item] of aliases) {
+    if (!/\.(?:html?|md)$/i.test(path)) continue;
+    const full = stem(path);
+    byStem.set(
+      full,
+      byStem.has(full) && byStem.get(full) !== item ? null : item
+    );
+  }
   const csvTables: CsvTable<Item>[] = [];
   for (const [path, entry] of archive) {
-    if (!/\.csv$/i.test(path) || explicitAttachments.has(path)) continue;
+    if (
+      excluded(path) ||
+      !/\.csv$/i.test(path) ||
+      explicitAttachments.has(path)
+    )
+      continue;
     const main = path.replace(/_all\.csv$/i, '.csv');
-    if (main !== path && archive.has(main) && !explicitAttachments.has(main))
+    if (
+      !sourceUnion &&
+      main !== path &&
+      archive.has(main) &&
+      !explicitAttachments.has(main)
+    )
       continue;
     const full = stem(path);
-    const companion = byStem.has(full)
+    const localCompanion = byStem.has(full)
       ? byStem.get(full)
       : byStem.get(notionCsvFolderStem(path));
+    const identified = sourceUnion
+      ? bodiesByNotionId.get(archiveDatabaseId(path) ?? '')
+      : undefined;
+    const companion =
+      localCompanion === null
+        ? null
+        : (localCompanion ?? (identified?.row ? undefined : identified));
     const database: Item = companion ?? {
       id: '',
       path,
-      name: cleanName(path),
+      name: cleanName(sourceUnion ? main : path),
       kind: 'database',
     };
     database.kind = 'database';
@@ -588,14 +645,23 @@ async function planWithDocument(
     csvTables.push({ path, database, rows });
   }
 
+  addSourceAliases();
+
+  const referenceId = (base: string, href: string) => {
+    const path = sourceUnion ? localPath(base, href) : null;
+    return (path ? archiveSourceId(path) : undefined) ?? linkedNotionId(href);
+  };
   function resolveBodyReference(source: string, href: string) {
     const path = localPath(source, href);
-    const local = path ? items.get(path) : undefined;
+    const local =
+      path && sameArchiveSource(archive, source, path)
+        ? (items.get(path) ?? aliases.get(path))
+        : undefined;
     if (local) return local;
     const id =
       /^(?:[a-f\d]{32}|[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12})$/i.test(href)
         ? notionId(href)
-        : linkedNotionId(href);
+        : referenceId(source, href);
     return id ? bodiesByNotionId.get(id) : undefined;
   }
 
@@ -705,7 +771,11 @@ async function planWithDocument(
     return { row, table };
   }
   // Gather and resolve every body claim before changing any item to a record.
-  const folders = folderIndex(items, csvTables);
+  const folders = folderIndex(
+    items,
+    csvTables,
+    sourceUnion ? aliases : undefined
+  );
   const { bodies, references, differences, titled, notionBound } =
     selectRowBodies(
       items,
@@ -1049,7 +1119,8 @@ async function planWithDocument(
       `Kept ${heldBackTables} embedded ${heldBackTables === 1 ? 'table' : 'tables'} as ordinary tables without creating duplicate databases, because the database behind them could not be settled. linkedDatabaseOwners gives the reason for each.`
     );
 
-  if (!items.size) throw new Error('No documents found in the archive.');
+  if (!items.size && !sourceUnion?.conflicts.length)
+    throw new Error('No documents found in the archive.');
   const notionPages = new Map<string, Item>();
   const ambiguousFolders = new Set<string>();
   for (const item of items.values()) {
@@ -1094,6 +1165,11 @@ async function planWithDocument(
   }
 
   const byPath = new Map([...items, ...aliases]);
+  // Keep archive-established parents (including page children of records).
+  // Only a subsequent child-link inference may be replaced by harvest.
+  const archiveParents = new Set(
+    [...items.values()].filter((item) => item.parent).map((item) => item.path)
+  );
   const uncertain = restoreNotionChildParents(childPaths, byPath, warnings);
   const harvestedParents = new Map<string, string>();
   const standIns = new Map<string, Item>();
@@ -1121,6 +1197,15 @@ async function planWithDocument(
   // For items the archive could not place, follow harvested Notion parents.
   // Joining a database also decides a row's fields, which the archive owns.
   for (const [notionId, item] of notionParents?.size ? parentNodes : []) {
+    // A flat export's link-to-page inference is weaker than harvested ownership.
+    // Multi-source folder contradictions were already held by source-union.
+    if (
+      sourceUnion &&
+      notionParents?.has(notionId) &&
+      item.kind !== 'record' &&
+      !archiveParents.has(item.path)
+    )
+      delete item.parent;
     if (item.parent) continue;
     // Walk up until the chain reaches something the archive also holds:
     // a container may sit between the two without being exported.
@@ -1252,10 +1337,18 @@ async function planWithDocument(
     if (parent?.parent === null) confirmedRoots.add(item.path);
     else if (item.row || parent?.parent) uncertain.add(item.path);
   }
-  totals.unresolvedParents = unresolvedNotionParents(
-    [...items.values()].filter((item) => !item.standIn),
-    uncertain,
-    confirmedRoots
+  const origins = new Map<string, Item[]>();
+  for (const item of items.values()) {
+    if (item.standIn) continue;
+    const origin = sourceUnion
+      ? (archive.get(item.html ?? item.path)?.origin?.source ?? '')
+      : '';
+    const group = origins.get(origin) ?? [];
+    group.push(item);
+    origins.set(origin, group);
+  }
+  totals.unresolvedParents = [...origins.values()].flatMap((group) =>
+    unresolvedNotionParents(group, uncertain, confirmedRoots)
   );
   const unresolved = new Set(totals.unresolvedParents);
   const unresolvedId = unresolved.size ? generateId(IdType.Page) : rootId;
@@ -1430,12 +1523,18 @@ async function planWithDocument(
             }
           : { type: 'page', name: item.name, parentId };
       const resolvePage = (base: string, href: string) =>
-        byPath.get(localPath(base, href) ?? '') ??
-        notionPages.get(linkedNotionId(href) ?? '');
+        (sameArchiveSource(archive, base, localPath(base, href) ?? '')
+          ? byPath.get(localPath(base, href) ?? '')
+          : undefined) ??
+        (sourceUnion ? parentNodes : notionPages).get(
+          referenceId(base, href) ?? ''
+        );
       const reader = readNotionBlocks({
         document,
         byPath,
-        hasFile: (path) => archive.has(path),
+        hasFile: (path) =>
+          sameArchiveSource(archive, item.html ?? item.path, path) &&
+          archive.has(path),
         warnings,
         resolvePage,
       });
@@ -1530,7 +1629,7 @@ async function planWithDocument(
         attrs: NodeAttributes;
         size: number;
       }[] = [];
-      function resolveBlocks(blocks: typeof content) {
+      const resolveBlocks = (blocks: typeof content): void => {
         for (const block of blocks) {
           const attachment = block.attrs?.importAttachmentPath as
             | string
@@ -1610,7 +1709,7 @@ async function planWithDocument(
           }
           if (block.content) resolveBlocks(block.content);
         }
-      }
+      };
       resolveBlocks(content);
       const body = mapContentsToBlocks(item.id, content, new Map());
       const hasDestinationLinks = Object.values(body).some((block) =>
@@ -1651,6 +1750,48 @@ async function planWithDocument(
 
   db.exec('BEGIN');
   try {
+    if (sourceUnion) {
+      const representatives = new Set(sourceUnion.representatives);
+      const insertSource = db.prepare(
+        'INSERT INTO zip_source_entries VALUES (?,?,?,?,?,?,?,?)'
+      );
+      for (const [path, entry] of archive) {
+        const origin = entry.origin;
+        if (!origin) throw new Error('Missing source ZIP provenance.');
+        const alias = sourceUnion.aliases.get(path);
+        const held = sourceUnion.held.has(path);
+        const identified = !!alias || held || representatives.has(path);
+        const kind = sourceUnion.attachments.has(path)
+          ? 'file'
+          : /\.csv$/i.test(path)
+            ? 'csv'
+            : /\.(html?|md)$/i.test(path)
+              ? 'document'
+              : 'file';
+        insertSource.run(
+          path,
+          origin.source,
+          origin.path,
+          alias ?? path,
+          identified ? (archiveSourceId(path) ?? null) : null,
+          kind,
+          alias
+            ? 'alias'
+            : held
+              ? 'conflict'
+              : representatives.has(path)
+                ? 'canonical'
+                : kind === 'file'
+                  ? 'file'
+                  : 'unidentified',
+          entry.size
+        );
+      }
+      if (sourceUnion.conflicts.length)
+        warnings.add(
+          'Conflicting source variants are held. Applying this input set is blocked until those differences are resolved.'
+        );
+    }
     // The destination parent, like the workspace a link points into, is
     // apply's to fill in.
     add(rootId, '#root', {
@@ -1677,6 +1818,7 @@ async function planWithDocument(
       );
     totals.warnings = [...warnings];
     totals.reservedNodes = recordReservations(db, totals);
+    if (sourceUnion) putMeta(db, 'source-roots', sourceUnion.roots);
     putMeta(db, 'database-column-types', columnTypes);
     putMeta(db, 'portableDestination', true);
     putMeta(db, 'summary', totals);

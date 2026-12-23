@@ -119,12 +119,12 @@ const safeLink = (value: string) =>
  * link or a bookmark. These are drawn from the thing they decorate, carry no
  * content of their own, and their `src` is usually a Notion URL that the
  * export never contains. The class sits on the image for a person's avatar
- * and on the span around it for a property's glyph. Content images carry no
- * class at all.
+ * and on the span around it for a property's glyph. The recognized contexts
+ * below distinguish decorations from content images that also have a class.
  */
 const decoration =
   '.property-icon img,.user img.icon,a[href] > img.icon,.bookmark img.icon';
-const isDecoration = (node: Element) => {
+export const isNotionDecoration = (node: Element) => {
   const figure = node.closest('figure');
   // A dedicated content image is retained even if it happens to carry an
   // icon class. Only recognized surrounding export chrome is discarded.
@@ -137,7 +137,7 @@ const mediaSources = 'img,video,audio,source,object,embed';
 /** Media that stands for itself, with Notion's own chrome left out. */
 const contentMedia = (node: Element | DocumentFragment, selector = media) =>
   Array.from(node.querySelectorAll(selector)).filter(
-    (child) => !isDecoration(child)
+    (child) => !isNotionDecoration(child)
   );
 
 export class NotionNestingError extends Error {
@@ -672,7 +672,7 @@ export function readNotionBlocks({
       // Notion's own chrome. The thing it decorates is imported from what it
       // is, so the glyph itself is dropped rather than kept as a file nobody
       // asked for or, where the export does not carry it, as a bare URL.
-      if (isDecoration(node)) return [];
+      if (isNotionDecoration(node)) return [];
       if (node.matches(media)) {
         const source =
           node.getAttribute('src') ??

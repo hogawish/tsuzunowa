@@ -36,6 +36,35 @@ test('the checkpoint uses durable WAL commits for plan and upload identities', a
   });
 });
 
+test('opening an existing version-four checkpoint retains its plan and pending work', async (t) => {
+  const directory = await temporaryCheckpoint(t);
+  await withCheckpoint(directory, async (db) => {
+    putMeta(db, 'binding', {
+      sha256: 'original',
+      selection: { zip: 'legacy.zip' },
+    });
+    db.prepare(
+      'INSERT INTO nodes (id,path,parent_id,attrs,created) VALUES (?,?,?,?,?)'
+    ).run('old', 'Old.html', 'parent', '{}', 1);
+    db.exec('DROP TABLE zip_source_entries; PRAGMA user_version=4;');
+  });
+  await withCheckpoint(directory, async (db) => {
+    assert.equal(db.prepare('PRAGMA user_version').get()!.user_version, 5);
+    assert.equal(
+      db.prepare('SELECT created FROM nodes WHERE id=?').get('old')!.created,
+      1
+    );
+    assert.deepEqual(meta(db, 'binding'), {
+      sha256: 'original',
+      selection: { zip: 'legacy.zip' },
+    });
+    assert.equal(
+      db.prepare('SELECT count(*) n FROM zip_source_entries').get()!.n,
+      0
+    );
+  });
+});
+
 test('asking for the next unsent work does not read what was sent', async (t) => {
   await withCheckpoint(await temporaryCheckpoint(t), async (db) => {
     const plans = (query: string) =>

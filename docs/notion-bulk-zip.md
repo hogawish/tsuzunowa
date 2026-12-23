@@ -130,6 +130,87 @@ private local env file. A pre-existing Tsuzunowa API session can instead be
 supplied as `TSUZUNOWA_MIGRATION_TOKEN`. The CLI does not save these values in
 its checkpoint. Keep the env file out of the checkout and agent context.
 
+## Combine individual ZIP exports
+
+Use `zips` instead of `zip` to plan several individual HTML exports together.
+All other settings and the plan/apply/verify commands stay the same:
+
+```json
+{
+  "zips": ["/private/parent.zip", "/private/child.zip", "/private/tasks.zip"],
+  "output": "/private/combined-run",
+  "title": "Combined Notion import",
+  "target": {
+    "apiUrl": "https://tsuzunowa-api.example.com",
+    "workspaceId": "workspaceid",
+    "userId": "workspaceuserid",
+    "parentId": "savedpageid"
+  }
+}
+```
+
+The original single `zip` configuration and its checkpoints retain their
+behavior. A `zips` run has a separate selection format. Choose the complete
+input set before planning; adding or removing a path requires a new output
+directory. Reordering the same paths does not change the selection. Identical
+ZIP bytes share one inventory, while every configured file is checked.
+
+The importer uses confirmed Notion page, database and row IDs to combine
+equivalent copies. Names alone do not identify a page or CSV. Different
+relative paths are resolved inside each source ZIP, so equally named images
+from different exports cannot replace one another. Duplicate document bodies
+are compared after parsing, including properties and referenced media hashes;
+CSV snapshots must have equivalent parsed values. This is conservative:
+different formatting, row order or unresolved references can require review.
+Within each ZIP, a visible-view `X.csv` takes precedence over its `X_all.csv`
+sibling as in a single-ZIP run; only that selected representation is compared
+with other sources. A duplicate document's attachments retain their file
+classification even when that document is an excluded alias. The canonical
+copy prefers confirmed parent/row-owner evidence over a standalone copy, so
+folder relationships do not depend on which ZIP hash sorts first.
+
+Use `plan --harvest` with your read-only `NOTION_TOKEN` to recover parents
+across independently exported roots. It asks about apparent roots in every
+source, including duplicate copies, and rebuilds the plan using the saved
+answers. Ordinary links do not override harvested ancestry. Confirmed export
+folder ownership that contradicts the API is held for review. Interrupted
+harvest retains its checkpoint and blocks apply until the same command
+completes. Without API evidence, unresolved parents retain the existing
+unresolved-parent behavior.
+
+When a real source database is present in another ZIP, proven Linked DB
+references can reuse that database and its records. Missing or ambiguous
+owners retain the existing table fallback and difference report; this mode
+does not infer ownership from a matching title.
+
+Review `sourceConflicts` in plan/status and the common
+`migration-report.plan.json`. Different versions, referenced bytes, source
+kinds, parents or explicit row owners are reported with their source paths.
+**Any source conflict blocks the entire apply**, including apparently safe
+items. Select a consistent set or obtain a new export and plan in a new output
+directory. Conflicting inputs are not silently resolved by ZIP order.
+
+The report's `source.archives` and checkpoint binding list each source path,
+SHA-256 and size. `sourceSetSha256` identifies the content set; `zipSha256` in
+the CLI output carries the same value for compatibility. The local checkpoint
+also records original archive paths and canonical/alias/conflict decisions in
+`zip_source_entries`. Apply checks all input fingerprints before destination
+mutations. Keep the ZIPs unchanged throughout a run and retain the checkpoint
+for resume; completed operations are not sent again.
+
+Entry and expanded-byte limits apply to the whole set. Archive metadata grows
+with entry count, but ZIP and attachment contents are streamed; inventory
+readers close before the next source opens, and only active entry streams
+reopen their ZIPs. The existing per-document parsing limit still applies.
+Nested export parts use the existing checked local cache. Preview reuse still
+requires a strict plan before writes. `--overlap-zip-hash` supports only a
+single ZIP and is rejected for `zips`.
+
+This path is available in the bulk CLI. The identity decision is a shared
+module for future browser/Connector adapters; multi-file browser selection
+and server upload jobs are not added here. No destination permissions or
+Notion connection capabilities are changed by combining exports.
+
 ## Plan, apply, and verify
 
 Planning and read-back save the [local migration reports](notion-migration-report.md).

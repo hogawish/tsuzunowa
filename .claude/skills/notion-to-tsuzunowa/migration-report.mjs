@@ -9,7 +9,7 @@ import { join } from 'node:path';
  *   count?: number, message?: string, view?: string, setting?: string }} Difference
  * @typedef {{ mode: 'zip' | 'api' | 'plugin', runner: 'bulk' | 'browser' | 'connected',
  *   phase: 'plan' | 'verify' | 'sync' | 'enrich', status: 'planned' | 'blocked' | 'verified' | 'incomplete',
- *   source: { id?: string, sha256?: string },
+ *   source: { id?: string, sha256?: string, archives?: { path: string, sha256: string, size: number }[] },
  *   destination: { workspaceId: string, parentId: string, rootId?: string, url?: string },
  *   counts: { pages: number, databases: number, records: number, attachments?: number },
  *   differences: Difference[],
