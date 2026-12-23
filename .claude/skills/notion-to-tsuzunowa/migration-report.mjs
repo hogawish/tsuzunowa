@@ -16,6 +16,7 @@ import { join } from 'node:path';
  *   integrity?: { verified: boolean,
  *     skipped?: { format: number, sourceHash: number | null, parts: number | null } },
  *   bodyVerification?: { mode: string, mismatches: string[] },
+ *   hierarchyVerification?: { mode: string, addedNodes: string[] },
  *   rowBodyAssignments?: { notionApi: number, title: number },
  *   databaseColumnTypes?: { source: ItemReference, destination: ItemReference,
  *     notionApi?: { databaseId: string, fetchedAt: string }, columns: {
