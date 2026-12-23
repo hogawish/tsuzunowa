@@ -130,7 +130,13 @@ const waitForFiles = (source: HTMLElement) =>
       else resolve();
     }
     function check() {
-      if (source.querySelector('[data-export-file-unavailable]'))
+      if (source.querySelector('[data-export-database-error]'))
+        finish(
+          new Error(
+            'An embedded database could not be loaded. Please check it and try exporting again.'
+          )
+        );
+      else if (source.querySelector('[data-export-file-unavailable]'))
         finish(
           new Error(
             'A referenced page file is unavailable. Please check its access and try again.'

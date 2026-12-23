@@ -12,8 +12,18 @@ import { Link } from '@colanode/ui/components/ui/link';
 import { useNode } from '@colanode/ui/contexts/node';
 import { isDatabaseRecordDrag } from '@colanode/ui/lib/database-drag';
 
-const UnavailableDatabase = ({ id }: { id: string }) => (
-  <NodeViewWrapper data-id={id} className="my-4 text-sm text-muted-foreground">
+const UnavailableDatabase = ({
+  id,
+  inline,
+}: {
+  id: string;
+  inline?: boolean;
+}) => (
+  <NodeViewWrapper
+    data-id={id}
+    data-export-database-error={inline || undefined}
+    className="my-4 text-sm text-muted-foreground"
+  >
     Linked database unavailable
   </NodeViewWrapper>
 );
@@ -46,7 +56,8 @@ const DatabaseNodeViewContent = ({
   initialViewId?: string;
 }) => {
   const { node: database, role } = useNode();
-  if (database.type !== 'database') return <UnavailableDatabase id={id} />;
+  if (database.type !== 'database')
+    return <UnavailableDatabase id={id} inline={inline} />;
 
   if (inline) {
     return (
@@ -108,7 +119,7 @@ export const DatabaseNodeView = ({ node }: NodeViewProps) => {
       >
         <NodeProvider
           nodeId={sourceDatabaseId}
-          fallback={<UnavailableDatabase id={id} />}
+          fallback={<UnavailableDatabase id={id} inline />}
           loading={<LoadingDatabase id={id} linked />}
         >
           <DatabaseNodeViewContent
@@ -128,7 +139,7 @@ export const DatabaseNodeView = ({ node }: NodeViewProps) => {
       >
         <NodeProvider
           nodeId={id}
-          fallback={<UnavailableDatabase id={id} />}
+          fallback={<UnavailableDatabase id={id} inline />}
           loading={<LoadingDatabase id={id} />}
         >
           <DatabaseNodeViewContent id={id} inline />

@@ -39,6 +39,10 @@ const state = vi.hoisted(() => ({
   },
 }));
 
+// The deferred frame reads the device's row preference before the board mounts.
+vi.mock('@colanode/ui/hooks/use-metadata', () => ({
+  useMetadata: () => [undefined, vi.fn()],
+}));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({
     userId: 'member',

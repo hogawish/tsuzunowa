@@ -178,7 +178,11 @@ const BoardColumnCards = ({
         );
       })}
       {query.isError ? (
-        <p role="alert" className="px-2 text-sm text-muted-foreground">
+        <p
+          role="alert"
+          data-export-database-error
+          className="px-2 text-sm text-muted-foreground"
+        >
           Could not load cards.
         </p>
       ) : !query.isReady ? (

@@ -111,7 +111,7 @@ const open = (initialViewId?: string, inline = true) => {
     eventBus: { subscribe: () => 'test', unsubscribe: vi.fn() },
   });
   const nodes = createNodesCollection('member');
-  render(
+  const tree = () => (
     <WorkspaceContext.Provider
       value={
         { userId: 'member', collections: { nodes } } as unknown as ContextType<
@@ -126,6 +126,11 @@ const open = (initialViewId?: string, inline = true) => {
       </DatabaseContext.Provider>
     </WorkspaceContext.Provider>
   );
+  const mounted = render(tree());
+  return (id: string) => {
+    state.activeViewId = id;
+    mounted.rerender(tree());
+  };
 };
 
 const settle = () => act(() => new Promise((done) => setTimeout(done, 20)));
@@ -198,4 +203,18 @@ it('reads the list straight away when no view is named', async () => {
   expect(screen.queryByRole('status')).toBeNull();
   answerList();
   expect(await screen.findByText('first is shown')).toBeInTheDocument();
+});
+
+it('keeps the loaded tab list mounted when a newly selected ID is still loading', async () => {
+  const select = open();
+  answerList();
+  await screen.findByText('first is shown');
+  select('second');
+  await settle();
+  expect(screen.getByTestId('tabs')).toHaveTextContent(/^first second$/);
+  expect(screen.getByText('second is shown')).toBeInTheDocument();
+  answerNamed();
+  await settle();
+  expect(asked.filter((x) => x === 'list')).toHaveLength(1);
+  expect(state.mounts).toBe(2);
 });

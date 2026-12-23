@@ -339,6 +339,7 @@ const SelectableTableBody = ({
         },
       }}
     >
+      {readingAll && <span hidden data-export-file-loading />}
       <TableBulkActions
         records={selectedRecords}
         request={request}
@@ -398,7 +399,11 @@ const SelectableTableBody = ({
           />
           <div className="border-t">
             {isError ? (
-              <p role="alert" className="p-4 text-sm text-muted-foreground">
+              <p
+                role="alert"
+                data-export-database-error
+                className="p-4 text-sm text-muted-foreground"
+              >
                 Could not load records.
               </p>
             ) : !isReady || isFetchingNextPage ? (

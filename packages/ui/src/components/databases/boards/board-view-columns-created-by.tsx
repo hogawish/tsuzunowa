@@ -7,6 +7,7 @@ import {
 } from '@colanode/core';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { BoardViewColumn } from '@colanode/ui/components/databases/boards/board-view-column';
+import { DatabaseExportStatus } from '@colanode/ui/components/databases/database-export-status';
 import { Spinner } from '@colanode/ui/components/ui/spinner';
 import { BoardViewContext } from '@colanode/ui/contexts/board-view';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
@@ -24,14 +25,15 @@ export const BoardViewColumnsCreatedBy = ({
 
   const createdByCountQuery = useRecordCounts(field, view.filters);
 
-  if (createdByCountQuery.isPending) {
-    return null;
+  if (createdByCountQuery.isPending || createdByCountQuery.isError) {
+    return <DatabaseExportStatus query={createdByCountQuery} />;
   }
 
   const users = createdByCountQuery.data?.values ?? [];
 
   return (
     <>
+      <DatabaseExportStatus query={createdByCountQuery} />
       {users.map((user) => {
         const filter: DatabaseViewFilterAttributes = {
           id: '1',
@@ -89,9 +91,13 @@ const BoardViewColumnCreatedByHeader = ({
       .findOne()
   );
 
+  if (userQuery.isError) return <DatabaseExportStatus query={userQuery} />;
   if (userQuery.isLoading) {
     return (
-      <div className="flex flex-row gap-2 items-center">
+      <div
+        data-export-file-loading
+        className="flex flex-row gap-2 items-center"
+      >
         <Spinner className="size-5" />
         <p className="text-muted-foreground">Loading...</p>
         <p className="text-muted-foreground text-sm ml-1">

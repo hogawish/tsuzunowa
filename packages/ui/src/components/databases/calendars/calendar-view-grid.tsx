@@ -8,6 +8,7 @@ import {
   DatabaseViewFilterAttributes,
 } from '@colanode/core';
 import { CalendarViewDay } from '@colanode/ui/components/databases/calendars/calendar-view-day';
+import { DatabaseExportStatus } from '@colanode/ui/components/databases/database-export-status';
 import { buttonVariants } from '@colanode/ui/components/ui/button';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
@@ -61,10 +62,10 @@ export const CalendarViewGrid = ({ field }: CalendarViewGridProps) => {
     [view.filters, field.id, first, last]
   );
 
-  const { data } = useRecordsQuery(filters, view.sorts, 200);
-  const records = data;
+  const query = useRecordsQuery(filters, view.sorts, 200);
+  const records = query.data;
 
-  return (
+  const grid = (
     <DayPicker
       showOutsideDays
       className="p-3"
@@ -207,5 +208,11 @@ export const CalendarViewGrid = ({ field }: CalendarViewGridProps) => {
         },
       }}
     />
+  );
+  return (
+    <>
+      <DatabaseExportStatus query={query} />
+      {grid}
+    </>
   );
 };

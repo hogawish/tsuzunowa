@@ -66,12 +66,13 @@ export const DatabaseViews = ({
 
   // Asked for in an effect, which runs after the view below has asked for its
   // rows. Reads are answered in order, so the rows come first.
-  const [rowsRequested, setRowsRequested] = useState(false);
+  const [listStarted, setListStarted] = useState(false);
   const hasNamedView = !!namedView;
+  const listEnabled = listStarted || (!hasNamedView && !namedQuery.isLoading);
   useEffect(() => {
-    if (hasNamedView) setRowsRequested(true);
-  }, [hasNamedView]);
-  const listEnabled = rowsRequested || (!hasNamedView && !namedQuery.isLoading);
+    // Once requested, the list stays subscribed while a new tab ID loads.
+    if (hasNamedView || listEnabled) setListStarted(true);
+  }, [hasNamedView, listEnabled]);
 
   const listQuery = useLiveQuery(
     (q) =>
@@ -111,6 +112,11 @@ export const DatabaseViews = ({
         isLoading: !listLoaded,
       }}
     >
+      {listEnabled && listQuery.isError && (
+        <p role="alert" data-export-database-error>
+          Could not load database views.
+        </p>
+      )}
       {activeView ? (
         <View
           key={JSON.stringify([workspace.userId, database.id, activeView.id])}

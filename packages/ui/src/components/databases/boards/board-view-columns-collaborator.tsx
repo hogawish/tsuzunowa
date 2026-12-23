@@ -7,6 +7,7 @@ import {
 } from '@colanode/core';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { BoardViewColumn } from '@colanode/ui/components/databases/boards/board-view-column';
+import { DatabaseExportStatus } from '@colanode/ui/components/databases/database-export-status';
 import { BoardViewContext } from '@colanode/ui/contexts/board-view';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -23,8 +24,8 @@ export const BoardViewColumnsCollaborator = ({
 
   const collaboratorCountQuery = useRecordCounts(field, view.filters);
 
-  if (collaboratorCountQuery.isPending) {
-    return null;
+  if (collaboratorCountQuery.isPending || collaboratorCountQuery.isError) {
+    return <DatabaseExportStatus query={collaboratorCountQuery} />;
   }
 
   const collaborators = collaboratorCountQuery.data?.values ?? [];
@@ -38,6 +39,7 @@ export const BoardViewColumnsCollaborator = ({
 
   return (
     <>
+      <DatabaseExportStatus query={collaboratorCountQuery} />
       {collaborators.map((collaborator) => {
         const filter: DatabaseViewFilterAttributes = {
           id: '1',
@@ -124,6 +126,8 @@ const BoardViewColumnCollaboratorHeader = ({
     );
   }
 
+  if (userQuery.isLoading || userQuery.isError)
+    return <DatabaseExportStatus query={userQuery} />;
   const user = userQuery.data;
   if (!user) {
     return (
