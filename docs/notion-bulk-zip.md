@@ -288,6 +288,8 @@ If there is only one download, use `zip` as usual.
   envelope. Nested ZIPs whose names identify numbered export parts are still
   opened. An unknown ZIP-only layout inside a part stops planning with its
   path rather than guessing whether it is an upload or another wrapper.
+  A numbered wrapper mixed with non-ZIP content also stops before a new
+  planning binding; legacy checkpoints retain the old inventory paths.
   Uploads without a supported imported attachment reference are counted in
   `unassignedExportAttachments` and reported as `export-attachment-unassigned`.
   This includes unreferenced files and unsupported file-property references.

@@ -1055,6 +1055,28 @@ test(
       assert.equal(db.prepare('SELECT count(*) AS n FROM nodes').get()!.n, 0);
     });
     assert.equal(await readFile(log, 'utf8'), '');
+    await writeFile(
+      source,
+      zipped({
+        [EXPORT + '-Part-1.zip']: zipped({
+          [ELSEWHERE + '-Part-1.zip']: leaf,
+          [exportFolder + upload(1, 'photo.txt')]: 'mixed upload',
+        }),
+      })
+    );
+    await assert.rejects(
+      cli(['plan', config, '--harvest']),
+      /Mixed numbered ZIP wrapper/
+    );
+    await withCheckpoint(join(root, 'nested'), async (db) => {
+      for (const key of [
+        'binding',
+        'destination',
+        'pendingHarvestPlan',
+        'unverifiedZipPlan',
+      ])
+        assert.equal(meta(db, key), undefined);
+    });
     await writeFile(source, nested);
     assert.equal((await cli(['plan', config, '--harvest'])).pages, 1);
     await cli(['apply', config]);

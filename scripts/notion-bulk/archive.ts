@@ -408,10 +408,24 @@ export async function withArchive<T>(
       const name = contentEntry(entry, seen);
       if (name) entries.set(name, entry);
     }
-    if (
+    const zipOnly =
       entries.size > 0 &&
-      [...entries.keys()].every((name) => /\.zip$/i.test(name))
-    ) {
+      [...entries.keys()].every((name) => /\.zip$/i.test(name));
+    if (!unpackParts && !zipOnly) {
+      const mixed = [...entries].filter(
+        ([name, entry]) =>
+          /\.zip$/i.test(name) &&
+          !isExportAttachment(name) &&
+          exportPart(name, entry)
+      );
+      assert(
+        !mixed.length,
+        'Mixed numbered ZIP wrapper contents: ' +
+          mixed.map(([name]) => [...ancestry, name].join(' > ')).join(', ') +
+          '. The original export/upload layout needs review; no new plan state was saved.'
+      );
+    }
+    if (zipOnly) {
       // Explicit uploads remain files, including a directly supplied part.
       // A nested numbered ZIP is a known envelope. Unknown ZIP-only part
       // contents cannot be guessed to be either uploads or more pages.

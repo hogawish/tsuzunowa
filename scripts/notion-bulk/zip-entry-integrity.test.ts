@@ -70,6 +70,42 @@ test('explicit upload ZIPs stay packed even without an outer numbered wrapper', 
   });
 });
 
+test('a numbered wrapper mixed with non-ZIP content cannot be silently ignored', async (t) => {
+  const root = await mkdtemp(join(tmpdir(), 'zip-entry-integrity-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const mixed = zip({
+    [INNER + '-Part-1.zip']: zip({ [PAGE]: '<p>inside</p>' }),
+    'Outside.html': '<p>outside</p>',
+  });
+  for (const [name, bytes] of [
+    ['in-part', zip({ [EXPORT + '-Part-1.zip']: mixed })],
+    ['root', mixed],
+  ] as const) {
+    await t.test(name, async () => {
+      const path = join(root, name + '.zip');
+      await writeFile(path, bytes);
+      await assert.rejects(
+        withArchive(path, root, limits, async () => {}),
+        /Mixed numbered ZIP wrapper/
+      );
+      // Legacy inventories keep the exact old opaque paths, not new nodes.
+      await withArchive(
+        path,
+        root,
+        limits,
+        async (files) =>
+          assert.deepEqual(
+            [...files.keys()].sort(),
+            [INNER + '-Part-1.zip', 'Outside.html'].sort()
+          ),
+        undefined,
+        undefined,
+        true
+      );
+    });
+  }
+});
+
 test('repeat digests enforce declared byte sizes and close failed readers', async (t) => {
   const file = (
     number: number,
