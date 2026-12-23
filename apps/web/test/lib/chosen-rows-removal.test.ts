@@ -77,7 +77,10 @@ it('keeps a removed selection removed here, on another device and after a reload
     // The worker boundary clones what it is given.
     executeMutation: async (
       input: Parameters<typeof handler.handleMutation>[0]
-    ) => handler.handleMutation(structuredClone(input)),
+    ) => ({
+      success: true,
+      output: await handler.handleMutation(structuredClone(input)),
+    }),
   });
   vi.stubGlobal('eventBus', {
     subscribe: (listener: (event: unknown) => void) => {

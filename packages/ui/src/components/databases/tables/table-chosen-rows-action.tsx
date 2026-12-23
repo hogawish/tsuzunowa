@@ -28,7 +28,7 @@ export const TableChosenRowsAction = ({
   onDone: () => void;
 }) => {
   const view = useDatabaseView();
-  const { canEdit, show } = useChosenRows();
+  const { canEdit, isSaving, show } = useChosenRows();
   const [open, setOpen] = useState(false);
 
   const enabled = view.chosenRows?.enabled ?? false;
@@ -40,22 +40,20 @@ export const TableChosenRowsAction = ({
   const canAdd = dropped > 0 && !(enabled && added === 0);
   const same = enabled && added === 0 && dropped === 0;
 
-  const apply = (mode: 'replace' | 'add') => {
-    show(ids, mode);
+  const apply = async (mode: 'replace' | 'add') => {
+    if (!(await show(ids, mode))) return;
     setOpen(false);
     onDone();
-    toast.success(
-      `This view now shows only ${rows(mode === 'add' ? current.size + added : ids.length)}, for everyone.`
-    );
+    toast.success('Chosen rows saved for this view.');
   };
 
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover open={open} onOpenChange={(value) => !isSaving && setOpen(value)}>
       <PopoverTrigger asChild>
         <Button
           size="sm"
           variant="outline"
-          disabled={disabled || !canEdit || ids.length === 0}
+          disabled={disabled || !canEdit || isSaving || ids.length === 0}
         >
           <ListChecks className="size-4" />
           Show only selected
@@ -64,6 +62,7 @@ export const TableChosenRowsAction = ({
       <PopoverContent
         align="start"
         aria-label="Show only selected rows"
+        aria-busy={isSaving}
         collisionPadding={8}
         className="flex w-80 max-w-[calc(100vw-1rem)] flex-col gap-3 p-3 text-sm"
       >
@@ -80,14 +79,19 @@ export const TableChosenRowsAction = ({
         {!same && (
           <div className="flex flex-wrap gap-2">
             {canAdd && (
-              <Button size="sm" onClick={() => apply('add')}>
+              <Button
+                size="sm"
+                disabled={!canEdit || disabled || isSaving}
+                onClick={() => void apply('add')}
+              >
                 {`Add to the list (${rows(current.size + added)})`}
               </Button>
             )}
             <Button
               size="sm"
               variant={canAdd ? 'outline' : 'default'}
-              onClick={() => apply('replace')}
+              disabled={!canEdit || disabled || isSaving}
+              onClick={() => void apply('replace')}
             >
               {dropped > 0
                 ? `Replace the list (${rows(ids.length)})`
@@ -95,6 +99,7 @@ export const TableChosenRowsAction = ({
             </Button>
           </div>
         )}
+        {isSaving && <p role="status">Saving chosen rows…</p>}
       </PopoverContent>
     </Popover>
   );

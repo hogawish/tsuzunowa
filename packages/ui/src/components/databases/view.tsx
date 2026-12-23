@@ -1,5 +1,6 @@
 import { useNavigate } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
+import { toast } from 'sonner';
 import { match } from 'ts-pattern';
 
 import {
@@ -253,9 +254,12 @@ export const View = ({ view }: ViewProps) => {
           // While the selection is off the new row is visible anyway, and
           // turning it on again must bring back the rows that were chosen.
           if (view.recordIds && chosenRowsEnabled) {
-            nodes.update(view.id, (draft) => {
+            const transaction = nodes.update(view.id, (draft) => {
               if (draft.type === 'database_view' && draft.recordIds)
                 draft.recordIds = [...draft.recordIds, recordId];
+            });
+            void transaction.isPersisted.promise.catch(() => {
+              toast.error('Could not add the new record to the chosen rows.');
             });
           }
 

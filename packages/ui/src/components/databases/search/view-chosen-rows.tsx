@@ -33,13 +33,16 @@ const NO_FILTERS: DatabaseViewFilterAttributes[] = [];
  */
 export const ViewChosenRows = () => {
   const view = useDatabaseView();
+  const editor = useChosenRows();
   const chosen = view.chosenRows;
   if (!chosen) return null;
 
   return (
     <Popover
       open={!!view.isChosenRowsOpened}
-      onOpenChange={(open) => view.setChosenRowsOpened?.(open)}
+      onOpenChange={(open) => {
+        if (!editor.isSaving) view.setChosenRowsOpened?.(open);
+      }}
     >
       <PopoverTrigger asChild>
         <Button
@@ -63,7 +66,7 @@ export const ViewChosenRows = () => {
         collisionPadding={8}
         className="w-96 max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2"
       >
-        <ChosenRowsEditor {...chosen} />
+        <ChosenRowsEditor {...chosen} editor={editor} />
       </PopoverContent>
     </Popover>
   );
@@ -101,26 +104,28 @@ const ChosenRowsEditor = ({
   ids,
   enabled,
   saved,
+  editor,
 }: {
   ids: readonly string[];
   enabled: boolean;
   saved: boolean;
+  editor: ReturnType<typeof useChosenRows>;
 }) => {
   const database = useDatabase();
   const view = useDatabaseView();
   const [search, setSearch] = useState('');
   const [removing, setRemoving] = useState(false);
-  const { canEdit, setEnabled, setChosen, remove } = useChosenRows();
+  const { canEdit, isSaving, setEnabled, setChosen, remove } = editor;
   // Turning on an empty selection would empty the view for everyone.
   const nothingToShow = !enabled && ids.length === 0;
 
   return (
-    <div className="flex flex-col gap-2 text-sm">
+    <div className="flex flex-col gap-2 text-sm" aria-busy={isSaving}>
       <label className="flex items-center gap-2 p-1">
         <Checkbox
           checked={enabled}
-          disabled={!canEdit || nothingToShow}
-          onCheckedChange={(checked) => setEnabled(checked === true)}
+          disabled={!canEdit || isSaving || nothingToShow}
+          onCheckedChange={(checked) => void setEnabled(checked === true)}
         />
         Show only chosen rows
       </label>
@@ -156,14 +161,16 @@ const ChosenRowsEditor = ({
             <RowList
               mode="include"
               ids={ids}
-              onSelect={canEdit ? (id) => setChosen(id, false) : undefined}
+              disabled={isSaving}
+              onSelect={canEdit ? (id) => void setChosen(id, false) : undefined}
             />
           </TabsContent>
           <TabsContent value="others">
             <RowList
               mode="exclude"
               ids={ids}
-              onSelect={canEdit ? (id) => setChosen(id, true) : undefined}
+              disabled={isSaving}
+              onSelect={canEdit ? (id) => void setChosen(id, true) : undefined}
             />
           </TabsContent>
         </Tabs>
@@ -182,9 +189,9 @@ const ChosenRowsEditor = ({
                   type="button"
                   variant="destructive"
                   size="sm"
-                  onClick={() => {
-                    view.setChosenRowsOpened?.(false);
-                    remove();
+                  disabled={isSaving}
+                  onClick={async () => {
+                    if (await remove()) view.setChosenRowsOpened?.(false);
                   }}
                 >
                   Remove list
@@ -193,6 +200,7 @@ const ChosenRowsEditor = ({
                   type="button"
                   variant="outline"
                   size="sm"
+                  disabled={isSaving}
                   onClick={() => setRemoving(false)}
                 >
                   Cancel
@@ -205,6 +213,7 @@ const ChosenRowsEditor = ({
               variant="ghost"
               size="sm"
               className="text-xs"
+              disabled={isSaving}
               onClick={() => setRemoving(true)}
             >
               <Trash2 className="size-4" />
@@ -213,6 +222,7 @@ const ChosenRowsEditor = ({
           )}
         </div>
       )}
+      {isSaving && <p role="status">Saving chosen rows…</p>}
     </div>
   );
 };
@@ -220,10 +230,12 @@ const ChosenRowsEditor = ({
 const RowList = ({
   mode,
   ids,
+  disabled,
   onSelect,
 }: {
   mode: 'include' | 'exclude';
   ids: readonly string[];
+  disabled: boolean;
   onSelect?: (recordId: string) => void;
 }) => {
   const view = useDatabaseView();
@@ -267,6 +279,7 @@ const RowList = ({
                   size="sm"
                   className="shrink-0 text-xs"
                   aria-label={`${action} ${name}`}
+                  disabled={disabled}
                   onClick={() => onSelect(record.id)}
                 >
                   {isChosen ? (
