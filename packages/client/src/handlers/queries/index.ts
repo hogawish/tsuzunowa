@@ -9,6 +9,7 @@ import type {
 import { AppService } from '@colanode/client/services/app-service';
 
 import { AccountApprovalsQueryHandler } from './accounts/account-approvals';
+import { AccountUnsentChangesQueryHandler } from './accounts/account-unsent-changes';
 import { AccountVerificationQueryHandler } from './accounts/account-verification';
 import { AccountListQueryHandler } from './accounts/accounts-list';
 import { AgentKeysQueryHandler } from './accounts/agent-keys';
@@ -75,6 +76,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'metadata.list': new MetadataListQueryHandler(app),
     'avatar.get': new AvatarGetQueryHandler(app),
     'account.list': new AccountListQueryHandler(app),
+    'account.unsent.changes': new AccountUnsentChangesQueryHandler(app),
     'creation.capability': new CreationCapabilityQueryHandler(app),
     'account.approvals': new AccountApprovalsQueryHandler(app),
     'account.verification-settings': new AccountVerificationQueryHandler(app),

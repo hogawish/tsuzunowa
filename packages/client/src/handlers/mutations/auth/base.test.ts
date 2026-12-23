@@ -3,6 +3,7 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { Kysely, Migrator, SqliteDialect } from 'kysely';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { AccountLogoutMutationHandler } from '../accounts/account-logout';
 import { AuthMutationHandlerBase } from './base';
 import { EmailLoginMutationHandler } from './email-login';
 import { EmailRegisterMutationHandler } from './email-register';
@@ -272,7 +273,7 @@ describe('signing in again on an account this device already holds', () => {
     await f.handler.run(login('old-token', 'account-1', true), f.primary);
     const account = f.app.getAccount('account-1')!;
     await expect(f.handler.restore(account, login())).rejects.toThrow(
-      /original account/
+      /already-signed-in/
     );
     const stale = f.handler.capture();
     await account.requireReauthentication('old-token');
@@ -520,4 +521,96 @@ it('does not apply an old account sync snapshot after replacing its session', as
   expect(
     await f.database.selectFrom('workspaces').selectAll().execute()
   ).toHaveLength(1);
+});
+
+describe('leaving a reauthentication that cannot succeed', () => {
+  /** A signed-out account whose email the server now knows under another ID. */
+  async function stuck() {
+    const f = await fixture();
+    await f.handler.run(login('old-token', 'account-1', true), f.primary);
+    await f.app.getAccount('account-1')!.requireReauthentication('old-token');
+    const removedFiles = vi.fn(async () => {});
+    Object.assign(f.app, {
+      kysely: { delete: removedFiles },
+      fs: { delete: vi.fn(async () => {}) },
+      path: {
+        workspace: (userId: string) => userId,
+        workspaceDatabase: (userId: string) => userId + '.db',
+      },
+      getServer: () => f.primary,
+    });
+    const signInAs = (id: string) => {
+      Object.assign(f.app, {
+        client: {
+          post: () => ({ json: async () => login('new-token', id, true) }),
+          extend: () => ({}),
+        },
+      });
+      return new EmailLoginMutationHandler(f.app);
+    };
+    const count = async (table: 'accounts' | 'workspaces') =>
+      (await f.database.selectFrom(table).selectAll().execute()).length;
+    return { ...f, removedFiles, signInAs, count };
+  }
+
+  const credentials = {
+    type: 'email.login' as const,
+    server: 'server.example',
+    email: 'test@example.invalid',
+    password: 'not-a-real-password',
+  };
+
+  it('names the mismatched IDs without recording credentials', async () => {
+    const f = await stuck();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+
+    await expect(
+      f.signInAs('account-2').handleMutation({
+        ...credentials,
+        accountId: 'account-1',
+      })
+    ).rejects.toThrow(/account-id-mismatch: saved account-1, server account-2/);
+    expect(JSON.stringify(warn.mock.calls)).not.toMatch(
+      /example\.invalid|not-a-real|token/
+    );
+  });
+
+  it.each([
+    ['its service is running', false],
+    ['it failed to open', true],
+  ])('removes the account when %s, then signs in', async (_, unopened) => {
+    const f = await stuck();
+    if (unopened) {
+      f.app.getAccount('account-1')!.dispose();
+      (f.app as unknown as { accounts: Map<string, unknown> }).accounts.clear();
+      (
+        f.app as unknown as { workspaces: Map<string, unknown> }
+      ).workspaces.clear();
+    }
+
+    await new AccountLogoutMutationHandler(f.app).handleMutation({
+      type: 'account.logout',
+      accountId: 'account-1',
+    });
+    expect(await f.count('accounts')).toBe(0);
+    expect(await f.count('workspaces')).toBe(0);
+    expect(f.app.getAccount('account-1')).toBeNull();
+    if (unopened) {
+      expect(f.removedFiles).toHaveBeenCalledWith('member-account-1.db');
+    }
+
+    await f.signInAs('account-2').handleMutation(credentials);
+    expect(f.app.getAccount('account-2')?.token).toBe('new-token');
+  });
+
+  it('still reports an account this device does not hold', async () => {
+    const f = await stuck();
+    await expect(
+      new AccountLogoutMutationHandler(f.app).handleMutation({
+        type: 'account.logout',
+        accountId: 'missing',
+      })
+    ).rejects.toThrow(/not found/);
+  });
 });
