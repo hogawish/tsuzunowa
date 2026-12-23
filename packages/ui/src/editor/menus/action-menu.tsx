@@ -12,6 +12,7 @@ import {
 } from '@colanode/ui/components/ui/popover';
 import { copyBlock } from '@colanode/ui/editor/copy-block';
 import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
+import { MergeColumnsItem } from '@colanode/ui/editor/menus/merge-columns-item';
 import { useCopyBlockLink } from '@colanode/ui/hooks/use-copy-block-link';
 import { isInBlockHandleCorridor } from '@colanode/ui/lib/block-handle';
 
@@ -352,6 +353,11 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
               editor={editor}
               blockId={selectedBlockId}
               onApplied={() => setMenuOpen(false)}
+            />
+            <MergeColumnsItem
+              editor={editor}
+              blockId={selectedBlockId}
+              onDone={() => setMenuOpen(false)}
             />
             <button
               type="button"
