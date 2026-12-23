@@ -139,6 +139,21 @@ describe('name search while a Japanese IME is converting', () => {
     expect(setKeyword).toHaveBeenLastCalledWith('ＡＢＣ－１');
   });
 
+  it('preserves confirmed full-width text on both sides of a conversion', () => {
+    const { input, setKeyword } = setup();
+    type(input, 'Ａ旧Ｂ');
+    (input as HTMLInputElement).setSelectionRange(1, 2);
+    fireEvent.compositionStart(input);
+    type(input, 'ＡＸＢ');
+    wait(250);
+    expect(setKeyword).toHaveBeenLastCalledWith('ＡXＢ');
+    type(input, 'Ａ新Ｂ');
+    fireEvent.compositionEnd(input);
+    wait(250);
+    expect(setKeyword).toHaveBeenLastCalledWith('Ａ新Ｂ');
+    expect(input).toHaveValue('Ａ新Ｂ');
+  });
+
   it('keeps the search when Escape cancels a conversion', () => {
     const { input, setKeyword } = setup();
     type(input, '企画');
