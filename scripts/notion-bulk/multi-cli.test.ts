@@ -67,6 +67,7 @@ globalThis.fetch = async (input, options = {}) => {
   if (url.pathname === '/config') return json({name:'Test',avatar:'',version:'test',sha:'test',pathPrefix:null});
   if (url.pathname.endsWith('/workspaces/ws/')) return json({id:'ws',user:{id:'user'}});
   if (url.pathname.endsWith('/page-shares/parent')) return json({canEdit:true});
+  if (url.pathname.endsWith('/mutations/')) return json({results:JSON.parse(String(options.body)).mutations.map(({id})=>({id,status:200}))});
   throw new Error('Unexpected destination operation: '+url.pathname);
 };`;
     const preload = 'data:text/javascript,' + encodeURIComponent(mock);
@@ -164,6 +165,19 @@ globalThis.fetch = async (input, options = {}) => {
     ).parents;
     assert.equal(parents[childId].parent, parentId);
 
+    const applied = await cli('apply', config);
+    assert.equal(applied.phase, 'applied');
+    assert(applied.operations > 0);
+    assert.equal((await cli('apply', config)).operations, 0);
+    const requestsBeforeNegative = (await readFile(log, 'utf8'))
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line));
+    const writesBeforeNegative = requestsBeforeNegative.filter(
+      ({ method }) => method !== 'GET'
+    ).length;
+    assert(writesBeforeNegative > 0);
+
     writeZip(paths[1]!, {
       ['Child ' + childId + '.html']: page('Changed sentinel'),
     });
@@ -198,8 +212,9 @@ globalThis.fetch = async (input, options = {}) => {
       .trim()
       .split('\n')
       .map((line) => JSON.parse(line));
-    assert(
-      requests.every(({ method }) => method === 'GET'),
+    assert.equal(
+      requests.filter(({ method }) => method !== 'GET').length,
+      writesBeforeNegative,
       'negative apply never sends destination mutations'
     );
   }
