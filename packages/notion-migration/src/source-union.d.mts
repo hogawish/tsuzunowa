@@ -7,6 +7,8 @@ export type SourceCandidate = {
   references: string;
   parents?: string[];
   owners?: string[];
+  /** Evidence belonging to this physical path, excluding shared API answers. */
+  localHierarchy?: boolean;
 };
 export type SourceConflict = {
   id: string;

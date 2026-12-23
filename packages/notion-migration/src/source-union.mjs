@@ -24,6 +24,11 @@ export function unifyNotionSources(candidates) {
       !['page', 'database', 'record'].includes(candidate.kind)
     )
       throw new Error('Invalid source kind.');
+    if (
+      candidate.localHierarchy !== undefined &&
+      typeof candidate.localHierarchy !== 'boolean'
+    )
+      throw new Error('Invalid local hierarchy evidence.');
     for (const claims of [candidate.parents ?? [], candidate.owners ?? []])
       if (
         !Array.isArray(claims) ||
@@ -76,8 +81,7 @@ export function unifyNotionSources(candidates) {
   for (const [, entries] of [...groups].sort(([a], [b]) => compare(a, b))) {
     // Preserve the copy which carries confirmed hierarchy/ownership evidence.
     // A standalone export copy must not erase a nested copy's only parent hint.
-    const support = (entry) =>
-      Number((entry.parents?.length ?? 0) + (entry.owners?.length ?? 0) > 0);
+    const support = (entry) => Number(entry.localHierarchy === true);
     entries.sort((a, b) => support(b) - support(a) || compare(a.path, b.path));
     const first = entries[0];
     if (incompatible.has(first.id)) continue;

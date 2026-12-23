@@ -11,7 +11,12 @@ const one = {
 test('canonical identity and matching evidence merge once, independent of input order', () => {
   const copies = [
     one,
-    { ...one, path: 'b/Page.html', parents: ['page:parent'] },
+    {
+      ...one,
+      path: 'b/Page.html',
+      parents: ['page:parent'],
+      localHierarchy: true,
+    },
   ];
   const forward = unifyNotionSources(copies),
     reverse = unifyNotionSources([...copies].reverse());
@@ -25,6 +30,21 @@ test('canonical identity and matching evidence merge once, independent of input 
     ]).aliases,
     new Map()
   );
+});
+
+test('shared API ownership does not outrank the physical folder copy', () => {
+  for (const relation of ['parents', 'owners']) {
+    const result = unifyNotionSources([
+      { ...one, [relation]: ['same-api-answer'] },
+      {
+        ...one,
+        path: 'z/Nested.html',
+        [relation]: ['same-api-answer'],
+        localHierarchy: true,
+      },
+    ]);
+    assert.deepEqual(result.representatives, ['z/Nested.html']);
+  }
 });
 test('versions, reference bytes, actual parents and row owners are held without choosing a winner', () => {
   for (const [change, reason] of [

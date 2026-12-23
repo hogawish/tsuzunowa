@@ -1165,6 +1165,11 @@ async function planWithDocument(
   }
 
   const byPath = new Map([...items, ...aliases]);
+  // Keep archive-established parents (including page children of records).
+  // Only a subsequent child-link inference may be replaced by harvest.
+  const archiveParents = new Set(
+    [...items.values()].filter((item) => item.parent).map((item) => item.path)
+  );
   const uncertain = restoreNotionChildParents(childPaths, byPath, warnings);
   const harvestedParents = new Map<string, string>();
   const standIns = new Map<string, Item>();
@@ -1194,7 +1199,12 @@ async function planWithDocument(
   for (const [notionId, item] of notionParents?.size ? parentNodes : []) {
     // A flat export's link-to-page inference is weaker than harvested ownership.
     // Multi-source folder contradictions were already held by source-union.
-    if (sourceUnion && notionParents?.has(notionId) && item.kind !== 'record')
+    if (
+      sourceUnion &&
+      notionParents?.has(notionId) &&
+      item.kind !== 'record' &&
+      !archiveParents.has(item.path)
+    )
       delete item.parent;
     if (item.parent) continue;
     // Walk up until the chain reaches something the archive also holds:

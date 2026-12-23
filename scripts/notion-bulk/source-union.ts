@@ -179,6 +179,11 @@ export async function buildSourceUnion(
           ownerClaims =
             format === 'document' ? [...(declaredOwners.get(id) ?? [])] : [];
         const folder = knownParents.get(dir(path).slice(0, -1));
+        const localHierarchy =
+          !!folder &&
+          !folder.id.startsWith('unproven:') &&
+          (folder.database ||
+            (!metadata.get(path)?.row && !ownerClaims.length));
         if (
           folder &&
           (folder.database || (!metadata.get(path)?.row && !ownerClaims.length))
@@ -276,6 +281,7 @@ export async function buildSourceUnion(
           references,
           parents: parentClaims,
           owners: ownerClaims,
+          localHierarchy,
         });
         if (!folder || folder.id.startsWith('unproven:')) {
           const kind =
