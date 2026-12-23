@@ -11,6 +11,12 @@ import {
 
 type Request = Omit<DatabaseAheadFetchMutationInput, 'type' | 'userId'>;
 type Answer = DatabaseAheadFetchMutationOutput;
+type Token = {
+  active: boolean;
+  stopped: boolean;
+  finished: boolean;
+  ids?: Set<string>;
+};
 
 const debug = createDebugger('desktop:service:database-ahead');
 
@@ -23,7 +29,7 @@ export class DatabaseAheadService {
   // so does a page that is left and opened again.
   private readonly answers = new Map<
     string,
-    { rootId: string; answer: Promise<Answer>; token: { active: boolean } }
+    { rootId: string; answer: Promise<Answer>; token: Token }
   >();
 
   // Invalidating one root must not discard another visible table's work.
@@ -32,6 +38,21 @@ export class DatabaseAheadService {
       if (rootId && rootId !== entry.rootId) continue;
       entry.token.active = false;
       this.answers.delete(key);
+    }
+  }
+
+  // Completion stops new writes, but committed rows must still reach
+  // subscribers. A tombstone suppresses only the affected notification.
+  public stop(rootId: string, deletedId?: string) {
+    for (const [key, entry] of this.answers) {
+      if (entry.rootId !== rootId) continue;
+      if (entry.token.finished) {
+        this.answers.delete(key);
+        continue;
+      }
+      if (deletedId && entry.token.ids && !entry.token.ids.delete(deletedId))
+        continue;
+      entry.token.stopped = true;
     }
   }
 
@@ -57,14 +78,19 @@ export class DatabaseAheadService {
     // Bound memory and preserve all pending revocation guards.
     if (this.answers.size >= 128)
       return { status: 'skipped', rowCount: 0, hasMore: false };
-    const token = { active: true };
-    const answer = this.ask(request, () => token.active).catch(
-      (error): Answer => {
+    const token: Token = { active: true, stopped: false, finished: false };
+    const answer = this.ask(request, token)
+      .catch((error): Answer => {
         debug(`Could not read database ${request.databaseId} ahead: ${error}`);
         if (this.answers.get(key) === entry) this.answers.delete(key);
         return { status: 'failed', rowCount: 0, hasMore: false };
-      }
-    );
+      })
+      .finally(() => {
+        token.finished = true;
+        token.ids = undefined;
+        if (token.stopped && this.answers.get(key) === entry)
+          this.answers.delete(key);
+      });
     const entry = { rootId: request.rootId, answer, token };
     this.answers.set(key, entry);
     return entry.answer;
@@ -72,7 +98,7 @@ export class DatabaseAheadService {
 
   private async ask(
     { rootId, databaseId, rows }: Request,
-    active: () => boolean
+    token: Token
   ): Promise<Answer> {
     const input: DatabaseAheadInput = { databaseId, rows };
     const output = await this.workspace.account.client
@@ -81,19 +107,24 @@ export class DatabaseAheadService {
       })
       .json<DatabaseAheadOutput>();
 
-    const current = () => {
+    const authorized = () => {
       const membership = this.workspace.collaborations.getCollaboration(rootId);
-      return (
-        active() &&
-        this.workspace.synchronizer.isReadingFirst(rootId) &&
-        !!membership &&
-        !membership.deleted_at
-      );
+      return token.active && !!membership && !membership.deleted_at;
     };
+    const current = () =>
+      authorized() &&
+      !token.stopped &&
+      this.workspace.synchronizer.isReadingFirst(rootId);
     if (!current() || output.nodes.some((node) => node.rootId !== rootId))
       throw new Error('Database scope changed.');
-    if (output.nodes.length)
-      await this.workspace.nodes.createNodesAhead(output.nodes, current);
+    if (output.nodes.length) {
+      const ids = (token.ids = new Set(output.nodes.map((node) => node.id)));
+      await this.workspace.nodes.createNodesAhead(
+        output.nodes,
+        current,
+        (id) => authorized() && ids.has(id)
+      );
+    }
     if (!current()) throw new Error('Access changed.');
     return {
       status: 'ready',

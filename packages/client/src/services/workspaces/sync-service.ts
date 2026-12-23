@@ -338,7 +338,7 @@ export class SyncService {
 
     rootSynchronizers.nodeUpdates.onCaughtUpChange = (caughtUp) => {
       if (this.rootSynchronizers.get(rootId) !== rootSynchronizers) return;
-      if (caughtUp) this.workspace.databaseAhead?.invalidate(rootId);
+      if (caughtUp) this.workspace.databaseAhead?.stop(rootId);
       void this.recordRootSync(rootId, caughtUp);
       if (caughtUp && rootId === this.activeRootId) {
         this.stopPriorityWatch();

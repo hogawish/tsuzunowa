@@ -1030,7 +1030,8 @@ export class NodeService {
    */
   public async createNodesAhead(
     nodes: DatabaseAheadNode[],
-    canContinue: () => boolean
+    canContinue: () => boolean,
+    canPublish: (id: string) => boolean
   ): Promise<void> {
     if (nodes.length === 0) return;
     const ids = nodes.map((node) => node.id);
@@ -1068,7 +1069,8 @@ export class NodeService {
       if (!canContinue()) return;
       const created = await this.trySyncServerNodeCreateBatch(
         creations.slice(index),
-        canContinue
+        canContinue,
+        canPublish
       );
       if (created > 0) {
         index += created;
@@ -1076,7 +1078,7 @@ export class NodeService {
       }
       const creation = creations[index]!;
       try {
-        await this.tryCreateServerNode(creation, canContinue);
+        await this.tryCreateServerNode(creation, canContinue, canPublish);
       } catch (error) {
         debug(`Could not create node ${creation.nodeId} ahead: ${error}`);
       }
@@ -1123,7 +1125,8 @@ export class NodeService {
 
   private async tryCreateServerNode(
     update: ServerNodeCreation,
-    canContinue?: () => boolean
+    canContinue?: () => boolean,
+    canPublish?: (id: string) => boolean
   ): Promise<boolean> {
     const ydoc = new YDoc(update.data);
     const attributes = ydoc.getObject<NodeAttributes>();
@@ -1148,7 +1151,12 @@ export class NodeService {
           throw new Error('Synchronization scope changed.');
         return node;
       });
-    if (!created || (canContinue && !canContinue())) return false;
+    if (!created) return false;
+    if (canPublish) {
+      const visible = await this.currentAheadRows([created]);
+      if (!visible.has(update.nodeId) || !canPublish(update.nodeId))
+        return false;
+    }
     this.publishServerNodeCreation(created);
     await this.workspace.nodeCounters.checkCountersForCreatedNode(
       created.createdNode,
@@ -1165,7 +1173,8 @@ export class NodeService {
    */
   public async trySyncServerNodeCreateBatch(
     updates: ServerNodeCreation[],
-    canContinue: () => boolean
+    canContinue: () => boolean,
+    canPublish?: (id: string) => boolean
   ): Promise<number> {
     const candidates: ServerNodeCreation[] = [];
     const ids = new Set<string>();
@@ -1237,7 +1246,16 @@ export class NodeService {
 
     // A committed batch is durable before subscribers see any of its nodes.
     // One subscriber failure must not hide the remaining committed events.
+    const visible =
+      canPublish && created.length
+        ? await this.currentAheadRows(created)
+        : undefined;
     for (const node of created) {
+      if (
+        canPublish &&
+        (!visible?.has(node.createdNode.id) || !canPublish(node.createdNode.id))
+      )
+        continue;
       try {
         this.publishServerNodeCreation(node);
       } catch (error) {
@@ -1247,6 +1265,32 @@ export class NodeService {
       }
     }
     return created.length;
+  }
+
+  // Recheck only speculative commits. Ordinary stream batches retain their
+  // existing publication path and do not pay for this extra read.
+  private async currentAheadRows(created: CreatedServerNode[]) {
+    const rows = await this.workspace.database
+      .selectFrom('nodes')
+      .select(['id', 'root_id', 'server_revision', 'local_revision'])
+      .where(
+        'id',
+        'in',
+        created.map((item) => item.createdNode.id)
+      )
+      .execute();
+    const current = new Map(rows.map((row) => [row.id, row]));
+    return new Set(
+      created.flatMap(({ createdNode: node }) => {
+        const row = current.get(node.id);
+        return row &&
+          row.root_id === node.root_id &&
+          row.server_revision === node.server_revision &&
+          row.local_revision === node.local_revision
+          ? [node.id]
+          : [];
+      })
+    );
   }
 
   private async writeServerNodeCreation(
@@ -1539,7 +1583,7 @@ export class NodeService {
 
   public async syncServerNodeDelete(tombstone: SyncNodeTombstoneData) {
     // A reply taken before this delete must not resurrect an absent row.
-    this.workspace.databaseAhead?.invalidate(tombstone.rootId);
+    this.workspace.databaseAhead?.stop(tombstone.rootId, tombstone.id);
     debug(
       `Applying server delete transaction ${tombstone.id} for node ${tombstone.id}`
     );

@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspace/migrations';
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
+import { eventBus } from '@colanode/client/lib/event-bus';
 import { DatabaseAheadService } from '@colanode/client/services/workspaces/database-ahead-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -119,7 +120,10 @@ const build = async () => {
     collaborations: {
       getCollaboration: () => (access.granted ? {} : undefined),
     },
-    nodeCounters: { checkCountersForCreatedNode: async () => {} },
+    nodeCounters: {
+      checkCountersForCreatedNode: async () => {},
+      checkCountersForDeletedNode: async () => {},
+    },
   } as unknown as WorkspaceService;
   const reading = { first: true };
   Object.assign(workspace, {
@@ -298,6 +302,91 @@ it('keeps an unrelated root in flight when another is retired', async () => {
   f.service.invalidate('other');
   expect(await pending).toMatchObject({ status: 'ready' });
   expect(await f.readRows()).toHaveLength(1);
+});
+
+it.each([1, 2])('guards publication after committing %i rows', async (size) => {
+  const events: string[] = [];
+  const subscription = eventBus.subscribe((event) => {
+    if (event.type === 'node.created') events.push(event.node.id);
+  });
+  const transaction = f.database.transaction.bind(f.database);
+  try {
+    for (const action of ['revoke', 'regrant', 'delete', 'caughtUp'] as const) {
+      events.length = 0;
+      f.server.rows = Array.from({ length: size }, () => buildRow(1, 10).ahead);
+      const ids = f.server.rows.map((row) => row.id);
+      f.reading.first = true;
+      f.service.invalidate();
+      vi.spyOn(f.database, 'transaction').mockImplementationOnce(() => {
+        const builder = transaction();
+        const execute = builder.execute.bind(builder);
+        builder.execute = async function <T>(
+          callback: Parameters<typeof execute<T>>[0]
+        ) {
+          const result = await execute(callback);
+          // Hold the return to the caller after a real SQLite commit.
+          expect((await f.readRows()).map((row) => row.id)).toEqual(
+            expect.arrayContaining(ids)
+          );
+          if (action === 'revoke' || action === 'regrant') {
+            const previous = await f.database
+              .selectFrom('nodes')
+              .selectAll()
+              .where('id', 'in', ids)
+              .execute();
+            f.access.granted = false;
+            f.service.invalidate(rootId);
+            await f.database
+              .deleteFrom('nodes')
+              .where('root_id', '=', rootId)
+              .execute();
+            f.access.granted = true;
+            if (action === 'regrant') {
+              for (const row of previous)
+                await f.database
+                  .insertInto('nodes')
+                  .values({
+                    id: row.id,
+                    root_id: row.root_id,
+                    attributes: row.attributes,
+                    created_at: row.created_at,
+                    created_by: row.created_by,
+                    server_revision: row.server_revision,
+                    local_revision: row.local_revision,
+                  })
+                  .execute();
+            }
+          } else if (action === 'delete') {
+            await f.workspace.nodes.syncServerNodeDelete({
+              id: ids[0]!,
+              rootId,
+              workspaceId: 'workspace',
+              deletedAt: createdAt,
+              deletedBy: 'owner',
+              revision: '11',
+            });
+          } else {
+            f.reading.first = false;
+            f.service.stop(rootId);
+          }
+          return result;
+        };
+        return builder;
+      });
+      await f.page();
+      const expected =
+        action === 'revoke' ? [] : action === 'delete' ? ids.slice(1) : ids;
+      expect(events, action).toEqual(action === 'regrant' ? [] : expected);
+      expect(
+        (await f.readRows())
+          .map((row) => row.id)
+          .filter((id) => ids.includes(id))
+          .sort()
+      ).toEqual([...expected].sort());
+    }
+  } finally {
+    eventBus.unsubscribe(subscription);
+  }
 });
 
 it('shows the first page before a delayed stream, then converges with all revisions and no new cursor', async () => {
