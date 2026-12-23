@@ -1,5 +1,8 @@
 import { EditorCommand, EditorCommandProps } from '@colanode/client/types';
-import { BlockquoteCommand } from '@colanode/ui/editor/commands/blockquote';
+import {
+  BlockquoteCommand,
+  ContainerCommand,
+} from '@colanode/ui/editor/commands/blockquote';
 import { BulletListCommand } from '@colanode/ui/editor/commands/bullet-list';
 import { CodeBlockCommand } from '@colanode/ui/editor/commands/code-block';
 import {
@@ -28,6 +31,7 @@ export type { EditorCommand, EditorCommandProps };
 
 export {
   BlockquoteCommand,
+  ContainerCommand,
   BulletListCommand,
   CodeBlockCommand,
   DividerCommand,

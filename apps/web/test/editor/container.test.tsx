@@ -1,0 +1,331 @@
+import { fireEvent, render, screen } from '@testing-library/react';
+import { Editor, Node, type JSONContent } from '@tiptap/core';
+import LegacyQuote from '@tiptap/extension-blockquote';
+import { Document } from '@tiptap/extension-document';
+import { Paragraph } from '@tiptap/extension-paragraph';
+import { Text } from '@tiptap/extension-text';
+import { UndoRedo } from '@tiptap/extensions';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import {
+  buildEditorContent,
+  mapContentsToBlocks,
+} from '@colanode/client/lib/editor';
+import { richTextContentSchema } from '@colanode/core';
+import { encodeState, YDoc } from '@colanode/crdt';
+import { ContainerCommand } from '@colanode/ui/editor/commands/blockquote';
+import { BlockIndentExtension } from '@colanode/ui/editor/extensions/block-indent';
+import { BlockquoteNode } from '@colanode/ui/editor/extensions/blockquote';
+import { BulletListNode } from '@colanode/ui/editor/extensions/bullet-list';
+import { Heading1Node } from '@colanode/ui/editor/extensions/heading1';
+import { IdExtension } from '@colanode/ui/editor/extensions/id';
+import { ListItemNode } from '@colanode/ui/editor/extensions/list-item';
+import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
+import { setBlockBackground } from '@colanode/ui/lib/block-formatting';
+import {
+  editContainer,
+  wrapContainerSelection,
+} from '@colanode/ui/lib/container-actions';
+import { renderNotionExportDocument } from '@colanode/ui/lib/notion-export-document';
+import { buildPageExport } from '@colanode/ui/lib/page-export';
+
+const editors: Editor[] = [];
+const create = (content: JSONContent | string, legacy = false) => {
+  const editor = new Editor({
+    extensions: [
+      Document,
+      Paragraph,
+      Text,
+      Heading1Node,
+      BulletListNode,
+      ListItemNode,
+      Node.create({
+        name: 'file',
+        group: 'block',
+        atom: true,
+        addAttributes: () => ({ id: { default: null } }),
+        renderHTML: () => ['file'],
+      }),
+      Node.create({
+        name: 'codeBlock',
+        group: 'block',
+        content: 'text*',
+        code: true,
+        renderHTML: () => ['pre', 0],
+      }),
+      IdExtension,
+      BlockIndentExtension,
+      legacy ? LegacyQuote : BlockquoteNode,
+      UndoRedo,
+    ],
+    content,
+    enableContentCheck: true,
+  });
+  editors.push(editor);
+  editor.view.dom.scrollIntoView = vi.fn();
+  return editor;
+};
+afterEach(() => editors.splice(0).forEach((editor) => editor.destroy()));
+const line = (id: string, text: string, type = 'paragraph') => ({
+  type,
+  attrs: { id },
+  content: [{ type: 'text', text }],
+});
+const doc = {
+  type: 'doc',
+  content: [
+    {
+      type: 'blockquote',
+      attrs: {
+        id: 'box',
+        container: true,
+        icon: '💡',
+        blockBackground: 'yellow',
+      },
+      content: [line('h', '予定', 'heading1'), line('a', '本文')],
+    },
+    line('b', '次'),
+  ],
+};
+const store = (editor: Editor) =>
+  mapContentsToBlocks('page', editor.getJSON().content!, new Map());
+
+it('persists the group through a remote document reload and an older quote editor', () => {
+  const ydoc = new YDoc();
+  ydoc.update(richTextContentSchema, {
+    type: 'rich_text',
+    blocks: store(create(doc)),
+  });
+  const remote = new YDoc(encodeState(ydoc.getState()));
+  const content = buildEditorContent('page', remote.getObject());
+  expect(store(create(content)).box?.attrs).toMatchObject({
+    container: true,
+    icon: '💡',
+  });
+  const old = create(content, true);
+  old.commands.insertContentAt(old.state.doc.content.size - 1, '！');
+  const blocks = store(old);
+  expect(blocks.box?.attrs).toEqual({ blockBackground: 'yellow' });
+  expect(blocks.a?.parentId).toBe('box');
+  expect(blocks.h?.parentId).toBe('box');
+  expect(old.getText({ blockSeparator: '' })).toBe('予定本文次！');
+});
+
+it('wraps via block controls, changes icon and background, unwraps and deletes with undo/redo', () => {
+  const editor = create({
+    type: 'doc',
+    content: [line('a', '本文'), line('b', '次')],
+  });
+  const menu = render(
+    <BlockFormatControls editor={editor} blockId="a" onApplied={vi.fn()} />
+  );
+  fireEvent.click(screen.getByText('Wrap in container'));
+  const id = editor.state.doc.firstChild!.attrs.id;
+  expect(store(editor).a?.parentId).toBe(id);
+  expect(store(editor).b?.parentId).toBe('page');
+  menu.rerender(
+    <BlockFormatControls editor={editor} blockId={id} onApplied={vi.fn()} />
+  );
+  fireEvent.change(screen.getByLabelText('Container icon'), {
+    target: { value: '📌' },
+  });
+  expect(setBlockBackground(editor, id, 'green')).toBe(true);
+  expect(store(editor)[id]?.attrs).toMatchObject({
+    icon: '📌',
+    blockBackground: 'green',
+  });
+  expect(editContainer(editor, id, 'unwrap')).toBe(true);
+  expect(store(editor).a?.parentId).toBe('page');
+  expect(editContainer(editor, id, 'delete')).toBe(false);
+  const other = create(doc);
+  expect(editContainer(other, 'box', 'delete')).toBe(true);
+  expect(other.getText()).toBe('次');
+  expect(other.commands.undo()).toBe(true);
+  expect(store(other).a?.parentId).toBe('box');
+  expect(other.commands.redo()).toBe(true);
+  expect(other.getText()).toBe('次');
+});
+
+it('inserts at slash and rejects stale and read-only actions', () => {
+  const editor = create({ type: 'doc', content: [line('a', '/container')] });
+  const props = { editor, range: { from: 1, to: 11 }, context: null };
+  ContainerCommand.handler(props);
+  expect(editor.state.doc.firstChild?.attrs.container).toBe(true);
+  expect(editor.state.doc.textContent).toBe('');
+  const id = editor.state.doc.firstChild!.attrs.id;
+  editor.setEditable(false);
+  const before = editor.getJSON();
+  ContainerCommand.handler(props);
+  expect(editContainer(editor, id, 'unwrap')).toBe(false);
+  expect(editContainer(editor, id, 'icon', '✅')).toBe(false);
+  expect(editor.getJSON()).toEqual(before);
+});
+
+it('round trips page and snapshot export, sanitizes icons and leaves plain quotes alone', async () => {
+  const editor = create(doc);
+  const snapshot = renderNotionExportDocument(
+    {
+      id: 'page',
+      name: 'Test',
+      kind: 'page',
+      nextOffset: null,
+      children: [],
+      files: [],
+      content: { type: 'rich_text', blocks: store(editor) },
+    },
+    new Map(),
+    () => '/'
+  );
+  for (const source of [editor.view.dom, snapshot]) {
+    const html = await buildPageExport(source, 'Test');
+    const quote = new DOMParser()
+      .parseFromString(html, 'text/html')
+      .querySelector('blockquote')!;
+    expect(quote.dataset).toMatchObject({
+      type: 'container',
+      icon: '💡',
+      blockBackground: 'yellow',
+    });
+    expect(quote.textContent).toBe('予定本文');
+    expect(create(quote.outerHTML).state.doc.firstChild?.attrs.container).toBe(
+      true
+    );
+  }
+  const other = create(
+    '<blockquote data-type="container" data-icon="https://example.org/image" data-block-background="url(x)"><p>OK</p></blockquote><blockquote><p>Quote</p></blockquote>'
+  );
+  expect(other.getHTML()).not.toMatch(/example|url\(x/);
+  expect(other.state.doc.lastChild?.attrs.container).toBeNull();
+  expect(editContainer(editor, 'box', 'icon', '🧑‍💻')).toBe(true);
+  expect(editContainer(editor, 'box', 'icon', '📌📌')).toBe(false);
+});
+
+it('keeps the final selected block’s nested run, then restores child order and indent on unwrap', () => {
+  const editor = create({
+    type: 'doc',
+    content: [
+      line('a', 'one'),
+      line('b', 'two'),
+      { ...line('c', 'nested'), attrs: { id: 'c', indent: 1 } },
+      line('d', 'outside'),
+    ],
+  });
+  editor.commands.setTextSelection({ from: 1, to: 8 });
+  expect(wrapContainerSelection(editor)).toBe(true);
+  const first = editor.state.doc.firstChild!;
+  expect(first.children.map((n) => n.attrs.id)).toEqual(['a', 'b', 'c']);
+  expect(first.lastChild?.attrs.indent).toBe(1);
+  expect(editContainer(editor, first.attrs.id, 'unwrap')).toBe(true);
+  expect(editor.state.doc.children.map((n) => n.attrs.id)).toEqual([
+    'a',
+    'b',
+    'c',
+    'd',
+  ]);
+  expect(store(editor).c?.attrs?.indent).toBe(1);
+});
+
+it('moves a mixed group as one slice and releases its children with their original IDs', () => {
+  const editor = create({
+    type: 'doc',
+    content: [
+      {
+        type: 'blockquote',
+        attrs: { id: 'mixed', container: true },
+        content: [
+          {
+            type: 'bulletList',
+            attrs: { id: 'list' },
+            content: [
+              {
+                type: 'listItem',
+                attrs: { id: 'item' },
+                content: [line('entry', 'one')],
+              },
+            ],
+          },
+          { type: 'file', attrs: { id: 'image' } },
+          line('code', 'x = 1', 'codeBlock'),
+        ],
+      },
+      line('last', 'end'),
+    ],
+  });
+  const { doc, tr } = editor.state;
+  const size = doc.firstChild!.nodeSize;
+  const slice = doc.slice(0, size);
+  tr.delete(0, size);
+  editor.view.dispatch(
+    tr.replace(tr.doc.content.size, tr.doc.content.size, slice)
+  );
+  expect(editor.state.doc.lastChild?.attrs.id).toBe('mixed');
+  expect(store(editor).image?.parentId).toBe('mixed');
+  expect(editContainer(editor, 'mixed', 'unwrap')).toBe(true);
+  expect(editor.state.doc.children.map((n) => n.attrs.id)).toEqual([
+    'last',
+    'list',
+    'image',
+    'code',
+  ]);
+  expect(store(editor).entry?.parentId).toBe('item');
+  expect(editor.state.doc.lastChild?.textContent).toBe('x = 1');
+});
+
+it.each(['slash', 'toolbar', 'menu'])(
+  'keeps the next peer outside an indented %s group',
+  (method) => {
+    const lines = [0, 1, 2, 1, 0].map((indent, i) => {
+      const id = 'ABCDE'[i]!;
+      return {
+        ...line(id, i === 1 && method === 'slash' ? '/container' : id),
+        attrs: { id, indent },
+      };
+    });
+    const editor = create({ type: 'doc', content: lines });
+    const from = 4;
+    editor.commands.setTextSelection(
+      method === 'slash' ? from + 10 : { from, to: from + 1 }
+    );
+    if (method === 'menu')
+      expect(editContainer(editor, 'B', 'wrap')).toBe(true);
+    else
+      expect(
+        wrapContainerSelection(
+          editor,
+          method === 'slash' ? { from, to: from + 10 } : undefined
+        )
+      ).toBe(true);
+    const box = editor.state.doc.child(1);
+    expect(editor.state.doc.children.map((n) => n.attrs.indent)).toEqual([
+      0, 1, 1, 0,
+    ]);
+    expect(box.children.map((n) => [n.attrs.id, n.attrs.indent])).toEqual([
+      ['B', 0],
+      ['C', 1],
+    ]);
+    expect(editor.state.doc.child(2).attrs.id).toBe('D');
+    expect(editContainer(editor, box.attrs.id, 'unwrap')).toBe(true);
+    expect(editor.state.doc.children.map((n) => n.attrs.indent)).toEqual([
+      0, 1, 2, 1, 0,
+    ]);
+    expect(editor.state.doc.children.map((n) => n.attrs.id)).toEqual([
+      'A',
+      'B',
+      'C',
+      'D',
+      'E',
+    ]);
+  }
+);
+
+it('rejects a range starting inside one subtree and ending at a shallower sibling', () => {
+  const lines = [0, 1, 2, 1, 0].map((indent, i) => {
+    const id = 'ABCDE'[i]!;
+    return { ...line(id, id), attrs: { id, indent } };
+  });
+  const editor = create({ type: 'doc', content: lines });
+  const before = editor.getJSON();
+  editor.commands.setTextSelection({ from: 7, to: 11 });
+  expect(wrapContainerSelection(editor)).toBe(false);
+  expect(editor.getJSON()).toEqual(before);
+});

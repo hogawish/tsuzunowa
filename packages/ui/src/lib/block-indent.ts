@@ -65,7 +65,9 @@ export const canIndent = (node: ProseMirrorNode) =>
   node.type.spec.attrs?.indent !== undefined;
 
 export const isNestingContainer = (node: ProseMirrorNode) =>
-  NESTING_CONTAINERS.includes(node.type.name);
+  NESTING_CONTAINERS.includes(node.type.name) ||
+  (node.type.name === EditorNodeTypes.Blockquote &&
+    node.attrs.container === true);
 
 export const blockIndentStyle = (indent: number) =>
   `min(${indent * 1.5}rem, 60%)`;

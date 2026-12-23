@@ -3,6 +3,7 @@ import { JSONContent } from '@tiptap/core';
 import { defaultClasses } from '@colanode/ui/editor/classes';
 import { NodeChildrenRenderer } from '@colanode/ui/editor/renderers/node-children';
 import { blockBackgroundClass } from '@colanode/ui/lib/block-formatting';
+import { containerAttributes } from '@colanode/ui/lib/container';
 
 interface BlockquoteRendererProps {
   node: JSONContent;
@@ -15,9 +16,12 @@ export const BlockquoteRenderer = ({
 }: BlockquoteRendererProps) => {
   return (
     <blockquote
+      {...(node.attrs?.container === true
+        ? containerAttributes(node.attrs.icon, node.attrs.blockBackground)
+        : {})}
       data-document-block={node.attrs?.id}
       className={[
-        defaultClasses.blockquote,
+        node.attrs?.container === true ? '' : defaultClasses.blockquote,
         blockBackgroundClass(node.attrs?.blockBackground),
       ].join(' ')}
     >

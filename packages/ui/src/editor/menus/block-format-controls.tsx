@@ -10,6 +10,8 @@ import {
   setBlockBackground,
   type BlockKind,
 } from '@colanode/ui/lib/block-formatting';
+import { containerIcon } from '@colanode/ui/lib/container';
+import { editContainer } from '@colanode/ui/lib/container-actions';
 import { editorColors, editorTextColors } from '@colanode/ui/lib/editor';
 import { cn } from '@colanode/ui/lib/utils';
 
@@ -31,9 +33,64 @@ export const BlockFormatControls = ({
         'This change cannot be applied to this block without changing its structure.'
       );
   };
+  const container =
+    target.node.type.name === 'blockquote' &&
+    target.node.attrs.container === true;
+  const icon = containerIcon(target.node.attrs.icon);
+  const icons = ['💡', '📌', '✅', '⚠️', '💬', '📝'];
+  if (icon && !icons.includes(icon)) icons.push(icon);
   const hasText = target.node.textContent.length > 0;
   return (
     <div className="space-y-2 border-b px-2 py-2 mb-1">
+      {editor.schema.nodes.blockquote?.spec.attrs?.container && (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            className="block w-full rounded px-1 py-1 text-left text-sm hover:bg-accent"
+            onClick={() =>
+              apply(() =>
+                editContainer(editor, blockId, container ? 'unwrap' : 'wrap')
+              )
+            }
+          >
+            {container ? 'Unwrap container' : 'Wrap in container'}
+          </button>
+          {container && (
+            <>
+              <label className="flex items-center justify-between text-xs font-medium">
+                Container icon
+                <select
+                  className="rounded border bg-popover p-1 text-sm"
+                  value={icon ?? ''}
+                  onChange={(event) =>
+                    apply(() =>
+                      editContainer(editor, blockId, 'icon', event.target.value)
+                    )
+                  }
+                >
+                  <option value="">None</option>
+                  {icons.map((value) => (
+                    <option key={value} value={value}>
+                      {value}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button
+                type="button"
+                role="menuitem"
+                className="block w-full rounded px-1 py-1 text-left text-sm text-destructive hover:bg-accent"
+                onClick={() =>
+                  apply(() => editContainer(editor, blockId, 'delete'))
+                }
+              >
+                Delete container and contents
+              </button>
+            </>
+          )}
+        </>
+      )}
       <label className="block text-xs font-medium">
         Turn into
         <select

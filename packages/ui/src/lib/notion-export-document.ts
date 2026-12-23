@@ -2,6 +2,7 @@ import type { JSONContent } from '@tiptap/core';
 
 import { buildEditorContent } from '@colanode/client/lib';
 import { getBlockIndent, type PageExportSnapshot } from '@colanode/core';
+import { containerAttributes } from '@colanode/ui/lib/container';
 import { readExternalReference } from '@colanode/ui/lib/external-reference';
 import { readImageLayout } from '@colanode/ui/lib/image-layout';
 import { markExportAttachment } from '@colanode/ui/lib/notion-attachments';
@@ -167,6 +168,12 @@ export const renderNotionExportDocument = (
       )[node.type ?? ''] ?? 'div';
     const element = document.createElement(tag);
     if (id) element.dataset.id = id;
+    if (tag === 'blockquote' && node.attrs?.container === true) {
+      for (const [key, value] of Object.entries(
+        containerAttributes(node.attrs.icon, node.attrs.blockBackground)
+      ))
+        element.setAttribute(key, value);
+    }
     element.style.backgroundColor =
       backgrounds[String(node.attrs?.blockBackground)] ?? '';
     for (const attr of ['colspan', 'rowspan', 'start']) {
