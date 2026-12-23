@@ -405,3 +405,23 @@ it('refuses ambiguous original names, locked databases and revoked devices', asy
     device.stage.id,
   ]);
 });
+
+it('does not let orphan values in another database affect companion eligibility', async () => {
+  const selected = await fixture();
+  const other = await fixture();
+  await other.update(other.recordId, (record) =>
+    record.type === 'record'
+      ? {
+          ...record,
+          fields: {
+            [selected.field.id]: { type: 'text', value: 'another database' },
+          },
+        }
+      : null
+  );
+  expect((await selected.copy()).statusCode).toBe(204);
+  const foreign = await other.read(other.recordId);
+  expect(
+    foreign.type === 'record' && foreign.fields[selected.field.id]
+  ).toEqual({ type: 'text', value: 'another database' });
+});

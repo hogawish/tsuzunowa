@@ -97,7 +97,7 @@ export async function addNotionTypedCopy(
         ])
       )
       .where(
-        sql<boolean>`(attributes -> 'fields') ? ${sourceField.id} OR (attributes -> 'fields') ? ${field.id}`
+        sql<boolean>`((attributes -> 'fields') ? ${sourceField.id} OR (attributes -> 'fields') ? ${field.id})`
       )
       .limit(1)
       .executeTakeFirst();
