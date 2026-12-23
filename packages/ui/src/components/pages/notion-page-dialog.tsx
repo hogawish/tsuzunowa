@@ -57,9 +57,24 @@ function findRegion(
 }
 
 type AccessState = NotionPageTransferState & {
-  canLink?: boolean;
-  requiresSourceApproval?: boolean;
+  pendingTransfer?: Pick<NotionPageOperation, 'id' | 'status'> & {
+    canClose: boolean;
+  };
 };
+type RecoveryApi = NotionPageTransferApi & {
+  closePending?: (input: {
+    operationId: string;
+    confirmUnverified: true;
+  }) => Promise<AccessState>;
+};
+function pendingApproval(state?: AccessState) {
+  return state?.requiresSourceApproval && state.canEdit
+    ? state.pendingTransfer
+    : undefined;
+}
+function canSubmit(state?: AccessState) {
+  return mayLink(state) && !pendingApproval(state);
+}
 function mayCompare(s?: AccessState) {
   return !!s?.canCompare && !s.requiresSourceApproval;
 }
@@ -74,11 +89,14 @@ export function NotionPageDialog({
 }: {
   page: LocalPageNode;
   onClose: () => void;
-  api: NotionPageTransferApi;
+  api: RecoveryApi;
 }) {
   const { userId } = useWorkspace();
   const [client] = useState(() => api);
   const [state, setState] = useState<AccessState>();
+  const pending = pendingApproval(state);
+  const [consent, setConsent] = useState<typeof pending>();
+  const [mustRefresh, setMustRefresh] = useState(false);
   const [replacement, setReplacement] = useState<AccessState>();
   const [connections, setConnections] = useState<NotionConnection[]>([]);
   const [connectionId, setConnectionId] = useState('');
@@ -178,6 +196,8 @@ export function NotionPageDialog({
     setConnectionId('');
     setSource('');
     setError('Comparison access changed.');
+    setConsent(undefined);
+    setMustRefresh(false);
     setReplacement({ ...next });
   };
   useEffect(() => {
@@ -255,6 +275,7 @@ export function NotionPageDialog({
     if (lock.current) return;
     lock.current = true;
     setObserved(undefined);
+    setConsent(undefined);
     const id = ++sequence.current;
     setBusy(label);
     setError('');
@@ -293,12 +314,29 @@ export function NotionPageDialog({
       if (id === sequence.current) setBusy('');
     }
   };
+  const closePending = () =>
+    run('Closing unverified transfer…', async () => {
+      if (
+        !pending?.canClose ||
+        consent !== pending ||
+        mustRefresh ||
+        !client.closePending
+      )
+        throw Error();
+      // A lost response must be resolved by a fresh state read before another attempt.
+      setMustRefresh(true);
+      const next = await client.closePending({
+        operationId: pending.id,
+        confirmUnverified: true,
+      });
+      return () => resetAccess(next);
+    });
   const compare = () =>
     run('Comparing pages…', async () => {
       if (
         !target ||
         !connection ||
-        !(linked ? mayCompare(state) : mayLink(state))
+        !(linked ? mayCompare(state) : canSubmit(state))
       )
         throw Error();
       const request = sequence.current;
@@ -574,6 +612,76 @@ export function NotionPageDialog({
                       comparing. Previous transfers are hidden.
                     </p>
                   </div>
+                )}
+                {pending && (
+                  <section className="mb-3 space-y-3 rounded-md border p-3">
+                    <h3 className="font-semibold">
+                      Previous transfer unresolved
+                    </h3>
+                    <p>
+                      The result in Notion could not be verified. Closing this
+                      transfer won’t mark it successful, resend changes or undo
+                      them.
+                    </p>
+                    {!pending.canClose && (
+                      <p role="status">
+                        The transfer may still be running. Wait and check again
+                        before closing or approving a source.
+                      </p>
+                    )}
+                    {mustRefresh && !busy && (
+                      <p role="status">
+                        Check again to see whether the transfer closed.
+                      </p>
+                    )}
+                    <label className="flex items-start gap-2">
+                      <input
+                        type="checkbox"
+                        className="mt-1"
+                        disabled={
+                          !pending.canClose ||
+                          mustRefresh ||
+                          !!busy ||
+                          !client.closePending
+                        }
+                        checked={consent === pending}
+                        onChange={(e) =>
+                          setConsent(e.target.checked ? pending : undefined)
+                        }
+                      />
+                      I understand the outcome is unknown and want to close this
+                      transfer without checking it.
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!!busy}
+                        onClick={() =>
+                          run('Checking transfer…', async () => {
+                            const snapshot = await client.state();
+                            return () => resetAccess(snapshot);
+                          })
+                        }
+                      >
+                        Check again
+                      </Button>
+                      <Button
+                        size="sm"
+                        className="h-auto min-h-9 whitespace-normal py-2"
+                        disabled={
+                          !!busy ||
+                          mustRefresh ||
+                          !pending.canClose ||
+                          consent !== pending ||
+                          !client.closePending
+                        }
+                        onClick={closePending}
+                      >
+                        Close without checking result
+                      </Button>
+                    </div>
+                  </section>
                 )}
                 <fieldset
                   disabled={!!busy || !mayLink(state)}
@@ -989,7 +1097,7 @@ export function NotionPageDialog({
               </Button>
               <Button
                 disabled={
-                  !(linked ? mayCompare(state) : mayLink(state)) ||
+                  !(linked ? mayCompare(state) : canSubmit(state)) ||
                   (!!operation &&
                     ['running', 'ready', 'waiting'].includes(
                       operation.status

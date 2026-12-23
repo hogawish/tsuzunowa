@@ -140,6 +140,7 @@ const setup = (
     }),
     operation: vi.fn(),
     reconcile: vi.fn(),
+    closePending: vi.fn(),
   };
   const executeMutation = vi.fn().mockResolvedValue(connections);
   Object.assign(window, { colanode: { executeMutation } });
@@ -484,6 +485,98 @@ const reapproval = {
   binding: null,
   recentOperations: [{ ...result, id: 'hidden-id' }],
 };
+const pending = {
+  ...reapproval,
+  pendingTransfer: { id: 'opaque-token', status: 'uncertain', canClose: true },
+};
+async function openPending(canClose = true) {
+  const { api, unmount } = setup();
+  unmount();
+  api.state.mockResolvedValue({
+    ...pending,
+    pendingTransfer: { ...pending.pendingTransfer, canClose },
+  });
+  render(<NotionPageDialog api={api} page={page} onClose={vi.fn()} />);
+  await screen.findByText('Previous transfer unresolved');
+  return api;
+}
+const closeLabel = 'Close without checking result';
+it('closes only the blocking operation with explicit consent, then asks separately for source approval', async () => {
+  const api = await openPending();
+  expect(
+    screen.queryByText(/opaque-token|hidden-id|uncertain|Recent transfers/)
+  ).toBeNull();
+  select('Notion connection', 'c');
+  click(source);
+  click('Approve and compare');
+  click(closeLabel);
+  expect(api.link).not.toHaveBeenCalled();
+  expect(api.closePending).not.toHaveBeenCalled();
+  api.closePending.mockResolvedValue(reapproval);
+  fireEvent.click(screen.getByRole('checkbox'));
+  click(closeLabel);
+  await waitFor(() => expect(screen.queryByText(closeLabel)).toBeNull());
+  await screen.findByText('Approve the Notion source again');
+  expect(api.closePending.mock.calls).toEqual([
+    [{ operationId: 'opaque-token', confirmUnverified: true }],
+  ]);
+  expect(
+    (screen.getByLabelText('Notion connection') as HTMLSelectElement).value
+  ).toBe('');
+  expect(
+    (screen.getByLabelText('Notion page URL') as HTMLInputElement).value
+  ).toBe('');
+  expect(api.link).not.toHaveBeenCalled();
+  expect(api.apply).not.toHaveBeenCalled();
+  expect(api.reconcile).not.toHaveBeenCalled();
+  select('Notion connection', 'c');
+  click(source);
+  click('Approve and compare');
+  await screen.findByText(/Conflict/);
+  expect(api.link).toHaveBeenCalledTimes(1);
+});
+it('waits for the active lease and clears consent when the blocking operation changes', async () => {
+  const api = await openPending(false);
+  expect((screen.getByRole('checkbox') as HTMLInputElement).disabled).toBe(
+    true
+  );
+  click(closeLabel);
+  expect(api.closePending).not.toHaveBeenCalled();
+  api.state.mockResolvedValueOnce(pending);
+  click('Check again');
+  await waitFor(() =>
+    expect((screen.getByRole('checkbox') as HTMLInputElement).disabled).toBe(
+      false
+    )
+  );
+  fireEvent.click(screen.getByRole('checkbox'));
+  api.state.mockResolvedValueOnce({
+    ...pending,
+    pendingTransfer: { ...pending.pendingTransfer, id: 'next' },
+  });
+  click('Check again');
+  await waitFor(() => {
+    const control = screen.getByRole('checkbox') as HTMLInputElement;
+    expect(control.disabled).toBe(false);
+    expect(control.checked).toBe(false);
+  });
+  click(closeLabel);
+  expect(api.closePending).not.toHaveBeenCalled();
+});
+it('requires fresh state after losing the unverified close response', async () => {
+  const api = await openPending();
+  api.closePending.mockRejectedValueOnce(Error('opaque-token'));
+  fireEvent.click(screen.getByRole('checkbox'));
+  click(closeLabel);
+  await screen.findByText(/whether the transfer closed/);
+  expect(screen.queryByText(/opaque-token/)).toBeNull();
+  click(closeLabel);
+  expect(api.closePending).toHaveBeenCalledTimes(1);
+  api.state.mockResolvedValueOnce(reapproval);
+  click('Check again');
+  await waitFor(() => expect(screen.queryByText(closeLabel)).toBeNull());
+  expect(api.link).not.toHaveBeenCalled();
+});
 it('requires explicit source approval and never selects the previous source automatically', async () => {
   const { api, unmount } = setup();
   unmount();
