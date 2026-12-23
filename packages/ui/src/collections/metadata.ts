@@ -1,13 +1,29 @@
 import { BasicIndex, createCollection } from '@tanstack/react-db';
+import { toast } from 'sonner';
 
 import { Metadata } from '@colanode/client/types';
 import { initialListSync } from '@colanode/ui/collections/initial-load';
+import { APPEARANCE_FONT_KEY } from '@colanode/ui/lib/themes';
 
 export const buildMetadataKey = (namespace: string, key: string) => {
   return `${namespace}.${key}`;
 };
 
 export const createMetadataCollection = () => {
+  // Dispatch immediately. The worker orders font saves with account logout.
+  const saveFont = async (namespace: string, value: string) => {
+    const result = await window.colanode.executeMutation({
+      type: 'metadata.update',
+      namespace,
+      key: APPEARANCE_FONT_KEY,
+      value,
+    });
+    if (!result.success || !result.output.success)
+      throw new Error('Could not save font.');
+  };
+  const reportFailure = () => {
+    toast.error('Could not save font.');
+  };
   return createCollection<Metadata, string>({
     getKey(item) {
       return buildMetadataKey(item.namespace, item.key);
@@ -35,6 +51,10 @@ export const createMetadataCollection = () => {
     },
     onInsert: async ({ transaction }) => {
       const metadata = transaction.mutations[0].modified;
+      if (metadata.key === APPEARANCE_FONT_KEY) {
+        void transaction.isPersisted.promise.catch(reportFailure);
+        return saveFont(metadata.namespace, metadata.value);
+      }
       return await window.colanode.executeMutation({
         type: 'metadata.update',
         namespace: metadata.namespace,
@@ -54,6 +74,10 @@ export const createMetadataCollection = () => {
             return;
           }
 
+          if (original.key === APPEARANCE_FONT_KEY) {
+            void transaction.isPersisted.promise.catch(reportFailure);
+            return saveFont(original.namespace, changes.value);
+          }
           return await window.colanode.executeMutation({
             type: 'metadata.update',
             namespace: original.namespace,

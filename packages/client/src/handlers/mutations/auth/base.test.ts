@@ -3,6 +3,8 @@ import { DatabaseSync, type SQLInputValue } from 'node:sqlite';
 import { Kysely, Migrator, SqliteDialect } from 'kysely';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { WorkspaceStatus, type LoginSuccessOutput } from '@colanode/core';
+
 import { AuthMutationHandlerBase } from './base';
 import { EmailLoginMutationHandler } from './email-login';
 import { EmailRegisterMutationHandler } from './email-register';
@@ -13,8 +15,6 @@ import type {
   AppDatabaseSchema,
   SelectWorkspace,
 } from '../../../databases/app/schema';
-import { AccountListQueryHandler } from '../../queries/accounts/accounts-list';
-import { WorkspaceListQueryHandler } from '../../queries/workspaces/workspace-list';
 import { eventBus } from '../../../lib/event-bus';
 import { mapWorkspace } from '../../../lib/mappers';
 import { MutationError } from '../../../mutations';
@@ -24,7 +24,9 @@ import { AppService } from '../../../services/app-service';
 import type { ServerService } from '../../../services/server-service';
 import type { WorkspaceService } from '../../../services/workspaces/workspace-service';
 import type { Account, Event, Workspace } from '../../../types';
-import { WorkspaceStatus, type LoginSuccessOutput } from '@colanode/core';
+import { AccountListQueryHandler } from '../../queries/accounts/accounts-list';
+import { WorkspaceListQueryHandler } from '../../queries/workspaces/workspace-list';
+import { MetadataUpdateMutationHandler } from '../apps/metadata-update';
 
 class TestHandler extends AuthMutationHandlerBase {
   public capture() {
@@ -187,6 +189,52 @@ async function fixture() {
 }
 
 describe('signing in again on an account this device already holds', () => {
+  it('orders font writes with logout and rejects a stale choice after account replacement', async () => {
+    const f = await fixture();
+    await f.handler.run(login(), f.primary);
+    const handler = new MetadataUpdateMutationHandler(f.app);
+    const id = 'account-1';
+    const save = (value: string) =>
+      handler.handleMutation({
+        type: 'metadata.update',
+        namespace: id,
+        key: 'theme.font',
+        value,
+      });
+    const read = async () =>
+      (
+        await f.database
+          .selectFrom('metadata')
+          .select('value')
+          .where('namespace', '=', id)
+          .where('key', '=', 'theme.font')
+          .executeTakeFirst()
+      )?.value;
+    const first = save('first');
+    const second = save('second');
+    await Promise.all([first, second]);
+    expect(await read()).toBe('second');
+    const pending = save('pending');
+    const logout = f.app.getAccount(id)!.logout();
+    const queued = save('queued');
+    expect((await pending).success).toBe(true);
+    await logout;
+    expect((await queued).success).toBe(false);
+    expect((await save('deleted')).success).toBe(false);
+    expect(await read()).toBeUndefined();
+    await f.handler.run(login('next'), f.primary);
+    const gate = deferred();
+    const held = f.app.accountSessions.run(id, () => gate.promise);
+    const replacement = f.handler.run(login('replacement'), f.primary);
+    const stale = save('stale');
+    gate.resolve();
+    await held;
+    await replacement;
+    expect((await stale).success).toBe(false);
+    expect((await save('fresh')).success).toBe(true);
+    expect(await read()).toBe('fresh');
+  });
+
   it('reuses the account row after the last workspace is removed', async () => {
     const f = await fixture();
     await f.handler.run(login('old-token'), f.primary);
