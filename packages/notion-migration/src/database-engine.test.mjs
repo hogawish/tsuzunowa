@@ -347,6 +347,7 @@ test('sorts and columns this converter cannot keep do not hold a view back', () 
   assert(result.details.every(({ approximate }) => approximate === true));
 });
 
+<<<<<<< HEAD
 const emptyText = { id: 'f1', name: 'Stage', type: 'text', index: 'a0' };
 
 test('an empty text column takes the type and options Notion gives it', () => {
@@ -415,4 +416,86 @@ test('a board grouped by a person keeps its columns', () => {
   const without = grouped(boardFields);
   assert.equal(without.settings.layout, 'table');
   assert.ok(without.details.some(({ code }) => code === 'view-group'));
+=======
+// Notion's builder lets an OR mix fields and operators freely. A saved view
+// here holds one level of grouping, so an OR whose every branch converts is
+// kept as that group rather than thrown away.
+const doneProperties = {
+  ...boardProperties,
+  done: { id: 'done', name: 'Done', type: 'checkbox' },
+};
+const doneFields = {
+  ...boardFields,
+  done: { id: 'done-field', name: 'Done', type: 'boolean' },
+};
+const doneIs = { property: 'done', checkbox: { equals: true } };
+const stageEmpty = { property: 'stage', select: { is_empty: true } };
+
+test('an OR whose every branch converts is kept as an OR group', () => {
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'board-4',
+      type: 'board',
+      name: 'Board',
+      filter: { and: [{ or: [stageIs, doneIs] }] },
+      configuration: { group_by: { property_id: 'stage' } },
+    },
+    doneProperties,
+    doneFields
+  );
+  const filters = Object.values(result.settings?.filters ?? {});
+  assert.equal(filters.length, 1);
+  const group = filters[0];
+  assert.equal(group?.type, 'group');
+  assert.equal(group?.operator, 'or');
+  assert.deepEqual(
+    group?.filters.map(({ fieldId, operator }) => [fieldId, operator]),
+    [
+      ['stage-field', 'is_in'],
+      ['done-field', 'is_true'],
+    ]
+  );
+  // Every condition is carried, so nothing is reported as dropped.
+  assert(!result.details.some(({ code }) => code === 'view-filter'));
+});
+
+test('an OR group and its branches each carry an id of their own', () => {
+  const source = {
+    id: 'board-5',
+    type: 'board',
+    name: 'Board',
+    filter: { and: [{ or: [stageIs, stageEmpty] }] },
+    configuration: { group_by: { property_id: 'stage' } },
+  };
+  const result = convertExistingView('db-1', source, doneProperties, doneFields);
+  const [id, group] = Object.entries(result.settings?.filters ?? {})[0] ?? [];
+  assert.equal(group?.id, id);
+  // Both branches read the same field, so positional ids keep them apart.
+  const ids = group?.filters.map(({ id: branch }) => branch) ?? [];
+  assert.equal(new Set([...ids, id]).size, 3);
+  assert.deepEqual(
+    result,
+    convertExistingView('db-1', source, doneProperties, doneFields)
+  );
+});
+
+test('an OR of one branch is kept, not dropped as unreadable', () => {
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'board-6',
+      type: 'board',
+      name: 'Board',
+      filter: { and: [{ or: [doneIs] }] },
+      configuration: { group_by: { property_id: 'stage' } },
+    },
+    doneProperties,
+    doneFields
+  );
+  const filters = Object.values(result.settings?.filters ?? {});
+  assert.equal(filters.length, 1);
+  assert.equal(filters[0]?.operator, 'or');
+  assert.equal(filters[0]?.filters?.[0]?.fieldId, 'done-field');
+>>>>>>> origin/main
 });

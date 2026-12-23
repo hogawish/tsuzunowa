@@ -240,28 +240,35 @@ export function createDatabaseConverter(generateNKeysBetween) {
         const options = item.or.map((child) => filterCondition(child, fields));
         const first = options[0];
         if (
-          !options.length ||
-          first?.operator !== 'is_in' ||
-          !options.every(
+          options.length &&
+          first?.operator === 'is_in' &&
+          options.every(
             (option) =>
               option?.operator === 'is_in' && option.fieldId === first.fieldId
           )
-        ) {
-          // Each branch of an OR widens the view, so keeping only the branches
-          // that convert would narrow it. The group goes as a whole.
-          note(
-            'view-filter',
-            'OR expression across unsupported conditions',
-            true
-          );
-          return [];
-        }
-        return [
-          {
-            ...first,
-            value: [...new Set(options.flatMap(({ value }) => value))],
-          },
-        ];
+        )
+          // Several options of one field read as a single condition, which is
+          // what a person editing the view here would have written.
+          return [
+            {
+              ...first,
+              value: [...new Set(options.flatMap(({ value }) => value))],
+            },
+          ];
+        // Anything else is a group of its own. A saved view here holds one
+        // level of grouping, so an OR whose every branch converts is kept as
+        // that group, whatever fields and operators the branches use.
+        if (options.length && options.every(Boolean))
+          return [{ type: 'group', operator: 'or', filters: options }];
+        // A branch that did not convert cannot simply be left out: every
+        // branch of an OR widens the view, so a group missing one hides
+        // records the Notion view showed. The group goes as a whole.
+        note(
+          'view-filter',
+          'OR expression across unsupported conditions',
+          true
+        );
+        return [];
       }
       const condition = filterCondition(item, fields);
       if (!condition) {
@@ -280,6 +287,17 @@ export function createDatabaseConverter(generateNKeysBetween) {
     const used = new Set();
     return orderedObject(
       flat.map((rule, index) => {
+        // A group has no field of its own, and two conditions on one field
+        // would collide, so either takes an id derived from its position.
+        if (rule.type === 'group')
+          return {
+            ...rule,
+            id: makeId('vf', index),
+            filters: rule.filters.map((child, branch) => ({
+              ...child,
+              id: makeId('vf', index, branch),
+            })),
+          };
         const id = used.has(rule.fieldId) ? makeId('vf', index) : rule.fieldId;
         used.add(rule.fieldId);
         return { ...rule, id };

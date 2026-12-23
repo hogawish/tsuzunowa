@@ -88,6 +88,9 @@ export const databaseViewAttributesSchema = z.object({
   manualRowOrder: z.array(z.string()).readonly().optional(),
   // Imported views can show an exact selection of source records.
   recordIds: z.array(z.string()).readonly().optional(),
+  // Whether that selection narrows the view. Only an explicit false turns it
+  // off, and the selection itself is kept so it can be turned on again.
+  recordIdsEnabled: z.boolean().optional(),
   // Marks a view that exists only to render an embedded block on a page.
   // The database does not own it as one of its own tabs: the block on the
   // page is the only way in, so it is left out of the tab row and of the

@@ -1,6 +1,9 @@
 import { Plus } from 'lucide-react';
 
-import { SpecialId } from '@colanode/core';
+import {
+  SpecialId,
+  type DatabaseViewGroupFilterAttributes,
+} from '@colanode/core';
 import { ViewBooleanFieldFilter } from '@colanode/ui/components/databases/search/view-boolean-field-filter';
 import { ViewCollaboratorFieldFilter } from '@colanode/ui/components/databases/search/view-collaborator-field-filter';
 import { ViewCreatedAtFieldFilter } from '@colanode/ui/components/databases/search/view-created-at-field-fitler';
@@ -18,8 +21,10 @@ import { ViewTextFieldFilter } from '@colanode/ui/components/databases/search/vi
 import { ViewUpdatedAtFieldFilter } from '@colanode/ui/components/databases/search/view-updated-at-field-filter';
 import { ViewUpdatedByFieldFilter } from '@colanode/ui/components/databases/search/view-updated-by-field-filter';
 import { ViewUrlFieldFilter } from '@colanode/ui/components/databases/search/view-url-field-filter';
+import { Button } from '@colanode/ui/components/ui/button';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
+import { useViewFilter } from '@colanode/ui/hooks/use-view-filter';
 
 export const ViewFilters = () => {
   const database = useDatabase();
@@ -30,7 +35,7 @@ export const ViewFilters = () => {
       {view.filters &&
         view.filters.map((filter) => {
           if (filter.type === 'group') {
-            return null;
+            return <ViewGroupFilter key={filter.id} filter={filter} />;
           }
 
           if (filter.fieldId === SpecialId.Name) {
@@ -181,5 +186,67 @@ export const ViewFilters = () => {
         </button>
       </ViewFilterAddPopover>
     </div>
+  );
+};
+
+const ViewGroupFilter = ({
+  filter,
+}: {
+  filter: DatabaseViewGroupFilterAttributes;
+}) => {
+  const database = useDatabase();
+  const view = useDatabaseView();
+  const { removeFilter } = useViewFilter({
+    viewId: view.id,
+    filterId: filter.id,
+  });
+  const operator = filter.operator.toUpperCase();
+  return (
+    <details className="rounded border border-dashed p-2 text-sm">
+      <summary className="cursor-pointer">
+        {operator} filter group ({filter.filters.length} conditions)
+      </summary>
+      <p className="text-muted-foreground">
+        {filter.operator === 'or'
+          ? 'Match any condition'
+          : 'Match all conditions'}
+      </p>
+      <ul className="space-y-1 py-2">
+        {filter.filters.map((child) => {
+          const field = database.fields.find((f) => f.id === child.fieldId);
+          const name =
+            child.fieldId === SpecialId.Name
+              ? (database.nameField?.name ?? 'Name')
+              : (field?.name ?? `Unavailable field (${child.fieldId})`);
+          const label = (value: string) =>
+            field?.type === 'select' || field?.type === 'multi_select'
+              ? (field.options?.[value]?.name ?? value)
+              : value;
+          const value = Array.isArray(child.value)
+            ? child.value.map(label).join(', ')
+            : child.value == null
+              ? ''
+              : typeof child.value === 'string'
+                ? label(child.value)
+                : String(child.value);
+          return (
+            <li key={child.id}>
+              {name}: {child.operator.replaceAll('_', ' ')}
+              {value && ` · ${value}`}
+            </li>
+          );
+        })}
+      </ul>
+      {database.canEdit && !database.isLocked && !database.shared && (
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={removeFilter}
+        >
+          Remove {operator} filter group
+        </Button>
+      )}
+    </details>
   );
 };
