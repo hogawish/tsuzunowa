@@ -883,22 +883,6 @@ async function main() {
         !wantsHarvest || token,
         'Set NOTION_TOKEN to a Notion integration that can read the exported pages, or plan without --harvest.'
       );
-      commit(db, () => {
-        if (!pendingHarvestPlan) {
-          putMeta(db, 'binding', options);
-          if (wantsHarvest) putMeta(db, 'pendingHarvestPlan', true);
-        }
-        // Record both the hold and unknown counts before planning. If the
-        // run is interrupted, either format of reader still rejects writes.
-        if (useReuse) {
-          putMeta(db, 'unverifiedZipPlan', true);
-          putMeta(db, 'unverifiedChecks', {
-            format: 1,
-            sourceHash: null,
-            parts: null,
-          } satisfies SkippedZipChecks);
-        }
-      });
       let split: SplitExport[] = [];
       const result = await openArchive(
         archiveSource,
@@ -910,6 +894,23 @@ async function main() {
               split.every(({ sources }) => sources.length === 1),
             'This unfinished plan was started by an earlier version that reads the bundles of one export separately. Plan again in a new empty output directory.'
           );
+          // Invalid envelopes must not pin their hashes or leave harvest/
+          // preview holds. Once the archive is accepted, persist both before
+          // building the first plan so interruption remains resumable.
+          commit(db, () => {
+            if (!pendingHarvestPlan) {
+              putMeta(db, 'binding', options);
+              if (wantsHarvest) putMeta(db, 'pendingHarvestPlan', true);
+            }
+            if (useReuse) {
+              putMeta(db, 'unverifiedZipPlan', true);
+              putMeta(db, 'unverifiedChecks', {
+                format: 1,
+                sourceHash: null,
+                parts: null,
+              } satisfies SkippedZipChecks);
+            }
+          });
           const plan = async (
             parents: typeof notionParents,
             rows: typeof notionRows

@@ -1043,6 +1043,62 @@ test('part preflight bounds ignored directory entries and shares its budget acro
 });
 
 test(
+  'invalid archive layouts do not pin planning inputs or leave preview/harvest holds',
+  { timeout: 180_000 },
+  async (t) => {
+    const { root, save, configure, cli } = await command(t);
+    const gap = zipped({ 'x.zip': bundle([1]), 'y.zip': bundle([3]) });
+    const duplicate = zipped({
+      'x.zip': bundle([1]),
+      'y.zip': bundle([1], EXPORT, [{ 'extra.txt': 'different bytes' }]),
+    });
+    for (const [name, bad, flags] of [
+      ['harvest-gap', gap, ['--harvest']],
+      ['harvest-duplicate', duplicate, ['--harvest']],
+      ['preview-gap', gap, ['--reuse-zip-checks']],
+    ] as const) {
+      await t.test(name, async () => {
+        const zip = await save(name + '.zip', bad);
+        const config = await configure(name, { zip });
+        await assert.rejects(
+          cli(['plan', config, ...flags]),
+          /missing part 2|present twice/
+        );
+        await withCheckpoint(join(root, name), async (db) => {
+          for (const key of [
+            'binding',
+            'destination',
+            'pendingHarvestPlan',
+            'unverifiedZipPlan',
+            'unverifiedChecks',
+          ])
+            assert.equal(
+              meta(db, key),
+              undefined,
+              key + ' must not be committed for an invalid archive'
+            );
+          assert.equal(
+            db.prepare('SELECT count(*) AS n FROM nodes').get()!.n,
+            0
+          );
+        });
+        // Fix the bytes at the same source path and keep the same output.
+        await writeFile(zip, bundle([1, 2, 3, 4]));
+        const plan = await cli([
+          'plan',
+          config,
+          ...(name.startsWith('harvest') ? ['--harvest'] : []),
+        ]);
+        assert.equal(plan.records, 1);
+        assert.equal(plan.attachments, 3);
+        assert.equal((await cli(['apply', config])).phase, 'applied');
+        assert.equal((await cli(['apply', config])).operations, 0);
+      });
+    }
+  }
+);
+
+test(
   'ordinary ZIP verification stays complete; intentionally missing parts stay incomplete',
   { timeout: 120_000 },
   async (t) => {
