@@ -192,7 +192,7 @@ const BoardColumnCards = ({
         >
           Could not load cards.
         </p>
-      ) : !query.isReady ? (
+      ) : !query.isReady || query.isAwaitingRows ? (
         <p
           role="status"
           data-export-file-loading

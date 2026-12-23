@@ -36,6 +36,7 @@ import {
   CanCreateNodeContext,
   CanUpdateAttributesContext,
   CanDeleteNodeContext,
+  DatabaseAheadNode,
   NodeCatchUpOutput,
   NodeCatchUpRequest,
   nodeCatchUpPageSize,
@@ -48,6 +49,13 @@ import { decodeState, encodeState, YDoc } from '@colanode/crdt';
 const UPDATE_RETRIES_LIMIT = 20;
 const MAX_CREATE_BATCH = 16;
 const MAX_CREATE_BATCH_BYTES = 256 * 1024;
+
+// A whole node arrives at its current revision rather than at its first, so
+// it also says when it was last changed.
+type ServerNodeCreation = SyncNodeUpdateData & {
+  updatedAt?: string | null;
+  updatedBy?: string | null;
+};
 
 type CreatedServerNode = {
   createdNode: SelectNode;
@@ -1011,6 +1019,77 @@ export class NodeService {
     }
   }
 
+  /**
+   * Add whole nodes the stream has not reached yet. Each comes with the
+   * revision it stands at, so the stream passes over the updates it already
+   * includes and goes on from there.
+   *
+   * A node held here is left alone, even an older one: it may carry unsent
+   * edits, and the stream brings it up to date in order. So is one deleted
+   * here.
+   */
+  public async createNodesAhead(
+    nodes: DatabaseAheadNode[],
+    canContinue: () => boolean
+  ): Promise<void> {
+    if (nodes.length === 0) return;
+    const ids = nodes.map((node) => node.id);
+    const held = await this.workspace.database
+      .selectFrom('nodes')
+      .select('id')
+      .where('id', 'in', ids)
+      .execute();
+    const deleted = await this.workspace.database
+      .selectFrom('tombstones')
+      .select('id')
+      .where('id', 'in', ids)
+      .execute();
+    const known = new Set([...held, ...deleted].map((row) => row.id));
+    const creations = nodes
+      .filter((node) => !known.has(node.id))
+      .map(
+        (node): ServerNodeCreation => ({
+          id: node.id,
+          nodeId: node.id,
+          rootId: node.rootId,
+          workspaceId: this.workspace.workspaceId,
+          revision: node.revision,
+          hasDocument: node.hasDocument,
+          data: node.state,
+          createdAt: node.createdAt,
+          createdBy: node.createdBy,
+          updatedAt: node.updatedAt,
+          updatedBy: node.updatedBy,
+          mergedUpdates: null,
+        })
+      );
+
+    for (let index = 0; index < creations.length; ) {
+      if (!canContinue()) return;
+      const created = await this.trySyncServerNodeCreateBatch(
+        creations.slice(index),
+        canContinue
+      );
+      if (created > 0) {
+        index += created;
+        continue;
+      }
+      const creation = creations[index]!;
+      try {
+        const gone = await this.workspace.database
+          .selectFrom('tombstones')
+          .select('id')
+          .where('id', '=', creation.nodeId)
+          .executeTakeFirst();
+        // One that has arrived meanwhile fails on its ID and stays as it is.
+        if (!gone && canContinue()) await this.tryCreateServerNode(creation);
+      } catch (error) {
+        debug(`Could not create node ${creation.nodeId} ahead: ${error}`);
+      }
+      index++;
+    }
+  }
+
   public async syncServerNodeUpdate(update: SyncNodeUpdateData) {
     let lastError: unknown;
     for (let count = 0; count < UPDATE_RETRIES_LIMIT; count++) {
@@ -1049,7 +1128,7 @@ export class NodeService {
   }
 
   private async tryCreateServerNode(
-    update: SyncNodeUpdateData
+    update: ServerNodeCreation
   ): Promise<boolean> {
     const ydoc = new YDoc(update.data);
     const attributes = ydoc.getObject<NodeAttributes>();
@@ -1073,10 +1152,10 @@ export class NodeService {
    * retry the first item, preserving progress through a failing batch.
    */
   public async trySyncServerNodeCreateBatch(
-    updates: SyncNodeUpdateData[],
+    updates: ServerNodeCreation[],
     canContinue: () => boolean
   ): Promise<number> {
-    const candidates: SyncNodeUpdateData[] = [];
+    const candidates: ServerNodeCreation[] = [];
     const ids = new Set<string>();
     let bytes = 0;
     for (const update of updates.slice(0, MAX_CREATE_BATCH)) {
@@ -1160,7 +1239,7 @@ export class NodeService {
 
   private async writeServerNodeCreation(
     trx: Transaction<WorkspaceDatabaseSchema>,
-    update: SyncNodeUpdateData,
+    update: ServerNodeCreation,
     ydoc: YDoc,
     attributes: NodeAttributes
   ): Promise<CreatedServerNode> {
@@ -1185,6 +1264,8 @@ export class NodeService {
         attributes: JSON.stringify(attributes),
         created_at: update.createdAt,
         created_by: update.createdBy,
+        updated_at: update.updatedAt,
+        updated_by: update.updatedBy,
         local_revision: '0',
         server_revision: update.revision,
         has_document:

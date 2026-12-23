@@ -43,6 +43,10 @@ const state = vi.hoisted(() => ({
 vi.mock('@colanode/ui/hooks/use-metadata', () => ({
   useMetadata: () => [undefined, vi.fn()],
 }));
+// Only asks the worker for rows, which this board already has.
+vi.mock('@colanode/ui/components/databases/database-ahead', () => ({
+  DatabaseAhead: () => null,
+}));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({
     userId: 'member',

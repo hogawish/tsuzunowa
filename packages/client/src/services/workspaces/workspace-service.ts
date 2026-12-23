@@ -11,6 +11,7 @@ import { mapMetadata } from '@colanode/client/lib/mappers';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
 import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
 import { CollaborationService } from '@colanode/client/services/workspaces/collaboration-service';
+import { DatabaseAheadService } from '@colanode/client/services/workspaces/database-ahead-service';
 import { DocumentService } from '@colanode/client/services/workspaces/document-service';
 import { FileService } from '@colanode/client/services/workspaces/file-service';
 import { MutationService } from '@colanode/client/services/workspaces/mutation-service';
@@ -39,6 +40,7 @@ export class WorkspaceService {
   public readonly users: UserService;
   public readonly collaborations: CollaborationService;
   public readonly synchronizer: SyncService;
+  public readonly databaseAhead: DatabaseAheadService;
   public readonly radar: RadarService;
   public readonly nodeCounters: NodeCountersService;
   public readonly readOnDemand: boolean;
@@ -71,6 +73,7 @@ export class WorkspaceService {
     this.users = new UserService(this);
     this.collaborations = new CollaborationService(this);
     this.synchronizer = new SyncService(this);
+    this.databaseAhead = new DatabaseAheadService(this);
     this.radar = new RadarService(this);
     this.nodeCounters = new NodeCountersService(this);
 

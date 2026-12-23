@@ -51,7 +51,7 @@ export const GalleryView = ({
           Could not load records.
         </p>
       ) : null}
-      {!query.isError && !query.isReady ? (
+      {!query.isError && (!query.isReady || query.isAwaitingRows) ? (
         <p role="status" data-export-file-loading className="p-4">
           Loading records…
         </p>

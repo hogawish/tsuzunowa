@@ -14,7 +14,7 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useDatabaseViews } from '@colanode/ui/contexts/database-views';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { useMetadata } from '@colanode/ui/hooks/use-metadata';
+import { useDatabaseSyncing } from '@colanode/ui/hooks/use-database-syncing';
 import {
   orderWithin,
   useOrderedRecordsQuery,
@@ -72,7 +72,10 @@ const TableReadingBar = ({
       {busy
         ? `${loaded} rows · Reading…`
         : syncing
-          ? `${loaded} rows · Syncing workspace…`
+          ? // Not a total: more can still be on the way.
+            loaded > 0
+            ? `${loaded} rows so far · Syncing workspace…`
+            : 'Syncing workspace…'
           : !hasNextPage
             ? `End of table · ${loaded} rows`
             : savedOrder
@@ -234,6 +237,7 @@ const SelectableTableBody = ({
     isFetchingNextPage,
     isReady,
     isError,
+    isAwaitingRows,
   } = query;
   const records = data;
   const view = useDatabaseView();
@@ -249,15 +253,7 @@ const SelectableTableBody = ({
           savedOrder || rowsPerPage
         )
       : 0;
-  const { userId } = useWorkspace();
-  const database = useDatabase();
-  const [rootCaughtUp] = useMetadata<boolean>(
-    'sync.root',
-    database.rootId && !database.shared
-      ? `${userId}.${database.rootId}`
-      : undefined
-  );
-  const syncing = !database.shared && rootCaughtUp === false;
+  const syncing = useDatabaseSyncing();
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [request, setRequest] = useState<{
     action: 'edit' | 'delete';
@@ -412,7 +408,7 @@ const SelectableTableBody = ({
               >
                 Could not load records.
               </p>
-            ) : !isReady || isFetchingNextPage ? (
+            ) : !isReady || isFetchingNextPage || isAwaitingRows ? (
               <p
                 role="status"
                 data-export-file-loading

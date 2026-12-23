@@ -3,6 +3,7 @@ import { CircleDashed } from 'lucide-react';
 import { DatabaseViewFilterAttributes, FieldAttributes } from '@colanode/core';
 import { CalendarViewNoValueList } from '@colanode/ui/components/databases/calendars/calendar-view-no-value-list';
 import { DatabaseExportStatus } from '@colanode/ui/components/databases/database-export-status';
+import { RecordCount } from '@colanode/ui/components/databases/record-count';
 import {
   Dialog,
   DialogTrigger,
@@ -55,14 +56,17 @@ export const CalendarViewNoValueCount = ({
         >
           <CircleDashed className="size-4" />
           <p>No {field.name}</p>
-          <p>({noValueCount.toLocaleString()})</p>
+          <p>
+            (<RecordCount count={noValueCount} />)
+          </p>
         </div>
       </DialogTrigger>
       <DialogContent className="w-128 min-w-128 min-h-40 overflow-hidden p-4">
         <DialogHeader>
           <DialogTitle>{view.name}</DialogTitle>
           <DialogDescription>
-            Record with no {field.name} value ({noValueCount.toLocaleString()})
+            Record with no {field.name} value (
+            <RecordCount count={noValueCount} />)
           </DialogDescription>
         </DialogHeader>
         <ScrollArea className="h-96">

@@ -7,6 +7,7 @@ const state = vi.hoisted(() => ({
   data: [],
   isReady: false,
   isError: false,
+  isAwaitingRows: false,
   hasNextPage: false,
   isFetchingNextPage: false,
   fetchNextPage: vi.fn(),
@@ -69,6 +70,17 @@ it('shows loading, failure and a confirmed empty result separately', () => {
   view.rerender(<TableViewBody />);
   expect(screen.getByText('No records')).toBeVisible();
   expect(screen.queryByRole('status')).toBeNull();
+});
+
+it('does not call a table empty while its rows are still on the way', () => {
+  state.isReady = true;
+  state.isAwaitingRows = true;
+  const view = render(<TableViewBody />);
+  expect(screen.getByRole('status')).toHaveTextContent('Loading records');
+  expect(screen.queryByText('No records')).toBeNull();
+  state.isAwaitingRows = false;
+  view.rerender(<TableViewBody />);
+  expect(screen.getByText('No records')).toBeVisible();
 });
 
 it('waits for both manual-order queries and shows a failure from either query', () => {
