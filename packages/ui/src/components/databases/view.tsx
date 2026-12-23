@@ -15,6 +15,7 @@ import {
   DatabaseViewSortAttributes,
   SpecialId,
   generateId,
+  getDatabaseViewLayout,
   IdType,
 } from '@colanode/core';
 import { BoardView } from '@colanode/ui/components/databases/boards/board-view';
@@ -23,6 +24,7 @@ import { CanvasView } from '@colanode/ui/components/databases/canvas/canvas-view
 import { GalleryView } from '@colanode/ui/components/databases/galleries/gallery-view';
 import { ListView } from '@colanode/ui/components/databases/list-view';
 import { TableView } from '@colanode/ui/components/databases/tables/table-view';
+import { TimelineView } from '@colanode/ui/components/databases/timelines/timeline-view';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { DatabaseViewContext } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -42,6 +44,7 @@ export const View = ({ view }: ViewProps) => {
   const workspace = useWorkspace();
   const database = useDatabase();
   const navigate = useNavigate();
+  const layout = getDatabaseViewLayout(view);
 
   const fields: ViewField[] = database.fields
     .map((field) => {
@@ -49,7 +52,7 @@ export const View = ({ view }: ViewProps) => {
 
       return {
         field,
-        display: viewField?.display ?? getDefaultViewFieldDisplay(view.layout),
+        display: viewField?.display ?? getDefaultViewFieldDisplay(layout),
         index: viewField?.index ?? field.index,
         width: viewField?.width ?? getDefaultFieldWidth(field.type),
       };
@@ -77,7 +80,7 @@ export const View = ({ view }: ViewProps) => {
         id: view.id,
         name: view.name,
         avatar: view.avatar,
-        layout: view.layout,
+        layout,
         fields,
         filters,
         keyword,
@@ -85,7 +88,7 @@ export const View = ({ view }: ViewProps) => {
         sorts,
         groupBy: view.groupBy,
         boardCardOrder: view.boardCardOrder,
-        manualSort: view.layout === 'table' && view.manualSort,
+        manualSort: layout === 'table' && view.manualSort,
         manualRowOrder: view.manualRowOrder,
         // Every row and count query reads this one value, so a selection that
         // is turned off is off in all layouts alike.
@@ -272,13 +275,14 @@ export const View = ({ view }: ViewProps) => {
       }}
     >
       <div className="w-full h-full group/database">
-        {match(view.layout)
+        {match(layout)
           .with('canvas', () => <CanvasView viewNode={view} />)
           .with('table', () => <TableView />)
           .with('board', () => <BoardView />)
           .with('calendar', () => <CalendarView />)
           .with('gallery', () => <GalleryView viewNode={view} />)
           .with('list', () => <ListView />)
+          .with('timeline', () => <TimelineView viewNode={view} />)
           .exhaustive()}
       </div>
     </DatabaseViewContext.Provider>

@@ -1,6 +1,14 @@
 import { useForm } from '@tanstack/react-form';
 import { useMutation } from '@tanstack/react-query';
-import { Calendar, Columns, Table, Network, Images, List } from 'lucide-react';
+import {
+  Calendar,
+  ChartGantt,
+  Columns,
+  Table,
+  Network,
+  Images,
+  List,
+} from 'lucide-react';
 import { FC } from 'react';
 import { toast } from 'sonner';
 import { z } from 'zod/v4';
@@ -8,6 +16,7 @@ import { z } from 'zod/v4';
 import { LocalDatabaseViewNode } from '@colanode/client/types';
 import {
   compareString,
+  type DatabaseViewLayout,
   generateFractionalIndex,
   generateId,
   IdType,
@@ -35,7 +44,15 @@ import { cn } from '@colanode/ui/lib/utils';
 
 const formSchema = z.object({
   name: z.string(),
-  type: z.enum(['table', 'board', 'calendar', 'canvas', 'gallery', 'list']),
+  type: z.enum([
+    'table',
+    'board',
+    'calendar',
+    'canvas',
+    'gallery',
+    'list',
+    'timeline',
+  ]),
 });
 
 type ViewCreateFormValues = z.infer<typeof formSchema>;
@@ -48,7 +65,7 @@ const defaultValues: ViewCreateFormValues = {
 interface ViewTypeOption {
   name: string;
   icon: FC;
-  type: 'table' | 'board' | 'calendar' | 'canvas' | 'gallery' | 'list';
+  type: DatabaseViewLayout;
 }
 
 const viewTypes: ViewTypeOption[] = [
@@ -70,6 +87,7 @@ const viewTypes: ViewTypeOption[] = [
     icon: Calendar,
     type: 'calendar',
   },
+  { name: 'Timeline', icon: ChartGantt, type: 'timeline' },
 ];
 
 interface ViewCreateDialogProps {
@@ -123,7 +141,10 @@ export const ViewCreateDialog = ({
         type: 'database_view',
         name: name,
         parentId: database.id,
-        layout: type.type,
+        // A timeline is stored on a table; the attribute's comment says why.
+        ...(type.type === 'timeline'
+          ? { layout: 'table' as const, timeline: {} }
+          : { layout: type.type }),
         index: generateFractionalIndex(maxIndex, null),
         rootId: database.id,
         createdAt: new Date().toISOString(),
