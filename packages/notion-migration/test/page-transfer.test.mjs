@@ -84,6 +84,17 @@ test('empty and oversized comparisons have honest scores', () => {
   assert.equal(large.comparison.page.similarity, null);
   assert.equal(large.comparison.page.truncated, true);
 });
+test('Unicode similarity uses code points consistently for emoji and Japanese', () => {
+  for (const text of ['💡', 'A💡B', 'A💡日本語B', '日本語', '']) {
+    const f = fixture([block('l', text)], [remote(rid, text)]);
+    assert.equal(f.comparison.page.similarity, 100);
+    assert.equal(f.comparison.page.commonCharacters, Array.from(text).length);
+    assert.equal(f.comparison.page.localCharacters, Array.from(text).length);
+    assert.equal(f.comparison.page.notionCharacters, Array.from(text).length);
+  }
+  const changed = fixture([block('l', '💡A')], [remote(rid, '💡B')]);
+  assert.equal(changed.comparison.page.similarity, 50);
+});
 test('unknown objects remain visible and cannot be copied', () => {
   const f = fixture([block('image', '', 'local', 'file')]);
   assert.equal(f.comparison.page.rows[0].local.kind, 'file');

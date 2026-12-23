@@ -376,7 +376,7 @@ export function classifyPagePair(local, notion, baseline) {
       ? 'local-change'
       : nc
         ? 'notion-change'
-        : 'accepted-difference';
+        : 'unchanged-difference';
 }
 
 export function localInline(runs) {
@@ -625,7 +625,7 @@ export function comparePageSides(local, notion, baseline) {
             ? 'local-change'
             : nh !== baseline.notion
               ? 'notion-change'
-              : 'accepted-difference';
+              : 'unchanged-difference';
   const presentation = (rows) =>
     rows.map((r) => [
       r.kind,
@@ -636,6 +636,8 @@ export function comparePageSides(local, notion, baseline) {
       r.supported,
       r.runs.map(({ text, ...style }) => style),
     ]);
+  const localCharacters = Array.from(localText).length,
+    notionCharacters = Array.from(notionText).length;
   return {
     localText,
     notionText,
@@ -643,14 +645,14 @@ export function comparePageSides(local, notion, baseline) {
     similarity:
       common === null
         ? null
-        : localText.length + notionText.length === 0
+        : localCharacters + notionCharacters === 0
           ? 100
           : Math.round(
-              (20000 * common) / (localText.length + notionText.length)
+              (20000 * common) / (localCharacters + notionCharacters)
             ) / 100,
     commonCharacters: common,
-    localCharacters: localText.length,
-    notionCharacters: notionText.length,
+    localCharacters,
+    notionCharacters,
     diff: segments,
     truncated: !chars || !differences,
     scope:

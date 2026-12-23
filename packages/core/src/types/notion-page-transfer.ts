@@ -5,6 +5,7 @@ export type NotionPagePairStatus =
   | 'unbased'
   | 'same'
   | 'accepted-difference'
+  | 'unchanged-difference'
   | 'local-change'
   | 'notion-change'
   | 'conflict'
@@ -110,6 +111,7 @@ export type NotionPageComparison = {
     truncated: boolean;
     scope: string;
     structureDifferent: boolean;
+    reference?: { kind: 'last-comparison'; at: string };
     rows: {
       local?: NotionPageDisplayRow;
       notion?: NotionPageDisplayRow;

@@ -91,6 +91,7 @@ type Step = {
   beforeIds?: string[];
   localBody?: RichTextContent;
   localRevision?: string | null;
+  desiredHash?: string;
 };
 export type PageIntent = {
   deadline: string;
@@ -373,6 +374,11 @@ async function snapshot(
     expiresAt: expires().toISOString(),
     page: comparePageSides(local.side, remote.side, link.baseline),
   };
+  if (link.baseline?.at)
+    comparison.page.reference = {
+      kind: 'last-comparison',
+      at: link.baseline.at,
+    };
   return {
     comparison,
     body: local.body,
@@ -382,20 +388,41 @@ async function snapshot(
 async function saveReview(
   link: NonNullable<Link>,
   data: PageReview,
-  kind: string
+  kind: string,
+  db = database
 ) {
-  await database
+  const serialized = json(data);
+  if (Buffer.byteLength(serialized) > 8 * 1024 * 1024)
+    throw failure('Review exceeds the size limit.');
+  await db
     .insertInto('notion_page_reviews')
     .values({
       id: data.preview?.id ?? data.comparison.id,
       link_id: link.id,
       actor_id: link.actor_id,
       kind,
-      data: json(data),
+      data: serialized,
       expires_at: new Date(
         data.preview?.expiresAt ?? data.comparison.expiresAt
       ),
     })
+    .execute();
+  await db
+    .deleteFrom('notion_page_reviews')
+    .where('link_id', '=', link.id)
+    .where('actor_id', '=', link.actor_id)
+    .where(
+      'id',
+      'not in',
+      db
+        .selectFrom('notion_page_reviews')
+        .select('id')
+        .where('link_id', '=', link.id)
+        .where('actor_id', '=', link.actor_id)
+        .orderBy('expires_at', 'desc')
+        .orderBy('id', 'desc')
+        .limit(8)
+    )
     .execute();
 }
 async function review(link: NonNullable<Link>, reviewId: string, kind: string) {
@@ -452,6 +479,15 @@ async function eraseApprovals(linkId: string) {
     .set({ secret: null })
     .where('link_id', '=', linkId)
     .execute();
+}
+function minimizeIntent(intent: PageIntent, terminal: boolean) {
+  for (const step of intent.steps)
+    if (terminal || step.state === 'completed') {
+      step.desiredHash ??= pageHash(step.localBody ?? step.body);
+      delete step.localBody;
+      delete step.beforeIds;
+      step.body = {};
+    }
 }
 
 export async function runNotionPageTransfer(
@@ -572,7 +608,36 @@ export async function runNotionPageTransfer(
         .where('enabled', '=', true)
         .forShare()
         .executeTakeFirst();
+      if (
+        (current.link?.id ?? null) !== (link?.id ?? null) ||
+        current.link?.version !== link?.version
+      )
+        throw failure('Page source approval changed.');
+      if (
+        current.link &&
+        (await trx
+          .selectFrom('notion_page_operations')
+          .select('id')
+          .where('link_id', '=', current.link.id)
+          .where('status', 'in', active)
+          .executeTakeFirst())
+      )
+        throw failure(
+          'Resolve the existing operation before changing the source.'
+        );
       if (c?.secret !== connection.secret) throw failure('Connection changed.');
+      const currentIdentity = await trx
+        .selectFrom('notion_connection_identities')
+        .selectAll()
+        .where('connection_id', '=', connection.id)
+        .where('secret_version', '=', secretVersion(connection.secret))
+        .forShare()
+        .executeTakeFirst();
+      if (
+        currentIdentity?.bot_id !== identity.bot_id ||
+        currentIdentity.external_workspace_id !== identity.external_workspace_id
+      )
+        throw failure('Connection identity changed.');
       const fields = {
         connection_id: connection.id,
         secret_version: secretVersion(connection.secret),
@@ -610,7 +675,22 @@ export async function runNotionPageTransfer(
   if (!link) throw failure('Link this page explicitly first.');
   if (request.action === 'compare') {
     const data = await snapshot(workspaceId, pageId, account, link);
-    await saveReview(link, data, 'comparison');
+    await database.transaction().execute(async (trx) => {
+      await authorized(workspaceId, pageId, account, link, true, trx);
+      await saveReview(link, data, 'comparison', trx);
+      await trx
+        .updateTable('notion_page_links')
+        .set({
+          baseline: json({
+            ...pageBaseline(data.comparison.local, data.comparison.notion),
+            kind: 'observed',
+            at: data.comparison.createdAt,
+          }),
+        })
+        .where('id', '=', link.id)
+        .where('version', '=', link.version)
+        .execute();
+    });
     return data.comparison;
   }
   if (request.action === 'pair' || request.action === 'baseline')
@@ -1039,6 +1119,10 @@ export async function executeNotionPageOperation(operationId: string) {
   ) => {
     intent.message = message;
     intent.retryAt = retryAt ? new Date(retryAt).toISOString() : null;
+    minimizeIntent(
+      intent,
+      ['completed', 'closed', 'conflict', 'blocked'].includes(status)
+    );
     return database
       .updateTable('notion_page_operations')
       .set({
@@ -1144,15 +1228,6 @@ export async function executeNotionPageOperation(operationId: string) {
           config.notionMigration.encryptionKey ?? '',
           link.workspace_id
         );
-        const guard = async () => {
-          await owns();
-          if (!(await validApproval(link, intent.approvalId)))
-            throw failure('Write approval expired.');
-        };
-        const reader = controlledNotionApi(token, approval.identity, guard);
-        const before = await sourcePage(reader, link.source_id);
-        if (before.side.fingerprint !== intent.expectedNotion)
-          throw failure('Source page changed after preview.');
         await database.transaction().execute(async (trx) => {
           await owns(trx);
           await trx
@@ -1193,15 +1268,29 @@ export async function executeNotionPageOperation(operationId: string) {
               })
             )
             .execute();
-          step.state = 'sending';
-          await trx
-            .updateTable('notion_page_operations')
-            .set({ data: json(intent) })
-            .where('id', '=', claim.id)
-            .where('generation', '=', claim.generation)
-            .where('status', '=', 'running')
-            .execute();
         });
+        const guard = async () => {
+          await owns();
+          if (!(await validApproval(link, intent.approvalId)))
+            throw failure('Write approval expired.');
+          const lease = await database
+            .updateTable('notion_page_source_leases')
+            .set({ expires_at: new Date(Date.now() + 90000) })
+            .where('source_id', '=', link.source_id)
+            .where('operation_id', '=', claim.id)
+            .where('generation', '=', claim.generation)
+            .where('expires_at', '>', new Date())
+            .returning('source_id')
+            .executeTakeFirst();
+          if (!lease) throw failure('Source operation lease changed.');
+        };
+        const reader = controlledNotionApi(token, approval.identity, guard);
+        const before = await sourcePage(reader, link.source_id);
+        if (before.side.fingerprint !== intent.expectedNotion)
+          throw failure('Source page changed after preview.');
+        await guard();
+        step.state = 'sending';
+        await save('running');
         const response = await controlledNotionPageWriter(
           token,
           approval.identity,
@@ -1231,26 +1320,7 @@ export async function executeNotionPageOperation(operationId: string) {
         await save('running');
       }
     }
-    const final = await snapshot(
-      link.workspace_id,
-      link.page_id,
-      intent.account,
-      link
-    );
     await owns();
-    await database.transaction().execute(async (trx) => {
-      await owns(trx);
-      await trx
-        .updateTable('notion_page_links')
-        .set({
-          baseline: json(
-            pageBaseline(final.comparison.local, final.comparison.notion)
-          ),
-        })
-        .where('id', '=', link.id)
-        .where('version', '=', intent.version)
-        .execute();
-    });
     await save('completed');
     await eraseApprovals(link.id);
   } catch (error) {
@@ -1402,6 +1472,8 @@ export async function reconcilePageOperation(
     .where('id', '=', row.link_id)
     .executeTakeFirst();
   if (!link) return;
+  if (link.version !== row.data.version || link.actor_id !== row.actor_id)
+    throw failure('Operation source approval changed.', 403);
   await authorized(link.workspace_id, link.page_id, row.data.account, link);
   const api = await sourceApi(
     link.connection_id,
@@ -1421,6 +1493,7 @@ export async function reconcilePageOperation(
       row.data.completed++;
     }
   const complete = row.data.steps.every((s) => s.state === 'completed');
+  minimizeIntent(row.data, complete || confirmObserved);
   if (confirmObserved && !complete)
     row.data.message =
       'Closed after explicit review of the current pages. Unconfirmed steps remain unconfirmed and will never be resent. Compare again before a new operation.';
@@ -1439,6 +1512,10 @@ export async function reconcilePageOperation(
   await eraseApprovals(link.id);
 }
 export async function cleanExpiredPageCredentials() {
+  await database
+    .deleteFrom('notion_page_reviews')
+    .where('expires_at', '<=', new Date())
+    .execute();
   await database
     .updateTable('notion_page_approvals')
     .set({ secret: null })

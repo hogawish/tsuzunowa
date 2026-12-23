@@ -18,6 +18,12 @@ export const createNotionPageTransfers: Migration = {
       actor_id varchar(30) NOT NULL, version integer NOT NULL, secret text,
       identity jsonb NOT NULL, account jsonb NOT NULL, expires_at timestamptz NOT NULL
     )`.execute(db);
+    await sql`CREATE INDEX notion_page_review_expiry ON notion_page_reviews(expires_at)`.execute(
+      db
+    );
+    await sql`CREATE INDEX notion_page_review_scope ON notion_page_reviews(link_id,actor_id,expires_at DESC,id DESC)`.execute(
+      db
+    );
     await sql`CREATE INDEX notion_page_approval_expiry ON notion_page_approvals(expires_at) WHERE secret IS NOT NULL`.execute(
       db
     );

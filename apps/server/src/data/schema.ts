@@ -442,7 +442,12 @@ export interface DatabaseSchema {
     source_id: string;
     source_workspace: string;
     version: ColumnType<number, number | undefined, number>;
-    baseline: JSONColumnType<{ local: string; notion: string } | null>;
+    baseline: JSONColumnType<{
+      local: string;
+      notion: string;
+      kind?: 'observed';
+      at?: string;
+    } | null>;
   };
   notion_page_reviews: {
     id: string;

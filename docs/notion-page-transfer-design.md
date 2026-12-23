@@ -25,11 +25,13 @@ or the bounded diff budget, the score is unavailable, not assumed identical.
 The scope and omission warning remain visible. Similarity never decides
 authorization, binding, target identity or whether a write is safe.
 
-Page status compares current values with the last completed operation's observed
-baseline. Equal readable text is labelled as text equality only. Different
-unchanged baselines stay `accepted-difference`; one-side changes and changes on
-both sides are distinct. Initial pages have no trusted baseline. Compare and
-linking only save auxiliary review state, never page content.
+Page status compares current values with the explicitly labelled previous
+comparison time. This is an observation, not approval or a synchronization
+baseline. Equal readable text is labelled as text equality only; unchanged
+different text stays `unchanged-difference`. One-side changes and changes on
+both sides are distinct. A selected region copy does not advance this page
+observation or approve unselected differences. Compare and linking only save
+auxiliary review state, never page content.
 
 ## Source delegation and authority
 
@@ -116,6 +118,12 @@ content and stays subject to the binding and current ACL; it is not a public
 report or generic worker error payload.
 
 ## API and integration
+
+Full comparison snapshots expire after 15 minutes and recurring cleanup removes
+them. At most eight snapshots per binding/actor are retained, each bounded to
+8 MiB. Unresolved journals retain the selected intent needed for readback;
+completed/closed/stopped journals reduce text and full local bodies to hashes,
+IDs and counts. Closing an unknown result does not turn it into a confirmed one.
 
 The online client adapter sends typed actions to
 `POST /v1/workspaces/:workspaceId/notion-pages/:pageId`:

@@ -82,7 +82,14 @@ vi.mock('@colanode/server/lib/notion-read-controls', () => ({
     token: string,
     _identity: unknown,
     guard: () => Promise<void>
-  ) => createNotionPageWriter(token, { request: write, beforeRequest: guard }),
+  ) =>
+    createNotionPageWriter(token, {
+      request: write,
+      beforeRequest: async () => {
+        await provider.beforeWriterGuard?.();
+        await guard();
+      },
+    }),
 }));
 const { createNotionPageTransfers } =
   await import('@colanode/server/data/migrations/00058-create-notion-page-transfers');
@@ -118,6 +125,8 @@ const provider: {
   blocked: boolean;
   beforeRead?: () => Promise<void>;
   beforeWrite?: () => Promise<void>;
+  beforeWriterGuard?: () => Promise<void>;
+  afterChildrenRead?: () => Promise<void>;
 } = { tree: [], version: 1, writes: 0, loseAck: false, blocked: false };
 const remote = (id: string, text: string) => ({
   object: 'block',
@@ -152,6 +161,7 @@ function api(guard?: () => Promise<void>) {
       if (!path.startsWith('/blocks/' + sourceId + '/children'))
         throw Error('Unexpected scope');
       yield* structuredClone(provider.tree);
+      await provider.afterChildrenRead?.();
     },
   };
 }
@@ -282,6 +292,8 @@ beforeEach(async () => {
   provider.blocked = false;
   provider.beforeRead = undefined;
   provider.beforeWrite = undefined;
+  provider.beforeWriterGuard = undefined;
+  provider.afterChildrenRead = undefined;
   write.mockClear();
 });
 afterAll(async () => {
@@ -343,6 +355,133 @@ const apply = (p: NotionPagePreview) =>
     },
   }) as Promise<NotionPageOperation>;
 
+it('relink checks active operations again under the link lock after its source read', async () => {
+  const p = await preview('push', 'after');
+  provider.loseAck = true;
+  provider.beforeRead = async () => {
+    expect((await apply(p)).status).toBe('uncertain');
+  };
+  await expect(
+    run(workspaceId, pageId, account, {
+      action: 'link',
+      input: { connectionId, source: sourceId, confirm: true },
+    })
+  ).rejects.toThrow(/existing operation/);
+  expect(
+    (
+      await db
+        .selectFrom('notion_page_links')
+        .select('version')
+        .executeTakeFirst()
+    )?.version
+  ).toBe(1);
+  expect(provider.writes).toBe(1);
+});
+it('source is reread after the exclusive source lease and a lost lease prevents HTTP mutation', async () => {
+  const p = await preview('push');
+  let runningReads = 0,
+    leasedRead = false;
+  provider.afterChildrenRead = async () => {
+    const op = await db
+      .selectFrom('notion_page_operations')
+      .select('id')
+      .where('status', '=', 'running')
+      .executeTakeFirst();
+    if (!op) return;
+    runningReads++;
+    if (runningReads === 2) {
+      const lease = await db
+        .selectFrom('notion_page_source_leases')
+        .selectAll()
+        .where('source_id', '=', sourceId)
+        .executeTakeFirst();
+      leasedRead = lease?.operation_id === op.id;
+    }
+  };
+  provider.beforeWriterGuard = async () => {
+    const lease = await db
+      .selectFrom('notion_page_source_leases')
+      .selectAll()
+      .executeTakeFirstOrThrow();
+    await db
+      .updateTable('notion_page_source_leases')
+      .set({ generation: lease.generation + 1 })
+      .where('source_id', '=', sourceId)
+      .execute();
+  };
+  expect((await apply(p)).status).toBe('uncertain');
+  expect(leasedRead).toBe(true);
+  expect(provider.writes).toBe(0);
+});
+it('a selected copy does not approve unrelated page differences or advance the page observation', async () => {
+  const p = await preview('pull');
+  const before = (
+    await db
+      .selectFrom('notion_page_links')
+      .select('baseline')
+      .executeTakeFirstOrThrow()
+  ).baseline;
+  await apply(p);
+  expect(
+    (
+      await db
+        .selectFrom('notion_page_links')
+        .select('baseline')
+        .executeTakeFirstOrThrow()
+    ).baseline
+  ).toEqual(before);
+  const next = (await run(workspaceId, pageId, account, {
+    action: 'compare',
+  })) as NotionPageComparison;
+  expect(next.page.reference?.kind).toBe('last-comparison');
+  expect(next.page.status).toBe('local-change');
+  const unchanged = (await run(workspaceId, pageId, account, {
+    action: 'compare',
+  })) as NotionPageComparison;
+  expect(unchanged.page.status).toBe('unchanged-difference');
+  expect(unchanged.page.notionText).toContain('Keep sibling');
+});
+it('expiry removes full snapshots while an unresolved journal remains independently reconcilable', async () => {
+  const p = await preview('push');
+  provider.loseAck = true;
+  const result = await apply(p);
+  await db
+    .updateTable('notion_page_reviews')
+    .set({ expires_at: new Date(0) })
+    .execute();
+  await cleanExpiredPageCredentials();
+  expect(
+    await db.selectFrom('notion_page_reviews').select('id').execute()
+  ).toHaveLength(0);
+  expect(
+    (
+      await db
+        .selectFrom('notion_page_operations')
+        .select('data')
+        .executeTakeFirstOrThrow()
+    ).data.steps[0]?.body
+  ).not.toEqual({});
+  await reconcilePageOperation(result.id);
+  const journal = await db
+    .selectFrom('notion_page_operations')
+    .selectAll()
+    .executeTakeFirstOrThrow();
+  expect(journal.status).toBe('completed');
+  expect(journal.data.steps[0]?.body).toEqual({});
+  expect(journal.data.steps[0]?.desiredHash).toBeTruthy();
+  expect(JSON.stringify(journal.data)).not.toContain('Local original');
+  expect(provider.writes).toBe(1);
+});
+it('reconcile refuses an old source generation even if the current actor still has page access', async () => {
+  const p = await preview('push');
+  provider.loseAck = true;
+  const result = await apply(p);
+  await db.updateTable('notion_page_links').set({ version: 2 }).execute();
+  await expect(reconcilePageOperation(result.id)).rejects.toThrow(
+    /approval changed/
+  );
+  expect(provider.writes).toBe(1);
+});
 it('comparison and visual source selection never write either body or the read connection', async () => {
   const original = await db.selectFrom('documents').selectAll().execute();
   const comparison = await compare();
