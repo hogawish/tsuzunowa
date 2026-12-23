@@ -23,7 +23,7 @@ import type {
   LocalNode,
   LocalRecordNode,
 } from '@colanode/client/types';
-import { databaseViewAttributesSchema } from '@colanode/core';
+import { SpecialId, databaseViewAttributesSchema } from '@colanode/core';
 import { View } from '@colanode/ui/components/databases/view';
 import { DatabaseContext } from '@colanode/ui/contexts/database';
 import {
@@ -55,7 +55,9 @@ vi.mock('@colanode/ui/components/databases/tables/table-view-row', () => ({
   ),
 }));
 vi.mock('@colanode/ui/components/databases/tables/table-view-header', () => ({
-  TableViewHeader: () => null,
+  TableViewHeader: ({ selection }: { selection: React.ReactNode }) => (
+    <>{selection}</>
+  ),
 }));
 vi.mock('@colanode/ui/components/databases/galleries/gallery-cover', () => ({
   GalleryCover: () => null,
@@ -83,12 +85,14 @@ const id = (index: number) => 'row-' + String(index).padStart(2, '0');
 const setup = ({
   view: attributes = {},
   database: access = {},
+  total = TOTAL,
 }: {
+  total?: number;
   view?: Partial<LocalDatabaseViewNode>;
   database?: Partial<ComponentProps<typeof DatabaseContext.Provider>['value']>;
 } = {}) => {
   const rows = Array.from(
-    { length: TOTAL },
+    { length: total },
     (_, index) =>
       ({
         id: id(index),
@@ -278,10 +282,16 @@ it('finds a hidden row by name without searching the table itself', async () => 
   const { executeQuery } = setup();
   open(/Only chosen rows/);
   openTab(/Hidden rows/);
-  fireEvent.change(screen.getByLabelText('Search rows by name'), {
+  const input = screen.getByLabelText('Search rows by name');
+  fireEvent.compositionStart(input);
+  fireEvent.change(input, { target: { value: 'row-3' } });
+  fireEvent.compositionEnd(input);
+  fireEvent.change(input, {
     target: { value: 'row-33' },
   });
+  expect(executeQuery).not.toHaveBeenCalled();
   await waitFor(() => expect(listed()).toEqual(['Name row-33']));
+  expect(executeQuery).toHaveBeenCalledTimes(1);
   expect(executeQuery.mock.calls.at(-1)?.[0]).toMatchObject({
     keyword: 'row-33',
     limit: 26,
@@ -337,3 +347,58 @@ it('shows nothing for an ordinary view or to a guest of a shared page', () => {
   setup({ database: { shared: true, canEdit: false } });
   expect(screen.queryByText(/chosen rows/i)).toBeNull();
 });
+
+it('keeps bulk selection local to the loaded page and clears it on a chosen scope change', async () => {
+  const { readView } = setup();
+  await waitFor(() => expect(shownRows()).toEqual(CHOSEN));
+  const select = () =>
+    screen.getByRole('checkbox', { name: 'Select loaded rows' });
+  fireEvent.click(select());
+  expect(select()).toBeChecked();
+  open(/Only chosen rows/);
+  fireEvent.click(screen.getByRole('checkbox', { name: /only chosen rows/i }));
+  await waitFor(() => expect(shownRows()).toHaveLength(25));
+  expect(select()).not.toBeChecked();
+  expect(readView().recordIds).toEqual(CHOSEN);
+  fireEvent.click(select());
+  expect(select()).toBeChecked();
+  fireEvent.click(screen.getAllByRole('button', { name: 'Load more' })[0]!);
+  await waitFor(() => expect(shownRows()).toHaveLength(50));
+  expect(select()).toHaveAttribute('aria-checked', 'mixed');
+  expect(readView().recordIds).toEqual(CHOSEN);
+});
+
+it('honors a saved name filter on hidden candidates even after turning the restriction off', async () => {
+  setup({
+    view: {
+      manualSort: false,
+      filters: {
+        f: {
+          id: 'f',
+          type: 'field',
+          fieldId: SpecialId.Name,
+          operator: 'contains',
+          value: 'row-0',
+        },
+      },
+    },
+  });
+  await waitFor(() => expect(shownRows()).toEqual(['row-05']));
+  open(/Only chosen rows/);
+  openTab(/Hidden rows/);
+  await waitFor(() => expect(listed()).toHaveLength(9));
+  expect(listed().every((name) => name?.startsWith('Name row-0'))).toBe(true);
+  fireEvent.click(screen.getByRole('checkbox', { name: /only chosen rows/i }));
+  await waitFor(() => expect(shownRows()).toHaveLength(10));
+  expect(listed()).toHaveLength(9);
+});
+
+it('pages a large hidden list without rendering the full database', async () => {
+  setup({ total: 2002 });
+  open(/Only chosen rows/);
+  openTab(/Hidden rows/);
+  await waitFor(() => expect(listed()).toHaveLength(25));
+  open(/Load more rows/);
+  await waitFor(() => expect(listed()).toHaveLength(50));
+  expect(shownRows()).toEqual(CHOSEN);
+}, 15000);

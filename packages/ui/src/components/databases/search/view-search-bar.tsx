@@ -13,14 +13,14 @@ export const ViewSearchBar = () => {
   // shown even while the filters are folded away.
   if (!view.isSearchBarOpened) {
     return view.chosenRows ? (
-      <div className="mt-3 flex flex-row items-center gap-2">
+      <div className="mt-3 flex flex-wrap items-center gap-2">
         <ViewChosenRows />
       </div>
     ) : null;
   }
 
   return (
-    <div className="mt-3 flex flex-row items-center gap-2">
+    <div className="mt-3 flex flex-wrap items-center gap-2">
       {!view.manualSort && view.sorts.length > 0 && (
         <Fragment>
           <ViewSorts />

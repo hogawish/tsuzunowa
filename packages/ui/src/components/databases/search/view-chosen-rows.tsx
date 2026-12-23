@@ -1,5 +1,5 @@
 import { ListChecks, Minus, Plus } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import type { DatabaseViewFilterAttributes } from '@colanode/core';
 import { Button } from '@colanode/ui/components/ui/button';
@@ -54,10 +54,43 @@ export const ViewChosenRows = () => {
             : `Chosen rows: off (${chosen.ids.length})`}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="start" className="w-96 p-2">
+      <PopoverContent
+        align="start"
+        aria-label="Chosen rows"
+        collisionPadding={8}
+        className="w-96 max-w-[calc(100vw-1rem)] max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-2"
+      >
         <ChosenRowsEditor ids={chosen.ids} enabled={chosen.enabled} />
       </PopoverContent>
     </Popover>
+  );
+};
+
+// Keep in-progress IME text out of the list and the local query worker.
+const RowSearch = ({ apply }: { apply: (value: string) => void }) => {
+  const [value, setValue] = useState('');
+  const [composing, setComposing] = useState(false);
+  useEffect(() => {
+    if (composing) return;
+    const term = value.trim();
+    if (!term) {
+      apply('');
+      return;
+    }
+    const timer = setTimeout(() => apply(term), 250);
+    return () => clearTimeout(timer);
+  }, [apply, value, composing]);
+  return (
+    <Input
+      type="search"
+      aria-label="Search rows by name"
+      placeholder="Search rows by name..."
+      maxLength={200}
+      value={value}
+      onCompositionStart={() => setComposing(true)}
+      onCompositionEnd={() => setComposing(false)}
+      onChange={(event) => setValue(event.target.value)}
+    />
   );
 };
 
@@ -104,15 +137,10 @@ const ChosenRowsEditor = ({
           This database is locked. Unlock it to change the chosen rows.
         </p>
       )}
-      <Input
-        aria-label="Search rows by name"
-        placeholder="Search rows by name..."
-        value={search}
-        onChange={(event) => setSearch(event.target.value)}
-      />
+      <RowSearch apply={setSearch} />
       {/* The lists look past the selection and have a search of their own. */}
       <DatabaseViewContext.Provider
-        value={{ ...view, recordIds: undefined, keyword: search.trim() }}
+        value={{ ...view, recordIds: undefined, keyword: search }}
       >
         <Tabs defaultValue="chosen">
           <TabsList className="w-full">
@@ -172,7 +200,7 @@ const RowList = ({
           Rows that do not match the filters are not listed.
         </p>
       )}
-      <ul className="max-h-64 overflow-y-auto">
+      <ul key={view.keyword} className="max-h-64 overflow-y-auto">
         {query.data.map((record) => {
           const name = record.name || 'Unnamed';
           const action = isChosen ? 'Remove' : 'Add';
