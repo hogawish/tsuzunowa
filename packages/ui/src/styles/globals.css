@@ -273,3 +273,29 @@ html.font-introduction :where(h1, h2, h3, .font-heading) {
     outline-offset: -2px;
   }
 }
+
+blockquote[data-type='container'] {
+  position: relative;
+  min-width: 0;
+  margin-block: 0.5rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 0.625rem;
+  overflow-wrap: anywhere;
+}
+blockquote[data-type='container'][data-icon] {
+  padding-inline-start: 2.8rem;
+}
+blockquote[data-type='container'][data-icon]::before {
+  content: attr(data-icon);
+  position: absolute;
+  inset-inline-start: 0.85rem;
+  top: 0.75rem;
+  pointer-events: none;
+}
+blockquote[data-type='container'][data-block-background='brown'] {
+  background-color: #efebe9;
+}
+.dark blockquote[data-type='container'][data-block-background='brown'] {
+  background-color: #49342d;
+}

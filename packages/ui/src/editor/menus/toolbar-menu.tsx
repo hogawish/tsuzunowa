@@ -1,13 +1,21 @@
 import { EditorState } from '@tiptap/pm/state';
 import { Editor, isNodeSelection, useEditorState } from '@tiptap/react';
 import { BubbleMenu, type BubbleMenuProps } from '@tiptap/react/menus';
-import { Bold, Code, Italic, Strikethrough, Underline } from 'lucide-react';
+import {
+  SquareDashed,
+  Bold,
+  Code,
+  Italic,
+  Strikethrough,
+  Underline,
+} from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
 
 import { ColorButton } from '@colanode/ui/editor/menus/color-button';
 import { HighlightButton } from '@colanode/ui/editor/menus/highlight-button';
 import { LinkButton } from '@colanode/ui/editor/menus/link-button';
 import { MarkButton } from '@colanode/ui/editor/menus/mark-button';
+import { wrapContainerSelection } from '@colanode/ui/lib/container-actions';
 
 interface ToolbarMenuProps extends Omit<BubbleMenuProps, 'children'> {
   editor: Editor;
@@ -87,8 +95,20 @@ export const ToolbarMenu = (props: ToolbarMenuProps) => {
       editor={props.editor}
       shouldShow={shouldShow}
       options={options}
-      className="flex flex-row items-center gap-1 rounded border border-border bg-muted p-0.5 shadow-xl transition-transform duration-150 ease-out"
+      className="flex max-w-[calc(100vw-1rem)] flex-row flex-wrap items-center gap-1 rounded border border-border bg-muted p-0.5 shadow-xl transition-transform duration-150 ease-out"
     >
+      {state?.isEditable &&
+        props.editor.schema.nodes.blockquote?.spec.attrs?.container && (
+          <button
+            type="button"
+            title="Wrap in container"
+            aria-label="Wrap in container"
+            className="rounded p-1 hover:bg-accent"
+            onClick={() => wrapContainerSelection(props.editor)}
+          >
+            <SquareDashed className="size-4" />
+          </button>
+        )}
       <LinkButton
         editor={props.editor}
         isOpen={isLinkButtonOpen}

@@ -359,7 +359,7 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
           </PopoverTrigger>
           <PopoverContent
             container={portalContainer}
-            className="w-56 p-1"
+            className="w-56 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-1"
             side="right"
             align="start"
             role="menu"

@@ -1,3 +1,4 @@
+import { containerAttributes } from './container';
 import { loadAllDeferred } from './deferred-loads';
 import { applyExportedImageLayout, readImageLayout } from './image-layout';
 
@@ -270,6 +271,12 @@ export const buildPageExport = async (
       if (value && !(property === 'display' && value === 'none'))
         element.style.setProperty(property, value);
     }
+    if (tag === 'blockquote' && node.dataset.type === 'container') {
+      for (const [key, value] of Object.entries(
+        containerAttributes(node.dataset.icon, node.dataset.blockBackground)
+      ))
+        element.setAttribute(key, value);
+    }
     const id = node.dataset.id ?? node.dataset.documentBlock;
     if (id) element.id = `block-${id}`;
     if (element instanceof HTMLDetailsElement) element.open = true;
@@ -306,6 +313,8 @@ export const buildPageExport = async (
   const style = output.createElement('style');
   style.textContent =
     'body{font-family:system-ui,sans-serif;color:#222;background:white;max-width:1100px;margin:32px auto;padding:0 24px;overflow-wrap:anywhere}*{box-sizing:border-box;print-color-adjust:exact;-webkit-print-color-adjust:exact}img,table{max-width:100%;height:auto}figure{margin:12px 0}figure img{display:block;max-width:100%;height:auto}pre{white-space:pre-wrap}a{color:#1859a9}details>summary{cursor:default}h1{font-size:2em}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:6px}@page{size:A4;margin:15mm}@media print{body{max-width:none;margin:0;padding:0}h1,h2,h3{break-after:avoid}img,tr,figure{break-inside:avoid}figure img{max-height:240mm;object-fit:contain}}';
+  style.textContent +=
+    'blockquote[data-type="container"]{position:relative;margin:8px 0;border-radius:10px}blockquote[data-type="container"][data-icon]{padding-inline-start:2.8rem!important}blockquote[data-type="container"][data-icon]::before{content:attr(data-icon);position:absolute;inset-inline-start:.85rem}';
   output.head.appendChild(style);
   const heading = output.createElement('h1');
   heading.textContent = title;

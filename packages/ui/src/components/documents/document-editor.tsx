@@ -31,6 +31,7 @@ import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { sharedDocumentEditorClass } from '@colanode/ui/editor/classes';
 import {
   BlockquoteCommand,
+  ContainerCommand,
   BulletListCommand,
   CodeBlockCommand,
   DividerCommand,
@@ -352,6 +353,7 @@ export const DocumentEditor = ({
             ParagraphCommand,
             PageCommand,
             BlockquoteCommand,
+            ContainerCommand,
             Heading1Command,
             Heading2Command,
             Heading3Command,

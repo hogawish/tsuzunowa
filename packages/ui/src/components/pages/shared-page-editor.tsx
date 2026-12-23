@@ -13,6 +13,7 @@ import { Button } from '@colanode/ui/components/ui/button';
 import { sharedDocumentEditorClass } from '@colanode/ui/editor/classes';
 import {
   BlockquoteCommand,
+  ContainerCommand,
   BulletListCommand,
   CodeBlockCommand,
   DividerCommand,
@@ -156,6 +157,7 @@ export const SharedPageEditor = ({
           Heading2Command,
           Heading3Command,
           BlockquoteCommand,
+          ContainerCommand,
           BulletListCommand,
           CodeBlockCommand,
           OrderedListCommand,
