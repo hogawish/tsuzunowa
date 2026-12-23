@@ -1,12 +1,13 @@
 import { and, eq, not, useLiveQuery } from '@tanstack/react-db';
 import { type AnyRouter, useRouterState } from '@tanstack/react-router';
-import { useLayoutEffect } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 
 import { AppInitOutput, ThemeColor, ThemeMode } from '@colanode/client/types';
 import { collections } from '@colanode/ui/collections';
 import { ThemeContext, useTheme } from '@colanode/ui/contexts/theme';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 import { useSystemTheme } from '@colanode/ui/hooks/use-system-theme';
+import { whenIntroductionFontReady } from '@colanode/ui/lib/appearance-font-loader';
 import {
   APPEARANCE_FONT_KEY,
   resolveAppearanceFont,
@@ -54,10 +55,19 @@ const AccountTheme = ({
   const { mode, color } = useTheme();
   const [font] = useMetadata(accountId, APPEARANCE_FONT_KEY);
   const selectedFont = accountId ? resolveAppearanceFont(font) : 'system';
+  const opened = useRef(false);
   useLayoutEffect(() => {
+    const change = opened.current;
+    opened.current = true;
+    if (selectedFont !== 'introduction') return;
+
     const root = document.documentElement;
-    root.classList.toggle('font-introduction', selectedFont === 'introduction');
+    const apply = () => root.classList.add('font-introduction');
+    // A page that opens with this font has nothing better to show meanwhile.
+    // A page already on screen keeps its font until the new one is ready.
+    const cancel = change ? whenIntroductionFontReady(apply) : apply();
     return () => {
+      cancel?.();
       root.classList.remove('font-introduction');
     };
   }, [selectedFont]);

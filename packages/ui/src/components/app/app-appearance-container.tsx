@@ -1,23 +1,26 @@
 import { Check, Laptop, Moon, Sun } from 'lucide-react';
-import { type CSSProperties, useId, useRef } from 'react';
-import { toast } from 'sonner';
+import { type CSSProperties, useId, useSyncExternalStore } from 'react';
 
 import { ThemeColor, ThemeMode } from '@colanode/client/types';
 import { AppAppearanceBreadcrumb } from '@colanode/ui/components/app/app-appearance-breadcrumb';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Separator } from '@colanode/ui/components/ui/separator';
+import { Spinner } from '@colanode/ui/components/ui/spinner';
 import { useServer } from '@colanode/ui/contexts/server';
 import { useTheme } from '@colanode/ui/contexts/theme';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
-import { useMutation } from '@colanode/ui/hooks/use-mutation';
 import {
   DEFAULT_ROWS_PER_PAGE,
   METADATA_ROWS_PER_PAGE_KEY,
   ROWS_PER_PAGE_OPTIONS,
   isRowsPerPage,
 } from '@colanode/ui/hooks/use-rows-per-page';
+import {
+  isFontLoading,
+  subscribeToFontLoading,
+} from '@colanode/ui/lib/appearance-font-loader';
 import {
   APPEARANCE_FONT_KEY,
   AppearanceFont,
@@ -143,8 +146,11 @@ const ThemePreview = ({ appearance }: { appearance: AppearanceTheme }) => {
   );
 };
 
+// Stored through the metadata collection, like every setting on this screen:
+// the choice applies at once and the write follows behind it. Right after a
+// reload the worker is busy, and waiting for it made the first change slow.
 const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
-  const [savedAppearance] = useMetadata<string>(
+  const [savedAppearance, setAppearance] = useMetadata<string>(
     accountId,
     APPEARANCE_THEME_KEY
   );
@@ -155,36 +161,6 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
     savedAppearance === 'classic' || savedAppearance === 'tsuzunowa'
       ? savedAppearance
       : undefined;
-  const { mutate, isPending } = useMutation();
-  const saving = useRef(false);
-
-  const setAppearance = async (value?: AppearanceTheme) => {
-    if (saving.current || value === appearance) return;
-    saving.current = true;
-    try {
-      await mutate({
-        input:
-          value === undefined
-            ? {
-                type: 'metadata.delete',
-                namespace: accountId,
-                key: APPEARANCE_THEME_KEY,
-              }
-            : {
-                type: 'metadata.update',
-                namespace: accountId,
-                key: APPEARANCE_THEME_KEY,
-                value: JSON.stringify(value),
-              },
-        onSuccess: (result) => {
-          if (!result.success) toast.error('Could not save theme.');
-        },
-        onError: ({ message }) => toast.error(message),
-      });
-    } finally {
-      saving.current = false;
-    }
-  };
 
   return (
     <div className="space-y-3">
@@ -192,7 +168,6 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
       <div
         role="group"
         aria-label="Theme"
-        aria-busy={isPending}
         className="grid grid-cols-1 gap-3 sm:grid-cols-2 max-w-2xl"
       >
         <Button
@@ -200,8 +175,7 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
           variant="outline"
           className="sm:col-span-2 justify-start"
           aria-pressed={appearance === undefined}
-          disabled={isPending}
-          onClick={() => void setAppearance()}
+          onClick={() => setAppearance(undefined)}
         >
           {appearance === undefined && <Check aria-hidden="true" />}
           Use server default (
@@ -214,10 +188,9 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
               key={option.value}
               type="button"
               aria-pressed={isActive}
-              disabled={isPending}
-              onClick={() => void setAppearance(option.value)}
+              onClick={() => setAppearance(option.value)}
               className={cn(
-                'relative cursor-pointer rounded-lg border bg-background p-3 text-left focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-wait',
+                'relative cursor-pointer rounded-lg border bg-background p-3 text-left focus-visible:ring-2 focus-visible:ring-ring',
                 isActive && 'ring-1 ring-ring border-primary'
               )}
             >
@@ -235,11 +208,6 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
           );
         })}
       </div>
-      {isPending && (
-        <p role="status" className="text-sm text-muted-foreground">
-          Saving theme…
-        </p>
-      )}
       <p className="text-sm text-muted-foreground">
         This theme applies to all workspaces for your account on this device.
       </p>
@@ -253,7 +221,9 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
 // waits for the worker: a busy worker used to hold this select for as long as
 // it took to answer, and the font only changed when it did.
 const AppearanceFontOptions = ({ accountId }: { accountId: string }) => {
+  const controlId = useId();
   const descriptionId = useId();
+  const loading = useSyncExternalStore(subscribeToFontLoading, isFontLoading);
   const [saved, setFont] = useMetadata<AppearanceFont>(
     accountId,
     APPEARANCE_FONT_KEY
@@ -261,20 +231,34 @@ const AppearanceFontOptions = ({ accountId }: { accountId: string }) => {
   const font = resolveAppearanceFont(saved);
   return (
     <div className="max-w-2xl space-y-2">
-      <label className="block text-sm font-medium">
-        Font
-        <select
-          className="mt-2 block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
-          aria-describedby={descriptionId}
-          value={font}
-          onChange={(event) => {
-            setFont(resolveAppearanceFont(event.target.value));
-          }}
+      <div className="flex min-h-5 items-center justify-between gap-2">
+        <label htmlFor={controlId} className="text-sm font-medium">
+          Font
+        </label>
+        <span
+          role="status"
+          className="flex items-center gap-2 text-sm text-muted-foreground"
         >
-          <option value="system">Device sans-serif (default)</option>
-          <option value="introduction">Noto Serif JP &amp; Fraunces</option>
-        </select>
-      </label>
+          {loading && (
+            <>
+              <Spinner aria-hidden="true" />
+              Loading font…
+            </>
+          )}
+        </span>
+      </div>
+      <select
+        id={controlId}
+        className="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
+        aria-describedby={descriptionId}
+        value={font}
+        onChange={(event) => {
+          setFont(resolveAppearanceFont(event.target.value));
+        }}
+      >
+        <option value="system">Device sans-serif (default)</option>
+        <option value="introduction">Noto Serif JP &amp; Fraunces</option>
+      </select>
       <p id={descriptionId} className="text-sm text-muted-foreground">
         {font === 'system'
           ? 'Use your device’s default sans-serif font.'

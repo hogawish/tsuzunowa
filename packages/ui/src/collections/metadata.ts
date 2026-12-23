@@ -1,28 +1,40 @@
 import { BasicIndex, createCollection } from '@tanstack/react-db';
 import { toast } from 'sonner';
 
+import type {
+  MetadataDeleteMutationInput,
+  MetadataUpdateMutationInput,
+} from '@colanode/client/mutations';
 import { Metadata } from '@colanode/client/types';
 import { initialListSync } from '@colanode/ui/collections/initial-load';
-import { APPEARANCE_FONT_KEY } from '@colanode/ui/lib/themes';
+import {
+  APPEARANCE_FONT_KEY,
+  APPEARANCE_THEME_KEY,
+} from '@colanode/ui/lib/themes';
 
 export const buildMetadataKey = (namespace: string, key: string) => {
   return `${namespace}.${key}`;
 };
 
+// Account settings that apply before they are stored. If the write fails the
+// collection puts the old value back, so the reader has to be told why.
+const failureMessages: Record<string, string> = {
+  [APPEARANCE_FONT_KEY]: 'Could not save font.',
+  [APPEARANCE_THEME_KEY]: 'Could not save theme.',
+};
+
 export const createMetadataCollection = () => {
   // Dispatch immediately. The worker orders font saves with account logout.
-  const saveFont = async (namespace: string, value: string) => {
-    const result = await window.colanode.executeMutation({
-      type: 'metadata.update',
-      namespace,
-      key: APPEARANCE_FONT_KEY,
-      value,
+  const save = async (
+    input: MetadataUpdateMutationInput | MetadataDeleteMutationInput,
+    isPersisted: Promise<unknown>
+  ) => {
+    const message = failureMessages[input.key]!;
+    void isPersisted.catch(() => {
+      toast.error(message);
     });
-    if (!result.success || !result.output.success)
-      throw new Error('Could not save font.');
-  };
-  const reportFailure = () => {
-    toast.error('Could not save font.');
+    const result = await window.colanode.executeMutation(input);
+    if (!result.success || !result.output.success) throw new Error(message);
   };
   return createCollection<Metadata, string>({
     getKey(item) {
@@ -51,16 +63,16 @@ export const createMetadataCollection = () => {
     },
     onInsert: async ({ transaction }) => {
       const metadata = transaction.mutations[0].modified;
-      if (metadata.key === APPEARANCE_FONT_KEY) {
-        void transaction.isPersisted.promise.catch(reportFailure);
-        return saveFont(metadata.namespace, metadata.value);
-      }
-      return await window.colanode.executeMutation({
-        type: 'metadata.update',
+      const input = {
+        type: 'metadata.update' as const,
         namespace: metadata.namespace,
         key: metadata.key,
         value: metadata.value,
-      });
+      };
+      if (metadata.key in failureMessages) {
+        return save(input, transaction.isPersisted.promise);
+      }
+      return await window.colanode.executeMutation(input);
     },
     onUpdate: async ({ transaction }) => {
       return await Promise.all(
@@ -74,16 +86,16 @@ export const createMetadataCollection = () => {
             return;
           }
 
-          if (original.key === APPEARANCE_FONT_KEY) {
-            void transaction.isPersisted.promise.catch(reportFailure);
-            return saveFont(original.namespace, changes.value);
-          }
-          return await window.colanode.executeMutation({
-            type: 'metadata.update',
+          const input = {
+            type: 'metadata.update' as const,
             namespace: original.namespace,
             key: original.key,
             value: changes.value,
-          });
+          };
+          if (original.key in failureMessages) {
+            return save(input, transaction.isPersisted.promise);
+          }
+          return await window.colanode.executeMutation(input);
         })
       );
     },
@@ -95,11 +107,15 @@ export const createMetadataCollection = () => {
             throw new Error(`Original app metadata not found for delete`);
           }
 
-          await window.colanode.executeMutation({
-            type: 'metadata.delete',
+          const input = {
+            type: 'metadata.delete' as const,
             namespace: original.namespace,
             key: original.key,
-          });
+          };
+          if (original.key in failureMessages) {
+            return save(input, transaction.isPersisted.promise);
+          }
+          await window.colanode.executeMutation(input);
         })
       );
     },
