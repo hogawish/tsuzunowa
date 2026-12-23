@@ -158,9 +158,13 @@ function api(guard?: () => Promise<void>) {
     },
     async *paginate(path: string) {
       await guard?.();
-      if (!path.startsWith('/blocks/' + sourceId + '/children'))
-        throw Error('Unexpected scope');
-      yield* structuredClone(provider.tree);
+      const parent = path.match(/^\/blocks\/([0-9a-f]{32})\/children/)?.[1];
+      const entries =
+        parent === sourceId
+          ? provider.tree
+          : findRemote(parent ?? '')?.children;
+      if (!entries) throw Error('Unexpected scope');
+      yield* structuredClone(entries);
       await provider.afterChildrenRead?.();
     },
   };
@@ -190,7 +194,7 @@ const write = vi.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
     provider.tree.splice(at, 0, created);
     response = { results: [created] };
   } else {
-    const target = provider.tree.find((b) => b.id === path.split('/').at(-1));
+    const target = findRemote(path.split('/').at(-1)!);
     if (!target) throw Error('Unknown block');
     target[target.type] = { ...target[target.type], ...data[target.type] };
     response = target;
@@ -202,6 +206,48 @@ const write = vi.fn(async (_url: RequestInfo | URL, options?: RequestInit) => {
   }
   return Response.json(response);
 });
+// The synthetic provider follows owned children only, just like the real reader.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function findRemote(id: string, entries: any[] = provider.tree): any {
+  for (const entry of entries) {
+    if (entry.id === id) return entry;
+    const child = findRemote(id, entry.children ?? []);
+    if (child) return child;
+  }
+}
+async function setLocalBody(body: RichTextContent) {
+  const row = await db
+    .selectFrom('documents')
+    .selectAll()
+    .where('id', '=', pageId)
+    .executeTakeFirstOrThrow();
+  const ydoc = new YDoc();
+  for (const update of await db
+    .selectFrom('document_updates')
+    .select('data')
+    .orderBy('revision')
+    .execute())
+    ydoc.applyUpdate(update.data);
+  const delta = ydoc.update(richTextContentSchema, body)!;
+  const { persistDocumentUpdate } =
+    await import('@colanode/server/lib/documents');
+  await db
+    .transaction()
+    .execute((trx) =>
+      persistDocumentUpdate(
+        trx,
+        {
+          documentId: pageId,
+          workspaceId,
+          userId,
+          rootId,
+          expectedRevision: row.revision,
+        },
+        delta,
+        body
+      )
+    );
+}
 beforeAll(async () => {
   await pg.exec(`CREATE TABLE workspaces(id text PRIMARY KEY,status integer);CREATE TABLE accounts(id text PRIMARY KEY,status integer);CREATE TABLE devices(id text PRIMARY KEY,account_id text);CREATE TABLE users(id text PRIMARY KEY,account_id text,workspace_id text,status integer,role text);
     CREATE TABLE nodes(id text PRIMARY KEY,workspace_id text,root_id text,type text,attributes jsonb);
@@ -481,6 +527,283 @@ it('reconcile refuses an old source generation even if the current actor still h
     /approval changed/
   );
   expect(provider.writes).toBe(1);
+});
+it('a later selected Notion block changed during an earlier PATCH is held instead of overwritten', async () => {
+  const first = generateId(IdType.Block),
+    second = generateId(IdType.Block),
+    child = '5'.repeat(32);
+  await setLocalBody({
+    type: 'rich_text',
+    blocks: {
+      [blockId]: {
+        id: blockId,
+        type: 'blockquote',
+        parentId: pageId,
+        index: 'a0',
+        attrs: { container: true },
+      },
+      [first]: {
+        id: first,
+        type: 'paragraph',
+        parentId: blockId,
+        index: 'a0',
+        content: [{ type: 'text', text: 'Local first' }],
+      },
+      [second]: {
+        id: second,
+        type: 'paragraph',
+        parentId: blockId,
+        index: 'a1',
+        content: [{ type: 'text', text: 'Local second' }],
+      },
+    },
+  });
+  const parent = remote(sourceBlock, 'Source first');
+  parent.type = 'callout';
+  parent.callout = parent.paragraph;
+  delete parent.paragraph;
+  parent.has_children = true;
+  const nested = remote(child, 'Source second');
+  nested.parent = { type: 'block_id', block_id: sourceBlock };
+  parent.children = [nested];
+  provider.tree = [parent];
+  const p = await preview('push');
+  provider.beforeWrite = async () => {
+    if (provider.writes === 0)
+      nested.paragraph.rich_text = [
+        { type: 'text', text: { content: 'Concurrent Notion child' } },
+      ];
+  };
+  const result = await apply(p);
+  expect(result.status).toBe('partially-applied');
+  expect(result.completed).toBe(1);
+  expect(provider.writes).toBe(1);
+  expect(parent.callout.rich_text[0].text.content).toBe('Local first');
+  expect(nested.paragraph.rich_text[0].text.content).toBe(
+    'Concurrent Notion child'
+  );
+});
+it('rotated credentials can be explicitly reapproved without reopening an old generation', async () => {
+  const comparison = await compare();
+  await db
+    .updateTable('notion_connections')
+    .set({ secret: 'rotated-read-ciphertext' })
+    .where('id', '=', connectionId)
+    .execute();
+  await db
+    .updateTable('notion_connection_identities')
+    .set({ secret_version: 'digest/rotated-read-ciphertext' })
+    .where('connection_id', '=', connectionId)
+    .execute();
+  const state = (await run(workspaceId, pageId, account, {
+    action: 'state',
+  })) as {
+    binding: unknown;
+    canCompare: boolean;
+    canLink: boolean;
+    requiresSourceApproval: boolean;
+    recentOperations: unknown[];
+  };
+  expect(state).toMatchObject({
+    binding: null,
+    canCompare: false,
+    canLink: true,
+    requiresSourceApproval: true,
+    recentOperations: [],
+  });
+  await run(workspaceId, pageId, account, {
+    action: 'link',
+    input: { connectionId, source: sourceId, confirm: true },
+  });
+  expect(
+    (
+      await db
+        .selectFrom('notion_page_links')
+        .select('version')
+        .executeTakeFirst()
+    )?.version
+  ).toBe(2);
+  await expect(
+    run(workspaceId, pageId, account, {
+      action: 'preview',
+      input: {
+        comparisonId: comparison.id,
+        direction: 'pull',
+        sourceOutlineId: sourceBlock,
+        targetOutlineId: blockId,
+        placement: 'replace',
+      },
+    })
+  ).rejects.toThrow(/expired/);
+  expect(provider.writes).toBe(0);
+});
+it('a deleted connection can be replaced through current local approval without old history disclosure', async () => {
+  const p = await preview('pull');
+  const old = await apply(p);
+  await db
+    .deleteFrom('notion_connections')
+    .where('id', '=', connectionId)
+    .execute();
+  const replacement = generateId(IdType.Job);
+  await pg.query('INSERT INTO notion_connections VALUES ($1,$2,$3,true)', [
+    replacement,
+    workspaceId,
+    'replacement-secret',
+  ]);
+  await pg.query(
+    'INSERT INTO notion_connection_identities VALUES ($1,$2,$3,$4,$5)',
+    [
+      replacement,
+      'digest/replacement-secret',
+      identity.bot_id,
+      identity.external_workspace_id,
+      identity.credential_key,
+    ]
+  );
+  const state = (await run(workspaceId, pageId, account, {
+    action: 'state',
+  })) as { binding: unknown; requiresSourceApproval: boolean };
+  expect(state.binding).toBeNull();
+  expect(state.requiresSourceApproval).toBe(true);
+  const renewed = (await run(workspaceId, pageId, account, {
+    action: 'link',
+    input: { connectionId: replacement, source: sourceId, confirm: true },
+  })) as { binding: { connectionId: string }; recentOperations: unknown[] };
+  expect(renewed.binding.connectionId).toBe(replacement);
+  expect(renewed.recentOperations).toHaveLength(0);
+  await expect(
+    run(workspaceId, pageId, account, {
+      action: 'operation',
+      input: { operationId: old.id },
+    })
+  ).rejects.toThrow(/unavailable/);
+});
+it('a new current page administrator can explicitly approve a source after the former actor leaves', async () => {
+  const comparison = await compare(),
+    other = generateId(IdType.Account),
+    member = generateId(IdType.User),
+    device = generateId(IdType.Device);
+  await pg.query('INSERT INTO accounts VALUES($1,1)', [other]);
+  await pg.query('INSERT INTO devices VALUES($1,$2)', [device, other]);
+  await pg.query('INSERT INTO users VALUES($1,$2,$3,1,$4)', [
+    member,
+    other,
+    workspaceId,
+    'admin',
+  ]);
+  await db
+    .updateTable('users')
+    .set({ status: 2 })
+    .where('id', '=', userId)
+    .execute();
+  await pg.query('UPDATE nodes SET attributes=$1 WHERE id=$2', [
+    JSON.stringify({ type: 'space', collaborators: { [member]: 'editor' } }),
+    rootId,
+  ]);
+  const actor = { id: other, deviceId: device };
+  const state = (await run(workspaceId, pageId, actor, {
+    action: 'state',
+  })) as { canLink: boolean; binding: unknown; recentOperations: unknown[] };
+  expect(state).toMatchObject({
+    canLink: true,
+    binding: null,
+    recentOperations: [],
+  });
+  await run(workspaceId, pageId, actor, {
+    action: 'link',
+    input: { connectionId, source: sourceId, confirm: true },
+  });
+  expect(
+    (
+      await db
+        .selectFrom('notion_page_links')
+        .select('actor_id')
+        .executeTakeFirst()
+    )?.actor_id
+  ).toBe(member);
+  await expect(
+    run(workspaceId, pageId, actor, {
+      action: 'preview',
+      input: {
+        comparisonId: comparison.id,
+        direction: 'pull',
+        sourceOutlineId: sourceBlock,
+        targetOutlineId: blockId,
+        placement: 'replace',
+      },
+    })
+  ).rejects.toThrow(/expired/);
+});
+it('explicit reapproval keeps unknown prior operations held', async () => {
+  const p = await preview('push', 'after');
+  provider.loseAck = true;
+  const result = await apply(p);
+  expect(result.status).toBe('uncertain');
+  await db
+    .updateTable('notion_connections')
+    .set({ secret: 'rotated' })
+    .where('id', '=', connectionId)
+    .execute();
+  await db
+    .updateTable('notion_connection_identities')
+    .set({ secret_version: 'digest/rotated' })
+    .where('connection_id', '=', connectionId)
+    .execute();
+  await expect(
+    run(workspaceId, pageId, account, {
+      action: 'link',
+      input: { connectionId, source: sourceId, confirm: true },
+    })
+  ).rejects.toThrow(/existing operation/);
+  expect(
+    (
+      await db
+        .selectFrom('notion_page_links')
+        .select('version')
+        .executeTakeFirst()
+    )?.version
+  ).toBe(1);
+  expect(provider.writes).toBe(1);
+});
+it('an incompatible first-child insertion is rejected during preview without body writes', async () => {
+  const toggle = generateId(IdType.Block),
+    summary = generateId(IdType.Block);
+  await setLocalBody({
+    type: 'rich_text',
+    blocks: {
+      [toggle]: { id: toggle, type: 'toggle', parentId: pageId, index: 'a0' },
+      [summary]: {
+        id: summary,
+        type: 'paragraph',
+        parentId: toggle,
+        index: 'a0',
+        content: [{ type: 'text', text: 'Summary' }],
+      },
+    },
+  });
+  const heading = remote(sourceBlock, 'Heading');
+  heading.type = 'heading_1';
+  heading.heading_1 = heading.paragraph;
+  delete heading.paragraph;
+  provider.tree = [heading];
+  const comparison = await compare();
+  const before = await db.selectFrom('documents').selectAll().execute();
+  const p = (await run(workspaceId, pageId, account, {
+    action: 'preview',
+    input: {
+      comparisonId: comparison.id,
+      direction: 'pull',
+      sourceOutlineId: sourceBlock,
+      targetOutlineId: summary,
+      placement: 'before',
+    },
+  })) as NotionPagePreview;
+  expect(p.canApply).toBe(false);
+  expect(p.blockedReason).toMatch(/paragraph/);
+  expect(await db.selectFrom('documents').selectAll().execute()).toEqual(
+    before
+  );
+  expect(provider.writes).toBe(0);
 });
 it('comparison and visual source selection never write either body or the read connection', async () => {
   const original = await db.selectFrom('documents').selectAll().execute();

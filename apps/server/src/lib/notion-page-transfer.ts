@@ -213,6 +213,40 @@ async function authorized(
   };
   return trx ? run(trx) : database.transaction().execute(run);
 }
+/** Recovery delegates a newly chosen source under current local authority. It
+ * does not grant access to an old actor's source, previews or journals. */
+async function reapprovalAuthority(
+  workspaceId: string,
+  pageId: string,
+  account: AccountContext,
+  expected?: Link,
+  match = false,
+  lock = false,
+  trx?: Transaction<DatabaseSchema>
+) {
+  const run = async (tx: Transaction<DatabaseSchema>) => {
+    const a = await access(tx, workspaceId, pageId, account, lock);
+    if (!hasWorkspaceRole(a.ctx.user.role, 'admin'))
+      throw failure(
+        'A Workspace administrator must approve this page connection.',
+        403
+      );
+    const query = tx
+      .selectFrom('notion_page_links')
+      .selectAll()
+      .where('workspace_id', '=', workspaceId)
+      .where('page_id', '=', pageId);
+    const link = await (lock ? query.forUpdate() : query).executeTakeFirst();
+    if (
+      match &&
+      ((link?.id ?? null) !== (expected?.id ?? null) ||
+        link?.version !== expected?.version)
+    )
+      throw failure('Page source approval changed.');
+    return { ...a, link };
+  };
+  return trx ? run(trx) : database.transaction().execute(run);
+}
 const binding = (link: NonNullable<Link>) => ({
   id: link.id,
   pageId: link.page_id,
@@ -499,7 +533,9 @@ export async function runNotionPageTransfer(
   await cleanExpiredPageCredentials();
   let a;
   try {
-    a = await authorized(workspaceId, pageId, account);
+    a = ['state', 'link'].includes(request.action)
+      ? await reapprovalAuthority(workspaceId, pageId, account)
+      : await authorized(workspaceId, pageId, account);
   } catch (error) {
     const link = await getLink(workspaceId, pageId);
     if (
@@ -516,16 +552,24 @@ export async function runNotionPageTransfer(
   }
   const link = a.link;
   if (request.action === 'state') {
-    const recent = link
-      ? await database
-          .selectFrom('notion_page_operations')
-          .selectAll()
-          .where('link_id', '=', link.id)
-          .where('actor_id', '=', a.ctx.user.id)
-          .orderBy('created_at', 'desc')
-          .limit(10)
-          .execute()
-      : [];
+    let usable = !!link;
+    if (link)
+      try {
+        await authorized(workspaceId, pageId, account, link);
+      } catch {
+        usable = false;
+      }
+    const recent =
+      link && usable
+        ? await database
+            .selectFrom('notion_page_operations')
+            .selectAll()
+            .where('link_id', '=', link.id)
+            .where('actor_id', '=', a.ctx.user.id)
+            .orderBy('created_at', 'desc')
+            .limit(10)
+            .execute()
+        : [];
     const metadata = 'metadata' in a.node ? a.node.metadata : undefined;
     const raw = metadata?.['notion.url'];
     const parsed = typeof raw === 'string' ? parseNotionSourceUrl(raw) : null;
@@ -535,7 +579,7 @@ export async function runNotionPageTransfer(
         ? uuid(metadata['notion.id'])
         : null);
     return {
-      binding: link ? binding(link) : null,
+      binding: link && usable ? binding(link) : null,
       candidates: sourceId
         ? [
             {
@@ -547,10 +591,14 @@ export async function runNotionPageTransfer(
           ]
         : [],
       canEdit: true,
-      canCompare: true,
-      canApprovePush: !!config.notionMigration.encryptionKey,
+      canCompare: usable,
+      canLink: true,
+      requiresSourceApproval: !!link && !usable,
+      canApprovePush: usable && !!config.notionMigration.encryptionKey,
       localPending: false,
-      recentOperations: recent.map(operationSummary),
+      recentOperations: recent
+        .filter((row) => row.data.version === link?.version)
+        .map(operationSummary),
     };
   }
   if (request.action === 'link') {
@@ -588,15 +636,16 @@ export async function runNotionPageTransfer(
         'Revalidate a Workspace-bound connection before linking a page.'
       );
     const api = await sourceApi(connection.id, workspaceId, async () => {
-      await authorized(workspaceId, pageId, account, link);
+      await reapprovalAuthority(workspaceId, pageId, account, link, true);
     });
     await sourcePage(api, source);
     await database.transaction().execute(async (trx) => {
-      const current = await authorized(
+      const current = await reapprovalAuthority(
         workspaceId,
         pageId,
         account,
         link,
+        true,
         true,
         trx
       );
@@ -639,6 +688,7 @@ export async function runNotionPageTransfer(
       )
         throw failure('Connection identity changed.');
       const fields = {
+        actor_id: current.ctx.user.id,
         connection_id: connection.id,
         secret_version: secretVersion(connection.secret),
         source_id: source,
@@ -663,7 +713,6 @@ export async function runNotionPageTransfer(
             id: id(),
             workspace_id: workspaceId,
             page_id: pageId,
-            actor_id: current.ctx.user.id,
             ...fields,
           })
           .execute();
@@ -835,7 +884,11 @@ export async function runNotionPageTransfer(
       .where('link_id', '=', link.id)
       .where('actor_id', '=', link.actor_id)
       .executeTakeFirst();
-    if (existing) return operationSummary(existing);
+    if (existing) {
+      if (existing.data.version !== link.version)
+        throw failure('Operation belongs to an old source approval.', 403);
+      return operationSummary(existing);
+    }
     const data = await review(link, request.input.previewId, 'preview');
     if (
       !data.preview?.canApply ||
@@ -903,7 +956,8 @@ export async function runNotionPageTransfer(
       .where('link_id', '=', link.id)
       .where('actor_id', '=', link.actor_id)
       .executeTakeFirst();
-    if (!row) throw failure('Operation unavailable.', 403);
+    if (!row || row.data.version !== link.version)
+      throw failure('Operation unavailable.', 403);
     if (request.action === 'reconcile')
       await reconcilePageOperation(
         row.id,
@@ -1288,6 +1342,19 @@ export async function executeNotionPageOperation(operationId: string) {
         const before = await sourcePage(reader, link.source_id);
         if (before.side.fingerprint !== intent.expectedNotion)
           throw failure('Source page changed after preview.');
+        if (step.kind === 'update') {
+          const currentTarget = before.side.slots.find(
+            (slot) => slot.id === step.targetId
+          );
+          if (
+            !currentTarget?.supported ||
+            !Object.hasOwn(step.body, currentTarget.kind) ||
+            pageHash(currentTarget.runs) !== step.beforeHash
+          )
+            throw failure(
+              'The selected Notion block changed. Compare again before replacing it.'
+            );
+        }
         await guard();
         step.state = 'sending';
         await save('running');

@@ -56,7 +56,8 @@ export function normalizeRuns(input, side) {
         else if (mark.type === 'link')
           run.href = safeCalloutLink(mark.attrs?.href);
         else if (mark.type === 'color') run.color = mark.attrs?.color;
-        else if (mark.type === 'highlight') run.highlight = mark.attrs?.color;
+        else if (mark.type === 'highlight')
+          run.highlight = mark.attrs?.highlight;
         else loss.push('unsupported-mark');
         if (mark.type === 'link' && !run.href) loss.push('unsafe-link');
       }
@@ -387,7 +388,7 @@ export function localInline(runs) {
       if (run.href) marks.push({ type: 'link', attrs: { href: run.href } });
       if (run.color) marks.push({ type: 'color', attrs: { color: run.color } });
       if (run.highlight)
-        marks.push({ type: 'highlight', attrs: { color: run.highlight } });
+        marks.push({ type: 'highlight', attrs: { highlight: run.highlight } });
       return { type: 'text', text: run.text, ...(marks.length && { marks }) };
     });
 }
@@ -787,6 +788,28 @@ export function insertLocalRegion(
       : siblings.findIndex((b) => b.id === targetId) +
         (placement === 'after' ? 1 : 0);
   if (position < 0) throw Error('target-unavailable');
+  if (parent !== pageId) {
+    const holder = next.blocks[parent];
+    if (
+      !holder ||
+      ![
+        'blockquote',
+        'listItem',
+        'taskItem',
+        'toggle',
+        'column',
+        'tableCell',
+        'tableHeader',
+      ].includes(holder.type)
+    )
+      throw Error('incompatible-insertion-parent');
+    if (['listItem', 'taskItem', 'toggle'].includes(holder.type)) {
+      if (siblings[0]?.type !== 'paragraph')
+        throw Error('invalid-existing-parent-structure');
+      if (position === 0 && region.kind !== 'paragraph')
+        throw Error('first-child-must-remain-paragraph');
+    }
+  }
   const index = generateKeyBetween(
     siblings[position - 1]?.index ?? null,
     siblings[position]?.index ?? null

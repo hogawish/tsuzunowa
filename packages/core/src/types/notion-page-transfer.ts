@@ -85,6 +85,8 @@ export type NotionPageTransferState = {
   candidates: { id: string; url: string; reason: string }[];
   canEdit: boolean;
   canCompare: boolean;
+  canLink?: boolean;
+  requiresSourceApproval?: boolean;
   canApprovePush: boolean;
   // A local pending edit disables Apply; its queue is never cleared here.
   localPending: boolean;

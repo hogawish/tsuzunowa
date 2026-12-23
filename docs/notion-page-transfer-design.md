@@ -68,6 +68,18 @@ without another UI visit. The saved read connection is not upgraded or rotated.
 
 ## Applying a reviewed region
 
+If a token is rotated, a connection removed, or the previous approving actor
+leaves, current page editing plus Workspace administrator authority can open
+an empty explicit source-approval form. This does not disclose the old binding,
+cached source contents or operation history. The selected source and connection
+are verified again; successful reapproval changes actor/generation. An unresolved
+old operation holds reapproval rather than silently abandoning or resending it.
+
+For a multi-block Push, every selected block's current type and rich text are
+checked against that step's original before-value immediately before its PATCH.
+An unrelated change observed after an earlier PATCH cannot become consent to
+overwrite a later selected block.
+
 Replace requires compatible supported region/child structure. Only selected
 inline content or Notion `rich_text` changes; native IDs, parent/order, unrelated
 content, children and target block decoration remain. Structure differences
