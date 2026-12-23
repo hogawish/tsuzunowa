@@ -207,6 +207,7 @@ export type NotionRowProperty = {
   text: string;
   tags: { name: string; color?: string }[];
   date?: string;
+  dateEnd?: string;
   checked?: boolean;
 };
 
@@ -250,6 +251,9 @@ function readRowProperties(fragment: DocumentFragment) {
       text: cell.textContent?.trim() ?? '',
       date:
         cell.querySelector('time[datetime]')?.getAttribute('datetime') ??
+        undefined,
+      dateEnd:
+        cell.querySelectorAll('time[datetime]')[1]?.getAttribute('datetime') ??
         undefined,
       checked: on === off ? undefined : on,
     });

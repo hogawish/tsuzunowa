@@ -1091,6 +1091,90 @@ const typedArchive = () =>
       '</table><p>Second body</p>',
   });
 
+it.each([
+  ['2026-01-05', '2026-01-09', 'date'],
+  ['2026-01-06', '2026-01-09', 'text'],
+  ['2026-01-05', '2026-01-10', 'text'],
+  ['2026-01-05T23:00:00-08:00', '2026-01-09', 'text'],
+])(
+  'checks HTML datetime endpoints against the visible CSV range: %s / %s',
+  async (start, end, type) => {
+    const range = 'January 5, 2026 → January 9, 2026';
+    const { attributes } = await runImport(
+      archive({
+        'Tasks.csv': 'Name,Term\nFirst,"' + range + '"',
+        'Tasks/First.html':
+          '<table class="properties">' +
+          propertyRow(
+            'date',
+            'Term',
+            '<time datetime="' +
+              start +
+              '">January 5, 2026</time> → <time datetime="' +
+              end +
+              '">January 9, 2026</time>'
+          ) +
+          '</table><p>Body</p>',
+      })
+    );
+    const fields = Object.values(
+      (
+        attributes('Tasks') as unknown as {
+          fields: Record<string, { id: string; name: string; type: string }>;
+        }
+      ).fields
+    );
+    const term = fields.find(({ name }) => name === 'Term')!;
+    expect(term.type).toBe(type);
+    if (type === 'text')
+      expect(
+        (
+          attributes('First') as unknown as {
+            fields: Record<string, { value: string }>;
+          }
+        ).fields[term.id]?.value
+      ).toBe(range);
+  }
+);
+
+it.each([
+  'January 5, 2026 → January 9, 2026',
+  '2026-01-05T23:00:00-08:00 → 2026-01-06T23:00:00-08:00',
+])(
+  'preserves range boundaries or timed source text through browser import: %s',
+  async (range) => {
+    const { attributes } = await runImport(
+      archive({
+        'Tasks.csv': 'Name,Term\nFirst,"' + range + '"',
+        'Tasks/First.html':
+          '<table class="properties">' +
+          propertyRow('date', 'Term', range) +
+          '</table><p>Original body</p>',
+      })
+    );
+    const db = attributes('Tasks') as unknown as {
+      fields: Record<string, { id: string; name: string; type: string }>;
+    };
+    const fields = Object.values(db.fields),
+      start = fields.find(({ name }) => name === 'Term')!;
+    const record = attributes('First') as unknown as {
+      fields: Record<string, { value: unknown }>;
+    };
+    if (range.includes('T23:')) {
+      expect(start.type).toBe('text');
+      expect(record.fields[start.id]?.value).toBe(range);
+      expect(fields).toHaveLength(1);
+    } else {
+      expect(start.type).toBe('date');
+      expect(record.fields[start.id]?.value).toBe('2026-01-05T00:00:00.000Z');
+      expect(
+        record.fields[fields.find(({ name }) => name === 'Term(終了)')!.id]
+          ?.value
+      ).toBe('2026-01-09T00:00:00.000Z');
+    }
+  }
+);
+
 const runImport = async (bytes: Uint8Array) => {
   const plan = previewNotionZip(bytes);
   const inputs: Record<string, unknown>[] = [];

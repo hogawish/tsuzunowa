@@ -536,6 +536,29 @@ test('current MCP status groups, text fields, JSON tags and inline marks survive
   assert.equal(invalid.differences['record-field-value'], 1);
 });
 
+test('a date range found while listing rows keeps its last day, also after a resume', async () => {
+  const term = { id: 'term', name: 'Term', type: 'date', date: {} };
+  const value = { id: 'term', type: 'date', date: { start: '2026-01-05', end: '2026-01-09', time_zone: null } };
+  const request = async (input, options) => {
+    const response = await notionFixtureRequest(input, options);
+    const { pathname } = new URL(input);
+    const data = await response.json();
+    if (data.object === 'data_source') data.properties.Term = term;
+    const rows = pathname.endsWith('/query') ? data.results : pathname.startsWith('/v1/pages/') ? [data] : [];
+    for (const entry of rows) if (entry.properties.Task) entry.properties.Term = value;
+    return new Response(JSON.stringify(data), { headers: { 'content-type': 'application/json' } });
+  };
+  const read = createNotionReader('fixture', { request });
+  const database = await read(databaseId, { kind: 'database', parent: rootId });
+  assert.deepEqual(database.database.dateRanges, ['term']);
+  const end = Object.values(database.database.settings.fields).find(({ name }) => name === 'Term(終了)');
+  const row = database.entities[0].id;
+  for (const reader of [read, createNotionReader('fixture', { request })]) {
+    const page = await reader(row, { kind: 'record', parent: databaseId }, database);
+    assert.equal(page.record[end.id].value, '2026-01-09');
+  }
+});
+
 test('a different active workspace blocks writes and a definite rejection can be resumed', async (t) => {
   const output = await fixtureDirectory(t);
   const base = { output, root, target };
