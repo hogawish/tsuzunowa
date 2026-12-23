@@ -23,6 +23,9 @@ Ordinary quotes remain ordinary quotes.
 Explicit empty child paragraphs retain their positions. Brown Container
 backgrounds are supported; brown text and inline highlights use
 `callout-color` because the current inline palette cannot display them.
+Code blocks preserve their plain source without inline marks, and inline code
+does not inherit a text color. Incompatible explicit inline-code decoration is
+reported as `callout-format` (ZIP) or `inline-format` (connected routes).
 
 ZIP body attachments use the existing file importer and preserve their original
 bytes. Connected API and plugin migrations do not gain attachment downloads in

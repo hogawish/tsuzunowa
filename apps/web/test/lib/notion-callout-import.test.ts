@@ -1,10 +1,17 @@
-import type { JSONContent } from '@tiptap/core';
+import { getSchema, type JSONContent } from '@tiptap/core';
+import { Document } from '@tiptap/extension-document';
+import { Paragraph } from '@tiptap/extension-paragraph';
+import { Text } from '@tiptap/extension-text';
 import { strToU8, zipSync } from 'fflate';
 import { expect, it, vi } from 'vitest';
 
 import { buildEditorContent } from '@colanode/client/lib';
 import { richTextContentSchema } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
+import { BlockquoteNode } from '@colanode/ui/editor/extensions/blockquote';
+import { CodeMark } from '@colanode/ui/editor/extensions/code';
+import { CodeBlockNode } from '@colanode/ui/editor/extensions/code-block';
+import { ColorMark } from '@colanode/ui/editor/extensions/color';
 import {
   importNotionPlan,
   notionZipPreviewReport,
@@ -32,6 +39,77 @@ const read = (
   content: string,
   extra: Record<string, string | Uint8Array> = {}
 ) => previewNotionZip(archive({ [PAGE]: content, ...extra }));
+
+it('colored Containers keep plain and Mermaid code editable through the real editor schema and CRDT reload', async () => {
+  const schema = getSchema([
+    Document,
+    Paragraph,
+    Text,
+    BlockquoteNode,
+    CodeBlockNode,
+    ColorMark,
+    CodeMark,
+  ]);
+  expect(schema.nodes.codeBlock!.spec.marks).toBe('');
+  expect(schema.marks.code!.spec.excludes).toBe('_');
+  for (const markdown of [false, true]) {
+    const body = markdown
+      ? '<callout color="red">\nParagraph `inline code`\n\n```js\nconst x = 1;\n\n  keep();\n```\n\n```mermaid\nflowchart LR\n  A-->B\n```\n</callout>'
+      : '<figure class="callout block-color-red"><p>Paragraph <code>inline code</code></p><pre><code>const x = 1;\n\n  keep();</code></pre><pre class="language-mermaid"><code>flowchart LR\n  A--&gt;B</code></pre></figure>';
+    const plan = previewNotionZip(
+      archive({ ['Code.' + (markdown ? 'md' : 'html')]: body })
+    );
+    const original = plan.items[0]!.body;
+    expect(() =>
+      schema.nodeFromJSON({ type: 'doc', content: original }).check()
+    ).not.toThrow();
+    const outer = containers(original)[0]!;
+    const code = outer.content!.filter((node) => node.type === 'codeBlock');
+    expect(code).toHaveLength(2);
+    expect(
+      code.map((node) => node.content?.map((text) => text.text).join(''))[0]
+    ).toContain('const x = 1;\n\n  keep();');
+    expect(code[1]!.attrs?.language).toBe('mermaid');
+    expect(
+      code
+        .flatMap((node) => node.content ?? [])
+        .every((text) => !text.marks?.length)
+    ).toBe(true);
+    expect(
+      outer.content![0]!.content?.find((text) => text.text === 'inline code')
+        ?.marks
+    ).toEqual([{ type: 'code' }]);
+    expect(
+      outer.content![0]!.content?.find((text) =>
+        text.text?.startsWith('Paragraph')
+      )?.marks
+    ).toContainEqual({ type: 'color', attrs: { color: 'red' } });
+    const inputs: Record<string, unknown>[] = [];
+    vi.stubGlobal('colanode', {
+      executeMutation: vi.fn(async (input: Record<string, unknown>) => {
+        inputs.push(input);
+        return { success: true, output: {} };
+      }),
+    });
+    try {
+      await importNotionPlan(plan, {
+        parentId: 'parent',
+        workspaceId: 'ws',
+        userId: 'user',
+      });
+      const update = inputs.find((input) => input.type === 'document.update')!;
+      const content = richTextContentSchema.parse(
+        new YDoc(update.update as string).getObject()
+      );
+      const reloaded = buildEditorContent(update.documentId as string, content);
+      expect(() => schema.nodeFromJSON(reloaded).check()).not.toThrow();
+      expect(JSON.stringify(reloaded)).toContain('const x = 1;');
+      expect(JSON.stringify(reloaded)).toContain('flowchart LR');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+});
 
 it('retains mixed body text and media in a leading icon-class wrapper', () => {
   const plan = read(

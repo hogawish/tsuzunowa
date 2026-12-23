@@ -29,7 +29,7 @@ test('HTML and Markdown Callouts retain native DB/row/page IDs, body attachments
     const image = Buffer.from([137, 80, 78, 71, 1, 2, 3, 4]);
     const zip = new Zip();
     let html =
-      '<p>Before</p><figure class="callout block-color-yellow_background"><span class="icon">💡</span><div><p>Body sentinel</p><a href="' +
+      '<p>Before</p><figure class="callout block-color-red"><span class="icon">💡</span><div><p>Body sentinel</p><pre><code>const zipCode = 1;\n  keep();</code></pre><a href="' +
       dbPath +
       '.csv">Tasks</a><figure class="image"><img src="image.png"/></figure><a href="' +
       stem +
@@ -37,7 +37,7 @@ test('HTML and Markdown Callouts retain native DB/row/page IDs, body attachments
       c +
       '.html">Child</a><figure class="callout block-color-blue_background"><p>Inner sentinel</p></figure></div></figure><p>After</p>';
     const md =
-      'Before\n\n<callout icon="💡" color="yellow_bg">\nBody sentinel\n\n[Tasks](' +
+      'Before\n\n<callout icon="💡" color="red">\nBody sentinel\n\n```js\nconst zipCode = 1;\n  keep();\n```\n\n[Tasks](' +
       encodeURI(dbPath + '.csv') +
       ')\n\n![Image](image.png)\n\n[Child](' +
       encodeURI(stem + '/Child ' + c + '.html') +
@@ -193,6 +193,13 @@ test('HTML and Markdown Callouts retain native DB/row/page IDs, body attachments
           const file = blocks.find((b) => b.type === 'file')!;
           assert.equal(file.parentId, outer.id);
           assert(files.has(file.id));
+          const code = blocks.find((block) => block.type === 'codeBlock')!;
+          assert.equal(code.parentId, outer.id);
+          assert.equal(
+            code.content?.map((text) => text.text).join(''),
+            'const zipCode = 1;\n  keep();' + (markdown ? '\n' : '')
+          );
+          assert(!JSON.stringify(code.content).includes('"marks"'));
           if (sourceKind === 'mixed-icon-body')
             assert(JSON.stringify(content).includes('Actual body sentinel'));
           assert(

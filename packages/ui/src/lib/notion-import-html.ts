@@ -537,9 +537,23 @@ export function readNotionBlocks({
     calloutDifferences.push({ path, code });
     warnings.add('Notion Callout: ' + code + '; content was preserved.');
   };
-  const inheritColor = (content: JSONContent[], color: string) => {
+  const inheritColor = (
+    content: JSONContent[],
+    color: string | null,
+    base: string
+  ) => {
     const visit = (block: JSONContent) => {
+      // CodeBlock's real editor schema allows no marks; inline Code excludes
+      // other marks. Keep source text editable after serialization/reload.
+      if (block.type === 'codeBlock') return;
+      const code = block.marks?.find((mark) => mark.type === 'code');
+      if (block.type === 'text' && code) {
+        if (block.marks!.length > 1) calloutIssue(base, 'callout-format');
+        block.marks = [code];
+        return;
+      }
       if (
+        color &&
         block.type === 'text' &&
         !block.marks?.some((mark) => mark.type === 'color')
       )
@@ -721,20 +735,27 @@ export function readNotionBlocks({
               (name) => name.toLowerCase() === 'language-mermaid'
             )
         );
-        if (isMermaid) {
-          const source = (code ?? node).cloneNode(true) as Element;
-          source.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
-          const text = source.textContent ?? '';
-          if (!text.trim())
-            warnings.add(`Mermaid source was empty in ${base}.`);
-          return [
-            {
-              type: 'codeBlock',
-              attrs: { language: 'mermaid' },
-              content: text ? [{ type: 'text', text }] : [],
-            },
-          ];
-        }
+        const source = (code ?? node).cloneNode(true) as Element;
+        source.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
+        const text = source.textContent ?? '';
+        if (isMermaid && !text.trim())
+          warnings.add(`Mermaid source was empty in ${base}.`);
+        const background = Array.from(node.classList)
+          .find((name) => /^block-color-\w+_background$/.test(name))
+          ?.replace('block-color-', '')
+          .replace('_background', '');
+        return [
+          {
+            type: 'codeBlock',
+            ...((isMermaid || background) && {
+              attrs: {
+                ...(isMermaid && { language: 'mermaid' }),
+                ...(background && { blockBackground: background }),
+              },
+            }),
+            content: text ? [{ type: 'text', text }] : [],
+          },
+        ];
       }
       if (node.matches('figure.callout, blockquote[data-type="container"]')) {
         const native = node.tagName === 'BLOCKQUOTE';
@@ -824,7 +845,7 @@ export function readNotionBlocks({
             issues.add(code);
         for (const code of issues) calloutIssue(base, code);
         const content = blocks(copy.childNodes, base, depth + 1);
-        if (appearance.textColor) inheritColor(content, appearance.textColor);
+        inheritColor(content, appearance.textColor, base);
         return [
           {
             type: 'blockquote',

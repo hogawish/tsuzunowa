@@ -348,6 +348,29 @@ test('Callout explicit empty paragraphs retain order and unsupported brown ink/h
   }
 });
 
+test('inherited Callout colors never add incompatible marks to inline code in API or saved Markdown', async (t) => {
+  const api = createNotionReader('fixture', { request: async input => {
+    const path = new URL(input).pathname;
+    if (path === '/v1/pages/' + root) return json({ object: 'page', id: root, properties: {} });
+    assert.equal(path, '/v1/blocks/' + root + '/children');
+    return json({ results: [block('callout', { color: 'red', rich_text: [
+      text('Body '), { ...text('const x = 1;'), annotations: { code: true, bold: true, color: 'red' } },
+    ] })], has_more: false });
+  } });
+  const plugin = createPluginReader({ pages: [{ title: 'Root', url: notion(root), children: [], differences: [],
+    markdown: '<callout color="red">\nBody `const x = 1;`\n</callout>' }] });
+  for (const [mode, readPage] of [['api', api], ['plugin', plugin]]) {
+    const output = await fixtureDirectory(t), mock = bridgeFixture();
+    const args = { output, root, target, mode, readPage, bridge: mock.bridge };
+    await planMigration(args);
+    await transfer({ ...args, apply: true, allowDifferences: true });
+    assert.equal((await transfer(args)).verified, 1);
+    const runs = [...mock.pages.values()].flatMap(({ document }) => Object.values(document.content.blocks).flatMap(b => b.content ?? []));
+    assert.deepEqual(runs.find(run => run.text === 'const x = 1;').marks, [{ type: 'code' }]);
+    assert(runs.find(run => run.text.startsWith('Body')).marks.some(m => m.type === 'color' && m.attrs.color === 'red'));
+  }
+});
+
 test('API and plugin migrations read, save and verify Notion columns in order', async (t) => {
   const list = 'a'.repeat(32);
   const left = 'b'.repeat(32);

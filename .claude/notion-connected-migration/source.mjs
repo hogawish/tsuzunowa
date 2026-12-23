@@ -40,7 +40,8 @@ export function safeLink(value) {
 
 function colorBody(body, color) {
   for (const entry of body) {
-    for (const run of entry.runs ?? []) if (!run.color) run.color = color;
+    for (const run of entry.runs ?? [])
+      if (!run.color && !run.marks?.includes('code')) run.color = color;
     if (entry.block) colorBody(entry.block.body, color);
     if (entry.toggle) colorBody(entry.toggle, color);
     for (const column of entry.columns ?? []) colorBody(column, color);
@@ -174,9 +175,14 @@ export function createNotionReader(token, options) {
         const page = ['page', 'database'].includes(mention?.type) ? notionId(mention[mention.type]?.id) : null;
         const marks = ['bold', 'italic', 'underline', 'strikethrough', 'code']
           .filter((mark) => annotations[mark]).map((mark) => mark === 'strikethrough' ? 'strike' : mark);
-        return { text: item.plain_text ?? item.text?.content ?? '', href, page: page ?? undefined, marks,
-          ...(colored && appearance.textColor && { color: appearance.textColor }),
-          ...(colored && appearance.attrs.blockBackground && !unsupportedHighlight && { highlight: appearance.attrs.blockBackground }) };
+        // The editor's inline code mark excludes every other mark.
+        const code = colored && marks.includes('code');
+        if (code && (marks.length > 1 || href || page || appearance.textColor || appearance.attrs.blockBackground))
+          differences.add('inline-format');
+        return { text: item.plain_text ?? item.text?.content ?? '',
+          href: code ? undefined : href, page: code ? undefined : page ?? undefined, marks: code ? ['code'] : marks,
+          ...(colored && !code && appearance.textColor && { color: appearance.textColor }),
+          ...(colored && !code && appearance.attrs.blockBackground && !unsupportedHighlight && { highlight: appearance.attrs.blockBackground }) };
       });
     }
     const placedNodes = new Set();
@@ -496,7 +502,9 @@ export function createPluginReader(snapshot) {
             differences.add('markdown:html');
             return [];
           }
-          case 'codespan': return [{ text: token.text, marks: [...activeMarks, 'code'], href: link }];
+          case 'codespan':
+            if (inContainer && (activeMarks.length || link)) differences.add('inline-format');
+            return [{ text: token.text, marks: inContainer ? ['code'] : [...activeMarks, 'code'], href: inContainer ? undefined : link }];
           case 'br': return [{ text: '\n' }];
           case 'text':
           case 'escape': return token.tokens ? inline(token.tokens, activeMarks, link, inContainer) : [{ text: token.text, marks: activeMarks, href: link }];
