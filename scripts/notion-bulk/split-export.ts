@@ -22,11 +22,45 @@ export type SplitExport = {
   missing: number[];
   /** Nothing in a download states how many parts there are in all. */
   totalKnown: false;
+  /** Copies left out because another part holds the same file. */
+  repeatedFiles: number;
   sources: { path: string; parts: number[] }[];
 };
 
 const PART =
   /(?:^|\/)(Export(?:Block)?-(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}))-Part-(\d{1,5})\.zip$/i;
+
+const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+const ATTACHMENT = new RegExp(
+  `(?:^|/)Export(?:Block)?-(?:[0-9a-f]{32}|${UUID})/attachments/${UUID}/`,
+  'i'
+);
+
+/**
+ * Some exports keep every uploaded file in one folder of their own instead
+ * of beside its page. An HTML or CSV file in there is what somebody
+ * uploaded, whether or not a page still shows it, and never a Notion page.
+ */
+export const isExportAttachment = (path: string) => ATTACHMENT.test(path);
+
+/** What an archive entry has to show for a second copy to be the same file. */
+export type PartFile = {
+  size: number;
+  crc32: number;
+  part?: { exportId: string; number: number };
+};
+
+/** Notion may write one file into several parts of an export. */
+export function repeatsPartFile(a: PartFile, b: PartFile) {
+  return (
+    !!a.part &&
+    !!b.part &&
+    a.part.exportId === b.part.exportId &&
+    a.part.number !== b.part.number &&
+    a.size === b.size &&
+    a.crc32 === b.crc32
+  );
+}
 
 export function exportPart(
   name: string,
@@ -58,7 +92,9 @@ export function partRanges(numbers: readonly number[]) {
 
 /** Gather the parts of each export, wherever they were found. */
 export function splitExports(
-  sources: readonly { path: string; parts: readonly ExportPart[] }[]
+  sources: readonly { path: string; parts: readonly ExportPart[] }[],
+  /** The export of every copy that was left out. */
+  repeated: readonly string[] = []
 ): SplitExport[] {
   const exports = new Map<string, { number: number; path: string }[]>();
   for (const { path, parts } of sources)
@@ -82,6 +118,7 @@ export function splitExports(
           (_, index) => index + 1
         ).filter((number) => !present.has(number)),
         totalKnown: false as const,
+        repeatedFiles: repeated.filter((id) => id === exportId).length,
         sources: [...new Set(found.map(({ path }) => path))].map((path) => ({
           path,
           parts: sorted(
@@ -142,7 +179,18 @@ export function assertNoMissingParts(exports: readonly SplitExport[]) {
 }
 
 export function splitExportDifferences(exports: readonly SplitExport[]) {
-  return exports.flatMap(({ exportId, parts, missing }) => [
+  return exports.flatMap(({ exportId, parts, missing, repeatedFiles }) => [
+    ...(repeatedFiles
+      ? [
+          {
+            code: 'export-files-repeated',
+            setting: exportId,
+            count: repeatedFiles,
+            message:
+              'Several parts hold a file at the same path with the same size and CRC-32. One copy of each is used.',
+          },
+        ]
+      : []),
     ...(missing.length
       ? [
           {

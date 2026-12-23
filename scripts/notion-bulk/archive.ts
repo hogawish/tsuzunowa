@@ -9,7 +9,12 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { crc32 } from 'node:zlib';
 
-import { exportPart, type ExportPart } from './split-export';
+import {
+  exportPart,
+  repeatsPartFile,
+  type ExportPart,
+  type PartFile,
+} from './split-export';
 import {
   flushZipCache,
   identityOf,
@@ -247,6 +252,8 @@ export type ArchiveUsage = {
   parts: ExportPart[];
   /** Whether every file came out of one of those parts. */
   onlyParts: boolean;
+  /** The export of each file left out because another part repeats it. */
+  repeated: string[];
 };
 
 /** The checked name of an entry, or undefined when it carries no content. */
@@ -296,11 +303,13 @@ export async function withArchive<T>(
   workDirectory: string,
   limits: { maxEntries: number; maxExpandedBytes: number },
   run: (
-    files: ReadonlyMap<string, ArchiveFile>,
+    files: ReadonlyMap<string, ArchiveFile & PartFile>,
     usage: ArchiveUsage
   ) => Promise<T>,
   cache?: ZipCache,
-  timing?: ArchiveTiming
+  timing?: ArchiveTiming,
+  // Earlier plans also unpacked a numbered part that held only ZIP files.
+  unpackParts = false
 ): Promise<T> {
   const source =
     typeof input === 'string'
@@ -311,15 +320,16 @@ export async function withArchive<T>(
   const cacheKey = cacheOnly ? source.expectedSha256 : source.sha256;
   assert(/^[a-f0-9]{64}$/.test(cacheKey), 'Invalid ZIP fingerprint.');
   await assertUnchanged(source);
-  const files = new Map<string, ArchiveFile>();
+  const files = new Map<string, ArchiveFile & PartFile>();
   const archives: Zip[] = [];
   let scratch: string | undefined;
   let count = 0;
   let expanded = 0;
   const parts: ExportPart[] = [];
+  const repeated: string[] = [];
   let onlyParts = true;
 
-  async function visit(file: string, ancestry: string[], inPart = false) {
+  async function visit(file: string, ancestry: string[], inPart?: ExportPart) {
     if (ancestry.length > 3)
       throw new Error('ZIP wrapper nesting exceeds 3 levels.');
     const zip = await yauzl.openPromise(file, {
@@ -342,7 +352,9 @@ export async function withArchive<T>(
         );
       if (name) entries.set(name, entry);
     }
+    // The ZIP files inside a numbered part are attachments, not envelopes.
     if (
+      (!inPart || unpackParts) &&
       entries.size > 0 &&
       [...entries.keys()].every((name) => /\.zip$/i.test(name))
     ) {
@@ -380,16 +392,28 @@ export async function withArchive<T>(
         }
         const numbered = inPart ? undefined : exportPart(name, entry);
         if (numbered) parts.push(numbered);
-        await visit(part, entryPath, inPart || !!numbered);
+        await visit(part, entryPath, inPart ?? numbered);
       }
       return;
     }
     if (!inPart) onlyParts = false;
     for (const [name, entry] of entries) {
-      if (files.has(name))
-        throw new Error('Duplicate path across ZIP parts: ' + name);
-      files.set(name, {
+      const content: PartFile = {
         size: entry.uncompressedSize,
+        crc32: entry.crc32,
+        ...(inPart && {
+          part: { exportId: inPart.exportId, number: inPart.number },
+        }),
+      };
+      const other = files.get(name);
+      if (other) {
+        if (!repeatsPartFile(other, content))
+          throw new Error('Duplicate path across ZIP parts: ' + name);
+        repeated.push(inPart!.exportId);
+        continue;
+      }
+      files.set(name, {
+        ...content,
         stream: () => zip.openReadStreamPromise(entry),
         // Multi-source inventory must release one ZIP before indexing the next.
         // Reopen only while consuming an entry; bytes are never buffered here.
@@ -431,6 +455,7 @@ export async function withArchive<T>(
       entries: count,
       expandedBytes: expanded,
       parts,
+      repeated,
       onlyParts: onlyParts && parts.length > 0,
     });
   } finally {

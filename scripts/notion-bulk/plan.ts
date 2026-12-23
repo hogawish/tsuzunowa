@@ -31,6 +31,7 @@ import {
   sameArchiveSource,
   type SourceUnion,
 } from './source-union';
+import { isExportAttachment } from './split-export';
 import { mapContentsToBlocks } from '../../packages/client/src/lib/editor';
 import type { SourceConflict } from '../../packages/notion-migration/src/source-union.mjs';
 import { readImageLayout } from '../../packages/ui/src/lib/image-layout';
@@ -555,8 +556,15 @@ async function planWithDocument(
     });
   }
 
+  for (const path of archive.keys())
+    if (isExportAttachment(path)) explicitAttachments.add(path);
   for (const [path, entry] of archive) {
-    if (excluded(path) || !/\.(?:html?|md)$/i.test(path)) continue;
+    if (
+      excluded(path) ||
+      isExportAttachment(path) ||
+      !/\.(?:html?|md)$/i.test(path)
+    )
+      continue;
     const text = await documentText(entry);
     try {
       for (const target of scanNotionAttachments(document, path, text))

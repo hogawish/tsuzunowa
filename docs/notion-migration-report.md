@@ -29,7 +29,8 @@ is available. A verification report can add per-item and per-view details.
 A general ZIP warning can apply to the whole run.
 For an export Notion split into numbered parts, `source.splitExports` lists
 the part numbers found in each ZIP. `export-parts-missing` names absent
-numbers, and `export-last-part-unconfirmed` is a reminder that the ZIPs do
+numbers, `export-files-repeated` counts copies of a file that several parts
+hold, and `export-last-part-unconfirmed` is a reminder that the ZIPs do
 not state how many parts exist.
 For ZIP row bodies, `row-body-owner-unconfirmed` identifies a body with
 unclear ownership. `row-body-csv-row-unconfirmed` identifies a known owning

@@ -325,15 +325,15 @@ async function main() {
     selection: typeof selection;
     sha256: string;
     archives?: ArchiveSource[];
-    // Set on plans that read the ZIPs of one split export as one source.
-    // Earlier plans recorded separate paths for them, and resume with those.
-    joinsSplitExports?: true;
+    // Set on plans that know the numbered parts of a split export. Earlier
+    // ones recorded other paths for some of them, and resume with those.
+    readsSplitExports?: true;
   } = {
     selection,
     sha256: '',
-    ...(multiple && { joinsSplitExports: true as const }),
+    readsSplitExports: true,
   };
-  let separateSources = false;
+  let earlierPaths = false;
   let archiveSources: FingerprintedZip[] | undefined;
   let archiveSource: FingerprintedZip | undefined;
   let pendingSource: Omit<PendingZip, 'expectedSha256'> | undefined;
@@ -396,7 +396,7 @@ async function main() {
           return run(archive, layout);
         },
         cache,
-        separateSources
+        earlierPaths
       );
     }
     assert(source, 'Missing ZIP fingerprint.');
@@ -404,14 +404,18 @@ async function main() {
       source,
       output,
       limits,
-      (archive, { parts }) => {
+      (archive, { parts, repeated }) => {
         const found = [{ path: source.path, parts }];
         // Apply reads what a plan has already accepted.
         if (action === 'plan') assertDistinctParts(found);
-        return run(archive, { splitExports: splitExports(found), whole: true });
+        return run(archive, {
+          splitExports: splitExports(found, repeated),
+          whole: true,
+        });
       },
       cache,
-      timed ? timing : undefined
+      timed ? timing : undefined,
+      earlierPaths
     );
   };
   if (repairAction) await fingerprintInputs();
@@ -676,10 +680,9 @@ async function main() {
         );
     }
     // A plan being built anew is not held to how an earlier one read the set.
-    separateSources =
-      multiple &&
+    earlierPaths =
       !!saved &&
-      !saved.joinsSplitExports &&
+      !saved.readsSplitExports &&
       (action !== 'plan' || pendingHarvestPlan) &&
       !replacePreview;
     if (action === 'status' && previewPlan)
@@ -865,8 +868,7 @@ async function main() {
           split = layout.splitExports;
           if (!config.allowMissingParts) assertNoMissingParts(split);
           assert(
-            !separateSources ||
-              split.every(({ sources }) => sources.length === 1),
+            !earlierPaths || split.every(({ sources }) => sources.length === 1),
             'This unfinished plan was started by an earlier version that reads the bundles of one export separately. Plan again in a new empty output directory.'
           );
           const plan = async (
@@ -1128,7 +1130,7 @@ async function main() {
         bindDestination(db, target);
         const done = await openArchive(source, async (archive, layout) => {
           if (
-            separateSources &&
+            earlierPaths &&
             layout.splitExports.some(({ sources }) => sources.length > 1)
           )
             console.error(

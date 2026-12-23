@@ -262,9 +262,16 @@ If there is only one download, use `zip` as usual.
   prints the numbers it found in `splitExports`, and the report carries
   `export-last-part-unconfirmed` with the last one. Compare it with the
   downloads Notion offered before applying.
-- **Repeated parts.** The plan stops when the same part number, or the same
-  file path, is present in two bundles. Bundles from two separate export
-  requests have different export IDs and are not joined.
+- **Repeated parts and files.** The plan stops when the same part number is
+  present twice. Notion may write one file into several parts; copies at the
+  same path with the same size and CRC-32 count as one file, and the report
+  gives their number as `export-files-repeated`. Different contents at one
+  path stop the plan. Bundles from two separate export requests have different
+  export IDs and are not joined.
+- **Uploaded files.** Some exports keep uploads in
+  `Export-<export-id>/attachments/` instead of beside their pages. HTML, CSV
+  and ZIP files in that folder are attachments. They are not imported as pages
+  or databases, and ZIP files inside a numbered part are not unpacked.
 - **Limits.** `maxEntries` and `maxExpandedBytes` cover all bundles together.
   Each part counts once as a ZIP and again as its unpacked contents, so allow
   at least the combined size of the bundles plus the size of everything in

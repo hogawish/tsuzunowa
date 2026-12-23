@@ -10,7 +10,9 @@ import {
 } from './archive';
 import {
   assertDistinctParts,
+  repeatsPartFile,
   splitExports,
+  type PartFile,
   type SplitExport,
 } from './split-export';
 import { identityOf, sameFile, type ZipCache } from './zip-cache';
@@ -43,7 +45,7 @@ async function unchanged(sources: readonly FingerprintedZip[]) {
 
 type Indexed = {
   source: FingerprintedZip;
-  files: ReadonlyMap<string, ArchiveFile>;
+  files: ReadonlyMap<string, ArchiveFile & PartFile>;
   usage: ArchiveUsage;
 };
 
@@ -140,7 +142,9 @@ export async function withArchiveSet<T>(
         expandedBytes += usage.expandedBytes;
         indexed.push({ source, files: archive, usage });
       },
-      cache
+      cache,
+      undefined,
+      separate
     );
   }
   const found = indexed.map(({ source, usage }) => ({
@@ -153,13 +157,21 @@ export async function withArchiveSet<T>(
     : namespaces(indexed);
   const whole = spaces.length === 1 && spaces[0]![1].length > 1;
   const files = new Map<string, ArchiveFile>();
-  for (const [key, items] of spaces)
+  const repeated = indexed.flatMap(({ usage }) => usage.repeated);
+  for (const [key, items] of spaces) {
+    const seen = new Map<string, PartFile>();
     for (const { source, files: archive } of items)
       for (const [path, file] of archive) {
         assert(file.reopen, 'Missing detached archive reader.');
         const name = whole ? path : sourcePrefix(key) + path;
-        if (files.has(name))
-          throw new Error('Duplicate path across ZIP parts: ' + path);
+        const other = seen.get(path);
+        if (other) {
+          if (!repeatsPartFile(other, file))
+            throw new Error('Duplicate path across ZIP parts: ' + path);
+          repeated.push(file.part!.exportId);
+          continue;
+        }
+        seen.set(path, file);
         files.set(name, {
           size: file.size,
           stream: file.reopen,
@@ -172,9 +184,13 @@ export async function withArchiveSet<T>(
           }),
         });
       }
+  }
   await unchanged(sources);
   try {
-    return await run(files, { splitExports: splitExports(found), whole });
+    return await run(files, {
+      splitExports: splitExports(found, repeated),
+      whole,
+    });
   } finally {
     await unchanged(sources);
   }

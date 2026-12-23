@@ -170,9 +170,10 @@ async function planned(
       archive: ReadonlyMap<string, ArchiveFile>,
       whole: boolean
     ) => Promise<unknown>
-  ) => Promise<unknown>
+  ) => Promise<unknown>,
+  parents?: Parameters<typeof buildPlan>[4]
 ) {
-  await mkdir(output);
+  await mkdir(output, { recursive: true });
   let result: unknown;
   await withCheckpoint(output, (db) =>
     open(async (archive, whole) => {
@@ -181,7 +182,7 @@ async function planned(
         archive,
         'Trial',
         undefined,
-        undefined,
+        parents,
         false,
         undefined,
         whole ? undefined : await buildSourceUnion(archive)
@@ -193,8 +194,9 @@ async function planned(
     summary: Awaited<ReturnType<typeof buildPlan>>;
     plan: ReturnType<typeof describe>;
   };
-  const { rootId: _, ...counts } = summary;
-  return { counts, plan };
+  // Of several equally deep pages, the first one read is named.
+  const { rootId: _, deepestNesting, ...counts } = summary;
+  return { counts: { ...counts, depth: deepestNesting?.depth }, plan };
 }
 
 test('part names are read inside the ZIP, and only Notion part names count', () => {
@@ -335,6 +337,231 @@ test('a bundle of nothing but attachments belongs to the pages of another one', 
   );
 });
 
+// The layout that keeps every upload in one folder, away from the pages.
+const INNER = '7'.repeat(32),
+  TEAM = '8'.repeat(32),
+  UPLOADED = '9'.repeat(32);
+const exportFolder = EXPORT + '/';
+const upload = (number: number, name: string) =>
+  `attachments/00000000-0000-4000-9000-00000000000${number}/${name}`;
+const shown = (path: string) =>
+  `<figure class="block file"><a href="${path}">${path.split('/').at(-1)}</a></figure>`;
+const uploads: Files = {
+  [upload(1, 'photo.png')]: 'a photo',
+  [upload(2, 'saved page.html')]: page('Not a Notion page', '<p>Upload</p>'),
+  [upload(3, 'numbers.csv')]: 'Name,Amount\nNot a row,1\n',
+  [upload(4, 'pack.zip')]: zipped({ 'Inside.html': page('Packed', '') }),
+  [upload(5, 'everywhere.png')]: 'in two parts of one bundle',
+  [upload(6, 'across.png')]: 'in two bundles',
+  // Shown by a link in a property, or by nothing at all.
+  [upload(7, `Draft ${UPLOADED}.html`)]: page('Linked upload', ''),
+  [upload(8, 'Forgotten.html')]: page('Unused upload', ''),
+  [upload(9, 'forgotten.csv')]: 'Name\nUnused\n',
+};
+const documents: Files = {
+  [folder + `Parent ${PARENT}.html`]: page(
+    'Parent',
+    `<p>Parent text</p><img src="../${upload(1, 'photo.png')}"><img src="../${upload(5, 'everywhere.png')}">` +
+      `<p><a href="https://app.notion.com/p/Child-${CHILD}">To the child</a> <a href="https://app.notion.com/p/Guide-${TOP}?pvs=4">To the guide</a></p>`
+  ),
+  [folder + `Parent/Tasks ${TASKS}.csv`]: 'Name,State\nRow,Ready\n',
+  [folder + `Parent/Tasks/Row ${ROW}.html`]: page(
+    'Row',
+    `<p>Row text</p>${shown('../../../' + upload(3, 'numbers.csv'))}`,
+    `<table class="properties"><tbody><tr class="property-row property-row-select"><th>State</th><td><span class="selected-value">Ready</span></td></tr><tr class="property-row property-row-file"><th>Files</th><td><a href="../../../${encodeURI(upload(7, `Draft ${UPLOADED}.html`))}">Draft</a></td></tr></tbody></table>`
+  ),
+  [folder + `Parent/Child ${CHILD}.html`]: page(
+    'Child',
+    `<p>Child text</p>${shown(encodeURI('../../' + upload(2, 'saved page.html')))}<img src="../../${upload(6, 'across.png')}">`
+  ),
+  [`Team One/${TEAM}/Guide ${TOP}.html`]: page(
+    'Guide',
+    `<p>Guide text</p>${shown('../../' + upload(4, 'pack.zip'))}<a href="Guide/Inner%20${INNER}.html">Inner</a>`
+  ),
+  [`Team One/${TEAM}/Guide/Inner ${INNER}.html`]: page(
+    'Inner',
+    `<p>Inner text</p><img src="../../../${upload(1, 'photo.png')}">`
+  ),
+};
+const under = (files: Files): Files =>
+  Object.fromEntries(
+    Object.entries(files).map(([name, content]) => [
+      exportFolder + name,
+      content,
+    ])
+  );
+const choose = (files: Files, ...words: string[]): Files =>
+  Object.fromEntries(
+    Object.entries(files).filter(([name]) =>
+      words.some((word) => name.includes(word))
+    )
+  );
+const collected = [
+  {
+    ...choose(documents, 'Parent ', 'Tasks'),
+    ...choose(uploads, 'everywhere'),
+  },
+  {
+    ...choose(documents, 'Child', 'Team One'),
+    ...choose(uploads, 'everywhere', 'across'),
+  },
+  choose(uploads, 'photo', 'saved', 'numbers', 'across', 'Draft', 'orgotten'),
+  // A part whose only file is itself a ZIP somebody uploaded.
+  choose(uploads, 'pack'),
+].map(under);
+
+test('uploads kept in one folder reach their pages from any part or bundle', async (t) => {
+  const { root, save } = await workspace(t);
+  const single = (path: string, parents?: Parameters<typeof buildPlan>[4]) =>
+    planned(
+      path + (parents ? '-placed' : '-out'),
+      (run) =>
+        withArchive(path, path + '-out', limits, (archive) =>
+          run(archive, true)
+        ),
+      parents
+    );
+  const whole = await save(
+    'whole.zip',
+    zipped(Object.assign({}, ...collected))
+  );
+  const expected = await single(whole);
+  assert.equal(expected.counts.pages, 4, 'no upload became a page');
+  assert.equal(expected.counts.databases, 1);
+  assert.equal(expected.counts.records, 1);
+  assert.equal(expected.counts.attachments, 7);
+  assert.equal(expected.counts.rewrittenLinks, 3);
+  assert.deepEqual(expected.counts.rowBodyDifferences, []);
+  const text = JSON.stringify(expected.plan);
+  for (const name of ['Not a Notion page', 'Packed', 'upload"', 'Not a row'])
+    assert(!text.includes(name), name);
+
+  // The export's own folder changes nothing but the paths.
+  const bare = await single(
+    await save('bare.zip', zipped({ ...documents, ...uploads }))
+  );
+  // Without that folder an upload cannot be told from a page by its place.
+  assert.equal(
+    expected.counts.unresolvedParents.length,
+    bare.counts.unresolvedParents.filter(
+      (path) => !path.startsWith('attachments/')
+    ).length
+  );
+  const placed = await single(
+    whole,
+    new Map(
+      [PARENT, TOP].map((id) => [id, { kind: 'page' as const, parent: null }])
+    )
+  );
+  assert.deepEqual(placed.counts.unresolvedParents, []);
+  assert(
+    !JSON.stringify(placed.plan.nodes.map(({ parent }) => parent)).includes(
+      EXPORT + '>'
+    )
+  );
+
+  assert.deepEqual(
+    await single(
+      await save('parts.zip', bundle([1, 2, 3, 4], EXPORT, collected))
+    ),
+    expected
+  );
+  const sources = await Promise.all(
+    [
+      await save('pages.zip', bundle([1, 2], EXPORT, collected)),
+      await save('uploads.zip', bundle([3, 4], EXPORT, collected)),
+    ].map((path) => fingerprintZip(path))
+  );
+  const joined = join(root, 'joined');
+  assert.deepEqual(
+    await planned(joined, (run) =>
+      withArchiveSet(sources, joined, limits, (archive, layout) => {
+        assert.equal(layout.whole, true);
+        assert.equal(layout.splitExports[0]!.repeatedFiles, 2);
+        return run(archive, layout.whole);
+      })
+    ),
+    expected
+  );
+
+  const other = await fingerprintZip(
+    await save(
+      'other.zip',
+      zipped({ [`Other ${OTHER}.html`]: page('Other', '<p>Other text</p>') })
+    )
+  );
+  const mixed = join(root, 'mixed');
+  const { counts } = await planned(mixed, (run) =>
+    withArchiveSet([...sources, other], mixed, limits, (archive, layout) =>
+      run(archive, layout.whole)
+    )
+  );
+  assert.deepEqual(counts.sourceConflicts, []);
+  assert.equal(counts.pages, expected.counts.pages + 1);
+  assert.equal(counts.databases, 1);
+  assert.equal(counts.attachments, 7);
+  assert.equal(counts.rewrittenLinks, 3);
+});
+
+test('a path in two parts is one file only when size and CRC-32 agree', async (t) => {
+  const { root, save } = await workspace(t);
+  const name = exportFolder + upload(1, 'photo.png');
+  const holding = (content: string, extra: string): Files => ({
+    [name]: content,
+    [exportFolder + extra + '.html']: page(extra, ''),
+  });
+  for (const [index, [second, message]] of (
+    [
+      ['a photo', undefined],
+      ['b photo', /Duplicate path across ZIP parts/],
+      ['a longer photo', /Duplicate path across ZIP parts/],
+    ] as const
+  ).entries()) {
+    const from = [holding('a photo', 'One'), holding(second, 'Two')];
+    const one = await save(index + '.zip', bundle([1, 2], EXPORT, from));
+    const apart = await Promise.all(
+      [1, 2].map(async (number) =>
+        fingerprintZip(
+          await save(`${index}-${number}.zip`, bundle([number], EXPORT, from))
+        )
+      )
+    );
+    for (const open of [
+      () =>
+        withArchive(one, root, limits, async (files, { repeated }) => [
+          files.size,
+          repeated.length,
+        ]),
+      () =>
+        withArchiveSet(apart, root, limits, async (files, layout) => [
+          files.size,
+          layout.splitExports[0]!.repeatedFiles,
+        ]),
+    ]) {
+      if (message) await assert.rejects(open(), message);
+      else assert.deepEqual(await open(), [3, 1]);
+    }
+  }
+  // One part never repeats itself, even with the same bytes.
+  const twice = new Zip();
+  twice.addFile('a.txt', Buffer.from('same'));
+  twice.addFile('b.txt', Buffer.from('same'));
+  const bytes = twice.toBuffer();
+  for (let at = bytes.indexOf('b.txt'); at >= 0; at = bytes.indexOf('b.txt'))
+    bytes.write('a', at);
+  const envelope = new Zip();
+  envelope.addFile(EXPORT + '-Part-1.zip', bytes);
+  await assert.rejects(
+    withArchive(
+      await save('twice.zip', envelope.toBuffer()),
+      root,
+      limits,
+      async () => {}
+    ),
+    /Duplicate path in ZIP/
+  );
+});
+
 test('bundles join one another beside an independent export that stays apart', async (t) => {
   const { root, save } = await workspace(t);
   const separate = await save(
@@ -414,7 +641,9 @@ test('a part or a path that is present twice stops the set', async (t) => {
     open(bundle([1, 2]), bundle([2, 3], EXPORT, altered)),
     /Part 2 .* twice, with different contents/
   );
-  const repeated = parts.with(2, parts[0]!);
+  const repeated = parts.with(2, {
+    [folder + `Parent ${PARENT}.html`]: page('Parent', 'Another version'),
+  });
   await assert.rejects(
     open(bundle([1, 2]), bundle([3], EXPORT, repeated)),
     /Duplicate path across ZIP parts/
@@ -653,6 +882,16 @@ test(
         assert(found.includes('export-last-part-unconfirmed'));
         assert(!found.includes('export-parts-missing'));
       }),
+      // Files repeated between parts are counted.
+      (async () => {
+        const zip = await save(
+          'repeats.zip',
+          bundle([1, 2], EXPORT, collected)
+        );
+        await cli(['plan', await configure('repeats', { zip })]);
+        const { differenceCounts } = await report('repeats');
+        assert.equal(differenceCounts['export-files-repeated'], 1);
+      })(),
       // An ordinary small export raises no such question.
       (async () => {
         const zip = await save('small.zip', bundle([1], ELSEWHERE));
@@ -731,8 +970,8 @@ test(
     await withCheckpoint(join(root, 'now'), async (db) => {
       binding = meta<Binding>(db, 'binding');
     });
-    const { joinsSplitExports, ...earlier } = binding!;
-    assert.equal(joinsSplitExports, true);
+    const { readsSplitExports, ...earlier } = binding!;
+    assert.equal(readsSplitExports, true);
     const sources = await Promise.all(
       earlier.archives.map(({ path }) => fingerprintZip(path))
     );
