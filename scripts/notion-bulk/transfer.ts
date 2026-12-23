@@ -15,6 +15,7 @@ import {
   getNodeModel,
   IdType,
   serverConfigSchema,
+  richTextContentSchema,
   type Mutation,
   type NodeAttributes,
   type PageExportSnapshot,
@@ -1131,14 +1132,49 @@ export function progress(db: DatabaseSync) {
   };
 }
 
+// A tolerant check proves structure and attachments, not equality of changed
+// bodies. Preserve that distinction in the same durable report readers use.
+export function verificationReport(result: { editedBodies?: string[] }) {
+  const editedBodies = result.editedBodies ?? [];
+  return {
+    status: editedBodies.length
+      ? ('incomplete' as const)
+      : ('verified' as const),
+    bodyVerification: {
+      mode: result.editedBodies ? 'allow-edited' : 'strict',
+      mismatches: editedBodies,
+    },
+    differences: editedBodies.map((path) => ({
+      code: 'body-comparison-mismatch',
+      source: { path },
+      message:
+        'Destination body differs from the saved import; body equality was not verified.',
+    })),
+  };
+}
+
 export async function verifyPlan(
   db: DatabaseSync,
   client: Client,
   target: Target,
-  rootId: string
+  rootId: string,
+  // A page someone has opened is no longer the page that was imported: the
+  // editor writes link styling, image alignment and the like into the body
+  // the moment it is touched. Holding verification to an untouched body means
+  // a workspace already in use can never be verified again, and the work that
+  // asks for verification first -- adding the saved views -- is shut out for
+  // good. Here the drifted bodies are listed instead of ending the run, and
+  // every other check still has to pass.
+  allowEditedBodies = false
 ) {
   assert(progress(db).complete, 'Finish apply before verification.');
-  const counts = { pages: 0, databases: 0, records: 0, attachments: 0 };
+  const counts = {
+    pages: 0,
+    databases: 0,
+    records: 0,
+    attachments: 0,
+    ...(allowEditedBodies ? { editedBodies: [] as string[] } : {}),
+  };
   const children = db.prepare(
     "SELECT id FROM nodes WHERE parent_id=? AND json_extract(attrs,'$.type') IN ('page','database','record')"
   );
@@ -1176,12 +1212,22 @@ export async function verifyPlan(
       // The bound updates were durably saved before the first write.
       expected.applyUpdate(update.data.data);
     }
-    if (expected)
-      assert.deepEqual(
-        snapshot.content,
-        expected.getObject(),
-        'Body mismatch: ' + row.path
-      );
+    if (expected) {
+      const body = expected.getObject();
+      if (counts.editedBodies) {
+        assert(
+          richTextContentSchema.safeParse(snapshot.content).success,
+          'Missing or invalid destination body: ' + row.path
+        );
+        try {
+          assert.deepEqual(snapshot.content, body);
+        } catch {
+          counts.editedBodies.push(row.path);
+        }
+      } else {
+        assert.deepEqual(snapshot.content, body, 'Body mismatch: ' + row.path);
+      }
+    }
     if (attrs.type === 'database') {
       assert.deepEqual(
         snapshot.fields,
