@@ -3,6 +3,7 @@ import {
   serializerCompiler,
   validatorCompiler,
 } from 'fastify-type-provider-zod';
+import { sql } from 'kysely';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import {
@@ -15,6 +16,10 @@ import {
 import { createNodesTable } from '@colanode/server/data/migrations/00005-create-nodes-table';
 import { createNodeUpdatesTable } from '@colanode/server/data/migrations/00006-create-node-updates-table';
 import { createNodePathsTable } from '@colanode/server/data/migrations/00010-create-node-paths-table';
+import { createNodesParentIndex } from '@colanode/server/data/migrations/00047-create-nodes-parent-index';
+import { createServerAppearance } from '@colanode/server/data/migrations/00055-create-server-appearance';
+import { indexSourceBindings } from '@colanode/server/data/migrations/00056-index-source-bindings';
+import { indexRecordDatabaseMismatches } from '@colanode/server/data/migrations/00057-index-record-database-mismatches';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 import { db, pg } from '../helpers/notion-sync-database';
@@ -76,6 +81,12 @@ beforeAll(async () => {
   await createNodesTable.up!(db);
   await createNodeUpdatesTable.up!(db);
   await createNodePathsTable.up!(db);
+  await createNodesParentIndex.up!(db);
+  await createServerAppearance.up!(db);
+  await pg.exec(
+    'CREATE TABLE notion_migration_entries(run_id text,source_id text,destination_id text,kind text,state text)'
+  );
+  await indexSourceBindings.up!(db);
   await db
     .insertInto('workspaces')
     .values({ id: workspaceId, status: 1, kind: 'personal' } as never)
@@ -519,4 +530,144 @@ it('accepts the exact preserved suffix once, but rejects arbitrary renames and o
     expect((await blocked.copy()).statusCode).toBe(409);
     expect(await blocked.read()).toEqual(before);
   }
+});
+
+it('keeps default usage compatibility and lightweight readback, including null/mismatched parents and workspace boundaries', async () => {
+  const selected = await fixture();
+  const other = await fixture();
+  const seed = await db
+    .selectFrom('nodes')
+    .select([
+      'root_id',
+      'created_by',
+      'created_at',
+      'workspace_id',
+      'attributes',
+    ])
+    .where('id', '=', other.recordId)
+    .executeTakeFirstOrThrow();
+  const legacy = async (
+    key: string,
+    parent: string | null,
+    databaseId: string,
+    workspace = workspaceId,
+    type = 'record'
+  ) => {
+    await db
+      .insertInto('nodes')
+      .values({
+        ...seed,
+        id: generateId(IdType.Record),
+        workspace_id: workspace,
+        revision: '1',
+        attributes: {
+          type,
+          name: 'Legacy synthetic',
+          parentId: parent,
+          databaseId,
+          fields: { [key]: { type: 'text', value: 'keep' } },
+        },
+      })
+      .execute();
+  };
+  await legacy('null-parent', null, selected.databaseId);
+  await legacy('mismatch-parent', other.databaseId, selected.databaseId);
+  await legacy('normal-parent', selected.databaseId, selected.databaseId);
+  await legacy(
+    'foreign-workspace',
+    selected.databaseId,
+    selected.databaseId,
+    'foreign'
+  );
+  await legacy('other-database', other.databaseId, other.databaseId);
+  await legacy(
+    'not-a-record',
+    selected.databaseId,
+    selected.databaseId,
+    workspaceId,
+    'page'
+  );
+  const read = (suffix: string) =>
+    app.inject({ method: 'GET', url: selected.base + suffix });
+  const normal = (await read('')).json();
+  expect(normal.usedFields.sort()).toEqual([
+    'mismatch-parent',
+    'normal-parent',
+    'null-parent',
+  ]);
+  expect(normal.supportsTextCompanions).toBe(true);
+  const explicit = (await read('?includeUsage=true')).json();
+  explicit.usedFields.sort();
+  expect(explicit).toEqual(normal);
+  const lightweight = (await read('?includeUsage=false')).json();
+  expect(lightweight).not.toHaveProperty('usedFields');
+  expect(lightweight).toEqual({
+    id: normal.id,
+    parentId: normal.parentId,
+    fields: normal.fields,
+    views: normal.views,
+    supportsTextCompanions: true,
+  });
+  expect((await read('?includeUsage=invalid')).statusCode).toBe(400);
+  // A malformed row must still prevent the nonempty original from being renamed.
+  await legacy(selected.stage.id, null, selected.databaseId);
+  expect((await selected.copy()).statusCode).toBe(409);
+});
+it('applies migration57 after the actual55/56 objects, retains all rows, rolls back, and recreates a valid partial index', async () => {
+  const before = await db
+    .selectFrom('nodes')
+    .selectAll()
+    .orderBy('id')
+    .execute();
+  const appearance = (await pg.query('SELECT * FROM server_appearance')).rows;
+  const valid = async () =>
+    (
+      await pg.query(
+        "SELECT i.indisvalid, i.indisready FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE c.relname='nodes_workspace_record_database_mismatch_idx'"
+      )
+    ).rows;
+  await indexRecordDatabaseMismatches.up!(db);
+  expect(await valid()).toEqual([{ indisvalid: true, indisready: true }]);
+  expect(
+    await db.selectFrom('nodes').selectAll().orderBy('id').execute()
+  ).toEqual(before);
+  await indexRecordDatabaseMismatches.down!(db);
+  expect(await valid()).toEqual([]);
+  expect(
+    (
+      await pg.query(
+        "SELECT to_regclass('notion_zip_source_lookup') IS NOT NULL AS retained"
+      )
+    ).rows
+  ).toEqual([{ retained: true }]);
+  expect((await pg.query('SELECT * FROM server_appearance')).rows).toEqual(
+    appearance
+  );
+  await indexRecordDatabaseMismatches.up!(db);
+  expect(await valid()).toEqual([{ indisvalid: true, indisready: true }]);
+  expect(
+    await db.selectFrom('nodes').selectAll().orderBy('id').execute()
+  ).toEqual(before);
+  const { enrichmentRecordScope } =
+    await import('@colanode/server/lib/notion-enrichment-typed-copy');
+  for (const node of before.filter((node) => node.type === 'database')) {
+    const old = await sql<{
+      id: string;
+    }>`SELECT id FROM nodes WHERE workspace_id=${workspaceId} AND type='record' AND (parent_id=${node.id} OR attributes->>'databaseId'=${node.id}) ORDER BY id`.execute(
+      db
+    );
+    const guarded = await sql<{
+      id: string;
+    }>`SELECT id FROM nodes WHERE workspace_id=${workspaceId} AND type='record' AND ${enrichmentRecordScope(node.id)} ORDER BY id`.execute(
+      db
+    );
+    expect(guarded.rows).toEqual(old.rows);
+  }
+  // Run the conservative query with the actual partial index present.
+  const probe = await sql<{
+    count: string;
+  }>`SELECT count(*)::text AS count FROM nodes WHERE workspace_id=${workspaceId} AND type='record' AND parent_id IS DISTINCT FROM attributes ->> 'databaseId'`.execute(
+    db
+  );
+  expect(Number(probe.rows[0]?.count)).toBeGreaterThan(0);
 });

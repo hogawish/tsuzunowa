@@ -13,7 +13,10 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { fetchNodeTree, mapNode, updateNode } from '@colanode/server/lib/nodes';
-import { addNotionTypedCopy } from '@colanode/server/lib/notion-enrichment-typed-copy';
+import {
+  addNotionTypedCopy,
+  enrichmentRecordScope,
+} from '@colanode/server/lib/notion-enrichment-typed-copy';
 import { NotionRepairError } from '@colanode/server/lib/notion-repair-context';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
@@ -40,10 +43,7 @@ async function fieldsInUse(workspaceId: string, databaseId: string) {
       ) AS key
     WHERE workspace_id = ${workspaceId}
       AND type = 'record'
-      AND (
-        parent_id = ${databaseId}
-        OR attributes ->> 'databaseId' = ${databaseId}
-      )
+      AND ${enrichmentRecordScope(databaseId)}
   `.execute(database);
   return rows.map((row) => row.key);
 }
@@ -80,7 +80,14 @@ export const notionEnrichmentRoutes: FastifyPluginCallbackZod = (
 
   instance.get(
     '/:databaseId',
-    { schema: { params } },
+    {
+      schema: {
+        params,
+        querystring: z.object({
+          includeUsage: z.enum(['true', 'false']).optional(),
+        }),
+      },
+    },
     async (request, reply) => {
       const {
         workspace,
@@ -99,7 +106,9 @@ export const notionEnrichmentRoutes: FastifyPluginCallbackZod = (
         id: node.id,
         parentId: node.parentId,
         fields: node.fields,
-        usedFields: await fieldsInUse(workspace.id, databaseId),
+        ...(request.query.includeUsage !== 'false' && {
+          usedFields: await fieldsInUse(workspace.id, databaseId),
+        }),
         supportsTextCompanions: true,
         views,
       };

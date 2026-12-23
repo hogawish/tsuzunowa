@@ -359,9 +359,13 @@ class Client {
     return true;
   }
 
-  enrichmentDatabase(id: string) {
+  enrichmentDatabase(id: string, includeUsage = false) {
     return this.json<EnrichmentDatabase>(
-      this.base + '/notion-enrichment/' + id
+      this.base +
+        '/notion-enrichment/' +
+        id +
+        '?includeUsage=' +
+        String(includeUsage)
     );
   }
 

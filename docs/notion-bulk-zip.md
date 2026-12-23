@@ -582,6 +582,15 @@ Older APIs without `supportsTextCompanions` skip the atomic rename/add step with
 that do not require it. Browser supplementation retains its existing naming
 behavior; this CLI change does not rename browser-created columns.
 
+The CLI requests record-usage metadata once per database and opts out during
+field/view read-back. The endpoint keeps usage enabled by default for older
+callers; `includeUsage=false` returns fields, views and capabilities without
+that query. Migration 57 adds a partial index for records whose parent and
+`databaseId` differ, so the conservative check can include malformed records
+without scanning every record in the Workspace. Normal records use the
+existing parent index. Building this index scans `nodes` and can block writes
+during the transactional migration; allow an upgrade window for a large server.
+
 The API reads only the selected database's metadata, rows and saved views,
 plus user details for People values where needed. The ZIP's Notion row IDs
 anchor assignments to existing records. People are matched to a unique active

@@ -37,7 +37,10 @@ export const enrichmentSchema = z.strictObject({
 
 type Enrichment = z.infer<typeof enrichmentSchema>;
 type EnrichmentClient = {
-  enrichmentDatabase(id: string): Promise<EnrichmentDatabase>;
+  enrichmentDatabase(
+    id: string,
+    includeUsage?: boolean
+  ): Promise<EnrichmentDatabase>;
   enrichmentMembers(
     id: string,
     emails: string[]
@@ -109,7 +112,7 @@ export async function enrichDatabase(
     'The Notion data source does not own the ZIP database.'
   );
 
-  const targetDb = await client.enrichmentDatabase(databaseId);
+  const targetDb = await client.enrichmentDatabase(databaseId, true);
   assert(
     targetDb.id === databaseId && targetDb.parentId === imported.parent_id,
     'The destination database moved since the ZIP import.'

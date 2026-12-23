@@ -30,6 +30,15 @@ const supported = new Set([
   'collaborator',
 ]);
 
+// This is equivalent to parent_id=id OR attributes.databaseId=id, but the
+// explicit mismatch guard permits the tiny partial index for the second leg.
+export const enrichmentRecordScope = (databaseId: string) => sql<boolean>`(
+  parent_id = ${databaseId} OR (
+    parent_id IS DISTINCT FROM attributes ->> 'databaseId'
+    AND attributes ->> 'databaseId' = ${databaseId}
+  )
+)`;
+
 // Rename the original label and add a new field atomically. Never reinterpret
 // or copy the original text values:
 // an offline client may still deliver a text write after this transaction.
@@ -99,12 +108,7 @@ export async function addNotionTypedCopy(
       .select('id')
       .where('workspace_id', '=', workspaceId)
       .where('type', '=', 'record')
-      .where((eb) =>
-        eb.or([
-          eb('parent_id', '=', databaseId),
-          eb(eb.ref('attributes', '->>').key('databaseId'), '=', databaseId),
-        ])
-      )
+      .where(enrichmentRecordScope(databaseId))
       .where(
         sql<boolean>`((${field.type !== 'collaborator'} AND (attributes -> 'fields') ? ${sourceField.id}) OR (attributes -> 'fields') ? ${field.id})`
       )
