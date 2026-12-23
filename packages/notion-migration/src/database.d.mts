@@ -36,6 +36,10 @@ export function convertTypedField(
   property: unknown,
   existing: FieldAttributes
 ): FieldAttributes | null;
+// The IDs of the date properties that hold a range in any of these records.
+export function dateRangeProperties(
+  records: { properties?: unknown }[]
+): string[];
 export function convertDatabase(
   id: string,
   database: unknown

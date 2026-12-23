@@ -566,7 +566,9 @@ a fresh import can create duplicate pages.
 Each database gets a native **table** view with the exported column and row
 order and any supported pixel widths from HTML. Properties with usable evidence
 from a confirmed HTML row can retain types such as multi-select, select, number,
-checkbox and date. Multi-select uses the exported tags and colors where
+checkbox and date. A date column that holds ranges becomes two: the start keeps
+the column's name and the last day goes to `<name>(終了)`. Ranges with a time of
+day stay as text. Multi-select uses the exported tags and colors where
 available. Ambiguous values stay as text, and any typed-field fallback appears
 in the local report. To recover saved views or People assignments, use the
 optional API step below.
@@ -647,6 +649,13 @@ AND/OR filters, sorts and visible properties to the new field ID. Existing view
 definitions retain their old field IDs and are not patched or overwritten.
 A conflicting source is explicitly unbound instead of borrowing another native
 column with the same name. Stable companion IDs prevent duplicates on rerun.
+
+A Notion timeline becomes a timeline here, from its date column to its end
+column, or to `<name>(終了)` when Notion keeps both in one date. Without a usable
+date column it becomes a table and the report says so. Notion's API does not say
+how a timeline is grouped, so the report also lists each timeline whose grouping
+was not supplied. The timeline is stored as a table with a `timeline` setting;
+apps that do not know the setting show the table.
 
 People follows the same naming rule when the ZIP has an identified text column.
 Its original text may contain values; a separate Collaborator column uses the

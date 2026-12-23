@@ -4,7 +4,7 @@ import { generateNKeysBetween } from 'fractional-indexing';
 
 import { createDatabaseConverter } from './database-engine.mjs';
 
-const { convertExistingView, convertTypedField } =
+const { convertDatabase, convertExistingView, convertTypedField } =
   createDatabaseConverter(generateNKeysBetween);
 const properties = {
   title: { id: 'title', name: 'Name', type: 'title' },
@@ -233,7 +233,7 @@ test('a view whose every condition is dropped shows all records, not none', () =
   assert(result.details.some(({ code }) => code === 'view-filter'));
 });
 
-test('a view type with no counterpart here is shown as a table', () => {
+test('a timeline with no start date is shown as a table', () => {
   const result = convertExistingView(
     'db-1',
     { id: 'timeline-1', type: 'timeline', name: 'Timeline', configuration: {} },
@@ -614,4 +614,164 @@ test('a calendar lays out on the typed column, not the text one kept beside it',
   );
   assert.equal(result.settings?.layout, 'calendar');
   assert.equal(result.settings?.groupBy, 'due-typed');
+});
+
+test('a view type with no counterpart here is shown as a table', () => {
+  const result = convertExistingView(
+    'db-1',
+    { id: 'chart-1', type: 'chart', name: 'Chart', configuration: {} },
+    boardProperties,
+    boardFields
+  );
+  assert.equal(result.settings?.layout, 'table');
+  assert(
+    result.details.some(({ setting }) => setting === 'chart shown as a table')
+  );
+});
+
+const timelineProperties = {
+  ...calendarProperties,
+  done: { id: 'done', name: 'Finished', type: 'date' },
+};
+const timelineFields = {
+  ...calendarFields,
+  done: { id: 'done-field', name: 'Finished', type: 'date' },
+};
+const timeline = (configuration) =>
+  convertExistingView(
+    'db-1',
+    { id: 'timeline-2', type: 'timeline', name: 'Timeline', configuration },
+    timelineProperties,
+    timelineFields
+  );
+
+test('a timeline keeps its two dates, its grouping and its zoom', () => {
+  const result = timeline({
+    date_property_id: 'due',
+    end_date_property_id: 'done',
+    group_by: { property_id: 'stage' },
+    preference: { zoom_level: 'quarter' },
+  });
+  // Stored as a table, which is what an older client shows.
+  assert.equal(result.settings?.layout, 'table');
+  assert.deepEqual(result.settings?.timeline, {
+    startFieldId: 'due-field',
+    endFieldId: 'done-field',
+    scale: 'week',
+  });
+  assert.equal(result.settings?.groupBy, 'stage-field');
+  assert(!result.details.some(({ code }) => code === 'view-type'));
+  assert(result.details.every(({ approximate }) => approximate));
+});
+
+test('a timeline on one date takes its end from the column beside it', () => {
+  const result = convertExistingView(
+    'db-1',
+    {
+      id: 'timeline-3',
+      type: 'timeline',
+      name: 'Timeline',
+      configuration: { date_property_id: 'due', end_date_property_id: null },
+    },
+    calendarProperties,
+    {
+      ...calendarFields,
+      dueEnd: { id: 'due-end', name: 'Due(終了)', type: 'date' },
+    }
+  );
+  assert.deepEqual(result.settings?.timeline, {
+    startFieldId: 'due-field',
+    endFieldId: 'due-end',
+  });
+});
+
+test('an unusable timeline setting is reported', () => {
+  const noEnd = timeline({
+    date_property_id: 'due',
+    end_date_property_id: 'stage',
+  });
+  assert.deepEqual(noEnd.settings?.timeline, { startFieldId: 'due-field' });
+  assert(
+    noEnd.details.some(({ setting }) => setting === 'timeline end: stage')
+  );
+  assert(
+    noEnd.details.some(
+      ({ setting }) => setting === 'timeline grouping was not supplied'
+    )
+  );
+
+  const noStart = timeline({ date_property_id: 'stage' });
+  assert.equal(noStart.settings?.timeline, undefined);
+  assert.equal(noStart.settings?.layout, 'table');
+  assert(
+    noStart.details.some(
+      ({ setting }) => setting === 'timeline shown as a table'
+    )
+  );
+});
+
+const day = (id, start, end = null) => ({
+  id,
+  type: 'date',
+  date: { start, end, time_zone: null },
+});
+
+test('the last day of a date range is written to a column of its own', () => {
+  const converted = convertDatabase('db-1', {
+    properties: timelineProperties,
+    views: [
+      {
+        id: 'timeline-4',
+        type: 'timeline',
+        name: 'Timeline',
+        configuration: { date_property_id: 'due' },
+      },
+    ],
+    dateRanges: ['due'],
+  });
+  const fields = Object.values(converted.settings.fields).sort((a, b) =>
+    a.index < b.index ? -1 : 1
+  );
+  const due = fields.findIndex(({ name }) => name === 'Due');
+  const end = fields[due + 1];
+  assert.equal(end.name, 'Due(終了)');
+  assert.equal(end.type, 'date');
+  assert(!fields.some(({ name }) => name === 'Finished(終了)'));
+  assert.deepEqual(converted.views[0].settings.timeline, {
+    startFieldId: fields[due].id,
+    endFieldId: end.id,
+  });
+
+  const range = converted.record({
+    Due: day('due', '2026-01-05', '2026-01-09'),
+  });
+  assert.deepEqual(range, {
+    fields: {
+      [fields[due].id]: { type: 'string', value: '2026-01-05' },
+      [end.id]: { type: 'string', value: '2026-01-09' },
+    },
+    details: [],
+  });
+  // A time of day is still dropped, and still reported.
+  const timed = converted.record({
+    Due: day('due', '2026-01-05', '2026-01-09T18:00:00.000Z'),
+  });
+  assert.equal(timed.fields[end.id].value, '2026-01-09');
+  assert.equal(timed.details[0].code, 'record-date-time-or-range');
+  const single = converted.record({ Due: day('due', '2026-01-05') });
+  assert.deepEqual(Object.keys(single.fields), [fields[due].id]);
+});
+
+test('records captured with the database show which dates hold ranges', () => {
+  const input = { properties: timelineProperties, views: [] };
+  const names = (records) =>
+    Object.values(
+      convertDatabase('db-1', { ...input, records }).settings.fields
+    ).map(({ name }) => name);
+  assert(!names([]).includes('Due(終了)'));
+  assert(
+    names([
+      { properties: { Due: day('due', '2026-01-05', '2026-01-09') } },
+    ]).includes('Due(終了)')
+  );
 });

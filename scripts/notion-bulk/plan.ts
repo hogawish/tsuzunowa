@@ -313,22 +313,21 @@ const exportedRowLimit = 1000;
 
 function viewFor(
   database: Pick<Item, 'id' | 'widths' | 'records'>,
-  fields: string[]
+  fields: string[],
+  /** The column holding the last day of a date column's ranges, by its ID. */
+  rangeEnds: ReadonlyMap<string, string>
 ): DatabaseViewAttributes {
   let index: string | null = null;
-  const entries = fields.map((id, column) => {
-    index = generateFractionalIndex(index, null);
-    return [
-      id,
-      {
-        id,
-        index,
-        display: true,
-        ...(database.widths?.[column] && column > 0
-          ? { width: database.widths[column] }
-          : {}),
-      },
-    ] as const;
+  const entries = fields.flatMap((id, column) => {
+    const width = column > 0 ? database.widths?.[column] : undefined;
+    const end = rangeEnds.get(id);
+    return [id, ...(end ? [end] : [])].map((shown) => {
+      index = generateFractionalIndex(index, null);
+      return [
+        shown,
+        { id: shown, index, display: true, ...(width ? { width } : {}) },
+      ] as const;
+    });
   });
   return {
     type: 'database_view',
@@ -1461,7 +1460,17 @@ async function planWithDocument(
 
     if (item.kind === 'database') {
       const columns = databaseFields.get(item.path)!;
-      const fields = ['name', ...columns.map(({ field }) => field.id)];
+      const rangeEnds = new Map(
+        columns.flatMap(({ column, field, isRangeEnd }) =>
+          isRangeEnd ? [[columns[column - 1]!.field.id, field.id] as const] : []
+        )
+      );
+      const fields = [
+        'name',
+        ...columns.flatMap(({ field, isRangeEnd }) =>
+          isRangeEnd ? [] : [field.id]
+        ),
+      ];
       add(
         item.id,
         item.path,
@@ -1476,7 +1485,7 @@ async function planWithDocument(
         },
         item.sourceId
       );
-      const view = viewFor(item, fields);
+      const view = viewFor(item, fields, rangeEnds);
       add(generateId(IdType.DatabaseView), item.path + '#table-view', view);
       totals.databases++;
       totals.tableViews++;
@@ -1492,9 +1501,10 @@ async function planWithDocument(
           columnIndices?.map((column) => fields[column]!) ?? fields;
         const savedView = viewFor(
           { id: item.id, records: recordIds, widths: projected.widths },
-          visibleFields
+          visibleFields,
+          rangeEnds
         );
-        for (const fieldId of fields) {
+        for (const fieldId of [...fields, ...rangeEnds.values()]) {
           if (!savedView.fields![fieldId])
             savedView.fields![fieldId] = { id: fieldId, display: false };
         }

@@ -6,4 +6,5 @@ export const {
   convertExistingView,
   convertDatabase,
   convertTypedField,
+  dateRangeProperties,
 } = createDatabaseConverter(generateNKeysBetween);

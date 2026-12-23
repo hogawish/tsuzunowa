@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Marked } from 'marked';
 
 import { createNotionApi } from './notion-api.mjs';
-import { convertDatabase } from './database.mjs';
+import { convertDatabase, dateRangeProperties } from './database.mjs';
 import { normalizeMcpDatabase } from './mcp-database.mjs';
 import { notionToggleMarkdown } from '../../packages/notion-migration/src/toggle-markdown.mjs';
 
@@ -100,19 +100,27 @@ export function createNotionReader(token, options) {
     if (!views.length && !details.some(({ code }) => code === 'view-unavailable'))
       details.push({ code: 'view-unavailable', setting: 'no view configuration returned' });
     const entities = [];
+    const ranges = new Set();
     for await (const row of paginate('/data_sources/' + dataSourceId + '/query', { query: true })) {
       const recordId = notionId(row.id);
       assert(recordId && row.object === 'page' && notionId(row.parent?.data_source_id) === dataSourceId,
         'Notion returned a record outside the selected data source');
-      if (!row.in_trash && !row.archived) entities.push({ id: recordId, kind: 'record' });
+      if (!row.in_trash && !row.archived) {
+        entities.push({ id: recordId, kind: 'record' });
+        for (const property of dateRangeProperties([row])) ranges.add(property);
+      }
     }
     const properties = source.properties;
-    const { settings, views: mappedViews, details: unmapped, record } = convertDatabase(id, { properties, views });
+    // Kept with the plan: a resumed run converts its records without rereading
+    // every row, and has to find the same end columns.
+    const dateRanges = [...ranges].sort();
+    const { settings, views: mappedViews, details: unmapped, record } = convertDatabase(id, { properties, views, dateRanges });
     databaseConverters.set(id, record);
     const allDetails = [...details, ...unmapped];
     return { title: database.title?.map((part) => part.plain_text ?? '').join('').trim() || 'Untitled database',
       url: safeLink(database.url) ?? 'https://www.notion.so/' + id, children: [], body: [], entities,
-      database: { dataSourceId, properties, settings, views: mappedViews },
+      database: { dataSourceId, properties, settings, views: mappedViews,
+        ...(dateRanges.length && { dateRanges }) },
       details: allDetails, differences: [...new Set(allDetails.map(({ code }) => code))] };
   }
 
@@ -134,7 +142,8 @@ export function createNotionReader(token, options) {
       assert(notionId(page.parent?.data_source_id) === parentPage?.database?.dataSourceId,
         'Notion returned a record outside its planned data source');
       if (!databaseConverters.has(parent)) databaseConverters.set(parent,
-        convertDatabase(parent, { properties: parentPage.database.properties, views: [] }).record);
+        convertDatabase(parent, { properties: parentPage.database.properties, views: [],
+          dateRanges: parentPage.database.dateRanges }).record);
       const converted = databaseConverters.get(parent)(page.properties);
       record = converted.fields;
       details.push(...converted.details);
