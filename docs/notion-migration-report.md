@@ -39,9 +39,15 @@ not state how many parts exist.
 Even a lone `ExportBlock-...-Part-1.zip` leaves the final part unconfirmed.
 Apply and verification keep `source.sourceComplete: false` and status
 `incomplete` for numbered exports, even when every planned destination item
-passes readback. Older multi-ZIP checkpoints can also report
+passes readback. Older single or multi-ZIP checkpoints can also report
 `export-legacy-layout-unchecked` or `export-legacy-separated`; neither a
 destination count nor successful file hashing repairs an older separated plan.
+For an unchecked legacy inventory, running apply with the original inputs
+checks their fingerprints and archive inventory. Completed runs send no new
+mutations. The next verify can confirm an ordinary ZIP, while numbered exports
+retain the unresolved final-part difference. A destination binding is retained
+as evidence of an attempted apply even if its last response was lost before
+any acknowledgment was saved.
 For ZIP row bodies, `row-body-owner-unconfirmed` identifies a body with
 unclear ownership. `row-body-csv-row-unconfirmed` identifies a known owning
 database whose CSV row still needs review. In that case `setting` contains

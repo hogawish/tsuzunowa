@@ -23,6 +23,7 @@ import {
 import { sourcePrefix, withArchiveSet } from './archive-set';
 import {
   attributes,
+  hasMigrationWrites,
   meta,
   putMeta,
   withCheckpoint,
@@ -602,7 +603,8 @@ globalThis.fetch = async (input, options = {}) => {
   if (path.endsWith('/page-shares/parent')) return json({ canEdit: true });
   if (path.endsWith('/mutations/')) {
     const mutations = JSON.parse(String(options.body)).mutations;
-    state.mutations.push(...mutations); persist();
+    const known = new Set(state.mutations.map(({id}) => id));
+    state.mutations.push(...mutations.filter(({id}) => !known.has(id))); persist();
     return json({ results: mutations.map(({ id }) => ({ id, status: 200 })) });
   }
   const exported = path.match(/\\/page-shares\\/([^/]+)\\/export/);
@@ -834,7 +836,7 @@ test(
     );
     const start = async (
       name: string,
-      mode: 'pending' | 'fresh' | 'partial'
+      mode: 'pending' | 'fresh' | 'partial' | 'ack-lost'
     ) => {
       const output = join(root, name);
       await mkdir(output);
@@ -858,17 +860,42 @@ test(
               undefined,
               await buildSourceUnion(archive)
             );
-            if (mode === 'partial') {
+            if (mode === 'partial' || mode === 'ack-lost') {
               const partialClient = {
                 target,
-                mutate: async (mutations: Mutation[]) =>
-                  mutations.map(({ id }) => ({ id, status: 200 })),
+                mutate: async (mutations: Mutation[]) => {
+                  if (mode === 'ack-lost') {
+                    const file = log + '.state.json';
+                    const remote = JSON.parse(await readFile(file, 'utf8'));
+                    remote.mutations.push(...mutations);
+                    await writeFile(file, JSON.stringify(remote));
+                    throw new Error(
+                      'Remote create succeeded; acknowledgment lost.'
+                    );
+                  }
+                  return mutations.map(({ id }) => ({ id, status: 200 }));
+                },
               } as unknown as Parameters<typeof applyPlan>[1];
               // Actually apply one operation in the legacy namespace, not just a fabricated marker.
-              assert.equal(
-                await applyPlan(db, partialClient, archive, 1, () => false, 1),
-                1
-              );
+              if (mode === 'ack-lost') {
+                await assert.rejects(
+                  applyPlan(db, partialClient, archive, 1, () => false, 1),
+                  /acknowledgment lost/
+                );
+                assert(meta(db, 'destination'));
+                assert.equal(hasMigrationWrites(db), false);
+              } else
+                assert.equal(
+                  await applyPlan(
+                    db,
+                    partialClient,
+                    archive,
+                    1,
+                    () => false,
+                    1
+                  ),
+                  1
+                );
             }
           },
           undefined,
@@ -917,6 +944,33 @@ test(
     assert.equal(receipt.integrity.verified, false);
     assert(receipt.differenceCounts['export-legacy-separated']);
     assert.equal((await cli(['status', before])).legacySeparated, true);
+    const lost = await start('ack-lost', 'ack-lost');
+    let lostIds: unknown;
+    await withCheckpoint(join(root, 'ack-lost'), async (db) => {
+      lostIds = db.prepare('SELECT id,path FROM nodes ORDER BY id').all();
+    });
+    const remoteBefore = JSON.parse(
+      await readFile(log + '.state.json', 'utf8')
+    );
+    const committed = remoteBefore.mutations.at(-1) as Extract<
+      Mutation,
+      { type: 'node.create' }
+    >;
+    assert.equal((await cli(['apply', lost])).phase, 'applied');
+    await withCheckpoint(join(root, 'ack-lost'), async (db) => {
+      assert.deepEqual(
+        db.prepare('SELECT id,path FROM nodes ORDER BY id').all(),
+        lostIds
+      );
+    });
+    const remoteAfter = JSON.parse(await readFile(log + '.state.json', 'utf8'));
+    assert.equal(
+      remoteAfter.mutations.filter(
+        (mutation: Mutation) => mutation.id === committed.id
+      ).length,
+      1
+    );
+    assert.equal((await cli(['apply', lost])).operations, 0);
     // Nothing has been written from an unfinished one, so it starts over.
     await assert.rejects(
       cli(['plan', await start('unfinished', 'pending'), '--harvest']),
@@ -927,6 +981,46 @@ test(
       (await cli(['status', unchecked])).legacyLayoutUnchecked,
       true
     );
+  }
+);
+
+test(
+  'legacy single ZIP readback retains unchecked source status until the archive is inventoried',
+  { timeout: 120_000 },
+  async (t) => {
+    const { root, save, configure, cli, log } = await command(t);
+    for (const numbered of [false, true]) {
+      const name = numbered ? 'legacy-numbered' : 'legacy-ordinary';
+      const zip = await save(
+        name + '.zip',
+        numbered
+          ? bundle([1, 2])
+          : zipped({ [`Page ${PARENT}.html`]: page('Page', '<p>body</p>') })
+      );
+      const config = await configure(name, { zip });
+      await cli(['plan', config]);
+      await cli(['apply', config]);
+      await withCheckpoint(join(root, name), async (db) => {
+        db.exec(
+          "DELETE FROM meta WHERE name IN ('export-layout-checked','split-exports')"
+        );
+      });
+      const verification = await cli(['verify', config]);
+      assert.equal(verification.phase, 'incomplete');
+      assert.equal(verification.legacyLayoutUnchecked, true);
+      assert.equal((await cli(['status', config])).sourceComplete, false);
+      const receipt = JSON.parse(
+        await readFile(join(root, name, 'migration-report.verify.json'), 'utf8')
+      );
+      assert(receipt.differenceCounts['export-legacy-layout-unchecked']);
+      assert.equal(receipt.integrity.verified, false);
+      const writes = await readFile(log, 'utf8');
+      assert.equal((await cli(['apply', config])).operations, 0);
+      assert.equal(await readFile(log, 'utf8'), writes);
+      const checked = await cli(['verify', config]);
+      assert.equal(checked.phase, numbered ? 'incomplete' : 'verified');
+      assert.equal(checked.legacyLayoutUnchecked, undefined);
+    }
   }
 );
 

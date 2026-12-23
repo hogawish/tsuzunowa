@@ -289,13 +289,18 @@ If there is only one download, use `zip` as usual.
   space than wrapping them in another ZIP.
 
 A plan completed by an earlier version read each bundle separately. If it has
-not written anything, apply refuses it: plan again in a new empty output
-directory. A checkpoint with prior writes can still resume using its original
+not bound a destination or recorded any writes, apply refuses it: plan again
+in a new empty output directory. A checkpoint with a destination binding or
+prior writes can still resume using its original
 IDs and paths; apply/status and `migration-report.apply.json` retain
 `export-legacy-separated` and incomplete source status. It does not silently
 repair missing cross-bundle hierarchy, links or files. Verifying an older
-multi-ZIP checkpoint without a checked part inventory reports
-`export-legacy-layout-unchecked`. To join the bundles, review a new plan rather
+ZIP checkpoint without a checked part inventory reports
+`export-legacy-layout-unchecked`, for single and multiple inputs alike. Running
+apply with the original ZIPs checks their fingerprints and bounded inventory;
+completed checkpoints send no new mutations. A plain ZIP can then verify
+normally; a numbered export still cannot prove its final part exists.
+To join the bundles, review a new plan rather
 than replacing paths in an already applied checkpoint. An intentional subset
 requires `allowMissingParts: true` during apply as well as planning.
 

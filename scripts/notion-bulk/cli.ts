@@ -712,8 +712,9 @@ async function main() {
     const splitReport = () => {
       const found = meta<SplitExport[]>(db, 'split-exports');
       const legacySeparated = !!meta(db, 'legacy-separated-export');
-      const legacyUnchecked =
-        separateSources && !meta(db, 'export-layout-checked');
+      // Old single ZIP checkpoints can also hold only the first bundle of a
+      // numbered export. Destination readback does not inspect that inventory.
+      const legacyUnchecked = !meta(db, 'export-layout-checked');
       return {
         ...(found && { splitExports: found }),
         ...((found?.length || legacySeparated || legacyUnchecked) && {
@@ -808,7 +809,7 @@ async function main() {
                 {
                   code: 'export-legacy-layout-unchecked',
                   message:
-                    'This older multi-ZIP checkpoint has no checked export-part inventory. Destination readback does not prove source completeness.',
+                    'This older ZIP checkpoint has no checked export-part inventory. Destination readback does not prove source completeness. Apply again with the original ZIPs to check their fingerprints and inventory; completed runs send no new mutations.',
                 },
               ]
             : []),
@@ -1194,7 +1195,7 @@ async function main() {
           if (legacySeparated) {
             await report(summary!, 'apply', saved!.sha256);
             assert(
-              hasMigrationWrites(db),
+              meta(db, 'destination') || hasMigrationWrites(db),
               'This unapplied checkpoint reads bundles of one export separately. Plan again in a new empty output directory before applying.'
             );
             console.error(
