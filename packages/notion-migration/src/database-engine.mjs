@@ -498,7 +498,15 @@ export function createDatabaseConverter(generateNKeysBetween) {
         )
           note('view-group', 'group order or visibility', true);
       } else {
-        note('view-group', group?.property_id ?? 'missing', true);
+        // Relations are not imported as a field, so a timeline grouped by one
+        // keeps its bars and says which grouping is missing.
+        note(
+          'view-group',
+          timeline
+            ? `timeline not grouped by ${group.type ?? 'unknown'}: ${group.property_name ?? group.property_id}`
+            : (group?.property_id ?? 'missing'),
+          true
+        );
         // A board with nothing to group by has no columns to draw. The records
         // and the conditions are the same either way, so it reads as a table.
         if (layout === 'board') {
@@ -508,7 +516,8 @@ export function createDatabaseConverter(generateNKeysBetween) {
         }
       }
     }
-    // Notion's API does not say whether a timeline is grouped.
+    // Notion's API returns the grouping of a timeline but does not document it,
+    // so its absence is reported instead of read as "not grouped".
     if (timeline && group === undefined)
       note('view-group', 'timeline grouping was not supplied', true);
     // The second level of grouping has no counterpart here. The first level

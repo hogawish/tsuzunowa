@@ -652,9 +652,11 @@ column with the same name. Stable companion IDs prevent duplicates on rerun.
 
 A Notion timeline becomes a timeline here, from its date column to its end
 column, or to `<name>(終了)` when Notion keeps both in one date. Without a usable
-date column it becomes a table and the report says so. Notion's API does not say
-how a timeline is grouped, so the report also lists each timeline whose grouping
-was not supplied. The timeline is stored as a table with a `timeline` setting;
+date column it becomes a table and the report says so. Grouping by select,
+status, multi-select or people is kept. A timeline grouped by a relation is
+imported without its groups, and the report names the column. The report also
+lists each timeline for which Notion returned no grouping. The timeline is
+stored as a table with a `timeline` setting;
 apps that do not know the setting show the table.
 
 People follows the same naming rule when the ZIP has an identified text column.

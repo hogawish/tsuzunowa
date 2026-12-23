@@ -775,3 +775,26 @@ test('records captured with the database show which dates hold ranges', () => {
     ]).includes('Due(終了)')
   );
 });
+
+test('a timeline grouped by a relation keeps its bars and names the column', () => {
+  const result = timeline({
+    date_property_id: 'due',
+    group_by: {
+      type: 'relation',
+      property_id: 'project',
+      property_name: 'Project',
+      sort: { type: 'ascending' },
+      hide_empty_groups: true,
+    },
+  });
+  assert.deepEqual(result.settings?.timeline, { startFieldId: 'due-field' });
+  assert.equal(result.settings?.groupBy, undefined);
+  assert.deepEqual(result.details, [
+    {
+      code: 'view-group',
+      setting: 'timeline not grouped by relation: Project',
+      view: 'Timeline',
+      approximate: true,
+    },
+  ]);
+});
