@@ -164,11 +164,12 @@ async function main() {
   const limit = limitFlag?.match(/^--max-operations=([1-9]\d*)$/)?.[1];
   const deferFlag = '--defer-upload-verification';
   // Verification compares the destination with the plan, body and all. Once
-  // people work in the imported pages the editor rewrites those bodies, so a
-  // workspace in use can never be verified again -- and enrichment, which
-  // asks for a verification first, is shut out with it. This keeps every
-  // other check and reports the pages whose body has moved on.
-  const editedBodiesFlag = '--allow-edited-bodies';
+  // people work in the imported pages the editor rewrites those bodies and
+  // they type rows the import never made, so a workspace in use can never be
+  // verified again -- and enrichment, which asks for a verification first, is
+  // shut out with it. This keeps every other check, insists nothing the
+  // import made has gone, and reports what has moved on or been added.
+  const inUseFlag = '--destination-in-use';
   // Reading the archive is the long part of a plan, and a plan is what
   // says which pages and rows Notion still has to answer for. Asking
   // while the archive is still open spares a second reading of it.
@@ -222,11 +223,7 @@ async function main() {
         flags.length === 1 &&
         flags[0] === '--dry-run'
       ) &&
-      !(
-        action === 'verify' &&
-        flags.length === 1 &&
-        flags[0] === editedBodiesFlag
-      ) &&
+      !(action === 'verify' && flags.length === 1 && flags[0] === inUseFlag) &&
       !(
         action === 'plan' &&
         new Set(flags).size === flags.length &&
@@ -247,7 +244,7 @@ async function main() {
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--reuse-zip-checks[=parts|all]] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--allow-edited-bodies] [--dry-run] [--approve=SHA256]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--reuse-zip-checks[=parts|all]] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--destination-in-use] [--dry-run] [--approve=SHA256]'
     );
   }
 
@@ -854,7 +851,7 @@ async function main() {
           client,
           target,
           summary!.rootId,
-          flags.includes(editedBodiesFlag)
+          flags.includes(inUseFlag)
         )
       );
       putMeta(db, 'verification', verified);

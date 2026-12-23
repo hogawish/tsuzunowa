@@ -512,12 +512,16 @@ previously planned ZIP.
 For existing browser imports, use the [browser supplementation flow](notion-browser-enrichment.md). It does not require the CLI checkpoint.
 
 Run `verify` before enrichment. Where people have already worked in the
-imported pages, the editor has rewritten those bodies and a strict `verify`
-stops at the first one. Pass `--allow-edited-bodies` there: every other check
-still has to pass, and the pages whose body has moved on are listed in
-`editedBodies` in the checkpoint/output instead of ending the run. The common
+import, a strict `verify` stops at the first page they touched: the editor
+rewrites a body the moment a page is opened, and a row typed into an imported
+database is a child the import never made. Pass `--destination-in-use` there.
+Nothing the import created may be gone and every other check still has to
+pass; the pages whose body has moved on are listed in `editedBodies`, and the
+nodes added since in `addedNodes`, in the checkpoint/output instead of ending
+the run. The common
 `migration-report.verify.json` also records `bodyVerification` and one
-`body-comparison-mismatch` difference per page; its status is `incomplete`
+`body-comparison-mismatch` difference per page, plus one
+`destination-node-added` per added node; its status is `incomplete`
 when any body differs. This explicitly does not prove that changed bodies
 retain all source text. Missing or invalid bodies still fail, even with the
 flag; a valid empty body is a reportable edit. Use a

@@ -1134,22 +1134,36 @@ export function progress(db: DatabaseSync) {
 
 // A tolerant check proves structure and attachments, not equality of changed
 // bodies. Preserve that distinction in the same durable report readers use.
-export function verificationReport(result: { editedBodies?: string[] }) {
+export function verificationReport(result: {
+  editedBodies?: string[];
+  addedNodes?: string[];
+}) {
   const editedBodies = result.editedBodies ?? [];
+  const addedNodes = result.addedNodes ?? [];
   return {
-    status: editedBodies.length
-      ? ('incomplete' as const)
-      : ('verified' as const),
+    status:
+      editedBodies.length || addedNodes.length
+        ? ('incomplete' as const)
+        : ('verified' as const),
     bodyVerification: {
       mode: result.editedBodies ? 'allow-edited' : 'strict',
       mismatches: editedBodies,
+      addedNodes,
     },
-    differences: editedBodies.map((path) => ({
-      code: 'body-comparison-mismatch',
-      source: { path },
-      message:
-        'Destination body differs from the saved import; body equality was not verified.',
-    })),
+    differences: [
+      ...editedBodies.map((path) => ({
+        code: 'body-comparison-mismatch',
+        source: { path },
+        message:
+          'Destination body differs from the saved import; body equality was not verified.',
+      })),
+      ...addedNodes.map((id) => ({
+        code: 'destination-node-added',
+        destination: { id },
+        message:
+          'The destination holds a node the import did not create; it was added after the import.',
+      })),
+    ],
   };
 }
 
@@ -1158,14 +1172,15 @@ export async function verifyPlan(
   client: Client,
   target: Target,
   rootId: string,
-  // A page someone has opened is no longer the page that was imported: the
-  // editor writes link styling, image alignment and the like into the body
-  // the moment it is touched. Holding verification to an untouched body means
-  // a workspace already in use can never be verified again, and the work that
-  // asks for verification first -- adding the saved views -- is shut out for
-  // good. Here the drifted bodies are listed instead of ending the run, and
-  // every other check still has to pass.
-  allowEditedBodies = false
+  // An import people have started working in is no longer the import that
+  // was written: the editor rewrites a body the moment a page is opened, and
+  // a row typed into an imported database is a child the import never made.
+  // Holding verification to an untouched destination means a workspace in use
+  // can never be verified again, and the work that asks for verification
+  // first -- adding the saved views -- is shut out for good. Here that drift
+  // is listed instead of ending the run. Nothing the import made may be gone,
+  // and every other check still has to pass.
+  destinationInUse = false
 ) {
   assert(progress(db).complete, 'Finish apply before verification.');
   const counts = {
@@ -1173,7 +1188,9 @@ export async function verifyPlan(
     databases: 0,
     records: 0,
     attachments: 0,
-    ...(allowEditedBodies ? { editedBodies: [] as string[] } : {}),
+    ...(destinationInUse
+      ? { editedBodies: [] as string[], addedNodes: [] as string[] }
+      : {}),
   };
   const children = db.prepare(
     "SELECT id FROM nodes WHERE parent_id=? AND json_extract(attrs,'$.type') IN ('page','database','record')"
@@ -1252,11 +1269,18 @@ export async function verifyPlan(
       for (const { id } of page.children) actual.add(id);
       offset = page.nextOffset;
     }
-    assert.deepEqual(
-      actual,
-      new Set(children.all(row.id).map(({ id }) => id)),
-      'Hierarchy mismatch: ' + row.path
-    );
+    const planned = new Set(children.all(row.id).map(({ id }) => id));
+    if (counts.addedNodes) {
+      // People go on working: a row typed into an imported database is a
+      // child the import never made. Everything the import did make still
+      // has to be there -- only what has been added since is tolerated, and
+      // it is counted so the growth is on the record.
+      const missing = [...planned].filter((id) => !actual.has(id));
+      assert.deepEqual(missing, [], 'Hierarchy mismatch: ' + row.path);
+      for (const id of actual) if (!planned.has(id)) counts.addedNodes.push(id);
+    } else {
+      assert.deepEqual(actual, planned, 'Hierarchy mismatch: ' + row.path);
+    }
     const actualFiles = snapshot.files.map(({ id }) => id).sort();
     assert.deepEqual(
       actualFiles,

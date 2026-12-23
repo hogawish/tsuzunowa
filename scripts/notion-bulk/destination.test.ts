@@ -213,7 +213,46 @@ test('a copied plan binds to two destinations once, preserving text and external
           true
         );
         assert.deepEqual(tolerant.editedBodies, [a.path]);
+        assert.deepEqual(tolerant.addedNodes, []);
         assert.ok(tolerant.pages > 0);
+
+        // Someone types a row the import never made. Strict verification must
+        // say so; the tolerant one names it and carries on. What the import
+        // did make is still required: take one away and even the tolerant run
+        // has to fail.
+        const typed = '01mae6x0tfkbcjvn1e9ktjkn0jrc';
+        documents.set(a.id, {
+          getObject: () => edited,
+        } as unknown as NonNullable<ReturnType<typeof documents.get>>);
+        nodes.set(typed, { type: 'record', parentId: a.id, name: 'typed' });
+        await assert.rejects(
+          () => verifyPlan(db, client, target, row('#root').id),
+          /Hierarchy mismatch/
+        );
+        const grown = await verifyPlan(
+          db,
+          client,
+          target,
+          row('#root').id,
+          true
+        );
+        assert.deepEqual(grown.addedNodes, [typed]);
+        nodes.delete(typed);
+
+        // A child the import made going missing still fails, tolerant or not.
+        const strictSnapshot = client.snapshot.bind(client);
+        client.snapshot = async (id: string, offset?: number) => {
+          const snapshot = await strictSnapshot(id, offset);
+          return (
+            id === row('#root').id ? { ...snapshot, children: [] } : snapshot
+          ) as PageExportSnapshot;
+        };
+        await assert.rejects(
+          () => verifyPlan(db, client, target, row('#root').id, true),
+          /Hierarchy mismatch/
+        );
+        client.snapshot = strictSnapshot;
+
         const result = verificationReport(tolerant);
         await writeMigrationReport(directory, {
           mode: 'zip',
@@ -263,7 +302,6 @@ test('a copied plan binds to two destinations once, preserving text and external
         for (const [change, reason] of [
           [{ kind: 'record' }, /Node kind mismatch/],
           [{ name: 'changed' }, /Node title mismatch/],
-          [{ children: [{ id: 'unexpected' }] }, /Hierarchy mismatch/],
           [{ files: [{ id: 'unexpected' }] }, /Attachment references differ/],
         ] as const) {
           client.snapshot = async (id: string, offset?: number) =>
