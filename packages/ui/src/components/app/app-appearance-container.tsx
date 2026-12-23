@@ -20,6 +20,7 @@ import {
 } from '@colanode/ui/hooks/use-rows-per-page';
 import {
   APPEARANCE_FONT_KEY,
+  AppearanceFont,
   resolveAppearanceFont,
   APPEARANCE_THEME_KEY,
   AppearanceTheme,
@@ -246,9 +247,16 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
   );
 };
 
+// The font is stored through the metadata collection, like the theme mode,
+// the accent colour and the rows setting below. The collection applies the
+// choice at once and writes to the database behind it, so the control never
+// waits for the worker: a busy worker used to hold this select for as long as
+// it took to answer, and the font only changed when it did.
 const AppearanceFontOptions = ({ accountId }: { accountId: string }) => {
-  const [saved] = useMetadata(accountId, APPEARANCE_FONT_KEY);
-  const { mutate, isPending } = useMutation();
+  const [saved, setFont] = useMetadata<AppearanceFont>(
+    accountId,
+    APPEARANCE_FONT_KEY
+  );
   return (
     <div className="max-w-2xl space-y-2">
       <label className="block text-sm font-medium">
@@ -256,21 +264,8 @@ const AppearanceFontOptions = ({ accountId }: { accountId: string }) => {
         <select
           className="mt-2 block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
           value={resolveAppearanceFont(saved)}
-          disabled={isPending}
           onChange={(event) => {
-            const value = resolveAppearanceFont(event.target.value);
-            void mutate({
-              input: {
-                type: 'metadata.update',
-                namespace: accountId,
-                key: APPEARANCE_FONT_KEY,
-                value: JSON.stringify(value),
-              },
-              onSuccess: (result) => {
-                if (!result.success) toast.error('Could not save font.');
-              },
-              onError: ({ message }) => toast.error(message),
-            });
+            setFont(resolveAppearanceFont(event.target.value));
           }}
         >
           <option value="introduction">Introduction page (default)</option>
