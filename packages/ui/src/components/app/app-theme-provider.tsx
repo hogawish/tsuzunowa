@@ -1,11 +1,9 @@
 import { and, eq, not, useLiveQuery } from '@tanstack/react-db';
 import { type AnyRouter, useRouterState } from '@tanstack/react-router';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef } from 'react';
 
 import { AppInitOutput, ThemeColor, ThemeMode } from '@colanode/client/types';
 import { collections } from '@colanode/ui/collections';
-import { DelayedComponent } from '@colanode/ui/components/ui/delayed-component';
-import { Spinner } from '@colanode/ui/components/ui/spinner';
 import { ThemeContext, useTheme } from '@colanode/ui/contexts/theme';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
 import { useSystemTheme } from '@colanode/ui/hooks/use-system-theme';
@@ -47,23 +45,6 @@ const useApplyTheme = (
   }, [mode, color, appearance]);
 };
 
-// On a fast connection the files arrive in about this time, and a screen that
-// comes and goes at once is only a flicker.
-const LOADING_SCREEN_DELAY_MS = 300;
-
-const ThemeLoadingScreen = ({ loading }: { loading: boolean }) => (
-  <div role="status">
-    {loading && (
-      <DelayedComponent delay={LOADING_SCREEN_DELAY_MS}>
-        <div className="fixed inset-0 z-[9999] flex items-center justify-center gap-3 bg-background text-foreground">
-          <Spinner aria-hidden="true" className="size-5" />
-          Loading theme…
-        </div>
-      </DelayedComponent>
-    )}
-  </div>
-);
-
 const AccountTheme = ({
   accountId,
   domain,
@@ -75,7 +56,6 @@ const AccountTheme = ({
   const [font] = useMetadata(accountId, APPEARANCE_FONT_KEY);
   const selectedFont = accountId ? resolveAppearanceFont(font) : 'system';
   const opened = useRef(false);
-  const [loading, setLoading] = useState(false);
   useLayoutEffect(() => {
     const change = opened.current;
     opened.current = true;
@@ -85,19 +65,11 @@ const AccountTheme = ({
     const apply = () => root.classList.add('font-introduction');
     // A page that opens with this font has nothing better to show meanwhile.
     // A page already on screen keeps its font until the new one is ready.
-    let cancel: (() => void) | undefined;
-    if (change) {
-      setLoading(true);
-      cancel = whenIntroductionFontReady(() => {
-        apply();
-        setLoading(false);
-      });
-    } else {
-      apply();
-    }
+    const cancel = change
+      ? whenIntroductionFontReady(apply, accountId)
+      : apply();
     return () => {
       cancel?.();
-      setLoading(false);
       root.classList.remove('font-introduction');
     };
   }, [selectedFont]);
@@ -124,7 +96,7 @@ const AccountTheme = ({
       domain && server?.domain === domain ? server.theme : undefined
     )
   );
-  return <ThemeLoadingScreen loading={loading} />;
+  return null;
 };
 
 export const AppClassicTheme = () => {

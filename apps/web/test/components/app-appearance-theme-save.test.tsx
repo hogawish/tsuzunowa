@@ -3,6 +3,7 @@ import { useSyncExternalStore } from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { AppAppearanceContainer } from '@colanode/ui/components/app/app-appearance-container';
+import { whenIntroductionFontReady } from '@colanode/ui/lib/appearance-font-loader';
 
 const state = vi.hoisted(() => ({
   value: undefined as string | undefined,
@@ -117,7 +118,7 @@ it('fetches font files when the reader reaches for the control, and not before',
   fireEvent.pointerEnter(control);
   expect(load).toHaveBeenCalledTimes(2);
   fireEvent.focus(control);
-  expect(load).toHaveBeenCalledTimes(4);
+  expect(load).toHaveBeenCalledTimes(2);
   expect(state.font).toBeUndefined();
 
   act(() => {
@@ -126,6 +127,35 @@ it('fetches font files when the reader reaches for the control, and not before',
   load.mockClear();
   fireEvent.pointerEnter(control);
   expect(load).not.toHaveBeenCalled();
+});
+
+it('keeps the font control available during a delayed change and clears its local status on cancel', async () => {
+  state.font = 'introduction';
+  const arrivals: Array<() => void> = [];
+  Object.assign(document, {
+    fonts: {
+      load: () => new Promise<void>((resolve) => arrivals.push(resolve)),
+    },
+  });
+  render(<AppAppearanceContainer />);
+  const control = screen.getByRole('combobox', { name: 'Font' });
+  const applied = vi.fn();
+  let cancel!: () => void;
+  act(() => {
+    cancel = whenIntroductionFontReady(applied, 'test-account');
+  });
+  expect(screen.queryByText('Loading font…')).toBeNull();
+  const status = await screen.findByText('Loading font…');
+  expect(status.closest('[role="status"]')).toBeInTheDocument();
+  expect(control).toBeEnabled();
+  fireEvent.change(control, { target: { value: 'system' } });
+  expect(control).toHaveValue('system');
+  await act(async () => {
+    cancel();
+    arrivals.forEach((resolve) => resolve());
+  });
+  expect(screen.queryByText('Loading font…')).toBeNull();
+  expect(applied).not.toHaveBeenCalled();
 });
 
 it('defaults to device sans-serif and applies a new font without waiting for a save', async () => {

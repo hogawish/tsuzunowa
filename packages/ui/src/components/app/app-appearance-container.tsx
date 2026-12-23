@@ -1,11 +1,13 @@
 import { Check, Laptop, Moon, Sun } from 'lucide-react';
-import { type CSSProperties, useId } from 'react';
+import { type CSSProperties, useId, useSyncExternalStore } from 'react';
 
 import { ThemeColor, ThemeMode } from '@colanode/client/types';
 import { AppAppearanceBreadcrumb } from '@colanode/ui/components/app/app-appearance-breadcrumb';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { Button } from '@colanode/ui/components/ui/button';
+import { DelayedComponent } from '@colanode/ui/components/ui/delayed-component';
 import { Separator } from '@colanode/ui/components/ui/separator';
+import { Spinner } from '@colanode/ui/components/ui/spinner';
 import { useServer } from '@colanode/ui/contexts/server';
 import { useTheme } from '@colanode/ui/contexts/theme';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -16,7 +18,11 @@ import {
   ROWS_PER_PAGE_OPTIONS,
   isRowsPerPage,
 } from '@colanode/ui/hooks/use-rows-per-page';
-import { preloadIntroductionFont } from '@colanode/ui/lib/appearance-font-loader';
+import {
+  isFontLoading,
+  preloadIntroductionFont,
+  subscribeToFontLoading,
+} from '@colanode/ui/lib/appearance-font-loader';
 import {
   APPEARANCE_FONT_KEY,
   AppearanceFont,
@@ -217,7 +223,11 @@ const AppearanceThemeOptions = ({ accountId }: { accountId: string }) => {
 // waits for the worker: a busy worker used to hold this select for as long as
 // it took to answer, and the font only changed when it did.
 const AppearanceFontOptions = ({ accountId }: { accountId: string }) => {
+  const controlId = useId();
   const descriptionId = useId();
+  const loading = useSyncExternalStore(subscribeToFontLoading, () =>
+    isFontLoading(accountId)
+  );
   const [saved, setFont] = useMetadata<AppearanceFont>(
     accountId,
     APPEARANCE_FONT_KEY
@@ -225,24 +235,36 @@ const AppearanceFontOptions = ({ accountId }: { accountId: string }) => {
   const font = resolveAppearanceFont(saved);
   return (
     <div className="max-w-2xl space-y-2">
-      <label className="block text-sm font-medium">
-        Font
-        <select
-          className="mt-2 block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
-          aria-describedby={descriptionId}
-          value={font}
-          onPointerEnter={
-            font === 'system' ? preloadIntroductionFont : undefined
-          }
-          onFocus={font === 'system' ? preloadIntroductionFont : undefined}
-          onChange={(event) => {
-            setFont(resolveAppearanceFont(event.target.value));
-          }}
+      <div className="flex min-h-5 items-center justify-between gap-2">
+        <label htmlFor={controlId} className="text-sm font-medium">
+          Font
+        </label>
+        <span
+          role="status"
+          className="flex items-center gap-2 text-sm text-muted-foreground"
         >
-          <option value="system">Device sans-serif (default)</option>
-          <option value="introduction">Noto Serif JP &amp; Fraunces</option>
-        </select>
-      </label>
+          {loading && (
+            <DelayedComponent delay={300}>
+              <Spinner aria-hidden="true" />
+              Loading font…
+            </DelayedComponent>
+          )}
+        </span>
+      </div>
+      <select
+        id={controlId}
+        className="block w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring"
+        aria-describedby={descriptionId}
+        value={font}
+        onPointerEnter={font === 'system' ? preloadIntroductionFont : undefined}
+        onFocus={font === 'system' ? preloadIntroductionFont : undefined}
+        onChange={(event) => {
+          setFont(resolveAppearanceFont(event.target.value));
+        }}
+      >
+        <option value="system">Device sans-serif (default)</option>
+        <option value="introduction">Noto Serif JP &amp; Fraunces</option>
+      </select>
       <p id={descriptionId} className="text-sm text-muted-foreground">
         {font === 'system'
           ? 'Use your device’s default sans-serif font.'
