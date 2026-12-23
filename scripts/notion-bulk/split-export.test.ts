@@ -274,6 +274,67 @@ test('bundles of one export plan exactly as the undivided export does', async (t
   }
 });
 
+test('a bundle of nothing but attachments belongs to the pages of another one', async (t) => {
+  const { root, save } = await workspace(t);
+  const everything: Files = Object.assign({}, ...parts);
+  const pick = (wanted: (name: string) => boolean): Files =>
+    Object.fromEntries(
+      Object.entries(everything).filter(([name]) => wanted(name))
+    );
+  const divided = [
+    pick((name) => /\.(html|csv)$/.test(name)),
+    pick((name) => name.endsWith('/photo.png')),
+    pick((name) => name.endsWith('/inside.png')),
+  ];
+  const whole = await save('whole.zip', zipped(everything));
+  const expected = await planned(join(root, 'whole'), (run) =>
+    withArchive(whole, join(root, 'whole'), limits, (archive) =>
+      run(archive, true)
+    )
+  );
+  assert.equal(expected.counts.attachments, 3);
+  const sources = await Promise.all(
+    [
+      await save('pages.zip', bundle([1], EXPORT, divided)),
+      await save('attachments.zip', bundle([2, 3], EXPORT, divided)),
+    ].map((path) => fingerprintZip(path))
+  );
+  const joined = join(root, 'joined');
+  assert.deepEqual(
+    await planned(joined, (run) =>
+      withArchiveSet(sources, joined, limits, (archive, layout) => {
+        assert.equal(layout.whole, true);
+        return run(archive, layout.whole);
+      })
+    ),
+    expected
+  );
+
+  // The same bundles, with an independent export in the set.
+  const other = await save(
+    'other.zip',
+    zipped({ [`Other ${OTHER}.html`]: page('Other', '<p>Other text</p>') })
+  );
+  const mixed = join(root, 'mixed');
+  const { counts, plan } = await planned(mixed, async (run) =>
+    withArchiveSet(
+      [...sources, await fingerprintZip(other)],
+      mixed,
+      limits,
+      (archive, layout) => {
+        assert.equal(layout.whole, false);
+        return run(archive, layout.whole);
+      }
+    )
+  );
+  assert.equal(counts.attachments, 3);
+  assert.equal(counts.pages, expected.counts.pages + 1);
+  assert.deepEqual(
+    plan.files.map(({ size }) => size).sort(),
+    expected.plan.files.map(({ size }) => size).sort()
+  );
+});
+
 test('bundles join one another beside an independent export that stays apart', async (t) => {
   const { root, save } = await workspace(t);
   const separate = await save(
