@@ -121,7 +121,10 @@ afterAll(async () => {
   await app.close();
   await db.destroy();
 });
-async function fixture(withValue = false, name = 'Stage') {
+async function fixture(
+  withValue: boolean | 'blank' | 'space' = false,
+  name = 'Stage'
+) {
   const stage: FieldAttributes = {
     id: generateId(IdType.Field),
     name,
@@ -151,9 +154,16 @@ async function fixture(withValue = false, name = 'Stage') {
     name: 'Original row',
     parentId: databaseId,
     databaseId,
-    fields: withValue
-      ? { [stage.id]: { type: 'text', value: 'keep text' } }
-      : {},
+    // The import writes a text value into every column of every row: a column
+    // the export left blank gets an empty string, not a missing key.
+    fields:
+      withValue === true
+        ? { [stage.id]: { type: 'text' as const, value: 'keep text' } }
+        : withValue === 'blank'
+          ? { [stage.id]: { type: 'text' as const, value: '' } }
+          : withValue === 'space'
+            ? { [stage.id]: { type: 'text' as const, value: '  ' } }
+            : {},
   });
   const field: FieldAttributes = {
     id: generateId(IdType.Field),
@@ -279,6 +289,45 @@ it('keeps nonempty text, rejects orphan companion values and never exposes the o
   expect(saved.type === 'database' && saved.fields[f.stage.id]).toEqual(
     f.stage
   );
+});
+it('reads the blank the import leaves behind as no value, but keeps whitespace', async () => {
+  const blank = await fixture('blank');
+  const usage = async (f: { base: string }) =>
+    (await app.inject({ method: 'GET', url: f.base })).json().usedFields;
+  expect(await usage(blank)).toEqual([]);
+  expect((await blank.copy()).statusCode).toBe(204);
+  const saved = await blank.read();
+  expect(saved.type === 'database' && saved.fields).toEqual({
+    [blank.stage.id]: { ...blank.stage, name: 'Stage(文字列変換)' },
+    [blank.field.id]: blank.field,
+  });
+  // The original column and its value are left exactly as they were.
+  const row = await blank.read(blank.recordId);
+  expect(row.type === 'record' && row.fields).toEqual({
+    [blank.stage.id]: { type: 'text', value: '' },
+  });
+  // The import does not trim text, so neither does this: spaces are a value.
+  const space = await fixture('space');
+  expect(await usage(space)).toEqual([space.stage.id]);
+  expect((await space.copy()).statusCode).toBe(409);
+  const kept = await space.read();
+  expect(kept.type === 'database' && kept.fields).toEqual({
+    [space.stage.id]: space.stage,
+  });
+  // The companion is a new column, so anything under it is still an orphan.
+  const orphan = await fixture('blank');
+  await orphan.update(orphan.recordId, (record) =>
+    record.type === 'record'
+      ? {
+          ...record,
+          fields: {
+            ...record.fields,
+            [orphan.field.id]: { type: 'text' as const, value: '' },
+          },
+        }
+      : null
+  );
+  expect((await orphan.copy()).statusCode).toBe(409);
 });
 it('rejects changed source snapshots, IDs, names, ordering, computed types, and same-name companion collisions', async () => {
   const f = await fixture();
