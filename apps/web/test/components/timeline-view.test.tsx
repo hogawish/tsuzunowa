@@ -144,7 +144,7 @@ const setup = ({
     groupRoles: {},
     collections: { nodes },
   } as unknown as ComponentProps<typeof WorkspaceContext.Provider>['value'];
-  const database = {
+  let database = {
     id: 'db',
     rootId: 'root',
     role: 'editor',
@@ -167,6 +167,15 @@ const setup = ({
   const screenTree = render(tree());
   nodes.subscribeChanges(() => screenTree.rerender(tree()));
   return {
+    revoke: () => {
+      database = {
+        ...database,
+        role: 'viewer',
+        canEdit: false,
+        canCreateRecord: false,
+      };
+      screenTree.rerender(tree());
+    },
     values: (id: string) => (nodes.get(id) as LocalRecordNode).fields,
     view: () => nodes.get('view') as LocalDatabaseViewNode,
   };
@@ -178,7 +187,7 @@ const bars = () =>
 const drag = (
   element: Element,
   days: number,
-  end: 'drop' | 'escape' = 'drop'
+  end: 'drop' | 'escape' | (() => void) = 'drop'
 ) => {
   const at = (type: string, clientX: number, target: Element | Window) =>
     act(() => {
@@ -189,6 +198,7 @@ const drag = (
   at('pointerdown', 900, element);
   at('pointermove', 900 + days * 20, window);
   at('pointermove', 900 + days * 40, window);
+  if (typeof end === 'function') end();
   if (end === 'escape') fireEvent.keyDown(window, { key: 'Escape' });
   at('pointerup', 900 + days * 40, window);
   fireEvent.click(element.querySelector('a') ?? element);
@@ -267,6 +277,13 @@ it('does not let a reader who may only look change a date', async () => {
   expect(screen.queryByText('Add record')).toBeNull();
 });
 
+it('abandons an active drag when access changes before drop', async () => {
+  const { values, revoke } = setup({ rows: { a: dates(0, 2) } });
+  drag(await screen.findByTestId('timeline-bar'), 3, revoke);
+  expect(values('a')).toEqual(dates(0, 2));
+  expect(screen.queryByTestId('timeline-end')).toBeNull();
+});
+
 it('offers no sides to pull without an end field', async () => {
   setup({
     rows: { a: dates(0, 2) },
@@ -325,6 +342,12 @@ it('draws only the rows around the ones in sight', async () => {
   });
   await waitFor(() => expect(bars().length).toBeGreaterThan(10));
   expect(bars().length).toBeLessThan(40);
+  const scroller = screen.getByTestId('timeline-scroller');
+  fireEvent.scroll(scroller, { target: { scrollTop: 285 * 36 } });
+  await waitFor(() => expect(bars()).toContain('Task 299'));
+  expect(new Set(bars()).size).toBe(bars().length);
+  fireEvent.scroll(scroller, { target: { scrollTop: 0 } });
+  await waitFor(() => expect(bars()).toContain('Task 000'));
 });
 
 it('asks for a start date before it draws anything', async () => {

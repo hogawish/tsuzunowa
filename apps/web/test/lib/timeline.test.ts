@@ -147,6 +147,21 @@ it.each(['day', 'week', 'month'] as const)(
   }
 );
 
+it('moves UTC days across DST transitions without shortening the range', () => {
+  for (const [first, last] of [
+    ['2026-03-07', '2026-03-08'],
+    ['2026-10-31', '2026-11-01'],
+  ] as const) {
+    const values = { s: text(first), e: text(last) };
+    const moved = moveTimelineFields(values, both, 'move', 1)!;
+    expect(moved.s).toEqual(text(last));
+    expect(getTimelineSpan(moved, both)).toEqual({
+      start: day(last),
+      end: day(last) + 1,
+    });
+  }
+});
+
 it('knows weekends and the local day', () => {
   expect(isWeekend(day('2026-03-06'))).toBe(false);
   expect(isWeekend(day('2026-03-07'))).toBe(true);

@@ -1,5 +1,5 @@
 import { ArrowLeft, ArrowRight } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
 import { DatabaseRecordLink } from '@colanode/ui/components/databases/database-record-link';
@@ -37,7 +37,20 @@ export const TimelineRow = ({ barClass }: { barClass?: string }) => {
   const [drag, setDrag] = useState<{ edge: TimelineEdge; days: number }>();
   const stop = useRef<() => void>(undefined);
   const dragged = useRef(false);
-  useEffect(() => () => stop.current?.(), []);
+  // A pointer listener outlives its render. Never commit a drag under
+  // the previous permissions, account or date field mapping.
+  useLayoutEffect(() => {
+    setDrag(undefined);
+    return () => stop.current?.();
+  }, [
+    record.id,
+    record.canEdit,
+    workspace.userId,
+    workspace.collections.nodes,
+    fieldIds.startFieldId,
+    fieldIds.endFieldId,
+    pixelsPerDay,
+  ]);
 
   // The dropped bar stays where it was put until the record says so too. A
   // sorted view reads its rows a moment later, and the bar would jump back.
@@ -91,18 +104,29 @@ export const TimelineRow = ({ barClass }: { barClass?: string }) => {
         return;
       }
       setTimeout(() => setDrag(undefined), 1500);
-      const transaction = workspace.collections.nodes.update(
-        record.id,
-        (draft) => {
-          if (draft.type !== 'record') return;
-          const changes = moveTimelineFields(draft.fields, fieldIds, edge, by);
-          if (changes) draft.fields = { ...draft.fields, ...changes };
-        }
-      );
-      transaction.isPersisted.promise.catch(() => {
+      const failed = () => {
         setDrag(undefined);
         toast.error('Could not save the new dates.');
-      });
+      };
+      try {
+        const transaction = workspace.collections.nodes.update(
+          record.id,
+          (draft) => {
+            if (draft.type !== 'record') return;
+            const changes = moveTimelineFields(
+              draft.fields,
+              fieldIds,
+              edge,
+              by
+            );
+            if (changes) draft.fields = { ...draft.fields, ...changes };
+          }
+        );
+        transaction.isPersisted.promise.catch(failed);
+      } catch {
+        // A row can disappear before the collection accepts the edit.
+        failed();
+      }
     };
     const onCancel = () => {
       finish();
