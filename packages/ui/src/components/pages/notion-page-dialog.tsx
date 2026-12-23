@@ -7,7 +7,7 @@ import {
   type NotionPageTransferApi,
   type NotionPageTransferState,
   type NotionPageComparison,
-  type NotionPageSelection,
+  type NotionPageOutline,
   type NotionPagePreview,
   type NotionPageOperation,
   type NotionPagePushApproval,
@@ -23,7 +23,11 @@ import {
 import { Input } from '@colanode/ui/components/ui/input';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
-import { Comparison, Differences } from './notion-page-comparison';
+import {
+  Comparison,
+  Differences,
+  type PickRegion,
+} from './notion-page-comparison';
 import { NotionPageText } from './notion-page-text';
 
 const canonical = (id: string) =>
@@ -41,9 +45,17 @@ function useExpired(expires?: string) {
   }, [time]);
   return !(time > Date.now());
 }
-type JournalState = NotionPageTransferState & {
-  recentOperations?: NotionPageOperation[];
-};
+function findRegion(
+  nodes: NotionPageOutline[],
+  id: string
+): NotionPageOutline | undefined {
+  for (const node of nodes) {
+    if (node.id === id) return node;
+    const match = findRegion(node.children, id);
+    if (match) return match;
+  }
+}
+
 export function NotionPageDialog({
   page,
   onClose,
@@ -55,14 +67,15 @@ export function NotionPageDialog({
 }) {
   const { userId } = useWorkspace();
   const [client] = useState(() => api);
-  const [state, setState] = useState<JournalState>();
+  const [state, setState] = useState<NotionPageTransferState>();
   const [connections, setConnections] = useState<NotionConnection[]>([]);
   const [connectionId, setConnectionId] = useState('');
   const [source, setSource] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
   const [data, setData] = useState<NotionPageComparison>();
-  const [selections, change] = useState<NotionPageSelection[]>([]);
+  const [selection, change] = useState<PickRegion>();
+  const [placing, setPlacing] = useState(false);
   const [preview, setPreview] = useState<NotionPagePreview>();
   const [operation, setOperation] = useState<NotionPageOperation>();
   const [unknownPreview, setUnknownPreview] = useState<string>();
@@ -87,7 +100,10 @@ export function NotionPageDialog({
   const [approval, setApproval] = useState<NotionPagePushApproval>();
   const [confirmed, setConfirmed] = useState(false);
   const [race, setRace] = useState(false);
-  const [discard, setDiscard] = useState(false);
+  const [discard, setDiscard] = useState<null | {
+    next?: PickRegion;
+    close?: boolean;
+  }>(null);
   const token = useRef<HTMLInputElement>(null);
   const sequence = useRef(0),
     lock = useRef(false);
@@ -99,7 +115,15 @@ export function NotionPageDialog({
     !!binding &&
     binding.connectionId === connectionId &&
     canonical(binding.sourcePageId) === target;
-  const pushing = selections.some((s) => s.direction === 'push');
+  const pushing = selection?.side === 'local';
+  const direction = pushing ? 'push' : 'pull';
+  const destination = pushing ? 'Notion' : 'Tsuzunowa';
+  const picked =
+    data && selection && placing
+      ? findRegion(data[selection.side].outline, selection.from.id)
+      : undefined;
+  const placed =
+    !!selection && (!!selection.to || selection.placement === 'end');
   const stale = useExpired(data?.expiresAt);
   const previewExpired = useExpired(preview?.expiresAt);
   const approvalExpired = useExpired(approval?.expiresAt);
@@ -121,8 +145,9 @@ export function NotionPageDialog({
     setData(next);
     setApproval(undefined);
     setOperation(undefined);
-    change([]);
-    setDiscard(false);
+    change(undefined);
+    setPlacing(false);
+    setDiscard(null);
     start();
   };
   useEffect(() => {
@@ -169,7 +194,7 @@ export function NotionPageDialog({
     };
   }, [client, userId]);
   // Only restore an exact match. A concurrent transfer may be newer.
-  const restore = (snapshot: JournalState, previewId: string) => {
+  const restore = (snapshot: NotionPageTransferState, previewId: string) => {
     setState(snapshot);
     if (!snapshot.canCompare) {
       setUnknownPreview(undefined);
@@ -217,16 +242,6 @@ export function NotionPageDialog({
       if (id === sequence.current) setBusy('');
     }
   };
-  const checkBinding = (result: NotionPageComparison) => {
-    if (
-      result.binding.pageId !== page.id ||
-      result.binding.connectionId !== connectionId ||
-      canonical(result.binding.sourcePageId) !== target ||
-      result.binding.id !== data?.binding.id
-    )
-      throw Error();
-    return () => show(result);
-  };
   const compare = () =>
     run('Comparing pages…', async () => {
       if (!target || !connection || !state?.canCompare) throw Error();
@@ -254,20 +269,26 @@ export function NotionPageDialog({
         show(next);
       };
     });
-  const refresh = () => {
-    if (selections.length && !discard) {
-      setDiscard(true);
+  const selectRegion = (next?: PickRegion) => {
+    if (
+      selection?.editedText !== undefined &&
+      (selection.from.id !== next?.from.id || selection.side !== next?.side)
+    ) {
+      setDiscard({ next });
       return;
     }
-    setDiscard(false);
-    void compare();
+    if (selection?.editedText !== undefined && next)
+      change({ ...next, editedText: selection.editedText });
+    else change(next);
   };
   const editable =
     !!state?.canEdit &&
     !state.localPending &&
     !stale &&
     !!data?.local.complete &&
-    !!data.notion.complete;
+    !!data.notion.complete &&
+    !data.page.truncated &&
+    data.page.status !== 'unavailable';
   const canApprove = editable && !!state?.canApprovePush;
   const approve = () =>
     run('Checking approval…', async () => {
@@ -288,31 +309,39 @@ export function NotionPageDialog({
     });
   const review = () =>
     run('Preparing preview…', async () => {
-      if (!data || !editable || !selections.length || needsApproval)
+      if (
+        !data ||
+        !editable ||
+        !selection ||
+        !placed ||
+        needsApproval ||
+        !placing
+      )
         throw Error();
+      const sourceOutlineId = selection.from.id;
+      const targetOutlineId = selection.to?.id;
+      const { placement, editedText } = selection;
       const result = await client.preview({
         comparisonId: data.id,
-        selections,
+        direction,
+        sourceOutlineId,
+        ...(targetOutlineId && { targetOutlineId }),
+        placement,
+        ...(editedText !== undefined && { editedText }),
         ...(pushing && approval && { pushApprovalId: approval.id }),
       });
       if (
         result.comparisonId !== data.id ||
-        result.changes.length !== selections.length
+        result.direction !== direction ||
+        !('sourceOutlineId' in result) ||
+        result.sourceOutlineId !== sourceOutlineId ||
+        ('targetOutlineId' in result ? result.targetOutlineId : undefined) !==
+          targetOutlineId ||
+        !('placement' in result) ||
+        result.placement !== placement ||
+        result.changes.some((c) => c.selection.direction !== direction)
       )
         throw Error();
-      const pending = [...selections];
-      for (const { selection: s } of result.changes) {
-        const i = pending.findIndex(
-          (v) =>
-            v.mode === s.mode &&
-            v.direction === s.direction &&
-            v.pairId === s.pairId &&
-            v.sourceSlotId === s.sourceSlotId &&
-            v.sourceOutlineId === s.sourceOutlineId
-        );
-        if (i < 0) throw Error();
-        pending.splice(i, 1);
-      }
       return () => {
         clearPreview();
         setPreview(result);
@@ -372,17 +401,38 @@ export function NotionPageDialog({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open && !applying) onClose();
+        if (!open && !applying) {
+          if (selection?.editedText !== undefined) setDiscard({ close: true });
+          else onClose();
+        }
       }}
     >
       <DialogContent
         showCloseButton={!applying}
-        className="flex max-h-[90dvh] flex-col gap-3 overflow-hidden p-4 sm:max-w-4xl sm:p-6"
+        className={
+          'flex max-h-[92dvh] flex-col gap-2 overflow-hidden p-3 sm:p-5 ' +
+          (data ? 'sm:max-w-[min(94vw,80rem)]' : 'sm:max-w-3xl')
+        }
       >
         <DialogHeader className="min-w-0 shrink-0 pr-7 text-left">
           <DialogTitle>Compare with Notion</DialogTitle>
-          <DialogDescription className="truncate">
-            {page.name}
+          <DialogDescription className="flex min-w-0 gap-2">
+            <span className="truncate">
+              {page.name}
+              {data && <> · {connection?.name}</>}
+            </span>
+            {data && (
+              <>
+                <a
+                  href={canonical(data.binding.sourcePageId)}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="shrink-0 underline"
+                >
+                  Open in Notion
+                </a>
+              </>
+            )}
           </DialogDescription>
         </DialogHeader>
         <div
@@ -503,57 +553,76 @@ export function NotionPageDialog({
             </>
           )}
           {data && (
-            <fieldset disabled={!!busy || discard} className="min-w-0">
-              <h3 className="font-semibold">
-                {preview ? 'Review changes' : 'Choose changes'}
-              </h3>
-              <div className="my-2">
-                {connection?.name} · {data.notion.title}
-                <div className="text-xs text-muted-foreground">{target}</div>
-              </div>
+            <fieldset disabled={!!busy || !!discard} className="min-w-0">
+              {preview && <h3 className="font-semibold">Review changes</h3>}
               {stale || previewExpired ? (
                 <p role="alert">
                   This comparison expired. Refresh before applying.
                 </p>
               ) : state?.localPending ? (
                 <p role="alert">Wait for local edits to sync, then refresh.</p>
-              ) : !data.local.complete || !data.notion.complete ? (
+              ) : !data.local.complete ||
+                !data.notion.complete ||
+                data.page.truncated ? (
                 <p role="alert">Incomplete page. Refresh to make changes.</p>
               ) : null}
-              {!preview ? (
+              {!placing ? (
+                <Comparison
+                  key={data.id}
+                  data={data}
+                  selection={selection}
+                  change={selectRegion}
+                  canEdit={editable}
+                  canPush={canApprove}
+                />
+              ) : !preview ? (
                 <>
-                  <p>
-                    {editable
-                      ? 'Only selected blocks will change. Pull updates Tsuzunowa. Push updates Notion.'
-                      : 'Read-only comparison'}
-                  </p>
-                  <Comparison
-                    data={data}
-                    selections={selections}
-                    change={change}
-                    canEdit={editable}
-                    canPush={canApprove}
-                    pair={(a, b) =>
-                      run('Pairing blocks…', async () => {
-                        const result = await client.pair({
-                          comparisonId: data.id,
-                          localSlotId: a,
-                          notionSlotId: b,
-                        });
-                        return checkBinding(result);
-                      })
-                    }
-                    baseline={(id) =>
-                      run('Saving baseline…', async () => {
-                        const result = await client.baseline({
-                          comparisonId: data.id,
-                          pairIds: [id],
-                          confirm: true,
-                        });
-                        return checkBinding(result);
-                      })
-                    }
-                  />
+                  {selection && (
+                    <>
+                      <h3 className="text-lg font-semibold">
+                        {pushing ? 'Push to Notion' : 'Pull into Tsuzunowa'}
+                      </h3>
+                      <p>
+                        Copy from {pushing ? 'Tsuzunowa' : 'Notion'}. The
+                        original stays in place.
+                      </p>
+                      <div className="my-3 grid gap-3 sm:grid-cols-2">
+                        <NotionPageText
+                          label="Source"
+                          text={selection.from.text}
+                          other={selection.from.text}
+                        />
+                        <NotionPageText
+                          label={destination + ' · ' + selection.placement}
+                          text={selection.to?.text ?? 'End of page'}
+                          other={selection.to?.text ?? 'End of page'}
+                        />
+                      </div>
+                      {picked?.slotId && !picked.children.length ? (
+                        <label className="block">
+                          Text to copy
+                          <textarea
+                            className="mt-1 block min-h-28 w-full rounded-md border bg-background p-2"
+                            value={selection.editedText ?? selection.from.text}
+                            onChange={(e) =>
+                              change({
+                                ...selection,
+                                editedText:
+                                  e.target.value === selection.from.text
+                                    ? undefined
+                                    : e.target.value,
+                              })
+                            }
+                          />
+                          <span className="text-xs text-muted-foreground">
+                            Edited text will be plain text.
+                          </span>
+                        </label>
+                      ) : (
+                        <p>Includes nested content. Check the full preview.</p>
+                      )}
+                    </>
+                  )}
                   {canApprove && needsApproval && (
                     <section className="mt-3 space-y-2 rounded-md border p-3">
                       <h4 className="font-medium">
@@ -590,38 +659,28 @@ export function NotionPageDialog({
                 </>
               ) : (
                 <>
-                  {preview.changes.map((c, i) => {
-                    const pull = c.selection.direction === 'pull';
-                    const destination = pull ? 'Tsuzunowa' : 'Notion';
-                    return (
-                      <section
-                        key={c.id}
-                        className="mb-3 rounded-lg border p-3"
-                      >
-                        <h4 className="mb-2 font-semibold">
-                          {i + 1}.{' '}
-                          {c.selection.mode === 'append'
-                            ? 'Append to'
-                            : 'Update'}{' '}
-                          {destination}
-                        </h4>
-                        <div className="grid gap-3 sm:grid-cols-2">
-                          <NotionPageText
-                            label={destination + ' before'}
-                            text={c.before}
-                            other={c.after}
-                          />
-                          <NotionPageText
-                            label={destination + ' after'}
-                            text={c.after}
-                            other={c.before}
-                          />
-                        </div>
-                        <Differences items={c.differences} />
-                      </section>
-                    );
-                  })}
-                  <Differences items={preview.differences} />
+                  <p className="my-2 font-medium">
+                    {destination} · {selection?.placement} ·{' '}
+                    {pushing ? target : page.name}
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <NotionPageText
+                      label={destination + ' before'}
+                      text={preview.beforeText}
+                      other={preview.afterText}
+                    />
+                    <NotionPageText
+                      label={destination + ' after'}
+                      text={preview.afterText}
+                      other={preview.beforeText}
+                    />
+                  </div>
+                  <Differences
+                    items={[
+                      ...preview.differences,
+                      ...preview.changes.flatMap((c) => c.differences),
+                    ]}
+                  />
                   {preview.blockedReason && (
                     <p role="alert">{preview.blockedReason}</p>
                   )}
@@ -647,8 +706,8 @@ export function NotionPageDialog({
                       checked={confirmed}
                       onChange={(e) => setConfirmed(e.target.checked)}
                     />
-                    I checked the destinations, new content and conversion notes
-                    for all {preview.changes.length} selected changes.
+                    I checked the destination, content and conversion notes for
+                    this change to {destination}.
                   </label>
                 </>
               )}
@@ -733,11 +792,19 @@ export function NotionPageDialog({
               <Button
                 size="sm"
                 variant="outline"
-                onClick={() => setDiscard(false)}
+                onClick={() => setDiscard(null)}
               >
                 Keep editing
               </Button>
-              <Button size="sm" disabled={!!busy} onClick={refresh}>
+              <Button
+                size="sm"
+                disabled={!!busy}
+                onClick={() => {
+                  if (discard.close) onClose();
+                  else change(discard.next);
+                  setDiscard(null);
+                }}
+              >
                 Discard changes
               </Button>
             </div>
@@ -792,42 +859,104 @@ export function NotionPageDialog({
               >
                 Back
               </Button>
-              <Button disabled={!ready || !!busy} onClick={apply}>
+              <Button disabled={!ready || !!busy || !!discard} onClick={apply}>
                 Apply changes
               </Button>
             </>
-          ) : (
+          ) : placing ? (
             <>
               <Button
-                variant="outline"
                 size="sm"
-                disabled={!!busy || !!discard || !!selections.length}
-                onClick={() => show()}
-              >
-                Source
-              </Button>
-              <Button
                 variant="outline"
-                size="sm"
-                disabled={!!busy || !!discard}
-                onClick={refresh}
+                disabled={!!busy}
+                onClick={() => {
+                  setPlacing(false);
+                  start();
+                }}
               >
-                Refresh
+                Back to pages
               </Button>
               <Button
                 size="sm"
                 disabled={
-                  !editable ||
-                  !selections.length ||
-                  needsApproval ||
-                  !!busy ||
-                  !!discard
+                  !editable || !placed || needsApproval || !!busy || !!discard
                 }
                 onClick={review}
               >
-                Preview ({selections.length})
+                Preview
               </Button>
             </>
+          ) : (
+            <fieldset
+              disabled={!!busy || !!discard}
+              className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2"
+            >
+              {!selection ? (
+                <>
+                  <Button variant="ghost" size="sm" onClick={() => show()}>
+                    Source
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={onClose}>
+                    Return to Tsuzunowa
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={compare}>
+                    Refresh
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <span className="mr-auto max-w-56 truncate text-sm font-medium">
+                    {pushing ? 'Push' : 'Pull'} → {destination} ·{' '}
+                    {selection.from.text}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => selectRegion(undefined)}
+                  >
+                    Clear
+                  </Button>
+                  <select
+                    aria-label="Placement"
+                    className="h-8 rounded-md border bg-background px-1 text-sm"
+                    value={placed ? selection.placement : ''}
+                    onChange={(e) => {
+                      const placement = e.target
+                        .value as PickRegion['placement'];
+                      change({
+                        ...selection,
+                        placement,
+                        to: placement === 'end' ? undefined : selection.to,
+                      });
+                    }}
+                  >
+                    {!selection.to && (
+                      <option value="" disabled>
+                        Choose a destination
+                      </option>
+                    )}
+                    {selection.to && (
+                      <>
+                        <option value="replace">Replace text</option>
+                        <option value="before">Insert before</option>
+                        <option value="after">Insert after</option>
+                      </>
+                    )}
+                    <option value="end">At page end</option>
+                  </select>
+                  <Button
+                    size="sm"
+                    disabled={!editable || !placed}
+                    onClick={() => {
+                      setPlacing(true);
+                      start();
+                    }}
+                  >
+                    Continue
+                  </Button>
+                </>
+              )}
+            </fieldset>
           )}
         </div>
       </DialogContent>

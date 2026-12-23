@@ -1,13 +1,4 @@
-/** A linear highlight for the changed span. No HTML, embeds or remote media. */
-export function NotionPageText({
-  label,
-  text,
-  other,
-}: {
-  label: string;
-  text: string | null;
-  other: string | null;
-}) {
+export function changedSpan(text: string | null, other: string | null) {
   let start = 0,
     end = 0;
   if (text && other && text !== other) {
@@ -22,6 +13,19 @@ export function NotionPageText({
     if (start && /[\uD800-\uDBFF]/.test(text[start - 1]!)) start--;
     if (end && /[\uDC00-\uDFFF]/.test(text[text.length - end]!)) end--;
   }
+  return { start, end };
+}
+/** A linear highlight for the changed span. No HTML, embeds or remote media. */
+export function NotionPageText({
+  label,
+  text,
+  other,
+}: {
+  label: string;
+  text: string | null;
+  other: string | null;
+}) {
+  const { start, end } = changedSpan(text, other);
   return (
     <div className="min-w-0">
       <div className="mb-1 [overflow-wrap:anywhere] text-xs font-medium text-muted-foreground">

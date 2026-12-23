@@ -64,19 +64,30 @@ const side = {
   outline: [],
   differences: [],
 };
-const pair = {
-  id: 'pair',
-  localSlotId: 'a',
-  notionSlotId: 'b',
-  status: 'conflict',
-};
+const row = { local: a, notion: b, change: 'changed' };
 const session = {
   id: 'compare',
   binding,
   expiresAt,
-  local: { ...side, slots: [a] },
-  notion: { ...side, slots: [b] },
-  pairs: [pair],
+  local: {
+    ...side,
+    slots: [a],
+    outline: [{ ...a, slotId: 'a', children: [] }],
+  },
+  notion: {
+    ...side,
+    slots: [b],
+    outline: [{ ...b, slotId: 'b', children: [] }],
+  },
+  pairs: [],
+  page: {
+    rows: [row],
+    status: 'conflict',
+    similarity: 89,
+    scope: 'Page text',
+    localCharacters: 20,
+    notionCharacters: 20,
+  },
   differences: [],
 };
 const preview = {
@@ -84,6 +95,12 @@ const preview = {
   comparisonId: 'compare',
   expiresAt,
   canApply: true,
+  direction: 'pull',
+  sourceOutlineId: 'b',
+  targetOutlineId: 'a',
+  placement: 'replace',
+  beforeText: a.text,
+  afterText: b.text,
   changes: [
     {
       id: 'change',
@@ -137,7 +154,7 @@ const select = (name: string, value: string) =>
 const compare = async () => {
   await screen.findByRole('option', { name: 'Team' });
   click('Compare pages');
-  await screen.findByText('Choose changes');
+  await screen.findByRole('button', { name: 'Next difference' });
 };
 it('does not fetch page text until requested or expose unavailable connections', async () => {
   const { api } = setup();
@@ -160,59 +177,96 @@ it('preserves emoji and untrusted markup as text', () => {
   expect(container.querySelector('mark')?.textContent).toContain('💡');
   expect(container.querySelector('img')).toBeNull();
 });
-it('requires pairing, direction, preview and explicit confirmation before applying edited text', async () => {
-  const { api } = setup();
-  api.compare.mockResolvedValueOnce({ ...session, pairs: [] });
-  await compare();
-  select('Tsuzunowa block', 'a');
-  select('Notion block', 'b');
-  click('Pair blocks');
-  await screen.findByText(/Conflict/);
-  expect(api.pair).toHaveBeenCalledWith({
-    comparisonId: 'compare',
-    localSlotId: 'a',
-    notionSlotId: 'b',
-  });
-  select('Change', 'pull');
-  fireEvent.change(
-    screen.getByRole('textbox', { name: 'New text in Tsuzunowa' }),
-    { target: { value: 'Resolved' } }
+
+function choose(push = false) {
+  const local = /^Tsuzunowa 1 /,
+    notion = /^Notion 1 /;
+  fireEvent.click(screen.getByRole('button', { name: push ? local : notion }));
+  expect((screen.getByText('Continue') as HTMLButtonElement).disabled).toBe(
+    true
   );
-  click('Preview (1)');
-  await screen.findByText('Resolved');
-  expect(api.preview).toHaveBeenCalledWith({
-    comparisonId: 'compare',
-    selections: [
-      {
-        pairId: 'pair',
-        mode: 'update',
-        direction: 'pull',
-        editedText: 'Resolved',
-      },
-    ],
+  fireEvent.click(screen.getByRole('button', { name: push ? notion : local }));
+  click('Continue');
+}
+it('uses visual selection and previews an edited leaf without saving a mapping', async () => {
+  const { api } = setup();
+  await compare();
+  expect(screen.getByText(/89%/)).toBeTruthy();
+  expect(screen.getByText(/Conflict/)).toBeTruthy();
+  choose();
+  fireEvent.change(screen.getByLabelText(/Text to copy/), {
+    target: { value: 'Resolved' },
   });
+  api.preview.mockResolvedValue({ ...preview, afterText: 'Resolved' });
+  click('Preview');
+  await screen.findByText('Review changes');
+  expect(api.preview).toHaveBeenCalledWith({
+    comparisonId: session.id,
+    direction: 'pull',
+    sourceOutlineId: 'b',
+    targetOutlineId: 'a',
+    placement: 'replace',
+    editedText: 'Resolved',
+  });
+  expect(api.pair).not.toHaveBeenCalled();
+  expect(api.baseline).not.toHaveBeenCalled();
   click('Apply changes');
   expect(api.apply).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole('checkbox'));
-  click('Back');
-  click('Preview (1)');
-  await screen.findByText('Review changes');
-  expect((screen.getByRole('checkbox') as HTMLInputElement).checked).toBe(
-    false
-  );
   fireEvent.click(screen.getByRole('checkbox'));
   click('Apply changes');
   await screen.findByText(/completed/);
   expect(api.apply).toHaveBeenCalledTimes(1);
-  click('Compare again');
-  await screen.findByText('Choose changes');
-  expect(api.compare).toHaveBeenCalledTimes(2);
+});
+
+it('keeps manual edits when navigating back and asks before discarding', async () => {
+  setup();
+  await compare();
+  choose();
+  fireEvent.change(screen.getByLabelText(/Text to copy/), {
+    target: { value: 'Draft' },
+  });
+  click('Back to pages');
+  click('Clear');
+  click('Keep editing');
+  click('Continue');
+  expect(screen.getByDisplayValue('Draft')).toBeTruthy();
+  click('Back to pages');
+  click('Clear');
+  click('Discard changes');
+  expect(screen.queryByText('Continue')).toBeNull();
+});
+it('distinguishes text changes within styled runs, preserving surrogate pairs', async () => {
+  const { api } = setup();
+  const text = '確認💡完了';
+  api.compare.mockResolvedValue({
+    ...session,
+    page: {
+      ...session.page,
+      rows: [
+        {
+          ...row,
+          local: {
+            ...a,
+            text,
+            runs: [{ text: '確認' }, { text: '💡完了', marks: ['bold'] }],
+          },
+          notion: { ...b, text: '確認📌完了' },
+        },
+      ],
+    },
+  });
+  await compare();
+  expect(
+    [...screen.getByRole('dialog').querySelectorAll('mark')].map(
+      (n) => n.textContent
+    )
+  ).toEqual(['💡', '📌']);
 });
 it('blocks stale local state before any write', async () => {
   const { api } = setup();
   await compare();
-  select('Change', 'pull');
-  click('Preview (1)');
+  choose();
+  click('Preview');
   await screen.findByText('Review changes');
   api.state.mockResolvedValue({ ...state, localPending: true });
   fireEvent.click(screen.getByRole('checkbox'));
@@ -223,8 +277,8 @@ it('blocks stale local state before any write', async () => {
 it('requires separate Push approval and explicit race acknowledgement', async () => {
   const { api } = setup();
   await compare();
-  select('Change', 'push');
-  expect((screen.getByText('Preview (1)') as HTMLButtonElement).disabled).toBe(
+  choose(true);
+  expect((screen.getByText('Preview') as HTMLButtonElement).disabled).toBe(
     true
   );
   const token = screen.getByLabelText('Notion write token') as HTMLInputElement;
@@ -234,6 +288,9 @@ it('requires separate Push approval and explicit race acknowledgement', async ()
   await screen.findByText(/Push approved/);
   api.preview.mockResolvedValue({
     ...preview,
+    direction: 'push',
+    sourceOutlineId: 'a',
+    targetOutlineId: 'b',
     changes: [
       {
         ...preview.changes[0],
@@ -243,7 +300,7 @@ it('requires separate Push approval and explicit race acknowledgement', async ()
       },
     ],
   });
-  click('Preview (1)');
+  click('Preview');
   await screen.findByText('Review changes');
   expect(api.preview.mock.calls[0]![0].pushApprovalId).toBe('proof');
   const checks = screen.getAllByRole('checkbox');
@@ -262,38 +319,62 @@ it('requires separate Push approval and explicit race acknowledgement', async ()
   );
 });
 
-it('keeps unsupported content readable, separates accepted differences and prevents unauthorized pushes', async () => {
+it('keeps unsupported regions in place without loading media or allowing a write', async () => {
   const { api } = setup();
-  api.state.mockResolvedValue({ ...state, canApprovePush: false });
   api.compare.mockResolvedValue({
     ...session,
-    local: {
-      ...session.local,
-      outline: [
+    page: {
+      ...session.page,
+      status: 'same',
+      structureDifferent: true,
+      rows: [
+        row,
         {
-          id: 'x',
-          kind: 'Media',
-          label: 'Cover',
-          supported: false,
-          children: [],
+          change: 'added',
+          notion: {
+            ...b,
+            id: 'file',
+            kind: 'image',
+            text: '<img src=x>',
+            supported: false,
+          },
         },
       ],
     },
-    pairs: [{ ...pair, status: 'accepted-difference' }],
-    differences: [{ code: 'flattened', message: 'Callout was flattened' }],
   });
   await compare();
-  expect(screen.getByText(/Different texts/)).toBeTruthy();
-  expect(screen.getByText('Cover')).toBeTruthy();
-  expect(screen.getByText('Callout was flattened')).toBeTruthy();
+  expect(screen.getByText('Structure differs')).toBeTruthy();
+  expect(screen.getByText('View only')).toBeTruthy();
+  expect(screen.getByRole('dialog').querySelector('img')).toBeNull();
   expect(
-    (
-      screen.getByRole('option', {
-        name: 'Push to Notion',
-      }) as HTMLOptionElement
-    ).disabled
+    (screen.getByRole('button', { name: /^Notion 2 / }) as HTMLButtonElement)
+      .disabled
   ).toBe(true);
-  expect(screen.queryByLabelText('Notion write token')).toBeNull();
+});
+it('does not permit push without write approval rights', async () => {
+  const { api } = setup();
+  api.state.mockResolvedValue({ ...state, canApprovePush: false });
+  await compare();
+  expect(
+    (screen.getByRole('button', { name: /^Tsuzunowa 1 / }) as HTMLButtonElement)
+      .disabled
+  ).toBe(true);
+  choose();
+  expect(screen.queryByLabelText(/write token/)).toBeNull();
+});
+it('does not imply full coverage for partial reads', async () => {
+  const { api } = setup();
+  api.compare.mockResolvedValue({
+    ...session,
+    page: { ...session.page, truncated: true },
+  });
+  await compare();
+  expect(screen.queryByText(/89%/)).toBeNull();
+  expect(screen.getByText('Partial comparison')).toBeTruthy();
+  expect(
+    (screen.getByRole('button', { name: /^Notion 1 / }) as HTMLButtonElement)
+      .disabled
+  ).toBe(true);
 });
 it('never sends an expired preview or a changed destination to Apply', async () => {
   const { api } = setup();
@@ -302,8 +383,8 @@ it('never sends an expired preview or a changed destination to Apply', async () 
     ...preview,
     expiresAt: new Date(0).toISOString(),
   });
-  select('Change', 'pull');
-  click('Preview (1)');
+  choose();
+  click('Preview');
   await screen.findByText('Review changes');
   fireEvent.click(screen.getByRole('checkbox'));
   click('Apply changes');
@@ -311,14 +392,15 @@ it('never sends an expired preview or a changed destination to Apply', async () 
   click('Back');
   api.preview.mockResolvedValueOnce({
     ...preview,
+    targetOutlineId: 'wrong',
     changes: [
       {
         ...preview.changes[0],
-        selection: { mode: 'update', direction: 'pull', pairId: 'other' },
+        selection: { mode: 'update', direction: 'pull' },
       },
     ],
   });
-  click('Preview (1)');
+  click('Preview');
   await screen.findByRole('alert');
   expect(screen.queryByText('Apply changes')).toBeNull();
 });
@@ -345,55 +427,46 @@ it('links only after explicit confirmation and strips URL query values', async (
   ).toBe(source);
   expect(api.link).not.toHaveBeenCalled();
   click('Link and compare');
-  await screen.findByText('Choose changes');
+  await screen.findByRole('button', { name: 'Next difference' });
   expect(api.link).toHaveBeenCalledWith({
     source,
     connectionId: 'c',
     confirm: true,
   });
 });
-it('records a baseline without applying content changes', async () => {
-  const { api } = setup();
-  api.compare.mockResolvedValueOnce({
-    ...session,
-    pairs: [{ ...pair, status: 'unbased' }],
-  });
-  await compare();
-  fireEvent.click(screen.getByText('Comparison baseline'));
-  click('Accept both as baseline');
-  await screen.findByText(/Conflict/);
-  expect(api.baseline).toHaveBeenCalledWith({
-    comparisonId: 'compare',
-    pairIds: ['pair'],
-    confirm: true,
-  });
-  expect(api.apply).not.toHaveBeenCalled();
-});
-it('previews an explicit append and reconciles an uncertain result without another write', async () => {
-  const { api } = setup();
-  api.compare.mockResolvedValueOnce({ ...session, pairs: [] });
-  const selection = { mode: 'append', direction: 'pull', sourceSlotId: 'b' };
-  api.preview.mockResolvedValueOnce({
-    ...preview,
-    changes: [{ ...preview.changes[0], selection }],
-  });
-  api.apply.mockResolvedValueOnce({ ...result, status: 'uncertain' });
-  api.reconcile.mockResolvedValueOnce(result);
-  await compare();
-  select('Notion block', 'b');
-  click('Append to Tsuzunowa');
-  click('Preview (1)');
-  await screen.findByText('Review changes');
-  expect(api.preview.mock.calls[0]![0].selections).toEqual([selection]);
-  fireEvent.click(screen.getByRole('checkbox'));
-  click('Apply changes');
-  await screen.findByText(/uncertain/);
-  click('Inspect result');
-  await screen.findByText(/completed/);
-  expect(api.apply).toHaveBeenCalledTimes(1);
-  expect(api.reconcile).toHaveBeenCalledWith({ operationId: 'op' });
-});
 
+it.each(['before', 'after', 'end'])(
+  'previews placement %s only at the chosen destination',
+  async (placement) => {
+    const { api } = setup();
+    await compare();
+    fireEvent.click(screen.getByRole('button', { name: /^Notion 1 / }));
+    if (placement !== 'end')
+      fireEvent.click(screen.getByRole('button', { name: /^Tsuzunowa 1 / }));
+    select('Placement', placement);
+    const targetOutlineId = placement === 'end' ? undefined : 'a';
+    api.preview.mockResolvedValue({
+      ...preview,
+      placement,
+      targetOutlineId,
+      canApply: false,
+      blockedReason: 'Unsupported structure',
+    });
+    click('Continue');
+    click('Preview');
+    await screen.findByText('Unsupported structure');
+    expect(api.preview).toHaveBeenCalledWith({
+      comparisonId: 'compare',
+      direction: 'pull',
+      placement,
+      sourceOutlineId: 'b',
+      targetOutlineId,
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    click('Apply changes');
+    expect(api.apply).not.toHaveBeenCalled();
+  }
+);
 const lost = {
   ...result,
   previewId: preview.id,
@@ -404,8 +477,8 @@ const lost = {
 const unrelated = { ...result, id: 'other-id', previewId: 'someone-else' };
 async function loseResponse(api: ReturnType<typeof setup>['api']) {
   await compare();
-  select('Change', 'pull');
-  click('Preview (1)');
+  choose();
+  click('Preview');
   await screen.findByText('Review changes');
   api.apply.mockRejectedValueOnce(new Error('Response lost'));
   fireEvent.click(screen.getByRole('checkbox'));
