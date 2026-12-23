@@ -1,0 +1,182 @@
+/** Human-directed, page-scoped transfer. Identifiers are correspondence only,
+ * never authorization. Provider text/URLs never discover local bindings. */
+export type NotionPageDirection = 'pull' | 'push';
+export type NotionPagePairStatus =
+  | 'unbased'
+  | 'same'
+  | 'local-change'
+  | 'notion-change'
+  | 'conflict'
+  | 'unavailable';
+export type NotionPageDifference = {
+  code: string;
+  message: string;
+  side?: 'local' | 'notion';
+  slotId?: string;
+};
+export type NotionPageTextRun = {
+  text: string;
+  marks?: ('bold' | 'italic' | 'underline' | 'strike' | 'code')[];
+  href?: string;
+  color?: string;
+  highlight?: string;
+};
+export type NotionPageSlot = {
+  id: string;
+  kind: string;
+  path: string[];
+  text: string;
+  runs: NotionPageTextRun[];
+  supported: boolean;
+  differences: NotionPageDifference[];
+};
+export type NotionPageOutline = {
+  id: string;
+  kind: string;
+  label: string;
+  slotId?: string;
+  supported: boolean;
+  children: NotionPageOutline[];
+};
+export type NotionPageSide = {
+  id: string;
+  title: string;
+  url: string | null;
+  revision: string;
+  fingerprint: string;
+  complete: boolean;
+  outline: NotionPageOutline[];
+  slots: NotionPageSlot[];
+  differences: NotionPageDifference[];
+};
+export type NotionPagePair = {
+  id: string;
+  localSlotId: string;
+  notionSlotId: string;
+  status: NotionPagePairStatus;
+  baselineAt: string | null;
+};
+export type NotionPageBinding = {
+  id: string;
+  pageId: string;
+  connectionId: string;
+  sourcePageId: string;
+  version: number;
+};
+export type NotionPageTransferState = {
+  binding: NotionPageBinding | null;
+  candidates: { id: string; url: string; reason: string }[];
+  canEdit: boolean;
+  canCompare: boolean;
+  canApprovePush: boolean;
+  // A local pending edit disables Apply; its queue is never cleared here.
+  localPending: boolean;
+};
+export type NotionPageComparison = {
+  id: string;
+  binding: NotionPageBinding;
+  local: NotionPageSide;
+  notion: NotionPageSide;
+  pairs: NotionPagePair[];
+  differences: NotionPageDifference[];
+  createdAt: string;
+  expiresAt: string;
+};
+export type NotionPageSelection = {
+  pairId?: string;
+  direction: NotionPageDirection;
+  // Without a pair, explicitly copy the selected slot to the page end.
+  sourceSlotId?: string;
+  mode: 'update' | 'append';
+  // Human-entered text is previewed before applying; it does not merge itself.
+  editedText?: string;
+};
+export type NotionPagePushApproval = {
+  id: string;
+  sourcePageId: string;
+  pageId: string;
+  workspaceName: string | null;
+  expiresAt: string;
+};
+export type NotionPagePlannedChange = {
+  id: string;
+  selection: NotionPageSelection;
+  before: string;
+  after: string;
+  targetSlotId: string | null;
+  differences: NotionPageDifference[];
+};
+export type NotionPagePreview = {
+  id: string;
+  comparisonId: string;
+  expiresAt: string;
+  changes: NotionPagePlannedChange[];
+  differences: NotionPageDifference[];
+  canApply: boolean;
+  blockedReason: string | null;
+  requiresPushApproval: boolean;
+  // Public block PATCH has no documented document-generation CAS.
+  requiresExternalRaceAcknowledgement: boolean;
+};
+export type NotionPageOperationStatus =
+  | 'ready'
+  | 'running'
+  | 'waiting'
+  | 'uncertain'
+  | 'conflict'
+  | 'blocked'
+  | 'partially-applied'
+  | 'completed';
+export type NotionPageOperation = {
+  id: string;
+  previewId: string;
+  status: NotionPageOperationStatus;
+  completed: number;
+  total: number;
+  retryAt: string | null;
+  message: string | null;
+  differences: NotionPageDifference[];
+};
+
+/** The UI receives this adapter as props. It must not persist a write token in
+ * component/query caches. Authorization remains actor/page/source scoped. */
+export interface NotionPageTransferApi {
+  state(): Promise<NotionPageTransferState>;
+  link(input: {
+    connectionId: string;
+    source: string;
+    confirm: true;
+  }): Promise<NotionPageTransferState>;
+  compare(): Promise<NotionPageComparison>;
+  pair(input: {
+    comparisonId: string;
+    localSlotId: string;
+    notionSlotId: string;
+  }): Promise<NotionPageComparison>;
+  baseline(input: {
+    comparisonId: string;
+    pairIds: string[];
+    confirm: true;
+  }): Promise<NotionPageComparison>;
+  approvePush(input: {
+    comparisonId: string;
+    token: string;
+    confirmSourceWrite: true;
+  }): Promise<NotionPagePushApproval>;
+  preview(input: {
+    comparisonId: string;
+    selections: NotionPageSelection[];
+    pushApprovalId?: string;
+  }): Promise<NotionPagePreview>;
+  apply(input: {
+    previewId: string;
+    confirm: true;
+    acknowledgeDifferences: boolean;
+    acknowledgeExternalRace: boolean;
+  }): Promise<NotionPageOperation>;
+  operation(id: string): Promise<NotionPageOperation>;
+  reconcile(input: {
+    operationId: string;
+    confirmObserved?: boolean;
+  }): Promise<NotionPageOperation>;
+}
