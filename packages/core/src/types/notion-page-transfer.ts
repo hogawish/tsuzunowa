@@ -157,6 +157,9 @@ export type NotionPagePreview = {
   direction: NotionPageDirection;
   beforeText: string;
   afterText: string;
+  sourceOutlineId: string;
+  targetOutlineId?: string;
+  placement: 'replace' | 'before' | 'after' | 'end';
 };
 export type NotionPageOperationStatus =
   | 'ready'
@@ -166,6 +169,7 @@ export type NotionPageOperationStatus =
   | 'conflict'
   | 'blocked'
   | 'partially-applied'
+  | 'closed'
   | 'completed';
 export type NotionPageOperation = {
   id: string;
