@@ -49,6 +49,8 @@ mutations. The next verify can confirm an ordinary ZIP, while numbered exports
 retain the unresolved final-part difference. A destination binding is retained
 as evidence of an attempted apply even if its last response was lost before
 any acknowledgment was saved.
+Without the original ZIPs, legacy readback remains available, but source
+inventory stays unconfirmed; this is distinct from a failed destination check.
 For ZIP row bodies, `row-body-owner-unconfirmed` identifies a body with
 unclear ownership. `row-body-csv-row-unconfirmed` identifies a known owning
 database whose CSV row still needs review. In that case `setting` contains

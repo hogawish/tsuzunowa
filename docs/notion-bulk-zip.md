@@ -310,6 +310,10 @@ normally; a numbered export still cannot prove its final part exists.
 To join the bundles, review a new plan rather
 than replacing paths in an already applied checkpoint. An intentional subset
 requires `allowMissingParts: true` during apply as well as planning.
+Invalid envelope layouts are rejected before saving the planning fingerprint or
+harvest/preview holds, so the input can be corrected and planned again in the
+same output directory. Once a valid plan or attempted apply is saved, keep its
+original inputs and checkpoint for resume.
 
 ## Plan, apply, and verify
 
