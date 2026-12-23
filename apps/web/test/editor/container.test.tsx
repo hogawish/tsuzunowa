@@ -270,3 +270,62 @@ it('moves a mixed group as one slice and releases its children with their origin
   expect(store(editor).entry?.parentId).toBe('item');
   expect(editor.state.doc.lastChild?.textContent).toBe('x = 1');
 });
+
+it.each(['slash', 'toolbar', 'menu'])(
+  'keeps the next peer outside an indented %s group',
+  (method) => {
+    const lines = [0, 1, 2, 1, 0].map((indent, i) => {
+      const id = 'ABCDE'[i]!;
+      return {
+        ...line(id, i === 1 && method === 'slash' ? '/container' : id),
+        attrs: { id, indent },
+      };
+    });
+    const editor = create({ type: 'doc', content: lines });
+    const from = 4;
+    editor.commands.setTextSelection(
+      method === 'slash' ? from + 10 : { from, to: from + 1 }
+    );
+    if (method === 'menu')
+      expect(editContainer(editor, 'B', 'wrap')).toBe(true);
+    else
+      expect(
+        wrapContainerSelection(
+          editor,
+          method === 'slash' ? { from, to: from + 10 } : undefined
+        )
+      ).toBe(true);
+    const box = editor.state.doc.child(1);
+    expect(editor.state.doc.children.map((n) => n.attrs.indent)).toEqual([
+      0, 1, 1, 0,
+    ]);
+    expect(box.children.map((n) => [n.attrs.id, n.attrs.indent])).toEqual([
+      ['B', 0],
+      ['C', 1],
+    ]);
+    expect(editor.state.doc.child(2).attrs.id).toBe('D');
+    expect(editContainer(editor, box.attrs.id, 'unwrap')).toBe(true);
+    expect(editor.state.doc.children.map((n) => n.attrs.indent)).toEqual([
+      0, 1, 2, 1, 0,
+    ]);
+    expect(editor.state.doc.children.map((n) => n.attrs.id)).toEqual([
+      'A',
+      'B',
+      'C',
+      'D',
+      'E',
+    ]);
+  }
+);
+
+it('rejects a range starting inside one subtree and ending at a shallower sibling', () => {
+  const lines = [0, 1, 2, 1, 0].map((indent, i) => {
+    const id = 'ABCDE'[i]!;
+    return { ...line(id, id), attrs: { id, indent } };
+  });
+  const editor = create({ type: 'doc', content: lines });
+  const before = editor.getJSON();
+  editor.commands.setTextSelection({ from: 7, to: 11 });
+  expect(wrapContainerSelection(editor)).toBe(false);
+  expect(editor.getJSON()).toEqual(before);
+});

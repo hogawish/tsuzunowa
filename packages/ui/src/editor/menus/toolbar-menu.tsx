@@ -10,6 +10,7 @@ import {
   Underline,
 } from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
+import { toast } from 'sonner';
 
 import { ColorButton } from '@colanode/ui/editor/menus/color-button';
 import { HighlightButton } from '@colanode/ui/editor/menus/highlight-button';
@@ -104,7 +105,12 @@ export const ToolbarMenu = (props: ToolbarMenuProps) => {
             title="Wrap in container"
             aria-label="Wrap in container"
             className="rounded p-1 hover:bg-accent"
-            onClick={() => wrapContainerSelection(props.editor)}
+            onClick={() => {
+              if (!wrapContainerSelection(props.editor))
+                toast.error(
+                  'Select whole blocks starting at the outermost level to wrap them together.'
+                );
+            }}
           >
             <SquareDashed className="size-4" />
           </button>

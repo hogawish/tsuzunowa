@@ -23,6 +23,12 @@ export const wrapContainerSelection = (editor: Editor, slash?: Range) => {
   const { $from, $to } = tr.selection;
   const range = $from.blockRange($to);
   if (!range) return false;
+  // A run that starts below a later sibling would be flattened inside the
+  // wrapper and could not restore its original levels on unwrap.
+  const level = nodeIndent(range.parent.child(range.startIndex));
+  for (let i = range.startIndex + 1; i < range.endIndex; i++) {
+    if (nodeIndent(range.parent.child(i)) < level) return false;
+  }
   const end = nestedEndIndex(range.parent, range.startIndex, range.endIndex);
   const run = new NodeRange(
     $from,
