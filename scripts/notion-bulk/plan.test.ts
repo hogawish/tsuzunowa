@@ -3773,3 +3773,106 @@ test('a column the export never filled is written as a blank, not left out', asy
     [id]: { type: 'text', value: '  ' },
   });
 });
+
+test('a Notion date span becomes a start column and an end column', () => {
+  // A span arrives with an arrow between its ends. Read whole it is no date,
+  // so the column used to fall back to text and the end was lost.
+  const rows = [
+    {
+      values: ['Row', 'December 9, 2025 → February 26, 2026'],
+      properties: new Map([
+        [
+          'Span',
+          {
+            type: 'date',
+            date: 'December 9, 2025 → February 26, 2026',
+            text: '',
+          },
+        ],
+      ]),
+    },
+    {
+      values: ['Row 2', 'January 2, 2026 → January 29, 2026'],
+      properties: new Map([
+        [
+          'Span',
+          {
+            type: 'date',
+            date: 'January 2, 2026 → January 29, 2026',
+            text: '',
+          },
+        ],
+      ]),
+    },
+  ] as unknown as Parameters<typeof planNotionFields>[1];
+  const columns = planNotionFields(
+    ['Name', 'Span'],
+    rows,
+    new Set<string>(),
+    'Tasks'
+  );
+  assert.equal(columns.length, 2);
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [
+      ['Span', 'date'],
+      ['Span(終了)', 'date'],
+    ]
+  );
+  const [start, end] = columns.map(({ field }) => field.id);
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [start!]: { type: 'string', value: '2025-12-09T00:00:00.000Z' },
+    [end!]: { type: 'string', value: '2026-02-26T00:00:00.000Z' },
+  });
+});
+
+test('a single date keeps one column, and a mixed column fills only the start', () => {
+  const single = [
+    {
+      values: ['Row', 'December 9, 2025'],
+      properties: new Map([
+        ['When', { type: 'date', date: 'December 9, 2025', text: '' }],
+      ]),
+    },
+  ] as unknown as Parameters<typeof planNotionFields>[1];
+  assert.equal(
+    planNotionFields(['Name', 'When'], single, new Set<string>(), 'Tasks')
+      .length,
+    1
+  );
+
+  const mixed = [
+    {
+      values: ['Row', 'December 9, 2025 → February 26, 2026'],
+      properties: new Map([
+        [
+          'When',
+          {
+            type: 'date',
+            date: 'December 9, 2025 → February 26, 2026',
+            text: '',
+          },
+        ],
+      ]),
+    },
+    {
+      values: ['Row 2', 'March 1, 2026'],
+      properties: new Map([
+        ['When', { type: 'date', date: 'March 1, 2026', text: '' }],
+      ]),
+    },
+  ] as unknown as Parameters<typeof planNotionFields>[1];
+  const columns = planNotionFields(
+    ['Name', 'When'],
+    mixed,
+    new Set<string>(),
+    'Tasks'
+  );
+  assert.equal(columns.length, 2);
+  const [start, end] = columns.map(({ field }) => field.id);
+  // The row without an end has nothing to put in the end column.
+  assert.deepEqual(buildNotionRecordFields(columns, mixed[1]!), {
+    [start!]: { type: 'string', value: '2026-03-01T00:00:00.000Z' },
+  });
+  assert.equal(end! in buildNotionRecordFields(columns, mixed[1]!), false);
+});

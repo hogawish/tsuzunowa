@@ -47,6 +47,20 @@ const englishMonths = [
   'december',
 ];
 
+// A Notion date property holds either one date or a span, written with an
+// arrow between the two ends. This app's date field holds one date, so a span
+// needs two of them. Splitting here is what lets the two halves stay dates:
+// read whole, the arrow matches no date and the column falls back to text,
+// which is how spans have been arriving.
+const DATE_RANGE = /\s*(?:→|->|–|—)\s*/;
+
+export function splitDateRange(raw: string) {
+  const parts = raw.split(DATE_RANGE);
+  return parts.length === 2
+    ? { start: parts[0]!.trim(), end: parts[1]!.trim() }
+    : null;
+}
+
 function readDate(raw: string) {
   const named = raw.match(/^@?\s*([a-z]+)\s+(\d{1,2}),\s*(\d{4})$/i);
   if (named) {
@@ -76,9 +90,28 @@ function readDate(raw: string) {
 function readValue(
   type: ImportedType,
   raw: string,
-  property?: NotionRowProperty | null
+  property?: NotionRowProperty | null,
+  half?: 'start' | 'end'
 ): ImportedValue | null | undefined {
   const value = (raw || property?.text || '').trim();
+  if (type === 'date' && half) {
+    const pick = (text?: string | null) => {
+      if (!text) return undefined;
+      const span = splitDateRange(text);
+      // A row that holds a single date has no second end. It belongs to the
+      // start, and the end column stays empty rather than repeating it.
+      if (!span) return half === 'start' ? text.trim() : null;
+      return span[half];
+    };
+    const source = pick(property?.date ?? property?.text);
+    const csv = pick(raw.trim() || undefined);
+    const chosen = source === undefined ? csv : source;
+    if (chosen === null || chosen === undefined)
+      return chosen === null ? null : value ? undefined : null;
+    const date = readDate(chosen);
+    const fromCsv = csv && csv !== chosen ? readDate(csv) : undefined;
+    return fromCsv && fromCsv !== date ? undefined : date;
+  }
   if (type === 'text') return raw;
   if (type === 'boolean' && property?.checked !== undefined) {
     const csv = raw.trim();
@@ -133,6 +166,9 @@ type PlannedColumn = {
   name: string;
   field: FieldAttributes;
   options?: Map<string, SelectOptionAttributes>;
+  // Which end of a Notion date span this column carries, when one property
+  // was split into a start and an end.
+  half?: 'start' | 'end';
 };
 
 export function planNotionFields(
@@ -151,90 +187,135 @@ export function planNotionFields(
     if (headingsSeen.has(name)) duplicateHeadings.add(name);
     headingsSeen.add(name);
   }
-  const columns = headings.slice(1).map<PlannedColumn>((heading, offset) => {
-    const column = offset + 1;
-    const name = heading.trim().normalize('NFC');
-    const id = generateId(IdType.Field);
-    index = generateFractionalIndex(index, null);
-    const common = { id, name: heading || `Column ${column + 1}`, index };
-    const evidence = new Set<ImportedType | 'unsupported'>(
-      rows.flatMap(({ properties }) => {
-        const property = properties?.get(name);
-        return property
-          ? [propertyType(property)]
-          : property === null
-            ? ['unsupported']
-            : [];
-      })
-    );
-    const [candidate] = evidence;
-    if (!candidate || candidate === 'text') {
-      if (evidence.size > 1) fallbackColumns.push(common.name);
-      return { column, name, field: { ...common, type: 'text' } };
-    }
-    if (
-      evidence.size !== 1 ||
-      candidate === 'unsupported' ||
-      duplicateHeadings.has(name) ||
-      rows.some(
-        (row) =>
-          readValue(
-            candidate,
-            row.values?.[column] ?? '',
-            row.properties?.get(name)
-          ) === undefined
-      )
-    ) {
-      fallbackColumns.push(common.name);
-      return { column, name, field: { ...common, type: 'text' } };
-    }
-    if (candidate !== 'select' && candidate !== 'multi_select')
-      return { column, name, field: { ...common, type: candidate } };
-
-    const options = new Map<string, SelectOptionAttributes>();
-    const colors = new Map<string, string>();
-    for (const row of rows) {
-      for (const tag of row.properties?.get(name)?.tags ?? []) {
-        if (tag.color && /^[a-z]+$/.test(tag.color) && !colors.has(tag.name))
-          colors.set(tag.name, tag.color === 'default' ? 'gray' : tag.color);
-      }
-    }
-    let optionIndex: string | null = null;
-    for (const row of rows) {
-      const value = readValue(
-        candidate,
-        row.values?.[column] ?? '',
-        row.properties?.get(name)
+  const columns = headings
+    .slice(1)
+    .flatMap<PlannedColumn>((heading, offset) => {
+      const column = offset + 1;
+      const name = heading.trim().normalize('NFC');
+      const id = generateId(IdType.Field);
+      index = generateFractionalIndex(index, null);
+      const common = { id, name: heading || `Column ${column + 1}`, index };
+      const evidence = new Set<ImportedType | 'unsupported'>(
+        rows.flatMap(({ properties }) => {
+          const property = properties?.get(name);
+          return property
+            ? [propertyType(property)]
+            : property === null
+              ? ['unsupported']
+              : [];
+        })
       );
-      for (const option of typeof value === 'string'
-        ? [value]
-        : Array.isArray(value)
-          ? value
-          : []) {
-        if (options.has(option)) continue;
-        optionIndex = generateFractionalIndex(optionIndex, null);
-        const id = generateId(IdType.SelectOption);
-        options.set(option, {
-          id,
-          name: option,
-          index: optionIndex,
-          color: colors.get(option) ?? 'gray',
-        });
+      const [candidate] = evidence;
+      if (!candidate || candidate === 'text') {
+        if (evidence.size > 1) fallbackColumns.push(common.name);
+        return [{ column, name, field: { ...common, type: 'text' } }];
       }
-    }
-    return {
-      column,
-      name,
-      options,
-      field: {
-        ...common,
-        type: candidate,
-        options: Object.fromEntries(
-          [...options.values()].map((option) => [option.id, option])
-        ),
-      },
-    };
-  });
+      // A span needs two date fields, so it is settled before the check below,
+      // which sees the arrow in the middle, reads no date and falls back.
+      if (
+        candidate === 'date' &&
+        evidence.size === 1 &&
+        !duplicateHeadings.has(name) &&
+        rows.some((row) => {
+          const property = row.properties?.get(name);
+          return !!splitDateRange(
+            property?.date ?? property?.text ?? row.values?.[column] ?? ''
+          );
+        }) &&
+        (['start', 'end'] as const).every((half) =>
+          rows.every(
+            (row) =>
+              readValue(
+                'date',
+                row.values?.[column] ?? '',
+                row.properties?.get(name),
+                half
+              ) !== undefined
+          )
+        )
+      ) {
+        const endIndex = generateFractionalIndex(index, null);
+        index = endIndex;
+        return [
+          { column, name, half: 'start', field: { ...common, type: 'date' } },
+          {
+            column,
+            name,
+            half: 'end',
+            field: {
+              id: generateId(IdType.Field),
+              name: common.name + '(終了)',
+              index: endIndex,
+              type: 'date',
+            },
+          },
+        ];
+      }
+      if (
+        evidence.size !== 1 ||
+        candidate === 'unsupported' ||
+        duplicateHeadings.has(name) ||
+        rows.some(
+          (row) =>
+            readValue(
+              candidate,
+              row.values?.[column] ?? '',
+              row.properties?.get(name)
+            ) === undefined
+        )
+      ) {
+        fallbackColumns.push(common.name);
+        return [{ column, name, field: { ...common, type: 'text' } }];
+      }
+      if (candidate !== 'select' && candidate !== 'multi_select')
+        return [{ column, name, field: { ...common, type: candidate } }];
+
+      const options = new Map<string, SelectOptionAttributes>();
+      const colors = new Map<string, string>();
+      for (const row of rows) {
+        for (const tag of row.properties?.get(name)?.tags ?? []) {
+          if (tag.color && /^[a-z]+$/.test(tag.color) && !colors.has(tag.name))
+            colors.set(tag.name, tag.color === 'default' ? 'gray' : tag.color);
+        }
+      }
+      let optionIndex: string | null = null;
+      for (const row of rows) {
+        const value = readValue(
+          candidate,
+          row.values?.[column] ?? '',
+          row.properties?.get(name)
+        );
+        for (const option of typeof value === 'string'
+          ? [value]
+          : Array.isArray(value)
+            ? value
+            : []) {
+          if (options.has(option)) continue;
+          optionIndex = generateFractionalIndex(optionIndex, null);
+          const id = generateId(IdType.SelectOption);
+          options.set(option, {
+            id,
+            name: option,
+            index: optionIndex,
+            color: colors.get(option) ?? 'gray',
+          });
+        }
+      }
+      return [
+        {
+          column,
+          name,
+          options,
+          field: {
+            ...common,
+            type: candidate,
+            options: Object.fromEntries(
+              [...options.values()].map((option) => [option.id, option])
+            ),
+          },
+        },
+      ];
+    });
   if (fallbackColumns.length) {
     fallbackColumns.forEach((name) => onFallback?.(name));
     warnings.add(
@@ -249,7 +330,7 @@ export function buildNotionRecordFields(
   row: NotionImportRow
 ): Record<string, FieldValue> {
   const fields: Record<string, FieldValue> = {};
-  for (const { column, name, field, options } of columns) {
+  for (const { column, name, field, options, half } of columns) {
     const raw = row.values?.[column] ?? '';
     if (field.type === 'text') {
       const source = row.properties?.get(name);
@@ -268,7 +349,7 @@ export function buildNotionRecordFields(
       field.type === 'boolean' ||
       field.type === 'number'
     ) {
-      const value = readValue(field.type, raw, row.properties?.get(name));
+      const value = readValue(field.type, raw, row.properties?.get(name), half);
       if (typeof value === 'string')
         fields[field.id] = { type: 'string', value };
       if (typeof value === 'boolean')

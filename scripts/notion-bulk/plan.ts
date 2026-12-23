@@ -171,10 +171,18 @@ function describeColumns(
   };
   const columns: DatabaseColumnTypes['columns'] = headings.map(
     (name, sourceIndex) => {
+      // One heading can plan two fields, when a Notion date span is split
+      // into a start and an end, so the planned fields no longer line up with
+      // the headings by position. The report names the heading's own field:
+      // the start, where there are two.
       const field =
         sourceIndex === 0
           ? { id: 'name', type: 'name' }
-          : planned[sourceIndex - 1]!.field;
+          : planned.find(
+              (entry) =>
+                entry.column === sourceIndex &&
+                (entry.half ?? 'start') === 'start'
+            )!.field;
       return {
         name,
         sourceIndex,
