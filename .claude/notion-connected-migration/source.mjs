@@ -6,7 +6,7 @@ import { createNotionApi } from './notion-api.mjs';
 import { convertDatabase, dateRangeProperties } from './database.mjs';
 import { normalizeMcpDatabase } from './mcp-database.mjs';
 import { notionToggleMarkdown } from '../../packages/notion-migration/src/toggle-markdown.mjs';
-import { calloutAppearance, notionCalloutMarkdown } from '../../packages/notion-migration/src/callout.mjs';
+import { calloutAppearance, notionCalloutMarkdown, safeCalloutLink } from '../../packages/notion-migration/src/callout.mjs';
 
 const uuid = /^(?:[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})$/i;
 const notionUrlId = /(?:^|[-/])([a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\/?$/i;
@@ -30,12 +30,7 @@ export function safeLink(value) {
     const relative = new URL(value, 'https://www.notion.so');
     if (relative.origin === 'https://www.notion.so' && notionId(relative.href)) return relative.href;
   }
-  if (!URL.canParse(value)) return undefined;
-  const url = new URL(value);
-  if (url.username || url.password || !['http:', 'https:', 'mailto:', 'tel:'].includes(url.protocol)) return undefined;
-  // Signed Notion attachment links expire and can grant access to private files.
-  if ([...url.searchParams.keys()].some((key) => /^(x-amz-|x-goog-|signature$|awsaccesskeyid$)/i.test(key))) return undefined;
-  return url.href;
+  return safeCalloutLink(value);
 }
 
 function colorBody(body, color) {
@@ -176,11 +171,13 @@ export function createNotionReader(token, options) {
         const marks = ['bold', 'italic', 'underline', 'strikethrough', 'code']
           .filter((mark) => annotations[mark]).map((mark) => mark === 'strikethrough' ? 'strike' : mark);
         // The editor's inline code mark excludes every other mark.
-        const code = colored && marks.includes('code');
-        if (code && (marks.length > 1 || href || page || appearance.textColor || appearance.attrs.blockBackground))
+        const hasCode = colored && marks.includes('code');
+        const code = hasCode && !href && !page;
+        if (hasCode && (marks.length > 1 || href || page || appearance.textColor || appearance.attrs.blockBackground))
           differences.add('inline-format');
         return { text: item.plain_text ?? item.text?.content ?? '',
-          href: code ? undefined : href, page: code ? undefined : page ?? undefined, marks: code ? ['code'] : marks,
+          href, page: page ?? undefined,
+          marks: code ? ['code'] : hasCode ? marks.filter(mark => mark !== 'code') : marks,
           ...(colored && !code && appearance.textColor && { color: appearance.textColor }),
           ...(colored && !code && appearance.attrs.blockBackground && !unsupportedHighlight && { highlight: appearance.attrs.blockBackground }) };
       });
@@ -504,7 +501,9 @@ export function createPluginReader(snapshot) {
           }
           case 'codespan':
             if (inContainer && (activeMarks.length || link)) differences.add('inline-format');
-            return [{ text: token.text, marks: inContainer ? ['code'] : [...activeMarks, 'code'], href: inContainer ? undefined : link }];
+            return [{ text: token.text,
+              marks: inContainer ? link ? activeMarks.filter(mark => mark !== 'code') : ['code'] : [...activeMarks, 'code'],
+              href: link }];
           case 'br': return [{ text: '\n' }];
           case 'text':
           case 'escape': return token.tokens ? inline(token.tokens, activeMarks, link, inContainer) : [{ text: token.text, marks: activeMarks, href: link }];

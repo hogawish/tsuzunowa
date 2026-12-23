@@ -36,12 +36,26 @@ test('HTML and Markdown Callouts retain native DB/row/page IDs, body attachments
       '/Child ' +
       c +
       '.html">Child</a><figure class="callout block-color-blue_background"><p>Inner sentinel</p></figure></div></figure><p>After</p>';
-    const md =
+    let md =
       'Before\n\n<callout icon="💡" color="red">\nBody sentinel\n\n```js\nconst zipCode = 1;\n  keep();\n```\n\n[Tasks](' +
       encodeURI(dbPath + '.csv') +
       ')\n\n![Image](image.png)\n\n[Child](' +
       encodeURI(stem + '/Child ' + c + '.html') +
       ')\n\n<callout color="blue_bg">\nInner sentinel\n</callout>\n</callout>\n\nAfter';
+    html = html.replace(
+      '<p>Body sentinel</p>',
+      '<p>Body sentinel <code><a href="https://example.com/target">ExternalCode</a></code> <a href="' +
+        stem +
+        '/Child ' +
+        c +
+        '.html"><code>InternalCode</code></a> <code>PlainCode</code></p>'
+    );
+    md = md.replace(
+      'Body sentinel',
+      'Body sentinel [`ExternalCode`](https://example.com/target) [`InternalCode`](' +
+        encodeURI(stem + '/Child ' + c + '.html') +
+        ') `PlainCode`'
+    );
     if (sourceKind === 'mixed-icon-body')
       html = html
         .replace(
@@ -200,6 +214,25 @@ test('HTML and Markdown Callouts retain native DB/row/page IDs, body attachments
             'const zipCode = 1;\n  keep();' + (markdown ? '\n' : '')
           );
           assert(!JSON.stringify(code.content).includes('"marks"'));
+          const runs = blocks.flatMap((block) => block.content ?? []) as {
+            text: string;
+            marks?: { type: string; attrs?: { href?: string } }[];
+          }[];
+          for (const [label, href] of [
+            ['ExternalCode', 'https://example.com/target'],
+            ['InternalCode', '/workspace/' + child.id],
+          ]) {
+            const run = runs.find((run) => run.text === label)!;
+            assert.equal(
+              run.marks?.find((mark) => mark.type === 'link')?.attrs?.href,
+              href
+            );
+            assert(!run.marks?.some((mark) => mark.type === 'code'));
+          }
+          assert.deepEqual(
+            runs.find((run) => run.text === 'PlainCode')?.marks,
+            [{ type: 'code' }]
+          );
           if (sourceKind === 'mixed-icon-body')
             assert(JSON.stringify(content).includes('Actual body sentinel'));
           assert(

@@ -26,6 +26,9 @@ backgrounds are supported; brown text and inline highlights use
 Code blocks preserve their plain source without inline marks, and inline code
 does not inherit a text color. Incompatible explicit inline-code decoration is
 reported as `callout-format` (ZIP) or `inline-format` (connected routes).
+When inline code is linked, the safe external link or resolved native reference
+takes precedence; only the incompatible code decoration is omitted and reported.
+Unsafe or temporary signed links are omitted instead.
 
 ZIP body attachments use the existing file importer and preserve their original
 bytes. Connected API and plugin migrations do not gain attachment downloads in

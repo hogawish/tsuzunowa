@@ -16,6 +16,7 @@ export type NotionCalloutToken = {
   differences: string[];
 };
 export const calloutColors: string[];
+export function safeCalloutLink(value: unknown): string | undefined;
 export function calloutAppearance(
   icon: unknown,
   color: unknown

@@ -371,6 +371,45 @@ test('inherited Callout colors never add incompatible marks to inline code in AP
   }
 });
 
+test('linked inline code keeps safe external and resolved internal references while unsafe URLs remain absent', async (t) => {
+  const api = createNotionReader('fixture', { request: async input => {
+    const [, , route, id] = new URL(input).pathname.split('/');
+    assert([root, child].includes(id), 'No external source fetch');
+    if (route === 'pages') return json({ object: 'page', id, properties: {} });
+    return json({ results: id === root ? [block('callout', { color: 'red', rich_text: [
+      ...[['External', 'https://example.com/target'], ['Internal', notion(child)],
+        ['Unsafe', 'javascript:alert(1)'], ['Signed', 'https://example.invalid/file?signature=private-fixture'],
+        ['Plain', undefined]].map(([label, href]) => ({ ...text(label, href), annotations: { code: true } })),
+      { type: 'mention', plain_text: 'Mention', mention: { type: 'page', page: { id: child } }, annotations: { code: true } },
+    ] }), block('child_page', { title: 'Child' }, child)] : [], has_more: false });
+  } });
+  const plugin = createPluginReader({ pages: [{ title: 'Root', url: notion(root), children: [notion(child)], differences: [],
+    markdown: '<callout color="red">\n[`External`](https://example.com/target) [`Internal`](' + notion(child) + ') [`Unsafe`](javascript:alert(1)) [`Signed`](https://example.invalid/file?signature=private-fixture) `Plain` <mention url="' + notion(child) + '">`Mention`</mention>\n</callout>' },
+  { title: 'Child', url: notion(child), children: [], differences: [], markdown: '' }] });
+  for (const [mode, readPage] of [['api', api], ['plugin', plugin]]) {
+    const output = await fixtureDirectory(t), mock = bridgeFixture();
+    const args = { output, root, target, mode, readPage, bridge: mock.bridge };
+    const plan = await planMigration(args);
+    assert.equal(plan.differences['inline-format'], 1);
+    assert.equal(plan.differences['unusable-link'], 1);
+    await transfer({ ...args, apply: true, allowDifferences: true });
+    assert.equal((await transfer(args)).verified, 2);
+    const receipt = await readJson(join(output, 'receipt.json'));
+    const content = mock.pages.get(receipt.pages[root].id).document.content;
+    const runs = Object.values(content.blocks).flatMap(b => b.content ?? []);
+    for (const [label, href] of [['External', 'https://example.com/target'], ['Internal', receipt.pages[child].destinationUrl], ['Mention', receipt.pages[child].destinationUrl]]) {
+      const run = runs.find(run => run.text === label);
+      assert.equal(run.marks.find(mark => mark.type === 'link').attrs.href, href);
+      assert(!run.marks.some(mark => mark.type === 'code'));
+    }
+    assert.deepEqual(runs.find(run => run.text === 'Plain').marks, [{ type: 'code' }]);
+    for (const label of ['Unsafe', 'Signed']) assert.deepEqual(runs.find(run => run.text === label).marks, [{ type: 'code' }]);
+    assert(!JSON.stringify(content).includes('private-fixture'));
+    assert(!(await readFile(join(output, 'pages', root + '.json'), 'utf8')).includes('private-fixture'));
+    assert(!JSON.stringify(content).includes('javascript:'));
+  }
+});
+
 test('API and plugin migrations read, save and verify Notion columns in order', async (t) => {
   const list = 'a'.repeat(32);
   const left = 'b'.repeat(32);

@@ -13,6 +13,7 @@ import {
   calloutAppearance,
   calloutColors,
   notionCalloutMarkdown,
+  safeCalloutLink,
   type NotionCalloutToken,
 } from '../../../notion-migration/src/callout.mjs';
 import {
@@ -549,8 +550,23 @@ export function readNotionBlocks({
       const code = block.marks?.find((mark) => mark.type === 'code');
       if (block.type === 'text' && code) {
         if (block.marks!.length > 1) calloutIssue(base, 'callout-format');
-        block.marks = [code];
-        return;
+        const reference = block.marks?.find((mark) => mark.type === 'link');
+        const href = reference?.attrs?.href;
+        const safe =
+          typeof href === 'string' && href.startsWith('import:')
+            ? href
+            : safeCalloutLink(href);
+        if (reference && safe) {
+          // Prefer the recoverable reference to an incompatible decoration.
+          block.marks = block.marks!.filter(
+            (mark) => mark.type !== 'code' && mark.type !== 'link'
+          );
+          block.marks.push({ type: 'link', attrs: { href: safe } });
+        } else {
+          if (reference) calloutIssue(base, 'unusable-link');
+          block.marks = [code];
+          return;
+        }
       }
       if (
         color &&

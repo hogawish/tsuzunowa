@@ -15,6 +15,25 @@ export const calloutColors = [
   'red',
 ];
 
+/** Same absolute-link policy as the connected reader. No resource is fetched. */
+export function safeCalloutLink(value) {
+  if (typeof value !== 'string' || !URL.canParse(value)) return undefined;
+  const url = new URL(value);
+  if (
+    url.username ||
+    url.password ||
+    !['http:', 'https:', 'mailto:', 'tel:'].includes(url.protocol)
+  )
+    return undefined;
+  if (
+    [...url.searchParams.keys()].some((key) =>
+      /^(x-amz-|x-goog-|signature$|awsaccesskeyid$)/i.test(key)
+    )
+  )
+    return undefined;
+  return url.href;
+}
+
 export function calloutAppearance(icon, color) {
   const differences = [];
   let value = icon;

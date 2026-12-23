@@ -12,6 +12,7 @@ import { BlockquoteNode } from '@colanode/ui/editor/extensions/blockquote';
 import { CodeMark } from '@colanode/ui/editor/extensions/code';
 import { CodeBlockNode } from '@colanode/ui/editor/extensions/code-block';
 import { ColorMark } from '@colanode/ui/editor/extensions/color';
+import { LinkMark } from '@colanode/ui/editor/extensions/link';
 import {
   importNotionPlan,
   notionZipPreviewReport,
@@ -39,6 +40,88 @@ const read = (
   content: string,
   extra: Record<string, string | Uint8Array> = {}
 ) => previewNotionZip(archive({ [PAGE]: content, ...extra }));
+
+it('linked inline code retains safe external and native references through the real schema and CRDT reload', async () => {
+  const schema = getSchema([
+    Document,
+    Paragraph,
+    Text,
+    BlockquoteNode,
+    ColorMark,
+    CodeMark,
+    LinkMark,
+  ]);
+  const child = 'Child ' + 'd'.repeat(32) + '.html';
+  for (const markdown of [false, true]) {
+    const body = markdown
+      ? '<callout color="red">\n[`External`](https://example.com/target) [`Internal`](' +
+        encodeURI(child) +
+        ') [`Unsafe`](javascript:alert(1)) [`Signed`](https://example.invalid/file?signature=private-fixture) `Plain`\n</callout>'
+      : '<figure class="callout block-color-red"><p><a href="https://example.com/target"><code>External</code></a> <code><a href="' +
+        child +
+        '">Internal</a></code> <code><a href="javascript:alert(1)">Unsafe</a></code> <code><a href="https://example.invalid/file?signature=private-fixture">Signed</a></code> <code>Plain</code></p></figure>';
+    const path = 'Code.' + (markdown ? 'md' : 'html');
+    const plan = previewNotionZip(
+      archive({ [path]: body, [child]: '<p>Child body</p>' })
+    );
+    const original = plan.items.find((item) => item.path === path)!.body;
+    expect(() =>
+      schema.nodeFromJSON({ type: 'doc', content: original }).check()
+    ).not.toThrow();
+    expect(JSON.stringify(original)).not.toContain('private-fixture');
+    expect(JSON.stringify(original)).not.toContain('javascript:');
+    expect(
+      plan.calloutDifferences?.some((entry) => entry.code === 'callout-format')
+    ).toBe(true);
+    const inputs: Record<string, unknown>[] = [];
+    vi.stubGlobal('colanode', {
+      executeMutation: vi.fn(async (input: Record<string, unknown>) => {
+        inputs.push(input);
+        return { success: true, output: {} };
+      }),
+    });
+    try {
+      await importNotionPlan(plan, {
+        parentId: 'parent',
+        workspaceId: 'ws',
+        userId: 'user',
+      });
+      const creates = inputs.filter((input) => input.type === 'node.create');
+      const source = creates.find(
+        (input) => (input.attributes as { name: string }).name === 'Code'
+      )!;
+      const nativeChild = creates.find(
+        (input) =>
+          (input.attributes as { metadata?: Record<string, string> })
+            .metadata?.['notion.id'] === 'd'.repeat(32)
+      )!;
+      const update = inputs.find(
+        (input) =>
+          input.type === 'document.update' && input.documentId === source.nodeId
+      )!;
+      const content = richTextContentSchema.parse(
+        new YDoc(update.update as string).getObject()
+      );
+      const reloaded = buildEditorContent(update.documentId as string, content);
+      expect(() => schema.nodeFromJSON(reloaded).check()).not.toThrow();
+      const runs = containers(reloaded.content!)[0]!.content![0]!.content!;
+      for (const [label, href] of [
+        ['External', 'https://example.com/target'],
+        ['Internal', '/ws/' + nativeChild.nodeId],
+      ]) {
+        const run = runs.find((run) => run.text === label)!;
+        expect(run.marks).toContainEqual({ type: 'link', attrs: { href } });
+        expect(run.marks?.some((mark) => mark.type === 'code')).toBe(false);
+      }
+      for (const label of ['Plain', 'Unsafe', 'Signed'])
+        expect(runs.find((run) => run.text === label)?.marks).toEqual([
+          { type: 'code' },
+        ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }
+});
 
 it('colored Containers keep plain and Mermaid code editable through the real editor schema and CRDT reload', async () => {
   const schema = getSchema([

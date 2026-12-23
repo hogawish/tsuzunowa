@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { calloutAppearance, notionCalloutMarkdown } from './callout.mjs';
+import {
+  calloutAppearance,
+  notionCalloutMarkdown,
+  safeCalloutLink,
+} from './callout.mjs';
 
 test('Callout appearance preserves emoji and known palette without interpreting icon URLs', () => {
   const expected = { container: true, icon: '💡', blockBackground: 'blue' };
@@ -73,4 +77,23 @@ test('Callout Markdown retains v1 tabs and v2 child order, nested tags and fence
   );
   assert.equal(duplicate.icon, undefined);
   assert.deepEqual(duplicate.differences, ['callout-attributes']);
+});
+
+test('Callout link policy preserves safe references without credentials or temporary signed URLs', () => {
+  assert.equal(
+    safeCalloutLink('https://example.com/target'),
+    'https://example.com/target'
+  );
+  assert.equal(
+    safeCalloutLink('mailto:test@example.invalid'),
+    'mailto:test@example.invalid'
+  );
+  for (const value of [
+    'javascript:alert(1)',
+    'data:text/html,x',
+    'https://user:private@example.invalid/',
+    'https://example.invalid/file?X-Amz-Signature=private',
+    'https://example.invalid/file?signature=private',
+  ])
+    assert.equal(safeCalloutLink(value), undefined);
 });
