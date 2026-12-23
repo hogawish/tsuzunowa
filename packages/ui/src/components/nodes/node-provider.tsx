@@ -1,5 +1,5 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
-import { ReactNode } from 'react';
+import { ReactNode, useContext } from 'react';
 
 import { LocalNode } from '@colanode/client/types';
 import { extractNodeRole, getIdType, IdType } from '@colanode/core';
@@ -56,11 +56,34 @@ const MissingNodeStatus = ({ userId }: { userId: string }) => {
   );
 };
 
-export const NodeProvider = ({
+/**
+ * Reuse a node the surrounding context has already resolved.
+ *
+ * A page carries its own context, and every database embedded in that page
+ * asks for the page again, and then for the space above it, before it can
+ * show a single row. On a page holding sixteen embedded tables that is
+ * thirty-two reads of two nodes already in hand, each waiting its turn on the
+ * one worker that also has to read the rows.
+ */
+export const NodeProvider = (props: NodeProviderProps) => {
+  const ancestor = useContext(NodeContext);
+  if (ancestor && ancestor.node.id === props.nodeId) {
+    return (
+      <NodeContext.Provider value={ancestor}>
+        {props.children}
+      </NodeContext.Provider>
+    );
+  }
+
+  return <NodeLookup {...props} ancestor={ancestor} />;
+};
+
+const NodeLookup = ({
   nodeId,
   children,
   fallback,
-}: NodeProviderProps) => {
+  ancestor,
+}: NodeProviderProps & { ancestor: NodeContextValue | null }) => {
   const workspace = useWorkspace();
   const chatEnabled = useChatEnabled();
 
@@ -118,6 +141,12 @@ export const NodeProvider = ({
   };
 
   if (node.parentId) {
+    // The parent is already resolved whenever this node sits inside it, which
+    // is how an embedded database reaches the page it is written on.
+    if (ancestor && ancestor.node.id === node.parentId) {
+      return renderNode(ancestor);
+    }
+
     return (
       <NodeProvider nodeId={node.parentId} fallback={fallback}>
         <NodeContext.Consumer>{renderNode}</NodeContext.Consumer>
