@@ -560,6 +560,9 @@ test('a different active workspace blocks writes and a definite rejection can be
 });
 
 test('Notion API pagination, throttle and child scope feed a resumable transfer', async (t) => {
+  // The retry delay is calculated from an absolute deadline. Freeze the
+  // clock so elapsed test execution time cannot change the expected delay.
+  t.mock.method(Date, 'now', () => 1_800_000_000_000);
   const output = await fixtureDirectory(t);
   let blocked = true;
   const sleeps = [];

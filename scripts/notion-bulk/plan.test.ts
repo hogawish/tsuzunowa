@@ -3704,3 +3704,46 @@ test('a shortened folder two databases could own is held back', async () => {
     }
   );
 });
+
+test('an untitled row linking to the database page does not refuse the table', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const untitled = 'c'.repeat(32);
+  const folder = 'Books ' + owner;
+  const dunePage = folder + '/' + rowFile('Dune', dune);
+  // Notion writes a row with an empty title as a link to the database's own
+  // page. An export whose database is a CSV never carries that page, so the
+  // link reaches nothing: it does not say the row belongs somewhere else.
+  const databasePage = folder + '.html';
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]: 'Name,Year\nDune,1965\n,1970',
+      // Notion writes an embedded view under the collection's own id.
+      'Shelf.html': page(
+        '<p>Reading</p>' +
+          exportedTable(
+            owner,
+            'Books',
+            ['Name', 'Year'],
+            [
+              { id: dune, cells: [rowLink(dunePage, 'Dune'), '1965'] },
+              {
+                id: untitled,
+                cells: [rowLink(databasePage, 'Untitled'), '1970'],
+              },
+            ]
+          )
+      ),
+      [dunePage]: page('<p>Spice</p>'),
+    },
+    (summary, fetch, body) => {
+      const database = fetch(csvFile('Books', owner))!;
+      assert.equal(summary.linkedDatabaseOwners![0]!.outcome, 'database');
+      assert.equal(summary.linkedDatabaseViews, 1);
+      // Shown as the database, not copied into a second one.
+      assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+      assert(body(fetch('Shelf.html')!).includes(database.id));
+      assert.equal(fetch(dunePage)!.parent_id, database.id);
+    }
+  );
+});

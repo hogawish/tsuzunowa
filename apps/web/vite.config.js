@@ -9,6 +9,9 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'jsdom',
+    // Server and Web tests share the CI runner. Limit concurrent jsdom
+    // workers so CPU contention does not starve the large-branch tests.
+    maxWorkers: process.env.CI ? 1 : undefined,
     setupFiles: ['./test/setup-dom.ts'],
   },
   resolve: {
