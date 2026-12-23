@@ -56,6 +56,17 @@ function findRegion(
   }
 }
 
+type AccessState = NotionPageTransferState & {
+  canLink?: boolean;
+  requiresSourceApproval?: boolean;
+};
+function mayCompare(s?: AccessState) {
+  return !!s?.canCompare && !s.requiresSourceApproval;
+}
+function mayLink(s?: AccessState) {
+  return s?.canLink === true && s.canEdit;
+}
+
 export function NotionPageDialog({
   page,
   onClose,
@@ -67,7 +78,8 @@ export function NotionPageDialog({
 }) {
   const { userId } = useWorkspace();
   const [client] = useState(() => api);
-  const [state, setState] = useState<NotionPageTransferState>();
+  const [state, setState] = useState<AccessState>();
+  const [replacement, setReplacement] = useState<AccessState>();
   const [connections, setConnections] = useState<NotionConnection[]>([]);
   const [connectionId, setConnectionId] = useState('');
   const [source, setSource] = useState('');
@@ -85,7 +97,8 @@ export function NotionPageDialog({
     confirmed: boolean;
   }>();
   const [unknownPreview, setUnknownPreview] = useState<string>();
-  const recent = state?.canCompare ? (state.recentOperations ?? []) : [];
+  const recent =
+    state && mayCompare(state) ? (state.recentOperations ?? []) : [];
   const inspect = (result: NotionPageOperation) => {
     setOperation(result);
     setState(
@@ -116,7 +129,7 @@ export function NotionPageDialog({
   const body = useRef<HTMLDivElement>(null);
   const target = sourceUrl(source);
   const connection = connections.find((c) => c.id === connectionId);
-  const binding = state?.binding;
+  const binding = mayCompare(state) ? state?.binding : null;
   const linked =
     !!binding &&
     binding.connectionId === connectionId &&
@@ -157,10 +170,20 @@ export function NotionPageDialog({
     setDiscard(null);
     start();
   };
+  const resetAccess = (next: AccessState) => {
+    show();
+    setUnknownPreview(undefined);
+    setState(undefined);
+    setConnections([]);
+    setConnectionId('');
+    setSource('');
+    setError('Comparison access changed.');
+    setReplacement({ ...next });
+  };
   useEffect(() => {
     const id = ++sequence.current;
     void Promise.all([
-      client.state(),
+      replacement ?? client.state(),
       window.colanode
         .executeMutation({
           type: 'notion.migration',
@@ -171,11 +194,16 @@ export function NotionPageDialog({
     ])
       .then(([s, r]) => {
         if (id !== sequence.current) return;
-        if (!s.canCompare) throw Error();
-        setState(s);
+        if (!mayCompare(s) && !mayLink(s)) throw Error();
+        setState(
+          mayCompare(s) ? s : { ...s, binding: null, recentOperations: [] }
+        );
+        if (replacement) setError('');
         if (!r?.success) {
           setError(
-            'Connections unavailable. You can still check recent transfers.'
+            mayCompare(s)
+              ? 'Connections unavailable. You can still check recent transfers.'
+              : 'Connections unavailable. Reopen to try again.'
           );
           return;
         }
@@ -184,10 +212,13 @@ export function NotionPageDialog({
             (c) => c.enabled && !c.credentialsUnavailable && !c.restricted
           )
         );
-        if (s.binding) {
+        if (mayCompare(s) && s.binding) {
           setConnectionId(s.binding.connectionId);
           setSource(canonical(s.binding.sourcePageId) ?? '');
-        } else if (s.candidates.length === 1)
+        } else if (
+          !(s as AccessState).requiresSourceApproval &&
+          s.candidates.length === 1
+        )
           setSource(sourceUrl(s.candidates[0]!.url) ?? '');
       })
       .catch(() => {
@@ -199,17 +230,18 @@ export function NotionPageDialog({
     return () => {
       sequence.current++;
     };
-  }, [client, userId]);
+  }, [client, userId, replacement]);
   // Only restore an exact match. A concurrent transfer may be newer.
   const restore = (snapshot: NotionPageTransferState, previewId: string) => {
-    setState(snapshot);
-    if (!snapshot.canCompare) {
-      setUnknownPreview(undefined);
-      setObserved(undefined);
-      setOperation(undefined);
-      setError('Comparison access changed.');
+    if (
+      !mayCompare(snapshot) ||
+      snapshot.binding?.id !== binding?.id ||
+      snapshot.binding?.version !== binding?.version
+    ) {
+      resetAccess(snapshot);
       return;
     }
+    setState(snapshot);
     const match = snapshot.recentOperations?.find(
       (op) => op.previewId === previewId
     );
@@ -244,6 +276,16 @@ export function NotionPageDialog({
           const snapshot = await client.state().catch(() => null);
           if (snapshot && id === sequence.current)
             restore(snapshot, preview.id);
+        } else if (mayCompare(state)) {
+          const snapshot = await client.state().catch(() => null);
+          if (
+            id === sequence.current &&
+            snapshot &&
+            (!mayCompare(snapshot) ||
+              snapshot.binding?.id !== binding?.id ||
+              snapshot.binding?.version !== binding?.version)
+          )
+            resetAccess(snapshot);
         }
       }
     } finally {
@@ -253,14 +295,26 @@ export function NotionPageDialog({
   };
   const compare = () =>
     run('Comparing pages…', async () => {
-      if (!target || !connection || !state?.canCompare) throw Error();
+      if (
+        !target ||
+        !connection ||
+        !(linked ? mayCompare(state) : mayLink(state))
+      )
+        throw Error();
       const request = sequence.current;
       const current = linked
         ? await client.state()
         : await client.link({ connectionId, source: target, confirm: true });
       if (
-        !current.canCompare ||
-        current.binding?.connectionId !== connectionId ||
+        !mayCompare(current) ||
+        (linked &&
+          (current.binding?.id !== binding?.id ||
+            current.binding?.version !== binding?.version))
+      )
+        return () => resetAccess(current);
+      if (
+        current.binding?.pageId !== page.id ||
+        current.binding.connectionId !== connectionId ||
         canonical(current.binding.sourcePageId) !== target
       )
         throw Error();
@@ -375,7 +429,7 @@ export function NotionPageDialog({
       if (
         current.localPending ||
         !current.canEdit ||
-        !current.canCompare ||
+        !mayCompare(current) ||
         current.binding?.id !== data.binding.id ||
         current.binding.version !== data.binding.version ||
         current.binding.connectionId !== connectionId ||
@@ -388,6 +442,14 @@ export function NotionPageDialog({
         (pushing && !current.canApprovePush)
       ) {
         return () => {
+          if (
+            !mayCompare(current) ||
+            current.binding?.id !== data.binding.id ||
+            current.binding.version !== data.binding.version
+          ) {
+            resetAccess(current);
+            return;
+          }
           setState(current);
           show();
           setError('Access, source or sync status changed. Compare again.');
@@ -497,70 +559,86 @@ export function NotionPageDialog({
               ))}
             </section>
           )}
-          {state?.canCompare && !data && !operation && (
-            <>
-              <fieldset
-                disabled={!!busy}
-                className="grid min-w-0 gap-3 sm:grid-cols-[2fr_3fr]"
-              >
-                <label className="min-w-0 font-medium">
-                  Notion connection
-                  <select
-                    className="mt-1 block h-9 w-full rounded-md border border-input bg-background px-2"
-                    value={connectionId}
-                    onChange={(e) => setConnectionId(e.target.value)}
-                  >
-                    <option value="">Choose a connection</option>
-                    {connections.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="min-w-0 font-medium">
-                  Notion page URL
-                  <Input
-                    className="mt-1"
-                    value={source}
-                    onChange={(e) => setSource(e.target.value)}
-                    placeholder="Notion URL or page ID"
-                  />
-                </label>
-              </fieldset>
-              {state.candidates.length > 1 && (
-                <div className="mt-2">
-                  Imported sources
-                  {state.candidates.map((c) => (
-                    <button
-                      type="button"
-                      key={c.id}
-                      disabled={!!busy}
-                      className="block text-left underline"
-                      onClick={() => setSource(sourceUrl(c.url) ?? '')}
+          {state &&
+            (mayCompare(state) || mayLink(state)) &&
+            !data &&
+            !operation && (
+              <>
+                {state.requiresSourceApproval && (
+                  <div className="mb-3 rounded-md bg-muted p-3">
+                    <h3 className="font-semibold">
+                      Approve the Notion source again
+                    </h3>
+                    <p>
+                      Choose a connection and confirm the source page before
+                      comparing. Previous transfers are hidden.
+                    </p>
+                  </div>
+                )}
+                <fieldset
+                  disabled={!!busy || !mayLink(state)}
+                  className="grid min-w-0 gap-3 sm:grid-cols-[2fr_3fr]"
+                >
+                  <label className="min-w-0 font-medium">
+                    Notion connection
+                    <select
+                      className="mt-1 block h-9 w-full rounded-md border border-input bg-background px-2"
+                      value={connectionId}
+                      onChange={(e) => setConnectionId(e.target.value)}
                     >
-                      {sourceUrl(c.url)}
-                    </button>
-                  ))}
-                </div>
-              )}
-              {!connection && connections.length === 0 && (
-                <p role="status">
-                  No available connection. Ask a workspace administrator to
-                  check Notion connections.
+                      <option value="">Choose a connection</option>
+                      {connections.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="min-w-0 font-medium">
+                    Notion page URL
+                    <Input
+                      className="mt-1"
+                      value={source}
+                      onChange={(e) => setSource(e.target.value)}
+                      placeholder="Notion URL or page ID"
+                    />
+                  </label>
+                </fieldset>
+                {mayLink(state) &&
+                  state.candidates.length >
+                    (state.requiresSourceApproval ? 0 : 1) && (
+                    <div className="mt-2">
+                      Imported sources
+                      {state.candidates.map((c) => (
+                        <button
+                          type="button"
+                          key={c.id}
+                          disabled={!!busy}
+                          className="block text-left underline"
+                          onClick={() => setSource(sourceUrl(c.url) ?? '')}
+                        >
+                          {sourceUrl(c.url)}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                {!connection && connections.length === 0 && (
+                  <p role="status">
+                    No available connection. Ask a workspace administrator to
+                    check Notion connections.
+                  </p>
+                )}
+                {source && !target && (
+                  <p role="alert">Enter a valid Notion page URL or ID.</p>
+                )}
+                <p className="mt-3 text-muted-foreground">
+                  {linked
+                    ? 'Compare both pages without changing their text.'
+                    : 'Check the source before saving this link. Linking does not change either page’s text.'}
                 </p>
-              )}
-              {source && !target && (
-                <p role="alert">Enter a valid Notion page URL or ID.</p>
-              )}
-              <p className="mt-3 text-muted-foreground">
-                {linked
-                  ? 'Compare both pages without changing their text.'
-                  : 'Check the source before saving this link. Linking does not change either page’s text.'}
-              </p>
-              {target && <div className="mt-1">{target}</div>}
-            </>
-          )}
+                {target && <div className="mt-1">{target}</div>}
+              </>
+            )}
           {data && (
             <fieldset disabled={!!busy || !!discard} className="min-w-0">
               {preview && <h3 className="font-semibold">Review changes</h3>}
@@ -911,15 +989,14 @@ export function NotionPageDialog({
               </Button>
               <Button
                 disabled={
-                  !state?.canCompare ||
+                  !(linked ? mayCompare(state) : mayLink(state)) ||
                   (!!operation &&
                     ['running', 'ready', 'waiting'].includes(
                       operation.status
                     )) ||
                   !target ||
                   !connection ||
-                  !!busy ||
-                  (!linked && !state.canEdit)
+                  !!busy
                 }
                 onClick={compare}
               >
@@ -927,7 +1004,9 @@ export function NotionPageDialog({
                   ? 'Compare again'
                   : linked
                     ? 'Compare pages'
-                    : 'Link and compare'}
+                    : state?.requiresSourceApproval
+                      ? 'Approve and compare'
+                      : 'Link and compare'}
               </Button>
             </>
           ) : preview ? (

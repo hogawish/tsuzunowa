@@ -454,7 +454,12 @@ it('declines comparison when page access is denied', async () => {
 it('links only after explicit confirmation and strips URL query values', async () => {
   const { api, unmount } = setup();
   unmount();
-  api.state.mockResolvedValueOnce({ ...state, binding: null });
+  api.state.mockResolvedValueOnce({
+    ...state,
+    binding: null,
+    canLink: true,
+    canCompare: false,
+  });
   render(<NotionPageDialog api={api} page={page} onClose={vi.fn()} />);
   await screen.findByRole('option', { name: 'Team' });
   select('Notion connection', 'c');
@@ -471,6 +476,99 @@ it('links only after explicit confirmation and strips URL query values', async (
   });
 });
 
+const reapproval = {
+  ...state,
+  canCompare: false,
+  canLink: true,
+  requiresSourceApproval: true,
+  binding: null,
+  recentOperations: [{ ...result, id: 'hidden-id' }],
+};
+it('requires explicit source approval and never selects the previous source automatically', async () => {
+  const { api, unmount } = setup();
+  unmount();
+  api.state.mockResolvedValue({
+    ...reapproval,
+    binding: { ...binding, sourcePageId: '3'.repeat(32) },
+  });
+  render(<NotionPageDialog api={api} page={page} onClose={vi.fn()} />);
+  await screen.findByText('Approve the Notion source again');
+  expect(screen.queryByText(/hidden-id|33333333/)).toBeNull();
+  expect(
+    (screen.getByLabelText('Notion page URL') as HTMLInputElement).value
+  ).toBe('');
+  expect(
+    (screen.getByLabelText('Notion connection') as HTMLSelectElement).value
+  ).toBe('');
+  select('Notion connection', 'c');
+  click('Approve and compare');
+  expect(api.link).not.toHaveBeenCalled();
+  click(source);
+  api.link.mockRejectedValueOnce(Error('old operation hidden-id'));
+  click('Approve and compare');
+  await screen.findByRole('alert');
+  expect(screen.queryByText(/hidden-id/)).toBeNull();
+  expect(api.compare).not.toHaveBeenCalled();
+  expect(api.apply).not.toHaveBeenCalled();
+  click('Approve and compare');
+  await screen.findByText(/Conflict/);
+  expect(api.link).toHaveBeenLastCalledWith({
+    connectionId: 'c',
+    source,
+    confirm: true,
+  });
+  expect(api.compare).toHaveBeenCalledTimes(1);
+});
+it('keeps authorized comparison available while disallowing relinking', async () => {
+  const { api, unmount } = setup();
+  unmount();
+  api.state.mockResolvedValue({ ...state, canLink: false });
+  render(<NotionPageDialog api={api} page={page} onClose={vi.fn()} />);
+  await screen.findByText('Compare pages');
+  await screen.findByText('Team');
+  expect(
+    (screen.getByLabelText('Notion page URL') as HTMLInputElement).matches(
+      ':disabled'
+    )
+  ).toBe(true);
+  click('Compare pages');
+  await screen.findByText(/Conflict/);
+  expect(api.link).not.toHaveBeenCalled();
+});
+it.each(['Refresh', 'Apply changes'])(
+  'clears old source and history on rotation at %s',
+  async (action) => {
+    const { api, executeMutation } = setup();
+    await compare();
+    if (action === 'Apply changes') {
+      choose();
+      click('Preview');
+      await screen.findByText('Review changes');
+      fireEvent.click(screen.getByRole('checkbox'));
+    }
+    api.state.mockResolvedValue({ ...reapproval, candidates: [] });
+    executeMutation.mockResolvedValue({
+      success: true,
+      output: {
+        connections: [{ ...available, id: 'replacement', name: 'New team' }],
+      },
+    });
+    click(action);
+    await screen.findByText('Approve the Notion source again');
+    expect(screen.getByText('New team')).toBeTruthy();
+    expect(
+      screen.queryByText(
+        /hidden-id|Release notes|Team|Review changes|Conflict|1111111/
+      )
+    ).toBeNull();
+    expect(
+      (screen.getByLabelText('Notion page URL') as HTMLInputElement).value
+    ).toBe('');
+    expect(api.compare).toHaveBeenCalledTimes(1);
+    expect(api.apply).not.toHaveBeenCalled();
+    expect(api.link).not.toHaveBeenCalled();
+  }
+);
 it.each(['before', 'after', 'end'])(
   'previews placement %s only at the chosen destination',
   async (placement) => {
@@ -520,6 +618,24 @@ async function loseResponse(api: ReturnType<typeof setup>['api']) {
   fireEvent.click(screen.getByRole('checkbox'));
   click('Apply changes');
 }
+it('drops the old preview and journal if approval expires during a lost response', async () => {
+  const { api } = setup();
+  api.state
+    .mockResolvedValueOnce(state)
+    .mockResolvedValueOnce(state)
+    .mockResolvedValue({
+      ...reapproval,
+      candidates: [],
+      recentOperations: [lost],
+    });
+  await loseResponse(api);
+  await screen.findByText('Approve the Notion source again');
+  expect(
+    screen.queryByText(/lost-id|preview|11111111|Check transfer history/i)
+  ).toBeNull();
+  expect(api.apply).toHaveBeenCalledTimes(1);
+  expect(api.link).not.toHaveBeenCalled();
+});
 it('recovers the matching journal entry after Apply loses its response and never resends', async () => {
   const { api } = setup();
   api.state.mockResolvedValue({
