@@ -1,146 +1,407 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import Fastify from 'fastify';
+import {
+  serializerCompiler,
+  validatorCompiler,
+} from 'fastify-type-provider-zod';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 
 import {
   generateId,
+  generateFractionalIndex,
   IdType,
   type FieldAttributes,
   type NodeAttributes,
 } from '@colanode/core';
-import { createNode } from '@colanode/server/lib/nodes';
+import { createNodesTable } from '@colanode/server/data/migrations/00005-create-nodes-table';
+import { createNodeUpdatesTable } from '@colanode/server/data/migrations/00006-create-node-updates-table';
+import { createNodePathsTable } from '@colanode/server/data/migrations/00010-create-node-paths-table';
+import type { WorkspaceContext } from '@colanode/server/types/api';
 
-import { buildTestApp } from '../helpers/app';
-import {
-  buildAuthHeader,
-  createAccount,
-  createDevice,
-  createSpaceNode,
-  createUser,
-  createWorkspace,
-} from '../helpers/seed';
+import { db, pg } from '../helpers/notion-sync-database';
 
-const app = buildTestApp();
-beforeAll(() => app.ready());
-afterAll(() => app.close());
-
-// The ZIP import guesses a column's type from its values, so a column that was
-// empty in every row arrived as text. These routes give such a column the type
-// Notion says it has — and refuse once a value has been written as text,
-// because reading that value back in the new shape is nobody's job yet.
-async function fixture(withValue: boolean) {
-  const account = await createAccount();
-  const workspace = await createWorkspace({ createdBy: account.id });
-  const user = await createUser({
-    account,
-    workspaceId: workspace.id,
-    role: 'owner',
-  });
-  const { token } = await createDevice({ accountId: account.id });
-  const scope = { workspaceId: workspace.id, userId: user.id };
-  const rootId = await createSpaceNode(scope);
-  const node = async (type: IdType, attributes: NodeAttributes) => {
-    const nodeId = generateId(type);
-    expect(await createNode({ ...scope, nodeId, rootId, attributes })).toBe(
-      true
-    );
-    return nodeId;
-  };
+vi.mock('@colanode/server/data/database', async () => ({
+  database: (await import('../helpers/notion-sync-database')).db,
+}));
+vi.mock('@colanode/server/data/redis', () => ({
+  initRedis: async () => {},
+  redis: { quit: async () => {} },
+}));
+vi.mock('@colanode/server/lib/config', () => ({
+  config: { chat: { enabled: true } },
+}));
+vi.mock('@colanode/server/lib/storage', () => ({ storage: {} }));
+vi.mock('@colanode/server/services/job-service', () => ({
+  jobService: { addJob: vi.fn() },
+}));
+vi.mock('@colanode/server/lib/logger', () => ({
+  createLogger: () => ({ error: vi.fn(), warn: vi.fn(), info: vi.fn() }),
+}));
+vi.mock('@colanode/server/lib/event-bus', () => ({
+  eventBus: { publish: vi.fn(), subscribe: vi.fn() },
+}));
+vi.mock('@colanode/server/lib/groups', () => ({
+  getUserSpaceGroupRoles: async () => ({}),
+  strongestRole: (a: string | null, b: string | null) => a ?? b,
+}));
+const nodes = await import('@colanode/server/lib/nodes');
+const { notionEnrichmentRoutes } =
+  await import('@colanode/server/api/client/routes/workspaces/notion-enrichment');
+const workspaceId = generateId(IdType.Workspace),
+  userId = generateId(IdType.User),
+  rootId = generateId(IdType.Space);
+let currentWorkspace = workspaceId;
+const app = Fastify();
+app.setSerializerCompiler(serializerCompiler);
+app.setValidatorCompiler(validatorCompiler);
+app.decorateRequest('workspace');
+app.decorateRequest('account');
+app.addHook('onRequest', async (request) => {
+  request.workspace = {
+    id: currentWorkspace,
+    status: 1,
+    user: { id: userId, accountId: 'account', role: 'owner' },
+  } as WorkspaceContext;
+  request.account = { id: 'account', deviceId: 'device' };
+});
+app.register(notionEnrichmentRoutes, {
+  prefix: '/:workspaceId/notion-enrichment',
+});
+beforeAll(async () => {
+  await pg.exec(`CREATE TABLE accounts(id text PRIMARY KEY,status int);
+    CREATE TABLE workspaces(id varchar(30) PRIMARY KEY,status int,kind text);
+    CREATE TABLE users(id varchar(30) PRIMARY KEY,workspace_id text,account_id text,status int,role text);
+    CREATE TABLE devices(id text PRIMARY KEY,account_id text);
+    CREATE TABLE collaborations(collaborator_id text,node_id text,workspace_id text,role text,group_role text,created_at timestamptz,created_by text,updated_at timestamptz,updated_by text,deleted_at timestamptz,deleted_by text,PRIMARY KEY(collaborator_id,node_id));
+    INSERT INTO accounts VALUES('account',1); INSERT INTO devices VALUES('device','account');`);
+  await createNodesTable.up!(db);
+  await createNodeUpdatesTable.up!(db);
+  await createNodePathsTable.up!(db);
+  await db
+    .insertInto('workspaces')
+    .values({ id: workspaceId, status: 1, kind: 'personal' } as never)
+    .execute();
+  await db
+    .insertInto('users')
+    .values({
+      id: userId,
+      workspace_id: workspaceId,
+      account_id: 'account',
+      status: 1,
+      role: 'collaborator',
+    } as never)
+    .execute();
+  expect(
+    await nodes.createNode({
+      nodeId: rootId,
+      rootId,
+      workspaceId,
+      userId,
+      attributes: {
+        type: 'space',
+        name: 'Synthetic',
+        visibility: 'private',
+        collaborators: { [userId]: 'editor' },
+      },
+    })
+  ).toBe(true);
+  await app.ready();
+});
+afterAll(async () => {
+  await app.close();
+  await db.destroy();
+});
+async function fixture(withValue = false) {
   const stage: FieldAttributes = {
     id: generateId(IdType.Field),
     name: 'Stage',
     type: 'text',
-    index: 'a1',
+    index: 'a0',
   };
-  const databaseId = await node(IdType.Database, {
+  const databaseId = generateId(IdType.Database),
+    recordId = generateId(IdType.Record);
+  const create = async (nodeId: string, attributes: NodeAttributes) =>
+    expect(
+      await nodes.createNode({
+        nodeId,
+        rootId,
+        workspaceId,
+        userId,
+        attributes,
+      })
+    ).toBe(true);
+  await create(databaseId, {
     type: 'database',
     name: 'Imported',
     parentId: rootId,
     fields: { [stage.id]: stage },
-    nameField: { name: 'Name' },
   });
-  await node(IdType.Record, {
+  await create(recordId, {
     type: 'record',
-    name: 'Row',
+    name: 'Original row',
     parentId: databaseId,
     databaseId,
-    fields: withValue ? { [stage.id]: { type: 'text', value: 'To do' } } : {},
+    fields: withValue
+      ? { [stage.id]: { type: 'text', value: 'keep text' } }
+      : {},
   });
-  const base =
-    '/client/v1/workspaces/' +
-    workspace.id +
-    '/notion-enrichment/' +
-    databaseId;
+  const field: FieldAttributes = {
+    id: generateId(IdType.Field),
+    name: 'Stage (Notion)',
+    index: generateFractionalIndex('a0', null),
+    type: 'select',
+    options: {
+      option: { id: 'option', name: 'Done', index: 'a0', color: 'gray' },
+    },
+  };
+  const base = `/${workspaceId}/notion-enrichment/${databaseId}`;
+  const copy = (payload: object = { sourceField: stage, field }) =>
+    app.inject({
+      method: 'PUT',
+      url: base + '/fields/' + field.id + '/typed-copy',
+      payload,
+    });
+  const read = async (id = databaseId) =>
+    (
+      await db
+        .selectFrom('nodes')
+        .select('attributes')
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow()
+    ).attributes as NodeAttributes;
+  const update = (
+    nodeId: string,
+    updater: Parameters<typeof nodes.updateNode>[0]['updater']
+  ) => nodes.updateNode({ nodeId, workspaceId, userId, updater });
   return {
     stage,
-    read: () =>
-      app.inject({
-        method: 'GET',
-        url: base,
-        headers: buildAuthHeader(token),
-      }),
-    retype: (payload: object) =>
-      app.inject({
-        method: 'PUT',
-        url: base + '/fields/' + stage.id + '/type',
-        headers: buildAuthHeader(token),
-        payload,
-      }),
+    field,
+    databaseId,
+    recordId,
+    copy,
+    read,
+    update,
+    create,
+    base,
   };
 }
-
-const asSelect = (stage: FieldAttributes): FieldAttributes => ({
-  id: stage.id,
-  name: stage.name,
-  index: stage.index,
-  type: 'select',
-  options: {
-    'so-1': { id: 'so-1', name: 'To do', color: 'gray', index: 'a0' },
-  },
+it('adds one typed companion, keeps original fields/views/records, and permits delayed old-client text writes', async () => {
+  const f = await fixture();
+  const viewId = generateId(IdType.DatabaseView);
+  await f.create(viewId, {
+    type: 'database_view',
+    parentId: f.databaseId,
+    name: 'Existing',
+    layout: 'table',
+    index: 'a0',
+    sorts: {
+      sort: { id: 'sort', fieldId: f.stage.id, direction: 'asc', index: 'a0' },
+    },
+  });
+  const originalView = await f.read(viewId);
+  expect((await f.copy()).statusCode).toBe(204);
+  const saved = await f.read();
+  expect(saved.type).toBe('database');
+  if (saved.type !== 'database') throw Error('missing database');
+  expect(saved.fields).toEqual({
+    [f.stage.id]: f.stage,
+    [f.field.id]: f.field,
+  });
+  expect(
+    await f.update(f.recordId, (record) =>
+      record.type === 'record'
+        ? {
+            ...record,
+            fields: {
+              ...record.fields,
+              [f.stage.id]: { type: 'text', value: 'late offline text' },
+            },
+          }
+        : null
+    )
+  ).toBe(true);
+  expect((await f.copy()).statusCode).toBe(204);
+  const record = await f.read(f.recordId);
+  expect(record.type).toBe('record');
+  if (record.type !== 'record') throw Error('missing record');
+  expect(record.fields).toEqual({
+    [f.stage.id]: { type: 'text', value: 'late offline text' },
+  });
+  expect(await f.read(viewId)).toEqual(originalView);
+  expect(await f.read()).toEqual(saved);
+});
+it('keeps nonempty text, rejects orphan companion values and never exposes the old retype endpoint', async () => {
+  const filled = await fixture(true);
+  expect((await filled.copy()).statusCode).toBe(409);
+  expect(
+    (
+      await app.inject({
+        method: 'PUT',
+        url: filled.base + '/fields/' + filled.stage.id + '/type',
+        payload: filled.field,
+      })
+    ).statusCode
+  ).toBe(404);
+  const f = await fixture();
+  await f.update(f.recordId, (record) =>
+    record.type === 'record'
+      ? {
+          ...record,
+          fields: { [f.field.id]: { type: 'text', value: 'orphan' } },
+        }
+      : null
+  );
+  expect((await f.copy()).statusCode).toBe(409);
+  const saved = await f.read();
+  expect(saved.type === 'database' && saved.fields[f.stage.id]).toEqual(
+    f.stage
+  );
+});
+it('rejects changed source snapshots, IDs, names, ordering, computed types, and same-name companion collisions', async () => {
+  const f = await fixture();
+  const before = await f.read();
+  for (const sourceField of [
+    { ...f.stage, name: 'renamed' },
+    { ...f.stage, index: 'a9' },
+    { ...f.stage, id: generateId(IdType.Field) },
+  ])
+    expect((await f.copy({ sourceField, field: f.field })).statusCode).toBe(
+      409
+    );
+  for (const field of [
+    { ...f.field, id: f.stage.id },
+    { ...f.field, name: 'renamed' },
+    { ...f.field, index: 'a8' },
+    { ...f.field, type: 'created_at' },
+  ])
+    expect((await f.copy({ sourceField: f.stage, field })).statusCode).toBe(
+      409
+    );
+  expect(await f.read()).toEqual(before);
+  await f.update(f.databaseId, (node) =>
+    node.type === 'database'
+      ? {
+          ...node,
+          fields: {
+            ...node.fields,
+            collision: { ...f.field, id: 'collision' },
+          },
+        }
+      : null
+  );
+  expect((await f.copy()).statusCode).toBe(409);
+});
+it('never overwrites a companion edited after the first run', async () => {
+  const f = await fixture();
+  expect((await f.copy()).statusCode).toBe(204);
+  await f.update(f.databaseId, (node) =>
+    node.type === 'database'
+      ? {
+          ...node,
+          fields: {
+            ...node.fields,
+            [f.field.id]: { ...f.field, name: 'Local edit' },
+          },
+        }
+      : null
+  );
+  const before = await f.read();
+  expect((await f.copy()).statusCode).toBe(409);
+  expect(await f.read()).toEqual(before);
+});
+it('checks fresh account/member/node permissions rather than the stale request context, and rejects another workspace or database', async () => {
+  const f = await fixture();
+  await db
+    .updateTable('users')
+    .set({ status: 0 })
+    .where('id', '=', userId)
+    .execute();
+  expect((await f.copy()).statusCode).toBe(403);
+  await db
+    .updateTable('users')
+    .set({ status: 1 })
+    .where('id', '=', userId)
+    .execute();
+  await f.update(rootId, (node) =>
+    node.type === 'space'
+      ? { ...node, collaborators: { [userId]: 'viewer' } }
+      : null
+  );
+  expect((await f.copy()).statusCode).toBe(403);
+  await f.update(rootId, (node) =>
+    node.type === 'space'
+      ? { ...node, collaborators: { [userId]: 'editor' } }
+      : null
+  );
+  const other = await fixture();
+  expect(
+    (await other.copy({ sourceField: f.stage, field: other.field })).statusCode
+  ).toBe(409);
+  currentWorkspace = generateId(IdType.Workspace);
+  expect((await f.copy()).statusCode).toBe(403);
+  currentWorkspace = workspaceId;
+  await db
+    .updateTable('accounts')
+    .set({ status: 0 })
+    .where('id', '=', 'account')
+    .execute();
+  expect((await f.copy()).statusCode).toBe(403);
+  await db
+    .updateTable('accounts')
+    .set({ status: 1 })
+    .where('id', '=', 'account')
+    .execute();
+  const saved = await f.read();
+  expect(saved.type === 'database' && Object.keys(saved.fields)).toEqual([
+    f.stage.id,
+  ]);
+});
+it('rejects unreadable collaborative state without changing the stored definition', async () => {
+  const f = await fixture();
+  // Simulate a preexisting inconsistent snapshot, not a supported write path.
+  await db
+    .updateTable('nodes')
+    .set({
+      attributes: {
+        type: 'database',
+        parentId: rootId,
+        name: 'Diverged',
+        fields: { [f.stage.id]: f.stage },
+      },
+    })
+    .where('id', '=', f.databaseId)
+    .execute();
+  expect((await f.copy()).statusCode).toBe(409);
+  expect((await f.read()).name).toBe('Diverged');
 });
 
-describe('notion enrichment field types', () => {
-  it('reports which columns hold a value', async () => {
-    const empty = await fixture(false);
-    expect((await empty.read()).json().usedFields).toEqual([]);
-    const filled = await fixture(true);
-    const used = (await filled.read()).json().usedFields;
-    expect(used).toEqual([filled.stage.id]);
-  });
-
-  it('gives an empty text column the type Notion says it has', async () => {
-    const { stage, read, retype } = await fixture(false);
-    const next = asSelect(stage);
-    expect((await retype(next)).statusCode).toBe(204);
-    const saved = (await read()).json().fields[stage.id];
-    expect(saved).toEqual(next);
-    // Running it twice has to leave the same database behind.
-    expect((await retype(next)).statusCode).toBe(204);
-    expect((await read()).json().fields[stage.id]).toEqual(next);
-  });
-
-  it('refuses once a value is written as text', async () => {
-    const { stage, read, retype } = await fixture(true);
-    expect((await retype(asSelect(stage))).statusCode).toBe(409);
-    // The column is untouched, so the value is still readable.
-    expect((await read()).json().fields[stage.id]).toEqual(stage);
-  });
-
-  it('refuses a rename, a move, and a type that reads the row itself', async () => {
-    const { stage, read, retype } = await fixture(false);
-    const next = asSelect(stage);
-    expect((await retype({ ...next, name: 'Status' })).statusCode).toBe(409);
-    expect((await retype({ ...next, index: 'a5' })).statusCode).toBe(409);
-    // created_at reads when the row was made here, not the column, so a Notion
-    // date moved into one would read as the day of the import.
-    expect(
-      (
-        await retype({
-          id: stage.id,
-          name: stage.name,
-          index: stage.index,
-          type: 'created_at',
-        })
-      ).statusCode
-    ).toBe(404);
-    expect((await read()).json().fields[stage.id]).toEqual(stage);
-  });
+it('refuses ambiguous original names, locked databases and revoked devices', async () => {
+  const f = await fixture();
+  await f.update(f.databaseId, (node) =>
+    node.type === 'database'
+      ? {
+          ...node,
+          fields: {
+            ...node.fields,
+            duplicate: { ...f.stage, id: 'duplicate' },
+          },
+        }
+      : null
+  );
+  expect((await f.copy()).statusCode).toBe(409);
+  const locked = await fixture();
+  await locked.update(locked.databaseId, (node) =>
+    node.type === 'database' ? { ...node, locked: true } : null
+  );
+  expect((await locked.copy()).statusCode).toBe(403);
+  const device = await fixture();
+  await db.deleteFrom('devices').where('id', '=', 'device').execute();
+  expect((await device.copy()).statusCode).toBe(403);
+  await db
+    .insertInto('devices')
+    .values({ id: 'device', account_id: 'account' } as never)
+    .execute();
+  const saved = await device.read();
+  expect(saved.type === 'database' && Object.keys(saved.fields)).toEqual([
+    device.stage.id,
+  ]);
 });

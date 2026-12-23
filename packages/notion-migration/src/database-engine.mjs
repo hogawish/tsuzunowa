@@ -24,15 +24,9 @@ export function createDatabaseConverter(generateNKeysBetween) {
       phone_number: 'phone',
     })
   );
-  // The board groups by any of these, so a Notion view grouped by a person
-  // or by who created the row has a counterpart here, not just a select.
-  // Keep this in step with boardGroupFields in the app.
-  const boardGroupFields = [
-    'select',
-    'multi_select',
-    'collaborator',
-    'created_by',
-  ];
+  // A resolved People field can also group a board. Notion's original author
+  // is not the Tsuzunowa importer, so computed author fields stay unbound.
+  const boardGroupFields = ['select', 'multi_select', 'collaborator'];
   const colours = new Map(
     Object.entries({
       default: 'gray',
@@ -526,11 +520,9 @@ export function createDatabaseConverter(generateNKeysBetween) {
     return attributes;
   }
 
-  // A column the ZIP left empty in every row carries no type, so the import
-  // wrote it as text. Notion knows what it is. Rebuild the definition the
-  // import would have written, keeping the field's own ID, name and position
-  // so nothing that points at it has to move.
-  function convertFieldType(property, existing) {
+  // Build a separate typed companion definition. The caller supplies its new
+  // ID, name and position; the original field and record values stay intact.
+  function convertTypedField(property, existing) {
     assert(
       existing &&
         typeof existing.id === 'string' &&
@@ -750,6 +742,6 @@ export function createDatabaseConverter(generateNKeysBetween) {
     stableId,
     convertExistingView,
     convertDatabase,
-    convertFieldType,
+    convertTypedField,
   };
 }

@@ -2,21 +2,14 @@ import assert from 'node:assert/strict';
 import type { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
 
+import { z } from 'zod/v4';
+
 import {
   generateFractionalIndex,
   type DatabaseViewAttributes,
   type Mutation,
 } from '@colanode/core';
-import { z } from 'zod/v4';
 
-import {
-  convertExistingView,
-  convertFieldType,
-  stableId,
-} from '../../.claude/notion-connected-migration/database.mjs';
-import { createNotionApi } from '../../.claude/notion-connected-migration/notion-api.mjs';
-import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
-import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
 import { attributes, meta, type PlannedNode } from './checkpoint';
 import {
   creation,
@@ -24,6 +17,14 @@ import {
   type EnrichmentDatabase,
   type RecordMetadata,
 } from './transfer';
+import {
+  convertExistingView,
+  convertTypedField,
+  stableId,
+} from '../../.claude/notion-connected-migration/database.mjs';
+import { createNotionApi } from '../../.claude/notion-connected-migration/notion-api.mjs';
+import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
+import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
 
 export const enrichmentSchema = z.strictObject({
   databaseId: z.string().regex(/^[a-z0-9]{28}$/),
@@ -128,35 +129,30 @@ export async function enrichDatabase(
   const differences: Difference[] = [];
   const counts = {
     fieldsAdded: 0,
-    fieldsRetyped: 0,
+    typedFieldsAdded: 0,
     assignmentsAdded: 0,
     viewsAdded: 0,
     unchanged: 0,
     wouldAdd: 0,
-    wouldRetype: 0,
+    typedFieldsWouldAdd: 0,
     records: 0,
   };
   const bindings = new Map<string, { id: string; name: string }>();
+  const viewBindings: Record<string, string> = {};
   let completed = false;
   try {
-    // The ZIP infers a column's type from its values. A column that was
-    // empty in every row left no clue, so the import wrote it as text, and a
-    // text column cannot be grouped, sorted or filtered the way the Notion
-    // one was. Notion still knows the type. Give it to the field, but only
-    // while the column is empty here too, so no value is reinterpreted.
-    assert(
-      Array.isArray(targetDb.usedFields),
-      'This Tsuzunowa cannot say which columns hold values.'
-    );
-    const used = new Set(targetDb.usedFields);
+    // Keep the original text definition even when it appears empty: offline
+    // clients can still sync old text values later. Only new views bind to the
+    // separate typed companion. Existing views and record values are untouched.
+    const used = Array.isArray(targetDb.usedFields)
+      ? new Set(targetDb.usedFields)
+      : null;
     for (const property of properties) {
       const matches = Object.values(virtualFields).filter(
-        (candidate) => candidate.name === property.name
+        (field) => field.name === property.name
       );
-      const existing = matches.length === 1 ? matches[0] : undefined;
-      if (!existing || existing.type !== 'text') {
-        // A name that matches two fields, or none, says nothing about which
-        // one Notion means. Leaving it alone costs only the old behaviour.
+      const original = matches.length === 1 ? matches[0] : undefined;
+      if (!original || original.type !== 'text') {
         if (matches.length > 1)
           differences.push({
             code: 'field-type-ambiguous',
@@ -164,44 +160,74 @@ export async function enrichDatabase(
           });
         continue;
       }
-      const next = convertFieldType(property, existing);
+      const fieldId = stableId(
+        'fd',
+        databaseId,
+        'notion-typed-copy',
+        property.id
+      );
+      const companion = virtualFields[fieldId];
+      const name = original.name + ' (Notion)';
+      const last =
+        Object.values(virtualFields)
+          .map(({ index }) => index)
+          .sort()
+          .at(-1) ?? null;
+      const next = convertTypedField(property, {
+        ...original,
+        id: fieldId,
+        name,
+        index: companion?.index ?? generateFractionalIndex(last, null),
+      });
       if (!next) continue;
-      if (used.has(existing.id)) {
-        // Values are already written as text. Reading them back as dates or
-        // options is the part nobody has designed yet, so the column keeps
-        // the type it has and this says so out loud.
+      const note = (code: string) =>
         differences.push({
-          code: 'field-type-kept-text',
+          code,
           setting: property.name,
-          destination: { id: existing.id },
+          destination: { id: original.id },
         });
-        continue;
-      }
-      if (dryRun) {
-        counts.wouldRetype++;
-        virtualFields[existing.id] = next;
-        continue;
-      }
       if (
-        !(await client.putEnrichment(
-          databaseId,
-          '/fields/' + existing.id + '/type',
-          next
-        ))
+        (companion && !isDeepStrictEqual(companion, next)) ||
+        Object.values(virtualFields).some(
+          (field) => field.id !== fieldId && field.name === name
+        )
       ) {
-        differences.push({
-          code: 'field-type-conflict',
-          setting: property.name,
-          destination: { id: existing.id },
-        });
+        note('field-type-conflict');
         continue;
       }
-      const saved = (await client.enrichmentDatabase(databaseId)).fields[
-        existing.id
-      ];
-      assert(isDeepStrictEqual(saved, next), 'Field type read-back differs');
-      counts.fieldsRetyped++;
-      virtualFields[existing.id] = saved;
+      if (!companion && (!used || used.has(original.id) || used.has(fieldId))) {
+        note(used ? 'field-type-kept-text' : 'field-type-unverified');
+        continue;
+      }
+      if (!companion) {
+        if (dryRun) {
+          counts.wouldAdd++;
+          counts.typedFieldsWouldAdd++;
+        } else {
+          if (
+            !(await client.putEnrichment(
+              databaseId,
+              '/fields/' + fieldId + '/typed-copy',
+              { sourceField: original, field: next }
+            ))
+          ) {
+            note('field-type-conflict');
+            continue;
+          }
+          const readBack = await client.enrichmentDatabase(databaseId);
+          assert(
+            isDeepStrictEqual(readBack.fields[fieldId], next) &&
+              isDeepStrictEqual(readBack.fields[original.id], original),
+            'Companion field read-back differs'
+          );
+          counts.fieldsAdded++;
+          counts.typedFieldsAdded++;
+        }
+      }
+      virtualFields[fieldId] = next;
+      viewBindings[property.id] = fieldId;
+      note('field-type-original-text-preserved');
+      if (used?.has(original.id)) note('field-type-kept-text');
     }
 
     for (const property of properties.filter(({ type }) => type === 'people')) {
@@ -253,6 +279,7 @@ export async function enrichDatabase(
         };
       }
       bindings.set(property.id, { id: fieldId, name: property.name });
+      viewBindings[property.id] = fieldId;
     }
 
     if (bindings.size) {
@@ -484,7 +511,8 @@ export async function enrichDatabase(
           databaseId,
           { ...view, id },
           source.properties,
-          virtualFields
+          virtualFields,
+          viewBindings
         );
         differences.push(
           ...details.map((detail: Difference) => ({

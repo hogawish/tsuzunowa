@@ -4,7 +4,7 @@ import { generateNKeysBetween } from 'fractional-indexing';
 
 import { createDatabaseConverter } from './database-engine.mjs';
 
-const { convertExistingView, convertFieldType } =
+const { convertExistingView, convertTypedField } =
   createDatabaseConverter(generateNKeysBetween);
 const properties = {
   title: { id: 'title', name: 'Name', type: 'title' },
@@ -347,13 +347,17 @@ test('sorts and columns this converter cannot keep do not hold a view back', () 
   assert(result.details.every(({ approximate }) => approximate === true));
 });
 
-const emptyText = { id: 'f1', name: 'Stage', type: 'text', index: 'a0' };
+const emptyText = {
+  id: 'new-companion',
+  name: 'Stage (Notion)',
+  type: 'text',
+  index: 'a1',
+};
 
-test('an empty text column takes the type and options Notion gives it', () => {
-  const next = convertFieldType(boardProperties.stage, emptyText);
+test('builds the separate companion definition with the supplied new identity and source options', () => {
+  const next = convertTypedField(boardProperties.stage, emptyText);
   assert.equal(next.type, 'select');
-  // The field keeps its own identity, so every view, filter and sort that
-  // already points at this column still points at it afterwards.
+  // This is a new-field template, not the original imported text field.
   assert.equal(next.id, emptyText.id);
   assert.equal(next.name, emptyText.name);
   assert.equal(next.index, emptyText.index);
@@ -364,25 +368,25 @@ test('an empty text column takes the type and options Notion gives it', () => {
   );
   // Running it twice has to name the option the same way, or a second pass
   // would write a different database than the first.
-  assert.deepEqual(convertFieldType(boardProperties.stage, emptyText), next);
+  assert.deepEqual(convertTypedField(boardProperties.stage, emptyText), next);
 });
 
 test('a column that is not text, or has no counterpart here, is left alone', () => {
   assert.equal(
-    convertFieldType(boardProperties.stage, { ...emptyText, type: 'select' }),
+    convertTypedField(boardProperties.stage, { ...emptyText, type: 'select' }),
     null
   );
   // rich_text is already text, and a formula has nothing to become.
   assert.equal(
-    convertFieldType({ id: 'p', name: 'Stage', type: 'rich_text' }, emptyText),
+    convertTypedField({ id: 'p', name: 'Stage', type: 'rich_text' }, emptyText),
     null
   );
   assert.equal(
-    convertFieldType({ id: 'p', name: 'Stage', type: 'formula' }, emptyText),
+    convertTypedField({ id: 'p', name: 'Stage', type: 'formula' }, emptyText),
     null
   );
   // The title is the record's own name, not a column that can be retyped.
-  assert.equal(convertFieldType(boardProperties.title, emptyText), null);
+  assert.equal(convertTypedField(boardProperties.title, emptyText), null);
 });
 
 test('a board grouped by a person keeps its columns', () => {
@@ -468,7 +472,12 @@ test('an OR group and its branches each carry an id of their own', () => {
     filter: { and: [{ or: [stageIs, stageEmpty] }] },
     configuration: { group_by: { property_id: 'stage' } },
   };
-  const result = convertExistingView('db-1', source, doneProperties, doneFields);
+  const result = convertExistingView(
+    'db-1',
+    source,
+    doneProperties,
+    doneFields
+  );
   const [id, group] = Object.entries(result.settings?.filters ?? {})[0] ?? [];
   assert.equal(group?.id, id);
   // Both branches read the same field, so positional ids keep them apart.

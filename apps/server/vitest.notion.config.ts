@@ -18,6 +18,7 @@ export default defineConfig({
     globalSetup: [],
     setupFiles: [],
     include: [
+      'test/api/notion-enrichment-field-types.test.ts',
       'test/unit/source-search.test.ts',
       'test/unit/notion-migration.test.ts',
       'test/unit/notion-read-controls.test.ts',

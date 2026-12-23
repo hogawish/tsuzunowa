@@ -5,5 +5,5 @@ export const {
   stableId,
   convertExistingView,
   convertDatabase,
-  convertFieldType,
+  convertTypedField,
 } = createDatabaseConverter(generateNKeysBetween);

@@ -13,6 +13,8 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { fetchNodeTree, mapNode, updateNode } from '@colanode/server/lib/nodes';
+import { addNotionTypedCopy } from '@colanode/server/lib/notion-enrichment-typed-copy';
+import { NotionRepairError } from '@colanode/server/lib/notion-repair-context';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 import { editableRecord } from './records';
@@ -27,24 +29,6 @@ const conflict = {
   code: ApiErrorCode.BadRequest,
   message: 'Destination changed or is already in use.',
 };
-
-// A text column the ZIP import guessed may become one of these. Each one
-// stores its value in its own shape, so the column has to be empty first;
-// the route below proves that from the records themselves. The computed
-// types (created_at, updated_at, created_by, updated_by) are left out on
-// purpose: they read the row's own history, not the column, so a Notion
-// timestamp moved into one would read as the day of the import. Relation
-// and rollup are left out because they need a second database named.
-const retypable = new Set([
-  'boolean',
-  'date',
-  'email',
-  'multi_select',
-  'number',
-  'phone',
-  'select',
-  'url',
-]);
 
 // Field IDs that at least one record in this database carries a value for.
 async function fieldsInUse(workspaceId: string, databaseId: string) {
@@ -218,72 +202,45 @@ export const notionEnrichmentRoutes: FastifyPluginCallbackZod = (
     }
   );
 
-  // Give a guessed text column the type Notion says it has. The column must
-  // still be empty in every record: a value written as text cannot be read
-  // back as a date or an option, and silently dropping it would lose what the
-  // import carried. The caller sends the whole field, and only its type and
-  // options may differ from what is stored.
+  // Preserve the ZIP text column and add a separate typed definition.
   instance.put(
-    '/:databaseId/fields/:fieldId/type',
+    '/:databaseId/fields/:fieldId/typed-copy',
     {
       schema: {
         params: params.extend({ fieldId: id }),
-        body: fieldAttributesSchema,
+        body: z.object({
+          sourceField: fieldAttributesSchema,
+          field: fieldAttributesSchema,
+        }),
       },
     },
     async (request, reply) => {
       const {
         workspace,
         params: { databaseId, fieldId },
-        body: field,
+        body,
       } = request;
-      const node = await editableDatabase(workspace, databaseId);
-      if (!node || field.id !== fieldId || !retypable.has(field.type))
-        return reply.code(404).send(unavailable);
-      const current = node.fields[fieldId];
-      // The same write arriving twice has already been done, so it is not a
-      // conflict. A run that stops partway is repeated from the start, and
-      // the columns it already converted must not stop it.
-      if (isDeepStrictEqual(current, field)) return reply.code(204).send();
-      if (
-        current?.type !== 'text' ||
-        current.name !== field.name ||
-        current.index !== field.index
-      )
-        return reply.code(409).send(conflict);
-      if ((await fieldsInUse(workspace.id, databaseId)).includes(fieldId))
-        return reply.code(409).send(conflict);
-      let unchanged = false;
-      const saved = await updateNode({
-        nodeId: databaseId,
-        workspaceId: workspace.id,
-        userId: workspace.user.id,
-        updater: (stored) => {
-          unchanged = false;
-          if (
-            stored.type !== 'database' ||
-            stored.parentId !== node.parentId ||
-            stored.publicationId ||
-            stored.locked
-          )
-            return null;
-          const existing = stored.fields[fieldId];
-          unchanged = isDeepStrictEqual(existing, field);
-          if (unchanged) return null;
-          if (
-            existing?.type !== 'text' ||
-            existing.name !== field.name ||
-            existing.index !== field.index
-          )
-            return null;
-          return {
-            ...stored,
-            fields: { ...stored.fields, [fieldId]: field },
-          };
-        },
-      });
-      if (saved || unchanged) return reply.code(204).send();
-      return reply.code(409).send(conflict);
+      if (body.field.id !== fieldId) return reply.code(409).send(conflict);
+      try {
+        await addNotionTypedCopy(
+          workspace.id,
+          request.account,
+          databaseId,
+          body.sourceField,
+          body.field
+        );
+        return reply.code(204).send();
+      } catch (error) {
+        if (error instanceof NotionRepairError)
+          return reply
+            .code(error.status)
+            .send(
+              error.status === 403
+                ? { ...unavailable, code: ApiErrorCode.Forbidden }
+                : conflict
+            );
+        throw error;
+      }
     }
   );
 

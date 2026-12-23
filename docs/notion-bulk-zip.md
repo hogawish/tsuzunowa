@@ -543,6 +543,23 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
 node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts enrich /absolute/private/location/run.json
 ```
 
+When a uniquely matched ZIP text column has no stored values, enrichment can
+add a separate `<name> (Notion)` column using the source's supported type and
+options. It preserves the original text column's ID, definition and values;
+it never changes that column's type or copies its text into the new column.
+This also keeps delayed writes from offline clients visible in the original
+column. New saved views bind explicitly to the companion column. Existing
+views, records and bodies are retained. Reruns reuse its stable ID and refuse
+local changes or naming conflicts. Nonempty, ambiguous or unverified columns
+are skipped and reported. The report records
+`field-type-original-text-preserved`, `field-type-kept-text`,
+`field-type-ambiguous`, `field-type-unverified` or `field-type-conflict` as
+applicable. `typedFieldsAdded` and `typedFieldsWouldAdd` count companions;
+`fieldsAdded` and `wouldAdd` include them. An older server without the new
+endpoint can keep existing enrichment behavior, but cannot add companions.
+The browser supplementation flow continues to use its existing separate-column
+behavior; it does not perform in-place retyping either.
+
 The API reads only the selected database's metadata, rows and saved views,
 plus user details for People values where needed. The ZIP's Notion row IDs
 anchor assignments to existing records. People are matched to a unique active
