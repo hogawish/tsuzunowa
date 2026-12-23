@@ -1,5 +1,5 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
-import { ReactNode } from 'react';
+import { ReactNode, useContext } from 'react';
 
 import { LocalNode } from '@colanode/client/types';
 import { extractNodeRole, getIdType, IdType } from '@colanode/core';
@@ -8,6 +8,17 @@ import { NodeContext, NodeContextValue } from '@colanode/ui/contexts/node';
 import { useChatEnabled } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useRootsSyncing } from '@colanode/ui/hooks/use-roots-syncing';
+
+// Only this provider can attest to the workspace and chat policy under
+// which the live ancestor was resolved. Shared pages replace the workspace
+// context (including its node collection) even for the same user.
+const source = Symbol('node source');
+type ResolvedNode = NodeContextValue & {
+  [source]?: {
+    workspace: ReturnType<typeof useWorkspace>;
+    chatEnabled: boolean;
+  };
+};
 
 const buildContextValue = (
   node: LocalNode,
@@ -56,11 +67,46 @@ const MissingNodeStatus = ({ userId }: { userId: string }) => {
   );
 };
 
-export const NodeProvider = ({
+/**
+ * Reuse a node the surrounding context has already resolved.
+ *
+ * A page carries its own context, and every database embedded in that page
+ * asks for the page again, and then for the space above it, before it can
+ * show a single row. On a page holding sixteen embedded tables that is
+ * thirty-two reads of two nodes already in hand, each waiting its turn on the
+ * one worker that also has to read the rows.
+ */
+export const NodeProvider = (props: NodeProviderProps) => {
+  const workspace = useWorkspace();
+  const chatEnabled = useChatEnabled();
+  const context: ResolvedNode | null = useContext(NodeContext);
+  const origin = context?.[source];
+  const ancestor =
+    origin?.workspace === workspace && origin.chatEnabled === chatEnabled
+      ? context
+      : null;
+  if (
+    ancestor &&
+    ancestor.node.id === props.nodeId &&
+    extractNodeRole(ancestor.root, workspace.userId, workspace.groupRoles) ===
+      ancestor.role
+  ) {
+    return (
+      <NodeContext.Provider value={ancestor}>
+        {props.children}
+      </NodeContext.Provider>
+    );
+  }
+
+  return <NodeLookup {...props} ancestor={ancestor} />;
+};
+
+const NodeLookup = ({
   nodeId,
   children,
   fallback,
-}: NodeProviderProps) => {
+  ancestor,
+}: NodeProviderProps & { ancestor: NodeContextValue | null }) => {
   const workspace = useWorkspace();
   const chatEnabled = useChatEnabled();
 
@@ -70,7 +116,13 @@ export const NodeProvider = ({
         .from({ nodes: workspace.collections.nodes })
         .where(({ nodes }) => eq(nodes.id, nodeId))
         .findOne(),
-    [workspace.userId, nodeId]
+    [
+      workspace.accountId,
+      workspace.workspaceId,
+      workspace.userId,
+      workspace.collections.nodes,
+      nodeId,
+    ]
   );
 
   const node = nodeQuery.data;
@@ -98,7 +150,7 @@ export const NodeProvider = ({
   }
 
   const renderNode = (parentContext: NodeContextValue | null) => {
-    const value = buildContextValue(
+    const value: ResolvedNode | null = buildContextValue(
       node,
       parentContext,
       workspace.userId,
@@ -112,12 +164,19 @@ export const NodeProvider = ({
         </p>
       );
     }
+    value[source] = { workspace, chatEnabled };
     return (
       <NodeContext.Provider value={value}>{children}</NodeContext.Provider>
     );
   };
 
   if (node.parentId) {
+    // The parent is already resolved whenever this node sits inside it, which
+    // is how an embedded database reaches the page it is written on.
+    if (ancestor && ancestor.node.id === node.parentId) {
+      return renderNode(ancestor);
+    }
+
     return (
       <NodeProvider nodeId={node.parentId} fallback={fallback}>
         <NodeContext.Consumer>{renderNode}</NodeContext.Consumer>
