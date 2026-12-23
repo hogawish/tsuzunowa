@@ -633,7 +633,7 @@ async function planWithDocument(
     const database: Item = companion ?? {
       id: '',
       path,
-      name: cleanName(path),
+      name: cleanName(sourceUnion ? main : path),
       kind: 'database',
     };
     database.kind = 'database';

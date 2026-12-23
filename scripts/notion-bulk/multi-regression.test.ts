@@ -159,3 +159,27 @@ test('nested duplicate copies preserve folder parent and row ownership without h
     }
   );
 });
+
+test('a sole _all CSV keeps its source database name and can merge with the same visible snapshot', async (t) => {
+  for (const duplicated of [false, true])
+    await t.test(String(duplicated), (t) =>
+      planSources(
+        t,
+        [
+          { ['Tasks ' + D + '_all.csv']: 'Name\nRow' },
+          duplicated
+            ? { ['Tasks ' + D + '.csv']: 'Name\nRow' }
+            : { ['Other ' + P + '.html']: page('<p>Other</p>') },
+        ],
+        (nodes, summary) => {
+          assert.deepEqual(summary.sourceConflicts, []);
+          assert.equal(summary.databases, 1);
+          assert.equal(summary.records, 1);
+          const db = nodes.find(
+            (node) => attributes(node).type === 'database'
+          )!;
+          assert.equal((attributes(db) as { name: string }).name, 'Tasks');
+        }
+      )
+    );
+});
