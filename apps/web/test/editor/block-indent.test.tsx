@@ -49,6 +49,39 @@ it('bounds malformed and oversized stored indent values', () => {
   expect(getBlockIndent({ indent: Number.POSITIVE_INFINITY })).toBe(0);
   expect(getBlockIndent({ indent: '999999999999999' })).toBe(0);
 });
+
+it('does not merge adjacent lists at different paragraph levels', () => {
+  const editor = create([
+    p('parent'),
+    block('bulletList', 'upper', [block('listItem', 'one', [p('first')])], 1),
+    p('separator'),
+    block('bulletList', 'lower', [block('listItem', 'two', [p('second')])], 2),
+  ]);
+  const separator = findNodePosById(editor.state.doc, 'separator')!;
+  editor.commands.deleteRange({
+    from: separator,
+    to: separator + editor.state.doc.nodeAt(separator)!.nodeSize,
+  });
+  expect(
+    editor.getJSON().content?.filter((node) => node.type === 'bulletList')
+  ).toHaveLength(2);
+});
+
+it('still merges adjacent lists at the same level', () => {
+  const editor = create([
+    block('bulletList', 'one', [block('listItem', 'a', [p('first')])]),
+    p('separator'),
+    block('bulletList', 'two', [block('listItem', 'b', [p('second')])]),
+  ]);
+  const separator = findNodePosById(editor.state.doc, 'separator')!;
+  editor.commands.deleteRange({
+    from: separator,
+    to: separator + editor.state.doc.nodeAt(separator)!.nodeSize,
+  });
+  expect(
+    editor.getJSON().content?.filter((node) => node.type === 'bulletList')
+  ).toHaveLength(1);
+});
 const p = (id: string, indent = 0, text = id): JSONContent => ({
   type: 'paragraph',
   attrs: { id, ...(indent && { indent }) },
