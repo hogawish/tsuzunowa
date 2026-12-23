@@ -14,6 +14,7 @@ import {
 } from '@colanode/client/lib/editor';
 import {
   extractDocumentText,
+  getBlockIndent,
   type RichTextContent,
   richTextContentSchema,
 } from '@colanode/core';
@@ -43,6 +44,11 @@ import {
 } from '@colanode/ui/lib/block-indent';
 
 const editors: Editor[] = [];
+it('bounds malformed and oversized stored indent values', () => {
+  expect(getBlockIndent({ indent: Number.MAX_SAFE_INTEGER })).toBe(32);
+  expect(getBlockIndent({ indent: Number.POSITIVE_INFINITY })).toBe(0);
+  expect(getBlockIndent({ indent: '999999999999999' })).toBe(0);
+});
 const p = (id: string, indent = 0, text = id): JSONContent => ({
   type: 'paragraph',
   attrs: { id, ...(indent && { indent }) },

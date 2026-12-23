@@ -32,12 +32,13 @@ export const getToggleHeadingLevel = (
   value === 1 || value === 2 || value === 3 ? value : null;
 
 /** How many levels a block sits below the paragraph it is nested under. */
+export const MAX_BLOCK_INDENT = 32;
 export const getBlockIndent = (
   attrs: Record<string, unknown> | null | undefined
 ): number => {
   const value = attrs?.indent;
-  return typeof value === 'number' && Number.isInteger(value) && value > 0
-    ? value
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0
+    ? Math.min(value, MAX_BLOCK_INDENT)
     : 0;
 };
 

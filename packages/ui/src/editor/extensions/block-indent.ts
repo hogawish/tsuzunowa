@@ -16,7 +16,7 @@ import {
 import { dropPoint } from '@tiptap/pm/transform';
 import type { EditorView } from '@tiptap/pm/view';
 
-import { EditorNodeTypes } from '@colanode/core';
+import { EditorNodeTypes, MAX_BLOCK_INDENT } from '@colanode/core';
 import { findTargetRun } from '@colanode/ui/editor/extensions/toggle';
 import {
   type BlockRun,
@@ -216,12 +216,15 @@ export const BlockIndentExtension = Extension.create({
           indent: {
             default: 0,
             parseHTML: (element) =>
-              Math.max(
-                0,
-                Number.parseInt(
-                  element.getAttribute('data-block-indent') ?? '',
-                  10
-                ) || 0
+              Math.min(
+                MAX_BLOCK_INDENT,
+                Math.max(
+                  0,
+                  Number.parseInt(
+                    element.getAttribute('data-block-indent') ?? '',
+                    10
+                  ) || 0
+                )
               ),
             renderHTML: (attrs) =>
               attrs.indent ? { 'data-block-indent': attrs.indent } : {},
