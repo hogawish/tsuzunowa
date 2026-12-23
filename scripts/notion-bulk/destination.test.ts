@@ -1,11 +1,17 @@
 import assert from 'node:assert/strict';
-import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, rm, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 
 import Zip from 'adm-zip';
-import { richTextContentSchema, type Block } from '@colanode/core';
+
+import {
+  richTextContentSchema,
+  type Block,
+  Mutation,
+  PageExportSnapshot,
+} from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 
 import { withArchive } from './archive';
@@ -25,8 +31,8 @@ import {
 } from './destination';
 import { planDocument } from './document-updates';
 import { buildPlan } from './plan';
-import { applyPlan, verifyPlan } from './transfer';
-import type { Mutation, PageExportSnapshot } from '@colanode/core';
+import { applyPlan, verifyPlan, verificationReport } from './transfer';
+import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
 const page = (body: string) => '<div class="page-body">' + body + '</div>';
@@ -61,6 +67,7 @@ test('a copied plan binds to two destinations once, preserving text and external
   const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-destination-'));
   try {
     const zip = new Zip();
+    zip.addFile('Top/Tasks.csv', Buffer.from('Name,State\nTask,Ready\n'));
     zip.addFile('Top.html', Buffer.from(page('<p>Top</p>')));
     zip.addFile(
       'Top/A.html',
@@ -127,7 +134,13 @@ test('a copied plan binds to two destinations once, preserving text and external
         // A small in-memory server observes the actual ordered mutations.
         const nodes = new Map<
           string,
-          { type: string; parentId: string; name: string }
+          {
+            type: string;
+            parentId: string;
+            name: string;
+            fields?: object;
+            nameField?: { name: string };
+          }
         >();
         const documents = new Map<string, YDoc>();
         const client = {
@@ -159,10 +172,16 @@ test('a copied plan binds to two destinations once, preserving text and external
               name: node?.name ?? 'Destination',
               children: [...nodes]
                 .filter(([, attrs]) => attrs.parentId === id)
+                .filter(([, attrs]) =>
+                  ['page', 'database', 'record'].includes(attrs.type)
+                )
                 .map(([child]) => ({ id: child })),
               content: documents.get(id)?.getObject(),
               nextOffset: null,
               files: [],
+              fields: node?.fields,
+              values: node?.fields,
+              nameField: node?.nameField?.name,
             } as unknown as PageExportSnapshot;
           },
         } as unknown as Parameters<typeof applyPlan>[1];
@@ -195,9 +214,110 @@ test('a copied plan binds to two destinations once, preserving text and external
         );
         assert.deepEqual(tolerant.editedBodies, [a.path]);
         assert.ok(tolerant.pages > 0);
+        const result = verificationReport(tolerant);
+        await writeMigrationReport(directory, {
+          mode: 'zip',
+          runner: 'bulk',
+          phase: 'verify',
+          source: {},
+          destination: {
+            workspaceId: target.workspaceId,
+            parentId: target.parentId,
+          },
+          counts: { pages: 1, databases: 0, records: 0 },
+          ...result,
+        });
+        const reported = JSON.parse(
+          await readFile(
+            join(directory, 'migration-report.verify.json'),
+            'utf8'
+          )
+        );
+        assert.equal(reported.status, 'incomplete');
+        assert.deepEqual(reported.bodyVerification.mismatches, [a.path]);
+        assert.equal(reported.differenceCounts['body-comparison-mismatch'], 1);
+        assert.equal(reported.differences[0].source.path, a.path);
+        for (const invalid of [
+          null,
+          undefined,
+          { type: 'rich_text', blocks: 'corrupt' },
+        ]) {
+          documents.set(a.id, { getObject: () => invalid } as unknown as YDoc);
+          await assert.rejects(
+            () => verifyPlan(db, client, target, row('#root').id, true),
+            /Missing or invalid destination body/
+          );
+        }
+        documents.set(a.id, {
+          getObject: () => ({ type: 'rich_text', blocks: {} }),
+        } as unknown as YDoc);
+        assert.deepEqual(
+          (await verifyPlan(db, client, target, row('#root').id, true))
+            .editedBodies,
+          [a.path]
+        );
         documents.set(a.id, {
           getObject: () => edited,
         } as unknown as NonNullable<ReturnType<typeof documents.get>>);
+        const originalSnapshot = client.snapshot.bind(client);
+        for (const [change, reason] of [
+          [{ kind: 'record' }, /Node kind mismatch/],
+          [{ name: 'changed' }, /Node title mismatch/],
+          [{ children: [{ id: 'unexpected' }] }, /Hierarchy mismatch/],
+          [{ files: [{ id: 'unexpected' }] }, /Attachment references differ/],
+        ] as const) {
+          client.snapshot = async (id: string, offset?: number) =>
+            ({
+              ...(await originalSnapshot(id, offset)),
+              ...(id === a.id ? change : {}),
+            }) as PageExportSnapshot;
+          await assert.rejects(
+            () => verifyPlan(db, client, target, row('#root').id, true),
+            reason
+          );
+        }
+        client.snapshot = originalSnapshot;
+        const allRows = db
+          .prepare('SELECT * FROM nodes')
+          .all() as PlannedNode[];
+        for (const kind of ['database', 'record']) {
+          const selected = allRows.find(
+            (item) => attributes(item).type === kind
+          )!;
+          assert(selected);
+          client.snapshot = async (id: string, offset?: number) =>
+            ({
+              ...(await originalSnapshot(id, offset)),
+              ...(id === selected.id
+                ? kind === 'database'
+                  ? { fields: {} }
+                  : { values: {} }
+                : {}),
+            }) as PageExportSnapshot;
+          await assert.rejects(
+            () => verifyPlan(db, client, target, row('#root').id, true),
+            kind === 'database'
+              ? /Database field mismatch/
+              : /Record values differ/
+          );
+        }
+        client.snapshot = originalSnapshot;
+        // A verified upload's bytes still have to match, even in tolerant mode.
+        db.prepare(
+          'INSERT INTO files(id,owner,path,size,hash) VALUES(?,?,?,?,?)'
+        ).run('test-file', a.id, 'test.bin', 1, '0'.repeat(64));
+        client.snapshot = async (id: string, offset?: number) =>
+          ({
+            ...(await originalSnapshot(id, offset)),
+            ...(id === a.id ? { files: [{ id: 'test-file' }] } : {}),
+          }) as PageExportSnapshot;
+        client.download = async () => new Response('wrong bytes').body;
+        await assert.rejects(
+          () => verifyPlan(db, client, target, row('#root').id, true),
+          /Attachment SHA-256 mismatch/
+        );
+        db.prepare('DELETE FROM files WHERE id=?').run('test-file');
+        client.snapshot = originalSnapshot;
 
         bindDestination(db, target);
         assert.deepEqual([...bodyMutations(db, a.id)], updates);

@@ -3,7 +3,6 @@ import { existsSync } from 'node:fs';
 import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
-import type { DatabaseSync } from 'node:sqlite';
 
 import { z } from 'zod/v4';
 
@@ -50,6 +49,7 @@ import {
   oversizedAttachments,
   progress,
   verifyPlan,
+  verificationReport,
   withClient,
   type ApplyProgress,
 } from './transfer';
@@ -579,7 +579,8 @@ async function main() {
     const report = (
       plan: PlanSummary,
       phase: 'plan' | 'verify',
-      sha256: string
+      sha256: string,
+      verification?: Awaited<ReturnType<typeof verifyPlan>>
     ) => {
       const skippedChecks = unverifiedZipChecks(db);
       return writeMigrationReport(output, {
@@ -592,11 +593,14 @@ async function main() {
         phase,
         status:
           phase === 'verify'
-            ? 'verified'
+            ? verificationReport(verification ?? {}).status
             : plan.blockedDocuments || skippedChecks
               ? 'blocked'
               : 'planned',
         mode: 'zip',
+        ...(verification && {
+          bodyVerification: verificationReport(verification).bodyVerification,
+        }),
         runner: 'bulk',
         source: { sha256 },
         destination: {
@@ -620,6 +624,7 @@ async function main() {
         },
         differences: [
           ...planDifferences(plan),
+          ...(verification ? verificationReport(verification).differences : []),
           ...(skippedChecks
             ? [
                 {
@@ -853,7 +858,7 @@ async function main() {
         )
       );
       putMeta(db, 'verification', verified);
-      await report(summary!, 'verify', saved!.sha256);
+      await report(summary!, 'verify', saved!.sha256, verified);
       return write({ phase: 'verified', rootId: summary!.rootId, ...verified });
     }
 

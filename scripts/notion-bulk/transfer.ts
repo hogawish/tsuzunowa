@@ -15,6 +15,7 @@ import {
   getNodeModel,
   IdType,
   serverConfigSchema,
+  richTextContentSchema,
   type Mutation,
   type NodeAttributes,
   type PageExportSnapshot,
@@ -1131,6 +1132,27 @@ export function progress(db: DatabaseSync) {
   };
 }
 
+// A tolerant check proves structure and attachments, not equality of changed
+// bodies. Preserve that distinction in the same durable report readers use.
+export function verificationReport(result: { editedBodies?: string[] }) {
+  const editedBodies = result.editedBodies ?? [];
+  return {
+    status: editedBodies.length
+      ? ('incomplete' as const)
+      : ('verified' as const),
+    bodyVerification: {
+      mode: result.editedBodies ? 'allow-edited' : 'strict',
+      mismatches: editedBodies,
+    },
+    differences: editedBodies.map((path) => ({
+      code: 'body-comparison-mismatch',
+      source: { path },
+      message:
+        'Destination body differs from the saved import; body equality was not verified.',
+    })),
+  };
+}
+
 export async function verifyPlan(
   db: DatabaseSync,
   client: Client,
@@ -1193,6 +1215,10 @@ export async function verifyPlan(
     if (expected) {
       const body = expected.getObject();
       if (counts.editedBodies) {
+        assert(
+          richTextContentSchema.safeParse(snapshot.content).success,
+          'Missing or invalid destination body: ' + row.path
+        );
         try {
           assert.deepEqual(snapshot.content, body);
         } catch {
