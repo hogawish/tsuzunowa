@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 
-import { sql } from 'kysely';
+import { sql, type RawBuilder } from 'kysely';
 
 import {
   generateFractionalIndex,
@@ -38,6 +38,16 @@ export const enrichmentRecordScope = (databaseId: string) => sql<boolean>`(
     AND attributes ->> 'databaseId' = ${databaseId}
   )
 )`;
+
+// The import writes a text value into every column of every row, so a column
+// the export left blank still carries a key: buildNotionRecordFields in the ui
+// package stores an empty string for it. That empty string is the blank, and
+// counts as no value. Whitespace counts as a value, because the import does
+// not trim text either. Both places that ask whether a column is in use read
+// this one definition.
+export const enrichmentValueSet = (value: RawBuilder<unknown>) =>
+  sql<boolean>`${value} IS NOT NULL
+    AND ${value} <> '{"type": "text", "value": ""}'::jsonb`;
 
 // Rename the original label and add a new field atomically. Never reinterpret
 // or copy the original text values:
@@ -103,6 +113,9 @@ export async function addNotionTypedCopy(
     // Eligibility is checked in the same transaction; it is not a promise
     // that an offline write cannot arrive later. Such writes keep their text
     // field and are never copied into the companion. Return at most one row.
+    // The original counts as used only when it holds a value: the import left a
+    // blank in every column it found empty. The companion is a new column, so
+    // anything at all under it is an orphan value and still refuses.
     const used = await trx
       .selectFrom('nodes')
       .select('id')
@@ -110,7 +123,9 @@ export async function addNotionTypedCopy(
       .where('type', '=', 'record')
       .where(enrichmentRecordScope(databaseId))
       .where(
-        sql<boolean>`((${field.type !== 'collaborator'} AND (attributes -> 'fields') ? ${sourceField.id}) OR (attributes -> 'fields') ? ${field.id})`
+        sql<boolean>`((${field.type !== 'collaborator'} AND ${enrichmentValueSet(
+          sql`attributes -> 'fields' -> ${sourceField.id}`
+        )}) OR (attributes -> 'fields') ? ${field.id})`
       )
       .limit(1)
       .executeTakeFirst();

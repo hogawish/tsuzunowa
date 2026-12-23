@@ -127,6 +127,24 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         type: 'text',
         index: 'a8',
       };
+      const storedRecord: RecordMetadata = {
+        id: recordRow.id,
+        databaseId: databaseRow.id,
+        name: record.name,
+        fields: {
+          ...structuredClone(record.fields),
+          // The import writes a text value into every column of every row, so
+          // the column it found empty holds a blank here, not nothing.
+          [emptyColumn.id]: { type: 'text', value: '' },
+        },
+      };
+      // The server reads each value, not just the key: the blank above is not
+      // a value, so the column may still be given its real type. fieldsInUse
+      // on the server makes the same judgment.
+      const inUse = (fields: RecordMetadata['fields']) =>
+        Object.entries(fields)
+          .filter(([, value]) => !(value.type === 'text' && value.value === ''))
+          .map(([id]) => id);
       const destination: EnrichmentDatabase = {
         id: databaseRow.id,
         parentId: db.parentId,
@@ -136,7 +154,7 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
           // read a type from, so it wrote text.
           [emptyColumn.id]: structuredClone(emptyColumn),
         },
-        usedFields: Object.keys(record.fields),
+        usedFields: inUse(storedRecord.fields),
         supportsTextCompanions: true,
         views: [
           {
@@ -150,12 +168,6 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
             },
           },
         ],
-      };
-      const storedRecord: RecordMetadata = {
-        id: recordRow.id,
-        databaseId: databaseRow.id,
-        name: record.name,
-        fields: structuredClone(record.fields),
       };
       checkpoint.prepare('UPDATE nodes SET attrs=? WHERE id=?').run(
         JSON.stringify({
@@ -189,8 +201,14 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
               field: FieldAttributes;
             };
             assert.deepEqual(destination.fields[sourceField.id], sourceField);
-            if (field.type !== 'collaborator')
-              assert(!Object.hasOwn(storedRecord.fields, sourceField.id));
+            // The original may still hold the blank the import left behind;
+            // what it must not hold is a value.
+            if (field.type !== 'collaborator') {
+              const original = storedRecord.fields[sourceField.id];
+              assert(
+                !original || (original.type === 'text' && original.value === '')
+              );
+            }
             assert(!destination.fields[field.id]);
             destination.fields[sourceField.id] = {
               ...sourceField,

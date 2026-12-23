@@ -20,6 +20,10 @@ import { plannedHref } from './destination';
 import type { RowsFile } from './notion-rows';
 import { buildPlan, type DatabaseColumnTypes, type NotionParent } from './plan';
 import { creation } from './transfer';
+import {
+  buildNotionRecordFields,
+  planNotionFields,
+} from '../../packages/ui/src/lib/notion-import-fields';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
 const page = (body: string) => '<div class="page-body">' + body + '</div>';
@@ -3746,4 +3750,26 @@ test('an untitled row linking to the database page does not refuse the table', a
       assert.equal(fetch(dunePage)!.parent_id, database.id);
     }
   );
+});
+
+test('a column the export never filled is written as a blank, not left out', async () => {
+  // The enrichment asks whether a column holds a value. This is the shape it
+  // has to read: a key is always there, so only the value can answer.
+  const rows = [{ values: ['Row', ''] }, { values: ['Row 2', '  '] }];
+  const columns = planNotionFields(
+    ['Name', 'Stage'],
+    rows,
+    new Set<string>(),
+    'Tasks'
+  );
+  assert.equal(columns.length, 1);
+  assert.equal(columns[0]!.field.type, 'text');
+  const id = columns[0]!.field.id;
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [id]: { type: 'text', value: '' },
+  });
+  // The import does not trim text, so spaces survive as a value.
+  assert.deepEqual(buildNotionRecordFields(columns, rows[1]!), {
+    [id]: { type: 'text', value: '  ' },
+  });
 });
