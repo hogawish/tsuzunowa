@@ -16,6 +16,7 @@ import { fetchNodeTree, mapNode, updateNode } from '@colanode/server/lib/nodes';
 import {
   addNotionTypedCopy,
   enrichmentRecordScope,
+  enrichmentValueSet,
 } from '@colanode/server/lib/notion-enrichment-typed-copy';
 import { NotionRepairError } from '@colanode/server/lib/notion-repair-context';
 import type { WorkspaceContext } from '@colanode/server/types/api';
@@ -34,16 +35,19 @@ const conflict = {
 };
 
 // Field IDs that at least one record in this database carries a value for.
+// A key alone is not a value: the import writes a blank into every column it
+// found empty, so the entry itself is read, not just its presence.
 async function fieldsInUse(workspaceId: string, databaseId: string) {
   const { rows } = await sql<{ key: string }>`
-    SELECT DISTINCT key
+    SELECT DISTINCT entry.key
     FROM nodes,
-      LATERAL jsonb_object_keys(
+      LATERAL jsonb_each(
         COALESCE(attributes -> 'fields', '{}'::jsonb)
-      ) AS key
+      ) AS entry
     WHERE workspace_id = ${workspaceId}
       AND type = 'record'
       AND ${enrichmentRecordScope(databaseId)}
+      AND ${enrichmentValueSet(sql`entry.value`)}
   `.execute(database);
   return rows.map((row) => row.key);
 }
