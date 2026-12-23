@@ -62,6 +62,8 @@ export const View = ({ view }: ViewProps) => {
   );
   const sorts = useMemo(() => Object.values(view.sorts ?? {}), [view.sorts]);
 
+  const chosenRowsEnabled = view.recordIdsEnabled !== false;
+
   const [keyword, setKeyword] = useState('');
   const [isSearchBarOpened, setIsSearchBarOpened] = useState(false);
   const [isSortsOpened, setIsSortsOpened] = useState(false);
@@ -83,7 +85,14 @@ export const View = ({ view }: ViewProps) => {
         boardCardOrder: view.boardCardOrder,
         manualSort: view.layout === 'table' && view.manualSort,
         manualRowOrder: view.manualRowOrder,
-        recordIds: view.recordIds,
+        // Every row and count query reads this one value, so a selection that
+        // is turned off is off in all layouts alike.
+        recordIds: chosenRowsEnabled ? view.recordIds : undefined,
+        // A guest sees the published rows and is not told how they were chosen.
+        chosenRows:
+          view.recordIds && !database.shared
+            ? { ids: view.recordIds, enabled: chosenRowsEnabled }
+            : undefined,
         rowsPerPage: view.rowsPerPage,
         nameWidth: view.nameWidth ?? getDefaultNameWidth(),
         isSearchBarOpened: isSearchBarOpened || openedFieldFilters.length > 0,
@@ -233,7 +242,9 @@ export const View = ({ view }: ViewProps) => {
 
           const nodes = workspace.collections.nodes;
           nodes.insert(record);
-          if (view.recordIds) {
+          // While the selection is off the new row is visible anyway, and
+          // turning it on again must bring back the rows that were chosen.
+          if (view.recordIds && chosenRowsEnabled) {
             nodes.update(view.id, (draft) => {
               if (draft.type === 'database_view' && draft.recordIds)
                 draft.recordIds = [...draft.recordIds, recordId];

@@ -22,7 +22,10 @@ interface DatabaseViewContext {
   boardCardOrder?: Record<string, readonly string[]>;
   manualSort?: boolean;
   manualRowOrder?: readonly string[];
+  /** The rows the view is narrowed to. Undefined when it is not narrowed. */
   recordIds?: readonly string[];
+  /** The saved selection, including while it is turned off. */
+  chosenRows?: { ids: readonly string[]; enabled: boolean };
   rowsPerPage?: number | null;
   nameWidth: number;
   isSearchBarOpened: boolean;
