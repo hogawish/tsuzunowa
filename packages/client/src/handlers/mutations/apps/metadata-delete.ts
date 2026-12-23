@@ -7,9 +7,9 @@ import {
 } from '@colanode/client/mutations/apps/metadata-delete';
 import { AppService } from '@colanode/client/services/app-service';
 
-export class MetadataDeleteMutationHandler
-  implements MutationHandler<MetadataDeleteMutationInput>
-{
+import { runMetadataWrite } from './account-preference';
+
+export class MetadataDeleteMutationHandler implements MutationHandler<MetadataDeleteMutationInput> {
   private readonly app: AppService;
 
   constructor(appService: AppService) {
@@ -17,6 +17,12 @@ export class MetadataDeleteMutationHandler
   }
 
   async handleMutation(
+    input: MetadataDeleteMutationInput
+  ): Promise<MetadataDeleteMutationOutput> {
+    return runMetadataWrite(this.app, input, () => this.persist(input));
+  }
+
+  private async persist(
     input: MetadataDeleteMutationInput
   ): Promise<MetadataDeleteMutationOutput> {
     const deletedMetadata = await this.app.database

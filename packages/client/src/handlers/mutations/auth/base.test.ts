@@ -28,6 +28,7 @@ import type { Account, Event, Workspace } from '../../../types';
 import { AccountListQueryHandler } from '../../queries/accounts/accounts-list';
 import { WorkspaceListQueryHandler } from '../../queries/workspaces/workspace-list';
 import { AccountLogoutMutationHandler } from '../accounts/account-logout';
+import { MetadataDeleteMutationHandler } from '../apps/metadata-delete';
 import { MetadataUpdateMutationHandler } from '../apps/metadata-update';
 
 class TestHandler extends AuthMutationHandlerBase {
@@ -197,50 +198,139 @@ async function fixture() {
 }
 
 describe('signing in again on an account this device already holds', () => {
-  it('orders font writes with logout and rejects a stale choice after account replacement', async () => {
+  it.each(['theme.font', 'theme.appearance'])(
+    'orders %s writes with logout and rejects stale choices after account replacement',
+    async (key) => {
+      const f = await fixture();
+      await f.handler.run(login(), f.primary);
+      const handler = new MetadataUpdateMutationHandler(f.app);
+      const id = 'account-1';
+      const save = (value: string) =>
+        handler.handleMutation({
+          type: 'metadata.update',
+          namespace: id,
+          key,
+          value,
+        });
+      const read = async () =>
+        (
+          await f.database
+            .selectFrom('metadata')
+            .select('value')
+            .where('namespace', '=', id)
+            .where('key', '=', key)
+            .executeTakeFirst()
+        )?.value;
+      const remove = () =>
+        new MetadataDeleteMutationHandler(f.app).handleMutation({
+          type: 'metadata.delete',
+          namespace: id,
+          key,
+        });
+      const first = save('first');
+      const second = save('second');
+      await Promise.all([first, second]);
+      expect(await read()).toBe('second');
+      const pending = save('pending');
+      const logout = f.app.getAccount(id)!.logout();
+      const queued = save('queued');
+      expect((await pending).success).toBe(true);
+      await logout;
+      expect((await queued).success).toBe(false);
+      expect((await save('deleted')).success).toBe(false);
+      expect(await read()).toBeUndefined();
+      await f.handler.run(login('next'), f.primary);
+      const gate = deferred();
+      const held = f.app.accountSessions.run(id, () => gate.promise);
+      const replacement = f.handler.run(login('replacement'), f.primary);
+      const stale = save('stale');
+      const staleDelete = remove();
+      gate.resolve();
+      await held;
+      await replacement;
+      expect((await stale).success).toBe(false);
+      expect((await staleDelete).success).toBe(false);
+      expect((await save('fresh')).success).toBe(true);
+      expect(await read()).toBe('fresh');
+    }
+  );
+
+  it('cannot recreate a deleted account preference with a delayed theme write', async () => {
     const f = await fixture();
     await f.handler.run(login(), f.primary);
-    const handler = new MetadataUpdateMutationHandler(f.app);
+    const namespace = 'account-1';
+    await f.app.getAccount(namespace)!.logout();
+    const result = await new MetadataUpdateMutationHandler(
+      f.app
+    ).handleMutation({
+      type: 'metadata.update',
+      namespace,
+      key: 'theme.appearance',
+      value: '"classic"',
+    });
+    expect(
+      await f.database
+        .selectFrom('metadata')
+        .select('key')
+        .where('namespace', '=', namespace)
+        .execute()
+    ).toEqual([]);
+    expect(result.success).toBe(false);
+  });
+
+  it('keeps rapid theme changes in order and isolates expired sessions from other accounts', async () => {
+    const f = await fixture();
+    await f.handler.run(login('original'), f.primary);
+    await f.handler.run(login('other', 'account-2'), f.primary);
     const id = 'account-1';
-    const save = (value: string) =>
-      handler.handleMutation({
-        type: 'metadata.update',
+    const key = 'theme.appearance';
+    const update = new MetadataUpdateMutationHandler(f.app);
+    const remove = () =>
+      new MetadataDeleteMutationHandler(f.app).handleMutation({
+        type: 'metadata.delete',
         namespace: id,
-        key: 'theme.font',
+        key,
+      });
+    const save = (value: string, namespace = id) =>
+      update.handleMutation({
+        type: 'metadata.update',
+        namespace,
+        key,
         value,
       });
-    const read = async () =>
+    const read = async (namespace = id) =>
       (
         await f.database
           .selectFrom('metadata')
           .select('value')
-          .where('namespace', '=', id)
-          .where('key', '=', 'theme.font')
+          .where('namespace', '=', namespace)
+          .where('key', '=', key)
           .executeTakeFirst()
       )?.value;
-    const first = save('first');
-    const second = save('second');
-    await Promise.all([first, second]);
-    expect(await read()).toBe('second');
-    const pending = save('pending');
-    const logout = f.app.getAccount(id)!.logout();
-    const queued = save('queued');
-    expect((await pending).success).toBe(true);
-    await logout;
-    expect((await queued).success).toBe(false);
-    expect((await save('deleted')).success).toBe(false);
-    expect(await read()).toBeUndefined();
-    await f.handler.run(login('next'), f.primary);
     const gate = deferred();
     const held = f.app.accountSessions.run(id, () => gate.promise);
-    const replacement = f.handler.run(login('replacement'), f.primary);
-    const stale = save('stale');
+    const writes = Promise.all([save('classic'), remove(), save('tsuzunowa')]);
+    await save('classic', 'account-2');
+    expect(await read('account-2')).toBe('classic');
     gate.resolve();
     await held;
-    await replacement;
-    expect((await stale).success).toBe(false);
-    expect((await save('fresh')).success).toBe(true);
-    expect(await read()).toBe('fresh');
+    expect((await writes).every((result) => result.success)).toBe(true);
+    expect(await read()).toBe('tsuzunowa');
+    await Promise.all([save('classic'), remove()]);
+    expect(await read()).toBeUndefined();
+    await save('tsuzunowa');
+    const account = f.app.getAccount(id)!;
+    const expired = account.requireReauthentication('original');
+    const queued = remove();
+    await expired;
+    expect((await queued).success).toBe(false);
+    expect((await save('classic')).success).toBe(false);
+    expect((await remove()).success).toBe(false);
+    expect(await read()).toBe('tsuzunowa');
+    expect(await read('account-2')).toBe('classic');
+    await account.logout();
+    await save('late');
+    expect(await read()).toBeUndefined();
   });
 
   it('reuses the account row after the last workspace is removed', async () => {

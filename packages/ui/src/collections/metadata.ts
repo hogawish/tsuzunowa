@@ -24,7 +24,7 @@ const failureMessages: Record<string, string> = {
 };
 
 export const createMetadataCollection = () => {
-  // Dispatch immediately. The worker orders font saves with account logout.
+  // Dispatch immediately. The worker orders appearance writes with account logout.
   const save = async (
     input: MetadataUpdateMutationInput | MetadataDeleteMutationInput,
     isPersisted: Promise<unknown>
@@ -69,7 +69,7 @@ export const createMetadataCollection = () => {
         key: metadata.key,
         value: metadata.value,
       };
-      if (metadata.key in failureMessages) {
+      if (Object.hasOwn(failureMessages, metadata.key)) {
         return save(input, transaction.isPersisted.promise);
       }
       return await window.colanode.executeMutation(input);
@@ -92,7 +92,7 @@ export const createMetadataCollection = () => {
             key: original.key,
             value: changes.value,
           };
-          if (original.key in failureMessages) {
+          if (Object.hasOwn(failureMessages, original.key)) {
             return save(input, transaction.isPersisted.promise);
           }
           return await window.colanode.executeMutation(input);
@@ -112,7 +112,7 @@ export const createMetadataCollection = () => {
             namespace: original.namespace,
             key: original.key,
           };
-          if (original.key in failureMessages) {
+          if (Object.hasOwn(failureMessages, original.key)) {
             return save(input, transaction.isPersisted.promise);
           }
           await window.colanode.executeMutation(input);
