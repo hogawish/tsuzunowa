@@ -120,9 +120,11 @@ const result = {
   differences: [],
 };
 const page = { id: 'p', name: 'Project' } as LocalPageNode;
-const setup = () => {
+const setup = (
+  initial: typeof state & { recentOperations?: unknown[] } = state
+) => {
   const api = {
-    state: vi.fn().mockResolvedValue(state),
+    state: vi.fn().mockResolvedValue(initial),
     link: vi.fn().mockResolvedValue(state),
     compare: vi.fn().mockResolvedValue(session),
     pair: vi.fn().mockResolvedValue(session),
@@ -530,5 +532,62 @@ it('reopens a partially applied transfer from history even if connections cannot
   expect(api.operation).toHaveBeenCalledWith(lost.id);
   click('Back to transfers');
   expect(screen.getByText('View transfer lost-id')).toBeTruthy();
+  expect(api.apply).not.toHaveBeenCalled();
+});
+
+it.each(['uncertain', 'partially-applied'])(
+  'closes %s only after readback and separate confirmation',
+  async (status) => {
+    const op = { ...lost, status, completed: 1, total: 2 };
+    const { api } = setup({ ...state, recentOperations: [op] });
+    fireEvent.click(await screen.findByText('View transfer lost-id'));
+    expect(screen.queryByText('Close transfer')).toBeNull();
+    api.reconcile
+      .mockResolvedValueOnce(op)
+      .mockResolvedValueOnce({ ...op, status: 'closed' });
+    click('Inspect result');
+    await screen.findByText('Close transfer');
+    click('Close transfer');
+    expect(api.reconcile.mock.calls).toEqual([[{ operationId: lost.id }]]);
+    fireEvent.click(screen.getByRole('checkbox'));
+    click('Close transfer');
+    await screen.findByText('closed · 1 of 2');
+    expect(api.reconcile.mock.calls[1]).toEqual([
+      { operationId: lost.id, confirmObserved: true },
+    ]);
+    expect(screen.queryByText('Inspect result')).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    click('Compare again');
+    await screen.findByText(/Conflict/);
+    expect(api.apply).not.toHaveBeenCalled();
+    expect(api.preview).not.toHaveBeenCalled();
+  }
+);
+it('never carries consent across operations, repeated inspections or failed close requests', async () => {
+  const second = { ...lost, id: 'second', previewId: 'second-preview' };
+  const { api } = setup({ ...state, recentOperations: [lost, second] });
+  fireEvent.click(await screen.findByText('View transfer lost-id'));
+  api.reconcile
+    .mockResolvedValueOnce(lost)
+    .mockResolvedValueOnce(second)
+    .mockResolvedValueOnce(second)
+    .mockRejectedValueOnce(Error('lost'));
+  click('Inspect result');
+  fireEvent.click(await screen.findByRole('checkbox'));
+  click('Back to transfers');
+  fireEvent.click(screen.getByText('View transfer second'));
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  for (let i = 0; i < 2; i++) {
+    click('Inspect result');
+    const consent = (await screen.findByRole('checkbox')) as HTMLInputElement;
+    expect(consent.checked).toBe(false);
+    fireEvent.click(consent);
+  }
+  click('Close transfer');
+  await screen.findByRole('alert');
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(api.reconcile.mock.calls[3]).toEqual([
+    { operationId: 'second', confirmObserved: true },
+  ]);
   expect(api.apply).not.toHaveBeenCalled();
 });

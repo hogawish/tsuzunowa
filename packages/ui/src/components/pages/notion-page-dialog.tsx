@@ -78,6 +78,12 @@ export function NotionPageDialog({
   const [placing, setPlacing] = useState(false);
   const [preview, setPreview] = useState<NotionPagePreview>();
   const [operation, setOperation] = useState<NotionPageOperation>();
+  // The dialog remounts per account/workspace/actor/page. A new inspection
+  // or leaving this operation invalidates any previous acknowledgement.
+  const [observed, setObserved] = useState<{
+    operation: NotionPageOperation;
+    confirmed: boolean;
+  }>();
   const [unknownPreview, setUnknownPreview] = useState<string>();
   const recent = state?.canCompare ? (state.recentOperations ?? []) : [];
   const inspect = (result: NotionPageOperation) => {
@@ -144,6 +150,7 @@ export function NotionPageDialog({
     clearPreview();
     setData(next);
     setApproval(undefined);
+    setObserved(undefined);
     setOperation(undefined);
     change(undefined);
     setPlacing(false);
@@ -198,6 +205,7 @@ export function NotionPageDialog({
     setState(snapshot);
     if (!snapshot.canCompare) {
       setUnknownPreview(undefined);
+      setObserved(undefined);
       setOperation(undefined);
       setError('Comparison access changed.');
       return;
@@ -214,6 +222,7 @@ export function NotionPageDialog({
   const run = async (label: string, operation: () => Promise<() => void>) => {
     if (lock.current) return;
     lock.current = true;
+    setObserved(undefined);
     const id = ++sequence.current;
     setBusy(label);
     setError('');
@@ -727,6 +736,7 @@ export function NotionPageDialog({
                 variant="ghost"
                 disabled={!!busy}
                 onClick={() => {
+                  setObserved(undefined);
                   setOperation(undefined);
                   setError('');
                   start();
@@ -747,14 +757,18 @@ export function NotionPageDialog({
               )}
               <Differences items={operation.differences} />
               <div className="flex flex-wrap gap-2">
-                {operation.status !== 'completed' && (
+                {!['completed', 'closed'].includes(operation.status) && (
                   <Button
                     variant="outline"
                     disabled={!!busy}
                     onClick={() =>
                       run('Checking status…', async () => {
                         const result = await client.operation(operation.id);
-                        if (result.id !== operation.id) throw Error();
+                        if (
+                          result.id !== operation.id ||
+                          result.previewId !== operation.previewId
+                        )
+                          throw Error();
                         return () => inspect(result);
                       })
                     }
@@ -773,8 +787,23 @@ export function NotionPageDialog({
                         const result = await client.reconcile({
                           operationId: operation.id,
                         });
-                        if (result.id !== operation.id) throw Error();
-                        return () => inspect(result);
+                        if (
+                          result.id !== operation.id ||
+                          result.previewId !== operation.previewId
+                        )
+                          throw Error();
+                        return () => {
+                          inspect(result);
+                          if (
+                            ['uncertain', 'partially-applied'].includes(
+                              result.status
+                            )
+                          )
+                            setObserved({
+                              operation: result,
+                              confirmed: false,
+                            });
+                        };
                       })
                     }
                   >
@@ -782,6 +811,60 @@ export function NotionPageDialog({
                   </Button>
                 )}
               </div>
+              {observed?.operation === operation && (
+                <fieldset
+                  disabled={!!busy}
+                  className="space-y-3 rounded-md border p-3"
+                >
+                  <legend className="px-1 font-medium">
+                    Result still unresolved
+                  </legend>
+                  <p>
+                    Closing keeps the transfer history and confirmed progress.
+                    It won’t undo or resend changes, or mark unverified steps as
+                    successful.
+                  </p>
+                  <label className="flex items-start gap-2">
+                    <input
+                      className="mt-1"
+                      type="checkbox"
+                      checked={observed.confirmed}
+                      onChange={(e) =>
+                        setObserved({ operation, confirmed: e.target.checked })
+                      }
+                    />
+                    I checked the current contents of both pages and want to
+                    close this transfer.
+                  </label>
+                  <Button
+                    variant="outline"
+                    disabled={!observed.confirmed || !!busy}
+                    onClick={() => {
+                      if (!observed.confirmed) return;
+                      void run('Closing transfer…', async () => {
+                        const result = await client.reconcile({
+                          operationId: operation.id,
+                          confirmObserved: true,
+                        });
+                        if (
+                          result.id !== operation.id ||
+                          result.previewId !== operation.previewId
+                        )
+                          throw Error();
+                        return () => inspect(result);
+                      });
+                    }}
+                  >
+                    Close transfer
+                  </Button>
+                </fieldset>
+              )}
+              {['closed'].includes(operation.status) && (
+                <p>
+                  Transfer closed. Compare again and preview any new changes
+                  before applying them.
+                </p>
+              )}
             </section>
           )}
         </div>
