@@ -408,7 +408,10 @@ async function main() {
         const found = [{ path: source.path, parts }];
         // Apply reads what a plan has already accepted.
         if (action === 'plan') assertDistinctParts(found);
-        return run(archive, { splitExports: splitExports(found), whole: true });
+        return run(archive, {
+          splitExports: splitExports(found, limits.maxEntries),
+          whole: true,
+        });
       },
       cache,
       timed ? timing : undefined
@@ -607,20 +610,17 @@ async function main() {
       reuseZipChecks &&
       (previewPlan || (!summary && !pendingHarvestPlan));
     const replacePreview = action === 'plan' && previewPlan && !reuseZipChecks;
-    if (
-      action === 'plan' &&
-      !config.allowMissingParts &&
-      (!summary || replacePreview)
-    ) {
+    if (action === 'plan' && (!summary || replacePreview)) {
       // Say so before hours go into hashing and unpacking. Whatever cannot
       // be told from the outside is checked again once the ZIPs are open.
       const listed: { path: string; parts: ExportPart[] }[] = [];
+      const budget = { remaining: maxEntries };
       for (const path of inputs) {
-        const parts = await listedParts(path).catch(() => undefined);
+        const parts = await listedParts(path, budget);
         if (parts) listed.push({ path, parts });
       }
-      if (listed.length === inputs.length)
-        assertNoMissingParts(splitExports(listed));
+      if (!config.allowMissingParts && listed.length === inputs.length)
+        assertNoMissingParts(splitExports(listed, maxEntries));
     }
     if (action === 'plan' || action === 'apply') {
       if (action === 'apply') await withClient(target, true, async () => {});
@@ -711,33 +711,55 @@ async function main() {
 
     const splitReport = () => {
       const found = meta<SplitExport[]>(db, 'split-exports');
-      return found && { splitExports: found };
+      const legacySeparated = !!meta(db, 'legacy-separated-export');
+      const legacyUnchecked =
+        separateSources && !meta(db, 'export-layout-checked');
+      return {
+        ...(found && { splitExports: found }),
+        ...((found?.length || legacySeparated || legacyUnchecked) && {
+          sourceComplete: false as const,
+        }),
+        ...(legacySeparated && { legacySeparated: true }),
+        ...(legacyUnchecked && { legacyLayoutUnchecked: true }),
+      };
     };
     const report = (
       plan: PlanSummary,
-      phase: 'plan' | 'verify',
+      phase: 'plan' | 'apply' | 'verify',
       sha256: string,
       verification?: Awaited<ReturnType<typeof verifyPlan>>
     ) => {
       const skippedChecks = unverifiedZipChecks(db);
+      const source = splitReport();
       const destinationVerification =
         verification && verificationReport(verification);
       return writeMigrationReport(output, {
-        // A report that names no skipped check was written from a plan that
-        // made every one of them itself.
+        // Archive checks and completeness of an export are separate claims.
         integrity: {
-          verified: !skippedChecks,
+          verified: !skippedChecks && source.sourceComplete !== false,
+          ...(source.sourceComplete === false && {
+            archiveChecksVerified: !skippedChecks,
+            sourceComplete: false,
+          }),
           ...(skippedChecks && { skipped: skippedChecks }),
         },
         phase,
         status:
           phase === 'verify'
-            ? (destinationVerification?.status ?? 'verified')
+            ? source.sourceComplete === false
+              ? 'incomplete'
+              : (destinationVerification?.status ?? 'verified')
             : plan.blockedDocuments ||
                 plan.sourceConflicts?.length ||
                 skippedChecks
               ? 'blocked'
-              : 'planned',
+              : source.sourceComplete === false
+                ? 'incomplete'
+                : phase === 'apply'
+                  ? progress(db).complete
+                    ? 'applied'
+                    : 'paused'
+                  : 'planned',
         mode: 'zip',
         ...(destinationVerification && {
           bodyVerification: destinationVerification.bodyVerification,
@@ -749,12 +771,12 @@ async function main() {
           ...((options.archives ?? saved?.archives) && {
             archives: options.archives ?? saved?.archives,
           }),
-          ...splitReport(),
+          ...source,
         },
         destination: {
           workspaceId: target.workspaceId,
           parentId: target.parentId,
-          ...(phase === 'verify' && { rootId: plan.rootId }),
+          ...(phase !== 'plan' && { rootId: plan.rootId }),
         },
         counts: {
           pages: plan.pages,
@@ -771,7 +793,25 @@ async function main() {
           title: plan.titlePairedRows ?? 0,
         },
         differences: [
-          ...splitExportDifferences(splitReport()?.splitExports ?? []),
+          ...splitExportDifferences(source.splitExports ?? []),
+          ...(source.legacySeparated
+            ? [
+                {
+                  code: 'export-legacy-separated',
+                  message:
+                    'This checkpoint keeps bundles in separate namespaces. Resume preserves prior destination IDs; cross-bundle links, hierarchy and files are not fully reconstructed. Use a new plan for the joined export.',
+                },
+              ]
+            : []),
+          ...(source.legacyLayoutUnchecked
+            ? [
+                {
+                  code: 'export-legacy-layout-unchecked',
+                  message:
+                    'This older multi-ZIP checkpoint has no checked export-part inventory. Destination readback does not prove source completeness.',
+                },
+              ]
+            : []),
           ...planDifferences(plan),
           ...(destinationVerification?.differences ?? []),
           ...(skippedChecks
@@ -920,6 +960,7 @@ async function main() {
       // applicable plan. Only release the hold after the final plan is saved.
       const skipped = cache?.skipped ?? { sourceHash: 0, parts: 0 };
       commit(db, () => {
+        putMeta(db, 'export-layout-checked', true);
         if (split.length) putMeta(db, 'split-exports', split);
         else db.exec("DELETE FROM meta WHERE name='split-exports'");
         if (wantsHarvest)
@@ -969,6 +1010,7 @@ async function main() {
 
     if (action === 'status')
       return write({
+        ...splitReport(),
         pendingZipCheck,
         rootId: summary!.rootId,
         ...progress(db),
@@ -1036,7 +1078,13 @@ async function main() {
       );
       putMeta(db, 'verification', verified);
       await report(summary!, 'verify', saved!.sha256, verified);
-      return write({ phase: 'verified', rootId: summary!.rootId, ...verified });
+      return write({
+        phase:
+          splitReport().sourceComplete === false ? 'incomplete' : 'verified',
+        rootId: summary!.rootId,
+        ...verified,
+        ...splitReport(),
+      });
     }
 
     const started = Date.now();
@@ -1125,15 +1173,35 @@ async function main() {
           ? { ...pendingSource, expectedSha256: saved!.sha256 }
           : archiveSource;
         assert(source || archiveSources, 'Missing ZIP fingerprint.');
-        bindDestination(db, target);
         const done = await openArchive(source, async (archive, layout) => {
-          if (
+          const legacySeparated =
             separateSources &&
-            layout.splitExports.some(({ sources }) => sources.length > 1)
-          )
+            layout.splitExports.some(({ sources }) => sources.length > 1);
+          commit(db, () => {
+            putMeta(db, 'export-layout-checked', true);
+            putMeta(db, 'split-exports', layout.splitExports);
+            if (legacySeparated) putMeta(db, 'legacy-separated-export', true);
+          });
+          if (
+            !config.allowMissingParts &&
+            layout.splitExports.some(({ missing }) => missing.length)
+          ) {
+            // A prior intentional subset is not implicitly approved by a
+            // subsequent apply using a stricter configuration.
+            await report(summary!, 'apply', saved!.sha256);
+            assertNoMissingParts(layout.splitExports);
+          }
+          if (legacySeparated) {
+            await report(summary!, 'apply', saved!.sha256);
+            assert(
+              hasMigrationWrites(db),
+              'This unapplied checkpoint reads bundles of one export separately. Plan again in a new empty output directory before applying.'
+            );
             console.error(
               'This plan reads the bundles of one export separately, so links and files between them are missing. A new plan in an empty output directory joins them.'
             );
+          }
+          bindDestination(db, target);
           const run = (failed?: () => boolean, wait?: () => Promise<void>) =>
             applyPlan(
               db,
@@ -1168,10 +1236,12 @@ async function main() {
         return done;
       });
       const state = progress(db);
+      await report(summary!, 'apply', saved!.sha256);
       write({
         phase: state.complete ? 'applied' : 'paused',
         rootId: summary!.rootId,
         operations,
+        ...splitReport(),
         ...state,
         rateLimitWaits: rateLimit.waits,
         rateLimitWaitSeconds: Math.round(rateLimit.waitMs / 1000),

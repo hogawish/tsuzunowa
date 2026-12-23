@@ -268,7 +268,10 @@ function contentEntry(entry: ZipEntry, seen: Set<string>) {
  * The parts a ZIP's own directory lists, without hashing or unpacking it.
  * Undefined when more may sit deeper, inside another envelope.
  */
-export async function listedParts(path: string) {
+export async function listedParts(
+  path: string,
+  budget = { remaining: 100_000 }
+) {
   const zip = await yauzl.openPromise(path, {
     autoClose: false,
     strictFileNames: true,
@@ -278,6 +281,10 @@ export async function listedParts(path: string) {
     const seen = new Set<string>();
     let envelopes = 0;
     for await (const entry of zip.eachEntry()) {
+      assert(
+        budget.remaining-- > 0,
+        'ZIP entry limit exceeded during part preflight.'
+      );
       const name = contentEntry(entry, seen);
       if (!name) continue;
       if (!/\.zip$/i.test(name)) return [];
@@ -330,7 +337,6 @@ export async function withArchive<T>(
     const entries = new Map<string, ZipEntry>();
     const seen = new Set<string>();
     for await (const entry of zip.eachEntry()) {
-      const name = contentEntry(entry, seen);
       expanded += entry.uncompressedSize;
       if (
         ++count > limits.maxEntries ||
@@ -340,6 +346,8 @@ export async function withArchive<T>(
         throw new Error(
           'ZIP exceeds the configured entry or expanded-byte limit.'
         );
+      // Bound all directory metadata before adding even ignored paths.
+      const name = contentEntry(entry, seen);
       if (name) entries.set(name, entry);
     }
     if (

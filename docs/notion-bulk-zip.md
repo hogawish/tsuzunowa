@@ -253,6 +253,10 @@ If there is only one download, use `zip` as usual.
   or rename the parts. When the whole set is one export, the plan is the same
   as for a single ZIP holding all of its parts. Independent exports can be
   listed alongside the bundles and keep the behavior described above.
+  The label is export-format evidence, not an authenticated manifest. Every
+  physical ZIP is still fingerprinted, duplicate part numbers and paths stop
+  planning, and changing an input after planning stops apply. Keep downloads
+  from the same export request together; a label alone cannot prove provenance.
 - **Missing parts.** The plan stops when a part number is absent below the
   highest one found, for `zip` and `zips` alike. This includes giving it only
   a later bundle. Set `"allowMissingParts": true` to plan an incomplete export
@@ -261,11 +265,19 @@ If there is only one download, use `zip` as usual.
   many parts exist, so the first bundle on its own looks complete. The plan
   prints the numbers it found in `splitExports`, and the report carries
   `export-last-part-unconfirmed` with the last one. Compare it with the
-  downloads Notion offered before applying.
+  downloads Notion offered before applying. This also applies to a single
+  `ExportBlock-...-Part-1.zip`. Reports and CLI output retain
+  `sourceComplete: false`; even a successful destination readback has status
+  `incomplete`, with `integrity.archiveChecksVerified` distinguishing ZIP
+  byte checks from proof that all source parts were supplied.
 - **Repeated parts.** The plan stops when the same part number, or the same
   file path, is present in two bundles. Bundles from two separate export
   requests have different export IDs and are not joined.
 - **Limits.** `maxEntries` and `maxExpandedBytes` cover all bundles together.
+  Directory preflight also has a shared `maxEntries` budget, including ignored
+  entries. Part numbers must be canonical positive integers from 1 to 99,999;
+  zero, leading zeroes and alternate numeric spellings are rejected. The total
+  missing-number inventory is bounded by `maxEntries` before allocation.
   Each part counts once as a ZIP and again as its unpacked contents, so allow
   at least the combined size of the bundles plus the size of everything in
   them. For media-heavy exports that is a little over twice the bundles' size.
@@ -276,9 +288,16 @@ If there is only one download, use `zip` as usual.
   parts and are not unpacked to disk. Listing the bundles in `zips` needs less
   space than wrapping them in another ZIP.
 
-A plan completed by an earlier version read each bundle separately. It can
-still be resumed, and apply says so, but its links between bundles stay
-missing. To join them, plan again in a new empty output directory.
+A plan completed by an earlier version read each bundle separately. If it has
+not written anything, apply refuses it: plan again in a new empty output
+directory. A checkpoint with prior writes can still resume using its original
+IDs and paths; apply/status and `migration-report.apply.json` retain
+`export-legacy-separated` and incomplete source status. It does not silently
+repair missing cross-bundle hierarchy, links or files. Verifying an older
+multi-ZIP checkpoint without a checked part inventory reports
+`export-legacy-layout-unchecked`. To join the bundles, review a new plan rather
+than replacing paths in an already applied checkpoint. An intentional subset
+requires `allowMissingParts: true` during apply as well as planning.
 
 ## Plan, apply, and verify
 

@@ -15,6 +15,7 @@ import { YDoc } from '@colanode/crdt';
 
 import {
   fingerprintZip,
+  listedParts,
   withArchive,
   type ArchiveFile,
   type FingerprintedZip,
@@ -29,7 +30,12 @@ import {
 } from './checkpoint';
 import { buildPlan } from './plan';
 import { buildSourceUnion } from './source-union';
-import { exportPart, partRanges, splitExports } from './split-export';
+import {
+  assertDistinctParts,
+  exportPart,
+  partRanges,
+  splitExports,
+} from './split-export';
 import { applyPlan, verifyPlan } from './transfer';
 
 // Everything here is invented.
@@ -203,6 +209,8 @@ test('part names are read inside the ZIP, and only Notion part names count', () 
   assert.equal(
     exportPart('folder/' + ELSEWHERE + '-Part-1.zip', entry)?.exportId,
     ELSEWHERE.toLowerCase()
+      .replace(/-/g, '')
+      .replace('exportblock', 'exportblock-')
   );
   for (const name of [
     'Export-x-Part-1.zip',
@@ -211,6 +219,39 @@ test('part names are read inside the ZIP, and only Notion part names count', () 
     EXPORT + '-Part-1.zip.html',
   ])
     assert.equal(exportPart(name, entry), undefined);
+  for (const number of [
+    '0',
+    '00',
+    '01',
+    '00012',
+    '100000',
+    '999999999999999999',
+    '-1',
+    '+1',
+    '1.0',
+    '1e2',
+  ])
+    assert.throws(
+      () => exportPart(EXPORT + '-Part-' + number + '.zip', entry),
+      /canonical positive/
+    );
+  assert.throws(
+    () =>
+      assertDistinctParts([
+        { path: 'a', parts: [exportPart(EXPORT + '-Part-1.zip', entry)!] },
+        {
+          path: 'b',
+          parts: [
+            exportPart(
+              EXPORT.replace(/-/g, '').replace('Export', 'Export-') +
+                '-Part-1.zip',
+              entry
+            )!,
+          ],
+        },
+      ]),
+    /present twice/
+  );
   assert.equal(partRanges([1, 2, 3, 7, 9, 10]), '1-3, 7, 9-10');
   const [found] = splitExports([
     {
@@ -224,6 +265,20 @@ test('part names are read inside the ZIP, and only Notion part names count', () 
     },
   ]);
   assert.deepEqual(found!.missing, [1, 2, 4]);
+  assert.throws(
+    () =>
+      splitExports([
+        {
+          path: 'a',
+          parts: [{ exportId: 'a', number: 99_999, size: 1, crc32: 1 }],
+        },
+        {
+          path: 'b',
+          parts: [{ exportId: 'b', number: 99_999, size: 1, crc32: 1 }],
+        },
+      ]),
+    /metadata limit/
+  );
 });
 
 test('bundles of one export plan exactly as the undivided export does', async (t) => {
@@ -407,12 +462,12 @@ test('a part or a path that is present twice stops the set', async (t) => {
   };
   await assert.rejects(
     open(bundle([1, 2]), bundle([2, 3])),
-    /Part 2 .* twice, with the same contents/
+    /Part 2 .* twice, with matching size\/CRC metadata/
   );
   const altered = parts.with(1, { 'Changed.html': page('Changed', '') });
   await assert.rejects(
     open(bundle([1, 2]), bundle([2, 3], EXPORT, altered)),
-    /Part 2 .* twice, with different contents/
+    /Part 2 .* twice, with different size\/CRC metadata/
   );
   const repeated = parts.with(2, parts[0]!);
   await assert.rejects(
@@ -528,8 +583,11 @@ test('a joined set applies, verifies and sends nothing the second time', async (
   );
 });
 
-const mock = `import { appendFileSync } from 'node:fs';
-const stored = new Map();
+const mock = `import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+const stateFile = process.env.FIXTURE_LOG + '.state.json';
+const state = existsSync(stateFile) ? JSON.parse(readFileSync(stateFile, 'utf8')) : { mutations:[], files:{} };
+const persist = () => writeFileSync(stateFile, JSON.stringify(state));
+const stored = new Map(Object.entries(state.files).map(([id, value]) => [id, Buffer.from(value, 'base64')]));
 globalThis.fetch = async (input, options = {}) => {
   const url = new URL(String(input)), method = options.method ?? 'GET', path = url.pathname;
   if (method !== 'GET') appendFileSync(process.env.FIXTURE_LOG, method + ' ' + path + '\\n');
@@ -542,11 +600,31 @@ globalThis.fetch = async (input, options = {}) => {
   if (path === '/config') return json({ name: 'Test', avatar: '', version: 'test', sha: 'test', pathPrefix: null });
   if (path.endsWith('/workspaces/ws/')) return json({ id: 'ws', user: { id: 'user' } });
   if (path.endsWith('/page-shares/parent')) return json({ canEdit: true });
-  if (path.endsWith('/mutations/')) return json({ results: JSON.parse(String(options.body)).mutations.map(({ id }) => ({ id, status: 200 })) });
+  if (path.endsWith('/mutations/')) {
+    const mutations = JSON.parse(String(options.body)).mutations;
+    state.mutations.push(...mutations); persist();
+    return json({ results: mutations.map(({ id }) => ({ id, status: 200 })) });
+  }
+  const exported = path.match(/\\/page-shares\\/([^/]+)\\/export/);
+  if (exported) {
+    const { YDoc } = await import(process.env.FIXTURE_CRDT_URL);
+    const nodes = new Map(), docs = new Map();
+    for (const mutation of state.mutations) {
+      if (mutation.type === 'node.create') nodes.set(mutation.data.nodeId, new YDoc(mutation.data.data).getObject());
+      if (mutation.type === 'document.update') {
+        const id = mutation.data.documentId, doc = docs.get(id) ?? new YDoc();
+        doc.applyUpdate(mutation.data.data); docs.set(id, doc);
+      }
+    }
+    const id = exported[1], node = nodes.get(id);
+    const under = types => [...nodes].filter(([,attrs]) => attrs.parentId === id && types.includes(attrs.type)).map(([id]) => ({ id }));
+    return json({kind:node?.type ?? 'page', name:node?.name ?? 'Destination', content:docs.get(id)?.getObject(), nextOffset:null, files:under(['file']), children:under(['page','database','record']), fields:node?.fields, nameField:node?.nameField?.name, values:node?.fields});
+  }
   const file = path.match(/\\/files\\/([^/]+)/)?.[1];
   if (file && method === 'POST') return new Response(null, { status: 201, headers: { location: path + '/upload' } });
   if (file && method === 'PATCH') {
     stored.set(file, Buffer.from(options.body));
+    state.files[file] = stored.get(file).toString('base64'); persist();
     return new Response(null, { status: 204, headers: { 'upload-offset': String(stored.get(file).length) } });
   }
   if (file && stored.has(file)) return new Response(stored.get(file));
@@ -587,6 +665,10 @@ async function command(t: TestContext) {
           ...process.env,
           FIXTURE_LOG: log,
           FIXTURE_REVOKED: revoked ? '1' : '0',
+          FIXTURE_CRDT_URL: new URL(
+            '../../packages/crdt/src/index.ts',
+            import.meta.url
+          ).href,
           NOTION_TOKEN: 'synthetic',
           TSUZUNOWA_MIGRATION_TOKEN: 'synthetic',
         },
@@ -598,7 +680,7 @@ async function command(t: TestContext) {
     JSON.parse(
       await readFile(join(root, name, 'migration-report.plan.json'), 'utf8')
     );
-  return { root, save, log, configure, cli, report };
+  return { root, save, log, target, configure, cli, report };
 }
 
 test(
@@ -636,6 +718,11 @@ test(
         });
         const plan = await cli(['plan', config]);
         assert.deepEqual(plan.splitExports[0].missing, [1, 2]);
+        assert.equal(plan.sourceComplete, false);
+        const receipt = await report('allowed');
+        assert.equal(receipt.status, 'incomplete');
+        assert.equal(receipt.integrity.verified, false);
+        assert.equal(receipt.integrity.archiveChecksVerified, true);
         const found = await codes('allowed');
         assert(found.includes('export-parts-missing'));
         assert(found.includes('export-last-part-unconfirmed'));
@@ -653,13 +740,11 @@ test(
         assert(found.includes('export-last-part-unconfirmed'));
         assert(!found.includes('export-parts-missing'));
       }),
-      // An ordinary small export raises no such question.
+      // A numbered ExportBlock also cannot prove that the final download exists.
       (async () => {
         const zip = await save('small.zip', bundle([1], ELSEWHERE));
         await cli(['plan', await configure('small', { zip })]);
-        assert(
-          !(await codes('small')).includes('export-last-part-unconfirmed')
-        );
+        assert((await codes('small')).includes('export-last-part-unconfirmed'));
       })(),
     ]);
   }
@@ -710,6 +795,17 @@ test(
     assert.equal(writes.match(/^PATCH /gm)!.length, 3);
     assert.equal((await cli(['apply', config])).operations, 0);
     assert.equal(await readFile(log, 'utf8'), writes);
+    const verified = await cli(['verify', config]);
+    assert.equal(verified.phase, 'incomplete');
+    assert.equal(verified.sourceComplete, false);
+    assert.equal(verified.attachments, 3);
+    const readback = JSON.parse(
+      await readFile(join(root, 'run', 'migration-report.verify.json'), 'utf8')
+    );
+    assert.equal(readback.status, 'incomplete');
+    assert.equal(readback.integrity.verified, false);
+    assert.equal(readback.integrity.archiveChecksVerified, true);
+    assert(readback.differenceCounts['export-last-part-unconfirmed']);
 
     await writeFile(zips[1]!, bundle([3]));
     await assert.rejects(cli(['apply', config]), /ZIP changed since planning/);
@@ -720,7 +816,7 @@ test(
   'a plan made before bundles were joined still resumes with its own paths',
   { timeout: 240_000 },
   async (t) => {
-    const { root, save, configure, cli } = await command(t);
+    const { root, save, log, target, configure, cli } = await command(t);
     const zips = [
       await save('one.zip', bundle([1, 2])),
       await save('two.zip', bundle([3, 4])),
@@ -736,7 +832,10 @@ test(
     const sources = await Promise.all(
       earlier.archives.map(({ path }) => fingerprintZip(path))
     );
-    const start = async (name: string, pending: boolean) => {
+    const start = async (
+      name: string,
+      mode: 'pending' | 'fresh' | 'partial'
+    ) => {
       const output = join(root, name);
       await mkdir(output);
       await withCheckpoint(output, (db) =>
@@ -747,7 +846,8 @@ test(
           async (archive, { whole }) => {
             assert.equal(whole, false);
             putMeta(db, 'binding', earlier);
-            if (pending) return putMeta(db, 'pendingHarvestPlan', true);
+            if (mode === 'pending')
+              return putMeta(db, 'pendingHarvestPlan', true);
             await buildPlan(
               db,
               archive,
@@ -758,6 +858,18 @@ test(
               undefined,
               await buildSourceUnion(archive)
             );
+            if (mode === 'partial') {
+              const partialClient = {
+                target,
+                mutate: async (mutations: Mutation[]) =>
+                  mutations.map(({ id }) => ({ id, status: 200 })),
+              } as unknown as Parameters<typeof applyPlan>[1];
+              // Actually apply one operation in the legacy namespace, not just a fabricated marker.
+              assert.equal(
+                await applyPlan(db, partialClient, archive, 1, () => false, 1),
+                1
+              );
+            }
           },
           undefined,
           true
@@ -765,13 +877,118 @@ test(
       );
       return configure(name, { zips });
     };
-    const applied = await cli(['apply', await start('before', false)]);
+    const fresh = await start('unapplied', 'fresh');
+    await assert.rejects(
+      cli(['apply', fresh]),
+      /unapplied checkpoint.*new empty output directory/
+    );
+    assert.equal(await readFile(log, 'utf8'), '');
+    const held = JSON.parse(
+      await readFile(
+        join(root, 'unapplied', 'migration-report.apply.json'),
+        'utf8'
+      )
+    );
+    assert.equal(held.status, 'incomplete');
+    assert(held.differenceCounts['export-legacy-separated']);
+    const before = await start('before', 'partial');
+    let original: unknown;
+    await withCheckpoint(join(root, 'before'), async (db) => {
+      original = db.prepare('SELECT id,path FROM nodes ORDER BY id').all();
+    });
+    const applied = await cli(['apply', before]);
     assert.equal(applied.phase, 'applied');
+    assert.equal(applied.sourceComplete, false);
+    assert.equal(applied.legacySeparated, true);
     assert.match(applied.stderr, /reads the bundles of one export separately/);
+    await withCheckpoint(join(root, 'before'), async (db) => {
+      assert.deepEqual(
+        db.prepare('SELECT id,path FROM nodes ORDER BY id').all(),
+        original
+      );
+    });
+    assert.equal((await cli(['apply', before])).operations, 0);
+    const receipt = JSON.parse(
+      await readFile(
+        join(root, 'before', 'migration-report.apply.json'),
+        'utf8'
+      )
+    );
+    assert.equal(receipt.integrity.verified, false);
+    assert(receipt.differenceCounts['export-legacy-separated']);
+    assert.equal((await cli(['status', before])).legacySeparated, true);
     // Nothing has been written from an unfinished one, so it starts over.
     await assert.rejects(
-      cli(['plan', await start('unfinished', true), '--harvest']),
+      cli(['plan', await start('unfinished', 'pending'), '--harvest']),
       /new empty output directory/
     );
+    const unchecked = await start('unchecked', 'fresh');
+    assert.equal(
+      (await cli(['status', unchecked])).legacyLayoutUnchecked,
+      true
+    );
+  }
+);
+
+test('part preflight bounds ignored directory entries and shares its budget across ZIPs', async (t) => {
+  const { root, save } = await workspace(t);
+  const ignored = await save(
+    'ignored.zip',
+    zipped({ '.a': '', '.b': '', '.c': '' })
+  );
+  await assert.rejects(listedParts(ignored, { remaining: 2 }), /entry limit/);
+  const one = await save('one.zip', bundle([1]));
+  const two = await save('two.zip', bundle([2]));
+  const budget = { remaining: 1 };
+  assert.equal((await listedParts(one, budget))?.length, 1);
+  await assert.rejects(listedParts(two, budget), /entry limit/);
+  await assert.rejects(
+    withArchive(ignored, root, { ...limits, maxEntries: 2 }, async () => {}),
+    /entry or expanded-byte limit/
+  );
+});
+
+test(
+  'ordinary ZIP verification stays complete; intentionally missing parts stay incomplete',
+  { timeout: 120_000 },
+  async (t) => {
+    const { root, save, configure, cli, log } = await command(t);
+    const plain = await save(
+      'plain.zip',
+      zipped({ [`Plain ${PARENT}.html`]: page('Plain', '<p>ordinary</p>') })
+    );
+    const config = await configure('plain', { zip: plain });
+    await cli(['plan', config]);
+    await cli(['apply', config]);
+    assert.equal((await cli(['verify', config])).phase, 'verified');
+    const ordinary = JSON.parse(
+      await readFile(
+        join(root, 'plain', 'migration-report.verify.json'),
+        'utf8'
+      )
+    );
+    assert.equal(ordinary.integrity.verified, true);
+    assert.equal(ordinary.source.sourceComplete, undefined);
+    const later = await save('later.zip', bundle([3, 4]));
+    const subset = await configure('subset', {
+      zip: later,
+      allowMissingParts: true,
+    });
+    await cli(['plan', subset]);
+    const before = await readFile(log, 'utf8');
+    await configure('subset', { zip: later, allowMissingParts: false });
+    await assert.rejects(cli(['apply', subset]), /missing part 1-2/);
+    assert.equal(await readFile(log, 'utf8'), before);
+    await configure('subset', { zip: later, allowMissingParts: true });
+    await cli(['apply', subset]);
+    assert.equal((await cli(['verify', subset])).phase, 'incomplete');
+    const receipt = JSON.parse(
+      await readFile(
+        join(root, 'subset', 'migration-report.verify.json'),
+        'utf8'
+      )
+    );
+    assert(receipt.differenceCounts['export-parts-missing']);
+    assert.equal(receipt.integrity.sourceComplete, false);
   }
 );

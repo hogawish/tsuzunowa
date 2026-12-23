@@ -72,7 +72,10 @@ function namespaces(indexed: readonly Indexed[]) {
       );
     // The order of the parts, as in an export that was never divided.
     const first = ({ usage }: Indexed) =>
-      Math.min(...usage.parts.map(({ number }) => number));
+      usage.parts.reduce(
+        (minimum, { number }) => Math.min(minimum, number),
+        Infinity
+      );
     items.sort((a, b) => first(a) - first(b));
     const key = createHash('sha256')
       .update(
@@ -174,7 +177,10 @@ export async function withArchiveSet<T>(
       }
   await unchanged(sources);
   try {
-    return await run(files, { splitExports: splitExports(found), whole });
+    return await run(files, {
+      splitExports: splitExports(found, limits.maxEntries),
+      whole,
+    });
   } finally {
     await unchanged(sources);
   }
