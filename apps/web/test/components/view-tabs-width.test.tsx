@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
 import { DatabaseViewContext } from '@colanode/ui/contexts/database-view';
@@ -36,7 +36,7 @@ it('keeps every tab name on one line and sends the overflow through the row', ()
   expect(tab.className).toContain('whitespace-nowrap');
 });
 
-it('keeps read-only name search outside scrolling tabs, debounces IME and clears immediately', () => {
+it('keeps read-only name search outside scrolling tabs, debounces and clears immediately', () => {
   vi.useFakeTimers();
   try {
     const setKeyword = vi.fn();
@@ -58,11 +58,6 @@ it('keeps read-only name search outside scrolling tabs, debounces IME and clears
       input
     );
     setKeyword.mockClear();
-    fireEvent.compositionStart(input);
-    fireEvent.change(input, { target: { value: '企' } });
-    act(() => vi.advanceTimersByTime(500));
-    expect(setKeyword).not.toHaveBeenCalled();
-    fireEvent.compositionEnd(input);
     fireEvent.change(input, { target: { value: ' 企画 ' } });
     act(() => vi.advanceTimersByTime(249));
     expect(setKeyword).not.toHaveBeenCalled();
@@ -81,4 +76,91 @@ it('keeps read-only name search outside scrolling tabs, debounces IME and clears
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe('name search while a Japanese IME is converting', () => {
+  const setup = () => {
+    const setKeyword = vi.fn();
+    render(
+      <DatabaseViewContext.Provider
+        value={
+          { setKeyword } as unknown as React.ContextType<
+            typeof DatabaseViewContext
+          >
+        }
+      >
+        <ViewTabs />
+      </DatabaseViewContext.Provider>
+    );
+    const input = screen.getByRole('searchbox', {
+      name: 'Search records by name',
+    });
+    input.focus();
+    setKeyword.mockClear();
+    return { input, setKeyword };
+  };
+  const type = (input: HTMLElement, value: string) =>
+    fireEvent.change(input, { target: { value } });
+  const wait = (ms: number) => act(() => vi.advanceTimersByTime(ms));
+
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it('searches once the typing pauses, without Enter, and leaves the field alone', () => {
+    const { input, setKeyword } = setup();
+    fireEvent.compositionStart(input);
+    setKeyword.mockClear();
+    type(input, 'き');
+    wait(200);
+    type(input, 'きか');
+    wait(249);
+    expect(setKeyword).not.toHaveBeenCalled();
+    wait(1);
+    expect(setKeyword).toHaveBeenCalledExactlyOnceWith('きか');
+    expect(input).toHaveValue('きか');
+    expect(input).toHaveFocus();
+
+    type(input, '企画');
+    fireEvent.compositionEnd(input);
+    wait(250);
+    expect(setKeyword).toHaveBeenLastCalledWith('企画');
+  });
+
+  it('finds half-width names from unconverted letters, and searches what was confirmed as it is', () => {
+    const { input, setKeyword } = setup();
+    fireEvent.compositionStart(input);
+    type(input, 'ＡＢＣ－１');
+    wait(250);
+    expect(setKeyword).toHaveBeenLastCalledWith('ABC-1');
+    expect(input).toHaveValue('ＡＢＣ－１');
+
+    fireEvent.compositionEnd(input);
+    wait(250);
+    expect(setKeyword).toHaveBeenLastCalledWith('ＡＢＣ－１');
+  });
+
+  it('keeps the search when Escape cancels a conversion', () => {
+    const { input, setKeyword } = setup();
+    type(input, '企画');
+    wait(250);
+    fireEvent.compositionStart(input);
+    type(input, '企画しょ');
+    wait(250);
+    expect(setKeyword).toHaveBeenLastCalledWith('企画しょ');
+
+    // Chrome sends the key first, Safari ends the composition first.
+    fireEvent.keyDown(input, { key: 'Escape', isComposing: true });
+    expect(input).toHaveValue('企画しょ');
+    type(input, '企画');
+    fireEvent.compositionEnd(input);
+    fireEvent.keyDown(input, { key: 'Escape', keyCode: 229 });
+    wait(250);
+    expect(input).toHaveValue('企画');
+    expect(setKeyword).toHaveBeenLastCalledWith('企画');
+    expect(setKeyword).not.toHaveBeenCalledWith('');
+
+    fireEvent.keyDown(input, { key: 'Escape' });
+    expect(input).toHaveValue('');
+    expect(setKeyword).toHaveBeenLastCalledWith('');
+  });
 });

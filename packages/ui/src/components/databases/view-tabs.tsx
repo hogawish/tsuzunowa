@@ -64,6 +64,13 @@ export const ViewTabs = () => {
   );
 };
 
+// Letters typed with a Japanese IME stay full-width until they are converted,
+// and names are nearly always written with half-width ones.
+const halfWidth = (text: string) =>
+  text.replace(/[\uFF01-\uFF5E]/g, (letter) =>
+    String.fromCharCode(letter.charCodeAt(0) - 0xfee0)
+  );
+
 function QuickSearch({
   initial,
   apply,
@@ -74,9 +81,10 @@ function QuickSearch({
   const [value, setValue] = useState(initial);
   const [composing, setComposing] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  // Text still being converted is searched for as well. Only the term leaves
+  // this field: its value is what the IME wrote, so the conversion goes on.
   useEffect(() => {
-    if (composing) return;
-    const term = value.trim();
+    const term = (composing ? halfWidth(value) : value).trim();
     if (!term) {
       apply('');
       return;
@@ -107,11 +115,14 @@ function QuickSearch({
         onCompositionStart={() => setComposing(true)}
         onCompositionEnd={() => setComposing(false)}
         onKeyDown={(event) => {
+          // While converting, Escape belongs to the IME. Safari has already
+          // ended the composition by then and only the key code still tells.
           if (
             event.key === 'Escape' &&
             value &&
             !composing &&
-            !event.nativeEvent.isComposing
+            !event.nativeEvent.isComposing &&
+            event.keyCode !== 229
           ) {
             event.preventDefault();
             event.stopPropagation();
