@@ -23,6 +23,10 @@ import { BulletListNode } from '@colanode/ui/editor/extensions/bullet-list';
 import { Heading1Node } from '@colanode/ui/editor/extensions/heading1';
 import { IdExtension } from '@colanode/ui/editor/extensions/id';
 import { ListItemNode } from '@colanode/ui/editor/extensions/list-item';
+import { OrderedListNode } from '@colanode/ui/editor/extensions/ordered-list';
+import { TaskItemNode } from '@colanode/ui/editor/extensions/task-item';
+import { TaskListNode } from '@colanode/ui/editor/extensions/task-list';
+import { ToggleNode } from '@colanode/ui/editor/extensions/toggle';
 import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
 import { setBlockBackground } from '@colanode/ui/lib/block-formatting';
 import {
@@ -40,6 +44,10 @@ const create = (content: JSONContent | string, legacy = false) => {
       Paragraph,
       Text,
       Heading1Node,
+      ToggleNode,
+      TaskItemNode,
+      TaskListNode,
+      OrderedListNode,
       BulletListNode,
       ListItemNode,
       Node.create({
@@ -470,4 +478,136 @@ it('only toggles the innermost ordinary quote across a text selection, even in a
   expect(blocks.box?.parentId).toBe('outer');
   expect(blocks[blocks.a!.parentId]?.parentId).toBe('box');
   expect(blocks.a?.parentId).toBe(blocks.b?.parentId);
+});
+
+const quoteAtSlash = (editor: Editor) => {
+  const pos = editor.state.doc.textContent.indexOf('/quote');
+  expect(pos).toBeGreaterThanOrEqual(0);
+  let from = 0;
+  editor.state.doc.descendants((node, offset) => {
+    if (node.isText && node.text?.startsWith('/quote')) from = offset;
+  });
+  editor.commands.setTextSelection(from + 6);
+  const before = editor.state;
+  BlockquoteCommand.handler({
+    editor,
+    range: { from, to: from + 6 },
+    context: null,
+  });
+  return before;
+};
+it.each([false, true])(
+  'converts only the target list item to a quote (container %s)',
+  (inside) => {
+    const list = {
+      type: 'bulletList',
+      attrs: { id: 'list' },
+      content: ['a', 'b', 'c'].map((id) => ({
+        type: 'listItem',
+        attrs: { id: 'item-' + id },
+        content: [line(id, id === 'b' ? '/quoteB' : id)],
+      })),
+    };
+    const editor = create({
+      type: 'doc',
+      content: inside
+        ? [
+            {
+              type: 'blockquote',
+              attrs: { id: 'box', container: true },
+              content: [list],
+            },
+          ]
+        : [list],
+    });
+    quoteAtSlash(editor);
+    const parent = inside ? editor.state.doc.firstChild! : editor.state.doc;
+    expect(parent.children.map((n) => n.type.name)).toEqual([
+      'bulletList',
+      'blockquote',
+      'bulletList',
+    ]);
+    expect(parent.child(1).firstChild?.attrs.id).toBe('b');
+    expect(parent.textContent).toBe('aBc');
+    expect(store(editor).a?.parentId).toBe('item-a');
+    expect(store(editor).c?.parentId).toBe('item-c');
+    if (inside) expect(parent.attrs.id).toBe('box');
+    editor.commands.undo();
+    expect(editor.state.doc.textContent).toBe('a/quoteBc');
+  }
+);
+it('leaves the slash, selection, summary and body intact where a quote is invalid', () => {
+  const editor = create({
+    type: 'doc',
+    content: [
+      {
+        type: 'toggle',
+        attrs: { id: 'toggle' },
+        content: [line('a', '/quoteTitle'), line('b', 'Body')],
+      },
+    ],
+  });
+  const before = quoteAtSlash(editor);
+  expect(editor.state.doc.eq(before.doc)).toBe(true);
+  expect(editor.state.selection.eq(before.selection)).toBe(true);
+});
+
+it.each(['bulletList', 'orderedList', 'taskList'])(
+  'converts the sole %s item without dropping its paragraph ID',
+  (type) => {
+    const editor = create({
+      type: 'doc',
+      content: [
+        {
+          type,
+          attrs: { id: 'list' },
+          content: [
+            {
+              type: type === 'taskList' ? 'taskItem' : 'listItem',
+              attrs: { id: 'li' },
+              content: [line('a', '/quoteKeep')],
+            },
+          ],
+        },
+      ],
+    });
+    quoteAtSlash(editor);
+    expect(editor.state.doc.firstChild?.type.name).toBe('blockquote');
+    expect(editor.state.doc.firstChild?.firstChild?.attrs.id).toBe('a');
+    expect(editor.state.doc.textContent).toBe('Keep');
+  }
+);
+it('quotes the body of a toggle without lifting its summary and rejects stale input', () => {
+  const editor = create({
+    type: 'doc',
+    content: [
+      {
+        type: 'toggle',
+        attrs: { id: 't' },
+        content: [line('a', 'Summary'), line('b', '/quoteBody')],
+      },
+    ],
+  });
+  quoteAtSlash(editor);
+  expect(store(editor).a?.parentId).toBe('t');
+  expect(editor.state.doc.firstChild?.lastChild?.type.name).toBe('blockquote');
+  const before = editor.state;
+  BlockquoteCommand.handler({
+    editor,
+    range: { from: 2, to: 8 },
+    context: null,
+  });
+  expect(editor.state.doc.eq(before.doc)).toBe(true);
+  expect(editor.state.selection.eq(before.selection)).toBe(true);
+});
+it('preserves plain paragraph content and ID through slash quote and unquote', () => {
+  const editor = create({ type: 'doc', content: [line('a', '/quoteKeep')] });
+  quoteAtSlash(editor);
+  expect(editor.state.doc.firstChild?.type.name).toBe('blockquote');
+  expect(editor.state.doc.firstChild?.firstChild?.attrs.id).toBe('a');
+  editor.commands.insertContent('/quote');
+  quoteAtSlash(editor);
+  expect(editor.state.doc.firstChild?.type.name).toBe('paragraph');
+  expect(editor.state.doc.firstChild?.attrs.id).toBe('a');
+  expect(editor.state.doc.textContent).toBe('Keep');
 });
