@@ -407,6 +407,7 @@ test('linked inline code keeps safe external and resolved internal references wh
     for (const label of ['Unsafe', 'Signed', 'SignedRelative']) assert.deepEqual(runs.find(run => run.text === label).marks, [{ type: 'code' }]);
     assert(!JSON.stringify(content).includes('private-fixture'));
     assert(!(await readFile(join(output, 'pages', root + '.json'), 'utf8')).includes('private-fixture'));
+    assert(!(await readFile(join(output, 'migration-report.verify.json'), 'utf8')).includes('private-fixture'));
     assert(!JSON.stringify(content).includes('javascript:'));
   }
 });
