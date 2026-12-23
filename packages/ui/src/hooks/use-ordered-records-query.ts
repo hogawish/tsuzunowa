@@ -10,6 +10,20 @@ import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 const NO_IDS: readonly string[] = [];
 
 /**
+ * The part of a saved order a narrowed view can show. Every saved ID takes a
+ * slot of the page, so a few chosen rows far down a long order would otherwise
+ * leave the first pages empty.
+ */
+export const orderWithin = (
+  order: readonly string[],
+  recordIds: readonly string[] | undefined
+) => {
+  if (!recordIds) return order;
+  const chosen = new Set(recordIds);
+  return order.filter((id) => chosen.has(id));
+};
+
+/**
  * Read a saved-order prefix by ID, independently of the property's sort order.
  * Only after that prefix is exhausted do unsaved records fill the remaining
  * page budget. A filtered or removed saved ID still consumes a prefix slot;

@@ -116,3 +116,55 @@ it('dispatches rapid choices immediately across accounts and restores persisted 
     vi.unstubAllGlobals();
   }
 });
+
+it('applies a theme choice before the worker answers and restores the old one if the save fails', async () => {
+  vi.mocked(toast.error).mockClear();
+  const pending: Array<(ok: boolean) => void> = [];
+  const executeMutation = vi.fn(async (_input: { type: string }) => {
+    const ok = await new Promise<boolean>((resolve) => pending.push(resolve));
+    return { success: true, output: { success: ok } };
+  });
+  vi.stubGlobal('eventBus', { subscribe: () => 'sub', unsubscribe: vi.fn() });
+  vi.stubGlobal('colanode', {
+    executeQuery: async () => [
+      {
+        namespace: 'a',
+        key: 'theme.appearance',
+        value: '"classic"',
+        createdAt: '2026-01-01',
+        updatedAt: null,
+      },
+    ],
+    executeMutation,
+  });
+  const collection = createMetadataCollection();
+  const id = 'a.theme.appearance';
+  try {
+    await collection.preload();
+    const updated = collection.update(id, (row) => {
+      row.value = '"tsuzunowa"';
+    }).isPersisted.promise;
+    expect(collection.get(id)?.value).toBe('"tsuzunowa"');
+    pending[0]!(false);
+    await expect(updated).rejects.toThrow('Could not save theme.');
+    expect(collection.get(id)?.value).toBe('"classic"');
+
+    const deleted = collection.delete(id).isPersisted.promise;
+    expect(collection.has(id)).toBe(false);
+    pending[1]!(false);
+    await expect(deleted).rejects.toThrow('Could not save theme.');
+    expect(collection.get(id)?.value).toBe('"classic"');
+
+    expect(executeMutation.mock.calls.map(([input]) => input.type)).toEqual([
+      'metadata.update',
+      'metadata.delete',
+    ]);
+    expect(vi.mocked(toast.error).mock.calls).toEqual([
+      ['Could not save theme.'],
+      ['Could not save theme.'],
+    ]);
+  } finally {
+    await collection.cleanup();
+    vi.unstubAllGlobals();
+  }
+});

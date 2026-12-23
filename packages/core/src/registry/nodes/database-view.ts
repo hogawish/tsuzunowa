@@ -86,7 +86,8 @@ export const databaseViewAttributesSchema = z.object({
   groupBy: z.string().nullable().optional(),
   manualSort: z.boolean().optional(),
   manualRowOrder: z.array(z.string()).readonly().optional(),
-  // Imported views can show an exact selection of source records.
+  // The exact rows the view shows, picked by a person or kept by an import.
+  // Any view can have it, so it says nothing about where the view came from.
   recordIds: z.array(z.string()).readonly().optional(),
   // Whether that selection narrows the view. Only an explicit false turns it
   // off, and the selection itself is kept so it can be turned on again.

@@ -14,7 +14,10 @@ import { useBoardView } from '@colanode/ui/contexts/board-view';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { useOrderedRecordsQuery } from '@colanode/ui/hooks/use-ordered-records-query';
+import {
+  orderWithin,
+  useOrderedRecordsQuery,
+} from '@colanode/ui/hooks/use-ordered-records-query';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
 
@@ -52,7 +55,11 @@ const PagedBoardColumn = ({
   const boardView = useBoardView();
   const [shown, setShown] = useState(rowsPerPage);
   const key = boardColumnOrderKey(boardView.field.id, boardView.columnValue);
-  const order = view.boardCardOrder?.[key];
+  const saved = view.boardCardOrder?.[key];
+  const order = useMemo(
+    () => saved && orderWithin(saved, view.recordIds),
+    [saved, view.recordIds]
+  );
   // Keep the current page budget when a first drag creates a saved order.
   const loadMore = () =>
     setShown((count) => Math.max(count, shown + rowsPerPage));
