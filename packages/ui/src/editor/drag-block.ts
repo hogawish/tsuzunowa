@@ -76,6 +76,7 @@ export const startBlockDrag = (
   // A block that is moved is drawn again, so the element the drag came from can
   // be gone by the end of it. Listen where the end is always heard.
   const events = new AbortController();
+  let release = selected;
   const end = () => {
     if (events.signal.aborted) return;
     events.abort();
@@ -89,9 +90,8 @@ export const startBlockDrag = (
         const { doc, tr } = view.state;
         const caret = Selection.findFrom(doc.resolve(0), 1, true);
         if (
-          view.state.selection instanceof NodeSelection &&
-          selected instanceof NodeSelection &&
-          view.state.selection.node.eq(selected.node)
+          view.state.selection === release &&
+          release instanceof NodeSelection
         ) {
           if (caret) view.dispatch(tr.setSelection(caret));
           view.dom.blur();
@@ -121,6 +121,25 @@ export const startBlockDrag = (
       ) {
         event.preventDefault();
         event.stopPropagation();
+      } else if (sameEditor) {
+        // Capture the exact selection left by the editor's drop handler.
+        // A moved block may now have different indentation. Any subsequent
+        // selection belongs to the user and must survive deferred cleanup.
+        const dom = view.dom;
+        const remember = (drop: Event) => {
+          if (drop !== event || view.isDestroyed || view.state.doc === original)
+            return;
+          const next = view.state.selection;
+          if (
+            next instanceof NodeSelection &&
+            selected instanceof NodeSelection &&
+            next.node.type === selected.node.type &&
+            next.node.attrs.id === selected.node.attrs.id
+          )
+            release = next;
+        };
+        dom.addEventListener('drop', remember, { once: true });
+        setTimeout(() => dom.removeEventListener('drop', remember));
       }
       end();
     },

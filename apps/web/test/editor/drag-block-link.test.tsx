@@ -287,6 +287,22 @@ describe('dragging a block by its link', () => {
       other.destroy();
     }
   });
+  it('releases the moved page after changing its indent before the next keystroke', async () => {
+    const { editor, move, link, read } = await open([
+      text('parent'),
+      block('page-a'),
+      text('other'),
+      text('child', { indent: 1 }),
+    ]);
+    await move(link('page-a'), 'other');
+    expect(read()).toBe('parent other page-a child');
+    expect(editor.state.doc.child(2).attrs.indent).toBe(1);
+    expect(editor.state.selection.empty).toBe(true);
+    act(() => {
+      editor.view.dispatch(editor.state.tr.insertText('x'));
+    });
+    expect(read()).toContain('page-a');
+  });
   it('moves the page and not text that was selected before', async () => {
     const { editor, move, link, read } = await open([
       text('one'),
