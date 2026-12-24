@@ -1,6 +1,27 @@
+import { getSchema } from '@tiptap/core';
 import { strToU8, zipSync } from 'fflate';
 import { expect, it } from 'vitest';
 
+import { buildEditorContent, mapContentsToBlocks } from '@colanode/client/lib';
+import { richTextContentSchema } from '@colanode/core';
+import { encodeState, YDoc } from '@colanode/crdt';
+import {
+  DocumentNode,
+  TextNode,
+  ParagraphNode,
+  BlockquoteNode,
+  TaskListNode,
+  TaskItemNode,
+  CodeBlockNode,
+  TableNode,
+  TableRowNode,
+  TableHeaderNode,
+  TableCellNode,
+  FileNode,
+  ColorMark,
+  HighlightMark,
+  IdExtension,
+} from '@colanode/ui/editor/extensions';
 import { previewNotionZip } from '@colanode/ui/lib/notion-import';
 
 const archive = (files: Record<string, string>) =>
@@ -16,6 +37,80 @@ const row = (state: string, body: string) =>
   '<div class="page-body"><p>' +
   body +
   '</p></div>';
+
+it('integrates properties, TOC, aside colors and task/code structure without duplicating values', () => {
+  const path = 'Lost ' + 'a'.repeat(32) + '.html';
+  const source = row('Waiting', 'Body sentinel')
+    .replace(
+      '</table>',
+      '<tr class="property-row property-row-file"><th>Files</th><td><span><a href="files/property.txt">property.txt</a></span></td></tr></table>'
+    )
+    .replace(
+      '<p>Body sentinel</p>',
+      '<aside class="callout block-color-blue_background" data-notion-callout><div><span class="icon" data-emoji="💡"></span></div><div><ul class="block-color-teal_background"><li><input type="checkbox" checked/><span><mark class="highlight-red">Task sentinel</mark></span><div><pre class="block-color-yellow_background"><code class="language-python">print(1)</code></pre></div></li></ul><p>Body sentinel</p></div></aside>'
+    );
+  const plan = previewNotionZip(
+    archive({
+      [path]: '<nav class="table_of_contents">Contents</nav>' + source,
+      'files/property.txt': 'Property attachment sentinel',
+    })
+  );
+  const item = plan.items.find((item) => item.path === path)!;
+  expect(item.kind).toBe('page');
+  expect(item.body.filter((node) => node.type === 'table')).toHaveLength(1);
+  expect(JSON.stringify(item.body).match(/Waiting/g)).toHaveLength(1);
+  expect(plan.attachments.map((file) => file.path)).toEqual([
+    'files/property.txt',
+  ]);
+  expect(
+    plan.warnings.some((message) => message.includes('table of contents'))
+  ).toBe(true);
+  expect(
+    plan.warnings.some((message) => message.includes('property values'))
+  ).toBe(true);
+  const schema = getSchema([
+    DocumentNode,
+    TextNode,
+    ParagraphNode,
+    BlockquoteNode,
+    TaskListNode,
+    TaskItemNode,
+    CodeBlockNode,
+    TableNode,
+    TableRowNode,
+    TableHeaderNode,
+    TableCellNode,
+    FileNode,
+    ColorMark,
+    HighlightMark,
+    IdExtension,
+  ]);
+  const doc = new YDoc();
+  doc.update(richTextContentSchema, {
+    type: 'rich_text',
+    blocks: mapContentsToBlocks('page', item.body, new Map()),
+  });
+  const loaded = buildEditorContent(
+    'page',
+    new YDoc(encodeState(doc.getState())).getObject()
+  );
+  const node = schema.nodeFromJSON(loaded);
+  expect(() => node.check()).not.toThrow();
+  const nodes: (typeof loaded)[] = [];
+  node.descendants((child) => {
+    nodes.push(child.toJSON());
+  });
+  expect(nodes.find((node) => node.type === 'taskItem')?.attrs).toMatchObject({
+    checked: true,
+    blockBackground: 'green',
+  });
+  expect(nodes.find((node) => node.type === 'codeBlock')?.attrs).toMatchObject({
+    language: 'python',
+    blockBackground: 'yellow',
+  });
+  expect(JSON.stringify(loaded)).toContain('Body sentinel');
+  expect(nodes.filter((node) => node.type === 'file')).toHaveLength(1);
+});
 
 it('keeps the values of a row page that no database claims', () => {
   const lost = 'Lost/Solaris ' + 'c'.repeat(32) + '.html';
@@ -52,4 +147,36 @@ it('keeps the values of a row page that no database claims', () => {
   expect(plan.warnings.join()).toContain(
     'Kept the property values of 1 database row '
   );
+});
+
+it('does not assign an independent page to a foreign row with the same title', () => {
+  const database = 'Books ' + 'b'.repeat(32);
+  const known = database + '/Twin ' + 'c'.repeat(32) + '.html';
+  const lost = 'Lost/Twin ' + 'd'.repeat(32) + '.html';
+  const files = {
+    [database + '.csv']: 'Name,State\nTwin,Read',
+    [known]: row('Read', 'Known body sentinel'),
+    [lost]: row('Waiting', 'Independent body sentinel'),
+  };
+  for (const entries of [
+    Object.entries(files),
+    Object.entries(files).reverse(),
+  ]) {
+    const plan = previewNotionZip(archive(Object.fromEntries(entries)));
+    const knownItem = plan.items.find((item) => item.path === known)!;
+    const lostItem = plan.items.find((item) => item.path === lost)!;
+    expect(knownItem.kind).toBe('record');
+    expect(knownItem.parent).toBe(database + '.csv');
+    expect(lostItem.kind).toBe('page');
+    expect(lostItem.body.filter((node) => node.type === 'table')).toHaveLength(
+      1
+    );
+    expect(JSON.stringify(lostItem.body)).toContain('Waiting');
+    expect(JSON.stringify(lostItem.body)).toContain(
+      'Independent body sentinel'
+    );
+    expect(JSON.stringify(knownItem.body)).not.toContain(
+      'Independent body sentinel'
+    );
+  }
 });

@@ -960,6 +960,13 @@ and add a warning with the number of pages. Empty properties are left out.
 A page that becomes a record gets no such table, so a new plan that finds
 its database shows each value once.
 
+A saved checkpoint keeps its original body; reapplying it does not add another
+property table. The separate, explicit row-body repair copies the preserved
+page body as shown in its preview, including this table. It does not infer that
+a table is disposable or convert it back into record fields. Check those values
+against the destination fields before approving the repair. Repeating the same
+repair uses its existing copy IDs; editing a previous copy blocks replacement.
+
 An embedded table becomes a database of its own when its row pages belong to
 it and no other database holds the same rows. Sharing a name or columns with
 another database is not enough to treat it as a view of that database.
