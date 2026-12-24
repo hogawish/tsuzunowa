@@ -12,7 +12,10 @@ import type {
   SharedDatabase,
   SharedPage,
 } from '@colanode/client/mutations/nodes/page-share';
-import type { PageExportSnapshot } from '@colanode/core';
+import type {
+  PageExportSnapshot,
+  PageShareFolderPreview,
+} from '@colanode/core';
 
 export class PageShareMutationHandler
   extends WorkspaceMutationHandlerBase
@@ -40,6 +43,16 @@ export class PageShareMutationHandler
       }
       const path = `${base}/${encodeURIComponent(input.pageId)}`;
       switch (input.action) {
+        case 'preview-folder-descendants':
+          return {
+            action: input.action,
+            preview: await client
+              .post(`${path}/folder-descendants/preview`, {
+                json: { subject: input.subject },
+                retry: 0,
+              })
+              .json<PageShareFolderPreview>(),
+          };
         case 'transfer-notion':
           return {
             action: 'transfer-notion',
@@ -105,6 +118,8 @@ export class PageShareMutationHandler
               viewerId: input.viewerId,
               enabled: input.enabled,
               role: input.role,
+              includeFolderDescendants: input.includeFolderDescendants,
+              previewToken: input.previewToken,
             },
           });
           return { action: 'set' };
