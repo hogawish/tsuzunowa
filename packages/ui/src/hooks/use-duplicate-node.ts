@@ -2,64 +2,17 @@ import { useRouter } from '@tanstack/react-router';
 import { useCallback } from 'react';
 import { toast } from 'sonner';
 
-import type { NodeDuplicateReport } from '@colanode/client/mutations';
 import type { LocalPageNode, LocalRecordNode } from '@colanode/client/types';
 import { generateId, IdType } from '@colanode/core';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { describeCopies, requestCopy } from '@colanode/ui/lib/duplicate-node';
 
 const NODE_ROUTE = '/workspace/$userId/$nodeId';
 const MODAL_ROUTE = '/workspace/$userId/$nodeId/modal/$modalNodeId';
-const NAMES_SHOWN = 3;
 
 // Every menu that can copy a node looks here, so asking twice, from one menu
 // or from two, makes one copy.
 const running = new Set<string>();
-
-const describe = (report: NodeDuplicateReport): string[] => {
-  const notes: string[] = [];
-  const { missingFiles, skippedChildren, sharesDatabases, databasesInSource } =
-    report;
-  if (missingFiles.length > 0) {
-    const names = missingFiles.slice(0, NAMES_SHOWN).join(', ');
-    const more = missingFiles.length - NAMES_SHOWN;
-    notes.push(
-      `Attachments not copied: ${names}${more > 0 ? ` and ${more} more` : ''}.`
-    );
-  }
-  if (skippedChildren > 0) {
-    notes.push(
-      skippedChildren === 1
-        ? '1 subpage was not copied.'
-        : `${skippedChildren} subpages were not copied.`
-    );
-  }
-  if (sharesDatabases) {
-    notes.push('Databases in the copy show the same rows as the original.');
-  }
-  if (databasesInSource) {
-    notes.push('Deleting the original also deletes the databases in it.');
-  }
-  return notes;
-};
-
-const requestCopy = async (
-  userId: string,
-  node: LocalPageNode | LocalRecordNode
-): Promise<NodeDuplicateReport> => {
-  const duplicateId = generateId(
-    node.type === 'page' ? IdType.Page : IdType.Record
-  );
-  for (;;) {
-    const result = await window.colanode.executeMutation({
-      type: 'node.duplicate',
-      userId,
-      nodeId: node.id,
-      duplicateId,
-    });
-    if (!result.success) throw new Error(result.error.message);
-    if (result.output.status === 'done') return result.output;
-  }
-};
 
 export const useDuplicateNode = () => {
   const router = useRouter();
@@ -93,9 +46,15 @@ export const useDuplicateNode = () => {
 
       const toastId = toast.loading('Duplicating…');
       try {
-        const report = await requestCopy(userId, node);
+        const report = await requestCopy({
+          userId,
+          nodeId: node.id,
+          duplicateId: generateId(
+            node.type === 'page' ? IdType.Page : IdType.Record
+          ),
+        });
         onCreated?.(report.nodeId);
-        const notes = describe(report);
+        const notes = describeCopies([report]);
         // Someone who went on to another page meanwhile is not pulled away.
         const stayed = router.state.location.pathname === startedAt;
         const show =

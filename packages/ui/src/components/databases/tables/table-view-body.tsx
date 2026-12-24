@@ -21,6 +21,7 @@ import {
 } from '@colanode/ui/hooks/use-ordered-records-query';
 import { useRecordsAhead } from '@colanode/ui/hooks/use-records-ahead';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
+import { useRowClipboard } from '@colanode/ui/hooks/use-row-clipboard';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
 import { cn } from '@colanode/ui/lib/utils';
 
@@ -266,6 +267,7 @@ const SelectableTableBody = ({
   const awaitingFirst =
     !database.shared && initialComplete === false && rootCaughtUp !== true;
   const visibleTable = useRecordsAhead(awaitingFirst, rowsPerPage);
+  const table = useRef<HTMLDivElement>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [request, setRequest] = useState<{
     action: 'edit' | 'delete';
@@ -321,6 +323,7 @@ const SelectableTableBody = ({
   ]);
   const selectedRecords = records.filter((record) => selected.has(record.id));
   const selectedIds = selectedRecords.map((record) => record.id);
+  useRowClipboard(table, selectedRecords);
   const toggle = (record: LocalRecordNode, shift = false) => {
     const start = records.findIndex((item) => item.id === anchor.current);
     const end = records.findIndex((item) => item.id === record.id);
@@ -391,7 +394,7 @@ const SelectableTableBody = ({
             rows have to keep that width rather than be squeezed into it: a
             cell carries a width of its own, but as a flex item it gives that
             width up the moment the row is told to fit the page. */}
-        <div className="w-max min-w-full">
+        <div ref={table} className="w-max min-w-full">
           <TableViewHeader
             showDragHandle={!!onReorder}
             selection={

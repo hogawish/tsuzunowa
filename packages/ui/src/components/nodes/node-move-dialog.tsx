@@ -16,7 +16,7 @@ import {
 } from '@colanode/ui/components/ui/dialog';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
-const reasons: Record<string, string> = {
+export const nodeMoveReasons: Record<string, string> = {
   'inconsistent-ancestry':
     'The page hierarchy needs to be repaired before moving this item.',
   'different-space': 'Choose a destination in the same Space.',
@@ -107,7 +107,7 @@ export const NodeMoveDialog = ({
         setPreview(result);
       } else {
         setError(
-          reasons[String(result.details.reason)] ??
+          nodeMoveReasons[String(result.details.reason)] ??
             'This destination is unavailable.'
         );
       }

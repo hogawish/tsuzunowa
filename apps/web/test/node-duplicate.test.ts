@@ -83,6 +83,8 @@ const setup = async (role: NodeRole = 'editor') => {
   const remoteFiles = new Map<string, Uint8Array | Error>();
   const bytes = new Map<string, Uint8Array>();
   const server = { isAvailable: true };
+  // Whether this device has received every node of the space.
+  const synced = { all: true };
 
   const get = vi.fn((url: string) => {
     const [, kind, id, part] = /\/(bodies|files)\/([^/]+)(?:\/(\w+))?$/.exec(
@@ -144,7 +146,16 @@ const setup = async (role: NodeRole = 'editor') => {
       token: 'token',
       server,
       client: { get, post },
-      app: { fs, path: new WebPathService(), jobs: { addJob } },
+      app: {
+        fs,
+        path: new WebPathService(),
+        jobs: { addJob },
+        metadata: {
+          get: async (namespace: string) => ({
+            value: String(namespace === 'sync.root.initial' && synced.all),
+          }),
+        },
+      },
     },
     collaborations: { getGroupRoles: () => ({}) },
     canReadCachedNode: async () => true,
@@ -285,6 +296,7 @@ const setup = async (role: NodeRole = 'editor') => {
     remoteFiles,
     saveBody,
     server,
+    synced,
     workspace,
   };
 };
@@ -730,19 +742,31 @@ it('does not warn about a database that lives elsewhere', async () => {
   });
 });
 
-it('reports subpages it leaves out and keeps links to them', async () => {
+const link = (href: string) => ({
+  type: 'text',
+  text: 'link',
+  marks: [{ type: 'link', attrs: { href } }],
+});
+const addFolder = async (
+  env: Awaited<ReturnType<typeof setup>>,
+  parentId: string
+) => {
+  const id = generateId(IdType.Folder);
+  await env.insert(id, { type: 'folder', name: 'References', parentId });
+  return id;
+};
+
+it('copies the pages and folders under a page with it', async () => {
   const env = await setup();
   const page = await addPage(env);
   const child = await addPage(env, { parentId: page, name: 'Subpage' });
-  await addPage(env, { parentId: page, name: 'Another' });
+  const folder = await addFolder(env, child);
+  const still = await env.addFile(folder, 'still.png');
+  env.remoteFiles.set(still, new Uint8Array([1, 2]));
+  const grandchild = await addPage(env, { parentId: folder, name: 'Deep' });
   const target = block(page, 'a0', { content: text('Target') });
-  const link = (href: string) => ({
-    type: 'text',
-    text: 'link',
-    marks: [{ type: 'link', attrs: { href } }],
-  });
-  const own = `https://app.example/${WORKSPACE}/${page}`;
-  const other = `https://app.example/${WORKSPACE}/${child}#block=${target.id}`;
+  const inChild = block(child, 'a0', { content: text('In the subpage') });
+  const url = (id: string) => `https://app.example/${WORKSPACE}/${id}`;
   env.saveBody(
     page,
     content(
@@ -750,28 +774,269 @@ it('reports subpages it leaves out and keeps links to them', async () => {
       block(page, 'a1', { id: child, type: 'page' }),
       block(page, 'a2', {
         content: [
-          link(`${own}#block=${target.id}`),
-          link(own),
-          link(other),
-          link(`${own}wc`),
+          link(`${url(page)}#block=${target.id}`),
+          link(`${url(child)}#block=${inChild.id}`),
+          link(url(grandchild)),
+          link(url(DATABASE)),
         ],
       })
     )
   );
+  env.saveBody(
+    child,
+    content(inChild, block(child, 'a1', { content: [link(url(page))] }))
+  );
 
   const report = await env.duplicate(page);
-  expect(report.skippedChildren).toBe(2);
+  expect(report).toMatchObject({
+    copiedChildren: 3,
+    skippedChildren: 0,
+    childrenUnknown: false,
+    missingFiles: [],
+  });
 
+  const under = async (id: string) => {
+    const rows = await env.database
+      .selectFrom('nodes')
+      .select('id')
+      .where('parent_id', '=', id)
+      .execute();
+    return Promise.all(rows.map((row) => env.node(row.id)));
+  };
+  // Only the page that was asked for says that it is a copy.
+  const [newChild] = await under(report.nodeId);
+  expect(newChild!.attributes).toEqual({
+    type: 'page',
+    name: 'Subpage',
+    avatar: 'icon-1',
+    parentId: report.nodeId,
+  });
+  const [newFolder] = await under(newChild!.id);
+  expect(newFolder!.attributes.name).toBe('References');
+  const inFolder = await under(newFolder!.id);
+  const newGrandchild = inFolder.find(
+    (node) => node.attributes.name === 'Deep'
+  )!;
+  const newStill = inFolder.find((node) => node.type === 'file')!;
+  expect(newStill.id).not.toBe(still);
+  expect(env.bytes.size).toBe(1);
+
+  // Links among the copied pages lead to the copies.
   const [first, reference, links] = ordered(await env.body(report.nodeId));
-  expect(reference).toMatchObject({ id: child, type: 'page' });
-  const copy = `https://app.example/${WORKSPACE}/${report.nodeId}`;
-  expect(links!.content!.map((leaf) => leaf.marks![0]!.attrs!.href)).toEqual([
-    `${copy}#block=${first!.id}`,
-    copy,
-    other,
-    `${own}wc`,
+  const childBlocks = ordered(await env.body(newChild!.id));
+  expect(reference).toMatchObject({ id: newChild!.id, type: 'page' });
+  const hrefs = (item: Block) =>
+    item.content!.map((leaf) => leaf.marks![0]!.attrs!.href);
+  expect(hrefs(links!)).toEqual([
+    `${url(report.nodeId)}#block=${first!.id}`,
+    `${url(newChild!.id)}#block=${childBlocks[0]!.id}`,
+    url(newGrandchild.id),
+    url(DATABASE),
   ]);
-  expect(await env.count()).toBe(5);
+  expect(hrefs(childBlocks[1]!)).toEqual([url(report.nodeId)]);
+
+  // The server is told of a parent before what is in it.
+  const queue = await env.queued();
+  const created = queue
+    .filter((row) => row.type === 'node.create')
+    .map((row) => row.data.nodeId);
+  expect(created).toEqual([
+    report.nodeId,
+    newChild!.id,
+    newFolder!.id,
+    newGrandchild.id,
+    newStill.id,
+  ]);
+  expect(queue.slice(created.length).map((row) => row.type)).toEqual([
+    'document.update',
+    'document.update',
+  ]);
+});
+
+it('copies the page alone when a page under it cannot be read', async () => {
+  const env = await setup();
+  const page = await addPage(env);
+  const file = await env.addFile(page, 'still.png');
+  env.remoteFiles.set(file, new Uint8Array([1]));
+  const child = await addPage(env, { parentId: page, name: 'Subpage' });
+  env.saveBody(
+    page,
+    content(
+      block(page, 'a0', { id: file, type: 'file' }),
+      block(page, 'a1', { id: child, type: 'page' })
+    )
+  );
+  const answer = env.get.getMockImplementation()!;
+  env.get.mockImplementation((url) =>
+    url.includes(child)
+      ? { json: () => Promise.reject(httpError(500)) as never }
+      : answer(url)
+  );
+  const before = await env.count();
+
+  const report = await env.duplicate(page);
+  expect(report).toMatchObject({ copiedChildren: 0, skippedChildren: 1 });
+  // The page and its file, and nothing left over from the first attempt.
+  expect(await env.count()).toBe(before + 2);
+  expect(env.bytes.size).toBe(1);
+  // The link in the copy leads to the original subpage.
+  expect(ordered(await env.body(report.nodeId))[1]!.id).toBe(child);
+});
+
+it('leaves subpages out while the workspace is still arriving', async () => {
+  const env = await setup();
+  const page = await addPage(env);
+  await addPage(env, { parentId: page, name: 'Subpage' });
+  env.synced.all = false;
+  expect(await env.duplicate(page)).toMatchObject({
+    copiedChildren: 0,
+    skippedChildren: 1,
+    childrenUnknown: true,
+  });
+});
+
+it('leaves subpages out when there are too many to copy in one piece', async () => {
+  const env = await setup();
+  const page = await addPage(env);
+  for (let index = 0; index < 201; index++)
+    await addPage(env, { parentId: page, name: `Subpage ${index}` });
+  const before = await env.count();
+  expect(await env.duplicate(page)).toMatchObject({
+    copiedChildren: 0,
+    skippedChildren: 201,
+  });
+  expect(await env.count()).toBe(before + 1);
+});
+
+it('copies a page into the page it is pasted in, itself included', async () => {
+  const env = await setup();
+  const page = await addPage(env);
+  const other = await addPage(env, { name: 'Other' });
+  await addPage(env, { parentId: page, name: 'Subpage' });
+
+  const id = generateId(IdType.Page);
+  await env.duplicates.duplicate(page, id, other);
+  // Nothing else is called that here, so the name stays as it is.
+  expect((await env.node(id)).attributes).toMatchObject({
+    name: 'Shot list',
+    parentId: other,
+  });
+
+  const inside = await env.duplicates.duplicate(
+    page,
+    generateId(IdType.Page),
+    page
+  );
+  expect(inside).toMatchObject({ status: 'done', copiedChildren: 1 });
+});
+
+it('checks the place a paste names', async () => {
+  const env = await setup();
+  const readOnly = generateId(IdType.Space);
+  await env.insert(
+    readOnly,
+    { type: 'space', name: 'Archive', collaborators: { [USER]: 'viewer' } },
+    readOnly
+  );
+  const page = await addPage(env);
+  const locked = await addPage(env, { parentId: readOnly });
+  await env.insert(DATABASE, {
+    type: 'database',
+    name: 'Shots',
+    parentId: SPACE,
+    fields: {},
+  });
+  const before = await env.count();
+  const into = (source: string, parentId: string) =>
+    env.duplicates.duplicate(source, generateId(IdType.Page), parentId);
+
+  await expect(into(page, readOnly)).rejects.toThrow('permission');
+  await expect(into(page, locked)).rejects.toThrow('permission');
+  await expect(into(page, DATABASE)).rejects.toThrow('cannot be made here');
+  await expect(into(page, generateId(IdType.Page))).rejects.toThrow(
+    'cannot be made here'
+  );
+  expect(await env.count()).toBe(before);
+  // Reading is enough for the source.
+  await expect(into(locked, SPACE)).resolves.toMatchObject({ status: 'done' });
+});
+
+it('fits a record to the columns of another database', async () => {
+  const env = await setup();
+  const option = (id: string, name: string) => ({
+    [id]: { id, name, color: 'green', index: 'a0' },
+  });
+  const field = (id: string, type: string, name: string, extra = {}) => ({
+    [id]: { id, type, name, index: 'a0', ...extra },
+  });
+  const other = generateId(IdType.Database);
+  await env.insert(DATABASE, {
+    type: 'database',
+    name: 'Shots',
+    parentId: SPACE,
+    fields: {
+      ...field('memo', 'text', 'Memo'),
+      ...field('frames', 'number', 'Frames'),
+      ...field('stage', 'select', 'Stage', {
+        options: { ...option('s1', 'Ready') },
+      }),
+      ...field('tags', 'multi_select', 'Tags', {
+        options: { ...option('t1', 'Day'), ...option('t2', 'Night') },
+      }),
+      ...field('links', 'relation', 'Links', { databaseId: 'db-a' }),
+      ...field('empty', 'text', 'Empty'),
+    },
+  });
+  await env.insert(other, {
+    type: 'database',
+    name: 'Archive',
+    parentId: SPACE,
+    fields: {
+      ...field('memo2', 'text', 'Memo'),
+      ...field('frames2', 'text', 'Frames'),
+      ...field('stage2', 'select', 'Stage', {
+        options: { ...option('x1', 'Ready') },
+      }),
+      ...field('tags2', 'multi_select', 'Tags', {
+        options: { ...option('y1', 'Night') },
+      }),
+      ...field('links2', 'relation', 'Links', { databaseId: 'db-b' }),
+    },
+  });
+  const record = generateId(IdType.Record);
+  await env.insert(record, {
+    type: 'record',
+    name: 'Shot 010',
+    parentId: DATABASE,
+    databaseId: DATABASE,
+    fields: {
+      memo: { type: 'text', value: 'Second pass' },
+      frames: { type: 'number', value: 24 },
+      stage: { type: 'string', value: 's1' },
+      tags: { type: 'string_array', value: ['t1', 't2'] },
+      links: { type: 'string_array', value: ['record-1'] },
+      empty: { type: 'text', value: '' },
+    },
+  });
+
+  const id = generateId(IdType.Record);
+  const output = await env.duplicates.duplicate(record, id, other);
+  expect(output).toMatchObject({
+    skippedFields: ['Frames', 'Tags', 'Links'],
+  });
+  expect((await env.node(id)).attributes).toMatchObject({
+    name: 'Shot 010',
+    parentId: other,
+    databaseId: other,
+    fields: {
+      memo2: { type: 'text', value: 'Second pass' },
+      stage2: { type: 'string', value: 'x1' },
+      tags2: { type: 'string_array', value: ['y1'] },
+    },
+  });
+  await expect(
+    env.duplicates.duplicate(record, generateId(IdType.Record), SPACE)
+  ).rejects.toThrow('cannot be made here');
 });
 
 it.each(['viewer', 'collaborator'] as const)(
@@ -884,7 +1149,7 @@ it('makes one copy however often it is asked for', async () => {
   const [first, second] = [generateId(IdType.Page), generateId(IdType.Page)];
 
   // A tab does not wait for a long download, it asks again.
-  expect(await env.duplicates.duplicate(page, first, 20)).toEqual({
+  expect(await env.duplicates.duplicate(page, first, undefined, 20)).toEqual({
     status: 'running',
   });
   const waiting = env.duplicates.duplicate(page, first);
