@@ -17,6 +17,7 @@ import { Link } from '@colanode/ui/components/ui/link';
 import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { cn } from '@colanode/ui/lib/utils';
+import { sortViews } from '@colanode/ui/lib/view-order';
 
 interface DatabaseSidebarItemProps {
   database: LocalDatabaseNode;
@@ -41,8 +42,10 @@ export const DatabaseSidebarItem = ({ database }: DatabaseSidebarItemProps) => {
 
   // Views marked inline exist for one embedded block on one page. They are
   // not views of the database, so they are left out here as in the tab row.
-  const views = ((viewsQuery.data ?? []) as LocalDatabaseViewNode[]).filter(
-    (view) => !view.inline
+  const views = sortViews(
+    ((viewsQuery.data ?? []) as LocalDatabaseViewNode[]).filter(
+      (view) => !view.inline
+    )
   );
   const hasViews = views.length > 0;
 

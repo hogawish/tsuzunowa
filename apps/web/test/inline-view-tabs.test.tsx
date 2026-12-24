@@ -1,10 +1,12 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { cleanup, render, screen } from '@testing-library/react';
+import { DndProvider } from 'react-dnd';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { DatabaseViews } from '@colanode/ui/components/databases/database-views';
 import { DatabaseContext } from '@colanode/ui/contexts/database';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
+import { HTML5Backend } from '@colanode/ui/lib/dnd-backend';
 
 // Views imported from a Notion page embed are marked inline. They belong to
 // the block on the page, not to the database, so a reader who opens the
@@ -78,7 +80,9 @@ const content = (initialViewId?: string) => (
       }
     >
       <QueryClientProvider client={queryClient}>
-        <DatabaseViews initialViewId={initialViewId} />
+        <DndProvider backend={HTML5Backend}>
+          <DatabaseViews initialViewId={initialViewId} />
+        </DndProvider>
       </QueryClientProvider>
     </DatabaseContext.Provider>
   </WorkspaceContext.Provider>
