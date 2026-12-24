@@ -18,6 +18,7 @@ import { WorkspaceCreationGrantsQueryHandler } from './accounts/workspace-creati
 import { MetadataListQueryHandler } from './apps/metadata-list';
 import { TabsListQueryHandler } from './apps/tabs-list';
 import { AvatarGetQueryHandler } from './avatars/avatar-get';
+import { UndoneChangesListQueryHandler } from './changes/undone-changes-list';
 import { BodySearchQueryHandler } from './documents/body-search';
 import { DocumentGetQueryHandler } from './documents/document-get';
 import { DocumentHistoryQueryHandler } from './documents/document-history';
@@ -116,6 +117,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'document.history': new DocumentHistoryQueryHandler(app),
     'document.state.get': new DocumentStateGetQueryHandler(app),
     'document.outbox.get': new DocumentOutboxGetQueryHandler(app),
+    'undone.changes.list': new UndoneChangesListQueryHandler(app),
     'document.updates.list': new DocumentUpdatesListQueryHandler(app),
     'upload.list': new UploadListQueryHandler(app),
     'download.list': new DownloadListQueryHandler(app),

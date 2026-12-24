@@ -17,6 +17,7 @@ import { PageLinkPreferenceProvider } from '@colanode/ui/contexts/page-link-pref
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
 import { useGroupRoles } from '@colanode/ui/hooks/use-group-roles';
 import { useQuery } from '@colanode/ui/hooks/use-query';
+import { useRefusedChanges } from '@colanode/ui/hooks/use-refused-changes';
 
 interface WorkspaceProps {
   userId: string;
@@ -108,6 +109,7 @@ const SignedInWorkspace = ({
 }) => {
   const isWeb = useApp().type === 'web';
   const groupRoles = useGroupRoles(userId);
+  useRefusedChanges(userId);
   const readMode = useQuery({ type: 'workspace.read-mode', userId });
   if (readMode.isPending) {
     return isWeb ? (

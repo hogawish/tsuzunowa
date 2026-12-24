@@ -1,5 +1,6 @@
 // Modified in the Tsuzunowa fork.
 import { type Transaction } from 'kysely';
+import { isEqual } from 'lodash-es';
 
 import {
   CreateNodeReference,
@@ -19,6 +20,11 @@ import {
   applyMentionUpdates,
   checkMentionChanges,
 } from '@colanode/client/lib/mentions';
+import {
+  dropQueuedChanges,
+  keepUndoneChange,
+  readDocumentContent,
+} from '@colanode/client/lib/undone-changes';
 import { deleteNodeRelations, fetchNodeTree } from '@colanode/client/lib/utils';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import { DownloadStatus, LocalNode } from '@colanode/client/types';
@@ -1609,14 +1615,25 @@ export class NodeService {
       `Applying server delete transaction ${tombstone.id} for node ${tombstone.id}`
     );
 
-    const { deletedNode, deletedCollaborations } = await this.workspace.database
-      .transaction()
-      .execute(async (trx) => {
+    const { deletedNode, deletedCollaborations, isKept } =
+      await this.workspace.database.transaction().execute(async (trx) => {
         const deletedNode = await trx
           .deleteFrom('nodes')
           .returningAll()
           .where('id', '=', tombstone.id)
           .executeTakeFirst();
+
+        // What was written here and not sent yet goes away with the node, and
+        // the server would only refuse it.
+        const isKept =
+          !!deletedNode && (await dropQueuedChanges(trx, tombstone.id));
+        if (isKept) {
+          await keepUndoneChange(trx, {
+            type: 'node.gone',
+            node: mapNode(deletedNode),
+            content: await readDocumentContent(trx, tombstone.id),
+          });
+        }
 
         const deletedCollaborations = await trx
           .deleteFrom('collaborations')
@@ -1626,11 +1643,18 @@ export class NodeService {
 
         await deleteNodeRelations(trx, tombstone.id);
 
-        return { deletedNode, deletedCollaborations };
+        return { deletedNode, deletedCollaborations, isKept };
       });
 
     if (!deletedNode) {
       return;
+    }
+
+    if (isKept) {
+      eventBus.publish({
+        type: 'undone.changes.added',
+        userId: this.workspace.userId,
+      });
     }
 
     await this.workspace.nodeCounters.checkCountersForDeletedNode(deletedNode);
@@ -1719,6 +1743,15 @@ export class NodeService {
           .returningAll()
           .executeTakeFirst();
 
+        if (deletedNode) {
+          await dropQueuedChanges(tx, mutation.nodeId);
+          await keepUndoneChange(tx, {
+            type: 'node.create',
+            node: mapNode(deletedNode),
+            content: await readDocumentContent(tx, mutation.nodeId),
+          });
+        }
+
         const deletedCollaborations = await tx
           .deleteFrom('collaborations')
           .where('node_id', '=', mutation.nodeId)
@@ -1769,6 +1802,8 @@ export class NodeService {
         return;
       }
     }
+
+    throw new Error(`Could not revert the update of node ${mutation.nodeId}`);
   }
 
   private async tryRevertNodeUpdate(
@@ -1802,10 +1837,18 @@ export class NodeService {
       .orderBy('id', 'asc')
       .execute();
 
-    const lookup = await this.readNodeState(mutation.nodeId);
-    const state = lookup.status === 'found' ? lookup.state : undefined;
+    // A node that the server does not have yet is complete in its updates. Any
+    // other would lose the rest of its attributes without its state.
+    let state: Uint8Array | undefined;
+    if (BigInt(node.server_revision) !== BigInt(0)) {
+      const lookup = await this.readNodeState(mutation.nodeId);
+      if (lookup.status !== 'found') {
+        throw new MissingNodeStateError(mutation.nodeId);
+      }
+      state = lookup.state.state;
+    }
 
-    const ydoc = new YDoc(state?.state);
+    const ydoc = new YDoc(state);
     for (const nodeUpdate of nodeUpdates) {
       if (nodeUpdate.id === mutation.updateId) {
         continue;
@@ -1839,14 +1882,28 @@ export class NodeService {
           .where('local_revision', '=', node.local_revision)
           .executeTakeFirst();
 
+        // It was changed in the meantime.
         if (!updatedNode) {
-          throw new Error('Failed to update node');
+          return {
+            updatedNode,
+            createdNodeReferences: [],
+            deletedNodeReferences: [],
+          };
         }
 
         await trx
           .deleteFrom('node_updates')
           .where('id', '=', mutation.updateId)
           .execute();
+
+        // A change that something later has replaced took nothing away.
+        if (!isEqual(beforeAttributes, attributes)) {
+          await keepUndoneChange(trx, {
+            type: 'node.update',
+            before: mapNode(updatedNode),
+            after: mapNode(node),
+          });
+        }
 
         if (nodeText) {
           await trx
@@ -1923,8 +1980,8 @@ export class NodeService {
       return;
     }
 
+    const deletedNode = JSON.parse(tombstone.data) as SelectNode;
     const lookup = await this.readNodeState(mutation.nodeId);
-    const state = lookup.status === 'found' ? lookup.state : undefined;
 
     const nodeUpdates = await this.workspace.database
       .selectFrom('node_updates')
@@ -1933,13 +1990,15 @@ export class NodeService {
       .orderBy('id', 'asc')
       .execute();
 
-    const ydoc = new YDoc(state?.state);
-    for (const nodeUpdate of nodeUpdates) {
-      ydoc.applyUpdate(nodeUpdate.data);
+    // Without its state, it comes back as it was when it was deleted.
+    let attributes = JSON.parse(deletedNode.attributes) as NodeAttributes;
+    if (lookup.status === 'found') {
+      const ydoc = new YDoc(lookup.state.state);
+      for (const nodeUpdate of nodeUpdates) {
+        ydoc.applyUpdate(nodeUpdate.data);
+      }
+      attributes = ydoc.getObject<NodeAttributes>();
     }
-
-    const attributes = ydoc.getObject<NodeAttributes>();
-    const deletedNode = JSON.parse(tombstone.data) as SelectNode;
 
     const createdNode = await this.workspace.database
       .transaction()
@@ -1969,6 +2028,13 @@ export class NodeService {
           .deleteFrom('tombstones')
           .where('id', '=', mutation.nodeId)
           .execute();
+
+        await keepUndoneChange(trx, {
+          type: 'node.delete',
+          node: mapNode(createdNode),
+        });
+
+        return createdNode;
       });
 
     if (createdNode) {

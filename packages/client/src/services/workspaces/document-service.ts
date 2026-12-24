@@ -1,5 +1,5 @@
 // Modified in the Tsuzunowa fork.
-import type { Transaction } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 
 import {
   CreateNodeReference,
@@ -13,12 +13,14 @@ import {
   mapDocument,
   mapDocumentState,
   mapDocumentUpdate,
+  mapNode,
   mapNodeReference,
 } from '@colanode/client/lib/mappers';
 import {
   applyMentionUpdates,
   checkMentionChanges,
 } from '@colanode/client/lib/mentions';
+import { keepUndoneChange } from '@colanode/client/lib/undone-changes';
 import { fetchNodeTree } from '@colanode/client/lib/utils';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
@@ -462,6 +464,11 @@ export class DocumentService {
     return true;
   }
 
+  /**
+   * Takes an edit out of a body, and with it the edits made after it that are
+   * still waiting. Those build on it: the server would accept them and show
+   * nothing of them. What the body said is kept.
+   */
   public async revertDocumentUpdate(data: UpdateDocumentMutationData) {
     for (let count = 0; count < UPDATE_RETRIES_LIMIT; count++) {
       try {
@@ -473,18 +480,18 @@ export class DocumentService {
         debug(`Failed to revert document update ${data.documentId}: ${error}`);
       }
     }
+
+    throw new Error(`Could not revert an edit of ${data.documentId}`);
   }
 
-  private async tryRevertDocumentUpdate(data: UpdateDocumentMutationData) {
+  private async tryRevertDocumentUpdate(
+    data: UpdateDocumentMutationData
+  ): Promise<boolean> {
     const node = await this.workspace.database
       .selectFrom('nodes')
       .selectAll()
       .where('id', '=', data.documentId)
       .executeTakeFirst();
-
-    if (!node) {
-      return;
-    }
 
     const document = await this.workspace.database
       .selectFrom('documents')
@@ -492,125 +499,108 @@ export class DocumentService {
       .where('id', '=', data.documentId)
       .executeTakeFirst();
 
-    if (!document) {
-      return;
-    }
-
-    const model = getNodeModel(node.type);
-
     const documentUpdates = await this.workspace.database
       .selectFrom('document_updates')
       .selectAll()
       .where('document_id', '=', data.documentId)
+      .orderBy('created_at', 'asc')
       .orderBy('id', 'asc')
       .execute();
 
-    const updateToDelete = documentUpdates.find(
-      (update) => update.id === data.updateId
-    );
+    const index = documentUpdates.findIndex(({ id }) => id === data.updateId);
 
-    if (!updateToDelete) {
-      return;
+    // It went away with its node or with an earlier edit.
+    if (!node || !document || index === -1) {
+      return true;
     }
 
+    const undoneIds = documentUpdates.slice(index).map(({ id }) => id);
     const documentState = await this.workspace.database
       .selectFrom('document_states')
       .selectAll()
       .where('id', '=', data.documentId)
       .executeTakeFirst();
 
-    if (!documentState && documentUpdates.length === 1) {
-      await this.workspace.database
-        .deleteFrom('documents')
-        .where('id', '=', data.documentId)
-        .executeTakeFirst();
-
-      await this.workspace.database
-        .deleteFrom('document_updates')
-        .where('id', '=', data.updateId)
-        .executeTakeFirst();
-
-      await this.workspace.database
-        .deleteFrom('document_texts')
-        .where('id', '=', data.documentId)
-        .executeTakeFirst();
-
-      eventBus.publish({
-        type: 'document.deleted',
-        workspace: {
-          workspaceId: this.workspace.workspaceId,
-          userId: this.workspace.userId,
-          accountId: this.workspace.accountId,
-        },
-        documentId: data.documentId,
-      });
-    }
-
-    const ydoc = new YDoc(documentState?.state);
-    for (const update of documentUpdates) {
-      if (update.id === data.updateId) {
-        continue;
+    const model = getNodeModel(node.type);
+    const beforeContent = JSON.parse(document.content) as DocumentContent;
+    let content: DocumentContent | null = null;
+    if (documentState || index > 0) {
+      const ydoc = new YDoc(documentState?.state);
+      for (const update of documentUpdates.slice(0, index)) {
+        ydoc.applyUpdate(update.data);
       }
 
-      ydoc.applyUpdate(update.data);
-    }
-
-    const content = ydoc.getObject<DocumentContent>();
-    if (!model.documentSchema?.safeParse(content).success) {
-      throw new Error('Invalid document state');
+      content = ydoc.getObject<DocumentContent>();
+      if (!model.documentSchema?.safeParse(content).success) {
+        throw new Error('Invalid document state');
+      }
     }
 
     const localRevision = BigInt(document.local_revision) + BigInt(1);
-    const text = extractDocumentText(document.id, content);
+    const mentionChanges = checkMentionChanges(
+      extractBlocksMentions(document.id, beforeContent.blocks) ?? [],
+      content ? (extractBlocksMentions(document.id, content.blocks) ?? []) : []
+    );
 
-    const beforeContent = JSON.parse(document.content) as DocumentContent;
-    const beforeMentions =
-      extractBlocksMentions(document.id, beforeContent.blocks) ?? [];
-    const afterMentions =
-      extractBlocksMentions(document.id, content.blocks) ?? [];
-    const mentionChanges = checkMentionChanges(beforeMentions, afterMentions);
+    const result = await this.workspace.database
+      .transaction()
+      .execute(async (trx) => {
+        const written = content
+          ? await trx
+              .updateTable('documents')
+              .returningAll()
+              .set({
+                content: JSON.stringify(content),
+                local_revision: localRevision.toString(),
+              })
+              .where('id', '=', document.id)
+              .where('local_revision', '=', document.local_revision)
+              .executeTakeFirst()
+          : await trx
+              .deleteFrom('documents')
+              .returningAll()
+              .where('id', '=', document.id)
+              .where('local_revision', '=', document.local_revision)
+              .executeTakeFirst();
 
-    const {
-      updatedDocument,
-      deletedUpdate,
-      createdNodeReferences,
-      deletedNodeReferences,
-    } = await this.workspace.database.transaction().execute(async (trx) => {
-      const updatedDocument = await trx
-        .updateTable('documents')
-        .returningAll()
-        .set({
-          content: JSON.stringify(content),
-          local_revision: localRevision.toString(),
-        })
-        .where('id', '=', data.documentId)
-        .where('local_revision', '=', node.local_revision)
-        .executeTakeFirst();
+        // It was changed in the meantime.
+        if (!written) {
+          return undefined;
+        }
 
-      if (!updatedDocument) {
-        throw new Error('Failed to update document');
-      }
+        await trx
+          .deleteFrom('document_updates')
+          .where('id', 'in', undoneIds)
+          .execute();
 
-      const deletedUpdate = await trx
-        .deleteFrom('document_updates')
-        .returningAll()
-        .where('id', '=', updateToDelete.id)
-        .executeTakeFirst();
+        const undoneMutations = await trx
+          .deleteFrom('mutations')
+          .where('type', '=', 'document.update')
+          .where(sql<string>`json_extract(data, '$.updateId')`, 'in', undoneIds)
+          .returning('id')
+          .execute();
 
-      if (!deletedUpdate) {
-        throw new Error('Failed to delete update');
-      }
+        if (content) {
+          await trx
+            .updateTable('document_texts')
+            .set({ text: extractDocumentText(document.id, content) })
+            .where('id', '=', document.id)
+            .execute();
+        } else {
+          await trx
+            .deleteFrom('document_texts')
+            .where('id', '=', document.id)
+            .execute();
+        }
 
-      await trx
-        .updateTable('document_texts')
-        .set({
-          text: text,
-        })
-        .where('id', '=', document.id)
-        .executeTakeFirst();
+        await keepUndoneChange(trx, {
+          type: 'document.update',
+          node: mapNode(node),
+          before: content,
+          after: beforeContent,
+        });
 
-      const { createdNodeReferences, deletedNodeReferences } =
-        await applyMentionUpdates(
+        const references = await applyMentionUpdates(
           trx,
           document.id,
           this.workspace.userId,
@@ -618,59 +608,73 @@ export class DocumentService {
           mentionChanges
         );
 
-      return {
-        updatedDocument,
-        deletedUpdate,
-        createdNodeReferences,
-        deletedNodeReferences,
-      };
+        return {
+          document: written,
+          mutationIds: undoneMutations.map(({ id }) => id),
+          ...references,
+        };
+      });
+
+    if (!result) {
+      return false;
+    }
+
+    const workspace = {
+      workspaceId: this.workspace.workspaceId,
+      userId: this.workspace.userId,
+      accountId: this.workspace.accountId,
+    };
+
+    // An open editor has to know before the edits leave its list.
+    eventBus.publish({
+      type: 'document.updates.undone',
+      userId: this.workspace.userId,
+      documentId: document.id,
+      updateIds: undoneIds,
+      mutationIds: result.mutationIds,
     });
 
-    if (updatedDocument) {
+    if (content) {
       eventBus.publish({
         type: 'document.updated',
-        workspace: {
-          workspaceId: this.workspace.workspaceId,
-          userId: this.workspace.userId,
-          accountId: this.workspace.accountId,
-        },
-        document: mapDocument(updatedDocument),
+        workspace,
+        document: mapDocument(result.document),
+      });
+    } else {
+      eventBus.publish({
+        type: 'document.deleted',
+        workspace,
+        documentId: document.id,
       });
     }
 
-    if (deletedUpdate) {
+    for (const updateId of undoneIds) {
       eventBus.publish({
         type: 'document.update.deleted',
-        workspace: {
-          workspaceId: this.workspace.workspaceId,
-          userId: this.workspace.userId,
-          accountId: this.workspace.accountId,
-        },
-        documentId: data.documentId,
-        updateId: updateToDelete.id,
+        workspace,
+        documentId: document.id,
+        updateId,
       });
     }
 
-    for (const createdNodeReference of createdNodeReferences) {
+    eventBus.publish({
+      type: 'document.outbox.changed',
+      userId: this.workspace.userId,
+      documentIds: [document.id],
+    });
+
+    for (const createdNodeReference of result.createdNodeReferences) {
       eventBus.publish({
         type: 'node.reference.created',
-        workspace: {
-          workspaceId: this.workspace.workspaceId,
-          userId: this.workspace.userId,
-          accountId: this.workspace.accountId,
-        },
+        workspace,
         nodeReference: mapNodeReference(createdNodeReference),
       });
     }
 
-    for (const deletedNodeReference of deletedNodeReferences) {
+    for (const deletedNodeReference of result.deletedNodeReferences) {
       eventBus.publish({
         type: 'node.reference.deleted',
-        workspace: {
-          workspaceId: this.workspace.workspaceId,
-          userId: this.workspace.userId,
-          accountId: this.workspace.accountId,
-        },
+        workspace,
         nodeReference: mapNodeReference(deletedNodeReference),
       });
     }

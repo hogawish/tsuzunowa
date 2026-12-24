@@ -14,7 +14,8 @@ import {
   NodeReaction,
 } from '@colanode/client/types';
 import { extractNodeCollaborators, Node } from '@colanode/core';
-import { describeNode, reportUndone } from '@colanode/ui/lib/unsaved-changes';
+import { describeNode } from '@colanode/ui/lib/node-changes';
+import { reportUndone } from '@colanode/ui/lib/unsaved-changes';
 
 export const buildNodeCollaborators = (nodes: Node[]): NodeCollaborator[] => {
   const collaborators: Record<string, NodeCollaborator> = {};
