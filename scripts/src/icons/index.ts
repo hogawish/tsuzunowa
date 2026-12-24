@@ -15,10 +15,14 @@ type SimpleIconsItem = {
   license?: { type: string };
 };
 
-// Icons recorded under NonCommercial or NoDerivatives terms are not bundled.
-// List the id of a removed one in packages/ui/src/lib/removed-icons.ts.
+// Icons recorded under NonCommercial, NoDerivatives, GPL, AGPL or custom terms
+// are not bundled. List the id of a removed one in
+// packages/ui/src/lib/removed-icons.ts.
 const isBundled = (item: SimpleIconsItem) =>
-  !/-(NC|ND)(-|$)/.test(item.license?.type ?? '');
+  !/-(NC|ND)(-|$)|^A?GPL-|^custom$/.test(item.license?.type ?? '');
+
+// The same logos in Remix Icon.
+const UNBUNDLED_REMIX_ICONS = ['vuejs'];
 
 const TITLE_TO_SLUG_REPLACEMENTS = {
   '+': 'plus',
@@ -319,6 +323,16 @@ const processIcons = (
 
   const existing = readExistingMetadata(database);
 
+  const removeIcon = (code: string) => {
+    const icon = Object.values(existing.icons).find((i) => i.code === code);
+    if (!icon) return;
+    console.log(`Removed icon: ${icon.id} (${icon.name})`);
+    deleteSearch.run({ id: icon.id });
+    database.prepare('DELETE FROM icon_svgs WHERE id = ?').run(icon.id);
+    database.prepare('DELETE FROM icons WHERE id = ?').run(icon.id);
+  };
+  UNBUNDLED_REMIX_ICONS.forEach((name) => removeIcon(`ri-${name}`));
+
   const remixTags = JSON.parse(
     fs.readFileSync(REMIX_ICON_TAGS_FILE_PATH, 'utf-8')
   ) as Record<string, Record<string, string>>;
@@ -331,7 +345,11 @@ const processIcons = (
     const iconFiles = fs.readdirSync(
       path.join(REMIX_ICON_ICONS_DIR_PATH, category)
     );
-    const relevantFiles = iconFiles.filter((f) => !f.endsWith('-fill.svg'));
+    const relevantFiles = iconFiles.filter(
+      (f) =>
+        !f.endsWith('-fill.svg') &&
+        !UNBUNDLED_REMIX_ICONS.includes(f.replace(/(-line)?\.svg$/, ''))
+    );
 
     console.log(
       `Processing remix icon category: ${category} (${relevantFiles.length} icons)`
@@ -444,14 +462,7 @@ const processIcons = (
     );
 
     if (!isBundled(item)) {
-      if (existingIcon) {
-        console.log(`Removed simple icon: ${existingIcon.id} (${title})`);
-        deleteSearch.run({ id: existingIcon.id });
-        database
-          .prepare('DELETE FROM icon_svgs WHERE id = ?')
-          .run(existingIcon.id);
-        database.prepare('DELETE FROM icons WHERE id = ?').run(existingIcon.id);
-      }
+      removeIcon(code);
       continue;
     }
 

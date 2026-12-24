@@ -141,12 +141,12 @@ test('names the exact version of every bundled font and of Lucide', () => {
   assert.ok(notices.includes(`\nLucide ${lucide} (`));
 });
 
-test('leaves out brand icons with NonCommercial or NoDerivatives terms', () => {
-  assert.doesNotMatch(notices, /^- .+: CC-BY-(NC|ND)/m);
+test('leaves out brand icons with terms that limit their use or copies', () => {
+  assert.doesNotMatch(notices, /^- .+: (CC-BY-(NC|ND)|A?GPL|custom)/m);
   const removed = read('packages/ui/src/lib/removed-icons.ts').match(
     /(?<=')\w+(?=')/g
   );
-  assert.equal(removed.length, 13);
+  assert.equal(removed.length, 46);
   const sprite = read('assets/icons/icons.svg');
   for (const file of ['icons.db', 'icons.min.db']) {
     const path = join(repositoryRoot, 'assets/icons', file);

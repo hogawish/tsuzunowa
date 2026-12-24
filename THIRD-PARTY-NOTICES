@@ -257,8 +257,8 @@ Licensed under the Apache License, Version 2.0. The text of that license is in
 the LICENSE file distributed with Tsuzunowa, and at
 http://www.apache.org/licenses/LICENSE-2.0
 Changes: the images are optimized with SVGO, take the color of the text, and
-are combined into one SVG sprite and a database. The filled variants are left
-out.
+are combined into one SVG sprite and a database. The filled variants
+and the Vue.js logo are left out.
 
 Lucide 0.563.0 (interface icons)
 https://github.com/lucide-icons/lucide
@@ -310,7 +310,8 @@ Simple Icons is released under CC0 1.0 Universal:
 https://creativecommons.org/publicdomain/zero/1.0/
 Changes: the images are optimized with SVGO, take the color of the text, and
 are combined into one SVG sprite and a database. Icons that Simple Icons
-records under NonCommercial or NoDerivatives terms are left out.
+records under NonCommercial, NoDerivatives, GPL, AGPL or custom terms are left
+out.
 
 Brand icons may be trademarks of their owners. Simple Icons records a license of
 their own for the following icons (name, license, source):
@@ -323,11 +324,9 @@ their own for the following icons (name, license, source):
 - AIOHTTP: Apache-2.0, https://github.com/aio-libs/aiohttp/blob/fb5fe72b1bca3b899af579d376f5fe45745410e4/docs/aiohttp-plain.svg
 - Airbrake: Apache-2.0, https://github.com/airbrake/slate/blob/c116f2968bcf4dfda126511de0a2d0f0dc8b6a8e/source/images/logo.svg
 - Ajv: MIT, https://github.com/ajv-validator/ajv/blob/95b15b683dfb60f63c5129b0426629b968d53af8/docs/.vuepress/public/img/ajv.svg
-- Akaunting: GPL-3.0-only, https://akaunting.com/logo
 - Alacritty: Apache-2.0, https://github.com/alacritty/alacritty/blob/6d8db6b9dfadd6164c4be7a053f25db8ef6b7998/extra/logo/alacritty-simple.svg
 - Android: CC-BY-3.0, https://partnermarketinghub.withgoogle.com/brands/android/visual-identity/visual-identity/logo-lock-ups
 - Angular: CC-BY-4.0, https://angular.dev/press-kit
-- Anki: AGPL-3.0-only, https://commons.wikimedia.org/wiki/File:Anki-icon.svg
 - Apache: Apache-2.0, https://www.apache.org/foundation/press/kit
 - Apache Airflow: Apache-2.0, https://apache.org/logos
 - Apache Ant: Apache-2.0, https://apache.org/logos
@@ -365,31 +364,20 @@ their own for the following icons (name, license, source):
 - Authelia: Apache-2.0, https://github.com/authelia/authelia/blob/8316cd4eb7a6f0778c8f480c61ad76a88416fc3a/docs/static/images/branding/logo.svg
 - Backbone.js: MIT, https://commons.wikimedia.org/wiki/File:Backbone.js_logo.svg
 - Bootstrap: MIT, https://getbootstrap.com/docs/5.3/about/brand
-- Broadcom: custom (https://logorequest.broadcom.com/Home.aspx), https://www.broadcom.com/support
 - Canonical: CC-BY-SA-3.0, https://design.ubuntu.com/resources
 - Cheerio: MIT, https://github.com/cheeriojs/cheerio/blob/60b538772c34f2dd93e9c62e410b2751d0a69ff3/website/static/img/orange-c.svg
-- Chia Network: custom (https://www.chia.net/wp-content/uploads/2022/08/Chia-Trademark-Policy.pdf), https://www.chia.net/branding/
 - Codeberg: CC0-1.0, https://codeberg.org/Codeberg/Design/src/commit/ac514aa9aaa2457d4af3c3e13df3ab136d22a49a/logo/special/codeberg-logo_special_fake-transaprency.svg
-- Contentstack: custom (https://www.contentstack.com/legal/terms-of-service), https://www.contentstack.com
 - Conventional Commits: MIT, https://www.conventionalcommits.org
 - Debian: CC-BY-SA-3.0, https://www.debian.org/logos
-- Deluge: GPL-3.0-only, https://github.com/deluge-torrent/deluge/blob/0b5f45b486e8e974ba8a0b1d6e8edcd124fca62a/deluge/ui/data/pixmaps/deluge.svg
 - Deno: MIT, https://github.com/denoland/docs/blob/5dee713844c7447f80acd4093caa9d350d80bf36/static/img/logo.svg
 - Dolibarr: CC-BY-SA-4.0, https://github.com/Dolibarr/dolibarr-foundation/blob/39f562651f88c4c4a4cd5754c18a7a2cd3dd5e59/logo-cliparts/dolibarr_256x256_color.svg
-- Douban: custom (https://www.douban.com/about/legal#info_data), https://www.douban.com/about
-- Douban Read: custom (https://www.douban.com/about/legal#info_data), https://read.douban.com
 - Exercism: CC-BY-3.0, https://github.com/exercism/website-icons/blob/2ad12baa465acfaa74efc5da27a6a12f8b05e3d0/exercism/logo-icon.svg
 - F-Droid: CC-BY-SA-3.0, https://f-droid.org
-- FCC: custom (https://www.fcc.gov/licensing), https://www.fcc.gov/logos
-- Fedora: custom (https://docs.fedoraproject.org/en-US/project/brand/), https://docs.fedoraproject.org/en-US/project/brand/
-- fish shell: GPL-2.0-only, https://github.com/fish-shell/fish-site/blob/1364b2e794c9aba7492c8962bae0f7fbe4886317/artwork/ascii%20fish.eps
 - Flatpak: CC-BY-3.0, https://flatpak.org/press
 - Floorp: CC-BY-SA-4.0, https://github.com/Floorp-Projects/Floorp/discussions/1676#discussioncomment-12697472
 - Fluentd: Apache-2.0, https://docs.fluentd.org/quickstart/logo
-- Flux: custom (https://www.linuxfoundation.org/legal/trademark-usage), https://github.com/cncf/artwork/blob/c2e619cdf85e8bac090ceca7c0834c5cfedf9426/projects/flux/icon/black/flux-icon-black.svg
 - Forgejo: CC-BY-SA-4.0, https://codeberg.org/forgejo/meta/raw/branch/readme/branding/logo/forgejo-monochrome.svg
 - freeCodeCamp: CC-BY-SA-4.0, https://design-style-guide.freecodecamp.org
-- freedesktop.org: GPL-2.0-or-later, https://commons.wikimedia.org/wiki/File:Freedesktop-logo.svg
 - Gentoo: CC-BY-SA-2.5, https://wiki.gentoo.org/wiki/Project:Artwork/Artwork#Variations_of_the_.22g.22_logo
 - GIMP: CC-BY-SA-4.0, https://gitlab.gnome.org/GNOME/gimp-data/-/blob/e62f1905dcef7ec831ea6c052bb035eb37eaa69e/images/logo/gimp-logo-unicolor.svg
 - Gin: CC-BY-4.0, https://github.com/gin-gonic/logo/blob/eecb3150aa7ce5a77b97fd834276b2b6958eaa9d/wb.svg
@@ -398,17 +386,12 @@ their own for the following icons (name, license, source):
 - Gleam: Apache-2.0, https://gleam.run
 - GNU: CC-BY-SA-2.0, https://gnu.org
 - GNU Bash: MIT, https://github.com/odb/official-bash-logo/tree/61eff022f2dad3c7468f5deb4f06652d15f2c143
-- GNU Emacs: GPL-2.0-or-later, https://git.savannah.gnu.org/cgit/emacs.git/tree/etc/images/icons/hicolor/scalable/apps/emacs.svg
-- GNU Privacy Guard: GPL-3.0-or-later, https://git.gnupg.org/cgi-bin/gitweb.cgi?p=gnupg.git;a=tree;f=artwork/icons
 - GNU social: CC0-1.0, https://www.gnu.org/graphics/social.html
 - Godot Engine: CC-BY-4.0, https://godotengine.org/press
 - Gradle Play Publisher: MIT, https://github.com/Triple-T/gradle-play-publisher/blob/df4eadf1ca6b5bad50e21be0b21816722ed50342/assets/logo.svg
-- Greasy Fork: GPL-3.0-only, https://github.com/JasonBarnabe/greasyfork/blob/bfeb5f405e03fb32ebc86df7e11c83ca1cb79ddb/misc/logos/logo512.xcf
 - GTK: CC-BY-SA-3.0, https://commons.wikimedia.org/wiki/File:GTK_logo.svg
 - gulp: CC0-1.0, https://github.com/gulpjs/artwork/blob/4e14158817ac88e9a5c02b3b307e6f630fe222fb/gulp-white-text.svg
-- Harbor: custom (https://www.linuxfoundation.org/legal/trademark-usage), https://github.com/cncf/artwork/blob/ff2b2b5216e22f001ddd444ca580c484dd10302e/projects/harbor/icon/black/harbor-icon-black.svg
 - Have I Been Pwned: BSD-3-Clause, https://github.com/HaveIBeenPwned/Branding/blob/d5a5d3c252a461c6c7e2ae60942fc80e50d2755d/Logos/Icon/Icon.svg
-- HedgeDoc: AGPL-3.0-or-later, https://github.com/hedgedoc/hedgedoc-logo/blob/ddc01f74e0260340fa7c2a9d59cf4f21d08aa2c4/LOGOTYPE/SVG/HedgeDoc-Logo%20Small%20size.svg
 - Iconify: MIT, https://iconify.design
 - Inkscape: CC-BY-SA-3.0, https://inkscape.org/gallery/=inkscape-branding/inkscape-brand-assets/
 - IOTA: CC-BY-SA-4.0, https://www.iota.org/connect/brand
@@ -418,11 +401,7 @@ their own for the following icons (name, license, source):
 - Jekyll: CC-BY-4.0, https://github.com/jekyll/brand/blob/8302ad3ecf045054a095020729a8d2cc7005faf8/jekyll-logo-black.svg
 - Jenkins: CC-BY-SA-3.0, https://get.jenkins.io/art/
 - JHipster: Apache-2.0, https://github.com/jhipster/jhipster-artwork/blob/1085d85ab6d819b9ef7f6cc710ec8a4977b95e90/logos/JHipster%20bowtie.svg
-- Kedro: custom (https://www.linuxfoundation.org/trademark-usage), https://github.com/kedro-org/kedro-brand-identity/blob/7f7b380cb1a2951c06ca292f0d2b442db895f804/icon/black/kedro-icon-svgo-black.svg
-- Keycloak: custom (https://www.linuxfoundation.org/legal/trademark-usage), https://github.com/keycloak/keycloak-misc/blob/dee033f2d6d6b5c3a6ce8eb84e285f7e5626dbf6/logo/icon-black.svg
-- KiCad: GPL-3.0-or-later, https://www.kicad.org/about/kicad/
 - Kiwix: CC-BY-SA-4.0, https://wiki.kiwix.org/wiki/Logo
-- Lemmy: custom (https://github.com/LemmyNet/lemmy/blob/main/LICENSE), https://join-lemmy.org
 - Liberapay: CC0-1.0, https://en.liberapay.com/about/logos
 - LibreOffice Base: MPL-2.0, https://github.com/LibreOffice/help/blob/e3b1cce7dde7e964c7670dd24a167e750654685a/source/media/navigation/libo-base.svg
 - LibreOffice Calc: MPL-2.0, https://github.com/LibreOffice/help/blob/02faeab6e7b014ca97a8c452e829af4522dadfc8/source/media/navigation/libo-calc.svg
@@ -435,11 +414,8 @@ their own for the following icons (name, license, source):
 - Mantine: MIT, https://github.com/mantinedev/mantine/blob/f2da0287bfcda19dcf7866f4d03a05d1ee7b49f7/docs/src/images/logo.svg
 - Markdown: CC0-1.0, https://github.com/dcurtis/markdown-mark/tree/360a3657fef7f6ad0b303296a95ad52985caa0d3
 - Material Design Icons: Apache-2.0, https://materialdesignicons.com/icon/vector-square
-- Mercurial: GPL-2.0-or-later, https://www.mercurial-scm.org/hg-logo/
 - Minds: CC-BY-SA-4.0, https://www.minds.com/branding
 - Monero: CC-BY-SA-4.0, https://www.getmonero.org/press-kit
-- Monkeytype: GPL-3.0-only, https://github.com/monkeytypegame/monkeytype/blob/20a08d27ead851bbfd5ac557b4ea444ea8bddd79/frontend/static/html/top.html
-- MX Linux: GPL-3.0-only, https://mxlinux.org/art/
 - Nano Stores: MIT, https://github.com/nanostores/nanostores/blob/7fb5cd871fa00f484ebc866fdf330b56cab2aa20/img/logo-auto.svg
 - Neovim: CC-BY-SA-3.0, https://neovim.io
 - NgRx: CC-BY-4.0, https://ngrx.io
@@ -455,11 +431,7 @@ their own for the following icons (name, license, source):
 - Pelican: CC-BY-4.0, https://blog.getpelican.com/pages/gratitude.html
 - Phosphor Icons: MIT, https://phosphoricons.com
 - PHP: CC-BY-SA-4.0, https://php.net/download-logos.php
-- Pleroma: custom (https://git.pleroma.social/pleroma/pleroma/-/blob/develop/COPYING), https://pleroma.social
 - PureScript: CC-BY-4.0, https://github.com/purescript/logo/tree/1e7a57affdaeaf88ff594c08bd2b5a78fe2ed13c
-- Qase: custom (https://github.com/simple-icons/simple-icons/pull/9907#issuecomment-1831377594), https://qase.io
-- Quasar: custom (https://github.com/quasarframework/quasar-art/blob/6300e95687a923cd027dc4b8c356dd4e0cea618f/LICENSE), https://github.com/quasarframework/quasar-art/blob/6300e95687a923cd027dc4b8c356dd4e0cea618f/Brand/Logo/RGB/Icon/Monochrome/Cold%20Black/QUASAR_icon_mono_cold_black_RGB.svg
-- QuickLook: GPL-3.0-or-later, https://github.com/QL-Win/QuickLook/blob/f726841d99bbceafd5399e5777b4dba302bf1e51/QuickLook/Resources/app.svg
 - R: CC-BY-SA-4.0, https://www.r-project.org/logo/
 - Redmine: CC-BY-SA-2.5, https://www.redmine.org/projects/redmine/wiki/logo
 - RocksDB: CC-BY-4.0, https://github.com/facebook/rocksdb/blob/9ed96703d11a1cf4af0e1c1db0e4a6057a8e5d42/docs/static/logo.svg
@@ -490,10 +462,7 @@ their own for the following icons (name, license, source):
 - Vivaldi: CC-BY-4.0, https://vivaldi.com/press
 - Vuetify: MIT, https://vuetifyjs.com/resources/brand-kit
 - Wayland: MIT, https://gitlab.freedesktop.org/wayland/weston/-/blob/77ede00a938b8137bd638ce67b6f58cb52b1d1b0/data/wayland.svg
-- Webex: custom (https://www.cisco.com/c/en/us/about/legal/trademarks.html), https://github.com/momentum-design/momentum-ui/blob/970c5bec962a3f72e17e0b7ed69f2c38d298c405/icons-rebrand/svg/webex-helix-filled.svg
 - WebGPU: CC-BY-4.0, https://www.w3.org/2023/02/webgpu-logos.html
-- Weblate: GPL-3.0-only, https://github.com/WeblateOrg/graphics/blob/669e4f910abd9ec36fda172d2ea6f2f424a32ace/logo/weblate-black.svg
-- Webpack: custom (https://js.foundation/about/governance/trademark-policy), https://webpack.js.org/branding
 - Yarn: CC-BY-4.0, https://github.com/yarnpkg/assets/blob/76d30ca2aebed5b73ea8131d972218fb860bd32d/yarn-kitten-circle.svg
 - Zig: CC-BY-SA-4.0, https://github.com/ziglang/logo/blob/6446ba8e37a0651da720d8869e1ce9264fa0c0b9/zig-mark.svg
 - Zod: MIT, https://github.com/colinhacks/zod/blob/ff89187172ac6aa4a6264592980d1628ee785242/logo/Logo%20White.ai
