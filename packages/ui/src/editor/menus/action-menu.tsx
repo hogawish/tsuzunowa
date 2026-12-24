@@ -17,6 +17,7 @@ import { editorViewport, startBlockDrag } from '@colanode/ui/editor/drag-block';
 import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
 import { blockHandleOwners } from '@colanode/ui/editor/menus/block-handle-owners';
 import { MergeColumnsItem } from '@colanode/ui/editor/menus/merge-columns-item';
+import { RemoveBlockItem } from '@colanode/ui/editor/menus/remove-block-item';
 import { useCopyBlockLink } from '@colanode/ui/hooks/use-copy-block-link';
 import {
   findBlockBeside,
@@ -270,6 +271,17 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
     };
   }, [editor, menuOpen]);
 
+  // The selected block takes the next key, so the editor has to have focus.
+  const closeMenu = () => {
+    setMenuOpen(false);
+    view.current.focus();
+    // A click on blank space closes the menu and then takes the focus away.
+    setTimeout(() => {
+      if (document.activeElement === document.body && !view.current.isDestroyed)
+        view.current.focus();
+    });
+  };
+
   const validTarget = () =>
     editor?.isEditable &&
     menuState.pos !== undefined &&
@@ -351,7 +363,8 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
                 typeof node?.attrs.id === 'string' ? node.attrs.id : null
               );
             }
-            setMenuOpen(open);
+            if (open) setMenuOpen(true);
+            else closeMenu();
           }}
         >
           <PopoverTrigger asChild>
@@ -420,12 +433,12 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
             <BlockFormatControls
               editor={editor}
               blockId={selectedBlockId}
-              onApplied={() => setMenuOpen(false)}
+              onApplied={closeMenu}
             />
             <MergeColumnsItem
               editor={editor}
               blockId={selectedBlockId}
-              onDone={() => setMenuOpen(false)}
+              onDone={closeMenu}
             />
             <button
               type="button"
@@ -434,7 +447,7 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
               className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-accent focus:bg-accent disabled:opacity-50"
               onClick={() => {
                 void copyBlock(editor, selectedBlockId);
-                setMenuOpen(false);
+                closeMenu();
               }}
             >
               <Copy className="size-4" />
@@ -447,12 +460,17 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
               className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm hover:bg-accent focus:bg-accent disabled:opacity-50"
               onClick={() => {
                 void copyBlockLink(selectedBlockId);
-                setMenuOpen(false);
+                closeMenu();
               }}
             >
               <Link2 className="size-4" />
               Copy link to block
             </button>
+            <RemoveBlockItem
+              editor={editor}
+              blockId={selectedBlockId}
+              onDone={closeMenu}
+            />
           </PopoverContent>
         </Popover>
       </div>

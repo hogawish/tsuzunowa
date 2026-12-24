@@ -96,6 +96,11 @@ export class YDoc {
     return update;
   }
 
+  /** The next update is undone by itself, not together with the last one. */
+  public closeUndoStep() {
+    this.undoManager.stopCapturing();
+  }
+
   public undo(): Uint8Array | null {
     const updates: Uint8Array[] = [];
     const onUpdateCallback: (update: Uint8Array) => void = (update) => {

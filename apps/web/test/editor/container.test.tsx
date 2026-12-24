@@ -29,6 +29,7 @@ import { TaskListNode } from '@colanode/ui/editor/extensions/task-list';
 import { ToggleNode } from '@colanode/ui/editor/extensions/toggle';
 import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
 import { setBlockBackground } from '@colanode/ui/lib/block-formatting';
+import { deleteBlock } from '@colanode/ui/lib/block-selection';
 import {
   editContainer,
   wrapContainerSelection,
@@ -147,9 +148,8 @@ it('wraps via block controls, changes icon and background, unwraps and deletes w
   });
   expect(editContainer(editor, id, 'unwrap')).toBe(true);
   expect(store(editor).a?.parentId).toBe('page');
-  expect(editContainer(editor, id, 'delete')).toBe(false);
   const other = create(doc);
-  expect(editContainer(other, 'box', 'delete')).toBe(true);
+  other.view.dispatch(deleteBlock(other.state, 0)!);
   expect(other.getText()).toBe('次');
   expect(other.commands.undo()).toBe(true);
   expect(store(other).a?.parentId).toBe('box');

@@ -7,6 +7,7 @@ import UnderlineMark from '@tiptap/extension-underline';
 
 import { AutoJoiner } from '@colanode/ui/editor/extensions/auto-joiner';
 import { BlockIndentExtension } from '@colanode/ui/editor/extensions/block-indent';
+import { BlockSelectionExtension } from '@colanode/ui/editor/extensions/block-selection';
 import { BlockquoteNode } from '@colanode/ui/editor/extensions/blockquote';
 import { BulletListNode } from '@colanode/ui/editor/extensions/bullet-list';
 import { CodeMark } from '@colanode/ui/editor/extensions/code';
@@ -50,6 +51,7 @@ import { TrailingNode } from '@colanode/ui/editor/extensions/trailing-node';
 
 export {
   BlockIndentExtension,
+  BlockSelectionExtension,
   BlockquoteNode,
   BoldMark,
   BulletListNode,
