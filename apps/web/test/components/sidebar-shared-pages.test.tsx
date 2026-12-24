@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
@@ -35,7 +36,11 @@ describe('shared page sidebar', () => {
         page:
           pageId === 'parentpg'
             ? {
-                pages: [{ id: 'childpg', name: 'Shared child' }],
+                pages: [
+                  { id: 'childpg', name: 'Shared child' },
+                  { id: 'folderpg', name: 'Roadmap' },
+                ],
+                folderPaths: { folderpg: [{ id: 'f', name: 'Design' }] },
                 databases: [{ id: 'tabledb', name: 'Shared table' }],
               }
             : { pages: [{ id: 'leafpg', name: 'Shared leaf' }] },
@@ -55,6 +60,9 @@ describe('shared page sidebar', () => {
     expect(
       await screen.findByRole('link', { name: 'Shared child' })
     ).toHaveAttribute('href', '/shared/childpg');
+    expect(
+      screen.getByRole('link', { name: 'Design Roadmap' })
+    ).toHaveAttribute('href', '/shared/folderpg');
     expect(screen.getByRole('link', { name: 'Shared table' })).toHaveAttribute(
       'href',
       '/shared/parentpg/database/tabledb'

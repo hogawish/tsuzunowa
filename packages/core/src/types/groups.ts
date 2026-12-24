@@ -18,7 +18,12 @@ export type WorkspaceGroup = {
 
 export type GroupTarget = {
   groups: { id: string; name: string }[];
-  grants: { groupId: string; name: string; role: GroupRole }[];
+  grants: {
+    groupId: string;
+    name: string;
+    role: GroupRole;
+    includeFolderDescendants?: boolean;
+  }[];
 };
 
 const id = z.string().min(1).max(30);
@@ -45,9 +50,17 @@ export const groupActionSchema = z.discriminatedUnion('action', [
       action: z.literal('grant.set'),
       groupId: id,
       targetId: id,
-      role: groupRoleSchema,
+      role: groupRoleSchema.optional(),
+      includeFolderDescendants: z.boolean().optional(),
+      previewToken: z.string().min(1).max(256).optional(),
     })
-    .strict(),
+    .strict()
+    .refine(
+      (input) =>
+        (input.role !== undefined) !==
+        (input.includeFolderDescendants !== undefined),
+      'Change the role or the folder scope separately.'
+    ),
   z
     .object({ action: z.literal('grant.remove'), groupId: id, targetId: id })
     .strict(),

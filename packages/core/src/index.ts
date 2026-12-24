@@ -45,6 +45,7 @@ export * from './lib/servers';
 export * from './lib/notion-source-url';
 export * from './types/auth';
 export * from './types/page-export';
+export * from './types/page-share-scope';
 export * from './types/notion-migration';
 export * from './types/notion-page-transfer';
 export * from './types/notion-sync';

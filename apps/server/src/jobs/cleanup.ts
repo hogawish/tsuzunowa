@@ -25,6 +25,10 @@ export const cleanupHandler: JobHandler<CleanupInput> = async () => {
   await cleanNodeRelations();
   await cleanDocuments();
   await cleanUploads();
+  await database
+    .deleteFrom('page_share_scope_previews')
+    .where('expires_at', '<=', new Date())
+    .execute();
 };
 
 const cleanNodeRelations = async () => {

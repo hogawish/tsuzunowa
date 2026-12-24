@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import {
   useQuery as useAsyncQuery,
   useQueryClient,
@@ -15,7 +16,13 @@ import { cn } from '@colanode/ui/lib/utils';
 const rowClass =
   'sidebar-row flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-sidebar-foreground hover:bg-sidebar-accent';
 
-const SharedPageBranch = ({ page }: { page: SharedPage['pages'][number] }) => {
+const SharedPageBranch = ({
+  page,
+  path,
+}: {
+  page: SharedPage['pages'][number];
+  path?: string;
+}) => {
   const { userId, workspaceId } = useWorkspace();
   const [expanded, setExpanded] = useState(false);
   const children = useAsyncQuery({
@@ -34,6 +41,7 @@ const SharedPageBranch = ({ page }: { page: SharedPage['pages'][number] }) => {
       }
       return {
         pages: result.output.page.pages,
+        folderPaths: result.output.page.folderPaths,
         databases: result.output.page.databases ?? [],
       };
     },
@@ -69,10 +77,19 @@ const SharedPageBranch = ({ page }: { page: SharedPage['pages'][number] }) => {
             to: '/$workspaceId/shared/$pageId',
             params: { workspaceId, pageId: page.id },
           }}
-          title={page.name}
+          title={path ? [path, page.name].join(' › ') : page.name}
         >
           <FileText className="size-4 shrink-0 text-muted-foreground" />
-          <span className="min-w-0 flex-1 truncate">{page.name}</span>
+          <span className="min-w-0 flex-1 truncate">
+            {path && (
+              <>
+                <span className="block truncate text-xs text-muted-foreground">
+                  {path}
+                </span>{' '}
+              </>
+            )}
+            {page.name}
+          </span>
         </Link>
       </div>
       {expanded &&
@@ -92,13 +109,21 @@ const SharedPageBranch = ({ page }: { page: SharedPage['pages'][number] }) => {
         ) : (
           <ul className="flex min-w-0 flex-col gap-0.5 pl-3">
             {children.data?.pages.map((child) => (
-              <SharedPageBranch key={child.id} page={child} />
+              <SharedPageBranch
+                key={child.id}
+                page={child}
+                path={children.data.folderPaths?.[child.id]
+                  ?.map((folder) => folder.name || 'Untitled')
+                  .join(' › ')}
+              />
             ))}
             {children.data?.databases.map((database) => (
               <li key={database.id} className="pl-5">
                 <Link
                   className={rowClass}
-                  activeProps={{ className: 'sidebar-current bg-sidebar-accent' }}
+                  activeProps={{
+                    className: 'sidebar-current bg-sidebar-accent',
+                  }}
                   to="/workspace/$userId/shared/$pageId/database/$databaseId"
                   params={{ userId, pageId: page.id, databaseId: database.id }}
                   mask={{

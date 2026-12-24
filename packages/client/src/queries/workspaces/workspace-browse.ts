@@ -1,5 +1,6 @@
-import { richTextContentSchema } from '@colanode/core';
 import { z } from 'zod/v4';
+
+import { richTextContentSchema } from '@colanode/core';
 
 export const browseNodeSchema = z.object({
   id: z.string(),
@@ -19,6 +20,7 @@ export const browseBodySchema = z.object({
   revision: z.string().regex(/^\d+$/).nullable(),
   content: richTextContentSchema.nullable(),
   offlineAllowed: z.boolean().optional(),
+  folderShareOnly: z.literal(true).optional(),
 });
 
 export type BrowseNode = z.infer<typeof browseNodeSchema>;

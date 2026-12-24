@@ -56,6 +56,7 @@ export const getUserGroupGrants = async (
     .select([
       'grant.target_id',
       'grant.role',
+      'grant.include_folder_descendants',
       'grant.group_id',
       'group.name',
       'target.type',
@@ -98,7 +99,11 @@ export const getGroupPageGrants = async (
     .filter(
       (grant) => grant.type === 'page' && pageIds.includes(grant.target_id)
     )
-    .map((grant) => ({ page_id: grant.target_id, role: grant.role }));
+    .map((grant) => ({
+      page_id: grant.target_id,
+      role: grant.role,
+      include_folder_descendants: grant.include_folder_descendants,
+    }));
 };
 
 export const getRootSyncAccess = async (

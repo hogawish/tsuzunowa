@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -30,7 +31,7 @@ vi.mock('@colanode/ui/components/pages/page-export', () => ({
   PageExportMenuItem: () => null,
 }));
 
-it.each(['Escape', 'Close'])(
+it.each(['Escape', 'Close', 'Revoked'])(
   'closes Share with %s without leaving the settings menu or a pointer lock',
   async (close) => {
     window.colanode = {
@@ -43,7 +44,7 @@ it.each(['Escape', 'Close'])(
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, gcTime: 0 } },
     });
-    render(
+    const settings = (role: 'admin' | 'viewer') => (
       <QueryClientProvider client={client}>
         <WorkspaceContext.Provider
           value={
@@ -63,18 +64,24 @@ it.each(['Escape', 'Close'])(
                 createdAt: '2026-12-01T00:00:00Z',
               } as LocalPageNode
             }
-            role="admin"
+            role={role}
           />
         </WorkspaceContext.Provider>
       </QueryClientProvider>
     );
+    const { rerender } = render(settings('admin'));
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Page settings' }));
     await user.click(
       await screen.findByRole('menuitem', { name: 'Share page' })
     );
     await screen.findByRole('dialog');
-    if (close === 'Escape') await user.keyboard('{Escape}');
+    if (close === 'Revoked') {
+      rerender(settings('viewer'));
+      expect(screen.queryByRole('dialog')).toBeNull();
+      rerender(settings('admin'));
+      expect(screen.queryByRole('dialog')).toBeNull();
+    } else if (close === 'Escape') await user.keyboard('{Escape}');
     else
       await user.click(
         screen.getByRole('button', { name: 'Close', exact: true })

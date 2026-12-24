@@ -6,7 +6,12 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 const state = vi.hoisted(() => ({
-  groups: [] as { type: string; target_id: string; role: string }[],
+  groups: [] as {
+    type: string;
+    target_id: string;
+    role: string;
+    include_folder_descendants?: boolean;
+  }[],
 }));
 vi.mock('@colanode/server/data/database', () => ({ database: db }));
 // The ordinary server suite also loads setup-env.ts; this fixture owns its
@@ -53,6 +58,11 @@ const db = new Kysely<DatabaseSchema>({
   }),
 });
 const { searchSource } = await import('@colanode/server/lib/source-search');
+const { readBodySnapshot } = await import('@colanode/server/lib/body-reads');
+const { indexedBodySearchQuery } =
+  await import('@colanode/server/lib/body-search');
+const { createBodySearchFunctions } =
+  await import('@colanode/server/data/migrations/00037-create-body-search-functions');
 const { indexSourceBindings } =
   await import('@colanode/server/data/migrations/00056-index-source-bindings');
 const id = 'a'.repeat(32),
@@ -74,7 +84,7 @@ async function node(
 }
 beforeAll(async () => {
   await pg.exec(
-    `create table accounts(id text primary key,status int);create table workspaces(id text primary key,status int);create table users(id text,account_id text,workspace_id text,status int,role text);create table nodes(id text primary key,workspace_id text,parent_id text,root_id text,type text,attributes jsonb);create table page_shares(page_id text,viewer_id text);create table notion_migration_runs(id text primary key,workspace_id text,database_id text,kind text);create table notion_migration_entries(run_id text,kind text,state text,source_id text,destination_id text);insert into accounts values('a',1);insert into workspaces values('w',1);insert into users values('u','a','w',1,'guest');`
+    `create table accounts(id text primary key,status int);create table workspaces(id text primary key,status int);create table users(id text,account_id text,workspace_id text,status int,role text);create table nodes(id text primary key,workspace_id text,parent_id text,root_id text,type text,attributes jsonb);create table page_shares(page_id text,viewer_id text,include_folder_descendants boolean not null default false);create table notion_migration_runs(id text primary key,workspace_id text,database_id text,kind text);create table notion_migration_entries(run_id text,kind text,state text,source_id text,destination_id text);insert into accounts values('a',1);insert into workspaces values('w',1);insert into users values('u','a','w',1,'guest');`
   );
   await node('root', 'space', null, 'root', { collaborators: { u: 'admin' } });
   await node('page', 'page', 'root', 'root', { metadata: { 'notion.id': id } });
@@ -245,4 +255,133 @@ it('paginates authorized duplicate imports once each and denies an altered recor
   expect(
     (await searchSource(workspace, { url }))?.results.map((r) => r.id)
   ).not.toContain('row');
+});
+
+it('shares folder descendants in searches and online snapshots only with a live page opt-in', async () => {
+  await pg.exec(`
+    create table public.documents(id text primary key,workspace_id text,revision text,content jsonb);
+    create table public.body_search_documents(id text primary key,workspace_id text,grams text[]);
+  `);
+  await createBodySearchFunctions.up(db);
+  const sourceId = 'f'.repeat(32);
+  const metadata = { 'notion.id': sourceId };
+  await node('share-root', 'page', 'hiddenroot', 'hiddenroot');
+  await node('folder-one', 'folder', 'share-root', 'hiddenroot');
+  await node('folder-two', 'folder', 'folder-one', 'hiddenroot');
+  await node('nested-page', 'page', 'folder-two', 'hiddenroot', { metadata });
+  await node('nested-db', 'database', 'nested-page', 'hiddenroot', {
+    metadata,
+  });
+  await node('nested-record', 'record', 'nested-db', 'hiddenroot', {
+    databaseId: 'nested-db',
+    metadata,
+  });
+  await node('unrelated-page', 'page', 'hiddenroot', 'hiddenroot', {
+    metadata,
+  });
+  await node('wrong-space-page', 'page', 'folder-two', 'root', { metadata });
+
+  for (const pageId of [
+    'nested-page',
+    'nested-record',
+    'unrelated-page',
+    'wrong-space-page',
+  ]) {
+    const content = JSON.stringify({
+      type: 'rich_text',
+      blocks: {
+        line: {
+          id: 'line',
+          parentId: pageId,
+          index: 'a0',
+          type: 'paragraph',
+          content: [{ type: 'text', text: 'folder fixture' }],
+        },
+      },
+    });
+    await sql`insert into public.documents values(${pageId},'w','4',${content}::jsonb)`.execute(
+      db
+    );
+    await sql`insert into public.body_search_documents select id,workspace_id,public.tsuzunowa_body_search_keys(workspace_id,id,content) from public.documents where id=${pageId}`.execute(
+      db
+    );
+  }
+
+  const source = () =>
+    searchSource(workspace, { url: 'https://notion.so/' + sourceId });
+  const indexed = async (folderPageIds: string[]) =>
+    (
+      await indexedBodySearchQuery({
+        workspaceId: 'w',
+        userId: 'u',
+        rootIds: [],
+        groupPageIds: ['share-root'],
+        folderPageIds,
+        query: 'folder',
+        after: null,
+        limit: 10,
+      }).execute(db)
+    ).rows;
+  await sql`insert into page_shares values('share-root','u',false)`.execute(db);
+  expect((await source())?.results).toEqual([]);
+  expect(await indexed([])).toEqual([]);
+  expect(await readBodySnapshot(workspace, 'nested-page')).toBeNull();
+
+  await sql`update page_shares set include_folder_descendants=true where page_id='share-root'`.execute(
+    db
+  );
+  expect((await source())?.results.map(({ id, mode }) => [id, mode])).toEqual([
+    ['nested-page', 'shared'],
+  ]);
+  expect(await indexed(['share-root'])).toEqual([
+    expect.objectContaining({ id: 'nested-page', folderShareOnly: true }),
+  ]);
+  expect(await readBodySnapshot(workspace, 'nested-page')).toMatchObject({
+    mode: 'shared',
+    folderShareOnly: true,
+    offlineAllowed: false,
+    state: null,
+  });
+  expect(await readBodySnapshot(workspace, 'nested-record')).toBeNull();
+  expect(await readBodySnapshot(workspace, 'wrong-space-page')).toBeNull();
+
+  await sql`insert into page_shares values('nested-page','u',false)`.execute(
+    db
+  );
+  expect(await readBodySnapshot(workspace, 'nested-page')).toMatchObject({
+    mode: 'shared',
+    offlineAllowed: true,
+  });
+  expect(await readBodySnapshot(workspace, 'nested-page')).not.toHaveProperty(
+    'folderShareOnly'
+  );
+  await sql`delete from page_shares where page_id in ('share-root','nested-page')`.execute(
+    db
+  );
+  expect(await readBodySnapshot(workspace, 'nested-page')).toBeNull();
+
+  state.groups = [
+    {
+      type: 'page',
+      target_id: 'share-root',
+      role: 'editor',
+      include_folder_descendants: true,
+    },
+  ];
+  try {
+    expect((await source())?.results.map((result) => result.id)).toEqual([
+      'nested-page',
+    ]);
+    expect(await readBodySnapshot(workspace, 'nested-page')).toMatchObject({
+      folderShareOnly: true,
+    });
+    await sql`update nodes set parent_id='hiddenroot',attributes=jsonb_set(attributes,'{parentId}','"hiddenroot"') where id='nested-page'`.execute(
+      db
+    );
+    expect((await source())?.results).toEqual([]);
+    expect(await indexed(['share-root'])).toEqual([]);
+    expect(await readBodySnapshot(workspace, 'nested-page')).toBeNull();
+  } finally {
+    state.groups = [];
+  }
 });
