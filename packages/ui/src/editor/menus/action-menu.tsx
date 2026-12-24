@@ -5,17 +5,23 @@ import { Editor } from '@tiptap/react';
 import { Copy, GripVertical, Link2, Plus } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
 
+import { EditorNodeTypes } from '@colanode/core';
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '@colanode/ui/components/ui/popover';
 import { copyBlock } from '@colanode/ui/editor/copy-block';
-import { startBlockDrag } from '@colanode/ui/editor/drag-block';
+import { editorViewport, startBlockDrag } from '@colanode/ui/editor/drag-block';
 import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
 import { MergeColumnsItem } from '@colanode/ui/editor/menus/merge-columns-item';
 import { useCopyBlockLink } from '@colanode/ui/hooks/use-copy-block-link';
-import { isInBlockHandleCorridor } from '@colanode/ui/lib/block-handle';
+import {
+  findBlockBeside,
+  FIRST_LINE_HOLDERS,
+  type HandleTarget,
+  isInBlockHandleCorridor,
+} from '@colanode/ui/lib/block-handle';
 import { nodeIndent } from '@colanode/ui/lib/block-indent';
 
 interface ActionMenuProps {
@@ -27,8 +33,8 @@ const LEFT_MARGIN = 45;
 
 // Blocks that are handled as one unit (the handle never goes inside them).
 const ATOMIC_UNITS = ['table', 'blockquote'];
-// For these containers the first text line stands for the container itself.
-const FIRST_LINE_HOLDERS = ['listItem', 'taskItem', 'toggle'];
+// The space around the blocks of a column layout.
+const COLUMN_SPACE = '[data-column-grid], [data-type="column"]';
 
 /**
  * Pick the block the handle belongs to: the innermost block under the mouse
@@ -38,7 +44,7 @@ const FIRST_LINE_HOLDERS = ['listItem', 'taskItem', 'toggle'];
 const findHandleTarget = (
   doc: ProseMirrorNode,
   coords: { pos: number; inside: number }
-): { node: ProseMirrorNode; pos: number; depth: number } | null => {
+): HandleTarget | null => {
   // A block without text under the mouse (page, database, file, divider...)
   if (coords.inside >= 0) {
     const inside = doc.nodeAt(coords.inside);
@@ -107,6 +113,18 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
   });
   const hovered = useRef<MenuState>({ show: false });
   const updateMenuState = (next: MenuState) => {
+    const current = hovered.current;
+    // Most movements of the mouse change nothing; do not render for them.
+    if (
+      current.show === next.show &&
+      current.pmNode === next.pmNode &&
+      current.domNode === next.domNode &&
+      current.pos === next.pos &&
+      current.rect?.x === next.rect?.x &&
+      current.rect?.y === next.rect?.y &&
+      current.rect?.height === next.rect?.height
+    )
+      return;
     hovered.current = next;
     setMenuState(next);
   };
@@ -130,9 +148,58 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
       return;
     }
     const editorDom = editor.view.dom;
+    const hide = () => updateMenuState({ show: false });
+
+    /**
+     * In the editor, on the handle, or in the empty space around the editor.
+     * Whatever is drawn over that space (a sidebar, a modal, a menu) does not
+     * contain the editor.
+     */
+    const isAround = (target: EventTarget | null) =>
+      target instanceof Node &&
+      (editorDom.contains(target) ||
+        target.contains(editorDom) ||
+        !!refs.floating.current?.contains(target));
+
+    /** The block whose handle belongs at this point, if any. */
+    const findTarget = (event: MouseEvent): HandleTarget | null => {
+      const { target, clientX: x, clientY: y } = event;
+      if (!(target instanceof Node)) return null;
+      const bounds = editorDom.getBoundingClientRect();
+      if (
+        x <= bounds.left - LEFT_MARGIN ||
+        x >= bounds.right ||
+        y <= bounds.top ||
+        y >= bounds.bottom
+      )
+        return null;
+
+      const inside = editorDom.contains(target);
+      const beside = () => findBlockBeside(view.current, { x, y });
+      const inSpace =
+        !inside ||
+        target === editorDom ||
+        (target instanceof Element && target.matches(COLUMN_SPACE));
+      if (inSpace) {
+        const found = beside();
+        if (found) return found;
+      }
+      const coords = view.current.posAtCoords({
+        left: Math.max(x, bounds.left + 1),
+        top: y,
+      });
+      return (
+        (coords && findHandleTarget(view.current.state.doc, coords)) ?? beside()
+      );
+    };
 
     const handleMouseMove = (event: MouseEvent) => {
-      if (menuOpen) return;
+      // With a button down, text is being selected or something is dragged.
+      if (menuOpen || event.buttons) return;
+      if (!isAround(event.target)) {
+        hide();
+        return;
+      }
       const current = hovered.current;
       if (
         current.show &&
@@ -144,88 +211,60 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
         )
       )
         return;
-      const editorBounds = view.current.dom.getBoundingClientRect();
-      const mouseOverEditor =
-        event.clientX > editorBounds.left - LEFT_MARGIN &&
-        event.clientX < editorBounds.right &&
-        event.clientY > editorBounds.top &&
-        event.clientY < editorBounds.bottom;
 
-      if (!mouseOverEditor) {
-        updateMenuState({
-          show: false,
-        });
-        return;
-      }
-
-      // Resolve by coordinates (not by the event target) so that moving the
-      // mouse sideways towards the handle keeps the same block selected.
-      const coords = view.current.posAtCoords({
-        left: Math.max(event.clientX, editorBounds.left + 1),
-        top: event.clientY,
-      });
-      if (!coords) {
-        updateMenuState({
-          show: false,
-        });
-        return;
-      }
-
-      const target = findHandleTarget(view.current.state.doc, coords);
-      if (!target) {
-        updateMenuState({
-          show: false,
-        });
-        return;
-      }
-
-      const nodeDOM = view.current.nodeDOM(target.pos) as HTMLElement;
+      const target = findTarget(event);
+      const nodeDOM = target && view.current.nodeDOM(target.pos);
       const domNode =
-        nodeDOM instanceof HTMLElement
-          ? nodeDOM
-          : ((nodeDOM as Node)?.parentElement as HTMLElement);
-
-      if (!domNode) {
-        updateMenuState({
-          show: false,
-        });
+        nodeDOM instanceof HTMLElement ? nodeDOM : nodeDOM?.parentElement;
+      if (!target || !domNode) {
+        hide();
         return;
       }
 
       const nodeRect = domNode.getBoundingClientRect();
-      const editorRect = editor.view.dom.getBoundingClientRect();
-      // Top-level blocks keep the handle at the editor's left edge; nested
-      // blocks (list items, children of a toggle, ...) get it next to them.
-      const atEdge = target.depth <= 1 && !nodeIndent(target.node);
-      const x = atEdge ? editorRect.x - 10 : nodeRect.x - 34;
-      const menuRect = DOMRect.fromRect({
-        x,
-        y: nodeRect.y,
-        width: 0,
-        height: Math.min(nodeRect.height, 32),
-      });
+      const parent = view.current.state.doc.resolve(target.pos).parent;
+      // Top-level blocks keep the handle at the editor's left edge, and blocks
+      // of a column right beside them, so that it hardly covers the column on
+      // the left. Nested blocks (list items, children of a toggle, ...) leave
+      // room for their marker.
+      const x = nodeIndent(target.node)
+        ? nodeRect.x - 34
+        : target.depth <= 1
+          ? editorDom.getBoundingClientRect().x - 10
+          : parent.type.name === EditorNodeTypes.Column
+            ? nodeRect.x - 10
+            : nodeRect.x - 34;
 
       updateMenuState({
         show: true,
         pmNode: target.node,
         domNode,
         pos: target.pos,
-        rect: menuRect,
+        rect: DOMRect.fromRect({
+          x,
+          y: nodeRect.y,
+          width: 0,
+          height: Math.min(nodeRect.height, 32),
+        }),
       });
     };
 
-    const handleScroll = () => {
-      updateMenuState({
-        show: false,
-      });
+    const handleScroll = (event: Event) => {
+      // Only what moves the blocks. The page also scrolls during a drag, and
+      // taking the handle away then would lose the end of it.
+      const { target } = event;
+      if (endDrag.current || !(target instanceof Node)) return;
+      if (target.contains(editorDom) || editorDom.contains(target)) hide();
     };
 
-    editorDom.addEventListener('mousemove', handleMouseMove);
-    editorDom.addEventListener('scroll', handleScroll, true);
+    // The handles are outside the editor, so listen around it as well.
+    const root = editorDom.ownerDocument;
+    root.addEventListener('mousemove', handleMouseMove);
+    root.addEventListener('scroll', handleScroll, true);
 
     return () => {
-      editorDom.removeEventListener('mousemove', handleMouseMove);
-      editorDom.removeEventListener('scroll', handleScroll, true);
+      root.removeEventListener('mousemove', handleMouseMove);
+      root.removeEventListener('scroll', handleScroll, true);
     };
   }, [editor, menuOpen]);
 
@@ -243,6 +282,16 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
         ref={refs.setFloating}
         style={{ ...floatingStyles, zIndex: 50 }}
         className="flex items-center text-muted-foreground p-1 mr-2"
+        onWheel={(event) => {
+          // The handle appears under a mouse resting in the margin, and it is
+          // drawn outside the page, which would not scroll from here.
+          if (menuOpen || event.ctrlKey) return;
+          const line = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1;
+          editorViewport(view.current)?.scrollBy(
+            event.deltaX * line,
+            event.deltaY * line
+          );
+        }}
       >
         <Plus
           className="size-4 cursor-pointer hover:text-foreground"
@@ -323,6 +372,8 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
                     image: menuState.domNode,
                     onEnd: () => {
                       endDrag.current = null;
+                      // The block is somewhere else now.
+                      updateMenuState({ show: false });
                     },
                   }
                 );
