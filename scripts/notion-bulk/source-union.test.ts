@@ -29,6 +29,9 @@ async function sources(
     const zip = new Zip();
     for (const [path, text] of Object.entries(files))
       zip.addFile(path, Buffer.from(text));
+    // Of one time, so that no version counts as the later one.
+    for (const entry of zip.getEntries())
+      entry.header.time = new Date(2026, 0, 1);
     const path = join(directory, index + '.zip');
     zip.writeZip(path);
     inputs.push(await fingerprintZip(path));

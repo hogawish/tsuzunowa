@@ -187,9 +187,41 @@ references can reuse that database and its records. Missing or ambiguous
 owners retain the existing table fallback and difference report; this mode
 does not infer ownership from a matching title.
 
+A workspace export and a page exported alone write the same page differently:
+an embedded database as a link or as a table, files under other names, and
+some properties only in one of them. These differences remain visible and are
+held unless full content and reference evidence agrees. Equal copies prefer
+the fullest export with confirmed hierarchy. ZIP entry times never establish
+Notion content revisions; differing copies require explicit source selection.
+One narrow representation equivalence is supported for home database embeds:
+each participating export must contain the same complete CSV with explicit
+`Body page` row IDs; the HTML table must match every scalar column, row ID and
+row order. A plain known home reference may then identify that verified table.
+Filter/sort settings, unknown children, missing CSVs and unexplained rows/values
+remain conflicts. Relative media are not copied from another export by this check.
+
+The rows of a database exported more than once are joined. The `_all` CSV is
+the base, as any other CSV may hold only the rows one view showed. Columns and
+scalar blank cells can be filled only for rows with a unique matching explicit
+Notion row ID. Titles alone never establish row identity. Nonempty value
+conflicts, duplicate column names, unmatched rows and archive-relative file
+transplants are held; timestamps cannot authorize overwrites. Fully equal
+tables remain deduplicated without inventing row identities. `source-rows-joined`
+reports safe scalar supplements; unresolved rows cause a source conflict.
+If each source contains an identical visible CSV plus its technical `_all`
+sibling, their table names, visible/technical roles, complete parsed cells and row positions are compared as
+one source set. Equal sets keep the existing single-ZIP visible selection and
+order; `_all` is not treated as a newer revision. A changed technical sibling,
+ambiguous source set or unexplained attachment context remains held. Outer
+folder names do not establish table identity. Relative attachment references
+must resolve to equal bytes in each source namespace, or be missing in every
+source; one-sided presence, different SHA-256 bytes or ambiguous paths are held.
+Ordinary URLs, numbers, dates and parenthesized text remain literal cell values.
+
 Review `sourceConflicts` in plan/status and the common
-`migration-report.plan.json`. Different versions, referenced bytes, source
-kinds, parents or explicit row owners are reported with their source paths.
+`migration-report.plan.json`. Different content, references, source kinds,
+parents or explicit row owners are reported
+with their source paths.
 **Any source conflict blocks the entire apply**, including apparently safe
 items. Select a consistent set or obtain a new export and plan in a new output
 directory. Conflicting inputs are not silently resolved by ZIP order.
