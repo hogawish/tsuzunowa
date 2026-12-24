@@ -3,6 +3,7 @@ import { FastifyPluginCallback } from 'fastify';
 import { agentRoutes } from '@colanode/server/api/agent';
 import { agentAdministrationRoutes } from '@colanode/server/api/agent-administration';
 import { agentAttachmentRoutes } from '@colanode/server/api/agent-attachments';
+import { agentBodyRoutes } from '@colanode/server/api/agent-bodies';
 import { agentDatabaseRoutes } from '@colanode/server/api/agent-databases';
 import { agentInvitationRoutes } from '@colanode/server/api/agent-invitations';
 import { agentProvisioningRoutes } from '@colanode/server/api/agent-provisioning';
@@ -22,6 +23,7 @@ export const apiRoutes: FastifyPluginCallback = (instance, _, done) => {
   instance.register(agentRoutes, { prefix: `${prefix}/agent/v1` });
   instance.register(agentProvisioningRoutes, { prefix: `${prefix}/agent/v1` });
   instance.register(agentAttachmentRoutes, { prefix: `${prefix}/agent/v1` });
+  instance.register(agentBodyRoutes, { prefix: `${prefix}/agent/v1` });
   instance.register(agentDatabaseRoutes, { prefix: `${prefix}/agent/v1` });
   instance.register(agentInvitationRoutes, {
     prefix: `${prefix}/agent/v1/administration`,
