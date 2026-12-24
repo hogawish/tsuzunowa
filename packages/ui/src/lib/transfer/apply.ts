@@ -52,9 +52,13 @@ const readColumns = async (userId: string, databaseId: string) => {
 
 const prepareDatabase = async (
   userId: string,
-  { databaseId, options, fields, differs }: NonNullable<TransferPlan['into']>
+  { databaseId, options, fields, differs }: NonNullable<TransferPlan['into']>,
+  signal?: AbortSignal
 ) => {
+  if (signal?.aborted) return;
   const now = await readColumns(userId, databaseId);
+  // Stop may have been pressed during the read. Nothing is written after it.
+  if (signal?.aborted) return;
   if (differs(now, 'preview')) throw new ColumnsChangedError(now);
   const columns = Object.entries(options).map(([id, added]) => ({
     id,
@@ -102,7 +106,7 @@ export const applyTransfer = async (
   const total = plan.items.length;
   if (plan.into) {
     // Rows name these options, so nothing is written unless they are there.
-    await prepareDatabase(userId, plan.into);
+    await prepareDatabase(userId, plan.into, options.signal);
     result.rootId = plan.into.databaseId;
     options.onRoot?.(result.rootId);
   }
@@ -197,6 +201,10 @@ export const applyTransfer = async (
       const now = await readColumns(userId, plan.into.databaseId).catch(
         () => null
       );
+      if (options.signal?.aborted) {
+        result.notTried = total - position;
+        break;
+      }
       if (!now || plan.into.differs(now, 'start')) {
         result.stopped = now
           ? 'The columns of the database changed during the import, so it stopped there.'

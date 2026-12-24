@@ -154,6 +154,7 @@ const importRows = async (
     columns?: Map<string, string>;
     /** What happens between looking at the preview and starting. */
     meanwhile?: () => void;
+    signal?: AbortSignal;
   }
 ) => {
   target.connect();
@@ -178,6 +179,7 @@ const importRows = async (
   const result = await applyTransfer(archive, plan, {
     userId: 'me',
     accountId: 'account',
+    signal: into?.signal,
   });
   return { plan, result, manifest };
 };
@@ -563,6 +565,57 @@ describe('names that more than one column or option has', () => {
     expect(made.valuesOf()).toEqual({});
     expect(codes(plan)).toEqual(['option-ambiguous Stage: New']);
     expect(plan.into!.options).toEqual({});
+  });
+
+  describe('when the import is stopped', () => {
+    const stage = column('Stage', 'select', 'a0', ['Waiting']);
+    const waiting = { [stage.id]: option(stage, 'Waiting')! };
+    const begin = () =>
+      start(
+        [stage],
+        [waiting, waiting],
+        [column('Stage', 'select', 'a0', ['Ready', 'Done'])]
+      );
+
+    // Read 1 comes before the options are added, read 2 before the first row
+    // and read 3 before the second one.
+    it.each([
+      ['before it starts', 0, 0],
+      ['while the columns are first read', 1, 0],
+      ['while they are read again before the second row', 3, 1],
+    ])('writes nothing more: %s', async (_, stopAt, rows) => {
+      const made = await begin();
+      const before = structuredClone(made.stored());
+      const controller = new AbortController();
+      let mutations: { mock: { calls: unknown[][] } } | undefined;
+      const { result } = await importRows(made.target, made.bytes, {
+        id: made.database,
+        addOptions: true,
+        signal: controller.signal,
+        meanwhile: () => {
+          if (stopAt === 0) controller.abort();
+          const colanode = window.colanode as any;
+          mutations = colanode.executeMutation;
+          mutations!.mock.calls.length = 0;
+          const read = colanode.executeQuery;
+          let reads = 0;
+          colanode.executeQuery = async (input: unknown) => {
+            const answer = await read(input);
+            if (++reads === stopAt) controller.abort();
+            return answer;
+          };
+        },
+      });
+
+      expect(made.target.children(made.database)).toHaveLength(rows);
+      expect(result.created.rows).toBe(rows);
+      expect(result.notTried).toBe(2 - rows);
+      expect(result.failures).toEqual([]);
+      if (rows === 0) {
+        expect(made.stored()).toEqual(before);
+        expect(mutations!.mock.calls).toEqual([]);
+      }
+    });
   });
 
   describe('when the columns change after the preview', () => {
