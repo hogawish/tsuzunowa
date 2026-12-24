@@ -171,6 +171,9 @@ export const readFolderScopePages = async (
   db: Connection = database,
   onlyFolderChildren = false
 ) => {
+  const sourceTree = await readPageSharingTree(workspaceId, pageId, db);
+  if (!sourceTree.length || sourceTree[0]!.id !== rootId)
+    return { rows: [], pages: [] };
   const { rows } = await sql<
     SelectNode & { visited: string[]; crossed_folder: boolean }
   >`

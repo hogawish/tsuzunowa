@@ -7,7 +7,6 @@ import {
 } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
-
 import { FileStatus } from '@colanode/core';
 
 import { db, pg } from '../helpers/notion-database';
@@ -75,6 +74,7 @@ const {
   getFolderSharedPageGrants,
   previewPageFolderScope,
   setPageFolderScope,
+  readFolderScopePages,
 } = await import('@colanode/server/lib/page-share-folder-scope');
 const { getSharedPageRole } = await import('@colanode/server/lib/page-shares');
 const subject = { kind: 'viewer', viewerId: 'viewer' } as const;
@@ -354,6 +354,7 @@ it('keeps the chat deny and requires a real null-parent Space root', async () =>
     "UPDATE nodes SET parent_id='space',attributes=jsonb_set(attributes,'{parentId}','\"space\"') WHERE id='root';UPDATE nodes SET parent_id='outside' WHERE id='space'"
   );
   expect(await readPageSharingTree('w', 'target')).toEqual([]);
+  expect((await readFolderScopePages('w', 'root', 'space')).pages).toEqual([]);
 });
 
 it('uses actual HTTP sharing and file routes for preview, ON/OFF, viewer-only body and preserved DB/export boundaries', async () => {
