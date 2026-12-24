@@ -75,6 +75,9 @@ server {
         add_header Cache-Control "no-cache" always;
         try_files $uri =404;
     }
+    location ~ \.txt$ {
+        charset utf-8;
+    }
     location /assets/ {
         try_files $uri =404;
     }
