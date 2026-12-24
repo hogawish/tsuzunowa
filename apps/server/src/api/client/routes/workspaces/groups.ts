@@ -17,6 +17,10 @@ import {
   reconcileGroupCollaborations,
 } from '@colanode/server/lib/groups';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
+import {
+  setPageFolderScope,
+  PageShareScopeError,
+} from '@colanode/server/lib/page-share-folder-scope';
 
 export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
   instance.addHook('onRequest', async (_, reply) => {
@@ -106,7 +110,12 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
         database
           .selectFrom('workspace_group_grants as grant')
           .innerJoin('workspace_groups as group', 'group.id', 'grant.group_id')
-          .select(['grant.group_id as groupId', 'group.name', 'grant.role'])
+          .select([
+            'grant.group_id as groupId',
+            'group.name',
+            'grant.role',
+            'grant.include_folder_descendants as includeFolderDescendants',
+          ])
           .where('grant.workspace_id', '=', workspaceId)
           .where('group.workspace_id', '=', workspaceId)
           .where('grant.target_id', '=', request.params.targetId)
@@ -121,6 +130,26 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
     async (request, reply) => {
       const { id: workspaceId, user } = request.workspace;
       const action = request.body;
+      if (
+        action.action === 'grant.set' &&
+        action.includeFolderDescendants !== undefined
+      ) {
+        try {
+          await setPageFolderScope(
+            workspaceId,
+            user.id,
+            action.targetId,
+            { kind: 'group', groupId: action.groupId },
+            action.includeFolderDescendants,
+            action.previewToken
+          );
+        } catch (error) {
+          if (!(error instanceof PageShareScopeError)) throw error;
+          return reply.code(error.statusCode).send({ message: error.message });
+        }
+        publishGroupChanges(workspaceId, []);
+        return { groupId: action.groupId };
+      }
       const grantAction =
         action.action === 'grant.set' || action.action === 'grant.remove';
       if (!grantAction && !hasWorkspaceRole(user.role, 'admin'))
@@ -218,6 +247,7 @@ export const groupRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
                 .execute();
               break;
             case 'grant.set':
+              if (!action.role) return null;
               await trx
                 .insertInto('workspace_group_grants')
                 .values({

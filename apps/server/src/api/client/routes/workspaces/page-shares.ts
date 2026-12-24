@@ -14,6 +14,7 @@ import {
   type Node,
   richTextContentSchema,
   UserStatus,
+  pageShareSubjectSchema,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { SelectNode } from '@colanode/server/data/schema';
@@ -26,6 +27,13 @@ import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { transferToNotion } from '@colanode/server/lib/notion-transfer';
 import { readPageExport } from '@colanode/server/lib/page-export';
 import { inviteToPage } from '@colanode/server/lib/page-invitations';
+import {
+  getFolderSharedPageGrants,
+  readFolderScopePages,
+  previewPageFolderScope,
+  setPageFolderScope,
+  PageShareScopeError,
+} from '@colanode/server/lib/page-share-folder-scope';
 import {
   getPageAncestors,
   getSharedPageGrants,
@@ -47,7 +55,10 @@ const getPageTree = async (workspaceId: string, pageId: string) => {
   if (
     page?.id !== pageId ||
     page.workspace_id !== workspaceId ||
-    page.type !== 'page'
+    page.type !== 'page' ||
+    rows.some(
+      (row) => row.workspace_id !== workspaceId || row.root_id !== page.root_id
+    )
   ) {
     return [];
   }
@@ -306,8 +317,11 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     const tree = await getPageTree(workspaceId, pageId);
     const page = tree.at(-1);
     const role = extractNodeRole(tree, user.id, user.groupRoles);
-    const shares = await getSharedPageGrants(tree, user.id);
+    const directShares = await getSharedPageGrants(tree, user.id);
+    const folderShares = await getFolderSharedPageGrants(tree, user.id);
+    const shares = [...directShares, ...folderShares];
     const shareRole = resolveSharedPageRole(shares);
+    const folderOnly = !role && !directShares.length && folderShares.length > 0;
     if (page?.type !== 'page' || (!role && !shareRole)) {
       return reply
         .code(404)
@@ -326,7 +340,12 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         .select(['id', 'attributes'])
         .where('workspace_id', '=', workspaceId)
         .where('parent_id', '=', pageId)
-        .where('type', 'in', ['page', 'file', 'database'])
+        .where('root_id', '=', page.rootId)
+        .where(
+          'type',
+          'in',
+          folderOnly ? ['page', 'file'] : ['page', 'file', 'database']
+        )
         .orderBy('created_at', 'asc')
         .execute(),
     ]);
@@ -339,6 +358,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       mimeType: string;
       subtype: FileSubtype;
     }[] = [];
+    const folderPaths: Record<string, { id: string; name: string }[]> = {};
     const content = richTextContentSchema.safeParse(document?.content);
     for (const { id, attributes } of children) {
       if (attributes.type === 'page') {
@@ -357,6 +377,25 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       ) {
         const { name, mimeType, subtype } = attributes;
         files.push({ id, name, mimeType, subtype });
+      }
+    }
+    if (shares.some((share) => share.include_folder_descendants)) {
+      const scope = await readFolderScopePages(
+        workspaceId,
+        pageId,
+        tree[0]!.id
+      );
+      for (const child of scope.pages) {
+        if (
+          !child.path.length ||
+          child.path.some((node) => node.type !== 'folder')
+        )
+          continue;
+        pages.push({ id: child.id, name: child.name });
+        folderPaths[child.id] = child.path.map(({ id, name }) => ({
+          id,
+          name,
+        }));
       }
     }
     const body = content.data ? sharedPageBody(content.data) : null;
@@ -393,7 +432,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       return block ? [placeBlock(id, block)] : [];
     });
     const linkedDatabasePlacements =
-      body && content.data
+      !folderOnly && body && content.data
         ? Object.entries(content.data.blocks).flatMap(([id, block]) =>
             id === block.id &&
             linkedDatabaseId(block) &&
@@ -410,18 +449,29 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           (grant) =>
             (grant.type === 'space' && tree[0]?.id === grant.target_id) ||
             (grant.type === 'page' &&
-              getPageAncestors(tree).includes(grant.target_id))
+              (getPageAncestors(tree).includes(grant.target_id) ||
+                folderShares.some(
+                  (share) =>
+                    'groupId' in share &&
+                    share.groupId === grant.group_id &&
+                    share.page_id === grant.target_id
+                )))
         )
         .map((grant) => ({
           groupId: grant.group_id,
           name: grant.name,
-          role: grant.role,
+          role:
+            grant.type === 'page' &&
+            !getPageAncestors(tree).includes(grant.target_id)
+              ? 'viewer'
+              : grant.role,
         })),
       content: body,
       revision: document?.revision ?? null,
       canEdit:
         shareRole === 'editor' || Boolean(role && hasNodeRole(role, 'editor')),
       pages,
+      folderPaths,
       pagePlacements,
       databases,
       databasePlacements,
@@ -689,7 +739,13 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       const viewers = await database
         .selectFrom('page_shares')
         .innerJoin('users', 'users.id', 'page_shares.viewer_id')
-        .select(['users.id', 'users.name', 'users.email', 'page_shares.role'])
+        .select([
+          'users.id',
+          'users.name',
+          'users.email',
+          'page_shares.role',
+          'page_shares.include_folder_descendants as includeFolderDescendants',
+        ])
         .where('page_shares.page_id', '=', pageId)
         .where('users.workspace_id', '=', workspaceId)
         .orderBy('users.name')
@@ -710,17 +766,49 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     {
       schema: {
         params,
-        body: z.object({
-          viewerId: z.string(),
-          enabled: z.boolean(),
-          role: z.enum(['viewer', 'editor']).optional(),
-        }),
+        body: z
+          .object({
+            viewerId: z.string(),
+            enabled: z.boolean(),
+            role: z.enum(['viewer', 'editor']).optional(),
+            includeFolderDescendants: z.boolean().optional(),
+            previewToken: z.string().min(1).max(256).optional(),
+          })
+          .refine(
+            (input) =>
+              input.includeFolderDescendants === undefined ||
+              (input.enabled && input.role === undefined),
+            'Change the role or the folder scope separately.'
+          ),
       },
     },
     async (request, reply) => {
       const { pageId } = request.params;
       const { viewerId, enabled, role: pageRole } = request.body;
       const { id: workspaceId, user } = request.workspace;
+      if (request.body.includeFolderDescendants !== undefined) {
+        try {
+          await setPageFolderScope(
+            workspaceId,
+            user.id,
+            pageId,
+            { kind: 'viewer', viewerId },
+            request.body.includeFolderDescendants,
+            request.body.previewToken
+          );
+        } catch (error) {
+          if (!(error instanceof PageShareScopeError)) throw error;
+          return reply.code(error.statusCode).send({
+            code:
+              error.statusCode === 404
+                ? ApiErrorCode.NotFound
+                : ApiErrorCode.ValidationError,
+            message: error.message,
+          });
+        }
+        eventBus.publish({ type: 'workspace.updated', workspaceId });
+        return {};
+      }
       const role = extractNodeRole(
         await getPageTree(workspaceId, pageId),
         user.id,
@@ -780,6 +868,32 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       }
       eventBus.publish({ type: 'workspace.updated', workspaceId });
       return {};
+    }
+  );
+
+  instance.post(
+    '/:pageId/folder-descendants/preview',
+    {
+      schema: {
+        params,
+        body: z.object({ subject: pageShareSubjectSchema }).strict(),
+      },
+    },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      try {
+        return await previewPageFolderScope(
+          request.workspace.id,
+          request.workspace.user.id,
+          request.params.pageId,
+          request.body.subject
+        );
+      } catch (error) {
+        if (!(error instanceof PageShareScopeError)) throw error;
+        return reply
+          .code(error.statusCode)
+          .send({ code: ApiErrorCode.NotFound, message: error.message });
+      }
     }
   );
 

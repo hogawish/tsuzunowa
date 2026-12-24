@@ -12,6 +12,10 @@ import { database } from '@colanode/server/data/database';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { canReadExportTree } from '@colanode/server/lib/page-export';
+import {
+  canViewFolderSharedPage,
+  readPageSharingTree,
+} from '@colanode/server/lib/page-share-folder-scope';
 import { isSharedFileBlock } from '@colanode/server/lib/page-shares';
 import { storage } from '@colanode/server/lib/storage';
 import {
@@ -82,10 +86,28 @@ export const fileDownloadRoute: FastifyPluginCallbackZod = (
       const allowedBySpace = role !== null && hasNodeRole(role, 'viewer');
       let allowedByPage = false;
       const parent = nodes.at(-2);
+      const allowedByLegacyPage = !allowedBySpace && (parent?.type === 'page' || parent?.type === 'record') &&
+        await canReadExportTree(nodes.slice(0,-1),request.workspace.user.id);
+      const folderPageTree =
+        !allowedBySpace && !allowedByLegacyPage && parent?.type === 'page'
+          ? await readPageSharingTree(request.workspace.id, parent.id)
+          : [];
+      const folderPage = folderPageTree.at(-1);
+      const allowedByFolderPage =
+        !allowedBySpace &&
+        parent?.type === 'page' &&
+        folderPage?.id === parent.id &&
+        fileNode.parent_id === parent.id &&
+        fileNode.root_id === folderPageTree[0]?.id &&
+        file.parentId === parent.id &&
+        (await canViewFolderSharedPage(
+          folderPageTree.map(mapNode),
+          request.workspace.user.id
+        ));
       if (
         !allowedBySpace &&
         (parent?.type === 'page' || parent?.type === 'record') &&
-        (await canReadExportTree(nodes.slice(0, -1), request.workspace.user.id))
+        (allowedByLegacyPage || allowedByFolderPage)
       ) {
         const document = await database
           .selectFrom('documents')

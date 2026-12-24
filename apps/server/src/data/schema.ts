@@ -332,6 +332,7 @@ interface CounterTable {
 }
 
 interface PageShareTable {
+  include_folder_descendants: ColumnType<boolean, boolean | undefined, boolean>;
   page_id: ColumnType<string, string, never>;
   viewer_id: ColumnType<string, string, never>;
   role: ColumnType<
@@ -376,6 +377,7 @@ interface WorkspaceGroupMemberTable {
   created_at: ColumnType<Date, Date | undefined, never>;
 }
 interface WorkspaceGroupGrantTable {
+  include_folder_descendants: ColumnType<boolean, boolean | undefined, boolean>;
   workspace_id: string;
   group_id: string;
   target_id: string;
@@ -397,6 +399,17 @@ interface ContentReviewTable {
   decided_at: Date | null;
   comment: string;
   published_node_id: string | null;
+}
+
+interface PageShareScopePreviewTable {
+  token_hash: string;
+  workspace_id: string;
+  actor_id: string;
+  page_id: string;
+  subject_type: 'viewer' | 'group';
+  subject_id: string;
+  snapshot_hash: string;
+  expires_at: Date;
 }
 
 interface WorkspaceCreationAuditTable {
@@ -685,6 +698,7 @@ export interface DatabaseSchema {
   node_tombstones: NodeTombstoneTable;
   collaborations: CollaborationTable;
   page_shares: PageShareTable;
+  page_share_scope_previews: PageShareScopePreviewTable;
   page_invitations: PageInvitationTable;
   space_invitations: SpaceInvitationTable;
   documents: DocumentTable;
