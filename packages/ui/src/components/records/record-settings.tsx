@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { Copy, Settings, Trash2 } from 'lucide-react';
 import { Fragment, useState } from 'react';
 

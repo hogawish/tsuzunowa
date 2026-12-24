@@ -41,6 +41,8 @@ import {
 } from '@colanode/core';
 import { decodeState, YDoc } from '@colanode/crdt';
 
+import { checkSource, checkAttachment, verifyCopy } from './verify-copy';
+
 const debug = createDebugger('desktop:service:node-duplicate');
 
 // A browser tab gives up on an answer after 25 seconds.
@@ -261,7 +263,7 @@ export class NodeDuplicateService {
         nodeId,
         assembled.databases
       );
-      await this.write(assembled);
+      await this.write(assembled,items,tree);
       return {
         nodeId: duplicateId,
         missingFiles: assembled.missingFiles,
@@ -396,7 +398,7 @@ export class NodeDuplicateService {
     }
   }
 
-  private async write(copy: Assembled): Promise<void> {
+  private async write(copy: Assembled, items:Item[],tree:LocalNode[]): Promise<void> {
     const { database, nodes, documents, files, mutations } = this.workspace;
     // Parents are sent before what they hold: the server refuses the rest.
     const mutationIds = orderedIds(
@@ -404,6 +406,7 @@ export class NodeDuplicateService {
       copy.nodes.length + copy.bodies.length
     );
     const created = await database.transaction().execute(async (trx) => {
+ await verifyCopy(this.workspace,trx,tree,[...items.map(i=>i.source),...copy.files.map(f=>f.source)],copy.nodes[0]!);
       const createdNodes = [];
       for (const [index, node] of copy.nodes.entries())
         createdNodes.push(await nodes.writeNode(trx, node, mutationIds[index]));
@@ -560,6 +563,7 @@ export class NodeDuplicateService {
         'This page cannot be duplicated.'
       );
     }
+    await checkSource(this.workspace, node);
     return node;
   }
 
@@ -799,7 +803,13 @@ export class NodeDuplicateService {
     bodyFileIds: string[]
   ) {
     const { database, nodes, account } = this.workspace;
-    const shown = [...new Set(bodyFileIds)];
+    const shown = [
+      ...new Set(
+        source.type === 'record' && source.coverFileId
+          ? [...bodyFileIds, source.coverFileId]
+          : bodyFileIds
+      ),
+    ];
     if (shown.length > 0 && account.server.isAvailable)
       await nodes.catchUpNodes(shown);
 
@@ -834,6 +844,8 @@ export class NodeDuplicateService {
           compareString(a.createdAt, b.createdAt) || compareString(a.id, b.id)
       );
 
+    for (const file of sources)
+      await checkAttachment(this.workspace, file, source);
     const known = new Set(sources.map((file) => file.id));
     const missing = new Map(
       shown

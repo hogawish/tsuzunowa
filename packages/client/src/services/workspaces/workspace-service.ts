@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { Kysely, Migration, Migrator, sql } from 'kysely';
 import ms from 'ms';
 

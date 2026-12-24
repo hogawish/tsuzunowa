@@ -157,7 +157,10 @@ const setup = async (role: NodeRole = 'editor') => {
         },
       },
     },
-    collaborations: { getGroupRoles: () => ({}) },
+    collaborations: {
+      getGroupRoles: () => ({}),
+      getCollaboration: () => ({ deleted_at: null }),
+    },
     canReadCachedNode: async () => true,
     fetchesNodeStates: false,
   };
@@ -1195,18 +1198,20 @@ it('sends large bodies in requests the server accepts', async () => {
   await env.database
     .insertInto('mutations')
     .values(
-      Array.from({ length: 3 }, (_, index) => ({
-        id: `0${index}`,
-        type: 'document.update' as const,
-        data: JSON.stringify({
-          documentId: `document-${index}`,
-          updateId: `update-${index}`,
-          data: 'x'.repeat(5 * 1024 * 1024),
-          createdAt: '',
-        }),
-        created_at: '',
-        retries: 0,
-      }))
+      [4 * 1024 * 1024, 4 * 1024 * 1024, 1, 5 * 1024 * 1024].map(
+        (size, index) => ({
+          id: `0${index}`,
+          type: 'document.update' as const,
+          data: JSON.stringify({
+            documentId: `document-${index}`,
+            updateId: `update-${index}`,
+            data: 'x'.repeat(size),
+            createdAt: '',
+          }),
+          created_at: '',
+          retries: 0,
+        })
+      )
     )
     .execute();
   const requests: string[][] = [];
@@ -1215,10 +1220,124 @@ it('sends large bodies in requests the server accepts', async () => {
     { json }: { json: { mutations: Mutation[] } }
   ) => {
     requests.push(json.mutations.map(({ id }) => id));
+    if (requests.length === 2)
+      return {
+        json: async () => {
+          throw Error('lost second batch');
+        },
+      };
     const results = json.mutations.map(({ id }) => ({ id, status: 200 }));
     return { json: async () => ({ results }) };
   }) as never);
 
+  expect(await mutations.sync()).toBe(false);
   expect(await mutations.sync()).toBe(true);
-  expect(requests).toEqual([['00'], ['01'], ['02']]);
+  expect(requests).toEqual([
+    ['00', '01'],
+    ['02', '03'],
+    ['02', '03'],
+  ]);
 });
+
+it.each(['revoke', 'delete', 'rename'])(
+  'rejects a stale copy after %s while fetching a file',
+  async (change) => {
+    const env = await setup();
+    const page = await addPage(env);
+    const file = await env.addFile(page, 'long.png');
+    env.saveBody(page, content(block(page, 'a0', { id: file, type: 'file' })));
+    const answer = env.get.getMockImplementation()!;
+    env.get.mockImplementation((url) =>
+      url.includes('/files/')
+        ? (async () => {
+            if (change === 'delete')
+              await env.database
+                .deleteFrom('nodes')
+                .where('id', '=', page)
+                .execute();
+            else if (change === 'revoke')
+              await env.database
+                .updateTable('nodes')
+                .set({
+                  attributes: JSON.stringify({
+                    type: 'space',
+                    name: 'Studio',
+                    collaborators: { [USER]: 'viewer' },
+                  }),
+                })
+                .where('id', '=', SPACE)
+                .execute();
+            else
+              await env.database
+                .updateTable('nodes')
+                .set({ local_revision: '11' })
+                .where('id', '=', page)
+                .execute();
+            return new Response(new Uint8Array([1]));
+          })()
+        : answer(url)
+    );
+    await expect(env.duplicate(page)).rejects.toThrow();
+    expect(
+      await env.database.selectFrom('local_files').selectAll().execute()
+    ).toEqual([]);
+    expect(
+      await env.database.selectFrom('mutations').selectAll().execute()
+    ).toEqual([]);
+  }
+);
+
+it('reports a record cover missing before initial sync completes', async () => {
+  const env = await setup();
+  await env.insert(DATABASE, {
+    type: 'database',
+    name: 'Shots',
+    parentId: SPACE,
+    fields: {},
+  });
+  const id = generateId(IdType.Record);
+  await env.insert(id, {
+    type: 'record',
+    name: 'Shot',
+    parentId: DATABASE,
+    databaseId: DATABASE,
+    fields: {},
+    coverFileId: generateId(IdType.File),
+  });
+  expect((await env.duplicate(id, IdType.Record)).missingFiles).toEqual([
+    'Unavailable file',
+  ]);
+});
+it.each([true, false])(
+  'rejects a file outside the readable tree before opening bytes (cached %s)',
+  async (cached) => {
+    const env = await setup();
+    const page = await addPage(env);
+    const other = await addPage(env);
+    const file = await env.addFile(other, 'private.png');
+    env.workspace.canReadCachedNode = async (id?: string) => id !== other;
+    if (cached) {
+      const path = `workspaces/${USER}/files/${file}.png`;
+      env.bytes.set(path, new Uint8Array([7]));
+      await env.database
+        .insertInto('local_files')
+        .values({
+          id: file,
+          version: 'v1',
+          path,
+          created_at: '',
+          opened_at: '',
+          download_status: 2,
+          download_progress: 100,
+          download_retries: 0,
+        })
+        .execute();
+    } else env.remoteFiles.set(file, new Uint8Array([7]));
+    env.saveBody(page, content(block(page, 'a0', { id: file, type: 'file' })));
+    await expect(env.duplicate(page)).rejects.toThrow();
+    expect(env.get.mock.calls.some(([url]) => url.includes('/files/'))).toBe(
+      false
+    );
+    expect(await env.queued()).toEqual([]);
+  }
+);

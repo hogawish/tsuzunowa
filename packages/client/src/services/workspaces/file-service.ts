@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { HTTPError } from 'ky';
 import { type Transaction } from 'kysely';
 import ms from 'ms';
