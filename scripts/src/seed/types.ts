@@ -4,7 +4,14 @@ export type FakerAccount = {
   name: string;
   email: string;
   password: string;
-  avatar: string;
+  /** Without one, the app draws the first letter of the name. */
+  avatar?: string;
+};
+
+export type SeedWorkspace = {
+  name: string;
+  description: string;
+  avatar?: string;
 };
 
 export type User = {
