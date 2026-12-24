@@ -1,14 +1,22 @@
 import { getSchema, type JSONContent } from '@tiptap/core';
+import { Bold } from '@tiptap/extension-bold';
 import { Document } from '@tiptap/extension-document';
 import { Paragraph } from '@tiptap/extension-paragraph';
 import { Text } from '@tiptap/extension-text';
 import { strToU8, zipSync } from 'fflate';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
+import { buildEditorContent } from '@colanode/client/lib';
+import { richTextContentSchema } from '@colanode/core';
+import { YDoc } from '@colanode/crdt';
 import { CodeMark } from '@colanode/ui/editor/extensions/code';
 import { ColorMark } from '@colanode/ui/editor/extensions/color';
 import { HighlightMark } from '@colanode/ui/editor/extensions/highlight';
-import { previewNotionZip } from '@colanode/ui/lib/notion-import';
+import { LinkMark } from '@colanode/ui/editor/extensions/link';
+import {
+  importNotionPlan,
+  previewNotionZip,
+} from '@colanode/ui/lib/notion-import';
 
 // The class names of current Notion HTML exports, around invented text.
 const PAGE = 'Page ' + '1'.repeat(32) + '.html';
@@ -26,6 +34,59 @@ const color = (value: string) => ({ type: 'color', attrs: { color: value } });
 const highlight = (value: string) => ({
   type: 'highlight',
   attrs: { highlight: value },
+});
+
+it('preserves actual color and highlight attributes through import and CRDT reload', async () => {
+  const plan = read(
+    '<p><mark class="highlight-teal">Green</mark><mark class="highlight-yellow_background">Yellow</mark><mark class="highlight-red"><mark class="highlight-blue_background"><mark class="highlight-default_background">Reset background</mark></mark></mark></p><p><b><code>Bold outside</code></b><code><b>Bold inside</b></code><code><a href="https://example.com/target">Linked inside</a></code><a href="https://example.com/target"><code>Linked outside</code></a><code><code>Nested code</code></code></p>'
+  );
+  const schema = getSchema([
+    Document,
+    Paragraph,
+    Text,
+    ColorMark,
+    HighlightMark,
+    CodeMark,
+    Bold,
+    LinkMark,
+  ]);
+  schema.nodeFromJSON({ type: 'doc', content: plan.body }).check();
+  const inputs: Record<string, unknown>[] = [];
+  vi.stubGlobal('colanode', {
+    executeMutation: vi.fn(async (input: Record<string, unknown>) => {
+      inputs.push(input);
+      return { success: true, output: {} };
+    }),
+  });
+  try {
+    await importNotionPlan(plan, {
+      parentId: 'parent',
+      workspaceId: 'ws',
+      userId: 'user',
+    });
+    const update = inputs.find((input) => input.type === 'document.update')!;
+    const content = richTextContentSchema.parse(
+      new YDoc(update.update as string).getObject()
+    );
+    const reloaded = buildEditorContent(update.documentId as string, content);
+    expect(() => schema.nodeFromJSON(reloaded).check()).not.toThrow();
+    expect(marksOf(reloaded.content!, 'Green')).toEqual([color('green')]);
+    expect(marksOf(reloaded.content!, 'Yellow')).toEqual([highlight('yellow')]);
+    expect(marksOf(reloaded.content!, 'Reset background')).toEqual([
+      color('red'),
+    ]);
+    for (const value of ['Bold outside', 'Bold inside', 'Nested code'])
+      expect(marksOf(reloaded.content!, value)).toEqual([{ type: 'code' }]);
+    for (const value of ['Linked inside', 'Linked outside'])
+      expect(marksOf(reloaded.content!, value)).toEqual([
+        { type: 'link', attrs: { href: 'https://example.com/target' } },
+      ]);
+    expect(
+      plan.warnings.some((warning) => warning.includes('formatting'))
+    ).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('reads the text and background colors of marks, and calls teal green', () => {
@@ -47,6 +108,14 @@ it('combines nested marks and lets the inner color win', () => {
   expect(marksOf(body, 'two')).toEqual([color('red'), highlight('blue')]);
   expect(marksOf(body, 'inner')).toEqual([color('blue')]);
   expect(marksOf(body, 'none')).toEqual([]);
+});
+
+it('an explicit default background removes only inherited highlighting', () => {
+  const { body } = read(
+    '<p><mark class="highlight-red"><mark class="highlight-blue_background">both<mark class="highlight-default_background">no background</mark></mark></mark></p>'
+  );
+  expect(marksOf(body, 'both')).toEqual([color('red'), highlight('blue')]);
+  expect(marksOf(body, 'no background')).toEqual([color('red')]);
 });
 
 it('keeps a line with a colored word whole in lists, cells and quotes', () => {
@@ -143,6 +212,15 @@ it('keeps the text and says so where the editor has no such color', () => {
   expect(() =>
     schema.nodeFromJSON({ type: 'doc', content: body }).check()
   ).not.toThrow();
+});
+
+it('retains explicit default text across nested Callout color inheritance', () => {
+  const { body } = read(
+    '<figure class="callout block-color-blue"><aside class="callout block-color-red"><p>red <mark class="highlight-default">default in red</mark></p></aside><aside class="callout block-color-gray_background"><p>inherited <mark class="highlight-default">default in background</mark></p></aside></figure>'
+  );
+  expect(marksOf(body, 'default in red')).toEqual([]);
+  expect(marksOf(body, 'default in background')).toEqual([]);
+  expect(marksOf(body, 'red ')).toEqual([color('red')]);
 });
 
 it('leaves a default word uncolored inside a colored Callout', () => {

@@ -566,7 +566,6 @@ const withBackground = (block: JSONContent, color: string): JSONContent => {
 const notionCallout = 'figure.callout,aside.callout';
 const containerSource = notionCallout + ',blockquote[data-type="container"]';
 
-
 export function readNotionBlocks({
   document,
   byPath,
@@ -605,7 +604,7 @@ export function readNotionBlocks({
       warnings.add(
         code === 'callout-color'
           ? 'Brown text and highlights have no matching color in the editor; the text was kept.'
-          : 'The color of inline code was omitted; the text was kept.'
+          : 'Incompatible color or formatting on inline code was omitted; the text was kept.'
       );
   };
   const isColor = (mark: Marks[number]) =>
@@ -627,7 +626,7 @@ export function readNotionBlocks({
       if (!match || (match[1] === 'color' && (named || match[3]))) continue;
       // An explicit default is written over the color around it.
       if (match[1] === 'highlight' && match[2] === 'default')
-        marks = withoutColor(marks, 'color');
+        marks = withoutColor(marks, match[3] ? 'highlight' : 'color');
       else
         found.push({ type: match[3] ? 'highlight' : 'color', name: match[2]! });
     }
@@ -688,11 +687,6 @@ export function readNotionBlocks({
           ...(block.marks ?? []),
           { type: 'color', attrs: { color } },
         ];
-      // Marked only to keep the Callout's color off this text.
-      if (color && block.marks)
-        block.marks = block.marks.filter(
-          (mark) => mark.type !== 'color' || mark.attrs?.color !== 'default'
-        );
       for (const child of block.content ?? []) visit(child);
     };
     content.forEach(visit);
@@ -729,7 +723,37 @@ export function readNotionBlocks({
     marks: Marks = inherited
   ): JSONContent[] =>
     Array.from(nodes).flatMap((node): JSONContent[] => {
-      if (node.nodeType === 3)
+      if (node.nodeType === 3) {
+        if (marks.some((mark) => mark.type === 'code')) {
+          const reference = marks.find((mark) => mark.type === 'link');
+          const href = reference?.attrs?.href;
+          const safe =
+            typeof href === 'string' && href.startsWith('import:')
+              ? href
+              : safeCalloutLink(href);
+          const linked = !!reference && !!safe;
+          const incompatible = marks.some((mark) =>
+            linked ? mark.type === 'code' : mark.type !== 'code'
+          );
+          if (incompatible) {
+            colorLost(base, 'callout-format');
+          }
+          if (reference && !safe) {
+            if (callout) calloutIssue(base, 'unusable-link');
+            else
+              warnings.add(
+                'An unusable inline code link was omitted; its text was kept.'
+              );
+          }
+          marks = linked
+            ? [
+                ...marks.filter(
+                  (mark) => mark.type !== 'code' && mark.type !== 'link'
+                ),
+                { type: 'link', attrs: { href: safe } },
+              ]
+            : [{ type: 'code' }];
+        }
         return node.textContent
           ? [
               {
@@ -739,6 +763,7 @@ export function readNotionBlocks({
               },
             ]
           : [];
+      }
       if (!isElement(node)) return [];
       const tags: Record<string, string> = {
         STRONG: 'bold',
@@ -982,7 +1007,9 @@ export function readNotionBlocks({
             issues.add(code);
         for (const code of issues) calloutIssue(base, code);
         const outer = { callout, inherited };
-        callout = { colored: !!appearance.textColor };
+        callout = {
+          colored: !!appearance.textColor || outer.callout?.colored === true,
+        };
         if (appearance.textColor) inherited = [];
         const content = blocks(copy.childNodes, base, depth + 1);
         ({ callout, inherited } = outer);
@@ -1226,7 +1253,7 @@ export function readNotionBlocks({
       }
       return blocks(node.childNodes, base, depth + 1);
     };
-    return grouped.flatMap((node): JSONContent[] => {
+    const result = grouped.flatMap((node): JSONContent[] => {
       if (!isElement(node)) return readBlock(node);
       const outer = inherited;
       // The parser moved what is nested under a paragraph out of its color.
@@ -1251,6 +1278,17 @@ export function readNotionBlocks({
         ? content.map((block) => withBackground(block, background))
         : content;
     });
+    if (depth === 0) {
+      const clearDefault = (node: JSONContent) => {
+        if (node.marks)
+          node.marks = node.marks.filter(
+            (mark) => mark.type !== 'color' || mark.attrs?.color !== 'default'
+          );
+        node.content?.forEach(clearDefault);
+      };
+      result.forEach(clearDefault);
+    }
+    return result;
   };
   return { blocks, references, attachments, nesting, calloutDifferences };
 }
