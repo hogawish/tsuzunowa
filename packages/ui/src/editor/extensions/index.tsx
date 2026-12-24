@@ -5,6 +5,7 @@ import StrikethroughMark from '@tiptap/extension-strike';
 import TextNode from '@tiptap/extension-text';
 import UnderlineMark from '@tiptap/extension-underline';
 
+import { AtMenuExtension } from '@colanode/ui/editor/extensions/at-menu';
 import { AutoJoiner } from '@colanode/ui/editor/extensions/auto-joiner';
 import { BlockIndentExtension } from '@colanode/ui/editor/extensions/block-indent';
 import { BlockSelectionExtension } from '@colanode/ui/editor/extensions/block-selection';
@@ -50,6 +51,7 @@ import { ToggleNode } from '@colanode/ui/editor/extensions/toggle';
 import { TrailingNode } from '@colanode/ui/editor/extensions/trailing-node';
 
 export {
+  AtMenuExtension,
   BlockIndentExtension,
   BlockSelectionExtension,
   BlockquoteNode,
