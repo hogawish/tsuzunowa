@@ -22,6 +22,46 @@ const archive = (files: Record<string, string | Uint8Array>) =>
     )
   );
 
+it('preserves a confirmed folder parent and holds duplicate HTML database IDs', () => {
+  const owner = '1'.repeat(32),
+    other = '2'.repeat(32),
+    db = '3'.repeat(32);
+  const embed = `<div class="collection-content" id="${db}"><h4>Tasks</h4><a href="Tasks ${db}.html"><code>Tasks</code></a><br/></div>`;
+  const files = {
+    [`Owner ${owner}.html`]: '<div class="page-body"><p>Owner</p></div>',
+    [`Other ${other}.html`]: `<div class="page-body">${embed}</div>`,
+    [`Owner ${owner}/Tasks ${db}_all.csv`]: 'Name\nTask\n',
+  };
+  const plan = previewNotionZip(archive(files));
+  expect(plan.items.find((item) => item.kind === 'database')?.parent).toBe(
+    `Owner ${owner}.html`
+  );
+  expect(
+    plan.databaseEmbedDifferences.some(
+      (d) => d.code === 'linked-db-parent-conflict'
+    )
+  ).toBe(true);
+  const table =
+    '<div class="page-body"><table class="collection-content"><tr><th>Name</th></tr><tr><td>Row</td></tr></table></div>';
+  const ambiguous = previewNotionZip(
+    archive({
+      [`A ${db}.html`]: table,
+      [`B ${db}.html`]: table,
+      [`Other ${other}.html`]: files[`Other ${other}.html`],
+    })
+  );
+  expect(
+    ambiguous.databaseEmbedDifferences.some(
+      (d) => d.code === 'linked-db-source-ambiguous'
+    )
+  ).toBe(true);
+  expect(
+    JSON.stringify(
+      ambiguous.items.find((item) => item.path === `Other ${other}.html`)?.body
+    )
+  ).not.toContain('importTarget');
+});
+
 it('preserves nonempty embed filters and unknown descendants instead of consuming them', () => {
   const db = 'a'.repeat(32),
     page = 'b'.repeat(32);

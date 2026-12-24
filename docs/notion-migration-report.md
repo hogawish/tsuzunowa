@@ -77,6 +77,11 @@ name of the embedded database and the columns concerned.
 `linked-db-filters` and `linked-db-sorts` list settings that were not restored.
 `linked-db-source-missing`, `linked-db-source-ambiguous`, and
 `linked-db-embed-unread` list blocks that keep the exported link.
+Nonempty filter conditions or unknown descendant content are also kept as
+`linked-db-embed-unread`. Only the known empty-condition export shape becomes
+an unfiltered database reference. `linked-db-parent-conflict` preserves the
+existing parent when an embedded home disagrees with it or with another home;
+the block is shown as a view rather than moving the database.
 
 ## Inspect a Linked DB repair candidate
 

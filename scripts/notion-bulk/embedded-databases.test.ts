@@ -408,6 +408,27 @@ test('nonempty conditions and unknown embed descendants keep their exported cont
   }
 });
 
+test('an embedded home cannot move a database out of its confirmed folder', async (t) => {
+  await planned(
+    t,
+    whole({
+      [`Home ${HOME}.html`]: page('<p>Home</p>'),
+      [`Home ${HOME}/Tasks ${TASKS}_all.csv`]: 'Name\nTask\n',
+      [`Board ${BOARD}.html`]: page(
+        embed(TASKS, 'Tasks', `Home ${HOME}/Tasks ${TASKS}.html`)
+      ),
+    }),
+    ({ at, parent, summary }) => {
+      assert.equal(parent(at(TASKS))?.id, at(HOME).id);
+      assert.ok(
+        summary.databaseEmbedDifferences?.some(
+          (d) => d.code === 'linked-db-parent-conflict'
+        )
+      );
+    }
+  );
+});
+
 test('only the block that is the database, on one page, settles a missing parent', async (t) => {
   // A shortened folder name that belongs to no page of the export.
   const lost = `Home 1111-1111/Tasks ${TASKS}_all.csv`;

@@ -43,6 +43,7 @@ export type DatabaseEmbedDifference = {
   code:
     | 'linked-db-source-missing'
     | 'linked-db-source-ambiguous'
+    | 'linked-db-parent-conflict'
     | 'linked-db-embed-unread'
     | 'linked-db-filters'
     | 'linked-db-sorts';
@@ -58,6 +59,8 @@ export const databaseEmbedMessages: Record<
     'The database is not in the export. The link was kept as exported.',
   'linked-db-source-ambiguous':
     'More than one database in the export has this ID. The link was kept as exported.',
+  'linked-db-parent-conflict':
+    'The embedded home disagrees with an existing parent or another home. Existing hierarchy was kept; the block is shown as a view.',
   'linked-db-embed-unread':
     'The embedded database has an unknown structure. It was kept as exported.',
   'linked-db-filters':
@@ -181,7 +184,8 @@ export function readDatabaseEmbeds(
             titles.some((title) => !holdsOnly(title, [], true)) ||
             links.some(
               (link) =>
-                !holdsOnly(link, ['CODE'], true) ||
+                link.children.length !== 1 ||
+                !holdsOnly(link, ['CODE']) ||
                 Array.from(link.children).some(
                   (child) => !holdsOnly(child, [], true)
                 )
@@ -234,7 +238,8 @@ export function resolveDatabaseEmbeds<T extends EmbedItem>(
  */
 export function placeDatabasesAtHome<T extends EmbedItem>(
   resolved: readonly { item: T; embed: DatabaseEmbed; database: T }[],
-  items: ReadonlyMap<string, T>
+  items: ReadonlyMap<string, T>,
+  differences: DatabaseEmbedDifference[] = []
 ) {
   const homes = new Map<T, string | null>();
   for (const { item, embed, database } of resolved) {
@@ -246,6 +251,18 @@ export function placeDatabasesAtHome<T extends EmbedItem>(
     );
   }
   const proposed = new Map<string, string>();
+  for (const { item, embed, database } of resolved) {
+    if (
+      embed.home &&
+      (homes.get(database) === null ||
+        (database.parent && database.parent !== item.path))
+    )
+      differences.push({
+        path: item.path,
+        code: 'linked-db-parent-conflict',
+        setting: embed.name,
+      });
+  }
   for (const [database, home] of homes)
     if (home && !database.parent) proposed.set(database.path, home);
   const cycles = cyclicPaths(
