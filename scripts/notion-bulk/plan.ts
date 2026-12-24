@@ -68,6 +68,7 @@ import {
   restoreNotionChildParents,
   scanNotionAttachments,
   stem,
+  tableOfContentsWarning,
   unresolvedNotionParentPage,
   unresolvedNotionParents,
 } from '../../packages/ui/src/lib/notion-import-html';
@@ -672,8 +673,15 @@ async function planWithDocument(
       for (const target of scanNotionAttachments(document, path, text))
         if (sameArchiveSource(archive, path, target))
           explicitAttachments.add(target);
-      const { title, fragment, row, properties, ambiguousPropertyTypes } =
-        parseNotionDocument(document, path, text);
+      const {
+        title,
+        fragment,
+        row,
+        properties,
+        ambiguousPropertyTypes,
+        tableOfContents,
+      } = parseNotionDocument(document, path, text);
+      if (tableOfContents) warnings.add(tableOfContentsWarning);
       // Another export of the row may list properties this one left out.
       for (const [name, property] of sourceUnion?.properties.get(path) ?? [])
         if (!properties.has(name)) properties.set(name, property);
