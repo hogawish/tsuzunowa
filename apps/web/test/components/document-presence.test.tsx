@@ -45,11 +45,22 @@ beforeEach(() => {
   query.execute.mockReset().mockResolvedValue({ revision: null });
   vi.stubGlobal('colanode', { executeQuery: query.execute });
 });
-const view = (id = 'page', serverRevision = '2', hasDocument = false) => (
+const view = (
+  id = 'page',
+  serverRevision: string | number = '2',
+  hasDocument = false
+) => (
   <AppContext.Provider value={{ type: 'web' }}>
     <WorkspaceContext.Provider value={{ userId: 'user' } as never}>
       <Document
-        node={{ id, type: 'page', serverRevision, hasDocument } as LocalNode}
+        node={
+          {
+            id,
+            type: 'page',
+            serverRevision,
+            hasDocument,
+          } as unknown as LocalNode
+        }
         canEdit
       />
     </WorkspaceContext.Provider>
@@ -141,4 +152,18 @@ it('does not mark pending or previously known documents empty', async () => {
   query.pending = false;
   ui.rerender(view('page', '2', true));
   expect(screen.queryByText('Editor')).toBeNull();
+});
+// The local database returns its integer revision columns as numbers.
+it('opens a page the server does not hold yet without asking about it', async () => {
+  query.execute.mockResolvedValue('denied');
+  const ui = render(view('new', 0));
+  await act(async () => {});
+  expect(screen.getByText('Editor')).toBeInTheDocument();
+  expect(screen.queryByText(/no longer have access/)).toBeNull();
+  expect(query.execute).not.toHaveBeenCalled();
+  query.execute.mockResolvedValue({ revision: null });
+  ui.rerender(view('new', 7));
+  await act(async () => {});
+  expect(screen.getByText('Editor')).toBeInTheDocument();
+  expect(query.execute).toHaveBeenCalledTimes(1);
 });
