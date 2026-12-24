@@ -81,7 +81,7 @@ export const findTargetRun = (
  * Open/closed state is stored in the viewer's local preferences.
  * Toggling never creates document history.
  *
- * Keyboard (Notion-like):
+ * Keyboard:
  *  - Enter at the end of the summary: open the toggle and add a child.
  *  - Tab: move the selected block(s) into the toggle just above them.
  *  - Shift+Tab: move the selected block(s) (direct children) out of their toggle.
