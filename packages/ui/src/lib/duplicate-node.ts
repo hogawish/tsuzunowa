@@ -21,9 +21,7 @@ export const describeCopies = (reports: NodeDuplicateReport[]): string[] => {
   if (missingFiles.length > 0)
     notes.push(`Attachments not copied: ${listNames(missingFiles)}.`);
   if (skippedFields.length > 0)
-    notes.push(
-      `Values with no matching column here: ${listNames(skippedFields)}.`
-    );
+    notes.push(`Values with no clear match here: ${listNames(skippedFields)}.`);
   if (skippedChildren > 0) {
     notes.push(
       skippedChildren === 1
