@@ -3,6 +3,8 @@ import { FileText } from 'lucide-react';
 import { EditorCommand, LocalPageNode } from '@colanode/client/types';
 import { generateId, IdType } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
+import { removeUnsavedBlock } from '@colanode/ui/editor/unsaved-block';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 export const PageCommand: EditorCommand = {
   key: 'page',
@@ -35,7 +37,9 @@ export const PageCommand: EditorCommand = {
       serverRevision: '0',
     };
 
-    nodes.insert(page);
+    const { isPersisted } = nodes.insert(page, {
+      metadata: callerReportsUnsaved,
+    });
 
     editor
       .chain()
@@ -48,5 +52,6 @@ export const PageCommand: EditorCommand = {
         },
       })
       .run();
+    removeUnsavedBlock(editor, page.id, isPersisted.promise);
   },
 };

@@ -348,6 +348,8 @@ it.each([
     ).createRecord();
     const created = [...nodes.keys()].find((key) => !before.has(key));
     expect(created).toBeDefined();
+    // The row is added once it is saved. Give the other case the same time.
+    await new Promise((resolve) => setTimeout(resolve, 20));
     expect(readView().recordIds).toEqual(added ? [...CHOSEN, created] : CHOSEN);
   }
 );

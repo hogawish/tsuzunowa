@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 interface PageCreateDialogProps {
   spaceId: string;
@@ -30,7 +31,7 @@ export const PageCreateDialog = ({
 }: PageCreateDialogProps) => {
   const workspace = useWorkspace();
   const navigate = useNavigate({ from: '/workspace/$userId' });
-  const { mutate } = useMutation({
+  const { mutate, isPending } = useMutation({
     mutationFn: async (values: PageFormValues) => {
       const pageId = generateId(IdType.Page);
       const nodes = workspace.collections.nodes;
@@ -50,7 +51,9 @@ export const PageCreateDialog = ({
         serverRevision: '0',
       };
 
-      nodes.insert(page);
+      // Until it is saved the dialog stays, with what was typed into it.
+      await nodes.insert(page, { metadata: callerReportsUnsaved }).isPersisted
+        .promise;
       return page;
     },
     onSuccess: (page) => {
@@ -85,7 +88,9 @@ export const PageCreateDialog = ({
           onCancel={() => {
             onOpenChange(false);
           }}
-          onSubmit={(values) => mutate(values)}
+          onSubmit={(values) => {
+            if (!isPending) mutate(values);
+          }}
         />
       </DialogContent>
     </Dialog>

@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 import { parseSpaceTags } from '@colanode/ui/lib/spaces';
 
 interface SpaceCreateDialogProps {
@@ -28,7 +29,7 @@ export const SpaceCreateDialog = ({
 }: SpaceCreateDialogProps) => {
   const workspace = useWorkspace();
 
-  const { mutate } = useMutation({
+  const { mutate, isPending } = useMutation({
     mutationFn: async (values: SpaceFormValues) => {
       const canCreate = await window.colanode.executeQuery({
         type: 'creation.capability',
@@ -79,7 +80,9 @@ export const SpaceCreateDialog = ({
         serverRevision: '0',
       };
 
-      nodes.insert([space, page]);
+      // Until it is saved the dialog stays, with what was typed into it.
+      await nodes.insert([space, page], { metadata: callerReportsUnsaved })
+        .isPersisted.promise;
       return space;
     },
     onSuccess: () => {
@@ -100,7 +103,9 @@ export const SpaceCreateDialog = ({
           </DialogDescription>
         </DialogHeader>
         <SpaceForm
-          onSubmit={(values) => mutate(values)}
+          onSubmit={(values) => {
+            if (!isPending) mutate(values);
+          }}
           submitText="Create"
           onCancel={() => onOpenChange(false)}
         />

@@ -1,4 +1,4 @@
-import { useNavigate } from '@tanstack/react-router';
+import { useNavigate, useRouter } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { match } from 'ts-pattern';
@@ -35,6 +35,8 @@ import {
   getDefaultViewFieldDisplay,
   nameFieldFilterOperators,
 } from '@colanode/ui/lib/databases';
+import { leaveNode } from '@colanode/ui/lib/leave-node';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 interface ViewProps {
   view: LocalDatabaseViewNode;
@@ -44,6 +46,7 @@ export const View = ({ view }: ViewProps) => {
   const workspace = useWorkspace();
   const database = useDatabase();
   const navigate = useNavigate();
+  const router = useRouter();
   const layout = getDatabaseViewLayout(view);
 
   const fields: ViewField[] = database.fields
@@ -253,18 +256,28 @@ export const View = ({ view }: ViewProps) => {
           };
 
           const nodes = workspace.collections.nodes;
-          nodes.insert(record);
-          // While the selection is off the new row is visible anyway, and
-          // turning it on again must bring back the rows that were chosen.
-          if (view.recordIds && chosenRowsEnabled) {
-            const transaction = nodes.update(view.id, (draft) => {
-              if (draft.type === 'database_view' && draft.recordIds)
-                draft.recordIds = [...draft.recordIds, recordId];
-            });
-            void transaction.isPersisted.promise.catch(() => {
+          const showInView = () => {
+            // While the selection is off the new row is visible anyway, and
+            // turning it on again must bring back the rows that were chosen.
+            if (!view.recordIds || !chosenRowsEnabled) return;
+            const transaction = nodes.update(
+              view.id,
+              { metadata: callerReportsUnsaved },
+              (draft) => {
+                if (draft.type === 'database_view' && draft.recordIds)
+                  draft.recordIds = [...draft.recordIds, recordId];
+              }
+            );
+            transaction.isPersisted.promise.catch(() => {
               toast.error('Could not add the new record to the chosen rows.');
             });
-          }
+          };
+          // A row that is not saved does not leave its empty window open.
+          nodes
+            .insert(record)
+            .isPersisted.promise.then(showInView, () =>
+              leaveNode(router, workspace.userId, recordId)
+            );
 
           navigate({
             from: '/workspace/$userId/$nodeId',

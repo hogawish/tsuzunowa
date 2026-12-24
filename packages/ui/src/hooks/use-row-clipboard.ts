@@ -19,6 +19,7 @@ import {
   readNodeClipboard,
   writeNodeClipboard,
 } from '@colanode/ui/lib/node-clipboard';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 // A page can show several tables. The keys belong to the one last clicked.
 let activeTable: RefObject<HTMLElement | null> | null = null;
@@ -42,10 +43,14 @@ export const useRowClipboard = (
   const showInView = (recordIds: string[]) => {
     // A view that shows chosen rows only would leave the new rows out.
     if (!view.recordIds) return;
-    const transaction = workspace.collections.nodes.update(view.id, (draft) => {
-      if (draft.type === 'database_view' && draft.recordIds)
-        draft.recordIds = [...draft.recordIds, ...recordIds];
-    });
+    const transaction = workspace.collections.nodes.update(
+      view.id,
+      { metadata: callerReportsUnsaved },
+      (draft) => {
+        if (draft.type === 'database_view' && draft.recordIds)
+          draft.recordIds = [...draft.recordIds, ...recordIds];
+      }
+    );
     void transaction.isPersisted.promise.catch(() => {
       toast.error('Could not add the new records to the chosen rows.');
     });
