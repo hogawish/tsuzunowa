@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 /**
  * Mock implementation of OPFS FileSystemDirectoryHandle and FileSystemFileHandle
  * for testing WebFileSystem without real browser APIs.

@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import type { Transaction } from 'kysely';
 
 import {

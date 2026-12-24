@@ -36,6 +36,8 @@ import {
 } from '@colanode/core';
 import { decodeState, YDoc } from '@colanode/crdt';
 
+import { checkSource, checkAttachment, verifyCopy } from './verify-copy';
+
 const debug = createDebugger('desktop:service:node-duplicate');
 
 // A browser tab gives up on an answer after 25 seconds.
@@ -217,6 +219,13 @@ export class NodeDuplicateService {
       // Parents are sent before what they hold: the server refuses the rest.
       const mutationIds = orderedIds(IdType.Mutation, fileNodes.length + 2);
       const created = await database.transaction().execute(async (trx) => {
+        await verifyCopy(
+          this.workspace,
+          trx,
+          tree,
+          [source, ...copies.map((f) => f.source)],
+          page
+        );
         const createdNodes = [];
         for (const [index, node] of [page, ...fileNodes].entries())
           createdNodes.push(
@@ -292,6 +301,7 @@ export class NodeDuplicateService {
         'This page cannot be duplicated.'
       );
     }
+    await checkSource(this.workspace, node);
     return node;
   }
 
@@ -483,7 +493,13 @@ export class NodeDuplicateService {
    */
   private async readFiles(source: SourceNode, bodyFileIds: string[]) {
     const { database, nodes, account } = this.workspace;
-    const shown = [...new Set(bodyFileIds)];
+    const shown = [
+      ...new Set(
+        source.type === 'record' && source.coverFileId
+          ? [...bodyFileIds, source.coverFileId]
+          : bodyFileIds
+      ),
+    ];
     if (shown.length > 0 && account.server.isAvailable)
       await nodes.catchUpNodes(shown);
 
@@ -518,6 +534,8 @@ export class NodeDuplicateService {
           compareString(a.createdAt, b.createdAt) || compareString(a.id, b.id)
       );
 
+    for (const file of sources)
+      await checkAttachment(this.workspace, file, source);
     const known = new Set(sources.map((file) => file.id));
     const missing = new Map(
       shown

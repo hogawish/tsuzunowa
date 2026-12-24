@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 /// <reference lib="webworker" />
 
 import { FileReadStream, FileSystem } from '@colanode/client/services';
