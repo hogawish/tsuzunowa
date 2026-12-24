@@ -37,6 +37,7 @@ import {
   dir,
   localPath,
   stem,
+  tableOfContentsWarning,
   parseNotionCsv,
   parseNotionDocument,
   readNotionBlocks,
@@ -207,8 +208,9 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       continue;
     }
     if (!/\.(html?|md)$/i.test(path)) continue;
-    const { title, fragment, row, properties, propertyTable } =
+    const { title, fragment, row, properties, propertyTable, tableOfContents } =
       parseNotionDocument(document, path, strFromU8(value));
+    if (tableOfContents) warnings.add(tableOfContentsWarning);
     bodies.set(path, fragment);
     if (propertyTable) propertyTables.set(path, propertyTable);
     items.push({

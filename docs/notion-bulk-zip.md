@@ -12,6 +12,17 @@ the imported page. Use **Code** to edit the source or **Split** to edit while
 viewing the diagram. If the diagram cannot render, the code remains available.
 An explicitly marked block with no source is listed in the plan's ZIP warnings.
 
+To-dos keep whether they are done, and what is nested under them. Notion
+exports every numbered item as a list of its own; items whose numbers carry on
+become one list, and a list that starts later keeps its first number. Equations
+are not drawn: their LaTeX source is kept as code and the plan's ZIP warnings
+say so, as they do for a table of contents, which is left out. The export writes
+every toggle as open, so which ones were closed cannot be restored.
+An explicit imported restart at `1` keeps a non-rendered list attribute so a
+later edit cannot silently join it to the preceding list. Ordinary new lists
+retain the existing automatic joining behavior. Use a refreshed client for
+these new list attributes and nested to-dos; older clients may omit them.
+
 New plans convert supported Notion Callouts to Containers while keeping child
 content and ZIP attachments. See [Callout migration](notion-callout-migration.md)
 for supported decoration, difference reports and existing-checkpoint behavior.
