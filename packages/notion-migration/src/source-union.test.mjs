@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+
 import { unifyNotionSources } from './source-union.mjs';
 const one = {
   id: 'a'.repeat(32),
@@ -69,7 +70,7 @@ test('versions, reference bytes, actual parents and row owners are held without 
     assert.equal(result.aliases.size, 0);
   }
 });
-test('the copy written last is used when copies of different exports differ', () => {
+test('ZIP entry times never authorize a conflicting source replacement', () => {
   const old = { ...one, source: 'a', modified: 1, weight: 9 };
   const later = {
     ...one,
@@ -80,17 +81,9 @@ test('the copy written last is used when copies of different exports differ', ()
     weight: 1,
   };
   const result = unifyNotionSources([old, later]);
-  assert.deepEqual(result.conflicts, []);
-  assert.deepEqual(result.representatives, [later.path]);
-  assert.deepEqual([...result.aliases], [[old.path, later.path]]);
-  assert.deepEqual(result.versions, [
-    {
-      id: one.id,
-      format: 'document',
-      path: later.path,
-      older: [old.path],
-    },
-  ]);
+  assert.equal(result.conflicts[0].reason, 'content-conflict');
+  assert.equal(result.held.size, 2);
+  assert.deepEqual(result.versions, []);
   // Equal copies stay with the fullest export, however late the other is.
   const equal = unifyNotionSources([old, { ...later, content: 'body' }]);
   assert.deepEqual(equal.representatives, [old.path]);

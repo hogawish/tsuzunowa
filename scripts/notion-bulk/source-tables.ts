@@ -76,11 +76,7 @@ function group<T>(rows: readonly T[], key: (row: T) => string) {
   return groups;
 }
 
-/**
- * Join the copies of one database's rows. The fullest copy is the base, so
- * that no row is lost; the others add what the base's export left out, and
- * replace a value only where they are later.
- */
+/** Join only explicitly identified rows; ZIP timestamps are not content revisions. */
 export function mergeTables(
   versions: readonly TableVersion[],
   /** Titles in `from` whose page has another title in `to`. */
@@ -93,8 +89,11 @@ export function mergeTables(
     (a, b) =>
       Number(b.whole) - Number(a.whole) ||
       b.rows.length - a.rows.length ||
-      (b.modified ?? 0) - (a.modified ?? 0) ||
-      b.weight - a.weight
+      (JSON.stringify(a.rows) < JSON.stringify(b.rows)
+        ? -1
+        : JSON.stringify(a.rows) > JSON.stringify(b.rows)
+          ? 1
+          : 0)
   );
   const result: MergedTable = {
     rows: base!.rows.map((row) => [...row]),
@@ -105,14 +104,17 @@ export function mergeTables(
     unplaced: 0,
   };
   // The latest copy is applied last, so that its values stay.
-  others.sort((a, b) => (a.modified ?? 0) - (b.modified ?? 0));
-  let latest = base!.modified;
   for (const other of others) {
     const [header, ...rows] = result.rows;
     const [otherHeader, ...otherRows] = other.rows;
     if (!otherHeader || !header) continue;
     const known = columnIndexes(header);
     const offered = columnIndexes(otherHeader);
+    if (known.size !== header.length || offered.size !== otherHeader.length) {
+      result.undecided = true;
+      continue;
+    }
+    if (JSON.stringify(other.rows) === JSON.stringify(result.rows)) continue;
     if (normalized(header[0]) !== normalized(otherHeader[0])) {
       result.undecided = true;
       continue;
@@ -121,39 +123,39 @@ export function mergeTables(
       const to = known.get(name);
       return to === undefined ? [] : [{ name, from, to }];
     });
-    const agrees = (row: string[], candidate: string[]) =>
-      shared.every(({ from, to }) => {
-        const [a, b] = [row[from] ?? '', candidate[to] ?? ''];
-        return (
-          !a ||
-          !b ||
-          isFile(a) ||
-          isFile(b) ||
-          comparableCell(a) === comparableCell(b)
-        );
-      });
-
     const pairs = new Map<string[], string[]>();
     const taken = new Set<string[]>();
     const pair = (row: string[], candidate: string[]) => {
       pairs.set(row, candidate);
       taken.add(candidate);
     };
+    const identity = (row: string[], heading: string[]) => {
+      const indexes = [
+        0,
+        ...heading.flatMap((name, index) =>
+          normalized(name) === 'Body page' ? [index] : []
+        ),
+      ];
+      const ids = indexes.flatMap((index) => {
+        const target = row[index]?.match(/\(([^()\n]+)\)\s*$/)?.[1];
+        const id = target && linkId(target);
+        return id ? [id] : [];
+      });
+      return new Set(ids).size === 1 ? ids[0] : undefined;
+    };
     const settle = (left: string[][], right: string[][]) => {
-      if (left.length === 1 && right.length === 1)
-        return pair(left[0]!, right[0]!);
       for (const row of left) {
-        const fits = right.filter((candidate) => agrees(row, candidate));
+        const id = identity(row, otherHeader);
+        if (!id) continue;
+        const fits = right.filter(
+          (candidate) => identity(candidate, header) === id
+        );
         if (
           fits.length === 1 &&
-          left.filter((each) => agrees(each, fits[0]!)).length === 1
+          left.filter((each) => identity(each, otherHeader) === id).length === 1
         )
           pair(row, fits[0]!);
       }
-      const [row, ...more] = left.filter((each) => !pairs.has(each));
-      const [candidate, ...rest] = right.filter((each) => !taken.has(each));
-      if (row && candidate && !more.length && !rest.length)
-        pair(row, candidate);
     };
     const byTitle = group(rows, (row) => comparableCell(row[0]));
     const titles = group(otherRows, (row) => comparableCell(row[0]));
@@ -164,26 +166,27 @@ export function mergeTables(
       const right = before
         ? byTitle.get(comparableCell(before))?.filter((row) => !taken.has(row))
         : undefined;
-      if (right?.length === 1 && left.length === 1 && !pairs.has(left[0]!))
+      if (
+        right?.length === 1 &&
+        left.length === 1 &&
+        !pairs.has(left[0]!) &&
+        identity(left[0]!, otherHeader) &&
+        identity(left[0]!, otherHeader) === identity(right[0]!, header)
+      )
         pair(left[0]!, right[0]!);
     }
 
-    const later =
-      latest !== undefined &&
-      other.modified !== undefined &&
-      other.modified !== latest
-        ? other.modified > latest
-        : undefined;
     for (const [row, target] of pairs)
       for (const { from, to } of shared) {
         const [value, current] = [row[from] ?? '', target[to] ?? ''];
         // An export may leave a whole column blank, so a blank is no answer.
-        if (!value || !current || isFile(value) || isFile(current)) continue;
-        const differs = comparableCell(value) !== comparableCell(current);
-        if (differs && later === undefined) result.undecided = true;
-        if (!later) continue;
-        target[to] = value;
-        if (differs) result.changed++;
+        if (!value || value === current) continue;
+        if (current || isFile(value) || /https?:|[\\/]/i.test(value))
+          result.undecided = true;
+        else {
+          target[to] = value;
+          result.columns.push(header[to]!);
+        }
       }
 
     const blank = (to: number) => rows.every((row) => !row[to]);
@@ -200,29 +203,20 @@ export function mergeTables(
     for (const row of rows) while (row.length < header.length) row.push('');
     for (const { from, to } of extra) {
       result.columns.push(header[to]!);
-      for (const [row, target] of pairs) target[to] = row[from] ?? '';
+      for (const [row, target] of pairs) {
+        const value = row[from] ?? '';
+        if (isFile(value) || /https?:|[\\/]/i.test(value))
+          result.undecided = true;
+        else target[to] = value;
+      }
     }
 
     const unpaired = otherRows.filter((row) => !pairs.has(row));
-    for (const [title, left] of group(unpaired, (row) =>
-      comparableCell(row[0])
-    )) {
-      const free = (byTitle.get(title) ?? []).filter((row) => !taken.has(row));
-      // Rows alike enough to be one already there are not entered twice.
-      const missing = [
-        ...left.filter((row) => !free.some((each) => agrees(row, each))),
-        ...left.filter((row) => free.some((each) => agrees(row, each))),
-      ].slice(0, Math.max(0, left.length - free.length));
-      result.unplaced += left.length - missing.length;
-      for (const row of missing) {
-        const entry = header.map(() => '');
-        for (const { from, to } of [...shared, ...extra])
-          entry[to] = row[from] ?? '';
-        result.rows.push(entry);
-        result.added++;
-      }
+    if (unpaired.length) {
+      result.undecided = true;
+      result.unplaced += unpaired.length;
+      continue;
     }
-    if (later) latest = other.modified;
   }
   return result;
 }

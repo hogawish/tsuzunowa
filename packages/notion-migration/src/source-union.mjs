@@ -112,19 +112,9 @@ export function unifyNotionSources(candidates) {
         : references.size > 1
           ? 'reference-conflict'
           : null;
-    const latest = !reason && difference ? latestVersion(entries) : null;
-    if (latest) {
-      first = latest;
-      versions.push({
-        id: first.id,
-        format: first.format,
-        path: first.path,
-        older: entries
-          .filter((entry) => !sameVersion(entry, latest))
-          .map(({ path }) => path),
-      });
-    }
-    if (reason ?? (latest ? null : difference)) {
+    // ZIP entry timestamps describe archive packaging, not Notion revisions.
+    // A content/reference conflict always needs explicit resolution.
+    if (reason ?? difference) {
       entries.forEach(({ path }) => held.add(path));
       conflicts.push({
         id: first.id,
@@ -141,22 +131,4 @@ export function unifyNotionSources(candidates) {
       if (entry !== first) aliases.set(entry.path, first.path);
   }
   return { aliases, held, conflicts, representatives, versions };
-}
-
-const sameVersion = (a, b) =>
-  a.content === b.content && a.references === b.references;
-
-/** The copy written last, or null when the times do not single one out. Two
- * different copies in one export are not an older and a newer one. */
-function latestVersion(entries) {
-  if (entries.some(({ modified, source }) => modified === undefined || !source))
-    return null;
-  const time = Math.max(...entries.map(({ modified }) => modified));
-  const last = entries.find(({ modified }) => modified === time);
-  const settled = entries.every(
-    (entry) =>
-      sameVersion(entry, last) ||
-      (entry.modified < time && entry.source !== last.source)
-  );
-  return settled ? entries.find((entry) => sameVersion(entry, last)) : null;
 }

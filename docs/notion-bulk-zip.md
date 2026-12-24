@@ -189,24 +189,29 @@ does not infer ownership from a matching title.
 
 A workspace export and a page exported alone write the same page differently:
 an embedded database as a link or as a table, files under other names, and
-some properties only in one of them. None of that counts as a difference.
-Equal copies are taken from the export that holds the most pages. Where a page
-was edited in between, the copy with the later entry time in its ZIP is used
-and reported as `source-newer-used`. Rebuilding a ZIP can change those times;
-list the ZIPs as Notion provided them.
+some properties only in one of them. These differences remain visible and are
+held unless full content and reference evidence agrees. Equal copies prefer
+the fullest export with confirmed hierarchy. ZIP entry times never establish
+Notion content revisions; differing copies require explicit source selection.
+One narrow representation equivalence is supported for home database embeds:
+each participating export must contain the same complete CSV with explicit
+`Body page` row IDs; the HTML table must match every scalar column, row ID and
+row order. A plain known home reference may then identify that verified table.
+Filter/sort settings, unknown children, missing CSVs and unexplained rows/values
+remain conflicts. Relative media are not copied from another export by this check.
 
 The rows of a database exported more than once are joined. The `_all` CSV is
 the base, as any other CSV may hold only the rows one view showed. Columns and
-rows that only the other copy has are added, a later value replaces an earlier
-one, and a blank replaces nothing. A row deleted between the exports therefore
-stays. `source-rows-joined` lists the columns and the number of rows added;
-`source-rows-unmatched` counts rows that fit several rows equally well, whose
-extra values are not imported. A file listed only in the joined copy is not
-attached.
+scalar blank cells can be filled only for rows with a unique matching explicit
+Notion row ID. Titles alone never establish row identity. Nonempty value
+conflicts, duplicate column names, unmatched rows and archive-relative file
+transplants are held; timestamps cannot authorize overwrites. Fully equal
+tables remain deduplicated without inventing row identities. `source-rows-joined`
+reports safe scalar supplements; unresolved rows cause a source conflict.
 
 Review `sourceConflicts` in plan/status and the common
-`migration-report.plan.json`. Versions whose times do not single out the later
-one, and different source kinds, parents or explicit row owners, are reported
+`migration-report.plan.json`. Different content, references, source kinds,
+parents or explicit row owners are reported
 with their source paths.
 **Any source conflict blocks the entire apply**, including apparently safe
 items. Select a consistent set or obtain a new export and plan in a new output

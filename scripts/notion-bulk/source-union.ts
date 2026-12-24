@@ -5,6 +5,7 @@ import { JSDOM } from 'jsdom';
 
 import { documentText, sha256, type ArchiveFile } from './archive';
 import type { NotionParent } from './plan';
+import { foldVerifiedHomeEmbeds } from './source-embeds';
 import {
   comparableCell,
   mergeTables,
@@ -69,52 +70,9 @@ export function sameArchiveSource(
   return archiveNamespace(origin) === archiveNamespace(other);
 }
 
-/** Exports write an embedded database as a table of its rows or as a link to
- * them. Either stands for the same block. */
-function foldDatabases(
-  fragment: DocumentFragment,
-  document: Document,
-  database: boolean
-) {
-  const fold = (node: Element, id: string) => {
-    const mark = document.createElement('notion-database');
-    mark.id = id;
-    node.replaceWith(mark);
-  };
-  for (const block of fragment.querySelectorAll('div.collection-content[id]'))
-    if (fragment.contains(block)) fold(block, block.id.replaceAll('-', ''));
-  // The database's own page has no block for it. A page that only shows
-  // another database is left alone: its table says more than its link.
-  if (!database) return;
-  const body = fragment.querySelector('.page-body') ?? fragment;
-  const [first, ...rest] = [...body.children].filter(
-    ({ tagName }) => tagName !== 'BR'
-  );
-  if (!first) return;
-  const table = first.matches('.collection-content-wrapper');
-  const link =
-    first.matches('a[href]') &&
-    first.children.length === 1 &&
-    first.firstElementChild!.tagName === 'CODE' &&
-    /\.(?:html?|csv)$/i.test(first.textContent ?? '');
-  if (
-    (table && !rest.length) ||
-    (link &&
-      rest.every(
-        (node) =>
-          node.tagName === 'DIV' &&
-          !!node.querySelector(':scope > b') &&
-          !!node.querySelector('table')
-      ))
-  )
-    body.replaceChildren(document.createElement('notion-database'));
-}
-
 /** Compare the representation that the importer actually parses. Page links
  * use exact source IDs, media use their bytes, and ID-less documents keep
- * their source context instead of being guessed equivalent. What one export
- * writes and another leaves out is not a difference: the form of an embedded
- * database, or a property only one of them lists. */
+ * their source context instead of being guessed equivalent. Embedded structure and every property remain part of the comparison; absent data is not proof of equality. */
 export async function buildSourceUnion(
   archive: ReadonlyMap<string, ArchiveFile>,
   parents?: ReadonlyMap<string, NotionParent>
@@ -242,6 +200,7 @@ export async function buildSourceUnion(
     const tables: SourceUnion['tables'] = new Map();
     const properties = new Map<string, Map<string, NotionRowProperty | null>>();
     const candidates: SourceCandidate[] = [];
+    const verifiedEmbedCsv = new Map<string, Promise<string[][]>>();
     const roots = new Map<string, 'page' | 'database'>();
     // Only explicit row-ID references establish ownership across archives.
     // Titles and a matching filename without a source ID are never evidence.
@@ -295,17 +254,11 @@ export async function buildSourceUnion(
             sourceOf((to as (typeof versions)[number]).path)
           )
         );
-        // The name in the latest export, or in the fullest of those.
-        const named = paths.reduce((best, path) => {
-          const [a, b] = [best, path].map((each) => ({
-            time: archive.get(each)!.modified ?? 0,
-            weight: weights.get(sourceOf(each)) ?? 0,
-          }));
-          return b!.time > a!.time ||
-            (b!.time === a!.time && b!.weight > a!.weight)
-            ? path
-            : best;
-        });
+        const names = new Set(
+          paths.map((path) => cleanName(path.replace(/_all(?=\.csv$)/i, '')))
+        );
+        if (names.size !== 1) table.undecided = true;
+        const named = [...paths].sort()[0]!;
         const name = cleanName(named.replace(/_all(?=\.csv$)/i, ''));
         if (!table.undecided)
           for (const path of paths) tables.set(path, { ...table, name });
@@ -329,15 +282,6 @@ export async function buildSourceUnion(
         for (const [name, property] of properties)
           if (!listed.has(name)) listed.set(name, property);
       if (listed.size) for (const path of paths) properties.set(path, listed);
-      const shared = [...listed.keys()]
-        .filter((name) =>
-          [...documents.values()].every(
-            ({ properties }) =>
-              properties.has(name) &&
-              properties.get(name)?.type === listed.get(name)?.type
-          )
-        )
-        .sort((a, b) => a.localeCompare(b));
       for (const path of paths) {
         const parentClaims: string[] = [],
           ownerClaims =
@@ -372,10 +316,16 @@ export async function buildSourceUnion(
           } else {
             const parsed = documents.get(path)!;
             const fragment = parsed.fragment;
-            foldDatabases(
+            // Preserve the whole embedded structure in the fingerprint. A
+            // block ID alone proves neither target, settings nor row content.
+            await foldVerifiedHomeEmbeds(
               fragment,
-              document,
-              csvIds.has(id) || !!metadata.get(path)?.database
+              path,
+              paths,
+              archive,
+              sourceOf,
+              groups,
+              verifiedEmbedCsv
             );
             fragment.querySelectorAll('img').forEach((image) => {
               if (isNotionDecoration(image)) image.remove();
@@ -439,7 +389,9 @@ export async function buildSourceUnion(
             container.append(fragment);
             content = hash({
               title: parsed.title,
-              properties: shared.map((name) => parsed.properties.get(name)),
+              properties: [...parsed.properties].sort(([a], [b]) =>
+                a < b ? -1 : a > b ? 1 : 0
+              ),
               body: container.innerHTML,
             });
             // Retain DOM/attribute traversal order: sorting hashes could hide
