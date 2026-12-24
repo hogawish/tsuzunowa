@@ -36,6 +36,17 @@ import { mapContentsToBlocks } from '../../packages/client/src/lib/editor';
 import type { SourceConflict } from '../../packages/notion-migration/src/source-union.mjs';
 import { readImageLayout } from '../../packages/ui/src/lib/image-layout';
 import {
+  databaseEmbedMessages,
+  databaseEmbedSelector,
+  placeDatabasesAtHome,
+  planDatabaseEmbeds,
+  readDatabaseEmbeds,
+  resolveDatabaseEmbeds,
+  savedSorts,
+  type DatabaseEmbed,
+  type DatabaseEmbedDifference,
+} from '../../packages/ui/src/lib/notion-import-embeds';
+import {
   buildNotionRecordFields,
   planNotionFields,
   type NotionImportRow,
@@ -86,6 +97,9 @@ type Item = NotionImportRow & {
   collections?: Collection[];
   inline?: Map<number, string>;
   inlineViews?: Set<number>;
+  embeds?: DatabaseEmbed[];
+  /** What each embedded database shows, by its place on the page. */
+  embedTargets?: Map<number, { path: string; native: boolean }>;
   /** The ID the archive marks this database with, for paths that carry none. */
   sourceId?: string;
   columns?: string[];
@@ -279,6 +293,21 @@ export type PlanSummary = {
     /** The table carried a column the database has no place for. */
     extraColumns?: boolean;
   }[];
+  /**
+   * Embedded databases the export wrote as a reference to another file, as a
+   * workspace export does. Left out when there were none.
+   */
+  databaseEmbeds?: {
+    /** Shown as the database itself, on the page that holds it. */
+    homes: number;
+    /** Shown as a view of a database held elsewhere. */
+    views: number;
+    /** Blocks and database tables whose sort was restored. */
+    sorted: number;
+    /** Databases placed by their own block, not by an exact folder path. */
+    parents: number;
+  };
+  databaseEmbedDifferences?: DatabaseEmbedDifference[];
   attachments: number;
   /** Export-folder uploads with no supported imported attachment reference. */
   unassignedExportAttachments?: number;
@@ -427,6 +456,12 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
     ...(plan.linkedDatabaseDifferences ?? []).map(({ code, path }) => ({
       code,
       source: { path },
+    })),
+    ...(plan.databaseEmbedDifferences ?? []).map(({ code, path, setting }) => ({
+      code,
+      source: { path },
+      setting,
+      message: databaseEmbedMessages[code],
     })),
     ...plan.warnings.map((message) => ({ code: 'zip-warning', message })),
   ];
@@ -607,6 +642,7 @@ async function planWithDocument(
         ...(properties.size && { properties }),
         ...(ambiguousPropertyTypes.size && { ambiguousPropertyTypes }),
         collections: readCollections(fragment, path),
+        embeds: readDatabaseEmbeds(fragment, path),
       });
     } catch (error) {
       recordNestingFailure(error, path);
@@ -916,6 +952,10 @@ async function planWithDocument(
       projection: LinkedDatabaseProjection;
     }
   >();
+  const embeddedViews = new Map<
+    string,
+    { id: string; name: string; sorts: Parameters<typeof savedSorts>[0] }
+  >();
   const viewsByDatabase = new Map<string, string[]>();
   let partialViews = 0;
   let mixedViews = 0;
@@ -1188,6 +1228,12 @@ async function planWithDocument(
       else if (candidate) item.parent = candidate.path;
     }
   }
+  const embedded = resolveDatabaseEmbeds(items.values(), archiveDbById);
+  const homeParents = placeDatabasesAtHome(
+    embedded.resolved,
+    items,
+    embedded.differences
+  );
   // CSV-only databases are also known archive nodes. Ambiguous database
   // IDs must not be used to reconstruct a parent chain.
   const parentNodes = new Map(notionPages);
@@ -1433,6 +1479,40 @@ async function planWithDocument(
       )
     );
   }
+  // Whether a block is the database or a view of it depends on where the
+  // database ended up, so this waits for every parent and field.
+  const embeds = planDatabaseEmbeds(embedded.resolved, databaseFields);
+  for (const { item, embed, database, native, view } of embeds.placements) {
+    item.embedTargets ??= new Map();
+    item.embedTargets.set(embed.index, {
+      path: view?.path ?? database.path,
+      native,
+    });
+    if (native) continue;
+    totals.linkedDatabaseViews++;
+    if (!view) continue;
+    byPath.set(view.path, database);
+    embeddedViews.set(view.path, {
+      id: generateId(IdType.DatabaseView),
+      name: view.name,
+      sorts: view.sorts,
+    });
+    const views = viewsByDatabase.get(database.path) ?? [];
+    views.push(view.path);
+    viewsByDatabase.set(database.path, views);
+  }
+  const embedDifferences = [...embedded.differences, ...embeds.differences];
+  if (embedDifferences.length)
+    totals.databaseEmbedDifferences = embedDifferences;
+  if (embeds.placements.length)
+    totals.databaseEmbeds = {
+      homes: embeds.placements.filter(({ native }) => native).length,
+      views: embeds.placements.filter(({ native }) => !native).length,
+      sorted:
+        embeds.databaseSorts.size +
+        embeds.placements.filter(({ view }) => view?.sorts.length).length,
+      parents: homeParents,
+    };
   const visited = new Set<string>();
   const visiting = new Set<string>();
   const insert = db.prepare(
@@ -1525,12 +1605,35 @@ async function planWithDocument(
         },
         item.sourceId
       );
-      const view = viewFor(item, fields, rangeEnds);
+      const sortedBy = (
+        saved: DatabaseViewAttributes,
+        sorts: Parameters<typeof savedSorts>[0] = []
+      ): DatabaseViewAttributes => {
+        if (!sorts.length) return saved;
+        const { manualSort: _, manualRowOrder: __, ...sorted } = saved;
+        return { ...sorted, sorts: savedSorts(sorts) };
+      };
+      const view = sortedBy(
+        viewFor(item, fields, rangeEnds),
+        embeds.databaseSorts.get(item.path)
+      );
       add(generateId(IdType.DatabaseView), item.path + '#table-view', view);
       totals.databases++;
       totals.tableViews++;
       let viewIndex = view.index;
       for (const path of viewsByDatabase.get(item.path) ?? []) {
+        const embed = embeddedViews.get(path);
+        if (embed) {
+          viewIndex = generateFractionalIndex(viewIndex, null);
+          add(embed.id, path, {
+            ...sortedBy(viewFor(item, fields, rangeEnds), embed.sorts),
+            index: viewIndex,
+            name: embed.name,
+            inline: true,
+          });
+          totals.tableViews++;
+          continue;
+        }
         const projected = projectedViews.get(path)!;
         const { columnIndices, recordPaths, restrictRecords } =
           projected.projection;
@@ -1606,6 +1709,15 @@ async function planWithDocument(
                 if (item.inlineViews?.has(index))
                   table.setAttribute('data-notion-import-database-view', '');
               }
+            }
+            for (const [index, embed] of Array.from(
+              fragment.querySelectorAll(databaseEmbedSelector)
+            ).entries()) {
+              const target = item.embedTargets?.get(index);
+              if (!target) continue;
+              embed.setAttribute('data-notion-import-database', target.path);
+              if (!target.native)
+                embed.setAttribute('data-notion-import-database-view', '');
             }
             content = reader.blocks(fragment.childNodes, item.html);
             if (reader.calloutDifferences.length)
@@ -1735,7 +1847,9 @@ async function planWithDocument(
           } else if (target) {
             const id = byPath.get(target)?.id;
             if (!id) throw new Error('Missing target: ' + target);
-            const sourceViewId = projectedViews.get(target)?.id;
+            const sourceViewId = (
+              projectedViews.get(target) ?? embeddedViews.get(target)
+            )?.id;
             block.attrs = block.attrs?.importLinkedView
               ? {
                   // The block is the view, so it carries an ID of its own and

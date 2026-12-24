@@ -680,6 +680,23 @@ export function readNotionBlocks({
   ): JSONContent[] => {
     if (depth > nesting.deepest) nesting.deepest = depth;
     if (depth > maxNestingDepth) throw new NotionNestingError(base, depth);
+    if (depth === 0) {
+      // A database placed as itself is in the document once. A link to it
+      // elsewhere on the page must stay a link, even when it comes first.
+      const own =
+        '[data-notion-import-database]:not([data-notion-import-database-view])';
+      for (const node of Array.from(nodes)) {
+        if (!isElement(node)) continue;
+        for (const embed of [
+          ...(node.matches(own) ? [node] : []),
+          ...Array.from(node.querySelectorAll(own)),
+        ]) {
+          const placed = placements.get(base) ?? new Set<string>();
+          placed.add(embed.getAttribute('data-notion-import-database')!);
+          placements.set(base, placed);
+        }
+      }
+    }
     const grouped: ChildNode[] = [];
     let run: ChildNode[] = [];
     const flush = () => {
