@@ -136,6 +136,21 @@ both packages to **Public** once in their package settings and verify an
 anonymous pull before announcing availability. Repository access inheritance
 does not automatically make package visibility public.
 
+## Licenses in the images
+
+Both images carry the Apache 2.0 license, the notices for bundled fonts, icons
+and emoji, and a list of the bundled npm packages with their license texts.
+The build writes that list and fails if a package has no license text.
+
+|                        | Web                         | API                             |
+| ---------------------- | --------------------------- | ------------------------------- |
+| License                | `/license.txt`              | `/app/LICENSE`                  |
+| Fonts, icons and emoji | `/third-party-notices.txt`  | `/app/THIRD-PARTY-NOTICES`      |
+| npm packages           | `/third-party-licenses.txt` | `/app/THIRD-PARTY-LICENSES.txt` |
+
+The Web paths are URLs. In the app they are under **App information**,
+**Third-party notices**.
+
 ## Upgrade from the source preview
 
 This packaging release adds no schema or permission migration. Back up the

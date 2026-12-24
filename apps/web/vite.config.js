@@ -4,6 +4,10 @@ import viteReact from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
+import { bundledLicenses } from '../../scripts/licenses/vite-plugin.mjs';
+
+const licenses = bundledLicenses('the Tsuzunowa web app');
+
 // https://vitejs.dev/config/
 export default defineConfig({
   test: {
@@ -28,6 +32,7 @@ export default defineConfig({
   },
   worker: {
     format: 'es',
+    plugins: () => [licenses.collect()],
     rollupOptions: {
       output: {
         entryFileNames: ({ name }) =>
@@ -40,6 +45,7 @@ export default defineConfig({
   },
   plugins: [
     viteReact(),
+    licenses.collect(),
     VitePWA({
       mode: 'development',
       base: '/',
@@ -61,7 +67,9 @@ export default defineConfig({
         // Cache the diagram renderer on use, not during app installation.
         globIgnores: ['assets/lazy-workers/**'],
         maximumFileSizeToCacheInBytes: 10 * 1024 * 1024, // 10MB
+        buildPlugins: { vite: [licenses.collect()] },
       },
     }),
+    licenses.write(),
   ],
 });
