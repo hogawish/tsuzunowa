@@ -48,10 +48,7 @@ beforeEach(() => {
 
 it('waits when the server takes no more requests for now', async () => {
   vi.useFakeTimers();
-  const answers = [
-    new Response(null, { status: 429, headers: { 'retry-after': '7' } }),
-    new Response('bytes'),
-  ];
+  const answers = [new Response(null, { status: 429 }), new Response('bytes')];
   const fetch = vi.fn(async () => answers.shift()!);
   vi.stubGlobal('fetch', fetch);
   Object.assign(window, {
@@ -61,10 +58,26 @@ it('waits when the server takes no more requests for now', async () => {
   });
   try {
     const file = createExportReader('me', 'account').readFile('file');
-    await vi.advanceTimersByTimeAsync(6_900);
+    await vi.advanceTimersByTimeAsync(9_900);
     expect(fetch).toHaveBeenCalledOnce();
     await vi.advanceTimersByTimeAsync(200);
     expect(await (await file).text()).toBe('bytes');
+
+    const replies = [
+      { success: false, error: { code: 'too_many_requests', message: '' } },
+      {
+        success: true,
+        output: { action: 'read-export', snapshot: { id: 'page' } },
+      },
+    ];
+    window.colanode.executeMutation = vi.fn(async () =>
+      replies.shift()
+    ) as never;
+    const onWait = vi.fn();
+    const page = createExportReader('me', 'account', onWait).read('page', 0);
+    await vi.advanceTimersByTimeAsync(10_100);
+    expect(await page).toEqual({ id: 'page' });
+    expect(onWait).toHaveBeenCalledOnce();
   } finally {
     vi.useRealTimers();
     vi.unstubAllGlobals();

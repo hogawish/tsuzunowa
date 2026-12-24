@@ -44,7 +44,10 @@ export const TsuzunowaExport = ({
 }) => {
   const { userId, accountId, workspaceId } = useWorkspace();
   const reader = useMemo(
-    () => createExportReader(userId, accountId),
+    () =>
+      createExportReader(userId, accountId, () =>
+        setStatus('Waiting until the server takes more requests…')
+      ),
     [userId, accountId]
   );
   const [draft, setDraft] = useState<TransferDraft | null>(null);

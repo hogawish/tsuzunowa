@@ -1,3 +1,5 @@
+import { HTTPError } from 'ky';
+
 import { WorkspaceMutationHandlerBase } from '@colanode/client/handlers/mutations/workspace-mutation-handler-base';
 import { parseApiError } from '@colanode/client/lib/ky';
 import { readExportWithBackoff } from '@colanode/client/lib/read-export';
@@ -57,18 +59,21 @@ export class PageShareMutationHandler
                 error?: string;
               }>(),
           };
-        case 'read-export':
+        case 'read-export': {
+          const read = () =>
+            client
+              .get(`${path}/export`, {
+                searchParams: { offset: input.offset ?? 0 },
+                retry: 0,
+              })
+              .json<PageExportSnapshot>();
           return {
             action: 'read-export',
-            snapshot: await readExportWithBackoff(() =>
-              client
-                .get(`${path}/export`, {
-                  searchParams: { offset: input.offset ?? 0 },
-                  retry: 0,
-                })
-                .json<PageExportSnapshot>()
-            ),
+            snapshot: await (input.reportLimit
+              ? read()
+              : readExportWithBackoff(read)),
           };
+        }
         case 'read':
           return {
             action: 'read',
@@ -131,6 +136,16 @@ export class PageShareMutationHandler
         }
       }
     } catch (error) {
+      if (
+        input.action === 'read-export' &&
+        input.reportLimit &&
+        error instanceof HTTPError &&
+        error.response.status === 429
+      )
+        throw new MutationError(
+          MutationErrorCode.TooManyRequests,
+          'The server takes no more requests for now.'
+        );
       const apiError = await parseApiError(error);
       throw new MutationError(MutationErrorCode.ApiError, apiError.message);
     }

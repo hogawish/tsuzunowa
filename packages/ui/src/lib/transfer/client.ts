@@ -1,3 +1,4 @@
+import { MutationErrorCode } from '@colanode/client/mutations';
 import type { LocalNode } from '@colanode/client/types';
 
 import type { TransferOutside, TransferPerson } from './format';
@@ -32,44 +33,55 @@ export const findLocalNodes = async (
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// The server counts requests by the minute, and asking again costs nothing.
+const RETRY_EVERY = 10_000;
+const RETRY_FOR = 180_000;
+const LIMITED = Symbol('limited');
+
 /**
- * Downloads one attachment. The server takes a limited number of requests a
- * minute, so a refusal for that reason is waited out instead of leaving the
- * attachment behind.
+ * Asks again until the server takes requests once more. An operation of the
+ * client is cut off after half a minute, so the wait has to happen out here.
  */
-const download = async (url: string, headers: Record<string, string>) => {
-  for (let attempt = 0; ; attempt++) {
-    const response = await fetch(url, {
-      headers,
-      cache: 'no-store',
-      signal: AbortSignal.timeout(300_000),
-    });
-    if (response.ok) return response.blob();
-    if (response.status !== 429 || attempt >= 3)
-      throw new Error('An attachment could not be loaded.');
-    const seconds = Number(response.headers.get('retry-after') ?? NaN);
-    await wait(
-      Number.isFinite(seconds)
-        ? Math.min(Math.max(seconds, 1), 120) * 1000
-        : 60_000
-    );
+const outlastLimit = async <T>(
+  ask: () => Promise<T | typeof LIMITED>,
+  onWait?: () => void
+): Promise<T> => {
+  for (let waited = 0; ; waited += RETRY_EVERY) {
+    const answer = await ask();
+    if (answer !== LIMITED) return answer;
+    if (waited >= RETRY_FOR)
+      throw new Error(
+        'The server takes no more requests for now. Please try again later.'
+      );
+    onWait?.();
+    await wait(RETRY_EVERY);
   }
 };
 
-export const createExportReader = (userId: string, accountId: string) => ({
-  read: async (id: string, offset: number) => {
-    const response = await window.colanode.executeMutation({
-      type: 'page.share',
-      action: 'read-export',
-      pageId: id,
-      offset,
-      userId,
-    });
-    if (!response.success) throw new Error(response.error.message);
-    if (response.output.action !== 'read-export')
-      throw new Error('The server did not return export content.');
-    return response.output.snapshot;
-  },
+export const createExportReader = (
+  userId: string,
+  accountId: string,
+  onWait?: () => void
+) => ({
+  read: (id: string, offset: number) =>
+    outlastLimit(async () => {
+      const response = await window.colanode.executeMutation({
+        type: 'page.share',
+        action: 'read-export',
+        pageId: id,
+        offset,
+        reportLimit: true,
+        userId,
+      });
+      if (!response.success) {
+        if (response.error.code === MutationErrorCode.TooManyRequests)
+          return LIMITED;
+        throw new Error(response.error.message);
+      }
+      if (response.output.action !== 'read-export')
+        throw new Error('The server did not return export content.');
+      return response.output.snapshot;
+    }, onWait),
   findNodes: async (ids: string[]): Promise<TransferOutside[]> =>
     (await findLocalNodes(userId, ids)).map((node) => ({
       id: node.id,
@@ -98,7 +110,16 @@ export const createExportReader = (userId: string, accountId: string) => ({
       userId,
     });
     if (!request) throw new Error('An attachment is not available.');
-    return download(request.url, request.headers);
+    return outlastLimit(async () => {
+      const response = await fetch(request.url, {
+        headers: request.headers,
+        cache: 'no-store',
+        signal: AbortSignal.timeout(300_000),
+      });
+      if (response.status === 429) return LIMITED;
+      if (!response.ok) throw new Error('An attachment could not be loaded.');
+      return response.blob();
+    }, onWait);
   },
   readIcon: async (avatarId: string) => {
     // The first request only starts the download.
