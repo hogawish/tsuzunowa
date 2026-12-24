@@ -398,12 +398,13 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       byPath.set(database.path, database);
       attachRows(database, table.rows);
       const ownId = wholeDatabase ? notionId(stem(item.path)) : undefined;
-      if (
-        ownId &&
-        (!table.ownerId || table.ownerId === ownId) &&
-        !embeddableDatabases.has(ownId)
-      )
-        embeddableDatabases.set(ownId, database);
+      if (ownId && (!table.ownerId || table.ownerId === ownId)) {
+        const known = embeddableDatabases.get(ownId);
+        embeddableDatabases.set(
+          ownId,
+          known === undefined || known === database ? database : null
+        );
+      }
       if (!wholeDatabase) {
         element.setAttribute('data-notion-import-database', database.path);
       }
@@ -432,8 +433,6 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     );
   }
   const embedded = resolveDatabaseEmbeds(planned, embeddableDatabases);
-  // Before the folder names, which cannot say that a database is in a row.
-  placeDatabasesAtHome(embedded.resolved, byPath);
   for (const [path, item] of aliases) byPath.set(path, item);
   const { blocks, references, attachments, calloutDifferences } =
     readNotionBlocks({
@@ -467,6 +466,8 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
         );
     }
   }
+  // A reference block cannot override a confirmed archive folder parent.
+  placeDatabasesAtHome(embedded.resolved, byPath, embedded.differences);
   const uncertain = restoreNotionChildParents(childPaths, byPath, warnings);
   for (const item of planned) {
     if (item.row) uncertain.add(item.path);

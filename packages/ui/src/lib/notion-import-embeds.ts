@@ -43,6 +43,7 @@ export type DatabaseEmbedDifference = {
   code:
     | 'linked-db-source-missing'
     | 'linked-db-source-ambiguous'
+    | 'linked-db-parent-conflict'
     | 'linked-db-embed-unread'
     | 'linked-db-filters'
     | 'linked-db-sorts';
@@ -58,6 +59,8 @@ export const databaseEmbedMessages: Record<
     'The database is not in the export. The link was kept as exported.',
   'linked-db-source-ambiguous':
     'More than one database in the export has this ID. The link was kept as exported.',
+  'linked-db-parent-conflict':
+    'The embedded home disagrees with an existing parent or another home. Existing hierarchy was kept; the block is shown as a view.',
   'linked-db-embed-unread':
     'The embedded database has an unknown structure. It was kept as exported.',
   'linked-db-filters':
@@ -91,13 +94,40 @@ function readSettings(settings: Element) {
   const tables = settings.querySelectorAll('table');
   if (tables.length !== 1 || !holdsOnly(settings, ['B', 'BR', 'TABLE'], true))
     return null;
+  const labels = Array.from(settings.children).filter(
+    (child) => child.tagName === 'B'
+  );
+  const prose = Array.from(settings.childNodes)
+    .filter((child) => child.nodeType === 3)
+    .map((child) => child.textContent)
+    .join('')
+    .trim();
+  if (
+    labels.length !== 1 ||
+    !holdsOnly(labels[0]!, [], true) ||
+    text(labels[0]) !== 'Metadata: Filters & Sorts' ||
+    prose !== 'The following filters and sorts are applied to the database' ||
+    !holdsOnly(tables[0]!, ['THEAD', 'TBODY', 'TR']) ||
+    Array.from(tables[0]!.querySelectorAll('thead,tbody')).some(
+      (section) => !holdsOnly(section, ['TR'])
+    )
+  )
+    return null;
   for (const row of Array.from(tables[0]!.rows)) {
     const cells = Array.from(row.cells);
-    if (cells.length > 0 && cells.every((cell) => cell.tagName === 'TH'))
-      continue;
+    if (
+      !holdsOnly(row, ['TH', 'TD']) ||
+      cells.some((cell) => !holdsOnly(cell, [], true))
+    )
+      return null;
+    if (cells.length > 0 && cells.every((cell) => cell.tagName === 'TH')) {
+      if (cells.map(text).join('|') !== 'Property name|Type|Condition')
+        return null;
+      else continue;
+    }
     const [column, type, condition] = cells.map(text);
     if (cells.length !== 3 || !column) return null;
-    if (type === 'Filter') filters.push(column);
+    if (type === 'Filter' && !condition) filters.push(column);
     else if (type === 'Sort' && condition === 'Ascending')
       sorts.push({ column, direction: 'asc' });
     else if (type === 'Sort' && condition === 'Descending')
@@ -151,6 +181,15 @@ export function readDatabaseEmbeds(
             links.length !== 1 ||
             titles.length > 1 ||
             settings.length > 1 ||
+            titles.some((title) => !holdsOnly(title, [], true)) ||
+            links.some(
+              (link) =>
+                link.children.length !== 1 ||
+                !holdsOnly(link, ['CODE']) ||
+                Array.from(link.children).some(
+                  (child) => !holdsOnly(child, [], true)
+                )
+            ) ||
             !holdsOnly(node, ['H4', 'A', 'BR', 'DIV']),
         },
       ];
@@ -199,7 +238,8 @@ export function resolveDatabaseEmbeds<T extends EmbedItem>(
  */
 export function placeDatabasesAtHome<T extends EmbedItem>(
   resolved: readonly { item: T; embed: DatabaseEmbed; database: T }[],
-  items: ReadonlyMap<string, T>
+  items: ReadonlyMap<string, T>,
+  differences: DatabaseEmbedDifference[] = []
 ) {
   const homes = new Map<T, string | null>();
   for (const { item, embed, database } of resolved) {
@@ -211,6 +251,18 @@ export function placeDatabasesAtHome<T extends EmbedItem>(
     );
   }
   const proposed = new Map<string, string>();
+  for (const { item, embed, database } of resolved) {
+    if (
+      embed.home &&
+      (homes.get(database) === null ||
+        (database.parent && database.parent !== item.path))
+    )
+      differences.push({
+        path: item.path,
+        code: 'linked-db-parent-conflict',
+        setting: embed.name,
+      });
+  }
   for (const [database, home] of homes)
     if (home && !database.parent) proposed.set(database.path, home);
   const cycles = cyclicPaths(

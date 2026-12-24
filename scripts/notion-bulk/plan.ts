@@ -1284,7 +1284,11 @@ async function planWithDocument(
     }
   }
   const embedded = resolveDatabaseEmbeds(items.values(), archiveDbById);
-  const homeParents = placeDatabasesAtHome(embedded.resolved, items);
+  const homeParents = placeDatabasesAtHome(
+    embedded.resolved,
+    items,
+    embedded.differences
+  );
   // CSV-only databases are also known archive nodes. Ambiguous database
   // IDs must not be used to reconstruct a parent chain.
   const parentNodes = new Map(notionPages);

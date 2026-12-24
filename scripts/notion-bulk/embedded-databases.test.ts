@@ -364,6 +364,71 @@ test('a link stays as exported when its database cannot be named', async (t) => 
   );
 });
 
+test('nonempty conditions and unknown embed descendants keep their exported content', async (t) => {
+  const base = embed(BLOCK, 'Tasks', `Home/Tasks ${TASKS}.html`, [
+    ['Owner', 'Filter', ''],
+  ]);
+  const variants = [
+    base.replace('<td></td>', '<td>SECRET-FILTER-CONDITION</td>'),
+    base.replace(
+      'The following filters',
+      'Unknown settings sentinel The following filters'
+    ),
+    base.replace('</h4>', '<span>Title child sentinel</span></h4>'),
+    base.replace('</code>', '<span>Link child sentinel</span></code>'),
+    base.replace(
+      '<td>Owner</td>',
+      '<td><a href="https://example.com">Cell sentinel</a></td>'
+    ),
+  ];
+  for (const [index, html] of variants.entries()) {
+    await planned(
+      t,
+      whole({ ...tasks, [`Board ${BOARD}.html`]: page(html) }),
+      ({ summary, at, blocks, text }) => {
+        assert.deepEqual(databases(blocks(at(BOARD))), []);
+        assert.equal(
+          summary.databaseEmbedDifferences?.[0]?.code,
+          'linked-db-embed-unread'
+        );
+        assert.match(
+          text(at(BOARD)),
+          new RegExp(
+            [
+              'SECRET-FILTER-CONDITION',
+              'Unknown settings sentinel',
+              'Title child sentinel',
+              'Link child sentinel',
+              'Cell sentinel',
+            ][index]!
+          )
+        );
+      }
+    );
+  }
+});
+
+test('an embedded home cannot move a database out of its confirmed folder', async (t) => {
+  await planned(
+    t,
+    whole({
+      [`Home ${HOME}.html`]: page('<p>Home</p>'),
+      [`Home ${HOME}/Tasks ${TASKS}_all.csv`]: 'Name\nTask\n',
+      [`Board ${BOARD}.html`]: page(
+        embed(TASKS, 'Tasks', `Home ${HOME}/Tasks ${TASKS}.html`)
+      ),
+    }),
+    ({ at, parent, summary }) => {
+      assert.equal(parent(at(TASKS))?.id, at(HOME).id);
+      assert.ok(
+        summary.databaseEmbedDifferences?.some(
+          (d) => d.code === 'linked-db-parent-conflict'
+        )
+      );
+    }
+  );
+});
+
 test('only the block that is the database, on one page, settles a missing parent', async (t) => {
   // A shortened folder name that belongs to no page of the export.
   const lost = `Home 1111-1111/Tasks ${TASKS}_all.csv`;
