@@ -1,3 +1,5 @@
+// Modified in the Tsuzunowa fork.
+import { Link } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 
 import type { SharedPage } from '@colanode/client/mutations';
@@ -15,18 +17,22 @@ import { useFollowBlockLink } from '@colanode/ui/hooks/use-follow-block-link';
 
 export const SharedPageView = ({ pageId }: { pageId: string }) => {
   const followBlockLink = useFollowBlockLink();
+  const { userId } = useWorkspace();
   return (
     <div
       className="h-full overflow-y-auto overscroll-contain"
       onClickCapture={followBlockLink}
     >
-      <SharedPageContent pageId={pageId} />
+      <SharedPageContent
+        key={JSON.stringify([userId, pageId])}
+        pageId={pageId}
+      />
     </div>
   );
 };
 
 const SharedPageContent = ({ pageId }: { pageId: string }) => {
-  const { userId } = useWorkspace();
+  const { userId, workspaceId } = useWorkspace();
   const [page, setPage] = useState<SharedPage | null>(null);
   const [busy, setBusy] = useState(true);
   const revision = useRef<string | null>(null);
@@ -86,6 +92,9 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
       </div>
     );
 
+  const folderPages = page.pages.filter(
+    (child) => page.folderPaths?.[child.id]?.length
+  );
   const save = async (content: RichTextContent) => {
     const result = await window.colanode.executeMutation({
       type: 'page.share',
@@ -112,7 +121,7 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
       >
         <PageExport title={page.name} nodeId={pageId}>
           <header
-            className="flex items-start justify-between gap-4"
+            className="flex flex-wrap items-start justify-between gap-4"
             data-export-exclude
           >
             <div className="min-w-0">
@@ -155,6 +164,41 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
               )}
             </div>
           </header>
+          {folderPages.length > 0 && (
+            <nav
+              aria-label="Pages in folders"
+              data-export-exclude
+              className="my-4 space-y-1 border-y py-3 text-sm"
+            >
+              <h2 className="font-medium">Pages in folders</h2>
+              <p className="text-xs text-muted-foreground">
+                Folder access is view only. Other permissions may also apply.
+              </p>
+              <ul className="max-h-56 overflow-y-auto">
+                {folderPages.map((child) => (
+                  <li key={child.id}>
+                    <Link
+                      className="block rounded-md px-2 py-1.5 hover:bg-accent focus-visible:outline-ring [overflow-wrap:anywhere]"
+                      to="/workspace/$userId/shared/$pageId"
+                      params={{ userId, pageId: child.id }}
+                      mask={{
+                        to: '/$workspaceId/shared/$pageId',
+                        params: { workspaceId, pageId: child.id },
+                      }}
+                    >
+                      <span className="text-muted-foreground">
+                        {page.folderPaths?.[child.id]
+                          ?.map((folder) => folder.name || 'Untitled')
+                          .join(' › ')}{' '}
+                        ›
+                      </span>{' '}
+                      {child.name || 'Untitled'}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </nav>
+          )}
           <SharedPageDocument
             pageId={pageId}
             content={page.content}
