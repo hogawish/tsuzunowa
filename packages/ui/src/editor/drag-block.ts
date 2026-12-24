@@ -90,8 +90,12 @@ export const startBlockDrag = (
         const { doc, tr } = view.state;
         const caret = Selection.findFrom(doc.resolve(0), 1, true);
         if (
-          view.state.selection === release &&
-          release instanceof NodeSelection
+          release instanceof NodeSelection &&
+          view.state.selection instanceof NodeSelection &&
+          (view.state.selection === release ||
+            (release.node.attrs.id &&
+              view.state.selection.node.type === release.node.type &&
+              view.state.selection.node.attrs.id === release.node.attrs.id))
         ) {
           if (caret) view.dispatch(tr.setSelection(caret));
           view.dom.blur();
@@ -123,8 +127,8 @@ export const startBlockDrag = (
         event.stopPropagation();
       } else if (sameEditor) {
         // Capture the exact selection left by the editor's drop handler.
-        // A moved block may now have different indentation. Any subsequent
-        // selection belongs to the user and must survive deferred cleanup.
+        // Copies receive new IDs and moves can change indentation. A remote
+        // mapping may recreate this selection at another position.
         const dom = view.dom;
         const remember = (drop: Event) => {
           if (drop !== event || view.isDestroyed || view.state.doc === original)
@@ -134,7 +138,7 @@ export const startBlockDrag = (
             next instanceof NodeSelection &&
             selected instanceof NodeSelection &&
             next.node.type === selected.node.type &&
-            next.node.attrs.id === selected.node.attrs.id
+            drop.defaultPrevented
           )
             release = next;
         };

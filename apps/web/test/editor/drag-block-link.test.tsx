@@ -4,6 +4,7 @@ import TiptapDocument from '@tiptap/extension-document';
 import TiptapText from '@tiptap/extension-text';
 import { UndoRedo } from '@tiptap/extensions';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { NodeSelection } from '@tiptap/pm/state';
 import { EditorContent } from '@tiptap/react';
 import type { AnchorHTMLAttributes, ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -56,12 +57,14 @@ vi.mock('@colanode/ui/components/ui/link', () => ({
   ),
 }));
 
+import { startBlockDrag } from '@colanode/ui/editor/drag-block';
 import { BlockIndentExtension } from '@colanode/ui/editor/extensions/block-indent';
 import {
   ColumnListNode,
   ColumnNode,
 } from '@colanode/ui/editor/extensions/columns';
 import { DatabaseNode } from '@colanode/ui/editor/extensions/database';
+import { DividerNode } from '@colanode/ui/editor/extensions/divider';
 import { FileNode } from '@colanode/ui/editor/extensions/file';
 import { FolderNode } from '@colanode/ui/editor/extensions/folder';
 import { IdExtension } from '@colanode/ui/editor/extensions/id';
@@ -115,6 +118,7 @@ const open = async (content: JSONContent[], editable = true) => {
       FolderNode,
       DatabaseNode,
       FileNode,
+      DividerNode,
       ColumnListNode,
       ColumnNode,
       BlockIndentExtension,
@@ -167,7 +171,13 @@ const open = async (content: JSONContent[], editable = true) => {
       pos: end,
       inside: -1,
     });
-    fireEvent.drop(editor.view.dom, { dataTransfer, ...keys });
+    fireEvent(
+      editor.view.dom,
+      Object.assign(
+        new MouseEvent('drop', { bubbles: true, cancelable: true, ...keys }),
+        { dataTransfer }
+      )
+    );
     fireEvent.dragEnd(document.body);
     await act(() => new Promise((resolve) => setTimeout(resolve, 1)));
   };
@@ -302,6 +312,98 @@ describe('dragging a block by its link', () => {
       editor.view.dispatch(editor.state.tr.insertText('x'));
     });
     expect(read()).toContain('page-a');
+  });
+  it.each(['drop', 'cancel', 'other'])(
+    'releases only the drag selection after remapping: %s',
+    async (mode) => {
+      const { editor, drag, link, read } = await open([
+        text('one'),
+        block('page-a'),
+        block('page-b'),
+      ]);
+      const { dataTransfer } = drag(link('page-a'));
+      act(() => {
+        const tr = editor.state.tr.insertText('X', 1);
+        const pos = tr.doc.firstChild!.nodeSize + (mode === 'other' ? 1 : 0);
+        editor.view.dispatch(
+          tr.setSelection(NodeSelection.create(tr.doc, pos))
+        );
+      });
+      if (mode === 'drop') fireEvent.drop(editor.view.dom, { dataTransfer });
+      else fireEvent.dragEnd(document.body);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 1)));
+      if (mode === 'other') {
+        expect((editor.state.selection as NodeSelection).node.attrs.id).toBe(
+          'page-b'
+        );
+        return;
+      }
+      expect(editor.state.selection.empty).toBe(true);
+      act(() => {
+        editor.view.dispatch(editor.state.tr.insertText('y'));
+      });
+      expect(read()).toContain('page-a page-b');
+    }
+  );
+  it('releases the newly assigned block ID after a copy drop', async () => {
+    const { editor, move, link } = await open([
+      text('shown', {
+        externalRef: {
+          version: 1,
+          provider: 'direct-image',
+          sourceUrl: 'https://example.com/picture',
+        },
+      }),
+      text('one'),
+      text('two'),
+    ]);
+    await move(link('picture'), 'one', { ctrlKey: true, altKey: true });
+    expect(editor.state.doc.childCount).toBe(4);
+    expect(editor.state.doc.child(2).attrs.id).not.toBe('shown');
+    expect(editor.state.selection.empty).toBe(true);
+    act(() => {
+      editor.view.dispatch(editor.state.tr.insertText('y'));
+    });
+    expect(editor.state.doc.childCount).toBe(4);
+  });
+  it('clears the copied divider selection even after ID reassignment', async () => {
+    const { editor } = await open([
+      block('rule', 'horizontalRule'),
+      text('one'),
+      text('two'),
+      block('page-a'),
+    ]);
+    const view = editor.view;
+    const dataTransfer = {
+      clearData: vi.fn(),
+      setData: vi.fn(),
+      setDragImage: vi.fn(),
+      files: [],
+      types: [],
+    } as unknown as DataTransfer;
+    act(() => {
+      startBlockDrag(view, dataTransfer, 0, { image: view.dom });
+    });
+    vi.spyOn(view, 'posAtCoords').mockReturnValue({
+      pos: 1 + editor.state.doc.child(1).nodeSize,
+      inside: -1,
+    });
+    fireEvent(
+      view.dom,
+      Object.assign(
+        new MouseEvent('drop', {
+          bubbles: true,
+          cancelable: true,
+          ctrlKey: true,
+          altKey: true,
+        }),
+        { dataTransfer }
+      )
+    );
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1)));
+    expect(editor.state.doc.child(2).type.name).toBe('horizontalRule');
+    expect(editor.state.doc.child(2).attrs.id).not.toBe('rule');
+    expect(editor.state.selection.empty).toBe(true);
   });
   it('moves the page and not text that was selected before', async () => {
     const { editor, move, link, read } = await open([
