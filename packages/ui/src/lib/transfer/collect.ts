@@ -15,6 +15,7 @@ import {
 import { RequestLimitError } from '@colanode/ui/lib/request-limit';
 import { sortSpaceChildren } from '@colanode/ui/lib/spaces';
 
+import { fitBody } from './document-schema';
 import {
   formatMegabytes,
   TRANSFER_FORMAT,
@@ -203,7 +204,11 @@ export const collectTransfer = async (
 
   const readBody = (item: PageExportSnapshot) => {
     if (!item.content) return undefined;
-    const blocks = reachableBlocks(item.id, item.content);
+    const { blocks, repairs } = fitBody(
+      item.id,
+      reachableBlocks(item.id, item.content)
+    );
+    for (const repair of repairs) notes.push({ ...repair, nodeId: item.id });
     const references = bodyReferences(blocks, options.source);
     references.nodes.forEach((id) => nodeRefs.add(id));
     references.views.forEach((id) => viewRefs.add(id));
@@ -219,7 +224,7 @@ export const collectTransfer = async (
       unavailable.add(id);
       notes.push({ code: 'file-unavailable', nodeId: item.id });
     }
-    return blocks;
+    return [...blocks];
   };
 
   const readValues = (item: PageExportSnapshot, parentId: string) => {

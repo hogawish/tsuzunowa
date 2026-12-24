@@ -1,5 +1,6 @@
 import { strFromU8, unzipSync } from 'fflate';
 
+import { findBodyFault } from './document-schema';
 import {
   formatMegabytes,
   TRANSFER_FORMAT,
@@ -53,7 +54,7 @@ const assertUnique = (ids: string[], what: string) => {
 };
 
 /** Parents come first, so a body can neither hold a loop nor a loose block. */
-const assertBody = (nodeId: string, body: TransferBlock[]) => {
+const assertBody = (nodeId: string, name: string, body: TransferBlock[]) => {
   const seen = new Set([nodeId]);
   for (const block of body) {
     if (seen.has(block.id)) throw damaged('two blocks have the same id.');
@@ -61,6 +62,13 @@ const assertBody = (nodeId: string, body: TransferBlock[]) => {
       throw damaged('a block does not belong to its page.');
     seen.add(block.id);
   }
+  // An export already puts right what its own workspace holds, so a body that
+  // breaks the rules here was not written by one.
+  const fault = findBodyFault(nodeId, body);
+  if (fault)
+    throw damaged(
+      `the editor cannot hold the content of “${name.slice(0, 100) || 'Untitled'}” (${fault}).`
+    );
 };
 
 const assertStructure = (manifest: TransferManifest) => {
@@ -97,7 +105,7 @@ const assertStructure = (manifest: TransferManifest) => {
           for (const [key, option] of Object.entries(field.options ?? {}))
             if (key !== option.id) throw damaged('an option has two ids.');
     } else if (node.kind !== 'folder' && node.body)
-      assertBody(node.id, node.body);
+      assertBody(node.id, node.name, node.body);
   }
   assertUnique(
     manifest.nodes.flatMap((node) =>

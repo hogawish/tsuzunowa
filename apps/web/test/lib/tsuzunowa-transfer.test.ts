@@ -853,6 +853,78 @@ describe('a file that cannot be trusted', () => {
         page(m, 'Tasks').views[0].layout = 'hologram';
       },
     ],
+    [
+      'coloured text in a code block',
+      /Handbook.*Invalid content for node codeBlock/,
+      (m) => {
+        const { body } = page(m, 'Handbook');
+        body.find((b: any) => b.type === 'codeBlock').content = [
+          text('let a = 1;', { type: 'color', attrs: { color: 'red' } }),
+        ];
+      },
+    ],
+    [
+      'inline code that is also bold',
+      /Handbook.*Invalid collection of marks/,
+      (m) => {
+        page(m, 'Handbook').body[0].content = [
+          text('x', { type: 'code' }, { type: 'bold' }),
+        ];
+      },
+    ],
+    [
+      'a list item without its paragraph',
+      /Handbook.*Invalid content for node listItem/,
+      (m) => {
+        const { body } = page(m, 'Handbook');
+        const item = body.find((b: any) => b.type === 'listItem');
+        body.find((b: any) => b.parentId === item.id).type = 'heading1';
+      },
+    ],
+    [
+      'a kind of block this version does not know',
+      /Handbook.*futureBlock/,
+      (m) => {
+        page(m, 'Handbook').body[0].type = 'futureBlock';
+      },
+    ],
+    [
+      'text that no reader would see',
+      /Handbook.*would not be shown/,
+      (m) => {
+        const { body } = page(m, 'Handbook');
+        body.find((b: any) => b.type === 'bulletList').content = [
+          text('hidden'),
+        ];
+      },
+    ],
+    [
+      'a block below one that shows none',
+      /Handbook.*would not be shown/,
+      (m) => {
+        const { body } = page(m, 'Handbook');
+        body.push({
+          id: generateId(IdType.Block),
+          type: 'paragraph',
+          parentId: body[0].id,
+          index: 'a0',
+          content: [text('hidden')],
+        });
+      },
+    ],
+    [
+      'a body nested without end',
+      /Handbook.*(too deep|Invalid content)/,
+      (m) => {
+        const { body, id } = page(m, 'Handbook');
+        let parentId = id;
+        for (let depth = 0; depth < 20_000; depth++) {
+          const next = generateId(IdType.Block);
+          body.push({ id: next, type: 'blockquote', parentId, index: 'z' });
+          parentId = next;
+        }
+      },
+    ],
   ])('is refused: %s', async (_, message, change) => {
     const bytes = await altered(change);
     expect(() => readTransfer(bytes)).toThrow(message);
@@ -874,20 +946,180 @@ describe('a file that cannot be trusted', () => {
     );
   });
 
-  it('keeps the text of a page the editor could not open', async () => {
-    const bytes = await altered((manifest) => {
-      const { body } = page(manifest, 'Handbook');
-      body[0].type = 'futureBlock';
+  it('writes nothing when a body is refused', async () => {
+    const bytes = await altered((m) => {
+      page(m, 'Child').body = [
+        {
+          id: generateId(IdType.Block),
+          type: 'codeBlock',
+          parentId: page(m, 'Child').id,
+          index: 'a0',
+          content: [text('x', { type: 'color', attrs: { color: 'red' } })],
+        },
+      ];
     });
     const target = emptyWorkspace();
-    const { result, preview } = await importInto(target, bytes);
-    expect(preview.map((note) => note.code)).toContain('body-flattened');
-    const body = target.bodies.get(result.rootId!)!;
-    const shown = buildEditorContent(result.rootId!, body);
-    expect(() => getDocumentSchema().nodeFromJSON(shown)).not.toThrow();
-    expect(JSON.stringify(shown)).toContain('Heading 1');
-    expect(Object.values(body.blocks).some((b) => b.type === 'file')).toBe(
-      true
+    await expect(importInto(target, bytes)).rejects.toThrow(/Child/);
+    expect(target.nodes.size).toBe(0);
+    expect(target.bodies.size).toBe(0);
+  });
+});
+
+describe('a page that was stored against the rules of the editor', () => {
+  const link = { type: 'link', attrs: { href: 'https://example.test/spec' } };
+  const color = (name: string) => ({ type: 'color', attrs: { color: name } });
+  const bold = { type: 'bold' };
+  const code = { type: 'code' };
+
+  /** Exports one page with this content and imports it somewhere else. */
+  const carry = async (
+    content: JSONContent[],
+    alter?: (id: string, blocks: Record<string, any>) => void
+  ) => {
+    const source = new TransferWorkspace(
+      generateId(IdType.Workspace),
+      'https://old.example.test'
     );
+    const id = source.create(IdType.Page, {
+      type: 'page',
+      parentId: 'space',
+      name: 'Notes',
+    });
+    const blocks = mapContentsToBlocks(id, content, new Map());
+    alter?.(id, blocks);
+    source.setBody(id, blocks);
+    const { bytes, notes } = await source.export(id);
+    const target = emptyWorkspace();
+    const { result } = await importInto(target, bytes);
+    expect(result.failures).toEqual([]);
+    const shown = buildEditorContent(
+      result.rootId!,
+      target.bodies.get(result.rootId!)!
+    );
+    getDocumentSchema().nodeFromJSON(shown).check();
+    const bare = (node: JSONContent): JSONContent => {
+      const { id: _id, ...attrs } = node.attrs ?? {};
+      return {
+        type: node.type,
+        ...(node.text && { text: node.text }),
+        ...(Object.keys(attrs).length > 0 && { attrs }),
+        ...(node.marks && { marks: node.marks as any }),
+        ...(node.content && { content: node.content.map(bare) }),
+      };
+    };
+    return { notes, content: shown.content!.map(bare) };
+  };
+  const p = (...content: JSONContent[]) => ({ type: 'paragraph', content });
+
+  it('leaves out the formatting a code block cannot have', async () => {
+    const { content, notes } = await carry([
+      block('codeBlock', [
+        text('let a', color('red')),
+        { type: 'hardBreak' },
+        text('// spec', bold, link),
+      ]),
+    ]);
+    expect(content).toEqual([
+      {
+        type: 'codeBlock',
+        content: [text('let a'), text('\n'), text('// spec')],
+      },
+    ]);
+    expect(notes.map(({ code, detail }) => [code, detail])).toEqual([
+      ['formatting-left-out', undefined],
+      ['formatting-left-out', 'https://example.test/spec'],
+    ]);
+  });
+
+  it('keeps a link rather than the code style, as a Notion import does', async () => {
+    const { content, notes } = await carry([
+      block('paragraph', [
+        text('plain code', code),
+        text('bold code', bold, code),
+        text('linked code', bold, code, link),
+        text('two colours', color('red'), color('blue')),
+        text('fine', bold, color('red')),
+      ]),
+    ]);
+    expect(content).toEqual([
+      p(
+        text('plain code', code),
+        text('bold code', code),
+        text('linked code', bold, link),
+        text('two colours', color('blue')),
+        text('fine', bold, color('red'))
+      ),
+    ]);
+    expect(notes).toEqual([
+      expect.objectContaining({ code: 'formatting-left-out', count: 3 }),
+    ]);
+  });
+
+  it('completes a block that lacks a part, and changes no other', async () => {
+    const { content, notes } = await carry([
+      paragraph('before'),
+      block('bulletList', [
+        block('listItem', [block('heading1', [text('Head')])]),
+      ]),
+      block('columnList', [block('column', [paragraph('alone')])]),
+      block('toggle'),
+      paragraph('after'),
+    ]);
+    expect(content).toEqual([
+      p(text('before')),
+      {
+        type: 'bulletList',
+        content: [
+          {
+            type: 'listItem',
+            content: [
+              { type: 'paragraph' },
+              { type: 'heading1', content: [text('Head')] },
+            ],
+          },
+        ],
+      },
+      {
+        type: 'columnList',
+        content: [
+          { type: 'column', content: [p(text('alone'))] },
+          { type: 'column', content: [{ type: 'paragraph' }] },
+        ],
+      },
+      { type: 'toggle', content: [{ type: 'paragraph' }] },
+      p(text('after')),
+    ]);
+    expect(notes).toEqual([
+      expect.objectContaining({ code: 'body-adjusted', count: 3 }),
+    ]);
+  });
+
+  it('keeps the text of what cannot be completed, in its place', async () => {
+    const { content, notes } = await carry(
+      [paragraph('before'), paragraph('odd'), paragraph('after')],
+      (id, blocks) => {
+        const odd = Object.values(blocks).find(
+          (b) => b.content[0].text === 'odd'
+        );
+        odd.type = 'futureBlock';
+        blocks.inner = {
+          ...odd,
+          id: 'inner',
+          type: 'paragraph',
+          parentId: odd.id,
+          content: [text('inside it', link)],
+        };
+        expect(odd.parentId).toBe(id);
+      }
+    );
+    expect(content).toEqual([
+      p(text('before')),
+      p(text('odd')),
+      p(text('inside it', link)),
+      p(text('after')),
+    ]);
+    expect(notes).toEqual([
+      expect.objectContaining({ code: 'body-adjusted', count: 1 }),
+    ]);
   });
 });

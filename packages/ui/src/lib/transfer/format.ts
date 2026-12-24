@@ -44,6 +44,8 @@ export const transferNoteCodes = [
   'value-without-column',
   'unsupported-value',
   'inline-view-unused',
+  'formatting-left-out',
+  'body-adjusted',
 ] as const;
 export type TransferNoteCode = (typeof transferNoteCodes)[number];
 
