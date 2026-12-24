@@ -66,6 +66,8 @@ import {
   readNotionBlocks,
   readNotionChildPaths,
   restoreNotionChildParents,
+  rowValuesTable,
+  rowValuesWarning,
   scanNotionAttachments,
   stem,
   tableOfContentsWarning,
@@ -358,6 +360,8 @@ export type PlanSummary = {
   notionStandInParents: number;
   /** Pages the archive marks as rows that no database claimed. */
   unclaimedRowPages: number;
+  /** Row pages without a database whose values were written into their text. */
+  rowValuePages?: number;
   /** Row bodies paired to a row by title alone, when that was allowed. */
   titlePairedRows: number;
   /** Row bodies bound to their row by the ID Notion holds for it. */
@@ -628,6 +632,7 @@ async function planWithDocument(
     notionApiHiddenParents: 0,
     notionStandInParents: 0,
     unclaimedRowPages: 0,
+    rowValuePages: 0,
     titlePairedRows: 0,
     notionBoundRows: 0,
   };
@@ -1108,6 +1113,22 @@ async function planWithDocument(
             apiSourceIds.every((id) => id === firstApiSource) &&
             !archiveDbById.has(firstApiSource));
         const headings = table.rows[0]?.values ?? [];
+        // A name or the same columns only suggest a view of that database.
+        // Where row pages belong to this very table, its rows must be in
+        // the database too. Otherwise the pages would lose their values to
+        // a database that never had them.
+        const showsRowsOf = (db: Item) => {
+          const column = headings.indexOf(db.columns?.[0] ?? '');
+          const titles = new Set(
+            db.records?.map((path) => items.get(path)?.values?.[0]?.trim())
+          );
+          return (
+            column >= 0 &&
+            table.rows
+              .slice(1)
+              .every((row) => titles.has(row.values[column]?.trim()))
+          );
+        };
         const possibleExisting =
           !missingSource &&
           !ownStandalone(item) &&
@@ -1116,7 +1137,8 @@ async function planWithDocument(
               db &&
               ((table.name && cleanName(db.path) === table.name) ||
                 (headings.length > 0 &&
-                  headings.every((column) => db.columns?.includes(column))))
+                  headings.every((column) => db.columns?.includes(column)))) &&
+              (!ownsRows || showsRowsOf(db))
           );
         // Preserve ordinary page content if the archive contains conflicting
         // evidence of an existing database. If the source is missing, restore
@@ -1758,7 +1780,7 @@ async function planWithDocument(
       if (item.html) {
         try {
           if (!nestingFailures.has(item.html)) {
-            const { fragment } = parseNotionDocument(
+            const { fragment, propertyTable } = parseNotionDocument(
               document,
               item.html,
               await documentText(archive.get(item.html)!)
@@ -1783,6 +1805,28 @@ async function planWithDocument(
                 embed.setAttribute('data-notion-import-database-view', '');
             }
             content = reader.blocks(fragment.childNodes, item.html);
+            // The text is read first, so a page it places stays there.
+            const values =
+              item.kind === 'page' && item.row
+                ? rowValuesTable(document, propertyTable, item.properties)
+                : null;
+            if (values) {
+              // An empty file cannot be uploaded. Its name is still a value.
+              for (const link of Array.from(
+                values.querySelectorAll('a[href]')
+              )) {
+                const target = localPath(
+                  item.html,
+                  link.getAttribute('href') ?? ''
+                );
+                if (target && archive.get(target)?.size === 0)
+                  link.replaceWith(
+                    link.textContent?.trim() || target.split('/').at(-1)!
+                  );
+              }
+              content.unshift(...reader.blocks([values], item.html));
+              totals.rowValuePages!++;
+            }
             if (reader.calloutDifferences.length)
               (totals.calloutDifferences ??= []).push(
                 ...reader.calloutDifferences
@@ -2063,6 +2107,8 @@ async function planWithDocument(
       warnings.add(
         'Some document bodies exceed the nesting or parser limit. Their source paths are listed in nestingFailures. Apply is blocked, and the other document plans have been retained.'
       );
+    if (totals.rowValuePages)
+      warnings.add(rowValuesWarning(totals.rowValuePages));
     totals.warnings = [...warnings];
     totals.reservedNodes = recordReservations(db, totals);
     if (sourceUnion) putMeta(db, 'source-roots', sourceUnion.roots);
