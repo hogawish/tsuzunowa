@@ -17,6 +17,10 @@ import {
 import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import {
+  countOmittedBlocks,
+  readableAgentBlocks,
+} from '@colanode/server/lib/agent-bodies';
+import {
   agentId,
   agentContextForKey,
   agentWorkspaceIds,
@@ -26,7 +30,6 @@ import {
   recordAgentEvent,
   withAgentKey,
 } from '@colanode/server/lib/agent-keys';
-import { visibleBlocks } from '@colanode/server/lib/body-reads';
 import { persistDocumentUpdate } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import {
@@ -256,52 +259,14 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             : null;
           if (content && !content.success) return null;
           const blocks = content?.data
-            ? visibleBlocks(leaf.id, content.data)
-            : [];
-          // Return only direct attachment references whose actual file node
-          // and completed version belong to this already authorized document.
-          // Arbitrary reference blocks and their children remain filtered.
-          if (
-            content?.data &&
-            Object.values(content.data.blocks).some(
-              (block) => block.type === 'file' && block.parentId === leaf.id
-            )
-          ) {
-            const files = await tx
-              .selectFrom('nodes as file')
-              .innerJoin('uploads as upload', (join) =>
-                join
-                  .onRef('upload.file_id', '=', 'file.id')
-                  .onRef('upload.workspace_id', '=', 'file.workspace_id')
+            ? await readableAgentBlocks(
+                tx,
+                workspace,
+                scopes,
+                leaf,
+                content.data
               )
-              .select(['file.id', 'file.attributes', 'upload.version_id'])
-              .where('file.workspace_id', '=', workspace.id)
-              .where('file.parent_id', '=', leaf.id)
-              .where('file.root_id', '=', leaf.root_id)
-              .where('file.type', '=', 'file')
-              .where('upload.uploaded_at', 'is not', null)
-              .forShare(['file', 'upload'])
-              .execute();
-            for (const file of files) {
-              const block = content.data.blocks[file.id];
-              if (
-                block?.id === file.id &&
-                block.type === 'file' &&
-                block.parentId === leaf.id &&
-                file.attributes.type === 'file' &&
-                file.attributes.parentId === leaf.id &&
-                file.attributes.status === FileStatus.Ready &&
-                file.attributes.version === file.version_id
-              ) {
-                blocks.push({
-                  id: file.id,
-                  type: 'file',
-                  parentId: leaf.id,
-                  index: block.index,
-                });
-              }
-            }
-          }
+            : [];
           return {
             id: leaf.id,
             revision: doc?.revision ?? null,
@@ -313,6 +278,10 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
                   ),
                 }
               : null,
+            // Links to pages and other nodes that this key is not shown.
+            omittedBlocks: content?.data
+              ? countOmittedBlocks(leaf.id, content.data, blocks)
+              : 0,
           };
         }
       );

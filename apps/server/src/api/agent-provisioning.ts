@@ -33,6 +33,7 @@ import {
   mapNode,
   persistNodeCreation,
   persistNodeUpdate,
+  publishNodeCreation,
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
@@ -43,26 +44,6 @@ const workspaceParams = z.object({ workspaceId: agentId });
 const nodeParams = workspaceParams.extend({ nodeId: agentId });
 const name = z.string().trim().min(1).max(2000);
 const revision = z.string().regex(/^\d+$/);
-
-function publishCreated(
-  result: NonNullable<Awaited<ReturnType<typeof persistNodeCreation>>>
-) {
-  const node = result.createdNode;
-  eventBus.publish({
-    type: 'node.created',
-    nodeId: node.id,
-    rootId: node.root_id,
-    workspaceId: node.workspace_id,
-  });
-  for (const collaboration of result.createdCollaborations) {
-    eventBus.publish({
-      type: 'collaboration.created',
-      collaboratorId: collaboration.collaborator_id,
-      nodeId: node.id,
-      workspaceId: node.workspace_id,
-    });
-  }
-}
 
 export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
   instance,
@@ -274,8 +255,8 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
         }
       );
       if (!result) return reply.code(403).send(denied);
-      publishCreated(result.created);
-      publishCreated(result.page);
+      publishNodeCreation(result.created);
+      publishNodeCreation(result.page);
       return reply.code(201).send({
         id: result.created.createdNode.id,
         homeId: result.page.createdNode.id,
@@ -440,8 +421,8 @@ export const agentProvisioningRoutes: FastifyPluginCallbackZod = (
         }
       );
       if (!result) return reply.code(403).send(denied);
-      publishCreated(result.created);
-      if (result.view) publishCreated(result.view);
+      publishNodeCreation(result.created);
+      if (result.view) publishNodeCreation(result.view);
       return reply.code(201).send({
         id: result.created.createdNode.id,
         type: result.created.createdNode.type,
