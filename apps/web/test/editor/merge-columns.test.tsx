@@ -292,6 +292,7 @@ describe('the block menu', () => {
       pos: pos + 1,
       inside: pos,
     });
+    document.body.append(editor.view.dom);
     render(<ActionMenu editor={editor} documentId="page" />);
     fireEvent.mouseMove(editor.view.dom, { clientX: 100, clientY: 100 });
     fireEvent.click(screen.getByRole('button', { name: 'Block actions' }));

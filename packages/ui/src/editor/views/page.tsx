@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { eq, useLiveQuery } from '@tanstack/react-db';
 import { type NodeViewProps } from '@tiptap/core';
 import { NodeViewWrapper } from '@tiptap/react';
@@ -7,8 +8,9 @@ import { PageLinkContent } from '@colanode/ui/components/pages/page-link-content
 import { Link } from '@colanode/ui/components/ui/link';
 import { usePageLinkPreference } from '@colanode/ui/contexts/page-link-preference';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { dragBlockByLink } from '@colanode/ui/editor/drag-block';
 
-export const PageNodeView = ({ node }: NodeViewProps) => {
+export const PageNodeView = ({ node, editor, getPos }: NodeViewProps) => {
   const workspace = useWorkspace();
   const { openInNewTab } = usePageLinkPreference();
 
@@ -49,6 +51,7 @@ export const PageNodeView = ({ node }: NodeViewProps) => {
         from="/workspace/$userId"
         to="$nodeId"
         params={{ nodeId: id }}
+        onDragStart={dragBlockByLink(editor, getPos)}
         target={openInNewTab ? '_blank' : undefined}
         rel={openInNewTab ? 'noopener noreferrer' : undefined}
       >
