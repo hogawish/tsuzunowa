@@ -7,7 +7,7 @@ import { ApiHeader } from '@colanode/core';
 
 import { seedAccounts, sendMutations } from './api';
 import { NodeGenerator } from './node-generator';
-import { generateStudio, people } from './studio';
+import { generateStudio, samples } from './studio';
 import type { FakerAccount } from './types';
 
 const api = ky.create({
@@ -19,10 +19,16 @@ const api = ky.create({
   },
 });
 
-const seed = async (studio: boolean) => {
+const seed = async (name?: string) => {
+  const sample = name ? samples[name] : undefined;
+  if (name && !sample) {
+    throw new Error(
+      `No sample "${name}". There are: ${Object.keys(samples).join(', ')}`
+    );
+  }
   const directory = path.dirname(fileURLToPath(import.meta.url));
-  const accounts: FakerAccount[] = studio
-    ? people
+  const accounts: FakerAccount[] = sample
+    ? sample.people
     : JSON.parse(
         fs.readFileSync(path.join(directory, 'accounts.json'), 'utf8')
       );
@@ -30,21 +36,19 @@ const seed = async (studio: boolean) => {
     api,
     accounts,
     path.join(directory, 'avatars'),
-    studio
-      ? { name: 'サンプルスタジオ', description: '架空のCG制作会社の見本です' }
-      : undefined
+    sample?.workspace
   );
   console.log('Generating nodes in', workspaceId);
-  if (studio) generateStudio(workspaceId, users);
+  if (sample) generateStudio(sample, workspaceId, users);
   else new NodeGenerator(workspaceId, users).generate();
   for (const user of users) {
     await sendMutations(api, user, workspaceId);
   }
   console.log('Done');
-  if (studio) {
+  if (sample) {
     const [owner] = accounts;
     console.log(`Sign in as ${owner!.email} / ${owner!.password}`);
   }
 };
 
-await seed(process.argv.includes('studio'));
+await seed(process.argv[2]);

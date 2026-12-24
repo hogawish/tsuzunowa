@@ -35,7 +35,8 @@ Each script can be run independently by calling the corresponding npm script in 
   ```
 - **Seed a sample company** (made-up CG studio, for demos):
   ```bash
-  npm run seed:studio
+  npm run seed:studio     # in Japanese
+  npm run seed:studio:en  # in English
   ```
 
 The `postinstall` script typically runs automatically after each `npm install`, but you can also manually run it if needed:

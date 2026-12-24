@@ -51,13 +51,19 @@ instead: two top pages, and the databases, notes, meetings and tasks behind
 them, all linked to each other.
 
 ```bash
-npm run seed:studio
+npm run seed:studio     # in Japanese
+npm run seed:studio:en  # in English
 ```
+
+The English one is not a translation. It is another studio with its own people
+and films, and one home page for the whole company instead of one per studio.
+The two use different accounts, so both fit on the same server.
 
 It prints the account to sign in with. The words are the same on every run, and
 the dates move with the day it is run on, so the calendar and the timeline
 always have something around today. The content is in `studio/`: `pages.ts`,
-`databases.ts`, `tasks.ts` and `people.ts`. A key that points at nothing stops
+`databases.ts`, `tasks.ts` and `people.ts`, and the same files in `studio/en/`
+for the English one. A key that points at nothing stops
 the script before it sends anything but the accounts.
 
 Every company, title and person in it is invented. Keep it that way: do not copy
