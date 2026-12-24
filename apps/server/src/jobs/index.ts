@@ -10,6 +10,7 @@ import { emailWorkspaceInvitationSendHandler } from '@colanode/server/jobs/email
 import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
 import { nodeUpdatesMergeHandler } from '@colanode/server/jobs/node-updates-merge';
 import { notionMigrationHandler } from '@colanode/server/jobs/notion-migration';
+import { notionPageScanHandler } from '@colanode/server/jobs/notion-page-transfer';
 import { notionSyncHandler } from '@colanode/server/jobs/notion-sync';
 // import { nodeEmbedHandler } from '@colanode/server/jobs/node-embed';
 // import { nodeEmbedScanHandler } from '@colanode/server/jobs/node-embed-scan';
@@ -28,6 +29,7 @@ type JobHandlerMap = {
 
 export const jobHandlerMap: JobHandlerMap = {
   'notion.migration': notionMigrationHandler,
+  'notion.page.scan': notionPageScanHandler,
   'notion.sync': notionSyncHandler,
   'notion.sync.scan': notionSyncHandler,
   'body.search.refresh': bodySearchRefreshHandler,

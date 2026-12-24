@@ -22,6 +22,120 @@ const archive = (files: Record<string, string | Uint8Array>) =>
     )
   );
 
+it('keeps databases in their confirmed row home ahead of distant ancestors', () => {
+  const home = '1'.repeat(32),
+    tasks = '2'.repeat(32),
+    row = '3'.repeat(32),
+    sub = '4'.repeat(32);
+  const rowStem = 'Home ' + home + '/Tasks ' + tasks + '/First ' + row;
+  for (const folder of [rowStem, 'Home ' + home + '/Unknown row folder']) {
+    const plan = previewNotionZip(
+      archive({
+        ['Home ' + home + '.html']: '<div class="page-body"><p>Home</p></div>',
+        ['Home ' + home + '/Tasks ' + tasks + '.csv']: 'Name\nFirst\n',
+        [rowStem + '.html']:
+          '<table class="properties"><tr class="property-row-text"><th>Owner</th><td>A</td></tr></table><div class="page-body"><div id="' +
+          sub +
+          '" class="collection-content"><h4>Sub</h4><a href="Sub ' +
+          sub +
+          '.csv"><code>Sub</code></a><br/></div></div>',
+        [folder + '/Sub ' + sub + '.csv']: 'Name\nNote\n',
+      })
+    );
+    const owner = plan.items.find((item) => item.path === rowStem + '.html')!;
+    expect(owner.kind).toBe('record');
+    expect(
+      plan.items.find((item) => item.name === 'Sub' && item.kind === 'database')
+        ?.parent
+    ).toBe(owner.path);
+    expect(
+      plan.databaseEmbedDifferences.filter(
+        (d) => d.code === 'linked-db-parent-conflict'
+      )
+    ).toEqual([]);
+  }
+});
+
+it('preserves a confirmed folder parent and holds duplicate HTML database IDs', () => {
+  const owner = '1'.repeat(32),
+    other = '2'.repeat(32),
+    db = '3'.repeat(32);
+  const embed = `<div class="collection-content" id="${db}"><h4>Tasks</h4><a href="Tasks ${db}.html"><code>Tasks</code></a><br/></div>`;
+  const files = {
+    [`Owner ${owner}.html`]: '<div class="page-body"><p>Owner</p></div>',
+    [`Other ${other}.html`]: `<div class="page-body">${embed}</div>`,
+    [`Owner ${owner}/Tasks ${db}_all.csv`]: 'Name\nTask\n',
+  };
+  const plan = previewNotionZip(archive(files));
+  expect(plan.items.find((item) => item.kind === 'database')?.parent).toBe(
+    `Owner ${owner}.html`
+  );
+  expect(
+    plan.databaseEmbedDifferences.some(
+      (d) => d.code === 'linked-db-parent-conflict'
+    )
+  ).toBe(true);
+  const table =
+    '<div class="page-body"><table class="collection-content"><tr><th>Name</th></tr><tr><td>Row</td></tr></table></div>';
+  const ambiguous = previewNotionZip(
+    archive({
+      [`A ${db}.html`]: table,
+      [`B ${db}.html`]: table,
+      [`Other ${other}.html`]: files[`Other ${other}.html`],
+    })
+  );
+  expect(
+    ambiguous.databaseEmbedDifferences.some(
+      (d) => d.code === 'linked-db-source-ambiguous'
+    )
+  ).toBe(true);
+  expect(
+    JSON.stringify(
+      ambiguous.items.find((item) => item.path === `Other ${other}.html`)?.body
+    )
+  ).not.toContain('importTarget');
+});
+
+it('preserves nonempty embed filters and unknown descendants instead of consuming them', () => {
+  const db = 'a'.repeat(32),
+    page = 'b'.repeat(32);
+  const base = `<div class="collection-content"><h4>Tasks</h4><a href="Tasks ${db}.html"><code>Tasks</code></a><br/><div><b>Metadata: Filters &amp; Sorts</b><br/>The following filters and sorts are applied to the database<table><tr><th>Property name</th><th>Type</th><th>Condition</th></tr><tr><td>Name</td><td>Filter</td><td></td></tr></table></div></div>`;
+  for (const [html, marker] of [
+    [
+      base.replace('<td></td>', '<td>SECRET-FILTER-CONDITION</td>'),
+      'SECRET-FILTER-CONDITION',
+    ],
+    [
+      base.replace(
+        'The following filters',
+        'Unknown sentinel The following filters'
+      ),
+      'Unknown sentinel',
+    ],
+    [
+      base.replace('</h4>', '<span>Title sentinel</span></h4>'),
+      'Title sentinel',
+    ],
+    [
+      base.replace('</code>', '<span>Link sentinel</span></code>'),
+      'Link sentinel',
+    ],
+  ]) {
+    const plan = previewNotionZip(
+      archive({
+        [`Page ${page}.html`]: `<div class="page-body">${html}</div>`,
+        [`Tasks ${db}.csv`]: 'Name\nTask\n',
+      })
+    );
+    const item = plan.items.find((item) => item.kind === 'page')!;
+    expect(JSON.stringify(item.body)).toContain(marker);
+    expect(JSON.stringify(item.body)).not.toContain('importTarget');
+    expect(plan.databaseEmbedDifferences[0]?.code).toBe(
+      'linked-db-embed-unread'
+    );
+  }
+});
+
 it('stores canonical origins for real C# filenames but never synthetic rows/inline databases', async () => {
   const a = 'a'.repeat(32),
     b = 'b'.repeat(32),
@@ -1368,4 +1482,123 @@ it('retains content images with icon classes outside export decoration contexts'
   );
   for (const name of ['content.png', 'standalone.png', 'other.png'])
     expect(body).toContain(name);
+});
+
+it('shows the databases a workspace export only refers to', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const [home, tasks, board, row] = ['1', '2', '3', '4'].map(id) as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  const embed = (block: string, name: string, href: string, settings = '') =>
+    `<div id="${block}" class="collection-content"><h4 class="collection-title">${name}</h4><a href="${encodeURI(href)}"><code>${name}</code></a><br/>` +
+    (settings &&
+      `<div><b>Metadata: Filters &amp; Sorts</b><br/>The following filters and sorts are applied to the database<table><tbody><tr><th>Property name</th><th>Type</th><th>Condition</th></tr>${settings}</tbody></table></div>`) +
+    '</div>';
+  const setting = (...cells: string[]) =>
+    '<tr>' + cells.map((cell) => `<td>${cell}</td>`).join('') + '</tr>';
+  // The folder of the database is not one a page of the export owns.
+  const csv = `Home 1111-1111/Tasks ${tasks}_all.csv`;
+  const plan = previewNotionZip(
+    archive({
+      [`Home ${home}.html`]:
+        '<div class="page-body"><p>Before</p>' +
+        embed(tasks, 'Tasks', csv) +
+        '</div>',
+      [csv]: 'Name,Count\nFirst,2\nSecond,1\n',
+      [`Home 1111-1111/Tasks ${tasks}/First ${row}.html`]:
+        '<table class="properties"><tr class="property-row-number"><th>Count</th><td>2</td></tr></table><div class="page-body"><p>Row</p></div>',
+      [`Board ${board}.html`]:
+        '<div class="page-body">' +
+        embed(
+          id('b'),
+          'Tasks',
+          `Elsewhere/Tasks ${tasks}.html`,
+          setting('Count', 'Sort', 'Descending') +
+            setting('Name', 'Filter', '') +
+            setting('Gone', 'Sort', 'Ascending')
+        ) +
+        embed(id('c'), 'Tasks', csv) +
+        embed(id('d'), 'Absent', `Absent ${id('e')}.html`) +
+        '</div>',
+    })
+  );
+  const item = (path: string) => plan.items.find((item) => item.path === path)!;
+  expect(plan.items.filter(({ kind }) => kind === 'database')).toHaveLength(1);
+  expect(item(csv).parent).toBe(`Home ${home}.html`);
+  expect(item(`Home ${home}.html`).body.map(({ attrs }) => attrs)).toEqual([
+    undefined,
+    { importTarget: csv, inline: true },
+  ]);
+  const [sorted, plain, ...rest] = item(`Board ${board}.html`).body;
+  expect(plain!.attrs).toEqual({
+    importTarget: csv,
+    inline: true,
+    importLinkedView: true,
+  });
+  expect(JSON.stringify(rest)).toContain('Absent');
+  expect(JSON.stringify([sorted, plain])).not.toContain('Metadata');
+  expect(plan.linkedDatabaseViews).toBe(2);
+  const report = notionZipPreviewReport(plan, {
+    workspaceId: 'ws',
+    parentId: 'parent',
+  });
+  expect(
+    report.differences
+      .filter(({ code }) => code.startsWith('linked-db-'))
+      .map((entry) => [entry.code, 'setting' in entry && entry.setting])
+  ).toEqual([
+    ['linked-db-source-missing', 'Absent'],
+    ['linked-db-filters', 'Tasks: Name'],
+    ['linked-db-sorts', 'Tasks: Gone'],
+  ]);
+
+  const inputs: Record<string, unknown>[] = [];
+  vi.stubGlobal('colanode', {
+    executeMutation: vi.fn(async (input: Record<string, unknown>) => {
+      inputs.push(input);
+      return { success: true, output: {} };
+    }),
+  });
+  await importNotionPlan(plan, {
+    parentId: 'parent',
+    workspaceId: 'ws',
+    userId: 'user',
+  });
+  const nodes = inputs
+    .filter(({ type }) => type === 'node.create')
+    .map((input) => ({
+      id: input.nodeId as string,
+      ...(input.attributes as {
+        type: string;
+        name: string;
+        parentId: string;
+        inline?: boolean;
+        manualSort?: boolean;
+        fields?: Record<string, { name: string }>;
+        sorts?: Record<string, { fieldId: string; direction: string }>;
+      }),
+    }));
+  const database = nodes.find(({ type }) => type === 'database')!;
+  const [table, view, ...views] = nodes.filter(
+    ({ type }) => type === 'database_view'
+  );
+  expect(views).toEqual([]);
+  expect(table!.manualSort).toBe(true);
+  expect(view).toMatchObject({ parentId: database.id, inline: true });
+  expect(view!.manualSort).toBeUndefined();
+  expect(
+    Object.values(view!.sorts!).map(({ fieldId, direction }) => [
+      database.fields![fieldId]!.name,
+      direction,
+    ])
+  ).toEqual([['Count', 'desc']]);
+  const documents = inputs
+    .filter(({ type }) => type === 'document.update')
+    .map(({ update }) => new YDoc(update as string).getObject());
+  const shown = JSON.stringify(documents);
+  expect(shown).toContain(`"sourceViewId":"${view!.id}"`);
+  expect(shown.split(`"sourceDatabaseId":"${database.id}"`)).toHaveLength(3);
 });

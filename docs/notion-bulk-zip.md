@@ -187,9 +187,41 @@ references can reuse that database and its records. Missing or ambiguous
 owners retain the existing table fallback and difference report; this mode
 does not infer ownership from a matching title.
 
+A workspace export and a page exported alone write the same page differently:
+an embedded database as a link or as a table, files under other names, and
+some properties only in one of them. These differences remain visible and are
+held unless full content and reference evidence agrees. Equal copies prefer
+the fullest export with confirmed hierarchy. ZIP entry times never establish
+Notion content revisions; differing copies require explicit source selection.
+One narrow representation equivalence is supported for home database embeds:
+each participating export must contain the same complete CSV with explicit
+`Body page` row IDs; the HTML table must match every scalar column, row ID and
+row order. A plain known home reference may then identify that verified table.
+Filter/sort settings, unknown children, missing CSVs and unexplained rows/values
+remain conflicts. Relative media are not copied from another export by this check.
+
+The rows of a database exported more than once are joined. The `_all` CSV is
+the base, as any other CSV may hold only the rows one view showed. Columns and
+scalar blank cells can be filled only for rows with a unique matching explicit
+Notion row ID. Titles alone never establish row identity. Nonempty value
+conflicts, duplicate column names, unmatched rows and archive-relative file
+transplants are held; timestamps cannot authorize overwrites. Fully equal
+tables remain deduplicated without inventing row identities. `source-rows-joined`
+reports safe scalar supplements; unresolved rows cause a source conflict.
+If each source contains an identical visible CSV plus its technical `_all`
+sibling, their table names, visible/technical roles, complete parsed cells and row positions are compared as
+one source set. Equal sets keep the existing single-ZIP visible selection and
+order; `_all` is not treated as a newer revision. A changed technical sibling,
+ambiguous source set or unexplained attachment context remains held. Outer
+folder names do not establish table identity. Relative attachment references
+must resolve to equal bytes in each source namespace, or be missing in every
+source; one-sided presence, different SHA-256 bytes or ambiguous paths are held.
+Ordinary URLs, numbers, dates and parenthesized text remain literal cell values.
+
 Review `sourceConflicts` in plan/status and the common
-`migration-report.plan.json`. Different versions, referenced bytes, source
-kinds, parents or explicit row owners are reported with their source paths.
+`migration-report.plan.json`. Different content, references, source kinds,
+parents or explicit row owners are reported
+with their source paths.
 **Any source conflict blocks the entire apply**, including apparently safe
 items. Select a consistent set or obtain a new export and plan in a new output
 directory. Conflicting inputs are not silently resolved by ZIP order.
@@ -854,6 +886,30 @@ selection preserves the rows in the ZIP and does not reconstruct the original
 Notion filter. If a view cannot be reconstructed safely, its rows are kept as
 a separate table and matched rows link to the original records. The plan
 report identifies known fallback reasons against the embedded table paths.
+
+An export of a whole workspace does not write the rows of an embedded database
+into the page. It writes the name, a link to the database's file, and the
+columns its filters and sorts use. The planner finds the database by the Notion
+ID in the link, because the linked HTML file is often not in the export while
+the CSV with the same ID is. No database is copied:
+
+- A Notion database written inside a page has the ID of its block. Such a block
+  is shown as the database itself. If it is on one page only, that page also
+  becomes the parent of a database that an exact folder path does not place.
+- Any other block is a linked view. It is shown as a view of the database and
+  is never used to decide where the database belongs.
+- A sort is restored when the exported rows establish the column's type as
+  text, number, checkbox or date, or when it sorts by name. Other sorts are
+  reported as `linked-db-sorts`. This includes dates kept as text, options,
+  people, and columns whose type the export does not show.
+- The export leaves filter conditions empty. The view shows every row, and
+  `linked-db-filters` names the filtered columns.
+- If the database is not in the export, or its ID is not unique, the link and
+  its settings stay on the page as exported. The report records
+  `linked-db-source-missing` or `linked-db-source-ambiguous`. A block with an
+  unknown structure is also kept, as `linked-db-embed-unread`.
+
+`databaseEmbeds` in the plan summary counts these blocks.
 
 If a Notion export omits trailing IDs from directory names, the planner
 checks the immediate directory against unambiguous sibling filenames.

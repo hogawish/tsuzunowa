@@ -165,6 +165,8 @@ type PlannedColumn = {
   name: string;
   field: FieldAttributes;
   options?: Map<string, SelectOptionAttributes>;
+  /** Every exported row that names this column's type calls it text. */
+  isSourceText?: boolean;
   /** Holds the last day of the date ranges in this column. */
   isRangeEnd?: boolean;
 };
@@ -205,7 +207,12 @@ export function planNotionFields(
     const [candidate] = evidence;
     if (!candidate || candidate === 'text') {
       if (evidence.size > 1) fallbackColumns.push(common.name);
-      return { column, name, field: { ...common, type: 'text' } };
+      return {
+        column,
+        name,
+        field: { ...common, type: 'text' },
+        ...(candidate && evidence.size === 1 && { isSourceText: true }),
+      };
     }
     if (
       evidence.size !== 1 ||

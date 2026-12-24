@@ -9,6 +9,18 @@ export type SourceCandidate = {
   owners?: string[];
   /** Evidence belonging to this physical path, excluding shared API answers. */
   localHierarchy?: boolean;
+  /** The export this copy belongs to, and when the copy was written there. */
+  source?: string;
+  modified?: number;
+  /** How much its export holds. Equal copies are taken from the fullest. */
+  weight?: number;
+};
+/** Copies that differ, where the one written last is used. */
+export type SourceVersion = {
+  id: string;
+  format: SourceCandidate['format'];
+  path: string;
+  older: string[];
 };
 export type SourceConflict = {
   id: string;
@@ -28,4 +40,5 @@ export function unifyNotionSources(candidates: readonly SourceCandidate[]): {
   held: Set<string>;
   conflicts: SourceConflict[];
   representatives: string[];
+  versions: SourceVersion[];
 };

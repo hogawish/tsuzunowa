@@ -3,6 +3,7 @@ import { strFromU8, unzipSync } from 'fflate';
 
 import { mapContentsToBlocks } from '@colanode/client/lib';
 import {
+  generateFractionalIndex,
   generateId,
   IdType,
   richTextContentSchema,
@@ -14,6 +15,18 @@ import { readImageLayout } from '@colanode/ui/lib/image-layout';
 import { attachmentMime } from '@colanode/ui/lib/notion-attachments';
 
 import {
+  databaseEmbedMessages,
+  databaseEmbedSelector,
+  placeDatabasesAtHome,
+  planDatabaseEmbeds,
+  readDatabaseEmbeds,
+  resolveDatabaseEmbeds,
+  savedSorts,
+  type DatabaseEmbed,
+  type DatabaseEmbedDifference,
+  type EmbedPlacement,
+} from './notion-import-embeds';
+import {
   buildNotionRecordFields,
   planNotionFields,
   type NotionImportRow,
@@ -21,6 +34,7 @@ import {
 import {
   archivePath,
   cleanName,
+  dir,
   localPath,
   stem,
   parseNotionCsv,
@@ -56,6 +70,7 @@ export type NotionImportItem = NotionImportRow & {
   rowIndex?: number;
   row?: boolean;
   collections?: Collection[];
+  embeds?: DatabaseEmbed[];
   records?: string[];
   linkedBody?: string;
 };
@@ -81,6 +96,14 @@ export type NotionImportPlan = {
     path: string;
     table: number;
   }[];
+  /** Saved views for embedded databases, by the path their block targets. */
+  embeddedViews: Map<
+    string,
+    { database: string } & NonNullable<EmbedPlacement<NotionImportItem>['view']>
+  >;
+  /** Sorts of each database's own table, by the database's path. */
+  databaseSorts: ReturnType<typeof planDatabaseEmbeds>['databaseSorts'];
+  databaseEmbedDifferences: DatabaseEmbedDifference[];
 };
 export type NotionImportMapping = {
   key: string;
@@ -195,6 +218,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       row,
       ...(properties.size && { properties }),
       collections: readCollections(fragment, path),
+      embeds: readDatabaseEmbeds(fragment, path),
     });
   }
   const byPath = new Map(items.map((item) => [item.path, item]));
@@ -290,6 +314,8 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     }
   };
   for (const { database, rows } of csvTables) attachRows(database, rows);
+  // A database exported as one HTML table is known by its page's own ID.
+  const embeddableDatabases = new Map(archiveDatabases);
   let linkedDatabaseViews = 0;
   const linkedDatabaseDifferences: NotionImportPlan['linkedDatabaseDifferences'] =
     [];
@@ -372,6 +398,14 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       database.kind = 'database';
       byPath.set(database.path, database);
       attachRows(database, table.rows);
+      const ownId = wholeDatabase ? notionId(stem(item.path)) : undefined;
+      if (ownId && (!table.ownerId || table.ownerId === ownId)) {
+        const known = embeddableDatabases.get(ownId);
+        embeddableDatabases.set(
+          ownId,
+          known === undefined || known === database ? database : null
+        );
+      }
       if (!wholeDatabase) {
         element.setAttribute('data-notion-import-database', database.path);
       }
@@ -399,6 +433,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       )
     );
   }
+  const embedded = resolveDatabaseEmbeds(planned, embeddableDatabases);
   for (const [path, item] of aliases) byPath.set(path, item);
   const { blocks, references, attachments, calloutDifferences } =
     readNotionBlocks({
@@ -407,6 +442,18 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       hasFile: (path) => Object.hasOwn(normalized, path),
       warnings,
     });
+  // Only the immediate, uniquely owned directory is stronger evidence than
+  // the database's own block. A distant ancestor must not displace a row home.
+  for (const item of planned) {
+    if (item.kind !== 'database' || item.parent) continue;
+    const owners = planned.filter(
+      (candidate) =>
+        candidate !== item &&
+        stem(candidate.path) === dir(item.path).slice(0, -1)
+    );
+    if (owners.length === 1) item.parent = owners[0]!.path;
+  }
+  placeDatabasesAtHome(embedded.resolved, byPath, embedded.differences);
   for (const item of planned) {
     if (!item.parent) {
       const parents = planned
@@ -414,7 +461,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
           (candidate) =>
             candidate !== item &&
             item.path.startsWith(`${stem(candidate.path)}/`) &&
-            candidate.kind !== 'record' &&
+            (candidate.kind !== 'record' || item.kind === 'database') &&
             (item.kind !== 'page' || candidate.kind !== 'database')
         )
         .sort((a, b) => b.path.length - a.path.length);
@@ -437,6 +484,24 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     if (item.row) uncertain.add(item.path);
   }
   const unresolved = new Set(unresolvedNotionParents(planned, uncertain));
+  const embeds = planDatabaseEmbeds(embedded.resolved, fields);
+  const embeddedViews: NotionImportPlan['embeddedViews'] = new Map();
+  for (const { item, embed, database, native, view } of embeds.placements) {
+    const element = bodies
+      .get(item.path)!
+      .querySelectorAll(databaseEmbedSelector)[embed.index]!;
+    element.setAttribute(
+      'data-notion-import-database',
+      view?.path ?? database.path
+    );
+    if (native) continue;
+    element.setAttribute('data-notion-import-database-view', '');
+    linkedDatabaseViews++;
+    if (view) {
+      byPath.set(view.path, database);
+      embeddedViews.set(view.path, { database: database.path, ...view });
+    }
+  }
   // Resolve every structural parent before interpreting page links. Backlinks,
   // self-links and repeated links must not become cyclic/duplicate native nodes.
   for (const item of planned) {
@@ -486,6 +551,9 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     fieldFallbacks,
     linkedDatabaseViews,
     linkedDatabaseDifferences,
+    embeddedViews,
+    databaseSorts: embeds.databaseSorts,
+    databaseEmbedDifferences: [...embedded.differences, ...embeds.differences],
     ...(calloutDifferences.length && { calloutDifferences }),
   };
 };
@@ -509,6 +577,12 @@ export function notionZipPreviewReport(
       source: { path },
       setting: `Embedded table ${table}`,
       message: `Copied the exported table. ${linkedDatabaseMessages[code]}`,
+    })),
+    ...plan.databaseEmbedDifferences.map(({ code, path, setting }) => ({
+      code,
+      source: { path },
+      setting,
+      message: databaseEmbedMessages[code],
     })),
     ...plan.fieldFallbacks.map(({ path, name }) => ({
       code: 'zip-field-kept-as-text',
@@ -589,6 +663,11 @@ export const importNotionPlan = async (
       ),
     ])
   );
+  const viewIds = new Map<string, string>();
+  for (const [path, { database }] of plan.embeddedViews) {
+    ids.set(path, ids.get(database)!);
+    viewIds.set(path, generateId(IdType.DatabaseView));
+  }
   const columns = new Map<string, ReturnType<typeof planNotionFields>>();
   // Synthetic rows/inline databases have no archive entry. A real filename
   // may contain '#', so identity must use archive evidence rather than text.
@@ -648,17 +727,36 @@ export const importNotionPlan = async (
           planned.map(({ field }) => [field.id, field])
         ),
       });
+      // Rows keep the exported order unless the view had a sort of its own.
+      const order = (sorts?: Parameters<typeof savedSorts>[0]) =>
+        sorts?.length
+          ? { sorts: savedSorts(sorts) }
+          : rowOrder.has(item.path) && {
+              manualSort: true,
+              manualRowOrder: rowOrder.get(item.path),
+            };
+      let viewIndex = 'a0';
       await create(generateId(IdType.DatabaseView), {
         type: 'database_view',
         parentId: nodeId,
         name: 'Default',
         layout: 'table',
-        index: 'a0',
-        ...(rowOrder.has(item.path) && {
-          manualSort: true,
-          manualRowOrder: rowOrder.get(item.path),
-        }),
+        index: viewIndex,
+        ...order(plan.databaseSorts.get(item.path)),
       });
+      for (const [path, view] of plan.embeddedViews) {
+        if (view.database !== item.path) continue;
+        viewIndex = generateFractionalIndex(viewIndex, null);
+        await create(viewIds.get(path)!, {
+          type: 'database_view',
+          parentId: nodeId,
+          name: view.name,
+          layout: 'table',
+          index: viewIndex,
+          inline: true,
+          ...order(view.sorts),
+        });
+      }
     } else if (item.kind === 'record') {
       await create(nodeId, {
         type: 'record',
@@ -729,11 +827,13 @@ export const importNotionPlan = async (
           node.attrs = { id, ...readImageLayout(node.attrs) };
         } else if (node.attrs?.importTarget) {
           const id = ids.get(node.attrs.importTarget);
+          const sourceViewId = viewIds.get(node.attrs.importTarget);
           node.attrs = node.attrs.importLinkedView
             ? {
                 id: generateId(IdType.Block),
                 inline: true,
                 sourceDatabaseId: id,
+                ...(sourceViewId && { sourceViewId }),
               }
             : { id, inline: node.attrs.inline };
         } else if (node.type !== 'text' && node.type !== 'hardBreak')

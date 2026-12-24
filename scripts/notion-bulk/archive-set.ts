@@ -182,6 +182,7 @@ export async function withArchiveSet<T>(
         seen.set(path, file);
         files.set(name, {
           size: file.size,
+          modified: file.modified,
           stream: file.reopen,
           ...(!whole && {
             origin: {

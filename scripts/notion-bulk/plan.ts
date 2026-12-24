@@ -26,6 +26,7 @@ import {
   type NotionDatabase,
   type RowsFile,
 } from './notion-rows';
+import type { MergedTable } from './source-tables';
 import {
   archiveNamespace,
   sameArchiveSource,
@@ -33,8 +34,22 @@ import {
 } from './source-union';
 import { isExportAttachment } from './split-export';
 import { mapContentsToBlocks } from '../../packages/client/src/lib/editor';
-import type { SourceConflict } from '../../packages/notion-migration/src/source-union.mjs';
+import type {
+  SourceConflict,
+  SourceVersion,
+} from '../../packages/notion-migration/src/source-union.mjs';
 import { readImageLayout } from '../../packages/ui/src/lib/image-layout';
+import {
+  databaseEmbedMessages,
+  databaseEmbedSelector,
+  placeDatabasesAtHome,
+  planDatabaseEmbeds,
+  readDatabaseEmbeds,
+  resolveDatabaseEmbeds,
+  savedSorts,
+  type DatabaseEmbed,
+  type DatabaseEmbedDifference,
+} from '../../packages/ui/src/lib/notion-import-embeds';
 import {
   buildNotionRecordFields,
   planNotionFields,
@@ -86,6 +101,9 @@ type Item = NotionImportRow & {
   collections?: Collection[];
   inline?: Map<number, string>;
   inlineViews?: Set<number>;
+  embeds?: DatabaseEmbed[];
+  /** What each embedded database shows, by its place on the page. */
+  embedTargets?: Map<number, { path: string; native: boolean }>;
   /** The ID the archive marks this database with, for paths that carry none. */
   sourceId?: string;
   columns?: string[];
@@ -237,6 +255,13 @@ export type PlanSummary = {
   rootId: string;
   sourceConflicts?: SourceConflict[];
   sourceAliases?: number;
+  /** Pages whose exports differ, and the one written last, which is used. */
+  sourceVersions?: SourceVersion[];
+  /** Databases exported more than once, and what joining their rows did. */
+  sourceTables?: ({ path: string } & Pick<
+    MergedTable,
+    'columns' | 'changed' | 'added' | 'unplaced'
+  >)[];
   calloutDifferences?: { path: string; code: string }[];
   archiveEntries: number;
   pages: number;
@@ -279,6 +304,21 @@ export type PlanSummary = {
     /** The table carried a column the database has no place for. */
     extraColumns?: boolean;
   }[];
+  /**
+   * Embedded databases the export wrote as a reference to another file, as a
+   * workspace export does. Left out when there were none.
+   */
+  databaseEmbeds?: {
+    /** Shown as the database itself, on the page that holds it. */
+    homes: number;
+    /** Shown as a view of a database held elsewhere. */
+    views: number;
+    /** Blocks and database tables whose sort was restored. */
+    sorted: number;
+    /** Databases placed by their own block, not by an exact folder path. */
+    parents: number;
+  };
+  databaseEmbedDifferences?: DatabaseEmbedDifference[];
   attachments: number;
   /** Export-folder uploads with no supported imported attachment reference. */
   unassignedExportAttachments?: number;
@@ -390,6 +430,36 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
       setting: id,
       message: 'Conflicting source evidence is held: ' + paths.join(', '),
     })),
+    ...(plan.sourceVersions ?? []).map(({ path, older }) => ({
+      code: 'source-newer-used',
+      source: { path },
+      message: 'The exports of this page differ. Not used: ' + older.join(', '),
+    })),
+    ...(plan.sourceTables ?? []).flatMap(
+      ({ path, columns, changed, added, unplaced }) => [
+        ...(columns.length || changed || added
+          ? [
+              {
+                code: 'source-rows-joined',
+                source: { path },
+                setting: columns.join(', '),
+                message: `Rows added from another export: ${added}. Values replaced by later ones: ${changed}.`,
+              },
+            ]
+          : []),
+        ...(unplaced
+          ? [
+              {
+                code: 'source-rows-unmatched',
+                count: unplaced,
+                source: { path },
+                message:
+                  'These rows of another export fit more than one row here. Values only they hold are not imported.',
+              },
+            ]
+          : []),
+      ]
+    ),
     ...plan.unresolvedParents.map((path) => ({
       code: 'parent-unresolved',
       source: { path },
@@ -427,6 +497,12 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
     ...(plan.linkedDatabaseDifferences ?? []).map(({ code, path }) => ({
       code,
       source: { path },
+    })),
+    ...(plan.databaseEmbedDifferences ?? []).map(({ code, path, setting }) => ({
+      code,
+      source: { path },
+      setting,
+      message: databaseEmbedMessages[code],
     })),
     ...plan.warnings.map((message) => ({ code: 'zip-warning', message })),
   ];
@@ -515,6 +591,13 @@ async function planWithDocument(
     ...(sourceUnion && {
       sourceConflicts: sourceUnion.conflicts,
       sourceAliases: sourceUnion.aliases.size,
+      sourceVersions: sourceUnion.versions,
+      sourceTables: sourceUnion.representatives.flatMap((path) => {
+        const table = sourceUnion.tables.get(path);
+        if (!table) return [];
+        const { columns, changed, added, unplaced } = table;
+        return [{ path, columns, changed, added, unplaced }];
+      }),
     }),
     archiveEntries: archive.size,
     pages: 0,
@@ -591,6 +674,9 @@ async function planWithDocument(
           explicitAttachments.add(target);
       const { title, fragment, row, properties, ambiguousPropertyTypes } =
         parseNotionDocument(document, path, text);
+      // Another export of the row may list properties this one left out.
+      for (const [name, property] of sourceUnion?.properties.get(path) ?? [])
+        if (!properties.has(name)) properties.set(name, property);
       const children = readNotionChildPaths(fragment, path);
       if (children.length)
         childPaths.set(
@@ -607,6 +693,7 @@ async function planWithDocument(
         ...(properties.size && { properties }),
         ...(ambiguousPropertyTypes.size && { ambiguousPropertyTypes }),
         collections: readCollections(fragment, path),
+        embeds: readDatabaseEmbeds(fragment, path),
       });
     } catch (error) {
       recordNestingFailure(error, path);
@@ -673,15 +760,18 @@ async function planWithDocument(
     const database: Item = companion ?? {
       id: '',
       path,
-      name: cleanName(sourceUnion ? main : path),
+      name:
+        sourceUnion?.tables.get(path)?.name ??
+        cleanName(sourceUnion ? main : path),
       kind: 'database',
     };
     database.kind = 'database';
     items.set(database.path, database);
     aliases.set(path, database);
-    const rows = parseNotionCsv(await documentText(entry)).map((values) => ({
-      values,
-    }));
+    const rows = (
+      sourceUnion?.tables.get(path)?.rows ??
+      parseNotionCsv(await documentText(entry))
+    ).map((values) => ({ values }));
     csvTables.push({ path, database, rows });
   }
 
@@ -825,6 +915,7 @@ async function planWithDocument(
       folders,
       {
         pairByTitle: pairRowsByTitle,
+        pathAliases: sourceUnion ? aliases : undefined,
         resolveApiRow: notionRows && resolveApiRow,
       }
     );
@@ -915,6 +1006,10 @@ async function planWithDocument(
       widths: Collection['widths'];
       projection: LinkedDatabaseProjection;
     }
+  >();
+  const embeddedViews = new Map<
+    string,
+    { id: string; name: string; sorts: Parameters<typeof savedSorts>[0] }
   >();
   const viewsByDatabase = new Map<string, string[]>();
   let partialViews = 0;
@@ -1188,6 +1283,12 @@ async function planWithDocument(
       else if (candidate) item.parent = candidate.path;
     }
   }
+  const embedded = resolveDatabaseEmbeds(items.values(), archiveDbById);
+  const homeParents = placeDatabasesAtHome(
+    embedded.resolved,
+    items,
+    embedded.differences
+  );
   // CSV-only databases are also known archive nodes. Ambiguous database
   // IDs must not be used to reconstruct a parent chain.
   const parentNodes = new Map(notionPages);
@@ -1433,6 +1534,40 @@ async function planWithDocument(
       )
     );
   }
+  // Whether a block is the database or a view of it depends on where the
+  // database ended up, so this waits for every parent and field.
+  const embeds = planDatabaseEmbeds(embedded.resolved, databaseFields);
+  for (const { item, embed, database, native, view } of embeds.placements) {
+    item.embedTargets ??= new Map();
+    item.embedTargets.set(embed.index, {
+      path: view?.path ?? database.path,
+      native,
+    });
+    if (native) continue;
+    totals.linkedDatabaseViews++;
+    if (!view) continue;
+    byPath.set(view.path, database);
+    embeddedViews.set(view.path, {
+      id: generateId(IdType.DatabaseView),
+      name: view.name,
+      sorts: view.sorts,
+    });
+    const views = viewsByDatabase.get(database.path) ?? [];
+    views.push(view.path);
+    viewsByDatabase.set(database.path, views);
+  }
+  const embedDifferences = [...embedded.differences, ...embeds.differences];
+  if (embedDifferences.length)
+    totals.databaseEmbedDifferences = embedDifferences;
+  if (embeds.placements.length)
+    totals.databaseEmbeds = {
+      homes: embeds.placements.filter(({ native }) => native).length,
+      views: embeds.placements.filter(({ native }) => !native).length,
+      sorted:
+        embeds.databaseSorts.size +
+        embeds.placements.filter(({ view }) => view?.sorts.length).length,
+      parents: homeParents,
+    };
   const visited = new Set<string>();
   const visiting = new Set<string>();
   const insert = db.prepare(
@@ -1525,12 +1660,35 @@ async function planWithDocument(
         },
         item.sourceId
       );
-      const view = viewFor(item, fields, rangeEnds);
+      const sortedBy = (
+        saved: DatabaseViewAttributes,
+        sorts: Parameters<typeof savedSorts>[0] = []
+      ): DatabaseViewAttributes => {
+        if (!sorts.length) return saved;
+        const { manualSort: _, manualRowOrder: __, ...sorted } = saved;
+        return { ...sorted, sorts: savedSorts(sorts) };
+      };
+      const view = sortedBy(
+        viewFor(item, fields, rangeEnds),
+        embeds.databaseSorts.get(item.path)
+      );
       add(generateId(IdType.DatabaseView), item.path + '#table-view', view);
       totals.databases++;
       totals.tableViews++;
       let viewIndex = view.index;
       for (const path of viewsByDatabase.get(item.path) ?? []) {
+        const embed = embeddedViews.get(path);
+        if (embed) {
+          viewIndex = generateFractionalIndex(viewIndex, null);
+          add(embed.id, path, {
+            ...sortedBy(viewFor(item, fields, rangeEnds), embed.sorts),
+            index: viewIndex,
+            name: embed.name,
+            inline: true,
+          });
+          totals.tableViews++;
+          continue;
+        }
         const projected = projectedViews.get(path)!;
         const { columnIndices, recordPaths, restrictRecords } =
           projected.projection;
@@ -1606,6 +1764,15 @@ async function planWithDocument(
                 if (item.inlineViews?.has(index))
                   table.setAttribute('data-notion-import-database-view', '');
               }
+            }
+            for (const [index, embed] of Array.from(
+              fragment.querySelectorAll(databaseEmbedSelector)
+            ).entries()) {
+              const target = item.embedTargets?.get(index);
+              if (!target) continue;
+              embed.setAttribute('data-notion-import-database', target.path);
+              if (!target.native)
+                embed.setAttribute('data-notion-import-database-view', '');
             }
             content = reader.blocks(fragment.childNodes, item.html);
             if (reader.calloutDifferences.length)
@@ -1735,7 +1902,9 @@ async function planWithDocument(
           } else if (target) {
             const id = byPath.get(target)?.id;
             if (!id) throw new Error('Missing target: ' + target);
-            const sourceViewId = projectedViews.get(target)?.id;
+            const sourceViewId = (
+              projectedViews.get(target) ?? embeddedViews.get(target)
+            )?.id;
             block.attrs = block.attrs?.importLinkedView
               ? {
                   // The block is the view, so it carries an ID of its own and

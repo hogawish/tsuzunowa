@@ -8,6 +8,7 @@ import {
   NotionRateError,
   type RateAdvice,
 } from '@colanode/notion-migration/notion-api';
+import { createNotionPageWriter } from '@colanode/notion-migration/page-writer';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
 
@@ -20,6 +21,22 @@ type Identity = {
   external_workspace_id: string | null;
   credential_key?: string | null;
 };
+export function controlledNotionPageWriter(
+  token: string,
+  identity: Identity,
+  authorize: () => Promise<void>
+) {
+  return createNotionPageWriter(token, {
+    beforeRequest: async (path) => {
+      await authorize();
+      await acquireNotionRead(keysFor(token, identity, path).all);
+      await authorize();
+    },
+    onRateLimit: async (advice, path) => {
+      await noteNotionRate(keysFor(token, identity, path), advice);
+    },
+  });
+}
 const identityKey = (identity?: Identity) =>
   identity?.bot_id ? 'bot/' + identity.bot_id : null;
 export const externalIdentity = (identity: Identity) =>
