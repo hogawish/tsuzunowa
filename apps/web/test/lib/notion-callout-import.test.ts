@@ -52,14 +52,22 @@ it('linked inline code retains safe external and native references through the r
     LinkMark,
   ]);
   const child = 'Child ' + 'd'.repeat(32) + '.html';
-  for (const markdown of [false, true]) {
-    const body = markdown
+  for (const source of ['figure', 'aside', 'markdown']) {
+    const markdown = source === 'markdown';
+    let body = markdown
       ? '<callout color="red">\n[`External`](https://example.com/target) [`Internal`](' +
         encodeURI(child) +
         ') [`Unsafe`](javascript:alert(1)) [`Signed`](https://example.invalid/file?signature=private-fixture) `Plain`\n</callout>'
       : '<figure class="callout block-color-red"><p><a href="https://example.com/target"><code>External</code></a> <code><a href="' +
         child +
         '">Internal</a></code> <code><a href="javascript:alert(1)">Unsafe</a></code> <code><a href="https://example.invalid/file?signature=private-fixture">Signed</a></code> <code>Plain</code></p></figure>';
+    if (source === 'aside')
+      body = body
+        .replace(
+          '<figure class="callout block-color-red">',
+          '<aside class="callout block-color-red" data-notion-callout><div><span class="icon" data-emoji="💡"></span></div><div>'
+        )
+        .replace('</figure>', '</div></aside>');
     const path = 'Code.' + (markdown ? 'md' : 'html');
     const plan = previewNotionZip(
       archive({ [path]: body, [child]: '<p>Child body</p>' })
@@ -135,10 +143,18 @@ it('colored Containers keep plain and Mermaid code editable through the real edi
   ]);
   expect(schema.nodes.codeBlock!.spec.marks).toBe('');
   expect(schema.marks.code!.spec.excludes).toBe('_');
-  for (const markdown of [false, true]) {
-    const body = markdown
+  for (const source of ['figure', 'aside', 'markdown']) {
+    const markdown = source === 'markdown';
+    let body = markdown
       ? '<callout color="red">\nParagraph `inline code`\n\n```js\nconst x = 1;\n\n  keep();\n```\n\n```mermaid\nflowchart LR\n  A-->B\n```\n</callout>'
       : '<figure class="callout block-color-red"><p>Paragraph <code>inline code</code></p><pre><code>const x = 1;\n\n  keep();</code></pre><pre class="language-mermaid"><code>flowchart LR\n  A--&gt;B</code></pre></figure>';
+    if (source === 'aside')
+      body = body
+        .replace(
+          '<figure class="callout block-color-red">',
+          '<aside class="callout block-color-red" data-notion-callout><div><span class="icon" data-emoji="💡"></span></div><div>'
+        )
+        .replace('</figure>', '</div></aside>');
     const plan = previewNotionZip(
       archive({ ['Code.' + (markdown ? 'md' : 'html')]: body })
     );
