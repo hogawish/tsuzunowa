@@ -199,6 +199,7 @@ export const applyTransfer = async (
           attributes: { ...attributes, coverFileId: cover },
         });
         if (!updated.success) throw new Error(updated.error.message);
+        if (!updated.output.success) throw new Error('It could not be set.');
       } catch (cause) {
         fail('cover', name, cause);
       }
