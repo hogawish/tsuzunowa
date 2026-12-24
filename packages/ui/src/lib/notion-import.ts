@@ -34,6 +34,7 @@ import {
 import {
   archivePath,
   cleanName,
+  dir,
   localPath,
   stem,
   parseNotionCsv,
@@ -441,6 +442,18 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       hasFile: (path) => Object.hasOwn(normalized, path),
       warnings,
     });
+  // Only the immediate, uniquely owned directory is stronger evidence than
+  // the database's own block. A distant ancestor must not displace a row home.
+  for (const item of planned) {
+    if (item.kind !== 'database' || item.parent) continue;
+    const owners = planned.filter(
+      (candidate) =>
+        candidate !== item &&
+        stem(candidate.path) === dir(item.path).slice(0, -1)
+    );
+    if (owners.length === 1) item.parent = owners[0]!.path;
+  }
+  placeDatabasesAtHome(embedded.resolved, byPath, embedded.differences);
   for (const item of planned) {
     if (!item.parent) {
       const parents = planned
@@ -448,7 +461,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
           (candidate) =>
             candidate !== item &&
             item.path.startsWith(`${stem(candidate.path)}/`) &&
-            candidate.kind !== 'record' &&
+            (candidate.kind !== 'record' || item.kind === 'database') &&
             (item.kind !== 'page' || candidate.kind !== 'database')
         )
         .sort((a, b) => b.path.length - a.path.length);
@@ -466,8 +479,6 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
         );
     }
   }
-  // A reference block cannot override a confirmed archive folder parent.
-  placeDatabasesAtHome(embedded.resolved, byPath, embedded.differences);
   const uncertain = restoreNotionChildParents(childPaths, byPath, warnings);
   for (const item of planned) {
     if (item.row) uncertain.add(item.path);

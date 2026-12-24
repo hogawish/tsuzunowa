@@ -22,6 +22,40 @@ const archive = (files: Record<string, string | Uint8Array>) =>
     )
   );
 
+it('keeps databases in their confirmed row home ahead of distant ancestors', () => {
+  const home = '1'.repeat(32),
+    tasks = '2'.repeat(32),
+    row = '3'.repeat(32),
+    sub = '4'.repeat(32);
+  const rowStem = 'Home ' + home + '/Tasks ' + tasks + '/First ' + row;
+  for (const folder of [rowStem, 'Home ' + home + '/Unknown row folder']) {
+    const plan = previewNotionZip(
+      archive({
+        ['Home ' + home + '.html']: '<div class="page-body"><p>Home</p></div>',
+        ['Home ' + home + '/Tasks ' + tasks + '.csv']: 'Name\nFirst\n',
+        [rowStem + '.html']:
+          '<table class="properties"><tr class="property-row-text"><th>Owner</th><td>A</td></tr></table><div class="page-body"><div id="' +
+          sub +
+          '" class="collection-content"><h4>Sub</h4><a href="Sub ' +
+          sub +
+          '.csv"><code>Sub</code></a><br/></div></div>',
+        [folder + '/Sub ' + sub + '.csv']: 'Name\nNote\n',
+      })
+    );
+    const owner = plan.items.find((item) => item.path === rowStem + '.html')!;
+    expect(owner.kind).toBe('record');
+    expect(
+      plan.items.find((item) => item.name === 'Sub' && item.kind === 'database')
+        ?.parent
+    ).toBe(owner.path);
+    expect(
+      plan.databaseEmbedDifferences.filter(
+        (d) => d.code === 'linked-db-parent-conflict'
+      )
+    ).toEqual([]);
+  }
+});
+
 it('preserves a confirmed folder parent and holds duplicate HTML database IDs', () => {
   const owner = '1'.repeat(32),
     other = '2'.repeat(32),
