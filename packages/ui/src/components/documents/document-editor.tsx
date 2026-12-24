@@ -63,6 +63,7 @@ import {
 } from '@colanode/ui/editor/commands/linked-database';
 import {
   BlockIndentExtension,
+  BlockSelectionExtension,
   BlockquoteNode,
   BoldMark,
   BulletListNode,
@@ -111,6 +112,10 @@ import {
 } from '@colanode/ui/editor/extensions';
 import { PageClipboardExtension } from '@colanode/ui/editor/extensions/page-clipboard';
 import { ToolbarMenu, ActionMenu } from '@colanode/ui/editor/menus';
+import {
+  BLOCKS_REMOVED,
+  PASTE_FOLLOWS,
+} from '@colanode/ui/lib/block-selection';
 
 interface DocumentEditorProps {
   node: LocalNode;
@@ -158,7 +163,10 @@ const performUndo = async ({
   }
 
   const editorContent = buildEditorContent(nodeId, afterContent);
+  // Replacing the content would leave the caret somewhere else in the text.
+  const selection = getRelativeSelection(editor);
   editor.chain().setContent(editorContent).run();
+  if (selection) restoreRelativeSelection(editor, selection);
 
   const result = await window.colanode.executeMutation({
     type: 'document.update',
@@ -195,7 +203,10 @@ const performRedo = async ({
   }
 
   const editorContent = buildEditorContent(nodeId, afterContent);
+  // Replacing the content would leave the caret somewhere else in the text.
+  const selection = getRelativeSelection(editor);
   editor.chain().setContent(editorContent).run();
+  if (selection) restoreRelativeSelection(editor, selection);
 
   const result = await window.colanode.executeMutation({
     type: 'document.update',
@@ -349,6 +360,7 @@ export const DocumentEditor = ({
         ColumnNode,
         TrailingNode,
         LinkMark,
+        BlockSelectionExtension,
         DeleteControlExtension,
         DropcursorExtension,
         DatabaseNode,
@@ -476,6 +488,24 @@ export const DocumentEditor = ({
       onUpdate: async ({ editor, transaction }) => {
         if (transaction.docChanged && editingAllowed.current) {
           hasPendingChanges.current = true;
+          if (transaction.getMeta(PASTE_FOLLOWS)) {
+            // Saved now, the line and the paste would be undone separately.
+            queueMicrotask(() => {
+              if (!editor.isDestroyed) debouncedSave(editor.getJSON());
+            });
+            return;
+          }
+          if (transaction.getMeta(BLOCKS_REMOVED)) {
+            // Undo works on what was saved. Save the removal by itself, so
+            // that one undo brings back the blocks and nothing else.
+            debouncedSave.flush();
+            ydocRef.current.closeUndoStep();
+            hasPendingChanges.current = true;
+            debouncedSave(editor.getJSON());
+            debouncedSave.flush();
+            ydocRef.current.closeUndoStep();
+            return;
+          }
           if (!isWeb || !editor.view.composing) debouncedSave(editor.getJSON());
         }
       },

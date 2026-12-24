@@ -110,6 +110,31 @@ ul[data-type='taskList'] li[data-checked='true'] > div > p {
   border-radius: 4px;
 }
 
+/* Over a selected block and all that belongs to it, as one area. */
+:has(> [data-block-selection]) {
+  position: relative;
+  isolation: isolate;
+}
+
+[data-block-selection] {
+  position: absolute;
+  z-index: 20;
+  pointer-events: none;
+  background-color: rgba(59, 130, 246, 0.16);
+  outline: 1px solid rgba(59, 130, 246, 0.25);
+  border-radius: 4px;
+}
+
+.tiptap .ProseMirror-selectednode.selected-whole-block {
+  background-color: transparent;
+  outline: none;
+}
+
+.theme-tsuzunowa [data-block-selection] {
+  background-color: color-mix(in oklab, var(--thread) 14%, transparent);
+  outline-color: var(--focus);
+}
+
 .theme-tsuzunowa :is(.document-content, .document-default-ink) {
   color: var(--document-default, var(--foreground));
 }
@@ -136,7 +161,9 @@ ul[data-type='taskList'] li[data-checked='true'] > div > p {
   border-inline-start-color: var(--thread);
 }
 
-.theme-tsuzunowa .document-content .ProseMirror-selectednode {
+.theme-tsuzunowa
+  .document-content
+  .ProseMirror-selectednode:not(.selected-whole-block) {
   background-color: var(--selection);
   outline-color: var(--focus);
 }
