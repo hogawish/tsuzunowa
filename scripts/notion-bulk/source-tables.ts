@@ -1,4 +1,4 @@
-import { notionId } from '../../packages/ui/src/lib/notion-import-html';
+import { resolveNotionRowId } from './source-row-id';
 
 /** One export's copy of a database's rows, the header first. */
 export type TableVersion = {
@@ -7,6 +7,8 @@ export type TableVersion = {
   modified?: number;
   weight: number;
   rows: string[][];
+  /** Real archive references checked by the source adapter, one per data row. */
+  rowIds?: (string | undefined)[];
 };
 
 export type MergedTable = {
@@ -27,18 +29,7 @@ export type MergedTable = {
 const normalized = (value?: string) =>
   (value ?? '').trim().normalize('NFC').replace(/\r\n?/g, '\n');
 
-const linkId = (target: string) => {
-  try {
-    return notionId(
-      decodeURIComponent(target.split(/[?#]/)[0]!).replace(
-        /\.(?:html?|md|csv)$/i,
-        ''
-      )
-    );
-  } catch {
-    return undefined;
-  }
-};
+const linkId = (target: string) => resolveNotionRowId('Link (' + target + ')');
 
 /** Exports name a linked page differently: by title and web address, or as
  * "Untitled" and a file. Only the page's ID is the same in both. */
@@ -103,8 +94,13 @@ export function mergeTables(
     added: 0,
     unplaced: 0,
   };
+  const verifiedRows = new WeakMap<string[], string>();
+  for (const [index, id] of (base!.rowIds ?? []).entries())
+    if (id) verifiedRows.set(result.rows[index + 1]!, id);
   // The latest copy is applied last, so that its values stay.
   for (const other of others) {
+    for (const [index, id] of (other.rowIds ?? []).entries())
+      if (id) verifiedRows.set(other.rows[index + 1]!, id);
     const [header, ...rows] = result.rows;
     const [otherHeader, ...otherRows] = other.rows;
     if (!otherHeader || !header) continue;
@@ -141,6 +137,8 @@ export function mergeTables(
         const id = target && linkId(target);
         return id ? [id] : [];
       });
+      const verified = verifiedRows.get(row);
+      if (verified) ids.push(verified);
       return new Set(ids).size === 1 ? ids[0] : undefined;
     };
     const settle = (left: string[][], right: string[][]) => {

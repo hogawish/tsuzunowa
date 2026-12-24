@@ -419,32 +419,93 @@ const table = (rows: string[][], modified = 1) => ({
 });
 const linked = (id: string) => 'Row (https://www.notion.so/' + id + ')';
 test('explicit row scalar supplements survive plan apply verify and replay without duplicating rows', async (t) => {
-  const files = (owner: string): Files => ({
+  const files = (
+    owner: string,
+    reference = 'https://www.notion.so/' + FIRST
+  ): Files => ({
     ['Tasks ' + TASKS + '.csv']:
-      'Name,Body page,Owner\nTwin,Twin (https://www.notion.so/' +
-      FIRST +
-      '),' +
-      owner +
-      '\n',
+      'Name,Body page,Owner\nTwin,Twin (' + reference + '),' + owner + '\n',
     ['Tasks ' + TASKS + '/Twin ' + FIRST + '.html']: page(
       'Twin',
       '<p>Row sentinel</p>',
       props(['Owner', 'text', ''])
     ),
   });
-  for (const reverse of [false, true]) {
-    const sources = [
-      { files: files(''), time: NEW },
-      { files: files('Alex'), time: OLD },
-    ];
-    if (reverse) sources.reverse();
-    await planned(t, sources, ({ summary, at, cells, text }) => {
-      assert.deepEqual(summary.sourceConflicts, []);
-      assert.equal(summary.records, 1);
-      assert.equal(cells(at(FIRST)).Owner, 'Alex');
-      assert.match(text(at(FIRST)), /Row sentinel/);
-    });
+  for (const reference of [
+    'https://www.notion.so/' + FIRST,
+    'Tasks ' + TASKS + '/Twin ' + FIRST + '.html',
+  ])
+    for (const reverse of [false, true]) {
+      const sources = [
+        { files: files('', reference), time: NEW },
+        { files: files('Alex', reference), time: OLD },
+      ];
+      if (reverse) sources.reverse();
+      await planned(t, sources, ({ summary, at, cells, text }) => {
+        assert.deepEqual(summary.sourceConflicts, []);
+        assert.equal(summary.records, 1);
+        assert.equal(cells(at(FIRST)).Owner, 'Alex');
+        assert.match(text(at(FIRST)), /Row sentinel/);
+      });
+    }
+  for (const reference of [
+    'https://example.test/' + FIRST,
+    'missing/Twin ' + FIRST + '.html',
+    'javascript:' + FIRST,
+  ])
+    await planned(
+      t,
+      [
+        { files: files('', reference), time: OLD },
+        { files: files('Alex', reference), time: NEW },
+      ],
+      ({ summary }) => assert.ok(summary.sourceConflicts?.length)
+    );
+});
+
+test('arbitrary external URLs and unverified relative paths cannot identify rows or enable the embed fold', async (t) => {
+  for (const reference of [
+    'https://example.test/' + FIRST,
+    'Missing ' + FIRST + '.html',
+    'file:///tmp/' + FIRST,
+  ]) {
+    const rows = (owner: string) =>
+      table([
+        ['Name', 'Body page', 'Owner'],
+        ['Twin', 'Open (' + reference + ')', owner],
+      ]);
+    assert.equal(mergeTables([rows(''), rows('Alex')]).undecided, true);
   }
+  const csv =
+    'Name,Body page\nFirst,Open (https://example.test/' + FIRST + ')\n';
+  const ref = page(
+    'Home',
+    '<div id="' +
+      TASKS +
+      '" class="collection-content"><h4 class="collection-title">Tasks</h4><a href="Tasks ' +
+      TASKS +
+      '.csv"><code>Tasks</code></a><br/></div>'
+  );
+  const body = page(
+    'Home',
+    '<div id="' +
+      TASKS +
+      '" class="collection-content"><h4 class="collection-title">Tasks</h4><div class="collection-content-wrapper"><table class="collection-content"><tr><th>Name</th></tr><tr id="' +
+      FIRST +
+      '"><td>First</td></tr></table></div></div>'
+  );
+  await planned(
+    t,
+    [ref, body].map((markup, index) => ({
+      files: {
+        ['Home ' + HOME + '.html']: markup,
+        ['Tasks ' + TASKS + '.csv']: csv,
+      },
+      time: index ? NEW : OLD,
+    })),
+    ({ summary }) =>
+      assert.ok(summary.sourceConflicts?.some((c) => c.id === HOME))
+  );
 });
 
 test('explicit row IDs allow scalar empty-cell fills independently of order and ZIP time', () => {

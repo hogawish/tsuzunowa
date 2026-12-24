@@ -6,6 +6,7 @@ import { JSDOM } from 'jsdom';
 import { documentText, sha256, type ArchiveFile } from './archive';
 import type { NotionParent } from './plan';
 import { foldVerifiedHomeEmbeds } from './source-embeds';
+import { resolveNotionRowId } from './source-row-id';
 import {
   comparableCell,
   mergeTables,
@@ -240,14 +241,34 @@ export async function buildSourceUnion(
           ...[...shadowed].flatMap(([all, main]) =>
             paths.includes(main) ? [all] : []
           ),
-        ])
+        ]) {
+          const rows = parseNotionCsv(await documentText(archive.get(path)!));
+          const identityColumns = [
+            0,
+            ...(rows[0] ?? []).flatMap((name, index) =>
+              name === 'Body page' ? [index] : []
+            ),
+          ];
           versions.push({
             path,
             whole: /_all\.csv$/i.test(path),
             modified: archive.get(path)!.modified,
             weight: weights.get(sourceOf(path)) ?? 0,
-            rows: parseNotionCsv(await documentText(archive.get(path)!)),
+            rows,
+            rowIds: rows.slice(1).map((row) => {
+              const ids = identityColumns.flatMap((index) => {
+                const id = resolveNotionRowId(
+                  row[index] ?? '',
+                  path,
+                  archive,
+                  sourceOf
+                );
+                return id ? [id] : [];
+              });
+              return new Set(ids).size === 1 ? ids[0] : undefined;
+            }),
           });
+        }
         table = mergeTables(versions, (from, to) =>
           renamed(
             sourceOf((from as (typeof versions)[number]).path),

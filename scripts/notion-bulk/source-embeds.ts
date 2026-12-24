@@ -1,4 +1,5 @@
 import { documentText, type ArchiveFile } from './archive';
+import { resolveNotionRowId } from './source-row-id';
 import { readDatabaseEmbeds } from '../../packages/ui/src/lib/notion-import-embeds';
 import {
   cleanName,
@@ -13,17 +14,6 @@ const only = (node: Element, tags: string[]) =>
       : !child.textContent?.trim()
   );
 const plain = (node: Element) => !node.children.length;
-const rowId = (value: string) => {
-  const target = value.match(/\(([^()]+)\)$/)?.[1];
-  if (!target) return;
-  try {
-    return notionId(
-      decodeURIComponent(target.split(/[?#]/)[0]!).replace(/\.(html?|md)$/i, '')
-    );
-  } catch {
-    return;
-  }
-};
 
 /** A deliberately narrow representation equivalence. Every peer export must
  * carry the same complete CSV, including explicit row IDs. No missing values,
@@ -75,11 +65,15 @@ export async function foldVerifiedHomeEmbeds(
         new Set(header).size !== header.length ||
         header.some((x) => !x) ||
         rows.some(
-          (row) => row.length !== header.length || !rowId(row[body] ?? '')
+          (row) =>
+            row.length !== header.length ||
+            !resolveNotionRowId(row[body] ?? '', path, archive, sourceKey)
         )
       )
         continue;
-      const ids = rows.map((row) => rowId(row[body]!)!);
+      const ids = rows.map(
+        (row) => resolveNotionRowId(row[body]!, path, archive, sourceKey)!
+      );
       if (new Set(ids).size !== ids.length) continue;
       proofs.push({
         name: cleanName(path.replace(/_all(?=\.csv$)/i, '')),
