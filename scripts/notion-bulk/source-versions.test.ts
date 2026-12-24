@@ -196,6 +196,74 @@ async function planned(
   );
 }
 
+test('identical visible and technical CSV sets retain the single-source selection and replay without writes', async (t) => {
+  const files: Files = {
+    ['Tasks ' + TASKS + '.csv']: 'Name\nB\nA\n',
+    ['Tasks ' + TASKS + '_all.csv']: 'Name,Extra\nA,1\nB,2\nC,3\n',
+  };
+  let baseline: string | undefined;
+  const check = ({
+    summary,
+    nodes,
+  }: Parameters<Parameters<typeof planned>[2]>[0]) => {
+    assert.deepEqual(summary.sourceConflicts, []);
+    assert.equal(summary.records, 2);
+    const records = nodes
+      .map((node) => attributes(node))
+      .filter((node) => node.type === 'record')
+      .map((node) => ({ name: node.name, fields: node.fields }));
+    const names = records.map((row) => row.name);
+    assert.deepEqual(names, ['B', 'A']);
+    const projected = JSON.stringify(
+      records.map((row) => ({
+        name: row.name,
+        values: Object.values(row.fields ?? {}),
+      }))
+    );
+    if (baseline) assert.equal(projected, baseline);
+    else baseline = projected;
+  };
+  await planned(t, [{ files, time: OLD }], check);
+  for (const reverse of [false, true]) {
+    const sources = [
+      { files, time: OLD },
+      { files, time: NEW },
+    ];
+    if (reverse) sources.reverse();
+    await planned(t, sources, check);
+  }
+  const changed = {
+    ...files,
+    ['Tasks ' + TASKS + '_all.csv']: 'Name,Extra\nA,1\nB,CHANGED\nC,3\n',
+  };
+  await planned(
+    t,
+    [
+      { files, time: OLD },
+      { files: changed, time: NEW },
+    ],
+    ({ summary }) =>
+      assert.ok(summary.sourceConflicts?.some((c) => c.id === TASKS))
+  );
+  const attachment = {
+    ...files,
+    ['Tasks ' + TASKS + '_all.csv']:
+      'Name,File\nA,files/a.png\nB,files/b.png\n',
+  };
+  await planned(
+    t,
+    [
+      { files: attachment, time: OLD },
+      {
+        files: { ...attachment, 'files/a.png': 'different source bytes' },
+        time: NEW,
+      },
+    ],
+    ({ summary }) =>
+      assert.ok(summary.sourceConflicts?.some((c) => c.id === TASKS))
+  );
+});
+
 test('rows are found in the folder of a database page not named like its CSV', (t) =>
   planned(
     t,

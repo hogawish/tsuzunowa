@@ -275,6 +275,76 @@ export async function buildSourceUnion(
             sourceOf((to as (typeof versions)[number]).path)
           )
         );
+        // visible + technical _all is one source's selection, not two
+        // revisions. Equal source sets retain the legacy visible selection.
+        const technical = versions.filter((version) =>
+          shadowed.has(version.path)
+        );
+        if (technical.length) {
+          const bundles = new Map<string | undefined, typeof versions>();
+          for (const version of versions) {
+            const source = sourceOf(version.path);
+            bundles.set(source, [...(bundles.get(source) ?? []), version]);
+          }
+          const signatures: string[] = [];
+          for (const [source, bundle] of bundles) {
+            const all = bundle.find((version) => shadowed.has(version.path));
+            const visible =
+              all &&
+              bundle.find((version) => version.path === shadowed.get(all.path));
+            if (!source || bundle.length !== 2 || !all || !visible) break;
+            const safe = bundle.every((version) => {
+              const [header, ...rows] = version.rows;
+              return (
+                !!header?.length &&
+                new Set(header).size === header.length &&
+                header.every(Boolean) &&
+                rows.every(
+                  (row) =>
+                    row.length === header.length &&
+                    row.every(
+                      (value, index) =>
+                        !/[\\/()]|https?:|\.[a-z\d]{1,8}(?:$|[ ,])/i.test(
+                          value
+                        ) ||
+                        ((index === 0 || header[index] === 'Body page') &&
+                          !!resolveNotionRowId(
+                            value,
+                            version.path,
+                            archive,
+                            sourceOf
+                          ))
+                    )
+                )
+              );
+            });
+            if (!safe) break;
+            signatures.push(
+              JSON.stringify(
+                [visible, all].map((version) => ({
+                  path: archive.get(version.path)!.origin?.path ?? version.path,
+                  rows: version.rows,
+                }))
+              )
+            );
+          }
+          if (
+            bundles.size > 1 &&
+            signatures.length === bundles.size &&
+            new Set(signatures).size === 1
+          ) {
+            table = {
+              rows: versions
+                .find((version) => paths.includes(version.path))!
+                .rows.map((row) => [...row]),
+              undecided: false,
+              columns: [],
+              changed: 0,
+              added: 0,
+              unplaced: 0,
+            };
+          } else table.undecided = true;
+        }
         const names = new Set(
           paths.map((path) => cleanName(path.replace(/_all(?=\.csv$)/i, '')))
         );

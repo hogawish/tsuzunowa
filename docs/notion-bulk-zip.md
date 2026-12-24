@@ -208,6 +208,11 @@ conflicts, duplicate column names, unmatched rows and archive-relative file
 transplants are held; timestamps cannot authorize overwrites. Fully equal
 tables remain deduplicated without inventing row identities. `source-rows-joined`
 reports safe scalar supplements; unresolved rows cause a source conflict.
+If each source contains an identical visible CSV plus its technical `_all`
+sibling, their paths, complete parsed cells and row positions are compared as
+one source set. Equal sets keep the existing single-ZIP visible selection and
+order; `_all` is not treated as a newer revision. A changed technical sibling,
+ambiguous source set or unexplained attachment context remains held.
 
 Review `sourceConflicts` in plan/status and the common
 `migration-report.plan.json`. Different content, references, source kinds,
