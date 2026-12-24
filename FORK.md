@@ -70,6 +70,7 @@ upgrade, backup, rollback, and validation instructions.
 - Select table rows for bulk actions. Use manual sort to save a custom order
   per view and drag selected rows together.
 - Drag board cards within and between columns and manage grouping options.
+- Drag the tabs of a database's views to reorder them.
 - Reorder sidebar items and use the hide and archive controls.
 
 The preview targets the browser and a local self-hosted server.
@@ -103,6 +104,10 @@ docker compose -p colanode-fork-preview -f hosting/docker/fork-preview.yaml down
   The Web build now uses one install manifest instead of injecting a second
   manifest carrying an internal package name. Adopt the owner-selected two-book
   icon and outlined E2 wordmark. See [branding scope and validation](docs/branding.md).
+
+- Add `npm run seed:studio`, a second seed that fills a workspace with a small
+  made-up CG studio for demos, and `npm run seed:studio:en` for one in English. The existing random seed is unchanged. See
+  [the seed notes](scripts/src/seed/README.md).
 
 - Derive record activity from the later of node-attribute and body-document
   metadata, including query filtering/sorting and reactive document events.

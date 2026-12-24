@@ -1,6 +1,6 @@
 import type { Editor, Range } from '@tiptap/core';
 import { NodeRange } from '@tiptap/pm/model';
-import { NodeSelection, Selection } from '@tiptap/pm/state';
+import { Selection } from '@tiptap/pm/state';
 import { findWrapping } from '@tiptap/pm/transform';
 
 import { findFormattingBlock } from './block-formatting';
@@ -46,7 +46,7 @@ export const wrapContainerSelection = (editor: Editor, slash?: Range) => {
 export const editContainer = (
   editor: Editor,
   id: string | null,
-  action: 'wrap' | 'unwrap' | 'icon' | 'delete',
+  action: 'wrap' | 'unwrap' | 'icon',
   icon?: string
 ) => {
   const target = findFormattingBlock(editor, id);
@@ -80,9 +80,7 @@ export const editContainer = (
     );
   } else {
     if (!inside) return false;
-    if (action === 'delete') {
-      tr.setSelection(NodeSelection.create(doc, pos)).deleteSelection();
-    } else if (action === 'icon') {
+    if (action === 'icon') {
       if (icon && !containerIcon(icon)) return false;
       tr.setNodeMarkup(pos, undefined, { ...node.attrs, icon: icon || null });
     } else {
@@ -94,8 +92,7 @@ export const editContainer = (
       tr.replaceWith(pos, pos + node.nodeSize, children);
     }
   }
-  if (action !== 'delete')
-    tr.setSelection(Selection.near(tr.doc.resolve(pos + 1)));
+  tr.setSelection(Selection.near(tr.doc.resolve(pos + 1)));
   editor.view.dispatch(tr.scrollIntoView());
   editor.view.focus();
   return true;

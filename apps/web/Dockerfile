@@ -58,6 +58,7 @@ RUN apk add --no-cache --upgrade \
     zlib=1.4-r0
 
 COPY --from=build /app/apps/web/dist /usr/share/nginx/html
+COPY LICENSE /usr/share/nginx/html/license.txt
 COPY THIRD-PARTY-NOTICES /usr/share/nginx/html/third-party-notices.txt
 
 RUN cat <<'EOF' > /etc/nginx/conf.d/default.conf
@@ -73,6 +74,9 @@ server {
     location = /service.js {
         add_header Cache-Control "no-cache" always;
         try_files $uri =404;
+    }
+    location ~ \.txt$ {
+        charset utf-8;
     }
     location /assets/ {
         try_files $uri =404;

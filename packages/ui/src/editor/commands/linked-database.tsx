@@ -18,6 +18,7 @@ import {
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { sortViews } from '@colanode/ui/lib/view-order';
 
 export const createLinkedDatabaseCommand = (
   open: (editor: Editor) => void
@@ -109,11 +110,13 @@ export const LinkedDatabaseDialog = ({
                 onChange={(event) => setViewId(event.target.value)}
               >
                 <option value="">First view</option>
-                {views.data.map((view) => (
-                  <option key={view.id} value={view.id}>
-                    {view.type === 'database_view' ? view.name : ''}
-                  </option>
-                ))}
+                {sortViews(views.data as LocalDatabaseViewNode[]).map(
+                  (view) => (
+                    <option key={view.id} value={view.id}>
+                      {view.name}
+                    </option>
+                  )
+                )}
               </select>
             </label>
           )}

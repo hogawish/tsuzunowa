@@ -2,7 +2,10 @@ import { FastifyPluginCallback } from 'fastify';
 import fp from 'fastify-plugin';
 
 import { ApiErrorCode } from '@colanode/core';
-import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
+import {
+  getDeviceApiRetryAfter,
+  isDeviceApiRateLimited,
+} from '@colanode/server/lib/rate-limits';
 import { parseToken, verifyToken } from '@colanode/server/lib/tokens';
 import { AccountContext } from '@colanode/server/types/api';
 
@@ -51,6 +54,10 @@ const accountAuthenticatorCallback: FastifyPluginCallback = (
     const isRateLimited = await isDeviceApiRateLimited(tokenData.deviceId);
 
     if (isRateLimited) {
+      reply.header(
+        'Retry-After',
+        await getDeviceApiRetryAfter(tokenData.deviceId)
+      );
       return reply.code(429).send({
         code: ApiErrorCode.TooManyRequests,
         message: 'Too many requests from this device. Please try again later.',

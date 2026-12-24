@@ -126,7 +126,8 @@ and server administration routes.
   scoped route. Keys cannot be used in the normal client API or sync path.
   Scoped body reads omit arbitrary reference blocks and cached reference metadata.
   Only verified direct child file references with a completed, matching upload
-  version are included. Authorized files and child nodes can be fetched by
+  version, and databases that the key can read itself, are included.
+  `omittedBlocks` counts the blocks that were left out. Authorized files and child nodes can be fetched by
   their live server identifiers.
 - The first scope model grants full-Space access only through an account's
   direct or group Space membership. Page-share-only access within a Space
@@ -147,6 +148,125 @@ credential. Keep legacy access only for operations that still require it and
 retire the old Agent credential after its permitted workflows are verified.
 For a creation request whose response is lost, list the relevant Workspaces,
 Spaces or children and reconcile before submitting another creation request.
+
+### Formatted bodies
+
+`/agent/v1/workspaces/{workspaceId}/nodes/{documentId}/body/blocks` writes a
+Page or Record. Every method takes `blocks` and the observed
+`expectedRevision`, and applies the same checks as the other body writes.
+
+| Method | Effect | Further fields |
+| --- | --- | --- |
+| POST | Inserts blocks | `after`: `"end"` (default), `"start"` or a block ID. `expectedRevision` is null for a new body |
+| PATCH | Replaces a range, or deletes it if `blocks` is empty | `firstBlockId`, and `lastBlockId` for more than one block |
+| PUT | Replaces the whole body | |
+
+The response has the new `revision`, the `blockIds` of the new blocks at the
+edited level and the number of `removedBlocks`. A range covers siblings and
+everything nested in them. PATCH and PUT refuse to remove a block that this key
+is not shown, such as a link to a page. Nothing records which key or person
+wrote a block, so an editor key can change any block that it can read, as a
+person with the same role can.
+
+```json
+{
+  "expectedRevision": "12",
+  "blocks": [
+    { "type": "heading1", "text": "Plan" },
+    {
+      "type": "paragraph",
+      "text": ["See ", { "text": "this", "bold": true, "link": "https://example.com" }]
+    },
+    { "type": "taskList", "items": [{ "text": "Check", "checked": true }] },
+    { "type": "table", "headerRow": true, "rows": [["Name", "Hours"], ["A", "2"]] },
+    {
+      "type": "columnList",
+      "columns": [
+        [{ "type": "paragraph", "text": "Left" }],
+        [{ "type": "container", "icon": "💡", "background": "blue", "text": "Right" }]
+      ]
+    }
+  ]
+}
+```
+
+| Type | Fields |
+| --- | --- |
+| `paragraph`, `heading1`, `heading2`, `heading3` | `text`, `background` |
+| `bulletList`, `orderedList` | `items` of text or `{text, background, children}`; `orderedList` also takes `start` |
+| `taskList` | `items` of `{text, checked, background, children}` |
+| `blockquote` | `text`, `children`, `background` |
+| `container` | `text`, `children`, `icon`, `background` |
+| `toggle` | `text`, `children`, `headingLevel` (1 to 3), `background` |
+| `horizontalRule` | |
+| `codeBlock` | `code`, `language` |
+| `table` | `rows` of cells, each text or `{text, background}`; `headerRow`, `headerColumn` |
+| `columnList` | `columns`, each a list of blocks |
+| `database` | `databaseId` of a database that the key can read, `viewId` |
+
+Text is a string, or a list of strings and objects with `text` and any of
+`bold`, `italic`, `underline`, `strike`, `code`, `link`, `color` and
+`background`. IDs, order and the stored structure are the server's task. One
+request can hold 3,000 stored blocks (a table row, a cell and the paragraph in
+it each count), 200,000 characters and 10 levels, and a body can grow to 4 MiB.
+
+### Databases with typed columns
+
+- `POST …/nodes/{parentId}/databases` takes `name`, `fields` and optional
+  `views`. A field has a `type` (`text`, `number`, `boolean`, `date`, `url`,
+  `email`, `phone`, `select` or `multi_select`), a `name`, and for the last two
+  `options`. The response lists the generated IDs.
+- `POST …/nodes/{databaseId}/records` takes up to 100 `records` of `name` and
+  `values`, and stores all of them or none.
+- `PATCH …/nodes/{recordId}/values` takes `expectedRevision`, `values` and an
+  optional `name`. A null value empties a cell.
+- `GET …/nodes/{databaseId}/views` lists views. `POST` adds the `view` it is
+  given, unless the database is locked.
+
+```json
+{
+  "records": [
+    { "name": "First", "values": { "Status": "Open", "Hours": 2.5, "Due": "2026-01-31" } }
+  ]
+}
+```
+
+```json
+{
+  "view": {
+    "layout": "board",
+    "name": "Open work",
+    "groupBy": "Status",
+    "filters": {
+      "match": "all",
+      "conditions": [{ "field": "Hours", "operator": "is_greater_than", "value": 1 }]
+    },
+    "sorts": [{ "field": "Due", "direction": "asc" }],
+    "visibleFields": ["Status", "Due"]
+  }
+}
+```
+
+Columns and options can be given by name or ID; `name` means the title of a row
+in filters and sorts. The layouts are `table`, `list`, `gallery`, `board` (with
+`groupBy`), `calendar` (with `dateField`) and `timeline` (with `startField`, and
+optionally `endField`, `scale` and `groupBy`). Computed, relation, person and
+file columns, new columns in an existing database, and changes to an existing
+view are not supported.
+
+### Refused content
+
+A request that cannot be stored gets status 422, and nothing of it is written:
+
+```json
+{
+  "message": "Nothing was written. Correct the request and send it again.",
+  "errors": [{ "path": "blocks[2].items[0].text", "message": "…" }]
+}
+```
+
+An older server answers these routes with 404. The earlier routes for text,
+text fields and names are unchanged.
 
 ### Scoped file uploads
 

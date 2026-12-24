@@ -37,6 +37,7 @@ import {
 import {
   AutoJoiner,
   BlockIndentExtension,
+  BlockSelectionExtension,
   BlockquoteNode,
   BoldMark,
   BulletListNode,
@@ -116,6 +117,7 @@ export const SharedPageEditor = ({
     extensions: [
       IdExtension,
       BlockIndentExtension,
+      BlockSelectionExtension.configure({ keepsReferences: true }),
       ParserExtension,
       Markdown,
       DocumentNode,

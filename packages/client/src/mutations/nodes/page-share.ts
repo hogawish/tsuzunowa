@@ -7,6 +7,8 @@ import type {
   RecordNode,
   RichTextContent,
   PageExportSnapshot,
+  PageShareSubject,
+  PageShareFolderPreview,
 } from '@colanode/core';
 
 type NamedItem = { id: string; name: string };
@@ -31,6 +33,8 @@ export type SharedPage = {
   canEdit: boolean;
   groupSources?: import('@colanode/core').GroupAccessSource[];
   pages: SharedChild[];
+  /** Folder-only paths of the additional pages in pages. No folder access. */
+  folderPaths?: Record<string, { id: string; name: string }[]>;
   pagePlacements?: SharedPlacement[];
   databases?: SharedChild[];
   databasePlacements?: (SharedPlacement & { inline: boolean })[];
@@ -40,7 +44,8 @@ export type SharedPage = {
 };
 export type PageShareRole = 'viewer' | 'editor';
 export type PageShareInvitation = { email: string; role: PageShareRole };
-export type PageShareViewer = NamedItem & PageShareInvitation;
+export type PageShareViewer = NamedItem &
+  PageShareInvitation & { includeFolderDescendants?: boolean };
 export type SharedPageLocation = {
   spaceName: string | null;
   ancestorNames: string[];
@@ -52,12 +57,29 @@ export type ManagedPageShare = NamedItem & {
 
 type PageShareAction =
   | { action: 'transfer-notion'; token: string; parent: string }
-  | { action: 'read-export'; offset?: number }
+  | {
+      action: 'read-export';
+      offset?: number;
+      /**
+       * Answers with TooManyRequests at once instead of waiting for the
+       * server's request limit, for a caller that can wait longer than one
+       * operation may take.
+       */
+      reportLimit?: boolean;
+    }
   | { action: 'read' }
   | { action: 'read-database'; databaseId: string }
   | { action: 'read-linked-database'; blockId: string }
   | { action: 'list' }
-  | { action: 'set'; viewerId: string; enabled: boolean; role?: PageShareRole }
+  | {
+      action: 'set';
+      viewerId: string;
+      enabled: boolean;
+      role?: PageShareRole;
+      includeFolderDescendants?: boolean;
+      previewToken?: string;
+    }
+  | { action: 'preview-folder-descendants'; subject: PageShareSubject }
   | ({ action: 'invite' } & PageShareInvitation)
   | { action: 'cancel-invitation'; email: string }
   | { action: 'edit'; revision: string | null; content: RichTextContent };
@@ -72,6 +94,7 @@ export type PageShareMutationInput = {
 );
 
 export type PageShareMutationOutput =
+  | { action: 'preview-folder-descendants'; preview: PageShareFolderPreview }
   | {
       action: 'transfer-notion';
       result: {

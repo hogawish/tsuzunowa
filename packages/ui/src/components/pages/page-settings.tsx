@@ -26,6 +26,7 @@ import { PageExportMenuItem } from '@colanode/ui/components/pages/page-export';
 import { PageShareDialog } from '@colanode/ui/components/pages/page-share-dialog';
 import { PageUnusedImagesDialog } from '@colanode/ui/components/pages/page-unused-images-dialog';
 import { PageUpdateDialog } from '@colanode/ui/components/pages/page-update-dialog';
+import { TsuzunowaImportDialog } from '@colanode/ui/components/pages/tsuzunowa-import-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -49,15 +50,18 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
   const [showDeleteDialog, setShowDeleteModal] = useState(false);
 
-  const [showShareDialog, setShowShareDialog] = useState(false);
+  const [shareScope, setShareScope] = useState<string | null>(null);
   const [showUnusedImages, setShowUnusedImages] = useState(false);
   const [showImport, setShowImport] = useState(false);
+  const [showTransferImport, setShowTransferImport] = useState(false);
   const [comparison, setComparison] = useState<string | null>(null);
   const [showMove, setShowMove] = useState(false);
   const app = useApp();
   const { workspaceId, accountId, userId } = useWorkspace();
   const scope = JSON.stringify([accountId, workspaceId, userId, page.id]);
   const canShare = app.type === 'web' && hasNodeRole(role, 'admin');
+  const showShareDialog = canShare && shareScope === scope;
+  if (shareScope !== null && !showShareDialog) setShareScope(null);
 
   const canEdit = hasNodeRole(role, 'editor');
   const canCompare = canEdit && !page.publicationId;
@@ -92,6 +96,11 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
                 <FileInput className="size-4" /> Import from Notion
               </DropdownMenuItem>
             )}
+            {canEdit && !page.publicationId && (
+              <DropdownMenuItem onSelect={() => setShowTransferImport(true)}>
+                <FileInput className="size-4" /> Import from Tsuzunowa
+              </DropdownMenuItem>
+            )}
             {canCompare && (
               <DropdownMenuItem onSelect={() => setComparison(scope)}>
                 <ArrowLeftRight className="size-4" /> Compare with Notion
@@ -106,7 +115,7 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
               <DropdownMenuItem
                 onSelect={() => {
                   setMenuOpen(false);
-                  setShowShareDialog(true);
+                  setShareScope(scope);
                 }}
               >
                 <Share2 className="size-4" /> Share page
@@ -214,7 +223,7 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
           pageId={page.id}
           onClose={() => {
             setMenuOpen(false);
-            setShowShareDialog(false);
+            setShareScope(null);
           }}
         />
       )}
@@ -228,6 +237,12 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
         <NotionImportDialog
           parentId={page.id}
           onClose={() => setShowImport(false)}
+        />
+      )}
+      {showTransferImport && (
+        <TsuzunowaImportDialog
+          parentId={page.id}
+          onClose={() => setShowTransferImport(false)}
         />
       )}
       {canCompare && comparison === scope && (

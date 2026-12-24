@@ -9,6 +9,7 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import { DatabaseViewsContext } from '@colanode/ui/contexts/database-views';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMetadata } from '@colanode/ui/hooks/use-metadata';
+import { sortViews } from '@colanode/ui/lib/view-order';
 
 interface DatabaseViewsProps {
   inline?: boolean;
@@ -92,9 +93,11 @@ export const DatabaseViews = ({
   // the first of those is not the first of the database.
   const listLoaded = listEnabled && !listQuery.isLoading;
 
-  const listedViews = (listQuery.data ?? [])
-    .map((node) => node as LocalDatabaseViewNode)
-    .filter(reachable);
+  const listedViews = sortViews(
+    (listQuery.data ?? [])
+      .map((node) => node as LocalDatabaseViewNode)
+      .filter(reachable)
+  );
   const activeView = listLoaded
     ? (listedViews.find((view) => view.id === activeViewId) ??
       listedViews.find((view) => view.id === initialViewId) ??

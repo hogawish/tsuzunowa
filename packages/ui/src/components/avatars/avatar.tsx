@@ -8,12 +8,13 @@ import {
   getAvatarSizeClasses,
   getDefaultNodeAvatar,
 } from '@colanode/ui/lib/avatars';
+import { isRemovedIcon } from '@colanode/ui/lib/removed-icons';
 import { cn } from '@colanode/ui/lib/utils';
 
 export const Avatar = (props: AvatarProps) => {
   let avatar = props.avatar;
 
-  if (!avatar || avatar === '') {
+  if (!avatar || isRemovedIcon(avatar)) {
     const idType = getIdType(props.id);
     const defaultAvatar = getDefaultNodeAvatar(idType);
     avatar = defaultAvatar;

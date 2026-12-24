@@ -3,11 +3,13 @@ import { InfoBreadcrumb } from '@colanode/ui/components/app/info-breadcrumb';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { ServerAvatar } from '@colanode/ui/components/servers/server-avatar';
 import { Separator } from '@colanode/ui/components/ui/separator';
+import { useApp } from '@colanode/ui/contexts/app';
 import { useServer } from '@colanode/ui/contexts/server';
 
 import notices from '../../../../../THIRD-PARTY-NOTICES?raw';
 
 export const InfoContainer = () => {
+  const app = useApp();
   const server = useServer();
 
   return (
@@ -88,6 +90,18 @@ export const InfoContainer = () => {
             <summary className="cursor-pointer rounded py-2 font-medium focus-visible:ring-2 focus-visible:ring-ring">
               Third-party notices
             </summary>
+            {app.type === 'web' && (
+              <p className="mt-2">
+                <a
+                  href="/third-party-licenses.txt"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-blue-600 hover:underline"
+                >
+                  Licenses of the bundled libraries
+                </a>
+              </p>
+            )}
             <pre className="mt-2 whitespace-pre-wrap break-words text-xs leading-relaxed">
               {notices}
             </pre>

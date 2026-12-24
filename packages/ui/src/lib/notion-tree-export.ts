@@ -58,11 +58,16 @@ const csv = (rows: string[][]) =>
 export const buildNotionTreeZip = async (
   rootId: string,
   options: {
-    read: (id: string, offset: number) => Promise<PageExportSnapshot>;
-    resolveImage: (id: string) => Promise<Blob>;
+    read: (
+      id: string,
+      offset: number,
+      signal?: AbortSignal
+    ) => Promise<PageExportSnapshot>;
+    resolveImage: (id: string, signal?: AbortSignal) => Promise<Blob>;
     resolveFile?: (id: string) => Promise<Blob>;
     sourceUrl: (id: string) => string;
     onProgress?: (count: number) => void;
+    signal?: AbortSignal;
   }
 ) => {
   const items = new Map<string, PageExportSnapshot>();
@@ -71,7 +76,7 @@ export const buildNotionTreeZip = async (
   for (let position = 0; position < pending.length; position++) {
     const id = pending[position]!;
     if (items.has(id)) continue;
-    const item = await options.read(id, 0);
+    const item = await options.read(id, 0, options.signal);
     if (item.id !== id)
       throw new Error(
         'Export returned a different page. Please reload and try again.'
@@ -79,7 +84,7 @@ export const buildNotionTreeZip = async (
     let offset = item.nextOffset;
     const children = [...item.children];
     while (offset !== null) {
-      const page = await options.read(id, offset);
+      const page = await options.read(id, offset, options.signal);
       if (
         page.id !== id ||
         (page.nextOffset !== null && page.nextOffset <= offset)
@@ -133,10 +138,12 @@ export const buildNotionTreeZip = async (
   }
   const images = new Map<string, Promise<Blob>>();
   const resolveImage = (id: string) => {
-    if (!images.has(id)) images.set(id, options.resolveImage(id));
+    if (!images.has(id))
+      images.set(id, options.resolveImage(id, options.signal));
     return images.get(id)!;
   };
   for (const [id, item] of items) {
+    options.signal?.throwIfAborted();
     const path = paths.get(id)!;
     if (item.kind === 'database') {
       const fields = Object.values(item.fields ?? {}).sort(
@@ -219,5 +226,6 @@ export const buildNotionTreeZip = async (
     for (const [asset, data] of Object.entries(packed.files))
       files[dirname(path) + asset] = data;
   }
+  options.signal?.throwIfAborted();
   return { bytes: zipSync(files, { level: 0 }), count: items.size, paths };
 };

@@ -57,6 +57,7 @@ export * from './nodes/node-update';
 export * from './nodes/node-move';
 export * from './nodes/page-share';
 export * from './nodes/record-field-set';
+export * from './nodes/database-options-add';
 
 export * from './groups';
 
@@ -68,6 +69,8 @@ export type MutationInput = MutationMap[keyof MutationMap]['input'];
 export type MutationErrorData = {
   code: MutationErrorCode;
   message: string;
+  /** Milliseconds the server asks to wait, with TooManyRequests. */
+  retryAfter?: number;
 };
 
 export type SuccessMutationResult<T extends MutationInput> = {
@@ -87,7 +90,8 @@ export type MutationResult<T extends MutationInput> =
 export class MutationError extends Error {
   constructor(
     public code: MutationErrorCode,
-    message: string
+    message: string,
+    public retryAfter?: number
   ) {
     super(message);
   }
@@ -96,6 +100,7 @@ export class MutationError extends Error {
 export enum MutationErrorCode {
   Unknown = 'unknown',
   ApiError = 'api_error',
+  TooManyRequests = 'too_many_requests',
   AccountNotFound = 'account_not_found',
   AccountLoginFailed = 'account_login_failed',
   AccountRegisterFailed = 'account_register_failed',

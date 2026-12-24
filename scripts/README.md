@@ -15,6 +15,8 @@ This folder contains a collection of one-time or utility scripts that support th
   - Generating sample workspaces
   - Populating these workspaces with example content like pages, databases, and messages
 
+- **License lists (`/licenses`)** - Collects the license texts of the npm packages that ship in the Web build and the API image. When you update the icons, emoji, bundled fonts or Lucide, update [THIRD-PARTY-NOTICES](../THIRD-PARTY-NOTICES) too; its test compares the versions.
+
 - **Postinstall Script (`/src/postinstall`)** - a script that runs immediately after you install dependencies (via `npm install`).
 
 ## Usage
@@ -32,6 +34,11 @@ Each script can be run independently by calling the corresponding npm script in 
 - **Seed Data:**
   ```bash
   npm run seed
+  ```
+- **Seed a sample company** (made-up CG studio, for demos):
+  ```bash
+  npm run seed:studio     # in Japanese
+  npm run seed:studio:en  # in English
   ```
 
 The `postinstall` script typically runs automatically after each `npm install`, but you can also manually run it if needed:

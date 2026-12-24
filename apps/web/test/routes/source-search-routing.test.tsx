@@ -21,6 +21,9 @@ const state = vi.hoisted(() => ({
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ ...state, accountId: 'a' }),
 }));
+vi.mock('@colanode/ui/contexts/server', () => ({
+  useServer: () => ({ attributes: { bodySearch: true } }),
+}));
 vi.mock('@colanode/ui/contexts/app', () => ({
   useApp: () => ({ type: state.type }),
 }));
@@ -63,7 +66,13 @@ vi.mock('@colanode/ui/components/pages/shared-database', () => ({
     </>
   ),
 }));
+vi.mock('@colanode/ui/components/pages/shared-page', () => ({
+  SharedPageView: ({ pageId }: { pageId: string }) => (
+    <p data-testid="shared-page">{pageId}</p>
+  ),
+}));
 
+import { BodySearchDialog } from '@colanode/ui/components/documents/body-search-dialog';
 import { SourceSearchDialog } from '@colanode/ui/components/documents/source-search-dialog';
 import {
   workspaceRoute,
@@ -73,6 +82,10 @@ import {
   sharedDatabaseRoute,
   sharedDatabaseMaskRoute,
 } from '@colanode/ui/routes/workspace/shared-database';
+import {
+  sharedPageMaskRoute,
+  sharedPageRoute,
+} from '@colanode/ui/routes/workspace/shared-page';
 const record = 'r'.repeat(26) + 'rc',
   otherRecord = 's'.repeat(26) + 'rc';
 const tree = () =>
@@ -85,14 +98,71 @@ const tree = () =>
       }),
       createRoute({
         getParentRoute: () => workspaceRoute,
+        path: '/search',
+        component: BodySearchDialog,
+      }),
+      createRoute({
+        getParentRoute: () => workspaceRoute,
         path: '/$nodeId',
         component: () => <p>Normal node</p>,
       }),
       sharedDatabaseRoute,
+      sharedPageRoute,
     ]),
-    workspaceMaskRoute.addChildren([sharedDatabaseMaskRoute]),
+    workspaceMaskRoute.addChildren([
+      sharedDatabaseMaskRoute,
+      sharedPageMaskRoute,
+    ]),
   ]);
 afterEach(() => vi.unstubAllGlobals());
+
+it('opens a folder-only content search result on the shared route for the active account', async () => {
+  state.type = 'web';
+  vi.stubGlobal('colanode', {
+    executeQuery: vi.fn(async () => ({
+      results: [
+        {
+          id: 'ordinary',
+          kind: 'page',
+          name: 'Normal match',
+          snippet: 'needle',
+        },
+        {
+          id: 'nested',
+          kind: 'page',
+          name: 'Folder match',
+          snippet: 'needle',
+          folderShareOnly: true,
+        },
+      ],
+      nextCursor: null,
+    })),
+  });
+  vi.stubGlobal('eventBus', { subscribe: vi.fn(), unsubscribe: vi.fn() });
+  const history = createMemoryHistory({
+    initialEntries: ['/workspace/current-user/search'],
+  });
+  const router = createRouter({ routeTree: tree(), history });
+  render(<RouterProvider router={router} />);
+  fireEvent.click(
+    await screen.findByRole('button', {
+      name: 'Search page and record contents',
+    })
+  );
+  fireEvent.change(screen.getByLabelText('Text to search for'), {
+    target: { value: 'needle' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Search' }));
+  expect(
+    await screen.findByRole('link', { name: /Normal match/ })
+  ).toHaveAttribute('href', '/workspace/current-user/ordinary');
+  fireEvent.click(await screen.findByRole('link', { name: /Folder match/ }));
+  expect(await screen.findByTestId('shared-page')).toHaveTextContent('nested');
+  expect(router.state.location.pathname).toBe(
+    '/workspace/current-user/shared/nested'
+  );
+});
+
 it.each(['web', 'desktop'])(
   'keeps the selected user in %s memory-router navigation, switches records and handles Back/close',
   async (type) => {

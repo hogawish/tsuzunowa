@@ -22,7 +22,7 @@ export const getSharedPageGrants = async (
   if (!pageIds.length) return [];
   const individual = await database
     .selectFrom('page_shares')
-    .select(['page_id', 'role'])
+    .select(['page_id', 'role', 'include_folder_descendants'])
     .where('viewer_id', '=', viewerId)
     .where('page_id', 'in', pageIds)
     .execute();

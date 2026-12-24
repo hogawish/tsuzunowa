@@ -3,9 +3,11 @@ import {
   FileStatus,
   hasNodeRole,
   richTextContentSchema,
+  TRANSFER_ORIGIN_KEY,
   type Node,
   type PageExportChild,
   type PageExportSnapshot,
+  type PageExportTransfer,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
@@ -54,6 +56,56 @@ export const canReadExportTree = async (
   return false;
 };
 
+const readTransfer = async (
+  workspaceId: string,
+  node: Node,
+  files: Node[],
+  bodyFiles: PageExportSnapshot['files']
+): Promise<PageExportTransfer> => {
+  const inBody = new Set(bodyFiles.map((file) => file.id));
+  const coverFileId = node.type === 'record' ? node.coverFileId : undefined;
+  const transfer: PageExportTransfer = {
+    createdAt: node.createdAt,
+    updatedAt: node.updatedAt ?? null,
+    files: files.flatMap((file) =>
+      file.type === 'file' &&
+      file.status === FileStatus.Ready &&
+      (node.type === 'folder' ||
+        inBody.has(file.id) ||
+        (file.id === coverFileId && file.subtype === 'image'))
+        ? [
+            {
+              id: file.id,
+              name: file.name,
+              subtype: file.subtype,
+              mimeType: file.mimeType,
+              size: file.size,
+            },
+          ]
+        : []
+    ),
+  };
+  const originId = node.metadata?.[TRANSFER_ORIGIN_KEY];
+  if (originId) transfer.originId = originId;
+  if ('avatar' in node && node.avatar) transfer.avatar = node.avatar;
+  if (coverFileId) transfer.coverFileId = coverFileId;
+  if (node.type === 'database') {
+    if (node.locked) transfer.locked = true;
+    const rows = await database
+      .selectFrom('nodes')
+      .selectAll()
+      .where('workspace_id', '=', workspaceId)
+      .where('parent_id', '=', node.id)
+      .where('type', '=', 'database_view')
+      .orderBy('id', 'asc')
+      .execute();
+    transfer.views = rows.flatMap(({ id, attributes }) =>
+      attributes.type === 'database_view' ? [{ ...attributes, id }] : []
+    );
+  }
+  return transfer;
+};
+
 export const readPageExport = async (
   workspaceId: string,
   userId: string,
@@ -98,6 +150,7 @@ export const readPageExport = async (
   ]);
   const parsed = richTextContentSchema.safeParse(document?.content);
   const content = parsed.success ? parsed.data : null;
+  const space = tree[0]?.type === 'space' ? tree[0] : null;
   const children: PageExportChild[] = [];
   for (const row of childRows) {
     const child = mapNode(row);
@@ -109,16 +162,18 @@ export const readPageExport = async (
     )
       continue;
     if (await canReadExportTree([...tree, child], userId)) {
+      const index = space?.children?.[child.id]?.index;
       children.push({
         id: child.id,
         name: child.name ?? 'Untitled',
         kind: child.type as PageExportChild['kind'],
+        ...(index && { index }),
       });
     }
   }
   const files: PageExportSnapshot['files'] = [];
-  for (const row of fileRows) {
-    const file = mapNode(row);
+  const fileNodes = fileRows.map(mapNode);
+  for (const file of fileNodes) {
     if (
       file.type === 'file' &&
       file.status === FileStatus.Ready &&
@@ -141,6 +196,9 @@ export const readPageExport = async (
     files,
     children,
     nextOffset: childRows.length === 200 ? offset + 200 : null,
+    ...(offset === 0 && {
+      transfer: await readTransfer(workspaceId, node, fileNodes, files),
+    }),
     ...(node.type === 'database' && {
       fields: node.fields,
       nameField: node.nameField?.name ?? 'Name',

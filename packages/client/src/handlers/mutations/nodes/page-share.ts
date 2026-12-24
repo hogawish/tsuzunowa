@@ -1,6 +1,9 @@
+import { HTTPError } from 'ky';
+
 import { WorkspaceMutationHandlerBase } from '@colanode/client/handlers/mutations/workspace-mutation-handler-base';
 import { parseApiError } from '@colanode/client/lib/ky';
 import { readExportWithBackoff } from '@colanode/client/lib/read-export';
+import { readRetryAfter } from '@colanode/client/lib/retry-after';
 import type { MutationHandler } from '@colanode/client/lib/types';
 import { MutationError, MutationErrorCode } from '@colanode/client/mutations';
 import type {
@@ -12,7 +15,10 @@ import type {
   SharedDatabase,
   SharedPage,
 } from '@colanode/client/mutations/nodes/page-share';
-import type { PageExportSnapshot } from '@colanode/core';
+import type {
+  PageExportSnapshot,
+  PageShareFolderPreview,
+} from '@colanode/core';
 
 export class PageShareMutationHandler
   extends WorkspaceMutationHandlerBase
@@ -40,6 +46,16 @@ export class PageShareMutationHandler
       }
       const path = `${base}/${encodeURIComponent(input.pageId)}`;
       switch (input.action) {
+        case 'preview-folder-descendants':
+          return {
+            action: input.action,
+            preview: await client
+              .post(`${path}/folder-descendants/preview`, {
+                json: { subject: input.subject },
+                retry: 0,
+              })
+              .json<PageShareFolderPreview>(),
+          };
         case 'transfer-notion':
           return {
             action: 'transfer-notion',
@@ -57,18 +73,21 @@ export class PageShareMutationHandler
                 error?: string;
               }>(),
           };
-        case 'read-export':
+        case 'read-export': {
+          const read = () =>
+            client
+              .get(`${path}/export`, {
+                searchParams: { offset: input.offset ?? 0 },
+                retry: 0,
+              })
+              .json<PageExportSnapshot>();
           return {
             action: 'read-export',
-            snapshot: await readExportWithBackoff(() =>
-              client
-                .get(`${path}/export`, {
-                  searchParams: { offset: input.offset ?? 0 },
-                  retry: 0,
-                })
-                .json<PageExportSnapshot>()
-            ),
+            snapshot: await (input.reportLimit
+              ? read()
+              : readExportWithBackoff(read)),
           };
+        }
         case 'read':
           return {
             action: 'read',
@@ -105,6 +124,8 @@ export class PageShareMutationHandler
               viewerId: input.viewerId,
               enabled: input.enabled,
               role: input.role,
+              includeFolderDescendants: input.includeFolderDescendants,
+              previewToken: input.previewToken,
             },
           });
           return { action: 'set' };
@@ -131,6 +152,17 @@ export class PageShareMutationHandler
         }
       }
     } catch (error) {
+      if (
+        input.action === 'read-export' &&
+        input.reportLimit &&
+        error instanceof HTTPError &&
+        error.response.status === 429
+      )
+        throw new MutationError(
+          MutationErrorCode.TooManyRequests,
+          'The server takes no more requests for now.',
+          readRetryAfter(error.response.headers)
+        );
       const apiError = await parseApiError(error);
       throw new MutationError(MutationErrorCode.ApiError, apiError.message);
     }

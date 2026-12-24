@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import type { LocalRecordNode } from '@colanode/client/types';
 import { extractNodeRole, hasNodeRole } from '@colanode/core';
 import { TableChosenRowsAction } from '@colanode/ui/components/databases/tables/table-chosen-rows-action';
+import { TsuzunowaExport } from '@colanode/ui/components/pages/tsuzunowa-export';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Dialog,
@@ -39,6 +40,7 @@ export const TableBulkActions = ({
   const [clear, setClear] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [showExport, setShowExport] = useState(false);
   useEffect(() => {
     if (request) {
       setError('');
@@ -166,6 +168,14 @@ export const TableBulkActions = ({
         />
         <Button
           size="sm"
+          variant="outline"
+          disabled={busy}
+          onClick={() => setShowExport(true)}
+        >
+          Export selected
+        </Button>
+        <Button
+          size="sm"
           variant="ghost"
           disabled={busy}
           onClick={() => clearSelection()}
@@ -173,6 +183,28 @@ export const TableBulkActions = ({
           Clear selection
         </Button>
       </div>
+      <Dialog
+        open={showExport}
+        onOpenChange={(open) => {
+          if (!busy) setShowExport(open);
+        }}
+      >
+        <DialogContent className="max-h-[90vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle>Export selected rows</DialogTitle>
+            <DialogDescription>
+              {records.length} selected in {database.name || 'Untitled'}
+            </DialogDescription>
+          </DialogHeader>
+          <TsuzunowaExport
+            nodeId={database.id}
+            rows={records.map((record) => record.id)}
+            title={`${database.name || 'Untitled'} (${records.length} rows)`}
+            disabled={busy}
+            onBusy={setBusy}
+          />
+        </DialogContent>
+      </Dialog>
       <Dialog
         open={dialog !== null}
         onOpenChange={(open) => {

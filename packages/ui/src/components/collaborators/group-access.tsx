@@ -1,11 +1,19 @@
+// Modified in the Tsuzunowa fork.
 import { useState } from 'react';
 
 import type { GroupAction, GroupRole } from '@colanode/core';
+import { FolderPageAccess } from '@colanode/ui/components/pages/folder-page-access';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useQuery } from '@colanode/ui/hooks/use-query';
 
-export const GroupAccess = ({ targetId }: { targetId: string }) => {
+export const GroupAccess = ({
+  targetId,
+  page = false,
+}: {
+  targetId: string;
+  page?: boolean;
+}) => {
   const workspace = useWorkspace();
   const query = useQuery(
     { type: 'group.target', userId: workspace.userId, targetId },
@@ -30,8 +38,9 @@ export const GroupAccess = ({ targetId }: { targetId: string }) => {
         ...action,
       });
       if (!result.success) throw Error(result.error.message);
-      await query.refetch();
-      if (action.action === 'grant.set') setGroupId('');
+      await query.refetch({ throwOnError: true });
+      if (action.action === 'grant.set' && action.groupId === groupId)
+        setGroupId('');
     } catch (error) {
       setError(
         error instanceof Error
@@ -56,47 +65,70 @@ export const GroupAccess = ({ targetId }: { targetId: string }) => {
           {error || 'Could not load group access.'}
         </p>
       )}
-      {query.data && (
+      {query.data && !query.isError && (
         <>
           <ul className="space-y-2">
             {query.data.grants.map((grant) => (
-              <li
-                className="flex items-center gap-2 text-sm"
-                key={grant.groupId}
-              >
-                <span className="min-w-0 flex-1 truncate">{grant.name}</span>
-                <select
-                  aria-label={`Access for ${grant.name}`}
-                  value={grant.role}
-                  disabled={busy}
-                  onChange={(event) =>
-                    void apply({
-                      action: 'grant.set',
+              <li key={grant.groupId}>
+                <div className="flex items-center gap-2 text-sm">
+                  <span className="min-w-0 flex-1 truncate">{grant.name}</span>
+                  <select
+                    aria-label={`Access for ${grant.name}`}
+                    value={grant.role}
+                    disabled={busy}
+                    onChange={(event) =>
+                      void apply({
+                        action: 'grant.set',
+                        targetId,
+                        groupId: grant.groupId,
+                        role: event.target.value as GroupRole,
+                      })
+                    }
+                    className="rounded border bg-background p-1"
+                  >
+                    <option value="viewer">Can view</option>
+                    <option value="editor">Can edit</option>
+                  </select>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busy}
+                    aria-label={`Remove access for group ${grant.name}`}
+                    onClick={() =>
+                      void apply({
+                        action: 'grant.remove',
+                        targetId,
+                        groupId: grant.groupId,
+                      })
+                    }
+                  >
+                    Remove
+                  </Button>
+                </div>
+                {page && (
+                  <FolderPageAccess
+                    key={JSON.stringify([
+                      workspace.userId,
                       targetId,
-                      groupId: grant.groupId,
-                      role: event.target.value as GroupRole,
-                    })
-                  }
-                  className="rounded border bg-background p-1"
-                >
-                  <option value="viewer">Can view</option>
-                  <option value="editor">Can edit</option>
-                </select>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  disabled={busy}
-                  aria-label={`Remove access for group ${grant.name}`}
-                  onClick={() =>
-                    void apply({
-                      action: 'grant.remove',
-                      targetId,
-                      groupId: grant.groupId,
-                    })
-                  }
-                >
-                  Remove
-                </Button>
+                      grant.role,
+                      grant.includeFolderDescendants,
+                    ])}
+                    pageId={targetId}
+                    subject={{ kind: 'group', groupId: grant.groupId }}
+                    name={grant.name}
+                    enabled={grant.includeFolderDescendants === true}
+                    disabled={busy || query.isError || query.isFetching}
+                    save={(includeFolderDescendants, previewToken) =>
+                      apply({
+                        action: 'grant.set',
+                        targetId,
+                        groupId: grant.groupId,
+                        includeFolderDescendants,
+                        ...(previewToken ? { previewToken } : {}),
+                      })
+                    }
+                  />
+                )}
               </li>
             ))}
           </ul>
@@ -113,7 +145,7 @@ export const GroupAccess = ({ targetId }: { targetId: string }) => {
               value={groupId}
               disabled={busy}
               onChange={(event) => setGroupId(event.target.value)}
-              className="min-w-0 flex-1 rounded border bg-background p-2 text-sm"
+              className="min-w-0 flex-1 basis-36 rounded border bg-background p-2 text-sm"
             >
               <option value="">Choose a group</option>
               {availableGroups.map((group) => (

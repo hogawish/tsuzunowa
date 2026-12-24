@@ -48,7 +48,7 @@ export const RecordName = () => {
         const newValue = event.target.value;
         mutate(newValue);
       }}
-      className="font-heading border-b border-none pl-1 md:text-4xl text-2xl font-bold shadow-none focus-visible:ring-0"
+      className="h-auto font-heading border-b border-none pl-1 md:text-4xl text-2xl leading-normal font-bold shadow-none focus-visible:ring-0"
       placeholder="Unnamed"
     />
   );
