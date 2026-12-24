@@ -35,6 +35,7 @@ export type PageClipboardOptions = {
 
 type PastedPage = {
   sourceId: string;
+  originalParentId?: string;
   name: string;
   /** The id of the block that is pasted. */
   id: string;
@@ -44,6 +45,7 @@ type PastedPage = {
 // A second paste waits for the first, so leaning on the keys or pasting in
 // two editors at once does not pile up copies.
 let pasting = false;
+let selectedEditor: EditorView | undefined;
 
 const isPage = (node: ProseMirrorNode) =>
   node.type.name === 'page' && typeof node.attrs.id === 'string';
@@ -96,6 +98,7 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
           : 'copy';
       const page: PastedPage = {
         sourceId: node.id,
+        originalParentId: node.originalParentId,
         name: node.name,
         id: action === 'copy' ? generateId(IdType.Page) : node.id,
         action,
@@ -120,6 +123,8 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
           id,
           type: 'page',
           name: node?.type === 'page' ? node.name : '',
+          originalParentId:
+            cut && node?.type === 'page' ? node.parentId : undefined,
           linked: node?.type === 'page' && node.parentId !== documentId,
         });
       });
@@ -210,14 +215,15 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
       id: string,
       change: 'remove' | { id: string }
     ) => {
-      if (view.isDestroyed) return;
+      if (view.isDestroyed || !view.editable) return;
       const pos = findNodePosById(view.state.doc, id);
       const node = pos == null ? null : view.state.doc.nodeAt(pos);
-      if (pos == null || !node) return;
+      if (pos == null || !node || !isPage(node)) return;
       view.dispatch(
-        change === 'remove'
+        (change === 'remove'
           ? view.state.tr.delete(pos, pos + node.nodeSize)
           : view.state.tr.setNodeAttribute(pos, 'id', change.id)
+        ).setMeta('addToHistory', false)
       );
     };
 
@@ -247,7 +253,15 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
             );
           }
         }
-        for (const page of moves) await finishMove(page);
+        for (const page of moves) {
+          if (
+            view.isDestroyed ||
+            !view.editable ||
+            findNodePosById(view.state.doc, page.id) == null
+          )
+            continue;
+          await finishMove(page);
+        }
       } finally {
         pasting = false;
       }
@@ -273,6 +287,12 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
     const finishMove = async (page: PastedPage) => {
       const node = getNode(page.sourceId);
       if (node?.type !== 'page' || node.parentId === documentId) return;
+      if (!page.originalParentId || node.parentId !== page.originalParentId) {
+        toast.warning(
+          'The original location changed. A link was pasted instead.'
+        );
+        return;
+      }
       try {
         await moveNode(userId, node.id, node.parentId, documentId);
       } catch (error) {
@@ -337,6 +357,7 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
           // The handle beside a block selects it but keeps the focus, so the
           // keys arrive outside the editor.
           const fromHandle = (event: Event) =>
+            selectedEditor === view &&
             !event.defaultPrevented &&
             event.target instanceof Element &&
             !view.dom.contains(event.target) &&
@@ -366,7 +387,17 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
           document.addEventListener('cut', cut);
           document.addEventListener('paste', paste);
           return {
+            update: (current, previous) => {
+              if (current.state.selection === previous.selection) return;
+              if (
+                current.state.selection instanceof NodeSelection &&
+                isPage(current.state.selection.node)
+              )
+                selectedEditor = current;
+              else if (selectedEditor === current) selectedEditor = undefined;
+            },
             destroy: () => {
+              if (selectedEditor === view) selectedEditor = undefined;
               document.removeEventListener('keydown', keydown, true);
               document.removeEventListener('copy', copy);
               document.removeEventListener('cut', cut);

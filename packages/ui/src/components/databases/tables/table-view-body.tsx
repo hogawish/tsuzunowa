@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 

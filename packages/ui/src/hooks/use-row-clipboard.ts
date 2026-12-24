@@ -51,22 +51,6 @@ export const useRowClipboard = (
     });
   };
 
-  const undo = async (recordIds: string[]) => {
-    let failed = 0;
-    for (const nodeId of recordIds) {
-      const result = await window.colanode
-        .executeMutation({
-          type: 'node.delete',
-          userId: workspace.userId,
-          nodeId,
-        })
-        .catch(() => null);
-      if (!result?.success) failed++;
-    }
-    if (failed > 0) toast.error(`${failed} row(s) could not be removed.`);
-    else toast.success('Removed the pasted rows');
-  };
-
   const paste = async (clipboard: NodeClipboard) => {
     const rows = clipboard.nodes;
     pasting = true;
@@ -102,10 +86,8 @@ export const useRowClipboard = (
       id: toastId,
       description: notes.length > 0 ? notes.join(' ') : undefined,
       duration: 15_000,
-      action:
-        created.length > 0
-          ? { label: 'Undo', onClick: () => void undo(created) }
-          : undefined,
+      // These rows may already have edits from another member. Deletion
+      // remains an explicit table action until it can check the revision.
     };
     if (created.length === 0) toast.error('Could not duplicate', options);
     else if (failures.length > 0)

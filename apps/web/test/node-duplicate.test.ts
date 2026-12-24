@@ -942,7 +942,12 @@ it('checks the place a paste names', async () => {
     readOnly
   );
   const page = await addPage(env);
-  const locked = await addPage(env, { parentId: readOnly });
+  const locked = generateId(IdType.Page);
+  await env.insert(
+    locked,
+    { type: 'page', name: 'Locked', parentId: readOnly },
+    readOnly
+  );
   await env.insert(DATABASE, {
     type: 'database',
     name: 'Shots',

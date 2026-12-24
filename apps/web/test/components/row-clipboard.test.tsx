@@ -112,7 +112,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-it('copies every selected row into the same table, and can undo it', async () => {
+it('copies every selected row into the same table without offering an unconditional delete', async () => {
   const view = render(element('shots', { selected: rows }));
   const checkbox = view.getByLabelText('Select in shots');
   fireEvent.pointerDown(checkbox);
@@ -144,15 +144,8 @@ it('copies every selected row into the same table, and can undo it', async () =>
     }))
   );
 
-  const created = inputs().map((input) => input.duplicateId);
-  mocks.toast.success.mock.calls.at(-1)![1].action.onClick();
-  await waitFor(() =>
-    expect(
-      inputs()
-        .filter((input) => input.type === 'node.delete')
-        .map((input) => input.nodeId)
-    ).toEqual(created)
-  );
+  expect(mocks.toast.success.mock.calls.at(-1)![1].action).toBeUndefined();
+  expect(inputs().some((i) => i.type === 'node.delete')).toBe(false);
 });
 
 it('pastes into the table that was clicked last and names what did not fit', async () => {

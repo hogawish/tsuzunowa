@@ -16,6 +16,7 @@ const clipboardSchema = z.object({
         name: z.string(),
         /** The block only pointed at a page that lives somewhere else. */
         linked: z.boolean().optional(),
+        originalParentId: z.string().optional(),
       })
     )
     .min(1),

@@ -351,3 +351,30 @@ it('works from the block handle, where the focus is outside the editor', async (
   await idle();
   expect(calls('node.duplicate')).toHaveLength(1);
 });
+
+it('does not move a page that changed parents after cut', async () => {
+  const editor = create([page('apg'), p('one', 'Text')]);
+  const target = create([p('x', '')], { documentId: 'otherpg' });
+  const clipboard = new TestClipboard();
+  select(editor, 'apg');
+  fireClipboard(editor.view.dom, 'cut', clipboard);
+  const original = pages.apg!.parentId;
+  try {
+    pages.apg!.parentId = 'changedpg';
+    fireClipboard(target.view.dom, 'paste', clipboard);
+    await idle();
+    expect(mocks.execute).not.toHaveBeenCalled();
+    expect(outline(target)).toContain('apg');
+  } finally {
+    pages.apg!.parentId = original;
+  }
+});
+it('only cuts from the last editor selected by handle', () => {
+  const first = create([p('start', 'Start'), page('apg')]);
+  const second = create([p('another', 'Another'), page('bpg')]);
+  select(first, 'apg');
+  select(second, 'bpg');
+  fireClipboard(document.body, 'cut', new TestClipboard());
+  expect(outline(first)).toContain('apg');
+  expect(outline(second)).not.toContain('bpg');
+});

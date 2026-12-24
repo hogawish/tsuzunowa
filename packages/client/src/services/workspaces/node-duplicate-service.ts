@@ -263,7 +263,7 @@ export class NodeDuplicateService {
         nodeId,
         assembled.databases
       );
-      await this.write(assembled,items,tree);
+      await this.write(assembled, items, tree);
       return {
         nodeId: duplicateId,
         missingFiles: assembled.missingFiles,
@@ -398,7 +398,11 @@ export class NodeDuplicateService {
     }
   }
 
-  private async write(copy: Assembled, items:Item[],tree:LocalNode[]): Promise<void> {
+  private async write(
+    copy: Assembled,
+    items: Item[],
+    tree: LocalNode[]
+  ): Promise<void> {
     const { database, nodes, documents, files, mutations } = this.workspace;
     // Parents are sent before what they hold: the server refuses the rest.
     const mutationIds = orderedIds(
@@ -406,7 +410,13 @@ export class NodeDuplicateService {
       copy.nodes.length + copy.bodies.length
     );
     const created = await database.transaction().execute(async (trx) => {
- await verifyCopy(this.workspace,trx,tree,[...items.map(i=>i.source),...copy.files.map(f=>f.source)],copy.nodes[0]!);
+      await verifyCopy(
+        this.workspace,
+        trx,
+        tree,
+        [...items.map((i) => i.source), ...copy.files.map((f) => f.source)],
+        copy.nodes[0]!
+      );
       const createdNodes = [];
       for (const [index, node] of copy.nodes.entries())
         createdNodes.push(await nodes.writeNode(trx, node, mutationIds[index]));
