@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { MutationHandler } from '@colanode/client/lib';
 import { MutationMap } from '@colanode/client/mutations';
 import { AppService } from '@colanode/client/services';
@@ -42,6 +43,7 @@ import { NodeCollaboratorDeleteMutationHandler } from './nodes/node-collaborator
 import { NodeCollaboratorUpdateMutationHandler } from './nodes/node-collaborator-update';
 import { NodeCreateMutationHandler } from './nodes/node-create';
 import { NodeDeleteMutationHandler } from './nodes/node-delete';
+import { NodeDuplicateMutationHandler } from './nodes/node-duplicate';
 import { NodeInteractionOpenedMutationHandler } from './nodes/node-interaction-opened';
 import { NodeInteractionSeenMutationHandler } from './nodes/node-interaction-seen';
 import { NodeMoveMutationHandler } from './nodes/node-move';
@@ -83,6 +85,7 @@ export const buildMutationHandlerMap = (
     'google.login': new GoogleLoginMutationHandler(app),
     'node.delete': new NodeDeleteMutationHandler(app),
     'node.create': new NodeCreateMutationHandler(app),
+    'node.duplicate': new NodeDuplicateMutationHandler(app),
     'node.update': new NodeUpdateMutationHandler(app),
     'node.move': new NodeMoveMutationHandler(app),
     'content.review': new ContentReviewMutationHandler(app),

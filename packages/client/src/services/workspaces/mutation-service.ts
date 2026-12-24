@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { sql } from 'kysely';
 
 import { eventBus } from '@colanode/client/lib/event-bus';
@@ -14,6 +15,9 @@ import {
 
 const READ_SIZE = 500;
 const BATCH_SIZE = 50;
+// The server refuses a request over 10 MiB. A refused batch is sent again as
+// it is, so one that is too large would hold up everything queued behind it.
+const BATCH_BYTES = 8 * 1024 * 1024;
 
 type MutationBatchResult = 'more' | 'complete' | 'retry';
 
@@ -99,15 +103,22 @@ export class MutationService {
       `Sending ${pendingMutations.length} local pending mutations for user ${this.workspace.userId}`
     );
 
-    const totalBatches = Math.ceil(validMutations.length / BATCH_SIZE);
     let currentBatch = 1;
 
     try {
       while (validMutations.length > 0) {
-        const batch = validMutations.splice(0, BATCH_SIZE);
+        let count = 0;
+        let bytes = 0;
+        while (count < Math.min(BATCH_SIZE, validMutations.length)) {
+          const { data } = validMutations[count]!;
+          bytes += 'data' in data ? data.data.length : 0;
+          if (count > 0 && bytes > BATCH_BYTES) break;
+          count++;
+        }
+        const batch = validMutations.splice(0, count);
 
         debug(
-          `Sending batch ${currentBatch++} of ${totalBatches} mutations for user ${this.workspace.userId}`
+          `Sending batch ${currentBatch++} of ${batch.length} mutations for user ${this.workspace.userId}`
         );
 
         const body: SyncMutationsInput = {

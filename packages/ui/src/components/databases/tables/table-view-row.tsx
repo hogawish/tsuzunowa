@@ -1,4 +1,6 @@
+// Modified in the Tsuzunowa fork.
 import { useRef } from 'react';
+import { toast } from 'sonner';
 
 import { LocalRecordNode } from '@colanode/client/types';
 import { extractNodeRole } from '@colanode/core';
@@ -17,6 +19,7 @@ import {
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useDuplicateNode } from '@colanode/ui/hooks/use-duplicate-node';
 
 interface TableViewRowProps {
   index: number;
@@ -43,6 +46,20 @@ export const TableViewRow = ({
     database.role;
   const selection = useTableSelection();
   const row = useRef<HTMLDivElement>(null);
+  const duplicate = useDuplicateNode();
+  const canDuplicate = database.canCreateRecord && !record.publicationId;
+
+  // A view that shows chosen rows only would leave the new row out.
+  const showInView = (recordId: string) => {
+    if (!view.recordIds) return;
+    const transaction = workspace.collections.nodes.update(view.id, (draft) => {
+      if (draft.type === 'database_view' && draft.recordIds)
+        draft.recordIds = [...draft.recordIds, recordId];
+    });
+    void transaction.isPersisted.promise.catch(() => {
+      toast.error('Could not add the new record to the chosen rows.');
+    });
+  };
 
   return (
     <RecordProvider record={record} role={role}>
@@ -102,6 +119,12 @@ export const TableViewRow = ({
             >
               Edit{' '}
               {selection.selected.has(record.id) ? 'selected rows' : 'this row'}
+            </ContextMenuItem>
+            <ContextMenuItem
+              disabled={!canDuplicate}
+              onSelect={() => void duplicate(record, showInView)}
+            >
+              Duplicate this row
             </ContextMenuItem>
             <ContextMenuItem
               onSelect={() => selection.openAction(record, 'delete')}
