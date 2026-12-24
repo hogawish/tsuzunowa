@@ -36,6 +36,7 @@ import {
   type DateSuggestion,
   findDateSuggestions,
 } from '@colanode/ui/lib/date-suggestions';
+import { isInputMethodKey } from '@colanode/ui/lib/ime';
 import { updateScrollView } from '@colanode/ui/lib/utils';
 
 export type AtMenuInsert =
@@ -126,8 +127,7 @@ const CommandList = ({
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      // The Enter that confirms an input method is not a choice.
-      if (e.isComposing || items.length === 0) {
+      if (isInputMethodKey(e) || items.length === 0) {
         return false;
       }
 
@@ -245,8 +245,11 @@ export const createAtMenuRenderer =
           props,
         });
       },
+      // A key for an input method chooses nothing, but is held back as well:
+      // the editor would take the Enter for a line break.
       onKeyDown: ({ event }: SuggestionKeyDownProps) =>
-        isOpen && !event.isComposing && navigationKeys.includes(event.key),
+        navigationKeys.includes(event.key) &&
+        (isOpen || isInputMethodKey(event)),
       onExit: () => {
         component?.destroy();
         isOpen = false;

@@ -30,6 +30,7 @@ import {
   HardBreakNode,
 } from '@colanode/ui/editor/extensions';
 import { ToolbarMenu } from '@colanode/ui/editor/menus';
+import { isInputMethodKey } from '@colanode/ui/lib/ime';
 
 interface MessageEditorProps {
   userId: string;
@@ -93,7 +94,11 @@ export const MessageEditor = forwardRef<
             'prose-lg prose-stone dark:prose-invert prose-headings:font-title font-default focus:outline-none max-w-full',
         },
         handleKeyDown: (_, event) => {
-          return isHotkey('enter', event);
+          // The Enter that confirms an input method is no line break either.
+          return (
+            isHotkey('enter', event) ||
+            (event.key === 'Enter' && isInputMethodKey(event))
+          );
         },
       },
       content: {
@@ -152,6 +157,10 @@ export const MessageEditor = forwardRef<
         editor={editor}
         onKeyDown={(event) => {
           if (editor == null) {
+            return false;
+          }
+
+          if (isInputMethodKey(event.nativeEvent)) {
             return false;
           }
 

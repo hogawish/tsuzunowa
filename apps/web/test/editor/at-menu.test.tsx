@@ -358,3 +358,42 @@ describe('the @ menu of a message', () => {
     expect(editor.storage.mention.isOpen).toBe(true);
   });
 });
+
+// Safari ends the composition first and sends the Enter that confirmed it
+// afterwards, no longer marked as composing but still with the key code 229.
+describe.each([
+  ['a page body', () => mountBody()],
+  ['a message', () => mountChat()],
+])('the Enter that confirms an input method in %s', (_, mountEditor) => {
+  describe.each([
+    ['plain', '\u0040'],
+    ['full-width', wideSign],
+  ])('after a %s sign', (_, sign) => {
+    const typed = `締切は${sign}今日`;
+
+    it.each([
+      ['after the composition ended', { isComposing: false }],
+      ['while composing', { isComposing: true }],
+    ])('chooses nothing %s, and the next Enter once', async (_, init) => {
+      mountEditor();
+      await type(typed);
+      const before = editor.getJSON();
+      await press('Enter', { keyCode: 229, which: 229, ...init });
+      expect(editor.getJSON()).toEqual(before);
+      expect(names()).toContain('Today');
+
+      await press('Enter', { keyCode: 13, which: 13 });
+      expect(editor.getText()).toBe(`締切は${today}`);
+      expect(editor.state.doc.childCount).toBe(1);
+      expect(names()).toEqual([]);
+    });
+  });
+
+  it('changes nothing when no entry matches', async () => {
+    mountEditor();
+    await type(`${wideSign}該当なし`);
+    const before = editor.getJSON();
+    await press('Enter', { keyCode: 229, which: 229 });
+    expect(editor.getJSON()).toEqual(before);
+  });
+});
