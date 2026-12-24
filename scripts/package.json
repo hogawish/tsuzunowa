@@ -10,6 +10,7 @@
     "generate:icons": "tsx src/icons/index.ts",
     "seed": "tsx src/seed/index.ts",
     "seed:studio": "tsx src/seed/index.ts studio",
+    "seed:studio:en": "tsx src/seed/index.ts studio-en",
     "test:seed": "tsx --test \"src/seed/**/*.test.ts\"",
     "notion:bulk": "tsx notion-bulk/cli.ts",
     "test:notion-bulk": "tsx --test \"notion-bulk/*.test.ts\"",

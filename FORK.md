@@ -106,7 +106,7 @@ docker compose -p colanode-fork-preview -f hosting/docker/fork-preview.yaml down
   icon and outlined E2 wordmark. See [branding scope and validation](docs/branding.md).
 
 - Add `npm run seed:studio`, a second seed that fills a workspace with a small
-  made-up CG studio for demos. The existing random seed is unchanged. See
+  made-up CG studio for demos, and `npm run seed:studio:en` for one in English. The existing random seed is unchanged. See
   [the seed notes](scripts/src/seed/README.md).
 
 - Derive record activity from the later of node-attribute and body-document
