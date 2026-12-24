@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
-import type { User } from '@colanode/client/types';
+import type { LocalDatabaseNode, User } from '@colanode/client/types';
 import { TsuzunowaNotes } from '@colanode/ui/components/pages/tsuzunowa-notes';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
@@ -13,6 +13,7 @@ import {
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
   applyTransfer,
+  ColumnsChangedError,
   type ImportFailure,
   type ImportResult,
 } from '@colanode/ui/lib/transfer/apply';
@@ -22,6 +23,7 @@ import {
   transferLimits,
 } from '@colanode/ui/lib/transfer/format';
 import {
+  countMissingColumns,
   countTransfer,
   describeCounts,
   summarizeNotes,
@@ -72,14 +74,21 @@ const saveReport = (result: ImportResult) => {
 
 export const TsuzunowaImportDialog = ({
   parentId,
+  database,
   onClose,
 }: {
   parentId: string;
+  /** The database it was opened from, which can take the rows of the file. */
+  database?: LocalDatabaseNode;
   onClose: () => void;
 }) => {
   const { userId, accountId, workspaceId } = useWorkspace();
   const [opened, setOpened] = useState<Opened | null>(null);
   const [people, setPeople] = useState<Map<string, string | null>>(new Map());
+  const [addRows, setAddRows] = useState(true);
+  const [addOptions, setAddOptions] = useState(false);
+  const [columns, setColumns] = useState<Map<string, string>>(new Map());
+  const [fields, setFields] = useState(database?.fields);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [root, setRoot] = useState<string | null>(null);
@@ -88,20 +97,58 @@ export const TsuzunowaImportDialog = ({
   useEffect(() => () => running.current?.abort(), []);
   const busy = status !== null;
   const started = root !== null || result !== null;
+  // The preview follows the columns until the import starts. After that the
+  // import itself changes them, by adding options.
+  const latestFields = JSON.stringify(database?.fields);
+  useEffect(() => {
+    if (!running.current && !started) setFields(database?.fields);
+  }, [latestFields]);
 
-  const plan = useMemo(
-    () =>
-      opened &&
-      planTransfer(opened.archive.manifest, {
-        parentId,
-        workspaceId,
-        people,
-        existing: opened.existing,
+  const holdsDatabase = opened?.archive.manifest.nodes[0]!.kind === 'database';
+  const into = holdsDatabase && addRows ? database : undefined;
+  const makePlan = (addMissing: boolean) =>
+    opened &&
+    planTransfer(opened.archive.manifest, {
+      parentId,
+      workspaceId,
+      people,
+      existing: opened.existing,
+      ...(into && {
+        into: {
+          id: into.id,
+          fields: fields ?? into.fields,
+          addOptions: addMissing,
+          columns,
+        },
       }),
-    [opened, parentId, workspaceId, people]
+    });
+  const plan = useMemo(
+    () => makePlan(addOptions),
+    [
+      opened,
+      parentId,
+      workspaceId,
+      people,
+      into?.id,
+      addOptions,
+      fields,
+      columns,
+    ]
+  );
+  const missingOptions = useMemo(
+    () =>
+      Object.values(makePlan(true)?.into?.options ?? {})
+        .flat()
+        .map((option) => option.name),
+    [opened, into?.id, fields, columns]
   );
   // Choosing a person changes no body, so these are worked out once a file.
-  const bodyNotes = useMemo(() => (plan ? previewBodies(plan) : []), [opened]);
+  const bodyNotes = useMemo(
+    () => (plan ? previewBodies(plan) : []),
+    [opened, into?.id]
+  );
+  const ambiguous = plan?.into?.ambiguous ?? [];
+  const missingColumns = countMissingColumns(plan?.notes ?? []);
   const notes = useMemo(
     () => summarizeNotes([...(plan?.notes ?? []), ...bodyNotes]),
     [plan, bodyNotes]
@@ -109,6 +156,7 @@ export const TsuzunowaImportDialog = ({
 
   const open = async (file: File | undefined) => {
     setOpened(null);
+    setColumns(new Map());
     setError(null);
     if (!file) return;
     setStatus('Checking the file…');
@@ -159,6 +207,7 @@ export const TsuzunowaImportDialog = ({
         })
       );
     } catch (cause) {
+      if (cause instanceof ColumnsChangedError) setFields(cause.fields);
       setError(cause instanceof Error ? cause.message : 'Import failed.');
     } finally {
       running.current = null;
@@ -187,10 +236,10 @@ export const TsuzunowaImportDialog = ({
         <DialogHeader>
           <DialogTitle>Import from Tsuzunowa</DialogTitle>
           <DialogDescription>
-            Choose a file made with Export page → Tsuzunowa file. It is created
-            here as new pages; nothing that exists is changed. You become the
-            author of everything in it, and roles, sharing, comments and history
-            do not come along.
+            Choose a Tsuzunowa file, made with Export page or from the selected
+            rows of a table. Everything in it is created anew; no page or row
+            that exists is changed. You become the author of everything in it,
+            and roles, sharing, comments and history do not come along.
           </DialogDescription>
         </DialogHeader>
         <input
@@ -211,6 +260,146 @@ export const TsuzunowaImportDialog = ({
               {counts.fileBytes > 0 &&
                 ` (${formatMegabytes(counts.fileBytes)})`}
             </p>
+            {!started && holdsDatabase && database && (
+              <fieldset className="space-y-1">
+                <legend className="font-medium">Where the rows go</legend>
+                <label className="flex items-start gap-2">
+                  <input
+                    type="radio"
+                    name="destination"
+                    className="mt-1"
+                    checked={addRows}
+                    disabled={busy}
+                    onChange={() => setAddRows(true)}
+                  />
+                  Add them to {database.name || 'Untitled'}
+                </label>
+                <label className="flex items-start gap-2">
+                  <input
+                    type="radio"
+                    name="destination"
+                    className="mt-1"
+                    checked={!addRows}
+                    disabled={busy}
+                    onChange={() => setAddRows(false)}
+                  />
+                  Create a new database next to it
+                </label>
+              </fieldset>
+            )}
+            {!started && holdsDatabase && !database && (
+              <p className="text-muted-foreground">
+                A new database is created here. To add the rows to one you
+                already have, choose Import from Tsuzunowa in the settings of
+                that database.
+              </p>
+            )}
+            {!started && into && (
+              <div className="space-y-1">
+                <p className="text-muted-foreground">
+                  A column is filled when it has the same name and type. Columns
+                  and views stay as they are. Importing the same file twice adds
+                  the rows twice.
+                </p>
+                {missingColumns.length > 0 && (
+                  <div>
+                    <p className="font-medium">
+                      Columns without a match ({missingColumns.length})
+                    </p>
+                    <ul className="max-h-32 list-disc overflow-auto pl-5 text-muted-foreground">
+                      {missingColumns.map(({ name, rows }) => (
+                        <li key={name}>
+                          {name}: {rows.toLocaleString('en')}{' '}
+                          {rows === 1 ? 'value' : 'values'} left out
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {ambiguous.length > 0 && (
+                  <fieldset className="space-y-1">
+                    <legend className="font-medium">
+                      Columns whose name is there more than once (
+                      {ambiguous.length})
+                    </legend>
+                    <p className="text-muted-foreground">
+                      Choose where each one goes. Columns are counted after the
+                      name, in the order of the database. If you cannot tell
+                      them apart, rename one in the database first.
+                    </p>
+                    <div className="max-h-48 space-y-1 overflow-auto">
+                      {ambiguous.map((column) => (
+                        <label
+                          key={column.id}
+                          className="flex items-center justify-between gap-2"
+                        >
+                          <span className="min-w-0">
+                            {column.name} (column {column.position} of the file)
+                            <span className="block truncate text-muted-foreground">
+                              {column.rows.toLocaleString('en')}{' '}
+                              {column.rows === 1 ? 'value' : 'values'}
+                              {column.example &&
+                                `, such as “${column.example}”`}
+                            </span>
+                          </span>
+                          <select
+                            className="h-8 w-1/2 shrink-0 rounded border bg-background px-2"
+                            aria-label={`Column for ${column.name}, column ${column.position} of the file`}
+                            disabled={busy}
+                            value={column.chosen ?? ''}
+                            onChange={(event) => {
+                              const next = new Map(columns);
+                              if (event.target.value)
+                                next.set(column.id, event.target.value);
+                              else next.delete(column.id);
+                              setColumns(next);
+                            }}
+                          >
+                            <option value="">Leave out</option>
+                            {column.candidates.map((candidate) => (
+                              <option
+                                key={candidate.id}
+                                value={candidate.id}
+                                disabled={ambiguous.some(
+                                  (other) =>
+                                    other !== column &&
+                                    other.chosen === candidate.id
+                                )}
+                              >
+                                {candidate.name} (column {candidate.position})
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                )}
+                {missingOptions.length > 0 &&
+                  (into.locked ? (
+                    <p className="text-muted-foreground">
+                      The database is locked, so these options are not added:{' '}
+                      {missingOptions.join(', ')}
+                    </p>
+                  ) : (
+                    <label className="flex items-start gap-2">
+                      <input
+                        type="checkbox"
+                        className="mt-1"
+                        checked={addOptions}
+                        disabled={busy}
+                        onChange={(event) =>
+                          setAddOptions(event.target.checked)
+                        }
+                      />
+                      <span>
+                        Add the options it does not have:{' '}
+                        {missingOptions.join(', ')}
+                      </span>
+                    </label>
+                  ))}
+              </div>
+            )}
             {!started && manifest.people.length > 0 && (
               <fieldset className="space-y-1">
                 <legend className="font-medium">People</legend>
@@ -241,7 +430,9 @@ export const TsuzunowaImportDialog = ({
                           )
                         }
                       >
-                        <option value="">Keep the name as text</option>
+                        <option value="">
+                          {into ? 'Leave out' : 'Keep the name as text'}
+                        </option>
                         {opened.users.map((user) => (
                           <option key={user.id} value={user.id}>
                             {user.name} ({user.email})
@@ -258,7 +449,7 @@ export const TsuzunowaImportDialog = ({
             )}
             {!started && (
               <Button disabled={busy} onClick={() => void start()}>
-                Import as new pages
+                {into ? 'Add the rows' : 'Import as new pages'}
               </Button>
             )}
           </div>
@@ -288,6 +479,7 @@ export const TsuzunowaImportDialog = ({
               {result.notTried > 0 &&
                 ` Stopped before ${result.notTried.toLocaleString('en')} pages and rows.`}
             </p>
+            {result.stopped && <p role="alert">{result.stopped}</p>}
             {result.failures.length > 0 && (
               <div role="alert" className="space-y-1">
                 <p className="font-medium">
@@ -328,7 +520,7 @@ export const TsuzunowaImportDialog = ({
         {root && !busy && (
           <p>
             <a className="underline" href={`/${workspaceId}/${root}`}>
-              Open imported page
+              {plan?.into ? 'Open the database' : 'Open imported page'}
             </a>
             {' · Saved on this device; keep the tab open until it has synced.'}
           </p>

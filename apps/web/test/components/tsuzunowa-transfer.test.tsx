@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
+import type { LocalDatabaseNode } from '@colanode/client/types';
 import { generateId, IdType, type DatabaseAttributes } from '@colanode/core';
 import { NotionImportDialog } from '@colanode/ui/components/pages/notion-import-dialog';
 import { TsuzunowaExport } from '@colanode/ui/components/pages/tsuzunowa-export';
@@ -194,4 +195,107 @@ it('says why a file is refused, and where a Tsuzunowa file belongs', async () =>
   render(<NotionImportDialog parentId="space" onClose={() => {}} />);
   choose('Notion export ZIP', bytes);
   await screen.findByText(/This is a Tsuzunowa file/);
+});
+
+it('offers to add the rows to the database it was opened from', async () => {
+  const { bytes } = await source.export(database);
+  const target = new TransferWorkspace('here', 'https://new.test', [alice]);
+  const stage = generateId(IdType.Field);
+  const mine = target.create(IdType.Database, {
+    type: 'database',
+    parentId: 'space',
+    name: 'Mine',
+    fields: {
+      [stage]: { id: stage, type: 'text', name: 'Stage', index: 'a0' },
+    },
+  });
+  target.connect();
+  render(
+    <TsuzunowaImportDialog
+      parentId="space"
+      database={
+        { id: mine, ...target.nodes.get(mine) } as unknown as LocalDatabaseNode
+      }
+      onClose={() => {}}
+    />
+  );
+  choose('Tsuzunowa file', bytes);
+  await screen.findByText('Columns without a match (1)');
+  expect(screen.getByText('Owner: 1 value left out')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('Create a new database next to it'));
+  expect(
+    screen.getByRole('button', { name: 'Import as new pages' })
+  ).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('Add them to Mine'));
+  fireEvent.click(screen.getByRole('button', { name: 'Add the rows' }));
+  await screen.findByText(/Everything was imported/);
+  expect(target.children(mine, 'record')).toHaveLength(1);
+  expect(
+    screen.getByRole('link', { name: 'Open the database' }).getAttribute('href')
+  ).toBe(`/here/${mine}`);
+});
+
+it('asks which column is meant, and shows the preview again when they change', async () => {
+  const text = (name: string, index: string) => ({
+    id: generateId(IdType.Field),
+    type: 'text' as const,
+    name,
+    index,
+  });
+  const memo = text('Memo', 'a0');
+  const from = source.create(IdType.Database, {
+    type: 'database',
+    parentId: 'space',
+    name: 'Shots',
+    fields: { [memo.id]: memo },
+  });
+  source.create(IdType.Record, {
+    type: 'record',
+    parentId: from,
+    databaseId: from,
+    name: 'First',
+    fields: { [memo.id]: { type: 'text', value: 'Hello' } },
+  });
+  const { bytes } = await source.export(from);
+
+  const target = new TransferWorkspace('here', 'https://new.test');
+  const [first, second] = [text('Memo', 'a0'), text('Memo', 'a1')];
+  const attributes = (...fields: (typeof first)[]): DatabaseAttributes => ({
+    type: 'database',
+    parentId: 'space',
+    name: 'Mine',
+    fields: Object.fromEntries(fields.map((item) => [item.id, item])),
+  });
+  const mine = target.create(IdType.Database, attributes(first, second));
+  target.connect();
+  render(
+    <TsuzunowaImportDialog
+      parentId="space"
+      database={
+        { id: mine, ...target.nodes.get(mine) } as unknown as LocalDatabaseNode
+      }
+      onClose={() => {}}
+    />
+  );
+  choose('Tsuzunowa file', bytes);
+  const select = (await screen.findByLabelText(
+    'Column for Memo, column 1 of the file'
+  )) as HTMLSelectElement;
+  expect(select.value).toBe('');
+  expect(screen.getByText('1 value, such as “Hello”')).toBeTruthy();
+  fireEvent.change(select, { target: { value: second.id } });
+
+  // Somebody renames the chosen column before the import starts.
+  target.nodes.set(mine, attributes(first, { ...second, name: 'Remarks' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Add the rows' }));
+  await screen.findByText(/Nothing was written/);
+  expect(target.children(mine)).toEqual([]);
+  // Only one is left, so there is nothing to choose any more.
+  expect(screen.queryByLabelText(/Column for Memo/)).toBeNull();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Add the rows' }));
+  await screen.findByText(/Everything was imported/);
+  expect(target.children(mine, 'record')[0]!.attributes).toMatchObject({
+    fields: { [first.id]: { type: 'text', value: 'Hello' } },
+  });
 });

@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 import { vi } from 'vitest';
 
+import { addDatabaseOptions } from '@colanode/client/handlers/mutations/nodes/database-options-add';
 import {
   FileStatus,
   generateId,
@@ -8,6 +9,7 @@ import {
   IdType,
   richTextContentSchema,
   TRANSFER_ORIGIN_KEY,
+  type DatabaseAttributes,
   type DatabaseViewAttributes,
   type FileAttributes,
   type NodeAttributes,
@@ -173,6 +175,17 @@ export class TransferWorkspace {
       case 'node.update':
         this.nodes.set(input.nodeId, this.stored(input.attributes));
         return { success: true };
+      case 'database.options.add':
+        this.nodes.set(
+          input.databaseId,
+          this.stored(
+            addDatabaseOptions(
+              this.nodes.get(input.databaseId) as DatabaseAttributes,
+              input.columns
+            )
+          )
+        );
+        return { success: true };
       case 'file.create': {
         const file = this.temp.get(input.tempFileId)!;
         const id = this.addFile(input.parentId, file.name, '', {
@@ -235,10 +248,11 @@ export class TransferWorkspace {
     return executeMutation;
   }
 
-  public async export(rootId: string, includeEmails = false) {
+  public async export(rootId: string, includeEmails = false, rows?: string[]) {
     this.connect();
     const { read, findNodes, findPeople } = createExportReader('me', 'account');
     const draft = await collectTransfer(rootId, {
+      rows,
       read,
       findNodes,
       findPeople,

@@ -2,10 +2,12 @@ import {
   getIdType,
   IdType,
   richTextContentSchema,
+  type FieldAttributes,
   type NodeAttributes,
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 
+import { findLocalNodes } from './client';
 import { formatMegabytes, transferLimits } from './format';
 import type { ImportNote, PlannedItem, TransferPlan } from './plan';
 import type { TransferArchive } from './read';
@@ -25,10 +27,58 @@ export type ImportResult = {
   notes: ImportNote[];
   /** Pages and rows not tried, because somebody stopped the import. */
   notTried: number;
+  /** Why it stopped by itself, when the rest could no longer be written. */
+  stopped?: string;
 };
 
 const reasonOf = (cause: unknown) =>
   cause instanceof Error && cause.message ? cause.message : 'Unknown reason.';
+
+/** The columns are not the ones the preview was made for. */
+export class ColumnsChangedError extends Error {
+  constructor(public readonly fields: Record<string, FieldAttributes>) {
+    super(
+      'The columns of the database changed after the preview. Nothing was written. Check the preview again, then start.'
+    );
+  }
+}
+
+const readColumns = async (userId: string, databaseId: string) => {
+  const [node] = await findLocalNodes(userId, [databaseId]);
+  if (node?.type !== 'database')
+    throw new Error('The database is not available any more.');
+  return node.fields;
+};
+
+const prepareDatabase = async (
+  userId: string,
+  { databaseId, options, fields, differs }: NonNullable<TransferPlan['into']>,
+  signal?: AbortSignal
+) => {
+  if (signal?.aborted) return;
+  const now = await readColumns(userId, databaseId);
+  // Stop may have been pressed during the read. Nothing is written after it.
+  if (signal?.aborted) return;
+  if (differs(now, 'preview')) throw new ColumnsChangedError(now);
+  const columns = Object.entries(options).map(([id, added]) => ({
+    id,
+    name: now[id]!.name,
+    type: fields[id]!.type,
+    options: added,
+  }));
+  if (columns.length === 0) return;
+  const added = await window.colanode.executeMutation({
+    type: 'database.options.add',
+    userId,
+    databaseId,
+    columns,
+  });
+  if (added.success) return;
+  // It may have been refused because a column changed in that very moment.
+  const latest = await readColumns(userId, databaseId);
+  if (differs(latest, 'preview')) throw new ColumnsChangedError(latest);
+  throw new Error(added.error.message);
+};
 
 /**
  * Writes a plan one node after another, each one whole before the next. What
@@ -54,6 +104,12 @@ export const applyTransfer = async (
     notTried: 0,
   };
   const total = plan.items.length;
+  if (plan.into) {
+    // Rows name these options, so nothing is written unless they are there.
+    await prepareDatabase(userId, plan.into, options.signal);
+    result.rootId = plan.into.databaseId;
+    options.onRoot?.(result.rootId);
+  }
 
   const save = async (path: string, name: string, type: string) => {
     const bytes = archive.readFile(path) as Uint8Array<ArrayBuffer>;
@@ -140,6 +196,23 @@ export const applyTransfer = async (
       result.notTried = total - position;
       break;
     }
+    // An import can take minutes, and others go on working meanwhile.
+    if (plan.into && item.parentId === plan.into.databaseId) {
+      const now = await readColumns(userId, plan.into.databaseId).catch(
+        () => null
+      );
+      if (options.signal?.aborted) {
+        result.notTried = total - position;
+        break;
+      }
+      if (!now || plan.into.differs(now, 'start')) {
+        result.stopped = now
+          ? 'The columns of the database changed during the import, so it stopped there.'
+          : 'The database is not available any more, so the import stopped there.';
+        result.notTried = total - position;
+        break;
+      }
+    }
     const { name, kind } = item.source;
     const fail = (
       part: ImportFailure['part'],
@@ -172,7 +245,7 @@ export const applyTransfer = async (
     if (kind === 'database') result.created.databases++;
     else if (kind === 'record') result.created.rows++;
     else result.created.pages++;
-    if (position === 0) {
+    if (position === 0 && !plan.into) {
       result.rootId = item.id;
       options.onRoot?.(item.id);
     }

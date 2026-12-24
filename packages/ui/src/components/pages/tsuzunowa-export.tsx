@@ -33,11 +33,14 @@ const download = (blob: Blob, title: string) => {
 /** Writes a page or database to a file another workspace can bring back. */
 export const TsuzunowaExport = ({
   nodeId,
+  rows,
   title,
   disabled,
   onBusy,
 }: {
   nodeId: string;
+  /** Takes only these rows of the database. */
+  rows?: readonly string[];
   title: string;
   disabled: boolean;
   onBusy: (busy: boolean) => void;
@@ -85,6 +88,7 @@ export const TsuzunowaExport = ({
       setDraft(null);
       const collected = await collectTransfer(nodeId, {
         ...reader,
+        rows,
         source: { origin: window.location.origin, workspaceId },
         signal,
         onProgress: (count) =>
@@ -124,12 +128,14 @@ export const TsuzunowaExport = ({
       <div className="space-y-1">
         <p className="font-medium">Tsuzunowa file</p>
         <p className="text-muted-foreground">
-          One file with this and everything below it, to bring back in another
-          Tsuzunowa workspace with “Import from Tsuzunowa”. It holds what the
-          server has, so wait for edits to sync first. Roles, sharing, comments
-          and history are not included, nor is who created something and when.
-          The server may take only about a hundred requests a minute, so a large
-          export pauses now and then; keep this open.
+          {rows
+            ? 'One file with the selected rows, their bodies, attachments and the pages in them, and the columns and views of this database. '
+            : 'One file with this and everything below it. '}
+          Bring it back in any Tsuzunowa workspace with “Import from Tsuzunowa”.
+          It holds what the server has, so wait for edits to sync first. Roles,
+          sharing, comments and history are not included, nor is who created
+          something and when. The server may take only about a hundred requests
+          a minute, so a large export pauses now and then; keep this open.
         </p>
       </div>
       {draft && (

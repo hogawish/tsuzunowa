@@ -13,6 +13,7 @@ import {
   type FolderAttributes,
   type PageAttributes,
   type RecordAttributes,
+  type SelectOptionAttributes,
 } from '@colanode/core';
 
 import type {
@@ -37,7 +38,13 @@ export type ImportNoteCode =
   | 'person-not-linked'
   | 'record-not-linked'
   | 'relation-without-database'
-  | 'filter-changed';
+  | 'filter-changed'
+  | 'column-not-here'
+  | 'column-ambiguous'
+  | 'option-not-here'
+  | 'option-ambiguous'
+  | 'person-left-out'
+  | 'record-left-out';
 
 export type ImportNote = {
   code: ImportNoteCode;
@@ -70,6 +77,43 @@ export type PlannedItem = {
 export type TransferPlan = {
   items: PlannedItem[];
   notes: ImportNote[];
+  /** The database the rows are added to, instead of making a new one. */
+  into?: {
+    databaseId: string;
+    /** Options to add first, by the id of their column. */
+    options: Record<string, SelectOptionAttributes[]>;
+    /** The columns as they were when this was planned. */
+    fields: Record<string, FieldAttributes>;
+    /** Columns of the file whose name does not say which one is meant. */
+    ambiguous: AmbiguousColumn[];
+    /** Whether the columns still take the rows as they were planned. */
+    differs: (
+      fields: Record<string, FieldAttributes>,
+      since: 'preview' | 'start'
+    ) => boolean;
+  };
+};
+
+export type AmbiguousColumn = {
+  id: string;
+  name: string;
+  /** Where it stands among the columns of the file, from 1. */
+  position: number;
+  candidates: { id: string; name: string; position: number }[];
+  chosen: string | null;
+  /** How many rows have a value in it. */
+  rows: number;
+  /** One of its values, to tell it from its namesake. */
+  example?: string;
+};
+
+export type IntoDatabase = {
+  id: string;
+  fields: Record<string, FieldAttributes>;
+  /** Whether options its columns do not have may be added to them. */
+  addOptions: boolean;
+  /** The column to fill, for each one of the file that could be several. */
+  columns?: ReadonlyMap<string, string>;
 };
 
 export type PlanOptions = {
@@ -79,6 +123,8 @@ export type PlanOptions = {
   people: ReadonlyMap<string, string | null>;
   /** Ids outside the file that this person can read at the destination. */
   existing: ReadonlySet<string>;
+  /** Adds the rows of the file to this database. */
+  into?: IntoDatabase;
 };
 
 const idTypes = {
@@ -102,8 +148,11 @@ const uniqueName = (name: string, taken: Set<string>) => {
 type PlannedDatabase = {
   map: DatabaseMap;
   fields: Record<string, FieldAttributes>;
-  /** The text column that keeps the names a column could not link. */
-  companion: (field: FieldAttributes) => string;
+  /**
+   * The text column that keeps the names a column could not link. A database
+   * that was there before gets no such column.
+   */
+  companion: ((field: FieldAttributes) => string) | null;
 };
 
 const planDatabase = (
@@ -165,19 +214,197 @@ const planDatabase = (
   };
 };
 
+const optionsOf = (field: FieldAttributes) =>
+  (field.type === 'select' || field.type === 'multi_select') && field.options
+    ? Object.values(field.options).sort((a, b) =>
+        compareString(a.index, b.index)
+      )
+    : [];
+
+const sameName = (a: string, b: string) => a.trim() === b.trim();
+
+/**
+ * Pairs what is called the same on both sides. A name that more than one has
+ * on either side says nothing about which is meant, so those stay open. What
+ * has the same id is the same thing, whatever else shares its name.
+ */
+const pairByName = <T extends { id: string; name: string }>(
+  sources: readonly T[],
+  targets: readonly T[],
+  comparable: (source: T, target: T) => boolean = () => true
+) => {
+  const pairs = new Map<string, string>();
+  const open = new Map<string, T[]>();
+  const fits = (source: T, target: T) =>
+    sameName(source.name, target.name) && comparable(source, target);
+  for (const source of sources) {
+    const candidates = targets.filter((target) => fits(source, target));
+    if (candidates.length === 0) continue;
+    const same = candidates.find((target) => target.id === source.id);
+    const rivals = sources.filter((other) => fits(other, candidates[0]!));
+    if (same) pairs.set(source.id, same.id);
+    else if (candidates.length === 1 && rivals.length === 1)
+      pairs.set(source.id, candidates[0]!.id);
+    else open.set(source.id, candidates);
+  }
+  return { pairs, open };
+};
+
+type ColumnMatch = {
+  columns: Map<string, string>;
+  /** Columns that could be more than one, with those they could be. */
+  openColumns: Map<string, FieldAttributes[]>;
+  options: Map<string, string>;
+  openOptions: Set<string>;
+  /** Options with a name the column does not have, by the id of the column. */
+  missingOptions: Map<string, SelectOptionAttributes[]>;
+};
+
+/**
+ * Finds the column of a database for each one in the file: the same name and
+ * type, and for a relation the same database behind it.
+ */
+const matchColumns = (
+  database: TransferDatabase,
+  fields: Record<string, FieldAttributes>,
+  choices: ReadonlyMap<string, string> | undefined,
+  node: DatabaseMap['node']
+): ColumnMatch => {
+  const targets = Object.values(fields).sort((a, b) =>
+    compareString(a.index, b.index)
+  );
+  const { pairs: columns, open: openColumns } = pairByName(
+    database.fields,
+    targets,
+    (field, target) =>
+      target.type === field.type &&
+      (field.type !== 'relation' ||
+        target.type !== 'relation' ||
+        (!!field.databaseId && node(field.databaseId) === target.databaseId))
+  );
+  const taken = new Set(columns.values());
+  for (const field of database.fields) {
+    const choice = choices?.get(field.id);
+    if (
+      !choice ||
+      taken.has(choice) ||
+      !openColumns.get(field.id)?.some((target) => target.id === choice)
+    )
+      continue;
+    columns.set(field.id, choice);
+    taken.add(choice);
+  }
+
+  const options = new Map<string, string>();
+  const openOptions = new Set<string>();
+  const missingOptions = new Map<string, SelectOptionAttributes[]>();
+  for (const field of database.fields) {
+    const targetId = columns.get(field.id);
+    if (!targetId) continue;
+    const source = optionsOf(field);
+    const { pairs, open } = pairByName(source, optionsOf(fields[targetId]!));
+    pairs.forEach((to, from) => options.set(from, to));
+    open.forEach((_, id) => openOptions.add(id));
+    for (const option of source) {
+      if (pairs.has(option.id) || open.has(option.id)) continue;
+      if (source.some((o) => o !== option && sameName(o.name, option.name)))
+        openOptions.add(option.id);
+      else
+        missingOptions.set(targetId, [
+          ...(missingOptions.get(targetId) ?? []),
+          option,
+        ]);
+    }
+  }
+  return { columns, openColumns, options, openOptions, missingOptions };
+};
+
+const sameEntries = (
+  planned: ReadonlyMap<string, string>,
+  now: ReadonlyMap<string, string>
+) => [...planned].every(([from, to]) => now.get(from) === to);
+
+const fitDatabase = (
+  database: TransferDatabase,
+  into: IntoDatabase,
+  resolve: Pick<DatabaseMap, 'node' | 'person'>,
+  /** Options the rows turn out to use, known once those are planned. */
+  usedLater: ReadonlySet<string>
+) => {
+  const match = matchColumns(database, into.fields, into.columns, resolve.node);
+  const optionIds = new Map(match.options);
+  const added: Record<string, SelectOptionAttributes[]> = {};
+  if (into.addOptions)
+    for (const [columnId, options] of match.missingOptions)
+      added[columnId] = options.map((option) => {
+        const id = generateId(IdType.SelectOption);
+        optionIds.set(option.id, id);
+        return { ...option, id };
+      });
+
+  const planned: PlannedDatabase = {
+    fields: into.fields,
+    map: {
+      fields: new Map(database.fields.map((field) => [field.id, field])),
+      field: (id) => match.columns.get(id) ?? null,
+      option: (id) => optionIds.get(id) ?? null,
+      ...resolve,
+    },
+    companion: null,
+  };
+  return {
+    planned,
+    added,
+    match,
+    differs: (
+      fields: Record<string, FieldAttributes>,
+      since: 'preview' | 'start'
+    ) => {
+      const now = matchColumns(database, fields, into.columns, resolve.node);
+      if (since === 'preview')
+        return !(
+          sameEntries(match.columns, now.columns) &&
+          sameEntries(now.columns, match.columns) &&
+          sameEntries(match.options, now.options) &&
+          sameEntries(now.options, match.options) &&
+          [...now.openColumns.keys()].join() ===
+            [...match.openColumns.keys()].join() &&
+          [...now.openOptions].join() === [...match.openOptions].join()
+        );
+      // From here on it only matters that what is written still fits.
+      const used = new Map(
+        [...optionIds].filter(
+          ([from, to]) => match.options.has(from) || usedLater.has(to)
+        )
+      );
+      return !(
+        sameEntries(match.columns, now.columns) &&
+        sameEntries(used, now.options)
+      );
+    },
+  };
+};
+
 /** Gives everything its new id and rewrites what refers to it. */
 export const planTransfer = (
   manifest: TransferManifest,
   options: PlanOptions
 ): TransferPlan => {
-  const { parentId, workspaceId, people, existing } = options;
+  const { parentId, workspaceId, people, existing, into } = options;
+  const root = manifest.nodes[0]!;
+  if (into && root.kind !== 'database')
+    throw new Error(
+      'This file holds a page, not the rows of a database. Import it from the menu of a page or Space.'
+    );
+  const isInto = (id: string) => !!into && id === root.id;
   // In the order of the file: the sidebar and unsorted tables order by id.
   const nodeIds = new Map(
     manifest.nodes.map((node) => [node.id, generateId(idTypes[node.kind])])
   );
+  if (into) nodeIds.set(root.id, into.id);
   const viewIds = new Map(
     manifest.nodes.flatMap((node) =>
-      node.kind === 'database'
+      node.kind === 'database' && !isInto(node.id)
         ? node.views.map(
             (view) => [view.id, generateId(IdType.DatabaseView)] as const
           )
@@ -211,19 +438,29 @@ export const planTransfer = (
     )
   );
 
-  const notes: ImportNote[] = manifest.notes.map(
-    ({ code, nodeId, detail, count }) => ({
+  const notes: ImportNote[] = manifest.notes
+    // The views of the file are not used when its rows are added.
+    .filter(
+      ({ code, nodeId }) =>
+        !(code === 'inline-view-unused' && nodeId && isInto(nodeId))
+    )
+    .map(({ code, nodeId, detail, count }) => ({
       code,
       item: nodeId && names.get(nodeId),
       detail,
       count,
-    })
-  );
+    }));
 
   const databases = new Map<string, PlannedDatabase>();
-  for (const item of manifest.nodes)
-    if (item.kind === 'database')
-      databases.set(item.id, planDatabase(item, { node, person }));
+  const usedOptions = new Set<string>();
+  let fit: ReturnType<typeof fitDatabase> | null = null;
+  for (const item of manifest.nodes) {
+    if (item.kind !== 'database') continue;
+    if (into && isInto(item.id)) {
+      fit = fitDatabase(item, into, { node, person }, usedOptions);
+      databases.set(item.id, fit.planned);
+    } else databases.set(item.id, planDatabase(item, { node, person }));
+  }
 
   const planValues = (
     record: Extract<TransferNode, { kind: 'record' }>
@@ -236,10 +473,60 @@ export const planTransfer = (
         notes.push({ code: 'value-without-column', item: record.name });
         continue;
       }
+      const target = database.map.field(id);
+      if (!target) {
+        notes.push({
+          code: fit?.match.openColumns.has(id)
+            ? 'column-ambiguous'
+            : 'column-not-here',
+          item: record.name,
+          detail: field.name,
+        });
+        continue;
+      }
       const mapped = mapValue(field, value, database.map);
-      if (mapped.value) values[database.map.field(id)!] = mapped.value;
+      if (mapped.value) {
+        values[target] = mapped.value;
+        if (optionsOf(field).length > 0)
+          [mapped.value.value].flat().forEach((option) => {
+            if (typeof option === 'string') usedOptions.add(option);
+          });
+      }
       if (mapped.lost.length === 0) continue;
       const isPerson = field.type === 'collaborator';
+      const lostNames = () =>
+        mapped.lost
+          .map((lost) => (isPerson ? personNames : names).get(lost) || lost)
+          .join(', ');
+      if (!database.companion) {
+        const options = optionsOf(field);
+        if (options.length === 0) {
+          notes.push({
+            code: isPerson ? 'person-left-out' : 'record-left-out',
+            item: record.name,
+            detail: `${field.name}: ${lostNames()}`,
+            count: mapped.lost.length,
+          });
+          continue;
+        }
+        for (const code of ['option-not-here', 'option-ambiguous'] as const) {
+          const lost = mapped.lost.filter(
+            (id) =>
+              !!fit?.match.openOptions.has(id) === (code === 'option-ambiguous')
+          );
+          if (lost.length === 0) continue;
+          const optionNames = lost.map(
+            (id) => options.find((option) => option.id === id)?.name ?? id
+          );
+          notes.push({
+            code,
+            item: record.name,
+            detail: `${field.name}: ${optionNames.join(', ')}`,
+            count: lost.length,
+          });
+        }
+        continue;
+      }
       if (!isPerson && field.type !== 'relation') {
         notes.push({
           code: 'unsupported-value',
@@ -250,9 +537,7 @@ export const planTransfer = (
       }
       values[database.companion(field)] = {
         type: 'text',
-        value: mapped.lost
-          .map((lost) => (isPerson ? personNames : names).get(lost) || lost)
-          .join(', '),
+        value: lostNames(),
       };
       notes.push({
         code: isPerson ? 'person-not-linked' : 'record-not-linked',
@@ -336,7 +621,8 @@ export const planTransfer = (
       };
     };
 
-  const items = manifest.nodes.map((item): PlannedItem => {
+  const created = manifest.nodes.filter((item) => !isInto(item.id));
+  const items = created.map((item): PlannedItem => {
     const id = nodeIds.get(item.id)!;
     const parent = item.parentId ? nodeIds.get(item.parentId)! : parentId;
     const base = {
@@ -396,7 +682,64 @@ export const planTransfer = (
     }
   });
 
-  return { items, notes };
+  if (!into || !fit) return { items, notes };
+  const { added, match, differs } = fit;
+  return {
+    items,
+    notes,
+    into: {
+      databaseId: into.id,
+      // An option no row uses is of no use to the database it would join.
+      options: Object.fromEntries(
+        Object.entries(added).flatMap(([id, options]) => {
+          const used = options.filter((option) => usedOptions.has(option.id));
+          return used.length > 0 ? [[id, used]] : [];
+        })
+      ),
+      fields: into.fields,
+      ambiguous: describeOpen(manifest, into.fields, match),
+      differs,
+    },
+  };
+};
+
+const describeOpen = (
+  { nodes: [database, ...nodes] }: TransferManifest,
+  fields: Record<string, FieldAttributes>,
+  match: ColumnMatch
+): AmbiguousColumn[] => {
+  if (database?.kind !== 'database') return [];
+  const inOrder = (columns: FieldAttributes[]) =>
+    [...columns].sort((a, b) => compareString(a.index, b.index));
+  const theirs = inOrder(database.fields);
+  const mine = inOrder(Object.values(fields));
+  return theirs.flatMap((field, position) => {
+    const candidates = match.openColumns.get(field.id);
+    if (!candidates) return [];
+    const values = nodes.flatMap((node) =>
+      node.kind === 'record' && node.parentId === database.id
+        ? (node.values[field.id] ?? [])
+        : []
+    );
+    const example = values.find(({ type }) =>
+      ['text', 'number'].includes(type)
+    )?.value;
+    return [
+      {
+        id: field.id,
+        name: field.name,
+        position: position + 1,
+        candidates: candidates.map((target) => ({
+          id: target.id,
+          name: target.name,
+          position: mine.indexOf(target) + 1,
+        })),
+        chosen: match.columns.get(field.id) ?? null,
+        rows: values.length,
+        ...(example !== undefined && { example: String(example).slice(0, 40) }),
+      },
+    ];
+  });
 };
 
 const isKnownAvatar = (avatar: string | null | undefined) =>
