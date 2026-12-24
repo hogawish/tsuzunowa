@@ -309,7 +309,8 @@ https://github.com/simple-icons/simple-icons
 Simple Icons is released under CC0 1.0 Universal:
 https://creativecommons.org/publicdomain/zero/1.0/
 Changes: the images are optimized with SVGO, take the color of the text, and
-are combined into one SVG sprite and a database.
+are combined into one SVG sprite and a database. Icons that Simple Icons
+records under NonCommercial or NoDerivatives terms are left out.
 
 Brand icons may be trademarks of their owners. Simple Icons records a license of
 their own for the following icons (name, license, source):
@@ -368,7 +369,6 @@ their own for the following icons (name, license, source):
 - Canonical: CC-BY-SA-3.0, https://design.ubuntu.com/resources
 - Cheerio: MIT, https://github.com/cheeriojs/cheerio/blob/60b538772c34f2dd93e9c62e410b2751d0a69ff3/website/static/img/orange-c.svg
 - Chia Network: custom (https://www.chia.net/wp-content/uploads/2022/08/Chia-Trademark-Policy.pdf), https://www.chia.net/branding/
-- CocoaPods: CC-BY-NC-4.0, https://github.com/CocoaPods/shared_resources/tree/3125baf19976bd240c86459645f45b68d2facd10
 - Codeberg: CC0-1.0, https://codeberg.org/Codeberg/Design/src/commit/ac514aa9aaa2457d4af3c3e13df3ab136d22a49a/logo/special/codeberg-logo_special_fake-transaprency.svg
 - Contentstack: custom (https://www.contentstack.com/legal/terms-of-service), https://www.contentstack.com
 - Conventional Commits: MIT, https://www.conventionalcommits.org
@@ -390,7 +390,6 @@ their own for the following icons (name, license, source):
 - Forgejo: CC-BY-SA-4.0, https://codeberg.org/forgejo/meta/raw/branch/readme/branding/logo/forgejo-monochrome.svg
 - freeCodeCamp: CC-BY-SA-4.0, https://design-style-guide.freecodecamp.org
 - freedesktop.org: GPL-2.0-or-later, https://commons.wikimedia.org/wiki/File:Freedesktop-logo.svg
-- GameBanana: CC-BY-NC-ND-4.0, https://gamebanana.com/tools/3474
 - Gentoo: CC-BY-SA-2.5, https://wiki.gentoo.org/wiki/Project:Artwork/Artwork#Variations_of_the_.22g.22_logo
 - GIMP: CC-BY-SA-4.0, https://gitlab.gnome.org/GNOME/gimp-data/-/blob/e62f1905dcef7ec831ea6c052bb035eb37eaa69e/images/logo/gimp-logo-unicolor.svg
 - Gin: CC-BY-4.0, https://github.com/gin-gonic/logo/blob/eecb3150aa7ce5a77b97fd834276b2b6958eaa9d/wb.svg
@@ -419,13 +418,11 @@ their own for the following icons (name, license, source):
 - Jekyll: CC-BY-4.0, https://github.com/jekyll/brand/blob/8302ad3ecf045054a095020729a8d2cc7005faf8/jekyll-logo-black.svg
 - Jenkins: CC-BY-SA-3.0, https://get.jenkins.io/art/
 - JHipster: Apache-2.0, https://github.com/jhipster/jhipster-artwork/blob/1085d85ab6d819b9ef7f6cc710ec8a4977b95e90/logos/JHipster%20bowtie.svg
-- JPEG: CC-BY-ND-4.0, https://jpeg.org/contact.html
 - Kedro: custom (https://www.linuxfoundation.org/trademark-usage), https://github.com/kedro-org/kedro-brand-identity/blob/7f7b380cb1a2951c06ca292f0d2b442db895f804/icon/black/kedro-icon-svgo-black.svg
 - Keycloak: custom (https://www.linuxfoundation.org/legal/trademark-usage), https://github.com/keycloak/keycloak-misc/blob/dee033f2d6d6b5c3a6ce8eb84e285f7e5626dbf6/logo/icon-black.svg
 - KiCad: GPL-3.0-or-later, https://www.kicad.org/about/kicad/
 - Kiwix: CC-BY-SA-4.0, https://wiki.kiwix.org/wiki/Logo
 - Lemmy: custom (https://github.com/LemmyNet/lemmy/blob/main/LICENSE), https://join-lemmy.org
-- Let's Encrypt: CC-BY-NC-4.0, https://letsencrypt.org/trademarks/
 - Liberapay: CC0-1.0, https://en.liberapay.com/about/logos
 - LibreOffice Base: MPL-2.0, https://github.com/LibreOffice/help/blob/e3b1cce7dde7e964c7670dd24a167e750654685a/source/media/navigation/libo-base.svg
 - LibreOffice Calc: MPL-2.0, https://github.com/LibreOffice/help/blob/02faeab6e7b014ca97a8c452e829af4522dadfc8/source/media/navigation/libo-calc.svg
@@ -440,14 +437,12 @@ their own for the following icons (name, license, source):
 - Material Design Icons: Apache-2.0, https://materialdesignicons.com/icon/vector-square
 - Mercurial: GPL-2.0-or-later, https://www.mercurial-scm.org/hg-logo/
 - Minds: CC-BY-SA-4.0, https://www.minds.com/branding
-- Misskey: CC-BY-NC-SA-4.0, https://misskey-hub.net/appendix/assets.html
 - Monero: CC-BY-SA-4.0, https://www.getmonero.org/press-kit
 - Monkeytype: GPL-3.0-only, https://github.com/monkeytypegame/monkeytype/blob/20a08d27ead851bbfd5ac557b4ea444ea8bddd79/frontend/static/html/top.html
 - MX Linux: GPL-3.0-only, https://mxlinux.org/art/
 - Nano Stores: MIT, https://github.com/nanostores/nanostores/blob/7fb5cd871fa00f484ebc866fdf330b56cab2aa20/img/logo-auto.svg
 - Neovim: CC-BY-SA-3.0, https://neovim.io
 - NgRx: CC-BY-4.0, https://ngrx.io
-- NodeBB: CC-BY-NC-4.0, https://github.com/NodeBB/assets/blob/c59a6d8db0d1be9b2666419e49b330d7b780f2b3/bb-svg/bb.svg
 - OCaml: Unlicense, https://ocaml.org/logo
 - Open Source Hardware: CC-BY-SA-4.0, https://www.oshwa.org/open-source-hardware-logo
 - OpenJDK: BSD-3-Clause, https://hg.openjdk.java.net/duke/duke/file/ca00f100dafc/vector/Agent.svg
@@ -462,26 +457,21 @@ their own for the following icons (name, license, source):
 - PHP: CC-BY-SA-4.0, https://php.net/download-logos.php
 - Pleroma: custom (https://git.pleroma.social/pleroma/pleroma/-/blob/develop/COPYING), https://pleroma.social
 - PureScript: CC-BY-4.0, https://github.com/purescript/logo/tree/1e7a57affdaeaf88ff594c08bd2b5a78fe2ed13c
-- PyCQA: CC-BY-NC-ND-4.0, https://github.com/PyCQA/meta/blob/ac828d8d7eb55501addefb0ceb6496ab15e85ca5/logo/pycqa1-02.svg
 - Qase: custom (https://github.com/simple-icons/simple-icons/pull/9907#issuecomment-1831377594), https://qase.io
 - Quasar: custom (https://github.com/quasarframework/quasar-art/blob/6300e95687a923cd027dc4b8c356dd4e0cea618f/LICENSE), https://github.com/quasarframework/quasar-art/blob/6300e95687a923cd027dc4b8c356dd4e0cea618f/Brand/Logo/RGB/Icon/Monochrome/Cold%20Black/QUASAR_icon_mono_cold_black_RGB.svg
 - QuickLook: GPL-3.0-or-later, https://github.com/QL-Win/QuickLook/blob/f726841d99bbceafd5399e5777b4dba302bf1e51/QuickLook/Resources/app.svg
 - R: CC-BY-SA-4.0, https://www.r-project.org/logo/
 - Redmine: CC-BY-SA-2.5, https://www.redmine.org/projects/redmine/wiki/logo
-- Robot Framework: CC-BY-NC-SA-4.0, https://github.com/robotframework/visual-identity/blob/fadf8cda9f79ea31987a214f0047cca9626327b7/logo/robot-framework.svg
 - RocksDB: CC-BY-4.0, https://github.com/facebook/rocksdb/blob/9ed96703d11a1cf4af0e1c1db0e4a6057a8e5d42/docs/static/logo.svg
 - Rocky Linux: CC-BY-SA-4.0, https://github.com/rocky-linux/branding/blob/94e97dd30b87d909cc4f6a6838a2926f77f9ac47/logo/src/icon-black.svg
 - Rook: Apache-2.0, https://github.com/rook/artwork/blob/d252db9f43753e6abf64db0ce12d38916a5de464/logo/Rook_Icon.svg
-- RuboCop: CC-BY-NC-4.0, https://github.com/rubocop-semver/rubocop-ruby2_0/blob/5302f93058f7b739a73a7a6c11c566a2b196b96e/docs/images/logo/rubocop-light.svg
 - Ruby: CC-BY-SA-2.5, https://www.ruby-lang.org/en/about/logo/
 - Rust: CC-BY-SA-4.0, https://www.rust-lang.org
 - SageMath: CC-BY-SA-4.0, https://github.com/sagemath/artwork/blob/dc51186a48f46ac9ff29e453491b8daf4c52ca15/sage-logo-2018.svg
 - Salt Project: Apache-2.0, https://saltproject.io
 - Sanity: MIT, https://github.com/sanity-io/logos/blob/6934d28ae0b5f63b0386810997b8be61ec7009b5/src/sanityMonogram.tsx
-- Sass: CC-BY-NC-SA-3.0, https://sass-lang.com/styleguide/brand
 - Sidekiq: CC-BY-SA-4.0, https://sidekiq.org/about.html
 - Simple Icons: CC0-1.0, https://simpleicons.org
-- Slint: CC-BY-ND-4.0, https://github.com/slint-ui/slint/blob/10ae5cd60ab3fcd01ef89a300c97e2e0952bc750/logo/slint-logo-full-dark.png
 - Snapcraft: CC-BY-SA-3.0, https://design.ubuntu.com/resources
 - Softcatalà: CC-BY-SA-4.0, https://www.softcatala.org/uploads/2016/03/SC_marca.svg
 - Solidity: CC-BY-4.0, https://docs.soliditylang.org/en/v0.8.6/brand-guide.html
@@ -492,14 +482,12 @@ their own for the following icons (name, license, source):
 - StopStalk: MIT, https://github.com/stopstalk/media-resources/blob/265b728c26ba597b957e72134a3b49a10dc0c91d/stopstalk-small-black.svg
 - Storybook: MIT, https://github.com/storybookjs/brand/tree/6f4d67f65f8275c53c310a73a8da6c6e96c8488c
 - SVG: CC-BY-SA-4.0, https://www.w3.org/2009/08/svg-logos.html
-- Tauri: CC-BY-NC-ND-4.0, https://github.com/tauri-apps/tauri-docs/blob/b1cdfa9d7c6d0b17dae60a90266ddced40a7b384/static/img/tauri.svg
 - TypeORM: MIT, https://github.com/typeorm/typeorm/blob/e7649d2746f907ff36b1efb600402dedd5f5a499/resources/logo_big.png
 - Umami: MIT, https://github.com/umami-software/umami/blob/3572df0a09503f357a06fe7f816295ba2c878325/assets/logo.svg
 - V: MIT, https://github.com/vlang/v-logo/blob/eec050c901ed3afefce8cbe56092d55ed6770706/dist/v-logo.svg
 - Vala: MIT, https://commons.wikimedia.org/wiki/File:Vala_Logo.svg
 - Vega: BSD-3-Clause, https://github.com/vega/logos/blob/af32bc29f0c09c8de826aaafb037935fb69e960a/assets/VG_Black.svg
 - Vivaldi: CC-BY-4.0, https://vivaldi.com/press
-- Vue.js: CC-BY-NC-SA-4.0, https://github.com/vuejs/art/blob/a1c78b74569b70a25300925b4eacfefcc143b8f6/logo.svg
 - Vuetify: MIT, https://vuetifyjs.com/resources/brand-kit
 - Wayland: MIT, https://gitlab.freedesktop.org/wayland/weston/-/blob/77ede00a938b8137bd638ce67b6f58cb52b1d1b0/data/wayland.svg
 - Webex: custom (https://www.cisco.com/c/en/us/about/legal/trademarks.html), https://github.com/momentum-design/momentum-ui/blob/970c5bec962a3f72e17e0b7ed69f2c38d298c405/icons-rebrand/svg/webex-helix-filled.svg

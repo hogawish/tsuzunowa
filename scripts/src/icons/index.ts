@@ -12,7 +12,13 @@ import { generateId, IdType } from '@colanode/core';
 type SimpleIconsItem = {
   title: string;
   slug?: string;
+  license?: { type: string };
 };
+
+// Icons recorded under NonCommercial or NoDerivatives terms are not bundled.
+// List the id of a removed one in packages/ui/src/lib/removed-icons.ts.
+const isBundled = (item: SimpleIconsItem) =>
+  !/-(NC|ND)(-|$)/.test(item.license?.type ?? '');
 
 const TITLE_TO_SLUG_REPLACEMENTS = {
   '+': 'plus',
@@ -436,6 +442,18 @@ const processIcons = (
     const existingIcon = Object.values(existing.icons).find(
       (i) => i.code === code
     );
+
+    if (!isBundled(item)) {
+      if (existingIcon) {
+        console.log(`Removed simple icon: ${existingIcon.id} (${title})`);
+        deleteSearch.run({ id: existingIcon.id });
+        database
+          .prepare('DELETE FROM icon_svgs WHERE id = ?')
+          .run(existingIcon.id);
+        database.prepare('DELETE FROM icons WHERE id = ?').run(existingIcon.id);
+      }
+      continue;
+    }
 
     if (!existingIcon) {
       console.log(`New simple icon: ${code} (${title})`);

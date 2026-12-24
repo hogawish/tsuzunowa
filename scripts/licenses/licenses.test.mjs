@@ -8,6 +8,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { after, test } from 'node:test';
 
 import {
@@ -138,4 +139,21 @@ test('names the exact version of every bundled font and of Lucide', () => {
   }
   const lucide = lock['node_modules/lucide-react'].version;
   assert.ok(notices.includes(`\nLucide ${lucide} (`));
+});
+
+test('leaves out brand icons with NonCommercial or NoDerivatives terms', () => {
+  assert.doesNotMatch(notices, /^- .+: CC-BY-(NC|ND)/m);
+  const removed = read('packages/ui/src/lib/removed-icons.ts').match(
+    /(?<=')\w+(?=')/g
+  );
+  assert.equal(removed.length, 13);
+  const sprite = read('assets/icons/icons.svg');
+  for (const file of ['icons.db', 'icons.min.db']) {
+    const path = join(repositoryRoot, 'assets/icons', file);
+    const db = new DatabaseSync(path, { readOnly: true });
+    const find = db.prepare('SELECT 1 FROM icons WHERE id = ?');
+    for (const id of removed) assert.equal(find.get(id), undefined);
+    db.close();
+  }
+  for (const id of removed) assert.ok(!sprite.includes(id));
 });
