@@ -16,7 +16,6 @@ import {
   type SelectOptionAttributes,
 } from '@colanode/core';
 
-import { canOpenBody, flattenBody } from './document-schema';
 import type {
   TransferDatabase,
   TransferFile,
@@ -36,7 +35,6 @@ import {
 export type ImportNoteCode =
   | BodyNote
   | TransferNoteCode
-  | 'body-flattened'
   | 'person-not-linked'
   | 'record-not-linked'
   | 'relation-without-database'
@@ -480,15 +478,9 @@ export const planTransfer = (
         fileName: (id) => fileNames.get(id),
         personName: (id) => personNames.get(id),
       });
-      const bodyNotes: ImportNote[] = mapped.notes.map((note) => ({
-        ...note,
-        item: item.name,
-      }));
-      if (canOpenBody(targetId, mapped.blocks))
-        return { blocks: mapped.blocks, notes: bodyNotes };
       return {
-        blocks: flattenBody(targetId, Object.values(mapped.blocks)),
-        notes: [...bodyNotes, { code: 'body-flattened', item: item.name }],
+        blocks: mapped.blocks,
+        notes: mapped.notes.map((note) => ({ ...note, item: item.name })),
       };
     };
 

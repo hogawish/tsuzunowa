@@ -1,4 +1,6 @@
+// Modified in the Tsuzunowa fork.
 import { eq, useLiveQuery } from '@tanstack/react-db';
+import type { DragEventHandler } from 'react';
 
 import { LocalFileNode } from '@colanode/client/types';
 import { FileIcon } from '@colanode/ui/components/files/file-icon';
@@ -17,12 +19,14 @@ interface FileBlockProps {
   id: string;
   imageLayout?: ImageBlockLayout;
   onImageAlignChange?: (alignment: ImageAlignment) => void;
+  onLinkDragStart?: DragEventHandler<HTMLElement>;
 }
 
 export const FileBlock = ({
   id,
   imageLayout = {},
   onImageAlignChange,
+  onLinkDragStart,
 }: FileBlockProps) => {
   const workspace = useWorkspace();
 
@@ -82,6 +86,7 @@ export const FileBlock = ({
         from="/workspace/$userId/$nodeId"
         to="modal/$modalNodeId"
         params={{ modalNodeId: id }}
+        onDragStart={onLinkDragStart}
       >
         {canPreview ? (
           <div

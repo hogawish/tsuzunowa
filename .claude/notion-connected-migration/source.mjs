@@ -191,8 +191,11 @@ export function createNotionReader(token, options) {
     };
     async function collect(blockId, depth = 0, destination = body, flattened = false, inContainer = false) {
       if (depth > 30) throw new Error('Notion block nesting exceeded the supported depth');
+      let number = 0;
       for await (const block of paginate('/blocks/' + blockId + '/children')) {
         const data = block[block.type] ?? {};
+        // Notion counts items until another kind of block comes between them.
+        number = block.type === 'numbered_list_item' ? data.list_start_index ?? number + 1 : 0;
         if (block.type === 'callout') {
           const appearance = calloutAppearance(data.icon, data.color);
           appearance.differences.forEach(code => differences.add(code));
@@ -300,7 +303,7 @@ export function createNotionReader(token, options) {
         if (heading === 4) differences.add('block:heading_4');
         const supported = ['paragraph', 'heading_1', 'heading_2', 'heading_3', 'toggle',
           'bulleted_list_item', 'numbered_list_item', 'to_do', 'quote', 'code'].includes(block.type);
-        const prefix = { bulleted_list_item: '• ', numbered_list_item: '1. ',
+        const prefix = { bulleted_list_item: '• ', numbered_list_item: number + '. ',
           to_do: data.checked ? '☑ ' : '☐ ', quote: '> ' }[block.type];
         if (!supported || prefix || flattened || block.type === 'code') differences.add('block:' + block.type);
         if (Array.isArray(data.rich_text)) {
@@ -608,7 +611,15 @@ export function createPluginReader(snapshot) {
               }) } });
           } else {
             differences.add('markdown:list');
-            for (const item of token.items) blocks(item.tokens, destination);
+            for (const [index, item] of token.items.entries()) {
+              const at = destination.length;
+              blocks(item.tokens, destination);
+              const text = item.task ? (item.checked ? '☑ ' : '☐ ')
+                : token.ordered ? (token.start || 1) + index + '. ' : '• ';
+              const line = destination[at];
+              if (line?.runs) line.runs.unshift({ text });
+              else destination.splice(at, 0, { runs: [{ text }] });
+            }
           }
         } else if (token.type === 'blockquote') {
           if (inContainer) {

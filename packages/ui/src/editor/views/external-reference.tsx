@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { type DragEventHandler, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { drivePreviewUrl, readExternalReference } from '@colanode/ui/lib/external-reference';
@@ -47,7 +47,8 @@ const widgetRoots = new WeakMap<HTMLElement, Root>();
 // Mount only a preview widget. The paragraph itself keeps its native DOM.
 export const createExternalReferenceWidget = (
   value: unknown,
-  onRemove?: () => void
+  onRemove?: () => void,
+  onDragStart?: DragEventHandler<HTMLElement>
 ): HTMLElement => {
   const dom = document.createElement('div');
   dom.contentEditable = 'false';
@@ -55,7 +56,7 @@ export const createExternalReferenceWidget = (
   const root = createRoot(dom);
   widgetRoots.set(dom, root);
   root.render(
-    <>
+    <div onDragStart={onDragStart}>
       <ExternalReferencePreview value={value} />
       {onRemove && (
         <button
@@ -66,7 +67,7 @@ export const createExternalReferenceWidget = (
           Remove preview and keep link
         </button>
       )}
-    </>
+    </div>
   );
   return dom;
 };

@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { Kysely, Migration, Migrator, sql } from 'kysely';
 import ms from 'ms';
 
@@ -16,6 +17,7 @@ import { DocumentService } from '@colanode/client/services/workspaces/document-s
 import { FileService } from '@colanode/client/services/workspaces/file-service';
 import { MutationService } from '@colanode/client/services/workspaces/mutation-service';
 import { NodeCountersService } from '@colanode/client/services/workspaces/node-counters-service';
+import { NodeDuplicateService } from '@colanode/client/services/workspaces/node-duplicate-service';
 import { NodeInteractionService } from '@colanode/client/services/workspaces/node-interaction-service';
 import { NodeReactionService } from '@colanode/client/services/workspaces/node-reaction-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
@@ -33,6 +35,7 @@ export class WorkspaceService {
   public readonly account: AccountService;
   public readonly nodes: NodeService;
   public readonly documents: DocumentService;
+  public readonly nodeDuplicates: NodeDuplicateService;
   public readonly nodeInteractions: NodeInteractionService;
   public readonly nodeReactions: NodeReactionService;
   public readonly files: FileService;
@@ -65,6 +68,7 @@ export class WorkspaceService {
     this.browseCache = new BrowseCache(this.database);
 
     this.nodes = new NodeService(this);
+    this.nodeDuplicates = new NodeDuplicateService(this);
     this.nodeInteractions = new NodeInteractionService(this);
     this.nodeReactions = new NodeReactionService(this);
     this.documents = new DocumentService(this);

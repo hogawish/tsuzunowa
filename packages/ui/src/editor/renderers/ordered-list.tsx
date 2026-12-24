@@ -15,6 +15,8 @@ export const OrderedListRenderer = ({
   return (
     <ol
       data-document-block={node.attrs?.id}
+      start={node.attrs?.start ?? undefined}
+      type={node.attrs?.type ?? undefined}
       className={defaultClasses.orderedList}
     >
       <NodeChildrenRenderer node={node} keyPrefix={keyPrefix} />

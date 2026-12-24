@@ -3912,3 +3912,165 @@ test('an imported table shows the end column beside its start', async () => {
     }
   );
 });
+
+const propertyRows = (rows: [type: string, name: string, value: string][]) =>
+  '<header><h1 class="page-title">Row</h1><table class="properties"><tbody>' +
+  rows
+    .map(
+      ([type, name, value]) =>
+        `<tr class="property-row property-row-${type}"><th><span class="icon property-icon"><svg></svg></span>${name}</th><td>${value}</td></tr>`
+    )
+    .join('') +
+  '</tbody></table></header>';
+const blockTexts = (content: string) => {
+  const { blocks } = JSON.parse(content) as {
+    blocks: Record<
+      string,
+      { type: string; content?: { text?: string; type: string }[] }
+    >;
+  };
+  return Object.values(blocks).flatMap((block) =>
+    block.content?.length
+      ? [block.content.map((leaf) => leaf.text ?? '').join('')]
+      : []
+  );
+};
+
+test('a table that holds rows of its own becomes a database even when another has its columns', async () => {
+  const dune = 'b'.repeat(32);
+  const row = 'Shelf/' + rowFile('Dune', dune);
+  const files = {
+    [csvFile('Films', 'a'.repeat(32))]: 'Name,Year,Studio\nMetropolis,1927,Ufa',
+    'Shelf.html': shelf(
+      ['Name', 'Year'],
+      [{ id: dune, cells: [rowLink(row, 'Dune'), '1965'] }]
+    ),
+    [row]: propertyRows([['number', 'Year', '1965']]) + page('<p>Spice</p>'),
+  };
+  for (const reverse of [false, true])
+    await planZipRows(
+      files,
+      (summary, fetch, body) => {
+        assert.equal(summary.databases, 2);
+        const database = fetch('Shelf.html#inline-db-0')!;
+        const record = attributes(fetch(row)!);
+        assert(record.type === 'record');
+        assert.equal(record.databaseId, database.id);
+        assert(JSON.stringify(record.fields).includes('1965'));
+        assert(body(fetch('Shelf.html')!).includes(database.id));
+        // The database shows the value, so the text does not repeat it.
+        assert.deepEqual(blockTexts(body(fetch(row)!)), ['Spice']);
+        assert.equal(summary.linkedDatabaseOwners![0]!.outcome, 'owns-rows');
+        assert.equal(summary.rowValuePages, 0);
+      },
+      reverse
+    );
+});
+
+test('a table that repeats the rows of a known database is not made a second one', async () => {
+  const dune = 'b'.repeat(32);
+  const row = 'Shelf/' + rowFile('Dune', dune);
+  await planZipRows(
+    {
+      [csvFile('Books', 'a'.repeat(32))]:
+        'Name,Year,Studio\nDune,1965,\nSolaris,1961,',
+      'Shelf.html': shelf(
+        ['Name', 'Year'],
+        [{ id: dune, cells: [rowLink(row, 'Dune'), '1965'] }]
+      ),
+      [row]: propertyRows([['number', 'Year', '1965']]) + page('<p>Spice</p>'),
+    },
+    (summary, fetch, body) => {
+      assert.equal(summary.databases, 1);
+      assert.equal(summary.linkedDatabaseOwners![0]!.outcome, 'ambiguous');
+      const kept = fetch(row)!;
+      assert.equal(attributes(kept).type, 'page');
+      assert.deepEqual(blockTexts(body(kept)), ['Year', '1965', 'Spice']);
+    }
+  );
+});
+
+test('a row page without a database keeps its values above its text', async () => {
+  const owner = 'a'.repeat(32);
+  const known = 'Books ' + owner + '/' + rowFile('Dune', 'b'.repeat(32));
+  const lost = 'Lost/' + rowFile('Solaris', 'c'.repeat(32));
+  const target = rowFile('Author', 'd'.repeat(32));
+  const user = (name: string) =>
+    `<span class="user"><span class="icon text-icon user-icon"><span class="user-icon-inner">X</span></span>${name}</span>`;
+  const values = propertyRows([
+    [
+      'multi_select',
+      'Labels',
+      '<span class="selected-value select-value-color-blue">Space</span><span class="selected-value">Sea</span>',
+    ],
+    [
+      'status',
+      'State',
+      '<span class="status-value"><div class="status-dot"></div>Read</span>',
+    ],
+    [
+      'date',
+      'Term',
+      '<time datetime="2026-01-05">January 5, 2026</time> → <time datetime="2026-01-09">January 9, 2026</time>',
+    ],
+    ['person', 'Readers', user('Ann') + user('Ben')],
+    [
+      'checkbox',
+      'Owned',
+      '<input type="checkbox" class="checkbox checkbox-on" checked=""/>',
+    ],
+    ['text', 'Empty', ''],
+    ['text', '', 'Unnamed'],
+    ['text', 'Note', `<a href="../${encodeURIComponent(target)}">Author</a>`],
+    [
+      'file',
+      'Files',
+      '<span><a href="Solaris/cover.txt">cover.txt</a></span><span><a href="Solaris/empty.txt">empty.txt</a></span>',
+    ],
+  ]);
+  for (const reverse of [false, true])
+    await planZipRows(
+      {
+        [csvFile('Books', owner)]: 'Name,State\nDune,Read',
+        [known]: values + page('<p>Spice</p>'),
+        [lost]: values + page('<p>Ocean</p>'),
+        [target]: page('<p>Author</p>'),
+        'Lost/Solaris/cover.txt': 'cover',
+        'Lost/Solaris/empty.txt': '',
+        'Books/Solaris/cover.txt': 'cover',
+      },
+      (summary, fetch, body) => {
+        assert.equal(attributes(fetch(known)!).type, 'record');
+        assert.deepEqual(blockTexts(body(fetch(known)!)), ['Spice']);
+        const page = fetch(lost)!;
+        assert.equal(attributes(page).type, 'page');
+        assert.deepEqual(blockTexts(body(page)), [
+          'Labels',
+          'Space, Sea',
+          'State',
+          'Read',
+          'Term',
+          'January 5, 2026 → January 9, 2026',
+          'Readers',
+          'Ann, Ben',
+          'Owned',
+          '☑',
+          'Unnamed',
+          'Note',
+          'Author',
+          'Files',
+          'empty.txt',
+          'Ocean',
+        ]);
+        assert(body(page).includes(fetch(target)!.id));
+        assert.equal(summary.attachments, 1);
+        assert.equal(summary.rowValuePages, 1);
+        assert(
+          summary.warnings.some((warning) =>
+            warning.startsWith('Kept the property values of 1 database row ')
+          )
+        );
+      },
+      reverse
+    );
+});

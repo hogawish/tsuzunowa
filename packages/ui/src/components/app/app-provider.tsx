@@ -1,3 +1,6 @@
+import '@fontsource-variable/noto-serif-jp/index.css';
+import '@fontsource-variable/fraunces/full.css';
+
 import { useEffect, useState, useSyncExternalStore } from 'react';
 
 import { AppInitOutput, AppType } from '@colanode/client/types';
@@ -8,7 +11,6 @@ import {
   retryInitialLoads,
   subscribeInitialLoadState,
 } from '@colanode/ui/collections/initial-load';
-import { AppAssets } from '@colanode/ui/components/app/app-assets';
 import { AppLayout } from '@colanode/ui/components/app/app-layout';
 import { AppLoading } from '@colanode/ui/components/app/app-loading';
 import { AppReset } from '@colanode/ui/components/app/app-reset';
@@ -73,7 +75,6 @@ export const AppProvider = ({ type }: AppProviderProps) => {
   return (
     <AppContext.Provider value={{ type }}>
       <AppThemeProvider init={displayOutput}>
-        <AppAssets />
         {type === 'web' &&
           (displayOutput === null || displayOutput === 'error') && (
             <div className="absolute inset-x-0 top-0 z-20">

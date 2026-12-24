@@ -16,7 +16,7 @@ import { buildPlan, planDifferences } from './plan';
 import { applyPlan, verifyPlan } from './transfer';
 
 test('HTML and Markdown Callouts retain native DB/row/page IDs, body attachments and checkpoint replay', async (t) => {
-  for (const sourceKind of ['html', 'markdown', 'mixed-icon-body']) {
+  for (const sourceKind of ['html', 'aside', 'markdown', 'mixed-icon-body']) {
     const markdown = sourceKind === 'markdown';
     const output = await mkdtemp(join(tmpdir(), 'notion-callout-'));
     t.after(() => rm(output, { recursive: true, force: true }));
@@ -56,6 +56,16 @@ test('HTML and Markdown Callouts retain native DB/row/page IDs, body attachments
         encodeURI(stem + '/Child ' + c + '.html') +
         ') `PlainCode`'
     );
+    if (sourceKind === 'aside')
+      html = html
+        .replace(
+          '<figure class="callout block-color-red"><span class="icon">💡</span><div>',
+          '<aside class="block-color-red callout" data-notion-callout=""><div style="font-size:1.5em"><span class="icon" data-emoji="💡"></span></div><div style="width:100%">'
+        )
+        .replace(
+          '<figure class="callout block-color-blue_background"><p>Inner sentinel</p></figure></div></figure>',
+          '<aside class="block-color-blue_background callout" data-notion-callout=""><div style="width:100%"><p>Inner sentinel</p></div></aside></div></aside>'
+        );
     if (sourceKind === 'mixed-icon-body')
       html = html
         .replace(

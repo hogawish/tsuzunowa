@@ -180,6 +180,8 @@ export const renderNotionExportDocument = (
       if (node.attrs?.[attr] !== undefined)
         element.setAttribute(attr, String(node.attrs[attr]));
     }
+    if (node.type === 'orderedList' && node.attrs?.type)
+      element.setAttribute('type', String(node.attrs.type));
     if (node.type === 'taskItem')
       element.appendChild(
         document.createTextNode(node.attrs?.checked ? '☑ ' : '☐ ')
