@@ -113,8 +113,22 @@ archive paths, duplicate names, sizes, counts and nesting; ids; that every
 parent comes before its children, which rules out cycles; that every block is
 reachable from its page; and that every column, option and view has the shape
 the application stores. Any of these refuses the whole file. Links other than
-http, https, mailto and tel lose the link and keep the text. A body the editor
-could not open is brought in as plain paragraphs and listed.
+http, https, mailto and tel lose the link and keep the text.
+
+Every body is also held against the content rules of the document editor, not
+only against its names: which blocks and which formatting may be inside which.
+A body that breaks them refuses the file, with the page and the rule in the
+message.
+
+Pages that a workspace already holds can break the same rules, because older
+imports from Notion stored them so and the editor opens them all the same.
+Those are put right by the **export**, which reads them from the workspace of
+the person and not from a file: formatting that cannot stand together is left
+out (a link is kept rather than the code style, like the Notion import does),
+a missing first line is added, and a block that cannot be completed becomes
+plain paragraphs in its place. Each is listed before the download. So a file
+the application wrote always passes the check, and the check needs no
+exceptions.
 
 | Limit                           | Value  |
 | ------------------------------- | ------ |
