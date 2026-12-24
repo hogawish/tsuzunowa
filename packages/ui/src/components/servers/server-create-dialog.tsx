@@ -16,22 +16,15 @@ import { Spinner } from '@colanode/ui/components/ui/spinner';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
 
 interface ServerCreateDialogProps {
-  onCancel: () => void;
+  onClose: () => void;
 }
 
-export const ServerCreateDialog = ({ onCancel }: ServerCreateDialogProps) => {
-  const [open, setOpen] = useState(true);
+export const ServerCreateDialog = ({ onClose }: ServerCreateDialogProps) => {
   const { mutate, isPending } = useMutation();
   const [url, setUrl] = useState('');
 
   return (
-    <Dialog
-      open={open}
-      onOpenChange={() => {
-        onCancel();
-        setOpen(false);
-      }}
-    >
+    <Dialog open onOpenChange={() => onClose()}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Add a server</DialogTitle>
@@ -46,7 +39,7 @@ export const ServerCreateDialog = ({ onCancel }: ServerCreateDialogProps) => {
           />
         </div>
         <DialogFooter>
-          <Button type="button" variant="outline" onClick={() => onCancel()}>
+          <Button type="button" variant="outline" onClick={() => onClose()}>
             Cancel
           </Button>
           <Button
@@ -59,7 +52,7 @@ export const ServerCreateDialog = ({ onCancel }: ServerCreateDialogProps) => {
                   url,
                 },
                 onSuccess() {
-                  setOpen(false);
+                  onClose();
                 },
                 onError(error) {
                   toast.error(error.message);
