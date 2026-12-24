@@ -233,6 +233,60 @@ it('keeps verified Space pages offline and withholds previously cached conversat
   expect((await cache.getBody('ordinary', true))?.pinned).toBe(true);
 });
 
+it('shows folder-only shared pages online without saving offline copies', async () => {
+  const database = buildTestDatabase(new DatabaseSync(':memory:'));
+  const cache = new BrowseCache(database);
+  await cache.init();
+  const folderPage = {
+    id: 'folder-page',
+    kind: 'page' as const,
+    mode: 'shared' as const,
+    revision: '1',
+    content: { type: 'rich_text' as const, blocks: {} },
+    offlineAllowed: false,
+  };
+  await cache.remember(
+    { ...folderPage, offlineAllowed: true },
+    'Previously directly shared'
+  );
+  expect(await cache.setPinned(folderPage.id, true, true)).toBe(true);
+  const json = vi
+    .fn()
+    .mockResolvedValueOnce({ ...folderPage, folderShareOnly: true })
+    .mockResolvedValueOnce(folderPage);
+  const handler = new WorkspaceBrowseQueryHandler({
+    getWorkspace: () => ({
+      workspaceId: 'workspace',
+      readOnDemand: true,
+      chatEnabled: false,
+      requiresVerifiedOfflineBody: true,
+      browseCache: cache,
+      account: {
+        socket: { watchWorkspace: vi.fn() },
+        client: { get: vi.fn(() => ({ json })) },
+      },
+    }),
+  } as unknown as AppService);
+  const input = {
+    type: 'workspace.browse',
+    userId: 'member',
+    operation: 'body',
+    nodeId: folderPage.id,
+    title: 'Online share',
+  } as const;
+
+  expect(await handler.handleQuery(input)).toMatchObject({
+    kind: 'body',
+    pinned: false,
+    body: { folderShareOnly: true, offlineAllowed: false },
+  });
+  expect(await cache.getBody(folderPage.id)).toBeUndefined();
+  expect(await handler.handleQuery({ ...input, offline: true })).toEqual({
+    kind: 'unavailable',
+  });
+  expect(await handler.handleQuery(input)).toEqual({ kind: 'denied' });
+});
+
 describe('native image cache lifecycle', () => {
   it('keeps an initially visible legacy Bridge image visible after cleanup and reopen', async () => {
     const { service, bytes, addJob } = setup('png', true);

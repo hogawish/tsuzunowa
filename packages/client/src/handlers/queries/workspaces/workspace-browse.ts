@@ -100,7 +100,16 @@ export class WorkspaceBrowseQueryHandler
         workspace.requiresVerifiedOfflineBody
           ? false
           : await cache.remember(body, input.title).catch(() => false);
-      if (workspace.chatEnabled === false && body.offlineAllowed !== true) {
+      const onlineFolderShare =
+        body.kind === 'page' &&
+        body.mode === 'shared' &&
+        body.folderShareOnly === true &&
+        body.offlineAllowed === false;
+      if (
+        workspace.chatEnabled === false &&
+        body.offlineAllowed !== true &&
+        !onlineFolderShare
+      ) {
         return { kind: 'denied' };
       }
       return { kind: 'body', body, pinned };

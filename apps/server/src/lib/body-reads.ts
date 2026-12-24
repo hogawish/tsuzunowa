@@ -19,6 +19,10 @@ import {
   nodeOutsideConversations,
 } from '@colanode/server/lib/chat-policy';
 import { config } from '@colanode/server/lib/config';
+import {
+  folderSharedPageAccess,
+  getFolderSharePageIds,
+} from '@colanode/server/lib/folder-share-reads';
 import { getUserGroupGrants, strongestRole } from '@colanode/server/lib/groups';
 import { mapNode } from '@colanode/server/lib/nodes';
 import { sharedPageBody } from '@colanode/server/lib/page-shares';
@@ -37,6 +41,7 @@ export type BodySnapshot = {
   content: RichTextContent | null;
   state: string | null;
   offlineAllowed: boolean;
+  folderShareOnly?: true;
 };
 
 export const withBodyRead = <Result>(
@@ -72,6 +77,7 @@ export const getBodyReadScope = async (
   const grants = await getUserGroupGrants(workspaceId, user.id, trx);
   const groupRoles: GroupRoles = {};
   const groupPageIds: string[] = [];
+  const groupFolderSharePageIds: string[] = [];
   for (const grant of grants) {
     if (grant.type === 'space') {
       groupRoles[grant.target_id] = strongestRole(
@@ -80,6 +86,9 @@ export const getBodyReadScope = async (
       ) as GroupRole;
     } else if (grant.type === 'page') {
       groupPageIds.push(grant.target_id);
+      if (grant.include_folder_descendants) {
+        groupFolderSharePageIds.push(grant.target_id);
+      }
     }
   }
 
@@ -102,7 +111,7 @@ export const getBodyReadScope = async (
     return role && hasNodeRole(role, 'viewer') ? [root.id] : [];
   });
 
-  return { rootIds, groupPageIds };
+  return { rootIds, groupPageIds, groupFolderSharePageIds };
 };
 
 const readableBodies = async (
@@ -112,10 +121,16 @@ const readableBodies = async (
   const scope = await getBodyReadScope(trx, workspace);
   if (!scope) return null;
   const { id: workspaceId, user } = workspace;
-  const { rootIds, groupPageIds } = scope;
+  const { rootIds, groupPageIds, groupFolderSharePageIds } = scope;
+  const folderPageIds = await getFolderSharePageIds(
+    trx,
+    workspaceId,
+    user.id,
+    groupFolderSharePageIds
+  );
 
   // Use the live parent edge to walk page shares. Enter an owned database from
-  // a page and its own records from there. Folders and references grant no access.
+  // a page and its own records from there. Folder opt-ins are evaluated separately.
   const scoped = trx.withRecursive(
     'shared(id, kind)',
     () => sql<{
@@ -152,10 +167,19 @@ const readableBodies = async (
       select 1 from ancestors where id = any(${rootIds}::varchar[])
     )
   `;
+  const legacySharedAccess = sql<boolean>`
+    exists (select 1 from shared where shared.id = n.id)
+  `;
 
   return scoped
     .selectFrom('nodes as n')
-    .select(['n.id', 'n.type', 'n.attributes', fullAccess.as('fullAccess')])
+    .select([
+      'n.id',
+      'n.type',
+      'n.attributes',
+      fullAccess.as('fullAccess'),
+      legacySharedAccess.as('legacySharedAccess'),
+    ])
     .where('n.workspace_id', '=', workspaceId)
     .where('n.type', 'in', ['page', 'record'])
     .where(chatPolicyAllowsNode(sql.ref('n.id'), workspaceId))
@@ -171,9 +195,8 @@ const readableBodies = async (
     .where((eb) =>
       eb.or([
         fullAccess,
-        eb.exists(
-          eb.selectFrom('shared').select('id').whereRef('id', '=', 'n.id')
-        ),
+        legacySharedAccess,
+        folderSharedPageAccess(folderPageIds),
       ])
     );
 };
@@ -229,6 +252,7 @@ export const readBodySnapshot = (
       if (!node || (node.type !== 'page' && node.type !== 'record'))
         return null;
 
+      const folderShareOnly = !node.fullAccess && !node.legacySharedAccess;
       const snapshot: BodySnapshot = {
         id,
         kind: node.type,
@@ -236,7 +260,8 @@ export const readBodySnapshot = (
         revision: null,
         content: null,
         state: null,
-        offlineAllowed: node.offlineAllowed,
+        offlineAllowed: node.offlineAllowed && !folderShareOnly,
+        ...(folderShareOnly ? { folderShareOnly: true } : {}),
       };
       const document = await trx
         .selectFrom('documents')

@@ -9,6 +9,10 @@ import {
   withBodyRead,
 } from '@colanode/server/lib/body-reads';
 import { chatPolicyAllowsNode } from '@colanode/server/lib/chat-policy';
+import {
+  folderSharedPageAccess,
+  getFolderSharePageIds,
+} from '@colanode/server/lib/folder-share-reads';
 import type { WorkspaceContext } from '@colanode/server/types/api';
 
 export type BodySearchResult = {
@@ -16,6 +20,7 @@ export type BodySearchResult = {
   kind: 'page' | 'record';
   name: string | null;
   snippet: string;
+  folderShareOnly?: true;
 };
 
 export type BodySearchPage = {
@@ -50,6 +55,7 @@ type IndexedSearch = {
   userId: string;
   rootIds: string[];
   groupPageIds: string[];
+  folderPageIds?: string[];
   query: string;
   after: string | null;
   limit: number;
@@ -63,10 +69,13 @@ export const indexedBodySearchQuery = ({
   userId,
   rootIds,
   groupPageIds,
+  folderPageIds = [],
   query,
   after,
   limit,
-}: IndexedSearch) => sql<BodySearchResult>`
+}: IndexedSearch) => sql<
+  Omit<BodySearchResult, 'folderShareOnly'> & { folderShareOnly: boolean }
+>`
   with candidates as materialized (
     select d.id
     from public.body_search_documents d
@@ -79,19 +88,14 @@ export const indexedBodySearchQuery = ({
       ${after === null ? sql`` : sql`and d.id > ${after}`}
     order by d.id
   )
-  select a.id, a.kind, a.name, hit.snippet
+  select a.id, a.kind, a.name, hit.snippet, a."folderShareOnly"
   from candidates c
   cross join lateral (
-    select n.id, n.type as kind, nullif(n.attributes->>'name', '') as name
+    select n.id, n.type as kind, nullif(n.attributes->>'name', '') as name,
+      not access.existing as "folderShareOnly"
     from public.nodes n
-    where n.id = c.id and n.workspace_id = ${workspaceId} and n.type in ('page', 'record')
-      and ${chatPolicyAllowsNode(sql.ref('n.id'), workspaceId)}
-      and (n.type = 'page' or exists (
-        select 1 from public.nodes parent
-        where parent.id = n.parent_id and parent.workspace_id = n.workspace_id
-          and parent.type = 'database' and parent.id = n.attributes->>'databaseId'
-      ))
-      and exists (
+    cross join lateral (
+      select exists (
         with recursive ancestors(id, parent_id, kind, share_path) as (
           select n.id, n.parent_id, n.type, true
           union
@@ -112,7 +116,16 @@ export const indexedBodySearchQuery = ({
             )
           )
         )
-      )
+      ) as existing
+    ) access
+    where n.id = c.id and n.workspace_id = ${workspaceId} and n.type in ('page', 'record')
+      and ${chatPolicyAllowsNode(sql.ref('n.id'), workspaceId)}
+      and (n.type = 'page' or exists (
+        select 1 from public.nodes parent
+        where parent.id = n.parent_id and parent.workspace_id = n.workspace_id
+          and parent.type = 'database' and parent.id = n.attributes->>'databaseId'
+      ))
+      and (access.existing or ${folderSharedPageAccess(folderPageIds)})
     limit 1
   ) a
   cross join lateral (
@@ -190,10 +203,17 @@ export const searchBodies = (
         after = id;
       }
 
+      const folderPageIds = await getFolderSharePageIds(
+        trx,
+        workspace.id,
+        workspace.user.id,
+        scope.groupFolderSharePageIds
+      );
       const { rows } = await indexedBodySearchQuery({
         workspaceId: workspace.id,
         userId: workspace.user.id,
         ...scope,
+        folderPageIds,
         query,
         after,
         limit: input.limit + 1,
@@ -201,7 +221,9 @@ export const searchBodies = (
       const results = rows.slice(0, input.limit);
       const last = results.at(-1);
       return {
-        results,
+        results: results.map(({ folderShareOnly, ...result }) =>
+          folderShareOnly ? { ...result, folderShareOnly: true } : result
+        ),
         nextCursor:
           rows.length > results.length && last
             ? `${last.id}.${cursorSignature(secret, workspace, query, last.id)}`

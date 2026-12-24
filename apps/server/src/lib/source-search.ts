@@ -5,6 +5,10 @@ import type { WorkspaceContext } from '@colanode/server/types/api';
 
 import { withBodyRead, getBodyReadScope } from './body-reads';
 import { chatPolicyAllowsNode } from './chat-policy';
+import {
+  folderSharedPageAccess,
+  getFolderSharePageIds,
+} from './folder-share-reads';
 
 export const searchSource = (
   workspace: WorkspaceContext,
@@ -22,6 +26,12 @@ export const searchSource = (
     if (!account) return { results: [], nextCursor: null };
     const scope = await getBodyReadScope(trx, workspace);
     if (!scope) return { results: [], nextCursor: null };
+    const folderPageIds = await getFolderSharePageIds(
+      trx,
+      workspace.id,
+      workspace.user.id,
+      scope.groupFolderSharePageIds
+    );
     const metadata = sql.join(
       [
         sql`(n.attributes->'metadata') @> ${JSON.stringify({ 'notion.id': source.id })}::jsonb`,
@@ -77,7 +87,9 @@ export const searchSource = (
     ) access
     where not exists (select 1 from notion_migration_entries conflict join notion_migration_runs cr on cr.id=conflict.run_id and cr.workspace_id=n.workspace_id and cr.kind='zip' where conflict.kind='zip-binding' and conflict.state='confirmed' and conflict.destination_id=n.id and conflict.source_id is not null and conflict.source_id<>${source.id})
       and n.type in ('page','database','record') and n.attributes->>'type'=n.type and n.attributes->>'parentId'=n.parent_id
-      and access.valid_root and (access.full_access or access.shared_access)
+      and access.valid_root and (
+        access.full_access or access.shared_access or ${folderSharedPageAccess(folderPageIds)}
+      )
       and (n.type<>'record' or (parent.type='database' and parent.id=n.attributes->>'databaseId' and parent.root_id=n.root_id))
       and ${chatPolicyAllowsNode(sql.ref('n.id'), workspace.id)}
       ${input.after ? sql`and n.id>${input.after}` : sql``}
