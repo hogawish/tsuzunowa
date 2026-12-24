@@ -326,6 +326,26 @@ export const tryUpdateNode = async (
   }
 };
 
+export function publishNodeCreation(
+  result: NonNullable<Awaited<ReturnType<typeof persistNodeCreation>>>
+) {
+  const node = result.createdNode;
+  eventBus.publish({
+    type: 'node.created',
+    nodeId: node.id,
+    rootId: node.root_id,
+    workspaceId: node.workspace_id,
+  });
+  for (const collaboration of result.createdCollaborations) {
+    eventBus.publish({
+      type: 'collaboration.created',
+      collaboratorId: collaboration.collaborator_id,
+      nodeId: node.id,
+      workspaceId: node.workspace_id,
+    });
+  }
+}
+
 export const persistNodeUpdate = async (
   trx: Transaction<DatabaseSchema>,
   node: SelectNode,
