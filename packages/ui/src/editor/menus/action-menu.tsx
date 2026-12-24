@@ -363,6 +363,9 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
             </button>
           </PopoverTrigger>
           <PopoverContent
+            ref={(menu) => {
+              if (menu) blockHandleOwners.set(menu, view.current.dom);
+            }}
             container={portalContainer}
             className="w-56 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-1"
             side="right"

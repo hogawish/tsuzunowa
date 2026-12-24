@@ -422,3 +422,30 @@ it('ignores an unowned handle and respects a non-page selection in a sibling edi
   );
   expect(outline(a)).toEqual(['A', 'apg']);
 });
+
+it('routes clipboard events from a focused block menu item only to its own editor', async () => {
+  const first = create([p('before', 'A'), page('apg')]);
+  const second = create([p('paragraph', 'B'), page('bpg')], {
+    documentId: 'other',
+  });
+  const modal = document.createElement('div');
+  modal.setAttribute('role', 'dialog');
+  document.body.append(modal);
+  modal.append(second.view.dom);
+  const menu = document.createElement('div');
+  menu.setAttribute('aria-label', 'Block actions');
+  menu.setAttribute('role', 'menu');
+  modal.append(menu);
+  const item = document.createElement('summary');
+  menu.append(item);
+  select(first, 'apg');
+  select(second, 'bpg');
+  const data = new TestClipboard();
+  blockHandleOwners.set(menu, first.view.dom);
+  expect(fireClipboard(item, 'copy', data).defaultPrevented).toBe(false);
+  blockHandleOwners.set(menu, second.view.dom);
+  expect(fireClipboard(item, 'copy', data).defaultPrevented).toBe(true);
+  expect(fireClipboard(item, 'cut', data).defaultPrevented).toBe(true);
+  expect(outline(second)).toEqual(['B']);
+  expect(outline(first)).toEqual(['A', 'apg']);
+});
