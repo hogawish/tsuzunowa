@@ -168,7 +168,8 @@ export const readFolderScopePages = async (
   workspaceId: string,
   pageId: string,
   rootId: string,
-  db: Connection = database
+  db: Connection = database,
+  onlyFolderChildren = false
 ) => {
   const { rows } = await sql<
     SelectNode & { visited: string[]; crossed_folder: boolean }
@@ -180,6 +181,7 @@ export const readFolderScopePages = async (
       SELECT n.*, c.visited || n.id::text, c.crossed_folder OR n.type='folder'
       FROM nodes n JOIN children c ON n.parent_id=c.id
       WHERE n.workspace_id=${workspaceId} AND n.root_id=${rootId} AND n.type IN ('page','folder')
+        AND (NOT ${onlyFolderChildren} OR c.id=${pageId} OR c.type='folder')
         AND n.attributes->>'type'=n.type AND n.attributes->>'parentId'=n.parent_id
         AND NOT (n.id::text=ANY(c.visited))
     ) SELECT * FROM children ORDER BY id
@@ -382,7 +384,11 @@ export const setPageFolderScope = async (
         .where('expires_at', '>', new Date())
         .forUpdate()
         .executeTakeFirst();
-      if (!preview || preview.snapshot_hash !== current.snapshotHash)
+      if (
+        !preview ||
+        preview.expires_at.getTime() <= Date.now() ||
+        preview.snapshot_hash !== current.snapshotHash
+      )
         throw stale();
       await trx
         .deleteFrom('page_share_scope_previews')

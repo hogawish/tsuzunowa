@@ -383,7 +383,9 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       const scope = await readFolderScopePages(
         workspaceId,
         pageId,
-        tree[0]!.id
+        tree[0]!.id,
+        database,
+        true
       );
       for (const child of scope.pages) {
         if (
