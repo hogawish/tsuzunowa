@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { sql } from 'kysely';
 
 import { eventBus } from '@colanode/client/lib/event-bus';

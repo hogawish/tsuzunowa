@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import {
   ArrowLeftRight,
   Copy,
@@ -36,6 +37,7 @@ import {
 } from '@colanode/ui/components/ui/dropdown-menu';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useDuplicateNode } from '@colanode/ui/hooks/use-duplicate-node';
 import { createNotionPageTransferApi } from '@colanode/ui/lib/notion-page-transfer';
 
 interface PageSettingsProps {
@@ -62,6 +64,8 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
   const canEdit = hasNodeRole(role, 'editor');
   const canCompare = canEdit && !page.publicationId;
   const canDelete = hasNodeRole(role, 'editor');
+  const canDuplicate = canEdit && !page.publicationId;
+  const duplicate = useDuplicateNode();
 
   return (
     <Fragment>
@@ -169,7 +173,8 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
             </DropdownMenuItem>
             <DropdownMenuItem
               className="flex items-center gap-2 cursor-pointer"
-              disabled
+              disabled={!canDuplicate}
+              onSelect={() => void duplicate(page)}
             >
               <Copy className="size-4" />
               Duplicate

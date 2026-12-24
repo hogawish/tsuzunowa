@@ -4,21 +4,36 @@ import {
   NodeViewWrapper,
   type NodeViewProps,
 } from '@tiptap/react';
+import type { DragEvent } from 'react';
 
 import { SharedDatabaseBlock } from '@colanode/ui/components/pages/shared-database';
 import { FileRenderer } from '@colanode/ui/editor/renderers/file';
 import { SharedPageLink } from '@colanode/ui/editor/renderers/shared-page-link';
 
-const ReferenceView = ({ node }: NodeViewProps) => {
+const ReferenceView = ({ node, editor }: NodeViewProps) => {
   const { id, inline, linked } = node.attrs;
+  // The place of a page or a file is not saved from here, so it does not move.
+  // Dragging its link would add the address to the text instead.
+  const keepInPlace = (event: DragEvent) => {
+    if (editor.isEditable) event.preventDefault();
+  };
   return (
     <NodeViewWrapper data-id={id} contentEditable={false}>
-      {node.type.name === 'page' && <SharedPageLink id={id} />}
+      {node.type.name === 'page' && (
+        <div onDragStart={keepInPlace}>
+          <SharedPageLink id={id} />
+        </div>
+      )}
       {node.type.name === 'database' && (
         <SharedDatabaseBlock id={id} inline={inline} linked={linked} />
       )}
       {node.type.name === 'file' && (
-        <FileRenderer node={{ type: 'file', attrs: { id } }} keyPrefix={null} />
+        <div onDragStart={keepInPlace}>
+          <FileRenderer
+            node={{ type: 'file', attrs: { id } }}
+            keyPrefix={null}
+          />
+        </div>
       )}
     </NodeViewWrapper>
   );

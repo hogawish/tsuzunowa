@@ -9,9 +9,6 @@ vi.mock('@colanode/core', () => ({ build: { version: 'test', sha: 'test' } }));
 vi.mock('@colanode/ui/collections', () => ({
   collections: { preload: state.preload },
 }));
-vi.mock('@colanode/ui/components/app/app-assets', () => ({
-  AppAssets: () => null,
-}));
 vi.mock('@colanode/ui/components/app/app-layout', () => ({
   AppLayout: () => <p>Ready workspace</p>,
 }));

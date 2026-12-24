@@ -4,7 +4,8 @@ export const defaultClasses = {
   heading3: 'mb-px mt-2 font-heading text-xl font-semibold tracking-tight',
   paragraph: 'm-0 px-0 py-1',
   bulletList: 'm-0 ps-6 list-disc [&_ul]:list-[circle] [&_ul_ul]:list-[square]',
-  orderedList: 'm-0 ps-6 list-decimal',
+  orderedList:
+    'm-0 ps-6 list-decimal [&[type=a]]:list-[lower-alpha] [&[type=i]]:list-[lower-roman]',
   listItem: 'ml-2',
   codeBlock:
     'overflow-x-auto rounded-md bg-muted px-3 py-2 my-1 font-mono text-sm leading-[normal] [tab-size:2]',

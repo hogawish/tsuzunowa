@@ -5,6 +5,7 @@ import { ReplaceStep } from '@tiptap/pm/transform';
 import { Decoration, DecorationSet } from '@tiptap/pm/view';
 
 import { defaultClasses } from '@colanode/ui/editor/classes';
+import { dragBlockByLink } from '@colanode/ui/editor/drag-block';
 import {
   createExternalReferenceWidget,
   destroyExternalReferenceWidget,
@@ -73,7 +74,11 @@ export const ParagraphNode = Paragraph.extend({
                     externalRef: null,
                   }));
                 } : undefined;
-                return createExternalReferenceWidget(reference, onRemove);
+                return createExternalReferenceWidget(
+                  reference,
+                  onRemove,
+                  dragBlockByLink(editor, getPos)
+                );
               }, {
                 key: `external-reference:${id}:${JSON.stringify(reference)}:${editor.isEditable}`,
                 side: -1,

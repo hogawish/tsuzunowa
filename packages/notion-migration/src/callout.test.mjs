@@ -14,7 +14,17 @@ test('Callout appearance preserves emoji and known palette without interpreting 
       expected
     );
   assert.equal(calloutAppearance('👩🏽‍💻', 'red').textColor, 'red');
-  assert.deepEqual(calloutAppearance(null, 'default').differences, []);
+  for (const color of ['default', 'default_background', 'default_bg'])
+    assert.deepEqual(calloutAppearance(null, color), {
+      attrs: { container: true, icon: null, blockBackground: null },
+      textColor: null,
+      differences: [],
+    });
+  assert.equal(
+    calloutAppearance(null, 'teal_background').attrs.blockBackground,
+    'green'
+  );
+  assert.equal(calloutAppearance(null, 'teal').textColor, 'green');
   assert.equal(
     calloutAppearance(null, 'brown_background').attrs.blockBackground,
     'brown'

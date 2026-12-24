@@ -12,6 +12,17 @@ the imported page. Use **Code** to edit the source or **Split** to edit while
 viewing the diagram. If the diagram cannot render, the code remains available.
 An explicitly marked block with no source is listed in the plan's ZIP warnings.
 
+To-dos keep whether they are done, and what is nested under them. Notion
+exports every numbered item as a list of its own; items whose numbers carry on
+become one list, and a list that starts later keeps its first number. Equations
+are not drawn: their LaTeX source is kept as code and the plan's ZIP warnings
+say so, as they do for a table of contents, which is left out. The export writes
+every toggle as open, so which ones were closed cannot be restored.
+An explicit imported restart at `1` keeps a non-rendered list attribute so a
+later edit cannot silently join it to the preceding list. Ordinary new lists
+retain the existing automatic joining behavior. Use a refreshed client for
+these new list attributes and nested to-dos; older clients may omit them.
+
 New plans convert supported Notion Callouts to Containers while keeping child
 content and ZIP attachments. See [Callout migration](notion-callout-migration.md)
 for supported decoration, difference reports and existing-checkpoint behavior.
@@ -942,6 +953,23 @@ ownership. The second includes the owning database path in `setting` so you
 can check the CSV row. Both leave the original body available as a page and
 preserve the separate data rows. Use a fresh `output` directory to test the
 new assignment rules, since a saved plan keeps its original assignments.
+
+A row page that no database claims has no fields to hold its properties.
+Both ZIP importers write their names and values as a table above its text
+and add a warning with the number of pages. Empty properties are left out.
+A page that becomes a record gets no such table, so a new plan that finds
+its database shows each value once.
+
+A saved checkpoint keeps its original body; reapplying it does not add another
+property table. The separate, explicit row-body repair copies the preserved
+page body as shown in its preview, including this table. It does not infer that
+a table is disposable or convert it back into record fields. Check those values
+against the destination fields before approving the repair. Repeating the same
+repair uses its existing copy IDs; editing a previous copy blocks replacement.
+
+An embedded table becomes a database of its own when its row pages belong to
+it and no other database holds the same rows. Sharing a name or columns with
+another database is not enough to treat it as a view of that database.
 
 Default archive limits are 100,000 entries and 100 GiB of expanded data
 (including wrapper parts). [Large split exports](#import-a-large-export-that-notion-split-into-bundles)
