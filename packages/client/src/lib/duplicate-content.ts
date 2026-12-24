@@ -24,6 +24,10 @@ export type DuplicateContentInput = {
   fileIds: Map<string, string>;
   /** Names of the files that have no copy, for that note. */
   missingFiles?: Map<string, string>;
+  /** New ids of the pages and folders copied along with this one. */
+  nodeIds?: Map<string, string>;
+  /** New block ids of every document copied along, by source document id. */
+  blockIds?: Map<string, Map<string, string>>;
 };
 
 /** The blocks a reader sees: the ones reachable from the document itself. */
@@ -92,6 +96,31 @@ const missingFileNote = (block: Block, name?: string): Block => ({
 const escapeRegExp = (value: string) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** Hands out the ids the blocks of a copied body will have. */
+export const planBlockIds = (
+  sourceId: string,
+  targetId: string,
+  content: RichTextContent,
+  fileIds: Map<string, string>,
+  nodeIds: Map<string, string> = new Map()
+): Map<string, string> => {
+  const ids = new Map<string, string>([[sourceId, targetId]]);
+  for (const block of reachableBlocks(sourceId, content)) {
+    // An embedded view names its database in an attribute instead.
+    const embedsDatabase =
+      block.type === 'database' &&
+      !!(block.attrs?.inline || block.attrs?.sourceDatabaseId);
+    if (block.type === EditorNodeTypes.File) {
+      ids.set(block.id, fileIds.get(block.id) ?? generateId(IdType.Block));
+    } else if (nodeReferenceTypes.has(block.type) && !embedsDatabase) {
+      ids.set(block.id, nodeIds.get(block.id) ?? block.id);
+    } else {
+      ids.set(block.id, generateId(IdType.Block));
+    }
+  }
+  return ids;
+};
+
 /**
  * Rewrites a body for another document. Every block gets an id of its own, so
  * the two documents share nothing that an edit of one could reach in the
@@ -108,6 +137,8 @@ export const duplicateContent = ({
   content,
   fileIds,
   missingFiles,
+  nodeIds = new Map(),
+  blockIds,
 }: DuplicateContentInput): RichTextContent => {
   // A column or a list item may hold nothing but the file, and one left empty
   // is not a body the editor can open. A note also shows where the file was.
@@ -118,31 +149,25 @@ export const duplicateContent = ({
       : block
   );
 
-  const ids = new Map<string, string>([[sourceId, targetId]]);
-  for (const block of source) {
-    // An embedded view names its database in an attribute instead.
-    const embedsDatabase =
-      block.type === 'database' &&
-      !!(block.attrs?.inline || block.attrs?.sourceDatabaseId);
-    if (block.type === EditorNodeTypes.File) {
-      ids.set(block.id, fileIds.get(block.id)!);
-    } else if (nodeReferenceTypes.has(block.type) && !embedsDatabase) {
-      ids.set(block.id, block.id);
-    } else {
-      ids.set(block.id, generateId(IdType.Block));
-    }
-  }
+  const ids =
+    blockIds?.get(sourceId) ??
+    planBlockIds(sourceId, targetId, content, fileIds, nodeIds);
 
-  const ownLink = new RegExp(
-    `^((?:https?://[^/]+)?/${escapeRegExp(workspaceId)}/(?:shared/)?)${escapeRegExp(sourceId)}(?=[/?#]|$)`
+  // Links between the pages that are copied together lead to the copies.
+  const pageLink = new RegExp(
+    `^((?:https?://[^/]+)?/${escapeRegExp(workspaceId)}/(?:shared/)?)([^/?#]+)(?=[/?#]|$)`
   );
   const rewriteHref = (href: string) => {
-    if (!ownLink.test(href)) return href;
+    const linked = pageLink.exec(href)?.[2];
+    if (!linked) return href;
+    const target = linked === sourceId ? targetId : nodeIds.get(linked);
+    if (!target) return href;
+    const linkedIds = linked === sourceId ? ids : blockIds?.get(linked);
     return href
-      .replace(ownLink, (_, prefix: string) => prefix + targetId)
+      .replace(pageLink, (_, prefix: string) => prefix + target)
       .replace(
         /#block=([^&]+)$/,
-        (hash, id: string) => `#block=${ids.get(id) ?? id}`
+        (_, id: string) => `#block=${linkedIds?.get(id) ?? id}`
       );
   };
 

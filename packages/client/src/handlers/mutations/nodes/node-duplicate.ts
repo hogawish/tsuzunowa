@@ -14,7 +14,8 @@ export class NodeDuplicateMutationHandler
   ): Promise<NodeDuplicateMutationOutput> {
     return this.getWorkspace(input.userId).nodeDuplicates.duplicate(
       input.nodeId,
-      input.duplicateId
+      input.duplicateId,
+      input.parentId
     );
   }
 }

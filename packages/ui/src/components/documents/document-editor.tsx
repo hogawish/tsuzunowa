@@ -109,6 +109,7 @@ import {
   ParserExtension,
   Markdown,
 } from '@colanode/ui/editor/extensions';
+import { PageClipboardExtension } from '@colanode/ui/editor/extensions/page-clipboard';
 import { ToolbarMenu, ActionMenu } from '@colanode/ui/editor/menus';
 
 interface DocumentEditorProps {
@@ -300,6 +301,12 @@ export const DocumentEditor = ({
       extensions: [
         IdExtension,
         BlockIndentExtension,
+        PageClipboardExtension.configure({
+          userId: workspace.userId,
+          workspaceId: workspace.workspaceId,
+          documentId: node.id,
+          getNode: (id) => workspace.collections.nodes.get(id),
+        }),
         ParserExtension,
         Markdown,
         DocumentNode,

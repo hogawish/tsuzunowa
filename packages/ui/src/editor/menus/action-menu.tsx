@@ -15,6 +15,7 @@ import {
 import { copyBlock } from '@colanode/ui/editor/copy-block';
 import { editorViewport, startBlockDrag } from '@colanode/ui/editor/drag-block';
 import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
+import { blockHandleOwners } from '@colanode/ui/editor/menus/block-handle-owners';
 import { MergeColumnsItem } from '@colanode/ui/editor/menus/merge-columns-item';
 import { useCopyBlockLink } from '@colanode/ui/hooks/use-copy-block-link';
 import {
@@ -356,6 +357,9 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
           <PopoverTrigger asChild>
             <button
               type="button"
+              ref={(button) => {
+                if (button) blockHandleOwners.set(button, view.current.dom);
+              }}
               aria-label="Block actions"
               title="Click for block actions; drag to move"
               className="rounded-sm hover:bg-accent focus-visible:outline-2"
@@ -402,6 +406,9 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
             </button>
           </PopoverTrigger>
           <PopoverContent
+            ref={(menu) => {
+              if (menu) blockHandleOwners.set(menu, view.current.dom);
+            }}
             container={portalContainer}
             className="w-56 max-h-[var(--radix-popover-content-available-height)] overflow-y-auto p-1"
             side="right"
