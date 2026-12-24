@@ -512,6 +512,56 @@ const isLeftoverParagraph = (node: Element) =>
  */
 export const maxNestingDepth = 1000;
 
+type Marks = NonNullable<JSONContent['marks']>;
+
+/** HTML exports call Notion's green teal. */
+const notionColor = (name: string) => {
+  const color = name === 'teal' ? 'green' : name;
+  return calloutColors.includes(color) ? color : null;
+};
+
+const blockColor = (node: Element, pattern: RegExp) => {
+  // A Callout reads its own color.
+  if (node.matches('.callout')) return null;
+  for (const name of Array.from(node.classList)) {
+    const color = pattern.exec(name)?.[1];
+    if (color) return notionColor(color);
+  }
+  return null;
+};
+
+/** What a line of text cannot hold; a mark around these is read as blocks. */
+const blockElements =
+  'p,div,ul,ol,table,figure,pre,blockquote,details,aside,h1,h2,h3,h4,hr';
+
+const withBackground = (block: JSONContent, color: string): JSONContent => {
+  switch (block.type) {
+    case 'bulletList':
+    case 'orderedList':
+      // The editor joins adjacent lists, so the color belongs to the items.
+      return {
+        ...block,
+        content: block.content?.map((item) => ({
+          ...item,
+          attrs: { blockBackground: color, ...item.attrs },
+        })),
+      };
+    case 'tableCell':
+    case 'tableHeader':
+      return { ...block, attrs: { backgroundColor: color, ...block.attrs } };
+    case 'paragraph':
+    case 'heading1':
+    case 'heading2':
+    case 'heading3':
+    case 'toggle':
+    case 'blockquote':
+    case 'codeBlock':
+    case 'horizontalRule':
+      return { ...block, attrs: { blockBackground: color, ...block.attrs } };
+    default:
+      return block;
+  }
+};
 /** Notion's exports write a Callout as an aside, older ones as a figure. */
 const notionCallout = 'figure.callout,aside.callout';
 const containerSource = notionCallout + ',blockquote[data-type="container"]';
@@ -541,6 +591,62 @@ export function readNotionBlocks({
   const calloutIssue = (path: string, code: string) => {
     calloutDifferences.push({ path, code });
     warnings.add('Notion Callout: ' + code + '; content was preserved.');
+  };
+  // What the enclosing blocks give to the text now being read.
+  let inherited: Marks = [];
+  let callout: { colored: boolean } | null = null;
+  const colorLost = (
+    path: string,
+    code: 'callout-color' | 'callout-format'
+  ) => {
+    if (callout) calloutIssue(path, code);
+    else
+      warnings.add(
+        code === 'callout-color'
+          ? 'Brown text and highlights have no matching color in the editor; the text was kept.'
+          : 'Incompatible color or formatting on inline code was omitted; the text was kept.'
+      );
+  };
+  const isColor = (mark: Marks[number]) =>
+    mark.type === 'color' || mark.type === 'highlight';
+  const withoutColor = (marks: Marks, type: 'color' | 'highlight'): Marks => [
+    ...marks.filter((mark) => mark.type !== type),
+    ...(type === 'color' && callout?.colored
+      ? [{ type, attrs: { color: 'default' } }]
+      : []),
+  ];
+  const readColorMarks = (node: Element, marks: Marks, base: string): Marks => {
+    const found: { type: 'color' | 'highlight'; name: string }[] = [];
+    const named = node.getAttribute('data-color');
+    if (named) found.push({ type: 'color', name: named });
+    for (const className of Array.from(node.classList)) {
+      const match = /^(highlight|color)-([a-z]+)(_background)?$/.exec(
+        className
+      );
+      if (!match || (match[1] === 'color' && (named || match[3]))) continue;
+      // An explicit default is written over the color around it.
+      if (match[1] === 'highlight' && match[2] === 'default')
+        marks = withoutColor(marks, match[3] ? 'highlight' : 'color');
+      else
+        found.push({ type: match[3] ? 'highlight' : 'color', name: match[2]! });
+    }
+    for (const { type, name } of found) {
+      const color = notionColor(name);
+      if (!color) continue;
+      if (color === 'brown') {
+        colorLost(base, 'callout-color');
+        marks = withoutColor(marks, type);
+      }
+      // Inline code excludes other marks in the editor.
+      else if (marks.some((mark) => mark.type === 'code'))
+        colorLost(base, 'callout-format');
+      else
+        marks = [
+          ...marks.filter((mark) => mark.type !== type),
+          { type, attrs: { [type]: color } },
+        ];
+    }
+    return marks;
   };
   const inheritColor = (
     content: JSONContent[],
@@ -614,10 +720,40 @@ export function readNotionBlocks({
   const inline = (
     nodes: NodeListOf<ChildNode> | ChildNode[],
     base: string,
-    marks: NonNullable<JSONContent['marks']> = []
+    marks: Marks = inherited
   ): JSONContent[] =>
     Array.from(nodes).flatMap((node): JSONContent[] => {
-      if (node.nodeType === 3)
+      if (node.nodeType === 3) {
+        if (marks.some((mark) => mark.type === 'code')) {
+          const reference = marks.find((mark) => mark.type === 'link');
+          const href = reference?.attrs?.href;
+          const safe =
+            typeof href === 'string' && href.startsWith('import:')
+              ? href
+              : safeCalloutLink(href);
+          const linked = !!reference && !!safe;
+          const incompatible = marks.some((mark) =>
+            linked ? mark.type === 'code' : mark.type !== 'code'
+          );
+          if (incompatible) {
+            colorLost(base, 'callout-format');
+          }
+          if (reference && !safe) {
+            if (callout) calloutIssue(base, 'unusable-link');
+            else
+              warnings.add(
+                'An unusable inline code link was omitted; its text was kept.'
+              );
+          }
+          marks = linked
+            ? [
+                ...marks.filter(
+                  (mark) => mark.type !== 'code' && mark.type !== 'link'
+                ),
+                { type: 'link', attrs: { href: safe } },
+              ]
+            : [{ type: 'code' }];
+        }
         return node.textContent
           ? [
               {
@@ -627,6 +763,7 @@ export function readNotionBlocks({
               },
             ]
           : [];
+      }
       if (!isElement(node)) return [];
       const tags: Record<string, string> = {
         STRONG: 'bold',
@@ -639,23 +776,21 @@ export function readNotionBlocks({
         CODE: 'code',
       };
       let next = marks;
-      if (tags[node.tagName]) next = [...marks, { type: tags[node.tagName]! }];
-      const textColor =
-        node.getAttribute('data-color') ??
-        Array.from(node.classList)
-          .find((name) => /^color-[a-z]+$/.test(name))
-          ?.replace('color-', '');
-      if (textColor === 'brown' && node.closest(containerSource))
-        calloutIssue(base, 'callout-color');
-      if (
-        textColor &&
-        textColor !== 'brown' &&
-        calloutColors.includes(textColor)
-      )
-        next = [
-          ...next.filter((mark) => mark.type !== 'color'),
-          { type: 'color', attrs: { color: textColor } },
-        ];
+      if (node.tagName === 'CODE') {
+        if (
+          marks.some(
+            (mark) =>
+              isColor(mark) &&
+              !inherited.includes(mark) &&
+              mark.attrs?.color !== 'default'
+          )
+        )
+          colorLost(base, 'callout-format');
+        next = marks.filter((mark) => !isColor(mark));
+      }
+      if (tags[node.tagName]) next = [...next, { type: tags[node.tagName]! }];
+      next = readColorMarks(node, next, base);
+
       if (node.tagName === 'A') {
         const href = node.getAttribute('href') ?? '';
         const item = resolvePage(base, href);
@@ -731,7 +866,8 @@ export function readNotionBlocks({
       if (
         node.nodeType === 3 ||
         (isElement(node) &&
-          node.matches('strong,b,em,i,u,s,del,code,span,a,br') &&
+          (node.matches('strong,b,em,i,u,s,del,code,span,a,br') ||
+            (node.tagName === 'MARK' && !node.querySelector(blockElements))) &&
           !isReference)
       )
         run.push(node);
@@ -741,7 +877,7 @@ export function readNotionBlocks({
       }
     }
     flush();
-    return grouped.flatMap((node): JSONContent[] => {
+    const readBlock = (node: ChildNode): JSONContent[] => {
       if (node.nodeType === 3)
         return node.textContent?.trim()
           ? [
@@ -774,19 +910,10 @@ export function readNotionBlocks({
         const text = source.textContent ?? '';
         if (isMermaid && !text.trim())
           warnings.add(`Mermaid source was empty in ${base}.`);
-        const background = Array.from(node.classList)
-          .find((name) => /^block-color-\w+_background$/.test(name))
-          ?.replace('block-color-', '')
-          .replace('_background', '');
         return [
           {
             type: 'codeBlock',
-            ...((isMermaid || background) && {
-              attrs: {
-                ...(isMermaid && { language: 'mermaid' }),
-                ...(background && { blockBackground: background }),
-              },
-            }),
+            ...(isMermaid && { attrs: { language: 'mermaid' } }),
             content: text ? [{ type: 'text', text }] : [],
           },
         ];
@@ -879,7 +1006,13 @@ export function readNotionBlocks({
           )
             issues.add(code);
         for (const code of issues) calloutIssue(base, code);
+        const outer = { callout, inherited };
+        callout = {
+          colored: !!appearance.textColor || outer.callout?.colored === true,
+        };
+        if (appearance.textColor) inherited = [];
         const content = blocks(copy.childNodes, base, depth + 1);
+        ({ callout, inherited } = outer);
         inheritColor(content, appearance.textColor, base);
         return [
           {
@@ -1082,16 +1215,11 @@ export function readNotionBlocks({
               HR: 'horizontalRule',
             } as Record<string, string>
           )[node.tagName] ?? 'paragraph';
-        const color = Array.from(node.classList)
-          .find((name) => /^block-color-\w+_background$/.test(name))
-          ?.replace('block-color-', '')
-          .replace('_background', '');
         return [
           {
             type,
             content:
               type === 'horizontalRule' ? [] : inline(node.childNodes, base),
-            ...(color ? { attrs: { blockBackground: color } } : {}),
           },
         ];
       }
@@ -1124,7 +1252,43 @@ export function readNotionBlocks({
         return [];
       }
       return blocks(node.childNodes, base, depth + 1);
+    };
+    const result = grouped.flatMap((node): JSONContent[] => {
+      if (!isElement(node)) return readBlock(node);
+      const outer = inherited;
+      // The parser moved what is nested under a paragraph out of its color.
+      const textColor = blockColor(
+        isNestedUnderParagraph(node) ? node.previousElementSibling! : node,
+        /^block-color-([a-z]+)$/
+      );
+      if (textColor === 'brown') {
+        colorLost(base, 'callout-color');
+        inherited = withoutColor(inherited, 'color');
+      } else if (textColor)
+        inherited = [
+          ...inherited.filter((mark) => mark.type !== 'color'),
+          { type: 'color', attrs: { color: textColor } },
+        ];
+      if (node.tagName === 'MARK')
+        inherited = readColorMarks(node, inherited, base);
+      const content = readBlock(node);
+      inherited = outer;
+      const background = blockColor(node, /^block-color-([a-z]+)_background$/);
+      return background
+        ? content.map((block) => withBackground(block, background))
+        : content;
     });
+    if (depth === 0) {
+      const clearDefault = (node: JSONContent) => {
+        if (node.marks)
+          node.marks = node.marks.filter(
+            (mark) => mark.type !== 'color' || mark.attrs?.color !== 'default'
+          );
+        node.content?.forEach(clearDefault);
+      };
+      result.forEach(clearDefault);
+    }
+    return result;
   };
   return { blocks, references, attachments, nesting, calloutDifferences };
 }
