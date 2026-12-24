@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { Copy, X } from 'lucide-react';
 import { type FormEvent, useEffect, useState } from 'react';
 import { toast } from 'sonner';
@@ -10,6 +11,7 @@ import type {
 } from '@colanode/client/mutations';
 import { collections } from '@colanode/ui/collections';
 import { GroupAccess } from '@colanode/ui/components/collaborators/group-access';
+import { FolderPageAccess } from '@colanode/ui/components/pages/folder-page-access';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Dialog,
@@ -32,6 +34,17 @@ const roleLabel: Record<PageShareRole, string> = {
 };
 
 export const PageShareDialog = ({ pageId, onClose }: PageShareDialogProps) => {
+  const { userId, accountId, workspaceId } = useWorkspace();
+  return (
+    <PageShareForm
+      key={JSON.stringify([accountId, workspaceId, userId, pageId])}
+      pageId={pageId}
+      onClose={onClose}
+    />
+  );
+};
+
+const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
   const { userId, workspaceId, accountId } = useWorkspace();
   const [viewers, setViewers] = useState<PageShareViewer[]>([]);
   const [invitations, setInvitations] = useState<PageShareInvitation[]>([]);
@@ -64,7 +77,7 @@ export const PageShareDialog = ({ pageId, onClose }: PageShareDialogProps) => {
   const submit = async (input: PageShareMutationInput) => {
     setBusy(true);
     setError('');
-    setInviteLink('');
+    if (input.action === 'invite') setInviteLink('');
     try {
       const result = await window.colanode.executeMutation(input);
       if (!result.success) throw new Error(result.error.message);
@@ -84,7 +97,15 @@ export const PageShareDialog = ({ pageId, onClose }: PageShareDialogProps) => {
         }
         setEmail('');
       }
-      await refresh();
+      try {
+        await refresh();
+      } catch {
+        setViewers([]);
+        setInvitations([]);
+        setError(
+          'Could not reload access. Reopen sharing to check the current permissions.'
+        );
+      }
     } catch (error) {
       setError(
         error instanceof Error
@@ -130,14 +151,15 @@ export const PageShareDialog = ({ pageId, onClose }: PageShareDialogProps) => {
         if (!open) onClose();
       }}
     >
-      <DialogContent>
+      <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto p-4 sm:p-6">
         <DialogHeader>
           <DialogTitle>Share page</DialogTitle>
           <DialogDescription>
-            Invite by email. Access includes descendants and their attachments,
-            including items added later. Changes apply on the next request.
-            Previously loaded content and downloaded files remain with the
-            viewer.
+            Invite by email. Access includes child pages and attachments added
+            now or later. Pages inside folders are off by default. Turn them on
+            separately for each person or group to grant view access. Changes
+            apply on the next request. Previously loaded content and downloaded
+            files remain with the viewer.
           </DialogDescription>
         </DialogHeader>
         <form className="flex flex-wrap gap-2" onSubmit={invite}>
@@ -200,37 +222,61 @@ export const PageShareDialog = ({ pageId, onClose }: PageShareDialogProps) => {
           </p>
         )}
         {viewers.length + invitations.length > 0 && (
-          <ul className="max-h-56 overflow-y-auto border-t pt-2">
+          <ul className="divide-y border-t pt-2">
             {viewers.map((viewer) => (
-              <li
-                key={viewer.id}
-                className="flex items-center justify-between gap-3 py-1 text-sm"
-              >
-                <span className="truncate">
-                  {viewer.name}{' '}
-                  <span className="text-muted-foreground">{viewer.email}</span>
-                </span>
-                <span className="ml-auto shrink-0">
-                  {roleLabel[viewer.role]}
-                </span>
-                <Button
-                  size="icon"
-                  variant="ghost"
+              <li key={viewer.id} className="py-1">
+                <div className="flex items-center justify-between gap-3 text-sm">
+                  <span className="truncate">
+                    {viewer.name}{' '}
+                    <span className="text-muted-foreground">
+                      {viewer.email}
+                    </span>
+                  </span>
+                  <span className="ml-auto shrink-0">
+                    {roleLabel[viewer.role]}
+                  </span>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    disabled={busy}
+                    aria-label={`Remove access for ${viewer.name}`}
+                    onClick={() =>
+                      void submit({
+                        type: 'page.share',
+                        action: 'set',
+                        userId,
+                        pageId,
+                        viewerId: viewer.id,
+                        enabled: false,
+                      })
+                    }
+                  >
+                    <X className="size-4" />
+                  </Button>
+                </div>
+                <FolderPageAccess
+                  key={JSON.stringify([
+                    viewer.role,
+                    viewer.includeFolderDescendants,
+                  ])}
+                  pageId={pageId}
+                  subject={{ kind: 'viewer', viewerId: viewer.id }}
+                  name={viewer.email || viewer.name}
+                  enabled={viewer.includeFolderDescendants === true}
                   disabled={busy}
-                  aria-label={`Remove access for ${viewer.name}`}
-                  onClick={() =>
-                    void submit({
+                  save={(includeFolderDescendants, previewToken) =>
+                    submit({
                       type: 'page.share',
                       action: 'set',
-                      userId,
                       pageId,
+                      userId,
                       viewerId: viewer.id,
-                      enabled: false,
+                      enabled: true,
+                      includeFolderDescendants,
+                      ...(previewToken ? { previewToken } : {}),
                     })
                   }
-                >
-                  <X className="size-4" />
-                </Button>
+                />
               </li>
             ))}
             {invitations.map((invitation) => (
@@ -263,7 +309,7 @@ export const PageShareDialog = ({ pageId, onClose }: PageShareDialogProps) => {
             ))}
           </ul>
         )}
-        <GroupAccess targetId={pageId} />
+        <GroupAccess targetId={pageId} page />
       </DialogContent>
     </Dialog>
   );

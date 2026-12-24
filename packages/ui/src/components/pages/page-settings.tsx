@@ -49,7 +49,7 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
   const [showUpdateDialog, setShowUpdateDialog] = useState(false);
   const [showDeleteDialog, setShowDeleteModal] = useState(false);
 
-  const [showShareDialog, setShowShareDialog] = useState(false);
+  const [shareScope, setShareScope] = useState<string | null>(null);
   const [showUnusedImages, setShowUnusedImages] = useState(false);
   const [showImport, setShowImport] = useState(false);
   const [comparison, setComparison] = useState<string | null>(null);
@@ -58,6 +58,8 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
   const { workspaceId, accountId, userId } = useWorkspace();
   const scope = JSON.stringify([accountId, workspaceId, userId, page.id]);
   const canShare = app.type === 'web' && hasNodeRole(role, 'admin');
+  const showShareDialog = canShare && shareScope === scope;
+  if (shareScope !== null && !showShareDialog) setShareScope(null);
 
   const canEdit = hasNodeRole(role, 'editor');
   const canCompare = canEdit && !page.publicationId;
@@ -106,7 +108,7 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
               <DropdownMenuItem
                 onSelect={() => {
                   setMenuOpen(false);
-                  setShowShareDialog(true);
+                  setShareScope(scope);
                 }}
               >
                 <Share2 className="size-4" /> Share page
@@ -214,7 +216,7 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
           pageId={page.id}
           onClose={() => {
             setMenuOpen(false);
-            setShowShareDialog(false);
+            setShareScope(null);
           }}
         />
       )}
