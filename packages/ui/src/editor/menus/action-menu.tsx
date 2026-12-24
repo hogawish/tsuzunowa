@@ -25,7 +25,12 @@ import {
   type HandleTarget,
   isInBlockHandleCorridor,
 } from '@colanode/ui/lib/block-handle';
-import { nodeIndent } from '@colanode/ui/lib/block-indent';
+import { nestedBlockEnd, nodeIndent } from '@colanode/ui/lib/block-indent';
+import {
+  displacesReference,
+  keepsReferences,
+  showReferencesKept,
+} from '@colanode/ui/lib/block-selection';
 
 interface ActionMenuProps {
   editor: Editor | null;
@@ -393,6 +398,20 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
                   !menuState.domNode
                 ) {
                   event.preventDefault();
+                  return;
+                }
+
+                const { doc } = view.current.state;
+                if (
+                  keepsReferences(editor) &&
+                  displacesReference(
+                    doc,
+                    menuState.pos,
+                    nestedBlockEnd(doc, menuState.pos)
+                  )
+                ) {
+                  event.preventDefault();
+                  showReferencesKept();
                   return;
                 }
 

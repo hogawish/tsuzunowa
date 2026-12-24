@@ -15,6 +15,7 @@ import {
   type Transaction,
 } from '@tiptap/pm/state';
 import type { Mappable } from '@tiptap/pm/transform';
+import { toast } from 'sonner';
 
 import { EditorNodeTypes } from '@colanode/core';
 import { nestedBlockEnd } from '@colanode/ui/lib/block-indent';
@@ -160,6 +161,54 @@ const REFERENCES = ['page', 'folder', 'database', 'file', 'tempFile'];
 /** Blocks that show something with content of its own, stored elsewhere. */
 export const isReference = (node: ProseMirrorNode) =>
   REFERENCES.includes(node.type.name) && !node.attrs.sourceDatabaseId;
+
+/** The IDs of the embedded items in a document. */
+export const referenceIds = (doc: ProseMirrorNode) => {
+  const ids = new Set<string>();
+  doc.descendants((node) => {
+    if (isReference(node)) ids.add(node.attrs.id);
+    return !node.isTextblock;
+  });
+  return ids;
+};
+
+export const selectsReference = ({ doc, selection }: EditorState) => {
+  let found = false;
+  for (const { $from, $to } of selection.ranges)
+    doc.nodesBetween($from.pos, $to.pos, (node) => {
+      if (isReference(node)) found = true;
+      return !found;
+    });
+  return found;
+};
+
+/**
+ * Whether moving this range takes an embedded item out of its place. An item
+ * in a toggle, say, stays in its place when the whole toggle moves.
+ */
+export const displacesReference = (
+  doc: ProseMirrorNode,
+  from: number,
+  to: number
+) => {
+  let found = false;
+  doc.nodesBetween(from, to, (node, pos) => {
+    const $pos = doc.resolve(pos);
+    if (
+      isReference(node) &&
+      ($pos.depth === 0 || $pos.before() < from || $pos.after() > to)
+    )
+      found = true;
+    return !found;
+  });
+  return found;
+};
+
+export const REFERENCES_KEPT =
+  'Embedded items cannot be moved or removed on a shared page.';
+
+export const showReferencesKept = () =>
+  toast.error(REFERENCES_KEPT, { id: 'references-kept' });
 
 /** Whether this editor refuses to save without the embedded items. */
 export const keepsReferences = (editor: Editor) =>

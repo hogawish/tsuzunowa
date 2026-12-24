@@ -8,16 +8,19 @@ import {
   TextSelection,
 } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
-import { toast } from 'sonner';
 
 import { nestedBlockEnd, nodeIndent } from '@colanode/ui/lib/block-indent';
 import {
   blocksTakenWith,
   BlockSelection,
   deleteBlock,
+  displacesReference,
   isReference,
   PASTE_FOLLOWS,
+  referenceIds,
   selectedWholeBlock,
+  selectsReference,
+  showReferencesKept,
 } from '@colanode/ui/lib/block-selection';
 
 /**
@@ -156,6 +159,15 @@ export const BlockSelectionExtension = Extension.create<{
             ? tr.setSelection(new BlockSelection(selection.$from))
             : null;
         },
+        // Whatever the way, an edit that loses an embedded item is not made.
+        filterTransaction(tr, state) {
+          if (!keepsReferences || !tr.docChanged) return true;
+          const left = referenceIds(tr.doc);
+          if ([...referenceIds(state.doc)].every((id) => left.has(id)))
+            return true;
+          showReferencesKept();
+          return false;
+        },
         view: (view) => new SelectionArea(view),
         props: {
           decorations(state) {
@@ -197,12 +209,39 @@ export const BlockSelectionExtension = Extension.create<{
             if (event.repeat || (references && reached.getState(view.state)))
               return true;
             if (references && keepsReferences) {
-              toast.error('Embedded items cannot be removed on a shared page.');
+              showReferencesKept();
               return true;
             }
             const tr = deleteBlock(view.state, selected.from);
             if (tr) view.dispatch(tr);
             return !!tr;
+          },
+          handleDOMEvents: {
+            // Stopped here, the clipboard keeps what it had.
+            cut(view, event) {
+              if (
+                !keepsReferences ||
+                !view.editable ||
+                !selectsReference(view.state)
+              )
+                return false;
+              event.preventDefault();
+              showReferencesKept();
+              return true;
+            },
+            dragstart(view, event) {
+              const { doc, selection } = view.state;
+              if (
+                !keepsReferences ||
+                !view.editable ||
+                selection.empty ||
+                !displacesReference(doc, selection.from, selection.to)
+              )
+                return false;
+              event.preventDefault();
+              showReferencesKept();
+              return true;
+            },
           },
           handleTextInput: (view) =>
             !!selectedWholeBlock(view.state) && !enterBlock(view),

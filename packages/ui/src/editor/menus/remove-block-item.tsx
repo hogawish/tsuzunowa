@@ -11,6 +11,7 @@ import {
   deleteBlock,
   isReference,
   keepsReferences,
+  REFERENCES_KEPT,
 } from '@colanode/ui/lib/block-selection';
 
 const FILES = ['file', 'tempFile'];
@@ -79,7 +80,7 @@ export const RemoveBlockItem = ({
       `Includes ${hidden} hidden ${hidden === 1 ? 'block' : 'blocks'} in a closed toggle.`
     );
   if (refused) {
-    notes.push('Embedded items cannot be removed on a shared page.');
+    notes.push(REFERENCES_KEPT);
   } else {
     const listed = references.flatMap(({ node }) => {
       const found = FILES.includes(node.type.name)
