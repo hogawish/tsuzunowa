@@ -22,7 +22,7 @@ const isBundled = (item: SimpleIconsItem) =>
   !/-(NC|ND)(-|$)|^A?GPL-|^custom$/.test(item.license?.type ?? '');
 
 // The same logos in Remix Icon.
-const UNBUNDLED_REMIX_ICONS = ['vuejs'];
+const UNBUNDLED_REMIX_ICONS = ['douban', 'vuejs'];
 
 const TITLE_TO_SLUG_REPLACEMENTS = {
   '+': 'plus',

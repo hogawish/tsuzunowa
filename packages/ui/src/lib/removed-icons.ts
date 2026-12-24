@@ -47,6 +47,7 @@ const removedIconIds = new Set([
   '01jhzfppw3rr77vzzwjj8gkawdic', // Weblate
   '01jhzfppw4cv9dbskszwc0vfcmic', // Webpack
   '01jhzfk46jx2f4a3ke9rrbwa2gic', // Vue.js (Remix Icon)
+  '01jhzfk42xf4cynxtwqyebq9vfic', // Douban (Remix Icon)
 ]);
 
 export const isRemovedIcon = (id: string) => removedIconIds.has(id);

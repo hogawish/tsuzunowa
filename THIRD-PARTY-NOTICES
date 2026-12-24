@@ -258,7 +258,7 @@ the LICENSE file distributed with Tsuzunowa, and at
 http://www.apache.org/licenses/LICENSE-2.0
 Changes: the images are optimized with SVGO, take the color of the text, and
 are combined into one SVG sprite and a database. The filled variants
-and the Vue.js logo are left out.
+and the Douban and Vue.js logos are left out.
 
 Lucide 0.563.0 (interface icons)
 https://github.com/lucide-icons/lucide

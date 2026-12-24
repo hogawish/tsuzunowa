@@ -146,7 +146,7 @@ test('leaves out brand icons with terms that limit their use or copies', () => {
   const removed = read('packages/ui/src/lib/removed-icons.ts').match(
     /(?<=')\w+(?=')/g
   );
-  assert.equal(removed.length, 46);
+  assert.equal(removed.length, 47);
   const sprite = read('assets/icons/icons.svg');
   for (const file of ['icons.db', 'icons.min.db']) {
     const path = join(repositoryRoot, 'assets/icons', file);
