@@ -191,5 +191,8 @@ A user additionally confirmed a Colanode video ZIP imported into Notion. This
 does not establish every codec/size or live direct-transfer multipart behavior.
 
 Large hierarchy ZIP exports may pause when the server's normal request quota is
-reached, then resume reading the same hierarchy. Keep the tab open until the
-download completes. Export does not increase that quota or retry write requests.
+reached, then resume reading the same hierarchy. The dialog says when it is
+waiting. It asks again every ten seconds, for pages and attachments alike, and
+gives up on one that is still refused after three minutes. Keep the tab open
+until the download completes. Export does not increase that quota or retry write
+requests.

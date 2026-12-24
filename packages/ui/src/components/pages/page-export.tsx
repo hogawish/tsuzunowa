@@ -4,6 +4,7 @@ import {
   type ReactNode,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -33,6 +34,7 @@ import {
   buildPageExport,
   downloadPageHtml,
 } from '@colanode/ui/lib/page-export';
+import { createExportReader } from '@colanode/ui/lib/transfer/client';
 
 const ExportContext = createContext<{
   open: boolean;
@@ -85,7 +87,7 @@ export const PageExport = ({
   children: ReactNode;
   nodeId?: string;
 }) => {
-  const { userId, workspaceId } = useWorkspace();
+  const { userId, accountId, workspaceId } = useWorkspace();
   const body = useRef<HTMLDivElement>(null);
   const preview = useRef<HTMLIFrameElement>(null);
   const controller = useContext(ExportContext);
@@ -98,27 +100,11 @@ export const PageExport = ({
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [includeChildren, setIncludeChildren] = useState(true);
-  const resolveImage = async (id: string) => {
-    const request = await window.colanode.executeQuery({
-      type: 'file.download.request.get',
-      id,
-      userId,
-    });
-    if (!request)
-      throw new Error(
-        'A page file is unavailable. Please check its access and try again.'
-      );
-    const response = await fetch(request.url, {
-      headers: request.headers,
-      cache: 'no-store',
-      signal: AbortSignal.timeout(300000),
-    });
-    if (!response.ok)
-      throw new Error(
-        'Could not load a page file. Please check its access and try again.'
-      );
-    return response.blob();
-  };
+  const [waiting, setWaiting] = useState(false);
+  const reader = useMemo(
+    () => createExportReader(userId, accountId, setWaiting),
+    [userId, accountId]
+  );
   useEffect(() => {
     if (open) {
       setHtml(null);
@@ -133,20 +119,8 @@ export const PageExport = ({
     setProgress(0);
     try {
       const result = await buildNotionTreeZip(nodeId, {
-        read: async (id, offset) => {
-          const response = await window.colanode.executeMutation({
-            type: 'page.share',
-            action: 'read-export',
-            pageId: id,
-            offset,
-            userId,
-          });
-          if (!response.success) throw new Error(response.error.message);
-          if (response.output.action !== 'read-export')
-            throw new Error('The server did not return export content.');
-          return response.output.snapshot;
-        },
-        resolveImage,
+        read: reader.read,
+        resolveImage: reader.readFile,
         sourceUrl: (id) =>
           new URL(
             `/${encodeURIComponent(workspaceId)}/${encodeURIComponent(id)}`,
@@ -173,13 +147,13 @@ export const PageExport = ({
     setReady(false);
     try {
       const result = await buildPageExport(body.current, title, {
-        resolveImage,
+        resolveImage: reader.readFile,
         includeAttachments: format === 'notion',
       });
       if (format === 'html') downloadPageHtml(result, title);
       else if (format === 'notion')
         downloadNotionZip(
-          await buildNotionMediaPageZip(result, title, resolveImage),
+          await buildNotionMediaPageZip(result, title, reader.readFile),
           title
         );
       else setHtml(result);
@@ -278,7 +252,8 @@ export const PageExport = ({
           {busy && (
             <p role="status">
               Preparing export…
-              {progress !== null ? ` ${progress} pages read` : ''}
+              {progress !== null ? ` ${progress} pages read.` : ''}
+              {waiting && ' Waiting until the server takes more requests…'}
             </p>
           )}
           {error && <p role="alert">{error}</p>}

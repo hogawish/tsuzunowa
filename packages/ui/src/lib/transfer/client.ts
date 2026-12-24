@@ -44,24 +44,29 @@ const LIMITED = Symbol('limited');
  */
 const outlastLimit = async <T>(
   ask: () => Promise<T | typeof LIMITED>,
-  onWait?: () => void
+  onWait?: (waiting: boolean) => void
 ): Promise<T> => {
-  for (let waited = 0; ; waited += RETRY_EVERY) {
-    const answer = await ask();
-    if (answer !== LIMITED) return answer;
-    if (waited >= RETRY_FOR)
-      throw new Error(
-        'The server takes no more requests for now. Please try again later.'
-      );
-    onWait?.();
-    await wait(RETRY_EVERY);
+  let waited = 0;
+  try {
+    for (; ; waited += RETRY_EVERY) {
+      const answer = await ask();
+      if (answer !== LIMITED) return answer;
+      if (waited >= RETRY_FOR)
+        throw new Error(
+          'The server takes no more requests for now. Please try again later.'
+        );
+      onWait?.(true);
+      await wait(RETRY_EVERY);
+    }
+  } finally {
+    if (waited) onWait?.(false);
   }
 };
 
 export const createExportReader = (
   userId: string,
   accountId: string,
-  onWait?: () => void
+  onWait?: (waiting: boolean) => void
 ) => ({
   read: (id: string, offset: number) =>
     outlastLimit(async () => {
@@ -109,7 +114,10 @@ export const createExportReader = (
       id,
       userId,
     });
-    if (!request) throw new Error('An attachment is not available.');
+    if (!request)
+      throw new Error(
+        'A page file is unavailable. Please check its access and try again.'
+      );
     return outlastLimit(async () => {
       const response = await fetch(request.url, {
         headers: request.headers,
@@ -117,7 +125,10 @@ export const createExportReader = (
         signal: AbortSignal.timeout(300_000),
       });
       if (response.status === 429) return LIMITED;
-      if (!response.ok) throw new Error('An attachment could not be loaded.');
+      if (!response.ok)
+        throw new Error(
+          'Could not load a page file. Please check its access and try again.'
+        );
       return response.blob();
     }, onWait);
   },
