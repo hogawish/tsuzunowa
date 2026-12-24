@@ -1,6 +1,11 @@
+import type { Transaction } from 'kysely';
+
 import {
   CreateNodeReference,
   SelectDocument,
+  SelectDocumentUpdate,
+  SelectNodeReference,
+  WorkspaceDatabaseSchema,
 } from '@colanode/client/databases/workspace';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import {
@@ -33,6 +38,12 @@ import { encodeState, YDoc } from '@colanode/crdt';
 const UPDATE_RETRIES_LIMIT = 10;
 
 const debug = createDebugger('desktop:service:document');
+
+export type CreatedDocument = {
+  createdDocument: SelectDocument;
+  createdUpdate: SelectDocumentUpdate;
+  createdNodeReferences: SelectNodeReference[];
+};
 
 export class DocumentService {
   private readonly workspace: WorkspaceService;
@@ -122,148 +133,140 @@ export class DocumentService {
       throw new Error('Invalid document state');
     }
 
+    const created = await this.workspace.database
+      .transaction()
+      .execute((trx) => this.writeNewDocument(trx, id, content, update));
+
+    this.publishDocumentCreated(created);
+    this.workspace.mutations.scheduleSync();
+    return true;
+  }
+
+  /** Writes the first body of a node and queues it for the server. */
+  public async writeNewDocument(
+    trx: Transaction<WorkspaceDatabaseSchema>,
+    id: string,
+    content: DocumentContent,
+    update: Uint8Array,
+    mutationId = generateId(IdType.Mutation)
+  ): Promise<CreatedDocument> {
     const updateId = generateId(IdType.Update);
     const updatedAt = new Date().toISOString();
-    const text = extractDocumentText(id, content);
-    const mentions = extractBlocksMentions(id, content.blocks) ?? [];
-    const nodeReferencesToCreate: CreateNodeReference[] = mentions.map(
-      (mention) => ({
-        node_id: id,
-        reference_id: mention.target,
-        inner_id: mention.id,
-        type: 'mention',
+    const nodeReferencesToCreate: CreateNodeReference[] = extractBlocksMentions(
+      id,
+      content.blocks
+    ).map((mention) => ({
+      node_id: id,
+      reference_id: mention.target,
+      inner_id: mention.id,
+      type: 'mention',
+      created_at: updatedAt,
+      created_by: this.workspace.userId,
+    }));
+
+    const createdDocument = await trx
+      .insertInto('documents')
+      .returningAll()
+      .values({
+        id: id,
+        content: JSON.stringify(content),
+        local_revision: '0',
+        server_revision: '0',
         created_at: updatedAt,
         created_by: this.workspace.userId,
       })
-    );
+      .onConflict((cb) => cb.doNothing())
+      .executeTakeFirst();
 
-    const {
-      createdDocument,
-      createdMutation,
-      createdNodeReferences,
-      createdUpdate,
-    } = await this.workspace.database.transaction().execute(async (trx) => {
-      const createdDocument = await trx
-        .insertInto('documents')
-        .returningAll()
-        .values({
-          id: id,
-          content: JSON.stringify(content),
-          local_revision: '0',
-          server_revision: '0',
-          created_at: updatedAt,
-          created_by: this.workspace.userId,
-        })
-        .onConflict((cb) => cb.doNothing())
-        .executeTakeFirst();
+    if (!createdDocument) {
+      throw new Error('Failed to create document');
+    }
 
-      if (!createdDocument) {
-        throw new Error('Failed to create document');
-      }
+    const createdUpdate = await trx
+      .insertInto('document_updates')
+      .returningAll()
+      .values({
+        id: updateId,
+        document_id: id,
+        data: update,
+        created_at: updatedAt,
+      })
+      .executeTakeFirstOrThrow();
 
-      const createdUpdate = await trx
-        .insertInto('document_updates')
-        .returningAll()
-        .values({
-          id: updateId,
-          document_id: createdDocument.id,
-          data: update,
-          created_at: updatedAt,
-        })
-        .executeTakeFirst();
+    const mutationData: UpdateDocumentMutationData = {
+      documentId: id,
+      updateId: updateId,
+      data: encodeState(update),
+      createdAt: updatedAt,
+    };
 
-      if (!createdUpdate) {
-        throw new Error('Failed to create document update');
-      }
+    await trx
+      .insertInto('mutations')
+      .values({
+        id: mutationId,
+        type: 'document.update',
+        data: JSON.stringify(mutationData),
+        created_at: updatedAt,
+        retries: 0,
+      })
+      .execute();
 
-      const createdMutation = await trx
-        .insertInto('mutations')
-        .returningAll()
-        .values({
-          id: generateId(IdType.Mutation),
-          type: 'document.update',
-          data: JSON.stringify({
-            documentId: id,
-            updateId: updateId,
-            data: encodeState(update),
-            createdAt: updatedAt,
-          }),
-          created_at: updatedAt,
-          retries: 0,
-        })
-        .executeTakeFirst();
+    await trx
+      .insertInto('document_texts')
+      .values({
+        id: id,
+        text: extractDocumentText(id, content),
+      })
+      .execute();
 
-      await trx
-        .insertInto('document_texts')
-        .values({
-          id: id,
-          text: text,
-        })
-        .executeTakeFirst();
+    const createdNodeReferences =
+      nodeReferencesToCreate.length > 0
+        ? await trx
+            .insertInto('node_references')
+            .returningAll()
+            .values(nodeReferencesToCreate)
+            .execute()
+        : [];
 
-      let createdNodeReferences: CreateNodeReference[] = [];
-      if (nodeReferencesToCreate.length > 0) {
-        createdNodeReferences = await trx
-          .insertInto('node_references')
-          .returningAll()
-          .values(nodeReferencesToCreate)
-          .execute();
-      }
+    return { createdDocument, createdUpdate, createdNodeReferences };
+  }
 
-      return {
-        createdDocument,
-        createdMutation,
-        createdNodeReferences,
-        createdUpdate,
-      };
+  public publishDocumentCreated({
+    createdDocument,
+    createdUpdate,
+    createdNodeReferences,
+  }: CreatedDocument): void {
+    const workspace = {
+      workspaceId: this.workspace.workspaceId,
+      userId: this.workspace.userId,
+      accountId: this.workspace.accountId,
+    };
+
+    eventBus.publish({
+      type: 'document.updated',
+      workspace,
+      document: mapDocument(createdDocument),
     });
 
-    if (createdDocument) {
-      eventBus.publish({
-        type: 'document.updated',
-        workspace: {
-          workspaceId: this.workspace.workspaceId,
-          userId: this.workspace.userId,
-          accountId: this.workspace.accountId,
-        },
-        document: mapDocument(createdDocument),
-      });
-    }
-
-    if (createdUpdate) {
-      eventBus.publish({
-        type: 'document.update.created',
-        workspace: {
-          workspaceId: this.workspace.workspaceId,
-          userId: this.workspace.userId,
-          accountId: this.workspace.accountId,
-        },
-        documentUpdate: mapDocumentUpdate(createdUpdate),
-      });
-    }
+    eventBus.publish({
+      type: 'document.update.created',
+      workspace,
+      documentUpdate: mapDocumentUpdate(createdUpdate),
+    });
 
     for (const createdNodeReference of createdNodeReferences) {
       eventBus.publish({
         type: 'node.reference.created',
-        workspace: {
-          workspaceId: this.workspace.workspaceId,
-          userId: this.workspace.userId,
-          accountId: this.workspace.accountId,
-        },
+        workspace,
         nodeReference: mapNodeReference(createdNodeReference),
       });
     }
 
-    if (createdMutation) {
-      eventBus.publish({
-        type: 'document.outbox.changed',
-        userId: this.workspace.userId,
-        documentIds: [id],
-      });
-      this.workspace.mutations.scheduleSync();
-    }
-
-    return true;
+    eventBus.publish({
+      type: 'document.outbox.changed',
+      userId: this.workspace.userId,
+      documentIds: [createdDocument.id],
+    });
   }
 
   private async tryUpdateDocument(

@@ -42,6 +42,8 @@ export class MockFileSystemFileHandle {
           chunk = data;
         } else if (data instanceof ArrayBuffer) {
           chunk = new Uint8Array(data);
+        } else if (data instanceof File) {
+          chunk = new Uint8Array(await data.arrayBuffer());
         } else if (typeof data === 'string') {
           chunk = new TextEncoder().encode(data);
         }

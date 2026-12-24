@@ -1,8 +1,13 @@
+import { HTTPError } from 'ky';
+import { type Transaction } from 'kysely';
 import ms from 'ms';
 
 import {
   SelectDownload,
+  SelectLocalFile,
   SelectNode,
+  SelectUpload,
+  WorkspaceDatabaseSchema,
 } from '@colanode/client/databases/workspace';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import {
@@ -32,6 +37,11 @@ import {
 } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:file');
+
+export type CreatedFileCopy = {
+  localFile: SelectLocalFile;
+  upload: SelectUpload;
+};
 
 export class FileService {
   private readonly app: AppService;
@@ -206,6 +216,170 @@ export class FileService {
         delay: ms('2 seconds'),
       }
     );
+  }
+
+  /**
+   * Puts the bytes of a file on this device under another file id, from the
+   * copy held here or else from the server. The new file then owes nothing to
+   * the old one, which may be deleted at any time.
+   *
+   * Returns the size, or null when the bytes are nowhere to be had: the upload
+   * never finished, or the server no longer holds the file. Throws when they
+   * could not be read this time but may be another time.
+   */
+  public async copyContent(
+    source: LocalFileNode,
+    fileId: string
+  ): Promise<number | null> {
+    const held = await this.workspace.database
+      .selectFrom('local_files')
+      .select(['path', 'download_status'])
+      .where('id', '=', source.id)
+      .executeTakeFirst();
+    const heldPath =
+      held?.download_status === DownloadStatus.Completed &&
+      (await this.app.fs.exists(held.path))
+        ? held.path
+        : null;
+
+    if (!heldPath) {
+      if (source.status !== FileStatus.Ready) return null;
+      if (!this.workspace.account.server.isAvailable) {
+        throw new MutationError(
+          MutationErrorCode.ApiError,
+          'An attachment is not on this device yet. Connect to the server and try again.'
+        );
+      }
+    }
+
+    // The cleanup job removes every cached file that has no row here, so the
+    // row comes before the bytes.
+    const path = this.buildFilePath(fileId, source.extension);
+    const now = new Date().toISOString();
+    await this.workspace.database
+      .insertInto('local_files')
+      .values({
+        id: fileId,
+        version: generateId(IdType.Version),
+        created_at: now,
+        path,
+        opened_at: now,
+        download_status: DownloadStatus.Downloading,
+        download_progress: 0,
+        download_completed_at: null,
+        download_error_code: null,
+        download_error_message: null,
+        download_retries: 0,
+      })
+      .execute();
+    await this.app.fs.makeDirectory(this.filesDir);
+
+    if (heldPath) {
+      await this.app.fs.copy(heldPath, path);
+      return source.size;
+    }
+
+    let response: Response;
+    try {
+      response = await this.workspace.account.client.get(
+        `v1/workspaces/${this.workspace.workspaceId}/files/${source.id}`
+      );
+    } catch (error) {
+      if (
+        error instanceof HTTPError &&
+        [400, 403, 404].includes(error.response.status)
+      ) {
+        return null;
+      }
+      throw new MutationError(
+        MutationErrorCode.ApiError,
+        'An attachment could not be downloaded. Check the connection and try again.'
+      );
+    }
+
+    if (!response.body) return null;
+    let size = 0;
+    const counter = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        size += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    });
+    await response.body
+      .pipeThrough(counter)
+      .pipeTo(await this.app.fs.writeStream(path));
+    return size;
+  }
+
+  /** Removes the bytes of a copy whose file was not created after all. */
+  public async discardContent(
+    fileId: string,
+    extension: string
+  ): Promise<void> {
+    await this.app.fs.delete(this.buildFilePath(fileId, extension));
+    await this.workspace.database
+      .deleteFrom('local_files')
+      .where('id', '=', fileId)
+      .execute();
+  }
+
+  /** Marks copied bytes as complete and queues them for upload. */
+  public async writeCopy(
+    trx: Transaction<WorkspaceDatabaseSchema>,
+    fileId: string
+  ): Promise<CreatedFileCopy> {
+    const now = new Date().toISOString();
+    const localFile = await trx
+      .updateTable('local_files')
+      .set({
+        download_status: DownloadStatus.Completed,
+        download_progress: 100,
+        download_completed_at: now,
+      })
+      .where('id', '=', fileId)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    const upload = await trx
+      .insertInto('uploads')
+      .returningAll()
+      .values({
+        file_id: fileId,
+        status: UploadStatus.Pending,
+        retries: 0,
+        created_at: now,
+        progress: 0,
+      })
+      .executeTakeFirstOrThrow();
+    return { localFile, upload };
+  }
+
+  public async publishCopy({
+    localFile,
+    upload,
+  }: CreatedFileCopy): Promise<void> {
+    const workspace = {
+      workspaceId: this.workspace.workspaceId,
+      userId: this.workspace.userId,
+      accountId: this.workspace.accountId,
+    };
+    await this.app.jobs.addJob(
+      {
+        type: 'file.upload',
+        userId: this.workspace.userId,
+        fileId: localFile.id,
+      },
+      { delay: ms('2 seconds') }
+    );
+    eventBus.publish({
+      type: 'local.file.created',
+      workspace,
+      localFile: mapLocalFile(localFile, await this.app.fs.url(localFile.path)),
+    });
+    eventBus.publish({
+      type: 'upload.created',
+      workspace,
+      upload: mapUpload(upload),
+    });
   }
 
   public async deleteFile(node: SelectNode): Promise<void> {

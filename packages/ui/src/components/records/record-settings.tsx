@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from '@colanode/ui/components/ui/dropdown-menu';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useDuplicateNode } from '@colanode/ui/hooks/use-duplicate-node';
 
 interface RecordSettingsProps {
   record: LocalRecordNode;
@@ -27,6 +28,9 @@ export const RecordSettings = ({ record, role }: RecordSettingsProps) => {
   const canDelete =
     !record.publicationId &&
     (record.createdBy === workspace.userId || hasNodeRole(role, 'editor'));
+  // Adding a record to a database takes the role of an editor.
+  const canDuplicate = !record.publicationId && hasNodeRole(role, 'editor');
+  const duplicate = useDuplicateNode();
 
   return (
     <Fragment>
@@ -40,7 +44,11 @@ export const RecordSettings = ({ record, role }: RecordSettingsProps) => {
           <DropdownMenuLabel>{record.name}</DropdownMenuLabel>
           <PageExportMenuItem />
           <DropdownMenuSeparator />
-          <DropdownMenuItem className="flex items-center gap-2" disabled>
+          <DropdownMenuItem
+            className="flex items-center gap-2 cursor-pointer"
+            disabled={!canDuplicate}
+            onSelect={() => void duplicate(record)}
+          >
             <Copy className="size-4" />
             Duplicate
           </DropdownMenuItem>

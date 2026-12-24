@@ -142,11 +142,16 @@ export class WebFileSystem implements FileSystem {
   }
 
   public async copy(source: string, destination: string): Promise<void> {
-    // Read the source file
-    const data = await this.readFile(source);
+    const from = await this.getFileLocation(source);
+    const file = await (await from.parent.getFileHandle(from.name)).getFile();
 
-    // Write to the destination
-    await this.writeFile(destination, data);
+    // The browser copies from the file itself, so a large one is not read
+    // into memory first.
+    const to = await this.getFileLocation(destination, true);
+    const handle = await to.parent.getFileHandle(to.name, { create: true });
+    const writable = await handle.createWritable();
+    await writable.write(file);
+    await writable.close();
   }
 
   public async readStream(path: string): Promise<FileReadStream> {
