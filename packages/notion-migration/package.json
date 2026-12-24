@@ -5,6 +5,8 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
+    "./page-transfer": "./src/page-transfer.mjs",
+    "./page-writer": "./src/page-writer.mjs",
     "./database": "./src/database.mjs",
     "./notion-api": "./src/notion-api.mjs",
     "./sync": "./src/sync.mjs",
@@ -12,6 +14,7 @@
   },
   "dependencies": {
     "@colanode/core": "*",
+    "diff": "^8.0.4",
     "fractional-indexing": "3.2.0"
   }
 }

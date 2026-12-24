@@ -432,6 +432,69 @@ interface UsageCapacityTable extends UsageScope {
 }
 
 export interface DatabaseSchema {
+  notion_page_links: {
+    id: string;
+    workspace_id: string;
+    page_id: string;
+    actor_id: string;
+    connection_id: string;
+    secret_version: string;
+    source_id: string;
+    source_workspace: string;
+    version: ColumnType<number, number | undefined, number>;
+    baseline: JSONColumnType<{
+      local: string;
+      notion: string;
+      kind?: 'observed';
+      at?: string;
+    } | null>;
+  };
+  notion_page_reviews: {
+    id: string;
+    link_id: string;
+    actor_id: string;
+    kind: string;
+    data: JSONColumnType<
+      import('@colanode/server/lib/notion-page-transfer').PageReview
+    >;
+    expires_at: Date;
+  };
+  notion_page_approvals: {
+    id: string;
+    link_id: string;
+    actor_id: string;
+    version: number;
+    secret: string | null;
+    identity: JSONColumnType<{
+      bot_id: string | null;
+      external_workspace_id: string | null;
+      credential_key?: string | null;
+    }>;
+    account: JSONColumnType<
+      import('@colanode/server/types/api').AccountContext
+    >;
+    expires_at: Date;
+  };
+  notion_page_operations: {
+    id: string;
+    link_id: string;
+    actor_id: string;
+    preview_id: string;
+    status: string;
+    data: JSONColumnType<
+      import('@colanode/server/lib/notion-page-transfer').PageIntent
+    >;
+    generation: ColumnType<number, number | undefined, number>;
+    lease_until: Date | null;
+    next_at: ColumnType<Date, Date | undefined, Date>;
+    created_at: ColumnType<Date, Date | undefined, never>;
+  };
+  notion_page_source_leases: {
+    source_id: string;
+    operation_id: string;
+    generation: number;
+    expires_at: Date;
+  };
   server_appearance: {
     id: number;
     theme: 'classic' | 'tsuzunowa';

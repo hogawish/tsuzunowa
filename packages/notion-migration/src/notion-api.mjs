@@ -25,7 +25,7 @@ export class NotionRateError extends Error {
 
 // Read a bounded error envelope. Provider bodies may contain private values;
 // retain only the documented control signals, never the body or message.
-async function rateAdvice(response, attempt) {
+export async function rateAdvice(response, attempt) {
   let body;
   const reader = response.body?.getReader();
   if (reader) {
