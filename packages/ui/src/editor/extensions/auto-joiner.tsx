@@ -59,9 +59,10 @@ export const AutoJoiner = Extension.create({
                   (before.type.name === 'orderedList' &&
                     before.attrs.type === after.attrs.type &&
                     // A later number the writer kept is not the next item.
-                    [1, before.attrs.start + before.childCount].includes(
-                      after.attrs.start
-                    ))) &&
+                    (after.attrs.start ===
+                      before.attrs.start + before.childCount ||
+                      (after.attrs.start === 1 &&
+                        !after.attrs.preserveStart)))) &&
                 nodeIndent(before) === nodeIndent(after) &&
                 ranges.some(([from, to]) => pos >= from && pos <= to) &&
                 canJoin(state.doc, pos)

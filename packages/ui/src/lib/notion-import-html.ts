@@ -555,11 +555,16 @@ const withFirstLine = (content: JSONContent[]): JSONContent[] =>
 const orderedList = (
   start: number,
   type: string | undefined,
-  content: JSONContent[]
+  content: JSONContent[],
+  preserveStart = false
 ): JSONContent => ({
   type: 'orderedList',
-  ...((start !== 1 || type) && {
-    attrs: { ...(start !== 1 && { start }), ...(type && { type }) },
+  ...((start !== 1 || type || preserveStart) && {
+    attrs: {
+      ...(start !== 1 && { start }),
+      ...(type && { type }),
+      ...(preserveStart && { preserveStart: true }),
+    },
   }),
   content,
 });
@@ -585,7 +590,12 @@ const readList = (node: Element, blocks: JSONContent[]): JSONContent[] => {
     else
       lists.push(
         kind === 'orderedList'
-          ? orderedList(number, type, [item])
+          ? orderedList(
+              number,
+              type,
+              [item],
+              number === 1 && node.hasAttribute('start')
+            )
           : { type: kind, content: [item] }
       );
     number++;
@@ -677,6 +687,7 @@ const withBackground = (block: JSONContent, color: string): JSONContent => {
   switch (block.type) {
     case 'bulletList':
     case 'orderedList':
+    case 'taskList':
       // The editor joins adjacent lists, so the color belongs to the items.
       return {
         ...block,

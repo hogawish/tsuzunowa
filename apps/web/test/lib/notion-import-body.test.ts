@@ -13,6 +13,7 @@ import {
   CodeMark,
   DocumentNode,
   Heading1Node,
+  IdExtension,
   ListItemNode,
   OrderedListNode,
   ParagraphNode,
@@ -63,6 +64,7 @@ const schema = getSchema([
   ToggleNode,
   CodeBlockNode,
   CodeMark,
+  IdExtension,
 ]);
 /** What a page still holds after it was saved, synced and opened again. */
 const reopened = (body: JSONContent[]) => {
@@ -91,6 +93,25 @@ const todo = (state: 'on' | 'off', line: string, children = '') =>
   '</li></ul>';
 const numbered = (start: number, line: string, type = '1') =>
   `<ol type="${type}" id="x" class="numbered-list" start="${start}" dir="auto"><li>${line}</li></ol>`;
+
+it('combines task backgrounds and nested code language/background through the actual schema and CRDT', () => {
+  const { body } = read(
+    '<ul class="block-color-teal_background"><li><input type="checkbox" checked/><span>Task</span><div><pre class="block-color-yellow_background"><code class="language-python">print(1)</code></pre></div></li></ul>'
+  );
+  expect(body[0]?.type).toBe('taskList');
+  const loaded = reopened(body);
+  const node = schema.nodeFromJSON({ type: 'doc', content: loaded });
+  node.check();
+  const item = node.toJSON().content![0]!.content![0]!;
+  expect(item.attrs).toMatchObject({ checked: true, blockBackground: 'green' });
+  expect(item.content![0]!.type).toBe('paragraph');
+  const code = item.content!.find((child) => child.type === 'codeBlock')!;
+  expect(code.attrs).toMatchObject({
+    language: 'python',
+    blockBackground: 'yellow',
+  });
+  expect(text(code)).toBe('print(1)');
+});
 
 it('keeps whether each to-do is done, with its text and children', () => {
   const { body, warnings } = read(
@@ -166,7 +187,7 @@ it('joins numbered items exported one list each, and keeps later numbers', () =>
   expect(shape(body)).toEqual(expected);
   expect(shape(reopened(body))).toEqual(expected);
   const inner = body[0]!.content![2]!.content![1]!;
-  expect(inner.attrs).toEqual({ type: 'a' });
+  expect(inner.attrs).toEqual({ type: 'a', preserveStart: true });
   expect(items(inner)).toEqual([['a'], ['b']]);
 });
 

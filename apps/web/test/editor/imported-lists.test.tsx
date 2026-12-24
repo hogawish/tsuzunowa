@@ -1,8 +1,14 @@
 import { render } from '@testing-library/react';
 import { Editor, type JSONContent } from '@tiptap/core';
+import { strToU8, zipSync } from 'fflate';
 import { afterEach, expect, it } from 'vitest';
 
-import { mapContentsToBlocks } from '@colanode/client/lib/editor';
+import {
+  buildEditorContent,
+  mapContentsToBlocks,
+} from '@colanode/client/lib/editor';
+import { richTextContentSchema } from '@colanode/core';
+import { encodeState, YDoc } from '@colanode/crdt';
 import {
   AutoJoiner,
   BulletListNode,
@@ -17,6 +23,7 @@ import {
 } from '@colanode/ui/editor/extensions';
 import { OrderedListRenderer } from '@colanode/ui/editor/renderers/ordered-list';
 import { renderNotionExportDocument } from '@colanode/ui/lib/notion-export-document';
+import { previewNotionZip } from '@colanode/ui/lib/notion-import';
 
 const editors: Editor[] = [];
 const create = (content: JSONContent[]) => {
@@ -138,6 +145,38 @@ it('shows and keeps the first number and the kind of numbers of a list', () => {
       [1, 'a'],
     ])
   );
+});
+
+it('keeps an imported explicit restart after editing away the intervening paragraph', () => {
+  const plan = previewNotionZip(
+    zipSync({
+      'Page.html': strToU8(
+        '<ol start="4"><li>Four</li></ol><p>Between</p><ol start="1"><li>One again</li></ol>'
+      ),
+    })
+  );
+  const document = new YDoc();
+  document.update(richTextContentSchema, {
+    type: 'rich_text',
+    blocks: mapContentsToBlocks('page', plan.items[0]!.body, new Map()),
+  });
+  const remote = new YDoc(encodeState(document.getState()));
+  const loaded = buildEditorContent('page', remote.getObject());
+  const editor = create(loaded.content!);
+  expect(editor.getJSON().content![2]!.attrs?.preserveStart).toBe(true);
+  const at = editor.state.doc.child(0).nodeSize;
+  editor.commands.deleteRange({
+    from: at,
+    to: at + editor.state.doc.child(1).nodeSize,
+  });
+  expect(
+    editor
+      .getJSON()
+      .content!.map((list) => [list.attrs!.start, list.content!.length])
+  ).toEqual([
+    [4, 1],
+    [1, 1],
+  ]);
 });
 
 it('joins only the numbers that carry on when the text between goes away', () => {
