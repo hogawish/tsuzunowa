@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 /**
  * Mock implementation of OPFS FileSystemDirectoryHandle and FileSystemFileHandle
  * for testing WebFileSystem without real browser APIs.
@@ -42,6 +43,8 @@ export class MockFileSystemFileHandle {
           chunk = data;
         } else if (data instanceof ArrayBuffer) {
           chunk = new Uint8Array(data);
+        } else if (data instanceof File) {
+          chunk = new Uint8Array(await data.arrayBuffer());
         } else if (typeof data === 'string') {
           chunk = new TextEncoder().encode(data);
         }

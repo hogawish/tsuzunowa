@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { type Transaction } from 'kysely';
 
 import {
@@ -27,6 +28,7 @@ import {
   IdType,
   createDebugger,
   NodeAttributes,
+  NodeText,
   DeleteNodeMutationData,
   SyncNodeUpdateData,
   SyncNodeTombstoneData,
@@ -66,6 +68,18 @@ export type CreateNodeInput = {
   id: string;
   attributes: NodeAttributes;
   parentId: string | null;
+};
+
+/** A node that was checked and is ready to be written. */
+export type PreparedNode = {
+  id: string;
+  rootId: string;
+  attributes: NodeAttributes;
+  update: Uint8Array;
+  updateId: string;
+  createdAt: string;
+  text: NodeText | null;
+  references: CreateNodeReference[];
 };
 
 export type UpdateNodeResult =
@@ -236,7 +250,23 @@ export class NodeService {
       ? await fetchNodeTree(this.workspace.database, input.parentId)
       : [];
 
-    const model = getNodeModel(input.attributes.type);
+    const prepared = this.prepareNode(input.id, input.attributes, tree);
+    const created = await this.workspace.database
+      .transaction()
+      .execute((trx) => this.writeNode(trx, prepared));
+
+    this.publishNodeCreated(created);
+    this.workspace.mutations.scheduleSync();
+    return created.createdNode;
+  }
+
+  /** Checks that this user may create the node under the given ancestors. */
+  public prepareNode(
+    id: string,
+    attributes: NodeAttributes,
+    tree: LocalNode[]
+  ): PreparedNode {
+    const model = getNodeModel(attributes.type);
     const canCreateNodeContext: CanCreateNodeContext = {
       user: {
         id: this.workspace.userId,
@@ -245,156 +275,139 @@ export class NodeService {
         workspaceId: this.workspace.workspaceId,
         accountId: this.workspace.accountId,
       },
-      tree: tree,
-      attributes: input.attributes,
+      tree,
+      attributes,
     };
 
     if (!model.canCreate(canCreateNodeContext)) {
       throw new Error('Insufficient permissions');
     }
 
-    const ydoc = new YDoc();
-    const update = ydoc.update(model.attributesSchema, input.attributes);
-
+    const update = new YDoc().update(model.attributesSchema, attributes);
     if (!update) {
       throw new Error('Invalid attributes');
     }
 
-    const updateId = generateId(IdType.Update);
     const createdAt = new Date().toISOString();
-    const rootId = tree[0]?.id ?? input.id;
-    const nodeText = model.extractText(input.id, input.attributes);
-    const mentions = model.extractMentions(input.id, input.attributes);
-    const nodeReferencesToCreate: CreateNodeReference[] = mentions.map(
-      (mention) => ({
-        node_id: input.id,
+    return {
+      id,
+      rootId: tree[0]?.id ?? id,
+      attributes,
+      update,
+      updateId: generateId(IdType.Update),
+      createdAt,
+      text: model.extractText(id, attributes),
+      references: model.extractMentions(id, attributes).map((mention) => ({
+        node_id: id,
         reference_id: mention.target,
         inner_id: mention.id,
         type: 'mention',
         created_at: createdAt,
         created_by: this.workspace.userId,
+      })),
+    };
+  }
+
+  /**
+   * Writes a prepared node and queues it for the server. A caller that writes
+   * several rows at once passes the mutation ids, because the queue is sent in
+   * the order of those ids.
+   */
+  public async writeNode(
+    trx: Transaction<WorkspaceDatabaseSchema>,
+    node: PreparedNode,
+    mutationId = generateId(IdType.Mutation)
+  ): Promise<CreatedServerNode> {
+    const createdNode = await trx
+      .insertInto('nodes')
+      .returningAll()
+      .values({
+        id: node.id,
+        root_id: node.rootId,
+        attributes: JSON.stringify(node.attributes),
+        created_at: node.createdAt,
+        created_by: this.workspace.userId,
+        local_revision: '0',
+        server_revision: '0',
       })
-    );
+      .executeTakeFirstOrThrow();
 
-    const { createdNode, createdMutation, createdNodeReferences } =
-      await this.workspace.database.transaction().execute(async (trx) => {
-        const createdNode = await trx
-          .insertInto('nodes')
-          .returningAll()
-          .values({
-            id: input.id,
-            root_id: rootId,
-            attributes: JSON.stringify(input.attributes),
-            created_at: createdAt,
-            created_by: this.workspace.userId,
-            local_revision: '0',
-            server_revision: '0',
-          })
-          .executeTakeFirst();
+    await trx
+      .insertInto('node_updates')
+      .values({
+        id: node.updateId,
+        node_id: node.id,
+        data: node.update,
+        created_at: node.createdAt,
+      })
+      .execute();
 
-        if (!createdNode) {
-          throw new Error('Failed to create node');
-        }
+    const mutationData: CreateNodeMutationData = {
+      nodeId: node.id,
+      updateId: node.updateId,
+      data: encodeState(node.update),
+      createdAt: node.createdAt,
+    };
 
-        const createdNodeUpdate = await trx
-          .insertInto('node_updates')
-          .returningAll()
-          .values({
-            id: updateId,
-            node_id: input.id,
-            data: update,
-            created_at: createdAt,
-          })
-          .executeTakeFirst();
+    await trx
+      .insertInto('mutations')
+      .values({
+        id: mutationId,
+        type: 'node.create',
+        data: JSON.stringify(mutationData),
+        created_at: node.createdAt,
+        retries: 0,
+      })
+      .execute();
 
-        if (!createdNodeUpdate) {
-          throw new Error('Failed to create node update');
-        }
+    if (node.text) {
+      await trx
+        .insertInto('node_texts')
+        .values({
+          id: node.id,
+          name: node.text.name,
+          attributes: node.text.attributes,
+        })
+        .execute();
+    }
 
-        const mutationData: CreateNodeMutationData = {
-          nodeId: input.id,
-          updateId: updateId,
-          data: encodeState(update),
-          createdAt: createdAt,
-        };
-
-        const createdMutation = await trx
-          .insertInto('mutations')
-          .returningAll()
-          .values({
-            id: generateId(IdType.Mutation),
-            type: 'node.create',
-            data: JSON.stringify(mutationData),
-            created_at: createdAt,
-            retries: 0,
-          })
-          .executeTakeFirst();
-
-        if (!createdMutation) {
-          throw new Error('Failed to create mutation');
-        }
-
-        if (nodeText) {
-          await trx
-            .insertInto('node_texts')
-            .values({
-              id: input.id,
-              name: nodeText.name,
-              attributes: nodeText.attributes,
-            })
-            .execute();
-        }
-
-        let createdNodeReferences: SelectNodeReference[] = [];
-        if (nodeReferencesToCreate.length > 0) {
-          createdNodeReferences = await trx
+    const createdNodeReferences =
+      node.references.length > 0
+        ? await trx
             .insertInto('node_references')
-            .values(nodeReferencesToCreate)
+            .values(node.references)
             .returningAll()
-            .execute();
-        }
+            .execute()
+        : [];
 
-        return {
-          createdNode,
-          createdMutation,
-          createdNodeReferences,
-        };
-      });
+    return { createdNode, createdNodeReferences };
+  }
 
-    if (!createdNode) {
-      throw new Error('Failed to create node');
-    }
-
-    if (!createdMutation) {
-      throw new Error('Failed to create mutation');
-    }
-
+  public publishNodeCreated({
+    createdNode,
+    createdNodeReferences,
+  }: CreatedServerNode): void {
     debug(`Created node ${createdNode.id} with type ${createdNode.type}`);
+
+    const workspace = {
+      workspaceId: this.workspace.workspaceId,
+      userId: this.workspace.userId,
+      accountId: this.workspace.accountId,
+    };
 
     eventBus.publish({
       type: 'node.created',
-      workspace: {
-        workspaceId: this.workspace.workspaceId,
-        userId: this.workspace.userId,
-        accountId: this.workspace.accountId,
-      },
+      workspace,
       node: mapNode(createdNode),
     });
 
     for (const createdNodeReference of createdNodeReferences) {
       eventBus.publish({
         type: 'node.reference.created',
-        workspace: {
-          workspaceId: this.workspace.workspaceId,
-          userId: this.workspace.userId,
-          accountId: this.workspace.accountId,
-        },
+        workspace,
         nodeReference: mapNodeReference(createdNodeReference),
       });
     }
-
-    this.workspace.mutations.scheduleSync();
-    return createdNode;
   }
 
   public async insertNode(
