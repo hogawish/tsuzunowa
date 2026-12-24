@@ -1064,3 +1064,26 @@ test('MCP filter bar rules reach the view and an unconverted view setting is rep
     ['is_false', 'is_in']);
   assert.deepEqual(page.details, [{ code: 'view-setting', setting: 'someNewNotionSetting', view: 'Open work' }]);
 });
+
+test('API and connector lists keep their numbers and whether to-dos are done', async () => {
+  const item = (type, line, attrs) => block(type, { rich_text: [text(line)], ...attrs });
+  const api = createNotionReader('fixture', {
+    async request(input) {
+      const { pathname } = new URL(input);
+      if (pathname === '/v1/pages/' + root)
+        return json({ object: 'page', id: root, url: notion(root), properties: {} });
+      return json({ has_more: false, results: [
+        item('numbered_list_item', 'One'), item('numbered_list_item', 'Two'),
+        item('paragraph', 'Between'), item('numbered_list_item', 'Again'),
+        item('to_do', 'Done', { checked: true }), item('to_do', 'Open', { checked: false }),
+      ] });
+    },
+  });
+  const plugin = createPluginReader({ pages: [{
+    url: notion(root), title: 'Lists', children: [], differences: [],
+    markdown: '1. One\n2. Two\n\nBetween\n\n1. Again\n\n- [x] Done\n- [ ] Open',
+  }] });
+  for (const read of [api, plugin])
+    assert.deepEqual((await read(root)).body.map(({ runs }) => runs.map(run => run.text).join('')),
+      ['1. One', '2. Two', 'Between', '1. Again', '☑ Done', '☐ Open']);
+});

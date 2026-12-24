@@ -17,6 +17,7 @@ import { dropPoint } from '@tiptap/pm/transform';
 import type { EditorView } from '@tiptap/pm/view';
 
 import { EditorNodeTypes, MAX_BLOCK_INDENT } from '@colanode/core';
+import { isMoveOnlyDrag } from '@colanode/ui/editor/drag-block';
 import { findTargetRun } from '@colanode/ui/editor/extensions/toggle';
 import {
   type BlockRun,
@@ -407,6 +408,8 @@ export const BlockIndentExtension = Extension.create({
               selectionIndent(view.state)
             );
           },
+          // Without an answer, the copy key of the platform decides.
+          dragCopies: () => (isMoveOnlyDrag() ? false : undefined) as boolean,
           handleDrop: (view, event, _slice, moved) =>
             moved && dropBlock(view, event),
         },
