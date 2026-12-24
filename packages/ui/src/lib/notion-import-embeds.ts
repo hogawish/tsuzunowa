@@ -91,13 +91,40 @@ function readSettings(settings: Element) {
   const tables = settings.querySelectorAll('table');
   if (tables.length !== 1 || !holdsOnly(settings, ['B', 'BR', 'TABLE'], true))
     return null;
+  const labels = Array.from(settings.children).filter(
+    (child) => child.tagName === 'B'
+  );
+  const prose = Array.from(settings.childNodes)
+    .filter((child) => child.nodeType === 3)
+    .map((child) => child.textContent)
+    .join('')
+    .trim();
+  if (
+    labels.length !== 1 ||
+    !holdsOnly(labels[0]!, [], true) ||
+    text(labels[0]) !== 'Metadata: Filters & Sorts' ||
+    prose !== 'The following filters and sorts are applied to the database' ||
+    !holdsOnly(tables[0]!, ['THEAD', 'TBODY', 'TR']) ||
+    Array.from(tables[0]!.querySelectorAll('thead,tbody')).some(
+      (section) => !holdsOnly(section, ['TR'])
+    )
+  )
+    return null;
   for (const row of Array.from(tables[0]!.rows)) {
     const cells = Array.from(row.cells);
-    if (cells.length > 0 && cells.every((cell) => cell.tagName === 'TH'))
-      continue;
+    if (
+      !holdsOnly(row, ['TH', 'TD']) ||
+      cells.some((cell) => !holdsOnly(cell, [], true))
+    )
+      return null;
+    if (cells.length > 0 && cells.every((cell) => cell.tagName === 'TH')) {
+      if (cells.map(text).join('|') !== 'Property name|Type|Condition')
+        return null;
+      else continue;
+    }
     const [column, type, condition] = cells.map(text);
     if (cells.length !== 3 || !column) return null;
-    if (type === 'Filter') filters.push(column);
+    if (type === 'Filter' && !condition) filters.push(column);
     else if (type === 'Sort' && condition === 'Ascending')
       sorts.push({ column, direction: 'asc' });
     else if (type === 'Sort' && condition === 'Descending')
@@ -151,6 +178,14 @@ export function readDatabaseEmbeds(
             links.length !== 1 ||
             titles.length > 1 ||
             settings.length > 1 ||
+            titles.some((title) => !holdsOnly(title, [], true)) ||
+            links.some(
+              (link) =>
+                !holdsOnly(link, ['CODE'], true) ||
+                Array.from(link.children).some(
+                  (child) => !holdsOnly(child, [], true)
+                )
+            ) ||
             !holdsOnly(node, ['H4', 'A', 'BR', 'DIV']),
         },
       ];

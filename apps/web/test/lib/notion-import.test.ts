@@ -22,6 +22,46 @@ const archive = (files: Record<string, string | Uint8Array>) =>
     )
   );
 
+it('preserves nonempty embed filters and unknown descendants instead of consuming them', () => {
+  const db = 'a'.repeat(32),
+    page = 'b'.repeat(32);
+  const base = `<div class="collection-content"><h4>Tasks</h4><a href="Tasks ${db}.html"><code>Tasks</code></a><br/><div><b>Metadata: Filters &amp; Sorts</b><br/>The following filters and sorts are applied to the database<table><tr><th>Property name</th><th>Type</th><th>Condition</th></tr><tr><td>Name</td><td>Filter</td><td></td></tr></table></div></div>`;
+  for (const [html, marker] of [
+    [
+      base.replace('<td></td>', '<td>SECRET-FILTER-CONDITION</td>'),
+      'SECRET-FILTER-CONDITION',
+    ],
+    [
+      base.replace(
+        'The following filters',
+        'Unknown sentinel The following filters'
+      ),
+      'Unknown sentinel',
+    ],
+    [
+      base.replace('</h4>', '<span>Title sentinel</span></h4>'),
+      'Title sentinel',
+    ],
+    [
+      base.replace('</code>', '<span>Link sentinel</span></code>'),
+      'Link sentinel',
+    ],
+  ]) {
+    const plan = previewNotionZip(
+      archive({
+        [`Page ${page}.html`]: `<div class="page-body">${html}</div>`,
+        [`Tasks ${db}.csv`]: 'Name\nTask\n',
+      })
+    );
+    const item = plan.items.find((item) => item.kind === 'page')!;
+    expect(JSON.stringify(item.body)).toContain(marker);
+    expect(JSON.stringify(item.body)).not.toContain('importTarget');
+    expect(plan.databaseEmbedDifferences[0]?.code).toBe(
+      'linked-db-embed-unread'
+    );
+  }
+});
+
 it('stores canonical origins for real C# filenames but never synthetic rows/inline databases', async () => {
   const a = 'a'.repeat(32),
     b = 'b'.repeat(32),
