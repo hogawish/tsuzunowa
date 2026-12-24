@@ -24,6 +24,7 @@ import { DatabaseCreateDialog } from '@colanode/ui/components/databases/database
 import { FolderCreateDialog } from '@colanode/ui/components/folders/folder-create-dialog';
 import { NotionImportDialog } from '@colanode/ui/components/pages/notion-import-dialog';
 import { PageCreateDialog } from '@colanode/ui/components/pages/page-create-dialog';
+import { TsuzunowaImportDialog } from '@colanode/ui/components/pages/tsuzunowa-import-dialog';
 import { ManageSpacePageReferences } from '@colanode/ui/components/spaces/space-page-references';
 import { SpaceSidebarVisibilityDialog } from '@colanode/ui/components/spaces/space-sidebar-visibility-dialog';
 import {
@@ -66,6 +67,7 @@ export const SpaceSidebarDropdown = ({
   const [openVisibility, setOpenVisibility] = useState(false);
   const [openReferences, setOpenReferences] = useState(false);
   const [openImport, setOpenImport] = useState(false);
+  const [openTransferImport, setOpenTransferImport] = useState(false);
 
   return (
     <Fragment>
@@ -83,6 +85,11 @@ export const SpaceSidebarDropdown = ({
           {['admin', 'editor'].includes(effectiveRole ?? '') && (
             <DropdownMenuItem onSelect={() => setOpenImport(true)}>
               <Upload className="size-4" /> Import from Notion
+            </DropdownMenuItem>
+          )}
+          {['admin', 'editor'].includes(effectiveRole ?? '') && (
+            <DropdownMenuItem onSelect={() => setOpenTransferImport(true)}>
+              <Upload className="size-4" /> Import from Tsuzunowa
             </DropdownMenuItem>
           )}
           <DropdownMenuSeparator />
@@ -190,6 +197,12 @@ export const SpaceSidebarDropdown = ({
         <NotionImportDialog
           parentId={space.id}
           onClose={() => setOpenImport(false)}
+        />
+      )}
+      {openTransferImport && (
+        <TsuzunowaImportDialog
+          parentId={space.id}
+          onClose={() => setOpenTransferImport(false)}
         />
       )}
       {openVisibility && (

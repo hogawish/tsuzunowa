@@ -1,0 +1,98 @@
+import type { TransferManifest } from './format';
+import type { ImportNote, ImportNoteCode } from './plan';
+
+// Each says what was left out and what stands in its place.
+const messages: Record<ImportNoteCode, string> = {
+  'unfinished-upload': 'Uploads that never finished are left out.',
+  'file-unavailable':
+    'Attachments that could not be read are left out. A line with the name stands in their place.',
+  'file-missing':
+    'Attachments that are not in the file are replaced by a line with the name.',
+  'icon-unavailable':
+    'Uploaded icons that could not be carried over are replaced by the default icon.',
+  'value-without-column':
+    'Values of columns that no longer exist are left out.',
+  'unsupported-value':
+    'Values that do not fit the type of their column are left out.',
+  'inline-view-unused':
+    'Views that belong to a block on a page outside the file are left out.',
+  'link-outside':
+    'Links to pages that are not in the file lead to the original workspace.',
+  'link-unsafe': 'Links of an unsafe kind are removed. Their text is kept.',
+  'page-outside':
+    'Pages shown in a body that are not in the file become links to the original workspace.',
+  'database-outside':
+    'Embedded databases that are not in the file are replaced by a line with the name.',
+  'view-missing':
+    'Embedded databases whose view is not in the file show their first view.',
+  'mention-as-text': 'Mentions become text.',
+  'body-flattened':
+    'Pages with content this version cannot show are kept as plain paragraphs.',
+  'person-not-linked':
+    'People who are not in this workspace are kept by name in a text column.',
+  'record-not-linked':
+    'Related rows that are not in the file are kept by name in a text column.',
+  'relation-without-database':
+    'Relation columns to a database that is not in the file have no database to choose from.',
+  'filter-changed':
+    'View filters lose people, rows or options that are not here, so these views can show more rows.',
+};
+
+export type NoteSummary = {
+  code: ImportNoteCode;
+  message: string;
+  count: number;
+  /** Where it happens, for a person who wants to look. */
+  places: string[];
+};
+
+export const summarizeNotes = (notes: readonly ImportNote[]): NoteSummary[] => {
+  const groups = new Map<ImportNoteCode, NoteSummary>();
+  for (const note of notes) {
+    const group = groups.get(note.code) ?? {
+      code: note.code,
+      message: messages[note.code],
+      count: 0,
+      places: [],
+    };
+    group.count += note.count ?? 1;
+    const place = [note.item || 'Untitled', note.detail]
+      .filter(Boolean)
+      .join(' · ');
+    if (!group.places.includes(place)) group.places.push(place);
+    groups.set(note.code, group);
+  }
+  return [...groups.values()];
+};
+
+export const countTransfer = (manifest: TransferManifest) => {
+  const count = (kind: string) =>
+    manifest.nodes.filter((node) => node.kind === kind).length;
+  return {
+    pages: count('page') + count('folder'),
+    databases: count('database'),
+    rows: count('record'),
+    files: manifest.files.length,
+    fileBytes: manifest.files.reduce((sum, file) => sum + file.size, 0),
+  };
+};
+
+export const describeCounts = (counts: {
+  pages: number;
+  databases: number;
+  rows: number;
+  files: number;
+}) =>
+  (
+    [
+      [counts.pages, 'page', 'pages'],
+      [counts.databases, 'database', 'databases'],
+      [counts.rows, 'row', 'rows'],
+      [counts.files, 'attachment', 'attachments'],
+    ] as const
+  )
+    .map(
+      ([count, one, many]) =>
+        `${count.toLocaleString('en')} ${count === 1 ? one : many}`
+    )
+    .join(' · ');

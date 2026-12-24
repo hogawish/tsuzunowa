@@ -17,6 +17,7 @@ import {
   type NotionImportPlan,
   type NotionImportMapping,
 } from '@colanode/ui/lib/notion-import';
+import { isTransferArchive } from '@colanode/ui/lib/transfer/read';
 
 export const NotionImportDialog = ({
   parentId,
@@ -108,9 +109,12 @@ export const NotionImportDialog = ({
             try {
               if (file.size > 256 * 1024 * 1024)
                 throw new Error('ZIP must be smaller than 256 MB.');
-              setPlan(
-                previewNotionZip(new Uint8Array(await file.arrayBuffer()))
-              );
+              const bytes = new Uint8Array(await file.arrayBuffer());
+              if (isTransferArchive(bytes))
+                throw new Error(
+                  'This is a Tsuzunowa file. Use “Import from Tsuzunowa” in the same menu.'
+                );
+              setPlan(previewNotionZip(bytes));
             } catch (cause) {
               setError(
                 cause instanceof Error

@@ -8,7 +8,9 @@ import {
   useState,
 } from 'react';
 
+import { getIdType, IdType } from '@colanode/core';
 import { NotionTransfer } from '@colanode/ui/components/pages/notion-transfer';
+import { TsuzunowaExport } from '@colanode/ui/components/pages/tsuzunowa-export';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Dialog,
@@ -280,6 +282,14 @@ export const PageExport = ({
             </p>
           )}
           {error && <p role="alert">{error}</p>}
+          {nodeId && open && getIdType(nodeId) !== IdType.Record && (
+            <TsuzunowaExport
+              nodeId={nodeId}
+              title={title}
+              disabled={busy}
+              onBusy={setBusy}
+            />
+          )}
           {nodeId && open && (
             <NotionTransfer nodeId={nodeId} disabled={busy} onBusy={setBusy} />
           )}
