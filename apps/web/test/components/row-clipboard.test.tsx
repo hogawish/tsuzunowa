@@ -173,7 +173,7 @@ it('pastes into the table that was clicked last and names what did not fit', asy
   expect(inputs()).toHaveLength(1);
   expect(inputs()[0]).toMatchObject({ nodeId: 'onerc', parentId: 'archive' });
   expect(mocks.toast.success.mock.calls[0]![1].description).toBe(
-    'Values with no matching column here: Frames.'
+    'Values with no clear match here: Frames.'
   );
   // A view of chosen rows takes the new one in.
   expect(update.mock.results[0]!.value.draft.recordIds).toEqual([
