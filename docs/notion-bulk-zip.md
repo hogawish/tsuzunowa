@@ -209,10 +209,14 @@ transplants are held; timestamps cannot authorize overwrites. Fully equal
 tables remain deduplicated without inventing row identities. `source-rows-joined`
 reports safe scalar supplements; unresolved rows cause a source conflict.
 If each source contains an identical visible CSV plus its technical `_all`
-sibling, their paths, complete parsed cells and row positions are compared as
+sibling, their table names, visible/technical roles, complete parsed cells and row positions are compared as
 one source set. Equal sets keep the existing single-ZIP visible selection and
 order; `_all` is not treated as a newer revision. A changed technical sibling,
-ambiguous source set or unexplained attachment context remains held.
+ambiguous source set or unexplained attachment context remains held. Outer
+folder names do not establish table identity. Relative attachment references
+must resolve to equal bytes in each source namespace, or be missing in every
+source; one-sided presence, different SHA-256 bytes or ambiguous paths are held.
+Ordinary URLs, numbers, dates and parenthesized text remain literal cell values.
 
 Review `sourceConflicts` in plan/status and the common
 `migration-report.plan.json`. Different content, references, source kinds,

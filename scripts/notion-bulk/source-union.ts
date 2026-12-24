@@ -299,34 +299,77 @@ export async function buildSourceUnion(
                 !!header?.length &&
                 new Set(header).size === header.length &&
                 header.every(Boolean) &&
-                rows.every(
-                  (row) =>
-                    row.length === header.length &&
-                    row.every(
-                      (value, index) =>
-                        !/[\\/()]|https?:|\.[a-z\d]{1,8}(?:$|[ ,])/i.test(
-                          value
-                        ) ||
-                        ((index === 0 || header[index] === 'Body page') &&
-                          !!resolveNotionRowId(
-                            value,
-                            version.path,
-                            archive,
-                            sourceOf
-                          ))
-                    )
-                )
+                rows.every((row) => row.length === header.length)
               );
             });
             if (!safe) break;
-            signatures.push(
-              JSON.stringify(
-                [visible, all].map((version) => ({
-                  path: archive.get(version.path)!.origin?.path ?? version.path,
-                  rows: version.rows,
-                }))
-              )
-            );
+            const set = [];
+            let invalid = false;
+            for (const version of [visible, all]) {
+              const references: string[] = [];
+              for (const row of version.rows.slice(1))
+                for (const value of row) {
+                  const wrapped = [...value.matchAll(/\(([^()\n]+)\)/g)].map(
+                    (match) => match[1]!
+                  );
+                  for (const target of (wrapped.length
+                    ? wrapped
+                    : value.split(',')
+                  ).map((value) => value.trim())) {
+                    // Ordinary URLs and scalar punctuation are literal cells;
+                    // only a relative file-looking reference requires I/O.
+                    if (
+                      /^[a-z][a-z\d+.-]*:|^\/\//i.test(target) ||
+                      /^[+-]?\d+(?:\.\d+)?$/.test(target) ||
+                      (!/\.[a-z\d]{1,8}$/i.test(target.split(/[?#]/)[0]!) &&
+                        !/\.[a-z\d]{1,8}$/i.test(target))
+                    )
+                      continue;
+                    let local = localPath(version.path, target);
+                    if (target.includes('#')) {
+                      const whole = localPath(
+                        version.path,
+                        target.replaceAll('#', '%23')
+                      );
+                      if (
+                        whole &&
+                        local &&
+                        whole !== local &&
+                        archive.has(whole) &&
+                        archive.has(local)
+                      ) {
+                        invalid = true;
+                        break;
+                      }
+                      if (whole && archive.has(whole)) local = whole;
+                    }
+                    if (!local) {
+                      invalid = true;
+                      break;
+                    }
+                    if (
+                      archive.has(local) &&
+                      !sameArchiveSource(archive, version.path, local)
+                    ) {
+                      invalid = true;
+                      break;
+                    }
+                    references.push(
+                      archive.has(local)
+                        ? 'bytes:' + (await bytes(local))
+                        : 'missing'
+                    );
+                  }
+                }
+              set.push({
+                name: cleanName(version.path.replace(/_all(?=\.csv$)/i, '')),
+                role: shadowed.has(version.path) ? 'all' : 'visible',
+                rows: version.rows,
+                references,
+              });
+            }
+            if (invalid) break;
+            signatures.push(JSON.stringify(set));
           }
           if (
             bundles.size > 1 &&

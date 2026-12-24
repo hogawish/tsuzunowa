@@ -264,6 +264,93 @@ test('identical visible and technical CSV sets retain the single-source selectio
   );
 });
 
+test('equal CSV sets accept ordinary scalars and folder differences while attachment bytes remain checked', async (t) => {
+  const pair = (
+    folder: string,
+    fileValue = 'files/a.png',
+    extra: Files = {}
+  ): Files => ({
+    [folder + '/Tasks ' + TASKS + '.csv']: 'Name\nB\nA\n',
+    [folder + '/Tasks ' + TASKS + '_all.csv']:
+      'Name,Amount,Date,URL,Label,Relation,File\nA,3.5,2026/01/01,https://example.com,確認(済),' +
+      linked(FIRST) +
+      ',' +
+      fileValue +
+      '\nB,2,2026/01/02,https://www.notion.so/' +
+      SECOND +
+      ',確認(済),' +
+      linked(SECOND) +
+      ',' +
+      fileValue +
+      '\n',
+    ...extra,
+  });
+  const check = ({ summary }: Parameters<Parameters<typeof planned>[2]>[0]) => {
+    assert.deepEqual(summary.sourceConflicts, []);
+    assert.equal(summary.records, 2);
+  };
+  await planned(
+    t,
+    [
+      { files: pair('Workspace'), time: OLD },
+      { files: pair('Standalone'), time: NEW },
+    ],
+    check
+  );
+  await planned(
+    t,
+    [
+      {
+        files: pair('Workspace', 'files/a.png', {
+          'Workspace/files/a.png': 'same bytes',
+        }),
+        time: OLD,
+      },
+      {
+        files: pair('Standalone', 'files/a.png', {
+          'Standalone/files/a.png': 'same bytes',
+        }),
+        time: NEW,
+      },
+    ],
+    check
+  );
+  for (const other of [{}, { 'Standalone/files/a.png': 'different bytes' }])
+    await planned(
+      t,
+      [
+        {
+          files: pair('Workspace', 'files/a.png', {
+            'Workspace/files/a.png': 'same bytes',
+          }),
+          time: OLD,
+        },
+        { files: pair('Standalone', 'files/a.png', other), time: NEW },
+      ],
+      ({ summary }) =>
+        assert.ok(summary.sourceConflicts?.some((c) => c.id === TASKS))
+    );
+  await planned(
+    t,
+    [
+      {
+        files: pair('Workspace', 'files/a#1.png', {
+          'Workspace/files/a#1.png': 'same bytes',
+        }),
+        time: OLD,
+      },
+      {
+        files: pair('Standalone', 'files/a#1.png', {
+          'Standalone/files/a#1.png': 'different bytes',
+        }),
+        time: NEW,
+      },
+    ],
+    ({ summary }) =>
+      assert.ok(summary.sourceConflicts?.some((c) => c.id === TASKS))
+  );
+});
+
 test('rows are found in the folder of a database page not named like its CSV', (t) =>
   planned(
     t,
