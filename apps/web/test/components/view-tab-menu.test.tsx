@@ -111,9 +111,9 @@ describe('the menu on a tab', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     state.database = { canEdit: true, isLocked: false, fields };
-    state.insert.mockReturnValue({
-      isPersisted: { promise: Promise.resolve() },
-    });
+    const saved = { isPersisted: { promise: Promise.resolve() } };
+    state.insert.mockReturnValue(saved);
+    state.update.mockReturnValue(saved);
   });
   const mount = (view = makeView(), isActive = true) => {
     state.views = [view, makeView({ id: 'next', index: 'a1' })];
@@ -129,7 +129,7 @@ describe('the menu on a tab', () => {
     fireEvent.click(await screen.findByText('Change view type'));
     fireEvent.click(await screen.findByText('Board'));
     const draft = makeView();
-    state.update.mock.calls[0]![1](draft);
+    state.update.mock.calls[0]!.at(-1)(draft);
     expect(state.update.mock.calls[0]![0]).toBe('view');
     expect(draft).toMatchObject({ layout: 'board', groupBy: 'status' });
     expect(onClick).not.toHaveBeenCalled();

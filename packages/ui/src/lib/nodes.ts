@@ -27,6 +27,17 @@ export const buildNodeCollaborators = (nodes: Node[]): NodeCollaborator[] => {
   return Object.values(collaborators);
 };
 
+/**
+ * Metadata for an insert or an update whose caller acts on the result. A write
+ * that is not saved then rejects the transaction, which takes it back. Without
+ * it the transaction counts as persisted, whatever the worker answered.
+ */
+export const reportUnsaved = { reportUnsaved: true };
+
+const reportsUnsaved = (metadata: unknown) =>
+  (metadata as Partial<typeof reportUnsaved> | undefined)?.reportUnsaved ===
+  true;
+
 export const applyNodeTransaction = async (
   userId: string,
   transaction: TransactionWithMutations<LocalNode, OperationType>
@@ -35,12 +46,18 @@ export const applyNodeTransaction = async (
     if (mutation.type === 'insert') {
       const node = mutation.modified;
       const attributes = mapNodeAttributes(node);
-      await window.colanode.executeMutation({
+      const result = await window.colanode.executeMutation({
         type: 'node.create',
         userId,
         nodeId: node.id,
         attributes,
       });
+      if (
+        reportsUnsaved(mutation.metadata) &&
+        (!result.success || !result.output.success)
+      ) {
+        throw new Error('Could not save the new node.');
+      }
     } else if (mutation.type === 'update') {
       const node = cloneDeep(mutation.modified);
       const attributes = mapNodeAttributes(node);
@@ -59,6 +76,12 @@ export const applyNodeTransaction = async (
         (!result.success || !result.output.success)
       ) {
         throw new Error('Could not save chosen rows.');
+      }
+      if (
+        reportsUnsaved(mutation.metadata) &&
+        (!result.success || !result.output.success)
+      ) {
+        throw new Error('Could not save the changed node.');
       }
     } else if (mutation.type === 'delete') {
       await window.colanode.executeMutation({
