@@ -1,6 +1,6 @@
 import { type NodeViewProps } from '@tiptap/core';
 import { NodeViewWrapper } from '@tiptap/react';
-import type { ReactNode } from 'react';
+import type { DragEventHandler, ReactNode } from 'react';
 
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { Database } from '@colanode/ui/components/databases/database';
@@ -10,6 +10,7 @@ import { DeferredDatabase } from '@colanode/ui/components/databases/deferred-dat
 import { NodeProvider } from '@colanode/ui/components/nodes/node-provider';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useNode } from '@colanode/ui/contexts/node';
+import { dragBlockByLink } from '@colanode/ui/editor/drag-block';
 import { isDatabaseRecordDrag } from '@colanode/ui/lib/database-drag';
 
 const UnavailableDatabase = ({ id }: { id: string }) => (
@@ -45,11 +46,13 @@ const DatabaseNodeViewContent = ({
   inline,
   linked,
   initialViewId,
+  onLinkDragStart,
 }: {
   id: string;
   inline?: boolean;
   linked?: boolean;
   initialViewId?: string;
+  onLinkDragStart?: DragEventHandler<HTMLElement>;
 }) => {
   const { node: database, role } = useNode();
   if (database.type !== 'database') return <UnavailableDatabase id={id} />;
@@ -88,7 +91,12 @@ const DatabaseNodeViewContent = ({
 
   return (
     <NodeViewWrapper data-id={id}>
-      <Link from="/workspace/$userId" to="$nodeId" params={{ nodeId: id }}>
+      <Link
+        from="/workspace/$userId"
+        to="$nodeId"
+        params={{ nodeId: id }}
+        onDragStart={onLinkDragStart}
+      >
         <div className="my-0.5 flex h-10 w-full cursor-pointer flex-row items-center gap-1 rounded-md p-1 hover:bg-accent">
           <Avatar size="small" id={id} name={name} avatar={avatar} />
           <div role="presentation" className="grow">
@@ -100,7 +108,7 @@ const DatabaseNodeViewContent = ({
   );
 };
 
-export const DatabaseNodeView = ({ node }: NodeViewProps) => {
+export const DatabaseNodeView = ({ node, editor, getPos }: NodeViewProps) => {
   const id = node.attrs.id;
   const sourceDatabaseId = node.attrs.sourceDatabaseId;
   if (typeof sourceDatabaseId === 'string' && sourceDatabaseId) {
@@ -146,7 +154,10 @@ export const DatabaseNodeView = ({ node }: NodeViewProps) => {
   }
   return (
     <NodeProvider nodeId={id} fallback={<UnavailableDatabase id={id} />}>
-      <DatabaseNodeViewContent id={id} />
+      <DatabaseNodeViewContent
+        id={id}
+        onLinkDragStart={dragBlockByLink(editor, getPos)}
+      />
     </NodeProvider>
   );
 };

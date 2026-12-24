@@ -1,6 +1,6 @@
 import { useFloating, shift, offset, FloatingPortal } from '@floating-ui/react';
 import { Node as ProseMirrorNode } from '@tiptap/pm/model';
-import { NodeSelection, TextSelection } from '@tiptap/pm/state';
+import { NodeSelection } from '@tiptap/pm/state';
 import { Editor } from '@tiptap/react';
 import { Copy, GripVertical, Link2, Plus } from 'lucide-react';
 import { useState, useEffect, useRef } from 'react';
@@ -11,12 +11,12 @@ import {
   PopoverTrigger,
 } from '@colanode/ui/components/ui/popover';
 import { copyBlock } from '@colanode/ui/editor/copy-block';
+import { startBlockDrag } from '@colanode/ui/editor/drag-block';
 import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
 import { MergeColumnsItem } from '@colanode/ui/editor/menus/merge-columns-item';
 import { useCopyBlockLink } from '@colanode/ui/hooks/use-copy-block-link';
 import { isInBlockHandleCorridor } from '@colanode/ui/lib/block-handle';
-import { nodeIndent, selectedBlockSlice } from '@colanode/ui/lib/block-indent';
-import { startDragAutoScroll } from '@colanode/ui/lib/drag-auto-scroll';
+import { nodeIndent } from '@colanode/ui/lib/block-indent';
 
 interface ActionMenuProps {
   editor: Editor | null;
@@ -99,8 +99,8 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
   const dragging = useRef(false);
-  const stopAutoScroll = useRef<(() => void) | null>(null);
-  useEffect(() => () => stopAutoScroll.current?.(), []);
+  const endDrag = useRef<(() => void) | null>(null);
+  useEffect(() => () => endDrag.current?.(), []);
   const view = useRef(editor!.view!);
   const [menuState, setMenuState] = useState<MenuState>({
     show: false,
@@ -314,44 +314,18 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
                 dragging.current = true;
                 setMenuOpen(false);
 
-                view.current.focus();
-                view.current.dispatch(
-                  view.current.state.tr.setSelection(
-                    NodeSelection.create(view.current.state.doc, menuState.pos)
-                  )
+                endDrag.current?.();
+                endDrag.current = startBlockDrag(
+                  view.current,
+                  event.dataTransfer,
+                  menuState.pos,
+                  {
+                    image: menuState.domNode,
+                    onEnd: () => {
+                      endDrag.current = null;
+                    },
+                  }
                 );
-
-                const slice = selectedBlockSlice(view.current.state);
-                const { dom, text } = view.current.serializeForClipboard(slice);
-
-                event.dataTransfer.clearData();
-                event.dataTransfer.effectAllowed = 'copyMove';
-                event.dataTransfer.setData('text/html', dom.innerHTML);
-                event.dataTransfer.setData('text/plain', text);
-                event.dataTransfer.setDragImage(menuState.domNode, 0, 0);
-
-                view.current.dragging = { slice, move: true };
-
-                // The page or the modal this editor is in, never the page
-                // behind the modal.
-                const viewport = view.current.dom.closest<HTMLElement>(
-                  '[data-slot="scroll-area-viewport"]'
-                );
-                stopAutoScroll.current?.();
-                stopAutoScroll.current = viewport
-                  ? startDragAutoScroll(viewport)
-                  : null;
-              }}
-              onDragEnd={() => {
-                stopAutoScroll.current?.();
-                stopAutoScroll.current = null;
-                view.current.dispatch(
-                  view.current.state.tr.setSelection(
-                    TextSelection.create(view.current.state.doc, 1)
-                  )
-                );
-
-                view.current.dom.blur();
               }}
             >
               <GripVertical className="size-4 cursor-pointer hover:text-foreground" />

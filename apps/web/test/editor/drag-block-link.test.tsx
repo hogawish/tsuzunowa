@@ -1,0 +1,326 @@
+import { act, fireEvent, render, waitFor } from '@testing-library/react';
+import { Editor, type JSONContent } from '@tiptap/core';
+import TiptapDocument from '@tiptap/extension-document';
+import TiptapText from '@tiptap/extension-text';
+import { UndoRedo } from '@tiptap/extensions';
+import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
+import { EditorContent } from '@tiptap/react';
+import type { AnchorHTMLAttributes, ReactNode } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const names: Record<string, string> = {
+  'page-a': 'Plans',
+  'page-b': 'Notes',
+  folder: 'Archive',
+  database: 'Tasks',
+};
+const typeOf = (id: string) => (id.startsWith('page') ? 'page' : id);
+
+vi.mock(import('@tanstack/react-db'), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useLiveQuery: ((_: unknown, [, id]: [string, string]) => ({
+    isLoading: false,
+    data: {
+      id,
+      type: typeOf(id),
+      name: names[id],
+      subtype: 'other',
+      mimeType: 'text/plain',
+    },
+  })) as never,
+}));
+vi.mock('@colanode/ui/contexts/workspace', () => ({
+  useWorkspace: () => ({ userId: 'user1', collections: { nodes: {} } }),
+}));
+vi.mock('@colanode/ui/contexts/node', () => ({
+  useNode: () => ({
+    node: { id: 'database', type: 'database', name: names.database },
+    role: 'admin',
+  }),
+}));
+vi.mock('@colanode/ui/components/nodes/node-provider', () => ({
+  NodeProvider: ({ children }: { children: ReactNode }) => children,
+}));
+vi.mock('@colanode/ui/components/ui/link', () => ({
+  Link: ({
+    params,
+    to: _to,
+    from: _from,
+    ...props
+  }: AnchorHTMLAttributes<HTMLAnchorElement> & {
+    params: Record<string, string>;
+    to: string;
+    from: string;
+  }) => (
+    <a {...props} href={`https://example.com/${Object.values(params)[0]}`} />
+  ),
+}));
+
+import { BlockIndentExtension } from '@colanode/ui/editor/extensions/block-indent';
+import {
+  ColumnListNode,
+  ColumnNode,
+} from '@colanode/ui/editor/extensions/columns';
+import { DatabaseNode } from '@colanode/ui/editor/extensions/database';
+import { FileNode } from '@colanode/ui/editor/extensions/file';
+import { FolderNode } from '@colanode/ui/editor/extensions/folder';
+import { IdExtension } from '@colanode/ui/editor/extensions/id';
+import { LinkMark } from '@colanode/ui/editor/extensions/link';
+import { PageNode } from '@colanode/ui/editor/extensions/page';
+import { ParagraphNode } from '@colanode/ui/editor/extensions/paragraph';
+
+const text = (id: string, attrs = {}): JSONContent => ({
+  type: 'paragraph',
+  attrs: { id, ...attrs },
+  content: [{ type: 'text', text: id }],
+});
+const block = (id: string, type = typeOf(id)): JSONContent => ({
+  type,
+  attrs: { id },
+});
+const columns = (...contents: JSONContent[][]): JSONContent => ({
+  type: 'columnList',
+  attrs: { id: 'columns' },
+  content: contents.map((content, index) => ({
+    type: 'column',
+    attrs: { id: `column-${index}` },
+    content,
+  })),
+});
+
+// Every block as "id" or "id[children]", and the text of a paragraph.
+const outline = (node: ProseMirrorNode): string =>
+  node.children
+    .map((child) =>
+      child.isTextblock
+        ? child.textContent || '(blank)'
+        : child.isLeaf
+          ? child.attrs.id
+          : `[${outline(child)}]`
+    )
+    .join(' ');
+
+let close: (() => void) | undefined;
+afterEach(() => close?.());
+
+const open = async (content: JSONContent[], editable = true) => {
+  const editor = new Editor({
+    editable,
+    extensions: [
+      TiptapDocument,
+      TiptapText,
+      ParagraphNode,
+      LinkMark,
+      PageNode,
+      FolderNode,
+      DatabaseNode,
+      FileNode,
+      ColumnListNode,
+      ColumnNode,
+      BlockIndentExtension,
+      IdExtension,
+      UndoRedo.configure({ newGroupDelay: 0 }),
+    ],
+    content: { type: 'doc', content },
+  });
+  const view = render(<EditorContent editor={editor} />);
+  close = () => {
+    view.unmount();
+    act(() => editor.destroy());
+    close = undefined;
+  };
+  await waitFor(() => expect(view.container.querySelector('a')).not.toBeNull());
+
+  const positionOf = (id: string) => {
+    let at = -1;
+    editor.state.doc.descendants((node, pos) => {
+      if (node.attrs.id === id) at = pos;
+    });
+    return at;
+  };
+  // What the browser puts on the drag of a link before the page can act on it.
+  const drag = (link: Element) => {
+    const { href } = link.closest('a')!;
+    const data = new Map([
+      ['text/uri-list', href],
+      ['text/plain', href],
+      ['text/html', `<a href="${href}">${link.textContent}</a>`],
+    ]);
+    const dataTransfer = {
+      files: [],
+      types: [...data.keys()],
+      effectAllowed: 'uninitialized',
+      clearData: () => data.clear(),
+      setData: (type: string, value: string) => data.set(type, value),
+      getData: (type: string) => data.get(type) ?? '',
+      setDragImage: vi.fn(),
+    };
+    const started = fireEvent.dragStart(link, { dataTransfer });
+    return { started, data, dataTransfer };
+  };
+  /** Drag `link` and drop it right after the block with this ID. */
+  const move = async (link: Element, afterId: string, keys = {}) => {
+    const { dataTransfer } = drag(link);
+    const at = positionOf(afterId);
+    const end = at + editor.state.doc.nodeAt(at)!.nodeSize;
+    vi.spyOn(editor.view, 'posAtCoords').mockReturnValue({
+      pos: end,
+      inside: -1,
+    });
+    fireEvent.drop(editor.view.dom, { dataTransfer, ...keys });
+    fireEvent.dragEnd(document.body);
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1)));
+  };
+  const link = (id: string) =>
+    view.container.querySelector(`a[href$="/${id}"]`)!;
+  return { editor, drag, move, link, read: () => outline(editor.state.doc) };
+};
+
+describe('dragging a block by its link', () => {
+  it.each(['page-a', 'folder', 'database', 'file'])(
+    'moves the block and adds no text: %s',
+    async (id) => {
+      const { editor, move, link, read } = await open([
+        text('one'),
+        text('two'),
+        block(id),
+      ]);
+      await move(link(id).querySelector('div')!, 'one');
+      expect(read()).toBe(`one ${id} two`);
+      expect(editor.view.dragging).toBeNull();
+      // The next key press must not replace the block.
+      expect(editor.state.selection.$from.parent.attrs.id).toBe('one');
+      expect(editor.state.selection.empty).toBe(true);
+      editor.commands.undo();
+      expect(read()).toBe(`one two ${id}`);
+    }
+  );
+
+  it.each([
+    ['without nested blocks', {}],
+    ['with nested blocks', { indent: 1 }],
+  ])('moves pages out of, into and between columns %s', async (_, nested) => {
+    const layout = [
+      text('one'),
+      text('child', nested),
+      columns([text('left'), block('page-a')], [block('page-b')]),
+      text('end'),
+    ];
+    const start = 'one child [[left page-a] [page-b]] end';
+    const { editor, move, link, read } = await open(layout);
+    expect(read()).toBe(start);
+
+    // The last block leaves its column: a blank line keeps the column valid.
+    await move(link('page-b'), 'end');
+    expect(read()).toBe('one child [[left page-a] [(blank)]] end page-b');
+    expect(() => editor.state.doc.check()).not.toThrow();
+    editor.commands.undo();
+    expect(read()).toBe(start);
+
+    await move(link('page-a'), 'page-b');
+    expect(read()).toBe('one child [[left] [page-b page-a]] end');
+    editor.commands.undo();
+    expect(read()).toBe(start);
+
+    await move(link('page-b'), 'left');
+    expect(read()).toBe('one child [[left page-b page-a] [(blank)]] end');
+    expect(() => editor.state.doc.check()).not.toThrow();
+  });
+
+  it('takes the blocks nested under the page along', async () => {
+    const { move, link, read } = await open([
+      text('one'),
+      block('page-a'),
+      text('child', { indent: 1 }),
+      text('end'),
+    ]);
+    await move(link('page-a'), 'end');
+    expect(read()).toBe('one end page-a child');
+  });
+
+  it('moves the page and not text that was selected before', async () => {
+    const { editor, move, link, read } = await open([
+      text('one'),
+      block('page-a'),
+      text('two'),
+    ]);
+    editor.commands.setTextSelection({ from: 1, to: 4 });
+    await move(link('page-a'), 'two');
+    expect(read()).toBe('one two page-a');
+  });
+
+  it('moves the paragraph by the source link of its preview', async () => {
+    const reference = {
+      version: 1,
+      provider: 'direct-image',
+      sourceUrl: 'https://example.com/picture',
+    };
+    const { move, link, read } = await open([
+      text('one'),
+      text('two'),
+      text('shown', { externalRef: reference }),
+    ]);
+    await move(link('picture'), 'one');
+    expect(read()).toBe('one shown two');
+  });
+
+  it('leaves nothing behind when the drag is cancelled', async () => {
+    const { editor, drag, link, read } = await open([
+      text('one'),
+      block('page-a'),
+    ]);
+    drag(link('page-a'));
+    expect(editor.view.dragging).not.toBeNull();
+    fireEvent.dragEnd(link('page-a'));
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1)));
+    expect(editor.view.dragging).toBeNull();
+    expect(editor.state.selection.empty).toBe(true);
+    expect(read()).toBe('one page-a');
+  });
+
+  it('is never a copy, which would show the same page twice', async () => {
+    const { drag, move, link, read } = await open([
+      text('one'),
+      text('two'),
+      block('page-a'),
+    ]);
+    await move(link('page-a'), 'one', { ctrlKey: true });
+    expect(read()).toBe('one page-a two');
+    expect(drag(link('page-a')).dataTransfer.effectAllowed).toBe('move');
+  });
+
+  it('stays an ordinary link for people who can only read', async () => {
+    const { editor, drag, link, read } = await open(
+      [text('one'), block('page-a')],
+      false
+    );
+    const { started, data } = drag(link('page-a'));
+    expect(started).toBe(true);
+    expect(data.get('text/uri-list')).toBe('https://example.com/page-a');
+    expect(editor.view.dragging).toBeNull();
+    fireEvent.drop(editor.view.dom, {
+      dataTransfer: { types: [], files: [], getData: () => 'x' },
+    });
+    expect(read()).toBe('one page-a');
+  });
+
+  it('leaves the drag of a link inside text alone', async () => {
+    const { drag, link } = await open([
+      {
+        type: 'paragraph',
+        attrs: { id: 'one' },
+        content: [
+          {
+            type: 'text',
+            text: 'site',
+            marks: [
+              { type: 'link', attrs: { href: 'https://example.com/site' } },
+            ],
+          },
+        ],
+      },
+      block('page-a'),
+    ]);
+    expect(drag(link('site')).dataTransfer.setDragImage).not.toHaveBeenCalled();
+  });
+});

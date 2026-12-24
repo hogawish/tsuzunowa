@@ -6,8 +6,9 @@ import { LocalFolderNode } from '@colanode/client/types';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { dragBlockByLink } from '@colanode/ui/editor/drag-block';
 
-export const FolderNodeView = ({ node }: NodeViewProps) => {
+export const FolderNodeView = ({ node, editor, getPos }: NodeViewProps) => {
   const workspace = useWorkspace();
 
   const id = node.attrs.id;
@@ -39,7 +40,12 @@ export const FolderNodeView = ({ node }: NodeViewProps) => {
 
   return (
     <NodeViewWrapper data-id={node.attrs.id}>
-      <Link from="/workspace/$userId" to="$nodeId" params={{ nodeId: id }}>
+      <Link
+        from="/workspace/$userId"
+        to="$nodeId"
+        params={{ nodeId: id }}
+        onDragStart={dragBlockByLink(editor, getPos)}
+      >
         <div className="my-0.5 flex h-10 w-full cursor-pointer flex-row items-center gap-1 rounded-md p-1 hover:bg-accent">
           <Avatar size="small" id={id} name={name} avatar={avatar} />
           <div role="presentation" className="grow">
