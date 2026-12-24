@@ -2,22 +2,19 @@
 
 This directory contains a script that automatically downloads, processes, and stores various icon sets for **Colanode**. These icons are used across the Colanode platform where users assign them as icons for their entries: channels, pages, databases, records, folders, etc.
 
-By consolidating icons from [Remix Icon](https://github.com/Remix-Design/RemixIcon) and [Simple Icons](https://github.com/simple-icons/simple-icons), we provide a robust collection of icons—both general-purpose (Remix Icon) and brand-specific (Simple Icons)—for an optimal user experience.
+The icons come from [Remix Icon](https://github.com/Remix-Design/RemixIcon). Icons that show a brand, a product or a certified standard are left out: the "Logos" category, and the icons in `UNBUNDLED_ICONS`. Pages that still refer to a removed icon show the default icon of their type (`packages/ui/src/lib/removed-icons.ts`).
 
 ## How It Works
 
-1. **Download Required Repositories**
+1. **Download the Required Repository**
 
    - **Remix Icon** (from GitHub tag `v4.6.0`): Provides an extensive set of general-purpose icons, each organized into categories (e.g., "System," "User Interface," etc.).
-   - **Simple Icons** (from GitHub tag `v14.13.0`): Provides icons for popular brands, making it easy to visually represent external services or technologies.
 
 2. **Extract & Organize Files**  
    The script:
 
-   - Unzips the downloaded archives into a temporary working directory (`src/icons/temp`).
-   - For **Remix Icon**, it reads a `tags.json` file (inside the unzipped folder) to identify additional icon tags and categories.
-   - For **Simple Icons 14 or earlier**, it reads a `_data/simple-icons.json` file to gather icon metadata (such as official title and slug).
-   - For **Simple Icons 15 or later**, it reads a `data/simple-icons.json` file to gather icon metadata.
+   - Unzips the downloaded archive into a temporary working directory (`src/icons/temp`).
+   - Reads a `tags.json` file (inside the unzipped folder) to identify additional icon tags and categories.
 
 3. **Process & Generate**
 
@@ -48,7 +45,7 @@ By consolidating icons from [Remix Icon](https://github.com/Remix-Design/RemixIc
 
    **Additional Processing**:
 
-   - Organizes icons into categories (e.g., "System" categories from Remix Icon and a "Logos" category for all Simple Icons).
+   - Organizes icons into the categories of Remix Icon (e.g., "System").
    - Merges any existing data so as not to overwrite or lose previously assigned IDs. This ensures icons already in use retain consistent IDs in the Colanode app.
    - Maintains a full-text search (`icon_search`) table for easy querying by name or tags.
 
@@ -78,7 +75,6 @@ Once the script completes, you'll have:
 
 ## Notes on Licensing
 
-While **Colanode** is open source under its own [license terms](../../../LICENSE) in the root of the monorepo, the icons downloaded from **Remix Icon** and **Simple Icons** are subject to their respective licenses. Please review their repositories for details:
+While **Colanode** is open source under its own [license terms](../../../LICENSE) in the root of the monorepo, the icons downloaded from **Remix Icon** are subject to its license. Remix Icon changed its license after 4.6.0, so read it before you change the version:
 
 - [Remix Icon](https://github.com/Remix-Design/RemixIcon)
-- [Simple Icons](https://github.com/simple-icons/simple-icons)

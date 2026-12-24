@@ -9,54 +9,59 @@ import { optimize } from 'svgo';
 
 import { generateId, IdType } from '@colanode/core';
 
-type SimpleIconsItem = {
-  title: string;
-  slug?: string;
-  license?: { type: string };
-};
-
-// Icons recorded under NonCommercial, NoDerivatives, GPL, AGPL or custom terms
-// are not bundled. List the id of a removed one in
-// packages/ui/src/lib/removed-icons.ts.
-const isBundled = (item: SimpleIconsItem) =>
-  !/-(NC|ND)(-|$)|^A?GPL-|^custom$/.test(item.license?.type ?? '');
-
-// The same logos in Remix Icon.
-const UNBUNDLED_REMIX_ICONS = ['douban', 'vuejs'];
-
-const TITLE_TO_SLUG_REPLACEMENTS = {
-  '+': 'plus',
-  '.': 'dot',
-  '&': 'and',
-  đ: 'd',
-  ħ: 'h',
-  ı: 'i',
-  ĸ: 'k',
-  ŀ: 'l',
-  ł: 'l',
-  ß: 'ss',
-  ŧ: 't',
-};
-
-const TITLE_TO_SLUG_CHARS_REGEX = new RegExp(
-  `[${Object.keys(TITLE_TO_SLUG_REPLACEMENTS).join('')}]`,
-  'g'
-);
-
-const TITLE_TO_SLUG_RANGE_REGEX = /[^a-z\d]/g;
-
-const simpleIconTitleToSlug = (title: string) =>
-  title
-    .toLowerCase()
-    .replaceAll(
-      TITLE_TO_SLUG_CHARS_REGEX,
-      (char) =>
-        TITLE_TO_SLUG_REPLACEMENTS[
-          char as keyof typeof TITLE_TO_SLUG_REPLACEMENTS
-        ]
-    )
-    .normalize('NFD')
-    .replaceAll(TITLE_TO_SLUG_RANGE_REGEX, '');
+// Icons that show a brand, a product or a certified standard are not bundled.
+// Check for new ones when REMIX_ICON_TAG changes, and list the id of an icon that
+// was bundled before in packages/ui/src/lib/removed-icons.ts.
+const UNBUNDLED_CATEGORIES = ['Logos'];
+const UNBUNDLED_ICONS = [
+  'airplay',
+  'bit-coin',
+  'bluetooth',
+  'bluetooth-connect',
+  'bnb',
+  'btc',
+  'cast',
+  'china-railway',
+  'creative-commons',
+  'creative-commons-by',
+  'creative-commons-nc',
+  'creative-commons-nd',
+  'creative-commons-sa',
+  'creative-commons-zero',
+  'css3',
+  'dv',
+  'dvd',
+  'dvd-ai',
+  'eth',
+  'file-excel',
+  'file-excel-2',
+  'file-hwp',
+  'file-pdf',
+  'file-pdf-2',
+  'file-ppt',
+  'file-ppt-2',
+  'file-word',
+  'file-word-2',
+  'game',
+  'ghost',
+  'ghost-2',
+  'ghost-smile',
+  'html5',
+  'javascript',
+  'keynote',
+  'mac',
+  'macbook',
+  'markdown',
+  'mickey',
+  'pantone',
+  'php',
+  'polaroid',
+  'polaroid-2',
+  'rss',
+  'usb',
+  'xrp',
+  'xtz',
+];
 
 type Icon = {
   id: string;
@@ -98,19 +103,6 @@ const REMIX_ICON_DIR_PATH = path.join(
 );
 const REMIX_ICON_TAGS_FILE_PATH = path.join(REMIX_ICON_DIR_PATH, 'tags.json');
 const REMIX_ICON_ICONS_DIR_PATH = path.join(REMIX_ICON_DIR_PATH, 'icons');
-
-const SIMPLE_ICONS_REPO = 'simple-icons/simple-icons';
-const SIMPLE_ICONS_TAG = '15.12.0';
-const SIMPLE_ICONS_DIR_PATH = path.join(
-  WORK_DIR_PATH,
-  `simple-icons-${SIMPLE_ICONS_TAG}`
-);
-const SIMPLE_ICONS_DATA_FILE_PATH = path.join(
-  SIMPLE_ICONS_DIR_PATH,
-  Number(SIMPLE_ICONS_TAG.split('.').at(0)) >= 15 ? 'data' : '_data',
-  'simple-icons.json'
-);
-const SIMPLE_ICONS_ICONS_DIR_PATH = path.join(SIMPLE_ICONS_DIR_PATH, 'icons');
 
 const CREATE_CATEGORIES_TABLE_SQL = `
   CREATE TABLE IF NOT EXISTS categories (
@@ -230,14 +222,6 @@ const downloadRemixIconRepo = async () => {
   console.log('Downloaded remix icon repo.');
 };
 
-const downloadSimpleIconsRepo = async () => {
-  console.log('Downloading simple icons repo...');
-  const url = `${GITHUB_DOMAIN}/${SIMPLE_ICONS_REPO}/archive/refs/tags/${SIMPLE_ICONS_TAG}.zip`;
-
-  await downloadZipAndExtract(url, WORK_DIR_PATH);
-  console.log('Downloaded simple icons repo.');
-};
-
 const initDatabase = () => {
   const db = new SQLite(DATABASE_PATH);
 
@@ -323,21 +307,13 @@ const processIcons = (
 
   const existing = readExistingMetadata(database);
 
-  const removeIcon = (code: string) => {
-    const icon = Object.values(existing.icons).find((i) => i.code === code);
-    if (!icon) return;
-    console.log(`Removed icon: ${icon.id} (${icon.name})`);
-    deleteSearch.run({ id: icon.id });
-    database.prepare('DELETE FROM icon_svgs WHERE id = ?').run(icon.id);
-    database.prepare('DELETE FROM icons WHERE id = ?').run(icon.id);
-  };
-  UNBUNDLED_REMIX_ICONS.forEach((name) => removeIcon(`ri-${name}`));
-
   const remixTags = JSON.parse(
     fs.readFileSync(REMIX_ICON_TAGS_FILE_PATH, 'utf-8')
   ) as Record<string, Record<string, string>>;
 
-  const categories = fs.readdirSync(REMIX_ICON_ICONS_DIR_PATH);
+  const categories = fs
+    .readdirSync(REMIX_ICON_ICONS_DIR_PATH)
+    .filter((category) => !UNBUNDLED_CATEGORIES.includes(category));
   let maxDisplayOrder = 0;
 
   for (const category of categories) {
@@ -348,7 +324,7 @@ const processIcons = (
     const relevantFiles = iconFiles.filter(
       (f) =>
         !f.endsWith('-fill.svg') &&
-        !UNBUNDLED_REMIX_ICONS.includes(f.replace(/(-line)?\.svg$/, ''))
+        !UNBUNDLED_ICONS.includes(f.replace(/(-line)?\.svg$/, ''))
     );
 
     console.log(
@@ -447,103 +423,6 @@ const processIcons = (
     }
   }
 
-  console.log('Processing simple icons...');
-  const simpleData = JSON.parse(
-    fs.readFileSync(SIMPLE_ICONS_DATA_FILE_PATH, 'utf-8')
-  ) as SimpleIconsItem[];
-
-  const logos: Icon[] = [];
-  for (const item of simpleData) {
-    const title = item.title;
-    const slug = item.slug || simpleIconTitleToSlug(title);
-    const code = `si-${slug}`;
-    const existingIcon = Object.values(existing.icons).find(
-      (i) => i.code === code
-    );
-
-    if (!isBundled(item)) {
-      removeIcon(code);
-      continue;
-    }
-
-    if (!existingIcon) {
-      console.log(`New simple icon: ${code} (${title})`);
-    }
-
-    const setOfTags = new Set<string>([title.toLowerCase(), slug]);
-
-    const iconId = existingIcon ? existingIcon.id : generateId(IdType.Icon);
-    const newIcon: Icon = {
-      id: iconId,
-      code,
-      name: title,
-      tags: Array.from(setOfTags),
-    };
-    logos.push(newIcon);
-  }
-
-  const existingCategory = existing.categories.find((c) => c.id === 'logos');
-  const displayOrder = existingCategory
-    ? existingCategory.display_order
-    : maxDisplayOrder + 1;
-
-  upsertCategory.run({
-    id: 'logos',
-    name: 'Logos',
-    count: logos.length,
-    display_order: displayOrder,
-  });
-  upsertCategoryMin.run({
-    id: 'logos',
-    name: 'Logos',
-    count: logos.length,
-    display_order: displayOrder,
-  });
-
-  for (const logo of logos) {
-    upsertIcon.run({
-      id: logo.id,
-      category_id: 'logos',
-      code: logo.code,
-      name: logo.name,
-      tags: JSON.stringify(logo.tags),
-    });
-    upsertIconMin.run({
-      id: logo.id,
-      category_id: 'logos',
-      code: logo.code,
-      name: logo.name,
-      tags: JSON.stringify(logo.tags),
-    });
-
-    deleteSearch.run({ id: logo.id });
-    deleteSearchMin.run({ id: logo.id });
-
-    insertSearch.run({
-      id: logo.id,
-      text: [logo.name, ...logo.tags].join(' '),
-    });
-    insertSearchMin.run({
-      id: logo.id,
-      text: [logo.name, ...logo.tags].join(' '),
-    });
-
-    const svgFile = path.join(
-      SIMPLE_ICONS_ICONS_DIR_PATH,
-      logo.code.replace('si-', '') + '.svg'
-    );
-
-    if (fs.existsSync(svgFile)) {
-      const svgBuffer = fs.readFileSync(svgFile);
-      const svgContent = svgBuffer.toString('utf-8');
-      const processedSvg = processSvgContent(svgContent);
-
-      upsertSvg.run({ id: logo.id, svg: Buffer.from(processedSvg) });
-
-      sprite.add(logo.id, null, processedSvg);
-    }
-  }
-
   console.log('Generating sprite...');
   sprite.compile((err, result) => {
     if (err) throw err;
@@ -560,7 +439,6 @@ const generateIcons = async () => {
   }
 
   await downloadRemixIconRepo();
-  await downloadSimpleIconsRepo();
 
   const db = initDatabase();
   const minDb = initMinDatabase();

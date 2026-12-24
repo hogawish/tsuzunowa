@@ -117,7 +117,6 @@ test('names the exact version of every bundled icon and emoji set', () => {
     `Twemoji ${tag(emojis, 'TWEEMOJI')} (`,
     `Emoji Mart ${tag(emojis, 'EMOJI_MART')} (`,
     `Remix Icon ${tag(icons, 'REMIX_ICON')} (`,
-    `Simple Icons ${tag(icons, 'SIMPLE_ICONS')} (`,
   ]) {
     assert.ok(notices.includes(`\n${title}`), `${title} is not in the notices`);
   }
@@ -141,19 +140,28 @@ test('names the exact version of every bundled font and of Lucide', () => {
   assert.ok(notices.includes(`\nLucide ${lucide} (`));
 });
 
-test('leaves out brand icons with terms that limit their use or copies', () => {
-  assert.doesNotMatch(notices, /^- .+: (CC-BY-(NC|ND)|A?GPL|custom)/m);
+test('leaves out the icons of brands', () => {
   const removed = read('packages/ui/src/lib/removed-icons.ts').match(
-    /(?<=')\w+(?=')/g
+    /(?<=')01\w+(?=')/g
   );
-  assert.equal(removed.length, 47);
-  const sprite = read('assets/icons/icons.svg');
+  // Three runs of the icon generator, and 185 icons by their id.
+  assert.equal(removed.length, 188);
+  const names = read('scripts/src/icons/index.ts')
+    .match(/const UNBUNDLED_ICONS = \[([^\]]+)\]/)[1]
+    .match(/(?<=')[\w-]+(?=')/g);
+  const sprite = [
+    ...read('assets/icons/icons.svg').matchAll(/<symbol [^>]*id="([^"]+)"/g),
+  ].map((match) => match[1]);
   for (const file of ['icons.db', 'icons.min.db']) {
     const path = join(repositoryRoot, 'assets/icons', file);
     const db = new DatabaseSync(path, { readOnly: true });
-    const find = db.prepare('SELECT 1 FROM icons WHERE id = ?');
-    for (const id of removed) assert.equal(find.get(id), undefined);
+    const icons = db.prepare('SELECT id, code, category_id FROM icons').all();
     db.close();
+    assert.deepEqual(icons.map((icon) => icon.id).sort(), sprite.sort());
+    for (const { id, code, category_id } of icons) {
+      assert.ok(code.startsWith('ri-') && category_id !== 'logos', code);
+      assert.ok(!names.includes(code.slice(3)), code);
+      assert.ok(!removed.some((prefix) => id.startsWith(prefix)), code);
+    }
   }
-  for (const id of removed) assert.ok(!sprite.includes(id));
 });

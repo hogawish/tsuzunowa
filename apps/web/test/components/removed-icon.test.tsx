@@ -14,8 +14,11 @@ const draw = (id: string, avatar?: string) =>
 
 it('draws the default icon for a page whose icon is no longer bundled', () => {
   const page = generateId(IdType.Page);
-  const kept = generateId(IdType.Icon);
+  const kept = '01jhzfk2v4b0bczdt3yv4np9avic';
   expect(draw(page, kept)).toContain(kept);
-  expect(draw(page, '01jhzfppvwycfk20ghg42b8kcyic')).toBe(draw(page));
+  const simpleIcon = '01jhzfppvwycfk20ghg42b8kcyic';
+  const remixLogo = '01jhzfk43p2sppraajaetrzbxxic';
+  expect(draw(page, simpleIcon)).toBe(draw(page));
+  expect(draw(page, remixLogo)).toBe(draw(page));
   expect(draw(page)).toContain('/assets/');
 });
