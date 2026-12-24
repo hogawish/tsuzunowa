@@ -158,24 +158,48 @@ const BodySearchContents = ({ close }: { close: () => void }) => {
             </p>
           )}
           <ul className="max-h-80 space-y-2 overflow-auto">
-            {page.results.map((result) => (
-              <li key={result.id}>
-                <Link
-                  from="/workspace/$userId"
-                  to="$nodeId"
-                  params={{ userId, nodeId: result.id }}
-                  onClick={close}
-                  className="block rounded-md p-2 hover:bg-accent"
-                >
+            {page.results.map((result) => {
+              const content = (
+                <>
                   <span className="font-medium">
                     {result.name ?? 'Untitled'}
                   </span>
                   <span className="block break-words text-sm text-muted-foreground">
                     {result.snippet}
                   </span>
-                </Link>
-              </li>
-            ))}
+                </>
+              );
+              const linkProps = {
+                onClick: close,
+                className: 'block rounded-md p-2 hover:bg-accent',
+              };
+              return (
+                <li key={result.id}>
+                  {result.folderShareOnly && result.kind === 'page' ? (
+                    <Link
+                      {...linkProps}
+                      to="/workspace/$userId/shared/$pageId"
+                      params={{ userId, pageId: result.id }}
+                      mask={{
+                        to: '/$workspaceId/shared/$pageId',
+                        params: { workspaceId, pageId: result.id },
+                      }}
+                    >
+                      {content}
+                    </Link>
+                  ) : (
+                    <Link
+                      {...linkProps}
+                      from="/workspace/$userId"
+                      to="$nodeId"
+                      params={{ userId, nodeId: result.id }}
+                    >
+                      {content}
+                    </Link>
+                  )}
+                </li>
+              );
+            })}
           </ul>
           {page.nextCursor && (
             <Button

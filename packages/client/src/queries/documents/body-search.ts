@@ -7,6 +7,7 @@ export const bodySearchPageSchema = z.object({
       kind: z.enum(['page', 'record']),
       name: z.string().nullable(),
       snippet: z.string(),
+      folderShareOnly: z.literal(true).optional(),
     })
   ),
   nextCursor: z.string().nullable(),
