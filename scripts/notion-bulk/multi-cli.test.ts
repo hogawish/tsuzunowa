@@ -39,6 +39,9 @@ test(
       const zip = new Zip();
       for (const [name, body] of Object.entries(files))
         zip.addFile(name, Buffer.from(body));
+      // Of one time, so that no version counts as the later one.
+      for (const entry of zip.getEntries())
+        entry.header.time = new Date(2026, 0, 1);
       zip.writeZip(path);
     };
     writeZip(paths[0]!, {

@@ -48,11 +48,15 @@ export function calloutAppearance(icon, color) {
     differences.push('callout-icon');
   let background = null,
     textColor = null;
-  if (color != null && color !== '' && color !== 'default') {
+  if (
+    color != null &&
+    !['', 'default', 'default_background', 'default_bg'].includes(color)
+  ) {
+    // HTML exports call Notion's green teal.
     const match =
       typeof color === 'string' &&
       /^(gray|brown|orange|yellow|green|blue|purple|pink|red)(?:(_background|_bg))?$/.exec(
-        color
+        color.replace(/^teal(?=_|$)/, 'green')
       );
     if (!match) differences.push('callout-color');
     else if (match[2]) background = match[1];

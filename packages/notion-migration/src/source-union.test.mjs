@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+
 import { unifyNotionSources } from './source-union.mjs';
 const one = {
   id: 'a'.repeat(32),
@@ -68,6 +69,34 @@ test('versions, reference bytes, actual parents and row owners are held without 
     assert.equal(result.held.size, 2);
     assert.equal(result.aliases.size, 0);
   }
+});
+test('ZIP entry times never authorize a conflicting source replacement', () => {
+  const old = { ...one, source: 'a', modified: 1, weight: 9 };
+  const later = {
+    ...one,
+    path: 'b/Page.html',
+    content: 'new body',
+    source: 'b',
+    modified: 2,
+    weight: 1,
+  };
+  const result = unifyNotionSources([old, later]);
+  assert.equal(result.conflicts[0].reason, 'content-conflict');
+  assert.equal(result.held.size, 2);
+  assert.deepEqual(result.versions, []);
+  // Equal copies stay with the fullest export, however late the other is.
+  const equal = unifyNotionSources([old, { ...later, content: 'body' }]);
+  assert.deepEqual(equal.representatives, [old.path]);
+  assert.deepEqual(equal.versions, []);
+  for (const change of [
+    { modified: 1 },
+    { modified: undefined },
+    { source: 'a' },
+  ])
+    assert.equal(
+      unifyNotionSources([old, { ...later, ...change }]).conflicts[0].reason,
+      'content-conflict'
+    );
 });
 test('a CSV and its HTML companion remain distinct representations of one logical database', () => {
   const result = unifyNotionSources([

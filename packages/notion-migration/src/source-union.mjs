@@ -29,6 +29,9 @@ export function unifyNotionSources(candidates) {
       typeof candidate.localHierarchy !== 'boolean'
     )
       throw new Error('Invalid local hierarchy evidence.');
+    for (const value of [candidate.modified, candidate.weight])
+      if (value !== undefined && !Number.isFinite(value))
+        throw new Error('Invalid source version evidence.');
     for (const claims of [candidate.parents ?? [], candidate.owners ?? []])
       if (
         !Array.isArray(claims) ||
@@ -47,6 +50,7 @@ export function unifyNotionSources(candidates) {
   const held = new Set();
   const conflicts = [];
   const representatives = [];
+  const versions = [];
   const compare = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   const incompatible = new Set();
   for (const [id, entries] of [...identities].sort(([a], [b]) =>
@@ -82,29 +86,40 @@ export function unifyNotionSources(candidates) {
     // Preserve the copy which carries confirmed hierarchy/ownership evidence.
     // A standalone export copy must not erase a nested copy's only parent hint.
     const support = (entry) => Number(entry.localHierarchy === true);
-    entries.sort((a, b) => support(b) - support(a) || compare(a.path, b.path));
-    const first = entries[0];
+    // Equal copies come from the export that holds the most, so that a page
+    // stays beside the rows and pages it was written with.
+    entries.sort(
+      (a, b) =>
+        support(b) - support(a) ||
+        (b.weight ?? 0) - (a.weight ?? 0) ||
+        compare(a.path, b.path)
+    );
+    let first = entries[0];
     if (incompatible.has(first.id)) continue;
     const owners = new Set(entries.flatMap((entry) => entry.owners ?? []));
     const parents = new Set(entries.flatMap((entry) => entry.parents ?? []));
-    const versions = new Set(entries.map((entry) => entry.content));
+    const contents = new Set(entries.map((entry) => entry.content));
     const references = new Set(entries.map((entry) => entry.references));
     const reason =
       owners.size > 1
         ? 'row-owner-conflict'
         : parents.size > 1 || (parents.size > 0 && owners.size > 0)
           ? 'parent-conflict'
-          : versions.size > 1
-            ? 'content-conflict'
-            : references.size > 1
-              ? 'reference-conflict'
-              : null;
-    if (reason) {
+          : null;
+    const difference =
+      contents.size > 1
+        ? 'content-conflict'
+        : references.size > 1
+          ? 'reference-conflict'
+          : null;
+    // ZIP entry timestamps describe archive packaging, not Notion revisions.
+    // A content/reference conflict always needs explicit resolution.
+    if (reason ?? difference) {
       entries.forEach(({ path }) => held.add(path));
       conflicts.push({
         id: first.id,
         format: first.format,
-        reason,
+        reason: reason ?? difference,
         paths: entries.map(({ path }) => path),
         ...(owners.size > 0 && { owners: [...owners].sort() }),
         ...(parents.size > 0 && { parents: [...parents].sort() }),
@@ -112,7 +127,8 @@ export function unifyNotionSources(candidates) {
       continue;
     }
     representatives.push(first.path);
-    for (const entry of entries.slice(1)) aliases.set(entry.path, first.path);
+    for (const entry of entries)
+      if (entry !== first) aliases.set(entry.path, first.path);
   }
-  return { aliases, held, conflicts, representatives };
+  return { aliases, held, conflicts, representatives, versions };
 }
