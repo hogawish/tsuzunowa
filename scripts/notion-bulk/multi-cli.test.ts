@@ -232,6 +232,37 @@ globalThis.fetch = async (input, options = {}) => {
         (item: { code: string }) => item.code === 'source-content-conflict'
       )
     );
+    const prefer = async (preferZips: string[], name: string) => {
+      const file = join(root, name + '.json');
+      await writeFile(
+        file,
+        JSON.stringify({
+          zips: paths,
+          preferZips,
+          output: join(root, name),
+          target,
+        })
+      );
+      return file;
+    };
+    await assert.rejects(
+      cli('plan', await prefer([join(root, 'other.zip')], 'unlisted')),
+      /preferZips may only name files listed in zips/
+    );
+    const chosenConfig = await prefer([paths[1]!], 'chosen');
+    const chosen = await cli('plan', chosenConfig);
+    assert.deepEqual(chosen.sourceConflicts, []);
+    assert.equal(chosen.sourceVersions.length, 1);
+    await writeFile(
+      chosenConfig,
+      JSON.stringify({
+        zips: paths,
+        preferZips: [paths[0]!],
+        output: join(root, 'chosen'),
+        target,
+      })
+    );
+    await assert.rejects(cli('apply', chosenConfig), /ZIP selection changed/);
     const requests = (await readFile(log, 'utf8'))
       .trim()
       .split('\n')

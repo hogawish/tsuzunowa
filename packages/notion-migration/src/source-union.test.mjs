@@ -137,3 +137,48 @@ test('CSV and HTML database representations cannot disagree about the actual par
   assert.equal(result.held.size, 2);
   assert.equal(result.representatives.length, 0);
 });
+
+test('a preferred export settles differing content, never ownership', () => {
+  const id = 'c'.repeat(32);
+  const copy = (source, content, rest = {}) => ({
+    id,
+    format: 'document',
+    path: source + '/page.html',
+    content,
+    references: 'none',
+    source,
+    ...rest,
+  });
+  const copies = [copy('a', 'one'), copy('b', 'two'), copy('c', 'three')];
+  for (const [prefer, used] of [
+    [['b'], 'b'],
+    [['c', 'a'], 'c'],
+    [['absent', 'a'], 'a'],
+  ]) {
+    const result = unifyNotionSources(copies, { prefer });
+    assert.deepEqual(result.conflicts, []);
+    assert.equal(result.held.size, 0);
+    assert.deepEqual(result.representatives, [used + '/page.html']);
+    assert.equal(result.aliases.size, 2);
+    assert.equal(result.versions[0].unused.length, 2);
+  }
+  for (const options of [undefined, {}, { prefer: ['absent'] }])
+    assert.equal(unifyNotionSources(copies, options).held.size, 3);
+  // Two copies of the preferred export that differ are no answer.
+  assert.equal(
+    unifyNotionSources(
+      [...copies, { ...copy('a', 'four'), path: 'a/again.html' }],
+      { prefer: ['a'] }
+    ).held.size,
+    4
+  );
+  const owners = unifyNotionSources(
+    [
+      copy('a', 'one', { owners: ['database:1'] }),
+      copy('b', 'two', { owners: ['database:2'] }),
+    ],
+    { prefer: ['a'] }
+  );
+  assert.equal(owners.conflicts[0].reason, 'row-owner-conflict');
+  assert.equal(owners.held.size, 2);
+});

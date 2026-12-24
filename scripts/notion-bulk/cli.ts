@@ -118,6 +118,9 @@ const configSchema = z
   .strictObject({
     zip: z.string().refine(isAbsolute).optional(),
     zips: z.array(z.string().refine(isAbsolute)).min(1).optional(),
+    // Which of zips to take a page or table from when their copies differ,
+    // best first. Left out, differing copies are held and block apply.
+    preferZips: z.array(z.string().refine(isAbsolute)).min(1).optional(),
     output: z.string().refine(isAbsolute),
     // Where the checks made on the ZIP, and the parts taken out of a wrapped
     // export, are kept. Name a private directory of its own, outside every
@@ -173,6 +176,11 @@ const configSchema = z
   .refine(
     (value) => (value.zip !== undefined) !== (value.zips !== undefined),
     'Specify exactly one of zip or zips.'
+  )
+  .refine(
+    ({ zips, preferZips }) =>
+      !preferZips || preferZips.every((path) => zips?.includes(path)),
+    'preferZips may only name files listed in zips.'
   );
 
 function write(value: unknown) {
@@ -320,6 +328,7 @@ async function main() {
     target,
     limits,
     maxFileBytes: maxFileBytes ?? null,
+    ...(config.preferZips && { preferZips: config.preferZips }),
   };
   const options: {
     selection: typeof selection;
@@ -921,7 +930,13 @@ async function main() {
             rows: typeof notionRows
           ) => {
             const union = !layout.whole
-              ? await buildSourceUnion(archive, parents)
+              ? await buildSourceUnion(
+                  archive,
+                  parents,
+                  config.preferZips?.map(
+                    (path) => archiveSources![inputs.indexOf(path)]!.sha256
+                  )
+                )
               : undefined;
             return buildPlan(
               db,

@@ -435,11 +435,25 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
       setting: id,
       message: 'Conflicting source evidence is held: ' + paths.join(', '),
     })),
-    ...(plan.sourceVersions ?? []).map(({ path, older }) => ({
-      code: 'source-newer-used',
-      source: { path },
-      message: 'The exports of this page differ. Not used: ' + older.join(', '),
-    })),
+    ...(plan.sourceVersions ?? []).map(
+      ({ path, unused, unusedRows, unusedColumns }) => ({
+        code: 'source-preferred-used',
+        source: { path },
+        ...(unusedRows && { count: unusedRows }),
+        message:
+          'The exports of this page differ. The preferred one is used' +
+          (unusedRows
+            ? '; rows listed only in the others were left out of the table: ' +
+              unusedRows
+            : '') +
+          (unusedColumns?.length
+            ? '; columns only in the others were left out of the table: ' +
+              unusedColumns.join(', ')
+            : '') +
+          '. Not used: ' +
+          unused.join(', '),
+      })
+    ),
     ...(plan.sourceTables ?? []).flatMap(
       ({ path, columns, changed, added, unplaced }) => [
         ...(columns.length || changed || added
@@ -1288,6 +1302,9 @@ async function planWithDocument(
     throw new Error('No documents found in the archive.');
   const notionPages = new Map<string, Item>();
   const ambiguousFolders = new Set<string>();
+  const unusedCopies = new Map(
+    sourceUnion?.versions.map(({ path, unused }) => [path, unused])
+  );
   for (const item of items.values()) {
     item.id = generateId(
       item.kind === 'page'
@@ -1312,6 +1329,29 @@ async function planWithDocument(
         );
       else if (candidate) item.parent = candidate.path;
     }
+  }
+  const inside = (item: Item, ancestor: Item) => {
+    const seen = new Set<Item>();
+    let above: Item | undefined = item;
+    while (above && above !== ancestor && !seen.has(above)) {
+      seen.add(above);
+      above = above.parent ? items.get(above.parent) : undefined;
+    }
+    return !!above;
+  };
+  // The copy used may be a page exported alone. Another copy still shows which
+  // page it is in, unless that page is now inside this one.
+  for (const [path, unused] of unusedCopies) {
+    const item = items.get(path);
+    if (!item || item.parent || ambiguousFolders.has(path)) continue;
+    // Its own folder names a page, which is settled below.
+    if (folders.shortened.has(dir(path).slice(0, -1))) continue;
+    const candidate = unused
+      .map((copy) => exactFolderParent(copy, folders))
+      .find((parent) => parent !== undefined);
+    if (candidate === null) ambiguousFolders.add(path);
+    if (!candidate || candidate.kind === 'database') continue;
+    if (!inside(candidate, item)) item.parent = candidate.path;
   }
   const embedded = resolveDatabaseEmbeds(items.values(), archiveDbById);
   const homeParents = placeDatabasesAtHome(
@@ -1471,16 +1511,22 @@ async function planWithDocument(
   const proposed = new Map<string, string>();
   // Only use the immediate folder as a fallback. Never bypass an
   // unmatched database or override a rejected child link.
-  for (const item of items.values()) {
-    if (item.parent || heldBodies.has(item.path)) continue;
-    const folder = dir(item.path).slice(0, -1);
-    if (!folder || folders.exact.has(folder)) continue;
+  const folderOwner = (item: Item, copies: readonly string[]) => {
+    if (item.parent || heldBodies.has(item.path)) return;
+    const folder = copies
+      .map((path) => dir(path).slice(0, -1))
+      .find((path) => folders.exact.has(path) || folders.shortened.has(path));
+    if (!folder || folders.exact.has(folder)) return;
     const owner = folders.shortened.get(folder);
-    if (!owner || owner.kind === 'database') continue;
+    if (!owner || owner.kind === 'database') return;
     // A record may also contain a link-to-page block. Require agreement.
     const sources = linked.get(item.path);
-    if (sources && (sources.size !== 1 || !sources.has(owner.path))) continue;
-    proposed.set(item.path, owner.path);
+    if (sources && (sources.size !== 1 || !sources.has(owner.path))) return;
+    return owner;
+  };
+  for (const item of items.values()) {
+    const owner = folderOwner(item, [item.path]);
+    if (owner) proposed.set(item.path, owner.path);
   }
   const cycles = cyclicPaths(
     proposed.keys(),
@@ -1491,6 +1537,13 @@ async function planWithDocument(
       uncertain.add(child);
       warnings.add('Skipped a cyclic Notion folder relationship.');
     } else items.get(child)!.parent = parent;
+  }
+  // Where the copy used was exported alone, ask the copies not used.
+  for (const [path, unused] of unusedCopies) {
+    const item = items.get(path);
+    if (!item || cycles.has(path)) continue;
+    const owner = folderOwner(item, unused);
+    if (owner && !inside(owner, item)) item.parent = owner.path;
   }
   for (const item of items.values())
     if (item.row && item.kind === 'page' && !item.parent)
@@ -1564,6 +1617,16 @@ async function planWithDocument(
       )
     );
   }
+  // The pages of rows may have supplied a column their table left out.
+  totals.sourceVersions = totals.sourceVersions?.map((version) => {
+    const { unusedColumns, ...rest } = version;
+    const table = items.get(version.path) ?? aliases.get(version.path);
+    const known = new Set(
+      table?.columns?.map((name) => name.trim().normalize('NFC'))
+    );
+    const missing = unusedColumns?.filter((name) => !known.has(name));
+    return missing?.length ? { ...rest, unusedColumns: missing } : rest;
+  });
   // Whether a block is the database or a view of it depends on where the
   // database ended up, so this waits for every parent and field.
   const embeds = planDatabaseEmbeds(embedded.resolved, databaseFields);

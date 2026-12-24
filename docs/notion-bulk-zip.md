@@ -237,6 +237,27 @@ with their source paths.
 items. Select a consistent set or obtain a new export and plan in a new output
 directory. Conflicting inputs are not silently resolved by ZIP order.
 
+To take differing copies from one export, name it in `run.json`:
+
+```json
+{
+  "zips": ["/exports/workspace.zip", "/exports/page.zip"],
+  "preferZips": ["/exports/page.zip"]
+}
+```
+
+List several to try them in order. Naming any bundle of a split export means the
+whole export. Only differing content and references are settled this way; a page
+with two parents, owners or kinds is still held, and so is a page of which no
+preferred export has a copy. Each choice is reported as
+`source-preferred-used` with the copies not used. For a table, it also counts
+the rows only the other copies, or an `_all` table beside any copy, list: they
+are left out of the table. Columns only the other copies have are named too,
+unless the pages of the rows supply them. A page exported alone may hold only
+the rows one view showed, and a workspace export may leave columns out, so
+review both before apply. `preferZips` belongs to the plan and cannot change
+afterwards.
+
 The report's `source.archives` and checkpoint binding list each source path,
 SHA-256 and size. `sourceSetSha256` identifies the content set; `zipSha256` in
 the CLI output carries the same value for compatibility. The local checkpoint
