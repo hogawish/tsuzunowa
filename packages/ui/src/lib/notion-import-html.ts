@@ -1288,7 +1288,10 @@ export function readNotionBlocks({
       )[node.tagName];
       if (container) {
         let content = blocks(node.childNodes, base, depth + 1);
-        if (['tableCell', 'tableHeader'].includes(container) && !content.length)
+        if (
+          ['blockquote', 'tableCell', 'tableHeader'].includes(container) &&
+          !content.length
+        )
           content = [{ type: 'paragraph' }];
         return [{ type: container, content }];
       }

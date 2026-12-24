@@ -6,6 +6,7 @@ import { buildEditorContent, mapContentsToBlocks } from '@colanode/client/lib';
 import { richTextContentSchema } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 import {
+  BlockquoteNode,
   BoldMark,
   BulletListNode,
   CodeBlockNode,
@@ -49,6 +50,7 @@ const items = (list: JSONContent): unknown[] =>
 const schema = getSchema([
   BoldMark,
   StrikethroughMark,
+  BlockquoteNode,
   DocumentNode,
   TextNode,
   ParagraphNode,
@@ -201,6 +203,11 @@ it('gives an item its own line before anything that is not text', () => {
     'paragraph',
     'toggle',
   ]);
+});
+
+it('gives an empty quote a line', () => {
+  const { body } = read('<blockquote></blockquote>');
+  expect(() => reopened(body)).not.toThrow();
 });
 
 it('keeps the source of equations instead of their drawn characters', () => {
