@@ -19,7 +19,7 @@ interface WorkspaceRoleItem {
   enabled: boolean;
 }
 
-const roles: WorkspaceRoleItem[] = [
+export const workspaceRoles: WorkspaceRoleItem[] = [
   {
     name: 'Owner',
     value: 'owner',
@@ -65,7 +65,7 @@ export const WorkspaceUserRoleDropdown = ({
 }: WorkspaceUserRoleDropdownProps) => {
   const workspace = useWorkspace();
   const { mutate, isPending } = useMutation();
-  const currentRole = roles.find((role) => role.value === value);
+  const currentRole = workspaceRoles.find((role) => role.value === value);
 
   if (!canEdit) {
     return (
@@ -86,7 +86,7 @@ export const WorkspaceUserRoleDropdown = ({
         </p>
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-56">
-        {roles
+        {workspaceRoles
           .filter((role) => role.enabled)
           .map((role) => (
             <DropdownMenuItem
