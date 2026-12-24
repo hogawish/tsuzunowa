@@ -51,7 +51,7 @@ export const AuthServer = ({ onSelect }: AuthServerProps) => {
         </button>
       </div>
       {openCreate && (
-        <ServerCreateDialog onCancel={() => setOpenCreate(false)} />
+        <ServerCreateDialog onClose={() => setOpenCreate(false)} />
       )}
     </div>
   );
