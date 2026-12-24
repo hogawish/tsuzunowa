@@ -943,6 +943,16 @@ can check the CSV row. Both leave the original body available as a page and
 preserve the separate data rows. Use a fresh `output` directory to test the
 new assignment rules, since a saved plan keeps its original assignments.
 
+A row page that no database claims has no fields to hold its properties.
+Both ZIP importers write their names and values as a table above its text
+and add a warning with the number of pages. Empty properties are left out.
+A page that becomes a record gets no such table, so a new plan that finds
+its database shows each value once.
+
+An embedded table becomes a database of its own when its row pages belong to
+it and no other database holds the same rows. Sharing a name or columns with
+another database is not enough to treat it as a view of that database.
+
 Default archive limits are 100,000 entries and 100 GiB of expanded data
 (including wrapper parts). [Large split exports](#import-a-large-export-that-notion-split-into-bundles)
 usually need higher values. The maximum nesting of ZIP-only envelopes is

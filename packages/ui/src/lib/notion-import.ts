@@ -42,6 +42,8 @@ import {
   readNotionBlocks,
   readNotionChildPaths,
   restoreNotionChildParents,
+  rowValuesTable,
+  rowValuesWarning,
   scanNotionAttachments,
   unresolvedNotionParentPage,
   unresolvedNotionParents,
@@ -179,6 +181,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   ]);
   const items: NotionImportItem[] = [];
   const bodies = new Map<string, DocumentFragment>();
+  const propertyTables = new Map<string, Element>();
   const csvs = new Map<string, CsvTable<NotionImportItem>['rows']>();
   const explicitAttachments = new Set<string>();
   // Download links and media sources disambiguate attachments named *.md or
@@ -204,12 +207,10 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       continue;
     }
     if (!/\.(html?|md)$/i.test(path)) continue;
-    const { title, fragment, row, properties } = parseNotionDocument(
-      document,
-      path,
-      strFromU8(value)
-    );
+    const { title, fragment, row, properties, propertyTable } =
+      parseNotionDocument(document, path, strFromU8(value));
     bodies.set(path, fragment);
+    if (propertyTable) propertyTables.set(path, propertyTable);
     items.push({
       path,
       name: title,
@@ -504,11 +505,20 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   }
   // Resolve every structural parent before interpreting page links. Backlinks,
   // self-links and repeated links must not become cyclic/duplicate native nodes.
+  let rowValuePages = 0;
   for (const item of planned) {
     const body = bodies.get(item.path);
-    if (body && item.kind !== 'database')
+    if (body && item.kind !== 'database') {
       item.body = blocks(body.childNodes, item.path);
-    else if (item.kind === 'record' && !body) {
+      const values =
+        item.kind === 'page' && item.row
+          ? rowValuesTable(document, propertyTables.get(item.path) ?? null)
+          : null;
+      if (values) {
+        item.body.unshift(...blocks([values], item.path));
+        rowValuePages++;
+      }
+    } else if (item.kind === 'record' && !body) {
       const db = byPath.get(item.parent!);
       const position = db?.columns?.indexOf('Body') ?? -1;
       if (position >= 0 && item.values?.[position])
@@ -533,6 +543,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
         });
     }
   }
+  if (rowValuePages) warnings.add(rowValuesWarning(rowValuePages));
   if (unresolved.size) {
     for (const path of unresolved)
       byPath.get(path)!.parent = unresolvedNotionParentPage.path;

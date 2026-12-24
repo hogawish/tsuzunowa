@@ -295,6 +295,75 @@ function readRowProperties(fragment: DocumentFragment) {
   return { properties, ambiguousPropertyTypes };
 }
 
+export const rowValuesWarning = (pages: number) =>
+  `Kept the property values of ${pages} database ${pages === 1 ? 'row' : 'rows'} as a table at the top of the page, because the owning database could not be confirmed.`;
+
+/**
+ * The values of a row belong in the fields of its database. A row that stays
+ * an ordinary page has no fields, so its values are written above its text
+ * instead of being lost. Returns nothing when no property holds a value.
+ */
+export function rowValuesTable(
+  document: Document,
+  source: Element | null,
+  properties?: ReadonlyMap<string, NotionRowProperty | null>
+) {
+  const table = document.createElement('table');
+  const seen = new Set<string>();
+  const add = (name: string, value: Node) => {
+    const row = document.createElement('tr');
+    const heading = document.createElement('th');
+    heading.textContent = name;
+    const cell = document.createElement('td');
+    cell.append(value);
+    row.append(heading, cell);
+    table.append(row);
+  };
+  for (const row of Array.from(source?.querySelectorAll('tr') ?? [])) {
+    // A property can have a value and no name.
+    const name = row.cells[0]?.textContent?.trim() ?? '';
+    const cell = row.cells[1]?.cloneNode(true) as Element | undefined;
+    if (!cell) continue;
+    seen.add(name.normalize('NFC'));
+    cell
+      .querySelectorAll('.user-icon,.status-dot')
+      .forEach((icon) => icon.remove());
+    cell
+      .querySelectorAll('.checkbox-on,.checkbox-off')
+      .forEach((box) =>
+        box.replaceWith(box.matches('.checkbox-on') ? '☑' : '☐')
+      );
+    const files = row.matches('.property-row-file');
+    // The export separates several labels, people or relations by style only.
+    cell
+      .querySelectorAll(
+        row.matches('.property-row-relation')
+          ? 'a[href]'
+          : '.selected-value,.user'
+      )
+      .forEach((value, index) => index && value.before(', '));
+    if (!cell.textContent?.trim() && !cell.querySelector('img,a[href]'))
+      continue;
+    const value = document.createDocumentFragment();
+    for (const nodes of files
+      ? Array.from(cell.childNodes, (node) => [node])
+      : [Array.from(cell.childNodes)]) {
+      // One paragraph for each value. The span keeps a lone page link a link.
+      const paragraph = document.createElement('p');
+      const span = document.createElement('span');
+      span.append(...nodes);
+      paragraph.append(span);
+      value.append(paragraph);
+    }
+    add(name, value);
+  }
+  // Another export of the same row may list properties this one left out.
+  for (const [name, property] of properties ?? [])
+    if (!seen.has(name) && property?.text)
+      add(name, document.createTextNode(property.text));
+  return table.rows.length ? table : null;
+}
+
 export function parseNotionDocument(
   document: Document,
   path: string,
@@ -313,7 +382,8 @@ export function parseNotionDocument(
   // Notion writes a properties table only for a page that is a row of a
   // database. A page outside a database cannot carry properties, so this
   // marks the page as a row even when the archive loses the owning table.
-  const row = !!template.content.querySelector('table.properties');
+  const propertyTable = template.content.querySelector('table.properties');
+  const row = !!propertyTable;
   const { properties, ambiguousPropertyTypes } = readRowProperties(
     template.content
   );
@@ -343,7 +413,14 @@ export function parseNotionDocument(
     body.firstElementChild.remove();
   const fragment = document.createDocumentFragment();
   fragment.append(...Array.from(body.childNodes));
-  return { title, fragment, row, properties, ambiguousPropertyTypes };
+  return {
+    title,
+    fragment,
+    row,
+    propertyTable,
+    properties,
+    ambiguousPropertyTypes,
+  };
 }
 
 type NotionPageReference = {
