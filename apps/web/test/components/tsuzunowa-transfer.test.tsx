@@ -77,7 +77,10 @@ it('waits when the server takes no more requests for now', async () => {
     const page = createExportReader('me', 'account', onWait).read('page', 0);
     await vi.advanceTimersByTimeAsync(10_100);
     expect(await page).toEqual({ id: 'page' });
-    expect(onWait.mock.calls).toEqual([[true], [false]]);
+    expect(onWait).toHaveBeenCalledWith(
+      'Waiting until the server takes more requests…'
+    );
+    expect(onWait).toHaveBeenLastCalledWith(null);
   } finally {
     vi.useRealTimers();
     vi.unstubAllGlobals();

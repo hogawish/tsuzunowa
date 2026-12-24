@@ -273,6 +273,9 @@ export class Mediator {
           error: {
             code: error.code,
             message: error.message,
+            ...(error.retryAfter !== undefined && {
+              retryAfter: error.retryAfter,
+            }),
           },
         };
       }

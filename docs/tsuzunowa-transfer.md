@@ -129,9 +129,9 @@ The export reads the text first and knows the size of every attachment before
 it downloads one, so it stops there with the numbers when a limit is passed.
 
 Each page, row and attachment is one request, and a server takes 100 requests a
-minute from one device unless it is configured otherwise. The export waits when
-it is told to and goes on, so with that setting a thousand rows take about ten
-minutes.
+minute from one device unless it is configured otherwise. The export waits as
+long as the server says and goes on, so with that setting a thousand rows take
+about ten minutes. [Page export](page-export.md) describes the wait.
 
 ## Permissions
 

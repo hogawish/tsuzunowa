@@ -193,7 +193,7 @@ it('waits out the request limit for pages and attachments of a Notion ZIP', asyn
   Object.assign(window, { colanode: { executeMutation, executeQuery } });
   const fetch = vi
     .fn()
-    .mockResolvedValueOnce({ ok: false, status: 429 })
+    .mockResolvedValueOnce(new Response(null, { status: 429 }))
     .mockResolvedValue({
       ok: true,
       status: 200,

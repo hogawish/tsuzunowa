@@ -100,7 +100,11 @@ export const PageExport = ({
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [includeChildren, setIncludeChildren] = useState(true);
-  const [waiting, setWaiting] = useState(false);
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const running = useRef<AbortController | null>(null);
+  // The same component may go on to show another page.
+  useEffect(() => () => running.current?.abort(), [nodeId]);
   const reader = useMemo(
     () => createExportReader(userId, accountId, setWaiting),
     [userId, accountId]
@@ -112,12 +116,31 @@ export const PageExport = ({
       setReady(false);
     }
   }, [open]);
-  const buildTree = async () => {
-    if (!nodeId) return;
+  const run = async (
+    failed: string,
+    work: (signal: AbortSignal) => Promise<void>
+  ) => {
+    const controller = new AbortController();
+    running.current = controller;
     setBusy(true);
+    setExporting(true);
     setError(null);
-    setProgress(0);
     try {
+      await work(controller.signal);
+    } catch (cause) {
+      if (!controller.signal.aborted)
+        setError(cause instanceof Error ? cause.message : failed);
+    } finally {
+      running.current = null;
+      setExporting(false);
+      setBusy(false);
+      setProgress(null);
+    }
+  };
+  const buildTree = () =>
+    run('Could not export this hierarchy.', async (signal) => {
+      if (!nodeId) return;
+      setProgress(0);
       const result = await buildNotionTreeZip(nodeId, {
         read: reader.read,
         resolveImage: reader.readFile,
@@ -127,44 +150,27 @@ export const PageExport = ({
             window.location.origin
           ).href,
         onProgress: setProgress,
+        signal,
       });
       downloadNotionZip(result.bytes, title);
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : 'Could not export this hierarchy.'
-      );
-    } finally {
-      setBusy(false);
-      setProgress(null);
-    }
-  };
-  const build = async (format: 'html' | 'pdf' | 'notion') => {
-    if (!body.current) return;
-    setBusy(true);
-    setError(null);
-    setReady(false);
-    try {
+    });
+  const build = (format: 'html' | 'pdf' | 'notion') =>
+    run('Could not export this page.', async (signal) => {
+      if (!body.current) return;
+      setReady(false);
+      const resolveImage = (id: string) => reader.readFile(id, signal);
       const result = await buildPageExport(body.current, title, {
-        resolveImage: reader.readFile,
+        resolveImage,
         includeAttachments: format === 'notion',
       });
-      if (format === 'html') downloadPageHtml(result, title);
-      else if (format === 'notion')
-        downloadNotionZip(
-          await buildNotionMediaPageZip(result, title, reader.readFile),
-          title
-        );
+      const zip =
+        format === 'notion' &&
+        (await buildNotionMediaPageZip(result, title, resolveImage));
+      signal.throwIfAborted();
+      if (zip) downloadNotionZip(zip, title);
+      else if (format === 'html') downloadPageHtml(result, title);
       else setHtml(result);
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : 'Could not export this page.'
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <>
       <div ref={body} className="min-w-0">
@@ -253,8 +259,17 @@ export const PageExport = ({
             <p role="status">
               Preparing export…
               {progress !== null ? ` ${progress} pages read.` : ''}
-              {waiting && ' Waiting until the server takes more requests…'}
+              {waiting && ` ${waiting}`}
             </p>
+          )}
+          {exporting && (
+            <Button
+              variant="ghost"
+              className="justify-self-start"
+              onClick={() => running.current?.abort()}
+            >
+              Stop
+            </Button>
           )}
           {error && <p role="alert">{error}</p>}
           {nodeId && open && getIdType(nodeId) !== IdType.Record && (

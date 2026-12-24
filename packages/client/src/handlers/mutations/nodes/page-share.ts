@@ -3,6 +3,7 @@ import { HTTPError } from 'ky';
 import { WorkspaceMutationHandlerBase } from '@colanode/client/handlers/mutations/workspace-mutation-handler-base';
 import { parseApiError } from '@colanode/client/lib/ky';
 import { readExportWithBackoff } from '@colanode/client/lib/read-export';
+import { readRetryAfter } from '@colanode/client/lib/retry-after';
 import type { MutationHandler } from '@colanode/client/lib/types';
 import { MutationError, MutationErrorCode } from '@colanode/client/mutations';
 import type {
@@ -144,7 +145,8 @@ export class PageShareMutationHandler
       )
         throw new MutationError(
           MutationErrorCode.TooManyRequests,
-          'The server takes no more requests for now.'
+          'The server takes no more requests for now.',
+          readRetryAfter(error.response.headers)
         );
       const apiError = await parseApiError(error);
       throw new MutationError(MutationErrorCode.ApiError, apiError.message);

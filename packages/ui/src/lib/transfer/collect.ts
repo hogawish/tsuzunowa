@@ -12,6 +12,7 @@ import {
   type PageExportSnapshot,
   type RichTextContent,
 } from '@colanode/core';
+import { RequestLimitError } from '@colanode/ui/lib/request-limit';
 import { sortSpaceChildren } from '@colanode/ui/lib/spaces';
 
 import {
@@ -40,7 +41,11 @@ const PARALLEL_READS = 4;
 
 export type CollectOptions = {
   source: SourceAddress;
-  read: (id: string, offset: number) => Promise<PageExportSnapshot>;
+  read: (
+    id: string,
+    offset: number,
+    signal?: AbortSignal
+  ) => Promise<PageExportSnapshot>;
   /** Names of nodes outside the export that this person can read. */
   findNodes: (ids: string[]) => Promise<TransferOutside[]>;
   findPeople: (ids: string[]) => Promise<TransferPerson[]>;
@@ -97,7 +102,7 @@ const sortChildren = (children: PageExportChild[]) =>
 const readWhole = async (id: string, options: CollectOptions) => {
   const changed = () =>
     new Error('The content changed while it was read. Please try again.');
-  const item = await options.read(id, 0);
+  const item = await options.read(id, 0, options.signal);
   if (item.id !== id) throw changed();
   if (!item.transfer)
     throw new Error('The server is too old to write a Tsuzunowa file.');
@@ -105,7 +110,7 @@ const readWhole = async (id: string, options: CollectOptions) => {
   let offset = item.nextOffset;
   while (offset !== null) {
     options.signal?.throwIfAborted();
-    const page = await options.read(id, offset);
+    const page = await options.read(id, offset, options.signal);
     if (
       page.id !== id ||
       (page.nextOffset !== null && page.nextOffset <= offset)
@@ -354,6 +359,7 @@ export const collectTransfer = async (
     outsideIds.length > 0 ? options.findNodes(outsideIds) : [],
     personRefs.size > 0 ? options.findPeople([...personRefs]) : [],
   ]);
+  options.signal?.throwIfAborted();
 
   return {
     fileBytes,
@@ -411,12 +417,16 @@ export const writeTransfer = async (
   draft: TransferDraft,
   options: {
     includeEmails: boolean;
-    readFile: (id: string) => Promise<Blob>;
-    readIcon: (id: string) => Promise<Blob | null>;
+    readFile: (id: string, signal?: AbortSignal) => Promise<Blob>;
+    readIcon: (id: string, signal?: AbortSignal) => Promise<Blob | null>;
     onProgress?: (done: number, total: number) => void;
     signal?: AbortSignal;
   }
 ): Promise<{ blob: Blob; notes: TransferNote[] }> => {
+  const { signal } = options;
+  // Nothing can be read any more, which says nothing about this attachment.
+  const isOver = (cause: unknown) =>
+    signal?.aborted || cause instanceof RequestLimitError;
   const manifest = structuredClone(draft.manifest);
   if (!options.includeEmails)
     manifest.people = manifest.people.map(({ id, name }) => ({ id, name }));
@@ -440,16 +450,18 @@ export const writeTransfer = async (
   const files: TransferManifest['files'] = [];
   let reason: unknown;
   for (const file of manifest.files) {
-    options.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     try {
-      const blob = await options
-        .readFile(file.id)
-        .catch(() => options.readFile(file.id));
+      const blob = await options.readFile(file.id, signal).catch((cause) => {
+        if (isOver(cause)) throw cause;
+        return options.readFile(file.id, signal);
+      });
       const bytes = new Uint8Array(await blob.arrayBuffer());
+      signal?.throwIfAborted();
       add(file.path, bytes);
       files.push({ ...file, size: bytes.length });
     } catch (cause) {
-      if (failure) throw cause;
+      if (failure || isOver(cause)) throw cause;
       // One attachment that is gone should not hold back everything else.
       reason = cause;
       manifest.outside.push({ id: file.id, name: file.name, kind: 'file' });
@@ -466,9 +478,10 @@ export const writeTransfer = async (
 
   const icons: TransferManifest['icons'] = [];
   for (const icon of manifest.icons) {
-    options.signal?.throwIfAborted();
-    const blob = await options.readIcon(icon.id).catch(() => null);
+    signal?.throwIfAborted();
+    const blob = await options.readIcon(icon.id, signal).catch(() => null);
     const bytes = blob && new Uint8Array(await blob.arrayBuffer());
+    signal?.throwIfAborted();
     const mimeType = bytes && readIconType(bytes, blob.type);
     if (bytes && mimeType) {
       add(icon.path, bytes);

@@ -43,11 +43,9 @@ export const TsuzunowaExport = ({
   onBusy: (busy: boolean) => void;
 }) => {
   const { userId, accountId, workspaceId } = useWorkspace();
+  const [waiting, setWaiting] = useState<string | null>(null);
   const reader = useMemo(
-    () =>
-      createExportReader(userId, accountId, (waiting) => {
-        if (waiting) setStatus('Waiting until the server takes more requests…');
-      }),
+    () => createExportReader(userId, accountId, setWaiting),
     [userId, accountId]
   );
   const [draft, setDraft] = useState<TransferDraft | null>(null);
@@ -57,7 +55,8 @@ export const TsuzunowaExport = ({
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const running = useRef<AbortController | null>(null);
-  useEffect(() => () => running.current?.abort(), []);
+  // The same component may go on to show another page.
+  useEffect(() => () => running.current?.abort(), [nodeId]);
 
   const run = async (
     label: string,
@@ -187,7 +186,7 @@ export const TsuzunowaExport = ({
           </Button>
         )}
       </div>
-      {status && <p role="status">{status}</p>}
+      {status && <p role="status">{waiting ?? status}</p>}
       {saved && <p role="status">The file was downloaded.</p>}
       {error && <p role="alert">{error}</p>}
     </section>
