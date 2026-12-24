@@ -109,6 +109,19 @@ const press = async (key: string, init = {}) => {
   });
 };
 const today = new Date(2026, 11, 24).toLocaleDateString();
+// Escaped, because a full-width character is easily mistaken for, or turned
+// into, the plain one it looks like.
+const fullWidth = (text: string) =>
+  text.replace(/[!-~]/g, (char) =>
+    String.fromCharCode(char.charCodeAt(0) + 0xfee0)
+  );
+const wideSign = '\uff20';
+const wideCases: [string, string, string][] = [
+  ['at the start of a line', '', `${wideSign}今日`],
+  ['after Japanese text', '締切は', `${wideSign}今日`],
+  ['with full-width letters', '締切は', fullWidth('@today')],
+  ['with plain letters', '締切は', `${wideSign}today`],
+];
 
 beforeEach(() => {
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
@@ -160,7 +173,47 @@ describe('the @ menu of a page body', () => {
     );
   });
 
-  it('follows Japanese text without a space, and a full-width sign', async () => {
+  it('is tested with signs that really are full-width', () => {
+    expect(wideSign.codePointAt(0)).toBe(0xff20);
+    expect(fullWidth('@+3')).toBe('\uff20\uff0b\uff13');
+  });
+
+  it.each(wideCases)('reads a full-width sign %s', async (_, before, typed) => {
+    mountBody(before);
+    await type(typed);
+    expect(names()).toEqual(['Today']);
+    await press('Enter');
+    expect(editor.getText()).toBe(before + today);
+  });
+
+  it('counts days typed full-width', async () => {
+    mountBody();
+    await type(fullWidth('@+3'));
+    expect(names()).toEqual(['In 3 days']);
+    await press('Enter');
+    expect(editor.getText()).toBe(new Date(2026, 11, 27).toLocaleDateString());
+  });
+
+  it.each([
+    ['plain, then full-width', '@x ', `${wideSign}今日`],
+    ['full-width, then plain', `${wideSign}x `, '@今日'],
+    ['plain, then full-width without a space', '@会議', `${wideSign}今日`],
+    ['full-width, then plain without a space', `${wideSign}会議`, '@今日'],
+  ])('uses the sign next to the cursor: %s', async (_, before, typed) => {
+    mountBody(before);
+    await type(typed);
+    expect(names()).toEqual(['Today']);
+    await press('Enter');
+    expect(editor.getText()).toBe(before + today);
+  });
+
+  it('stays closed for a full-width sign inside an address', async () => {
+    mountBody('mail');
+    await type(`${wideSign}today`);
+    expect(names()).toEqual([]);
+  });
+
+  it('follows Japanese text without a space', async () => {
     mountBody('締切は');
     await type('@今日');
     expect(names()).toEqual(['Today']);
@@ -264,6 +317,26 @@ describe('the @ menu of a message', () => {
       attrs: { target: 'aliceus' },
     });
     expect(content?.[1]).toEqual({ type: 'text', text: ' ' });
+  });
+
+  it.each(wideCases)('reads a full-width sign %s', async (_, before, typed) => {
+    mountChat();
+    if (before) await type(before);
+    await type(typed);
+    expect(names().at(-1)).toBe('Today');
+    await press('ArrowUp');
+    await press('Enter');
+    expect(editor.getText()).toBe(before + today);
+  });
+
+  it('mentions a person after a full-width sign', async () => {
+    mountChat();
+    await type(`${wideSign}alice`);
+    await press('Enter');
+    expect(editor.getJSON().content?.[0]?.content?.[0]).toMatchObject({
+      type: 'mention',
+      attrs: { target: 'aliceus' },
+    });
   });
 
   it('writes a date chosen with the arrow keys', async () => {

@@ -257,28 +257,32 @@ export const createAtMenuRenderer =
     };
   };
 
+// The plain sign and the full-width one. Escaped, because in the source the
+// two are easily mistaken for, or turned into, each other.
+const signs = ['\u0040', '\uff20'];
+
 // Japanese has no space to put before the sign, and an input method may write
 // it full-width. After a letter or a digit it belongs to an address.
 export const findAtMenuMatch: NonNullable<
   SuggestionOptions['findSuggestionMatch']
 > = (config) => {
   const { $position } = config;
-  for (const char of ['@', '@']) {
-    const match = findSuggestionMatch({
-      ...config,
-      char,
-      allowedPrefixes: null,
-    });
-    if (!match) continue;
-    const before = $position.doc.textBetween(
-      Math.max($position.start(), match.range.from - 1),
-      match.range.from,
-      undefined,
-      ' '
-    );
-    if (!/[A-Za-z0-9._%+\-/]/.test(before)) return match;
-  }
-  return null;
+  // With both on a line, the one next to the cursor is being typed.
+  const match = signs
+    .map((char) =>
+      findSuggestionMatch({ ...config, char, allowedPrefixes: null })
+    )
+    .filter((found) => found !== null)
+    .sort((a, b) => b.range.from - a.range.from)[0];
+  if (!match) return null;
+
+  const before = $position.doc.textBetween(
+    Math.max($position.start(), match.range.from - 1),
+    match.range.from,
+    undefined,
+    ' '
+  );
+  return /[A-Za-z0-9._%+\-/]/.test(before) ? null : match;
 };
 
 const findPages = async (
