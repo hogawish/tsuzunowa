@@ -16,7 +16,10 @@ for (const [file, content] of [
 ]) {
   const response = await fetch(`${base}/${file}`);
   assert.equal(response.status, 200);
-  assert.match(response.headers.get('content-type'), /text\/plain; charset=utf-8/);
+  assert.match(
+    response.headers.get('content-type'),
+    /text\/plain; charset=utf-8/
+  );
   assert.match(await response.text(), content);
 }
 const missing = await fetch(base + '/assets/not-a-real-bundle.js');
