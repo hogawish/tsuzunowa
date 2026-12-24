@@ -48,6 +48,7 @@ import { IconSvgGetQueryHandler } from './icons/icon-svg-get';
 import { RadarDataGetQueryHandler } from './interactions/radar-data-get';
 import { NodeListQueryHandler } from './nodes/node-list';
 import { NodeReactionsListQueryHandler } from './nodes/node-reaction-list';
+import { PageSearchQueryHandler } from './nodes/page-search';
 import { SharedPagesListQueryHandler } from './nodes/shared-pages-list';
 import { RankedRecordsQueryHandler } from './records/ranked-records';
 import { RecordFieldValueCountQueryHandler } from './records/record-field-value-count';
@@ -87,6 +88,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'node.list': new NodeListQueryHandler(app),
     'shared.pages.list': new SharedPagesListQueryHandler(app),
     'record.field.value.count': new RecordFieldValueCountQueryHandler(app),
+    'page.search': new PageSearchQueryHandler(app),
     'user.search': new UserSearchQueryHandler(app),
     'workspace.list': new WorkspaceListQueryHandler(app),
     'workspace.root-headers': new WorkspaceRootHeadersQueryHandler(app),

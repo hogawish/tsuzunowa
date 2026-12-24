@@ -4,16 +4,23 @@ import { flushSync } from 'react-dom';
 
 import { IdType, isIdOfType } from '@colanode/core';
 
+export const buildPageLink = (
+  origin: string,
+  workspaceId: string,
+  documentId: string
+) =>
+  new URL(
+    `/${encodeURIComponent(workspaceId)}/${encodeURIComponent(documentId)}`,
+    origin
+  ).href;
+
 export const buildBlockLink = (
   origin: string,
   workspaceId: string,
   documentId: string,
   blockId: string
 ) => {
-  const url = new URL(
-    `/${encodeURIComponent(workspaceId)}/${encodeURIComponent(documentId)}`,
-    origin
-  );
+  const url = new URL(buildPageLink(origin, workspaceId, documentId));
   url.hash = `block=${encodeURIComponent(blockId)}`;
   return url.href;
 };

@@ -35,6 +35,7 @@ import {
   type ExternalReferenceRequest,
 } from '@colanode/ui/editor/commands/external-reference';
 import {
+  AtMenuExtension,
   AutoJoiner,
   BlockIndentExtension,
   BlockSelectionExtension,
@@ -173,6 +174,8 @@ export const SharedPageEditor = ({
           createExternalReferenceCommand(setExternalReference),
         ],
       }),
+      // Dates only: this reader may not have the pages around this one.
+      AtMenuExtension,
       BoldMark,
       ItalicMark,
       UnderlineMark,

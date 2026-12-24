@@ -62,6 +62,7 @@ import {
   LinkedDatabaseDialog,
 } from '@colanode/ui/editor/commands/linked-database';
 import {
+  AtMenuExtension,
   BlockIndentExtension,
   BlockSelectionExtension,
   BlockquoteNode,
@@ -391,6 +392,15 @@ export const DocumentEditor = ({
             FileCommand,
             FolderCommand,
           ],
+          context: {
+            userId: workspace.userId,
+            documentId: node.id,
+            accountId: workspace.accountId,
+            workspaceId: workspace.workspaceId,
+            rootId: node.rootId,
+          },
+        }),
+        AtMenuExtension.configure({
           context: {
             userId: workspace.userId,
             documentId: node.id,
