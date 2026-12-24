@@ -191,5 +191,11 @@ A user additionally confirmed a Colanode video ZIP imported into Notion. This
 does not establish every codec/size or live direct-transfer multipart behavior.
 
 Large hierarchy ZIP exports may pause when the server's normal request quota is
-reached, then resume reading the same hierarchy. Keep the tab open until the
-download completes. Export does not increase that quota or retry write requests.
+reached, then resume reading the same hierarchy. The dialog says when it is
+waiting, and for about how long. Pages and attachments alike are not asked for
+before the time the server gives in `Retry-After`; without a readable one, the
+export asks again every ten seconds. It ends with an error when it is still
+refused after three minutes of waiting, or at once when the server asks for more
+than ten minutes. **Stop** ends it without a download, and so does leaving the
+page. Keep the tab open until the download completes. Export does not increase that quota or retry write
+requests.

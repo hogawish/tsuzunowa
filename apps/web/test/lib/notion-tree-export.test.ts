@@ -115,7 +115,7 @@ it('exports the real hierarchy, all paginated database records, body images and 
   const files = unzipSync(result.bytes),
     names = Object.keys(files);
   expect(result.count).toBe(205);
-  expect(read).toHaveBeenCalledWith('db', 200);
+  expect(read).toHaveBeenCalledWith('db', 200, undefined);
   expect(names.filter((name) => name.endsWith('.html'))).toHaveLength(204);
   expect(names.filter((name) => name.endsWith('.csv'))).toHaveLength(1);
   const grandchildPath = result.paths.get('grandchild')!;
@@ -136,7 +136,7 @@ it('exports the real hierarchy, all paginated database records, body images and 
   expect(csv).toContain(encodeURIComponent('同名 (201).html'));
   const imagePath = names.find((name) => name.endsWith('.png'))!;
   expect(files[imagePath]).toEqual(png);
-  expect(resolveImage).toHaveBeenCalledExactlyOnceWith('photo');
+  expect(resolveImage).toHaveBeenCalledExactlyOnceWith('photo', undefined);
   const grandchildHtml = new DOMParser().parseFromString(
     strFromU8(files[grandchildPath]!),
     'text/html'

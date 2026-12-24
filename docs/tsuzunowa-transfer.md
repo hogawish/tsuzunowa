@@ -1,0 +1,185 @@
+# Moving pages and databases between Tsuzunowa workspaces
+
+A page or a database can be written to a file and brought back in another
+workspace, on the same server or on a different one. This describes the file,
+what an import does with it, and what does not survive the trip.
+
+## Using it
+
+- **Export.** Settings gear of a page or database → **Export page** →
+  **Tsuzunowa file**. It reads the synced version of everything below that page
+  the person can read, shows how much there is, and downloads one ZIP.
+- **Import.** Settings gear of the destination page, or the menu of a Space →
+  **Import from Tsuzunowa**. It shows what is in the file and what cannot be
+  carried over before anything is written, then creates new pages.
+
+## Why this is not part of the Notion ZIP
+
+The Notion ZIP turns values into text on purpose, because Notion reads HTML and
+CSV. A second file inside that ZIP was considered and rejected:
+
+- the ZIP is handed to Notion, and would carry the ids and the address of the
+  source workspace along with it;
+- the HTML writer refuses some pages (an image it cannot convert stops the
+  whole download), which must not stop a transfer that needs no HTML;
+- the Notion ZIP stays exactly as it was.
+
+The dialog that imports Notion files recognises a Tsuzunowa file and says where
+it belongs.
+
+## The file
+
+```
+tsuzunowa.json      everything except the attachments
+files/<number>      the bytes of each attachment
+```
+
+`tsuzunowa.json` has `format: "tsuzunowa-transfer"` and a whole number
+`version`. A reader refuses a version it does not know and says so; it never
+guesses. A change that an old reader would get wrong needs a new number.
+
+| Key       | Holds                                                                |
+| --------- | -------------------------------------------------------------------- |
+| `source`  | Address and workspace id the file came from                          |
+| `nodes`   | Pages, folders, databases and records, parents before children       |
+| `files`   | Name, type, size and archive path of each attachment                 |
+| `icons`   | Uploaded icon images                                                 |
+| `people`  | Names of the people that values and filters refer to                 |
+| `outside` | Names of the pages and records that are referred to but not included |
+| `notes`   | What the export already had to leave out                             |
+
+A node keeps its original `id`, its body as blocks, and for a database its
+columns, options and views in the same shape the application stores. Siblings
+are in the order the sidebar shows them.
+
+Email addresses are left out unless the person ticks the box that adds them.
+Names are always in the file, because a name is what remains of a person the
+destination does not have.
+
+## Ids
+
+Every node, block, column, option, view, filter and sort gets a new id. The
+same pass rewrites everything that points at one: links and links to a block,
+page and folder blocks, embedded databases and their view, relations and the
+database they point into, and inside a view the columns, filters, sorts,
+grouping, chosen rows, saved row and card order, timeline and canvas.
+
+New ids are handed out in the order of the file. The sidebar and an unsorted
+table order by id, so the order survives.
+
+The original id is kept as the metadata property `tsuzunowa.id` of the new
+node. Nothing reads it yet; it is there so that a later import can tell an
+update of the same row from a new one. The node ids of Notion are not copied,
+for the same reason that duplicating a page does not copy them: two nodes
+would claim to be the same Notion page.
+
+## Something the file points at but does not hold
+
+Nothing is dropped without a trace.
+
+| Reference            | Same id is readable in the destination | Otherwise                                   |
+| -------------------- | -------------------------------------- | ------------------------------------------- |
+| Link                 | Kept                                   | Points at the source address                |
+| Page or folder block | Becomes a link                         | Becomes a link to the source address        |
+| Embedded database    | Kept as a linked view                  | Becomes a line of text with its name        |
+| Relation             | Kept                                   | Name goes to a text column "… (not linked)" |
+| Person in a column   | Kept, or the person picked on import   | Name goes to a text column "… (not linked)" |
+| Value in a filter    | Kept                                   | Removed from the filter                     |
+| Attachment not read  | —                                      | Becomes a line of text with its name        |
+
+"Readable in the destination" is what makes an export that is imported into its
+own workspace keep its relations to records outside the file.
+
+People are matched by id, then by email address when the file has them, then by
+a name that exactly one person has. The import shows the match for each person
+and lets it be changed before anything is written.
+
+## What is not carried over
+
+- Roles, sharing, publication, history, comments, reactions, chats, content
+  reviews.
+- Who created or changed something and when. The importer becomes the author,
+  so "created" and "updated" columns show the import. The original times are in
+  the file only.
+- Files that are neither shown in a body, a cover, nor in a folder.
+- Values of `file` and `rollup` columns, which the application has no editor
+  for. The columns are kept.
+- Unfinished uploads.
+
+## Trust and limits
+
+The file is treated as hostile. Before anything is written the reader checks
+archive paths, duplicate names, sizes, counts and nesting; ids; that every
+parent comes before its children, which rules out cycles; that every block is
+reachable from its page; and that every column, option and view has the shape
+the application stores. Any of these refuses the whole file. Links other than
+http, https, mailto and tel lose the link and keep the text.
+
+Every body is also held against the content rules of the document editor, not
+only against its names: which blocks and which formatting may be inside which.
+A body that breaks them refuses the file, with the page and the rule in the
+message.
+
+Pages that a workspace already holds can break the same rules, because older
+imports from Notion stored them so and the editor opens them all the same.
+Those are put right by the **export**, which reads them from the workspace of
+the person and not from a file: formatting that cannot stand together is left
+out (a link is kept rather than the code style, like the Notion import does),
+a missing first line is added, and a block that cannot be completed becomes
+plain paragraphs in its place. Each is listed before the download. So a file
+the application wrote always passes the check, and the check needs no
+exceptions.
+
+| Limit                           | Value  |
+| ------------------------------- | ------ |
+| Pages, folders, databases, rows | 5,000  |
+| Attachments                     | 5,000  |
+| Attachments, total              | 512 MB |
+| `tsuzunowa.json`                | 64 MB  |
+| One body, as sent to the server | 6 MB   |
+| Depth of pages                  | 64     |
+
+The export reads the text first and knows the size of every attachment before
+it downloads one, so it stops there with the numbers when a limit is passed.
+
+Each page, row and attachment is one request, and a server takes 100 requests a
+minute from one device unless it is configured otherwise. The export waits as
+long as the server says and goes on, so with that setting a thousand rows take
+about ten minutes. [Page export](page-export.md) describes the wait.
+
+## Permissions
+
+An export goes through the same server check as every other export: a page the
+person cannot read is not in the file. An import uses the normal mutations of
+the person's own account, so it can do nothing the person could not do by hand,
+and the menu is there for editors only.
+
+## When something fails
+
+Parts are written one node at a time: the node, its attachments, then its body.
+A part that fails is listed with its name and reason and the rest goes on,
+except below a page that could not be created. The list can be downloaded.
+Nothing is deleted. Importing the same file again makes a second copy and never
+touches the first.
+
+## Later: picking the changes to bring in
+
+The comparison screen for Notion pages (`notion-page-transfer-design.md`) could
+take a Tsuzunowa file in place of the Notion page. What it would need:
+
+- **An outline from a file.** The screen compares two `NotionPageOutline`
+  values. The local side already builds one from blocks, and blocks are what
+  this file holds, so the file side needs no new converter. It needs the
+  references resolved as above first, or every link would show as a change.
+- **Which page belongs to which.** `tsuzunowa.id` answers this for something
+  imported before. In the other direction (a file made from an imported copy)
+  the exported node carries it as `originId`.
+- **Rows.** The screen compares bodies only. Columns and values need a
+  comparison of their own, by column name and type.
+- **A source without a connection.** The server side is built around a Notion
+  connection, its approval and its journal. Applying a region to a local page
+  is the reusable half; a file would be uploaded and kept for the length of the
+  review instead of being fetched.
+- **Three-way.** A file says what the source looked like once. Knowing which
+  side changed needs the content at the time of the last import, which nothing
+  keeps today.

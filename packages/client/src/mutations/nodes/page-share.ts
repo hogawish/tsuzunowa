@@ -57,7 +57,16 @@ export type ManagedPageShare = NamedItem & {
 
 type PageShareAction =
   | { action: 'transfer-notion'; token: string; parent: string }
-  | { action: 'read-export'; offset?: number }
+  | {
+      action: 'read-export';
+      offset?: number;
+      /**
+       * Answers with TooManyRequests at once instead of waiting for the
+       * server's request limit, for a caller that can wait longer than one
+       * operation may take.
+       */
+      reportLimit?: boolean;
+    }
   | { action: 'read' }
   | { action: 'read-database'; databaseId: string }
   | { action: 'read-linked-database'; blockId: string }

@@ -4,11 +4,14 @@ import {
   type ReactNode,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
 
+import { getIdType, IdType } from '@colanode/core';
 import { NotionTransfer } from '@colanode/ui/components/pages/notion-transfer';
+import { TsuzunowaExport } from '@colanode/ui/components/pages/tsuzunowa-export';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Dialog,
@@ -31,6 +34,7 @@ import {
   buildPageExport,
   downloadPageHtml,
 } from '@colanode/ui/lib/page-export';
+import { createExportReader } from '@colanode/ui/lib/transfer/client';
 
 const ExportContext = createContext<{
   open: boolean;
@@ -83,7 +87,7 @@ export const PageExport = ({
   children: ReactNode;
   nodeId?: string;
 }) => {
-  const { userId, workspaceId } = useWorkspace();
+  const { userId, accountId, workspaceId } = useWorkspace();
   const body = useRef<HTMLDivElement>(null);
   const preview = useRef<HTMLIFrameElement>(null);
   const controller = useContext(ExportContext);
@@ -96,27 +100,15 @@ export const PageExport = ({
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
   const [includeChildren, setIncludeChildren] = useState(true);
-  const resolveImage = async (id: string) => {
-    const request = await window.colanode.executeQuery({
-      type: 'file.download.request.get',
-      id,
-      userId,
-    });
-    if (!request)
-      throw new Error(
-        'A page file is unavailable. Please check its access and try again.'
-      );
-    const response = await fetch(request.url, {
-      headers: request.headers,
-      cache: 'no-store',
-      signal: AbortSignal.timeout(300000),
-    });
-    if (!response.ok)
-      throw new Error(
-        'Could not load a page file. Please check its access and try again.'
-      );
-    return response.blob();
-  };
+  const [waiting, setWaiting] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
+  const running = useRef<AbortController | null>(null);
+  // The same component may go on to show another page.
+  useEffect(() => () => running.current?.abort(), [nodeId]);
+  const reader = useMemo(
+    () => createExportReader(userId, accountId, setWaiting),
+    [userId, accountId]
+  );
   useEffect(() => {
     if (open) {
       setHtml(null);
@@ -124,71 +116,61 @@ export const PageExport = ({
       setReady(false);
     }
   }, [open]);
-  const buildTree = async () => {
-    if (!nodeId) return;
+  const run = async (
+    failed: string,
+    work: (signal: AbortSignal) => Promise<void>
+  ) => {
+    const controller = new AbortController();
+    running.current = controller;
     setBusy(true);
+    setExporting(true);
     setError(null);
-    setProgress(0);
     try {
+      await work(controller.signal);
+    } catch (cause) {
+      if (!controller.signal.aborted)
+        setError(cause instanceof Error ? cause.message : failed);
+    } finally {
+      running.current = null;
+      setExporting(false);
+      setBusy(false);
+      setProgress(null);
+    }
+  };
+  const buildTree = () =>
+    run('Could not export this hierarchy.', async (signal) => {
+      if (!nodeId) return;
+      setProgress(0);
       const result = await buildNotionTreeZip(nodeId, {
-        read: async (id, offset) => {
-          const response = await window.colanode.executeMutation({
-            type: 'page.share',
-            action: 'read-export',
-            pageId: id,
-            offset,
-            userId,
-          });
-          if (!response.success) throw new Error(response.error.message);
-          if (response.output.action !== 'read-export')
-            throw new Error('The server did not return export content.');
-          return response.output.snapshot;
-        },
-        resolveImage,
+        read: reader.read,
+        resolveImage: reader.readFile,
         sourceUrl: (id) =>
           new URL(
             `/${encodeURIComponent(workspaceId)}/${encodeURIComponent(id)}`,
             window.location.origin
           ).href,
         onProgress: setProgress,
+        signal,
       });
       downloadNotionZip(result.bytes, title);
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : 'Could not export this hierarchy.'
-      );
-    } finally {
-      setBusy(false);
-      setProgress(null);
-    }
-  };
-  const build = async (format: 'html' | 'pdf' | 'notion') => {
-    if (!body.current) return;
-    setBusy(true);
-    setError(null);
-    setReady(false);
-    try {
+    });
+  const build = (format: 'html' | 'pdf' | 'notion') =>
+    run('Could not export this page.', async (signal) => {
+      if (!body.current) return;
+      setReady(false);
+      const resolveImage = (id: string) => reader.readFile(id, signal);
       const result = await buildPageExport(body.current, title, {
         resolveImage,
         includeAttachments: format === 'notion',
       });
-      if (format === 'html') downloadPageHtml(result, title);
-      else if (format === 'notion')
-        downloadNotionZip(
-          await buildNotionMediaPageZip(result, title, resolveImage),
-          title
-        );
+      const zip =
+        format === 'notion' &&
+        (await buildNotionMediaPageZip(result, title, resolveImage));
+      signal.throwIfAborted();
+      if (zip) downloadNotionZip(zip, title);
+      else if (format === 'html') downloadPageHtml(result, title);
       else setHtml(result);
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : 'Could not export this page.'
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
+    });
   return (
     <>
       <div ref={body} className="min-w-0">
@@ -276,10 +258,28 @@ export const PageExport = ({
           {busy && (
             <p role="status">
               Preparing export…
-              {progress !== null ? ` ${progress} pages read` : ''}
+              {progress !== null ? ` ${progress} pages read.` : ''}
+              {waiting && ` ${waiting}`}
             </p>
           )}
+          {exporting && (
+            <Button
+              variant="ghost"
+              className="justify-self-start"
+              onClick={() => running.current?.abort()}
+            >
+              Stop
+            </Button>
+          )}
           {error && <p role="alert">{error}</p>}
+          {nodeId && open && getIdType(nodeId) !== IdType.Record && (
+            <TsuzunowaExport
+              nodeId={nodeId}
+              title={title}
+              disabled={busy}
+              onBusy={setBusy}
+            />
+          )}
           {nodeId && open && (
             <NotionTransfer nodeId={nodeId} disabled={busy} onBusy={setBusy} />
           )}

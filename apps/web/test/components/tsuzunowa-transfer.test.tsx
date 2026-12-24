@@ -1,0 +1,197 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+
+import { generateId, IdType, type DatabaseAttributes } from '@colanode/core';
+import { NotionImportDialog } from '@colanode/ui/components/pages/notion-import-dialog';
+import { TsuzunowaExport } from '@colanode/ui/components/pages/tsuzunowa-export';
+import { TsuzunowaImportDialog } from '@colanode/ui/components/pages/tsuzunowa-import-dialog';
+import { createExportReader } from '@colanode/ui/lib/transfer/client';
+
+import { TransferWorkspace } from '../helpers/transfer-workspace';
+
+vi.mock('@colanode/ui/contexts/workspace', () => ({
+  useWorkspace: () => ({
+    userId: 'me',
+    accountId: 'account',
+    workspaceId: 'here',
+  }),
+}));
+
+const person = (name: string) => ({
+  id: generateId(IdType.User),
+  name,
+  email: `${name.toLowerCase()}@x.test`,
+});
+let source: TransferWorkspace;
+let database: string;
+const alice = person('Alice');
+const field = generateId(IdType.Field);
+
+beforeEach(() => {
+  source = new TransferWorkspace('old', 'https://old.example.test', [alice]);
+  database = source.create(IdType.Database, {
+    type: 'database',
+    parentId: 'space',
+    name: 'Tasks',
+    fields: {
+      [field]: { id: field, type: 'collaborator', name: 'Owner', index: 'a0' },
+    },
+  });
+  source.create(IdType.Record, {
+    type: 'record',
+    parentId: database,
+    databaseId: database,
+    name: 'First',
+    fields: { [field]: { type: 'string_array', value: [alice.id] } },
+  });
+});
+
+it('waits when the server takes no more requests for now', async () => {
+  vi.useFakeTimers();
+  const answers = [new Response(null, { status: 429 }), new Response('bytes')];
+  const fetch = vi.fn(async () => answers.shift()!);
+  vi.stubGlobal('fetch', fetch);
+  Object.assign(window, {
+    colanode: {
+      executeQuery: async () => ({ url: 'https://x.test/', headers: {} }),
+    },
+  });
+  try {
+    const file = createExportReader('me', 'account').readFile('file');
+    await vi.advanceTimersByTimeAsync(9_900);
+    expect(fetch).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(await (await file).text()).toBe('bytes');
+
+    const replies = [
+      { success: false, error: { code: 'too_many_requests', message: '' } },
+      {
+        success: true,
+        output: { action: 'read-export', snapshot: { id: 'page' } },
+      },
+    ];
+    window.colanode.executeMutation = vi.fn(async () =>
+      replies.shift()
+    ) as never;
+    const onWait = vi.fn();
+    const page = createExportReader('me', 'account', onWait).read('page', 0);
+    await vi.advanceTimersByTimeAsync(10_100);
+    expect(await page).toEqual({ id: 'page' });
+    expect(onWait).toHaveBeenCalledWith(
+      'Waiting until the server takes more requests…'
+    );
+    expect(onWait).toHaveBeenLastCalledWith(null);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
+const choose = (label: string, bytes: Uint8Array) => {
+  const file = new File([bytes as Uint8Array<ArrayBuffer>], 'tasks.zip');
+  Object.defineProperty(file, 'arrayBuffer', {
+    value: async () => bytes.slice().buffer,
+  });
+  fireEvent.change(screen.getByLabelText(label), { target: { files: [file] } });
+};
+
+it('shows what would be exported and writes the file only when asked', async () => {
+  source.connect();
+  const createObjectURL = vi.fn((_blob: Blob) => 'blob:file');
+  URL.createObjectURL = createObjectURL;
+  URL.revokeObjectURL = vi.fn();
+  const click = vi
+    .spyOn(HTMLAnchorElement.prototype, 'click')
+    .mockImplementation(function (this: HTMLAnchorElement) {
+      expect(this.download).toBe('Tasks.tsuzunowa.zip');
+    });
+  render(
+    <TsuzunowaExport
+      nodeId={database}
+      title="Tasks"
+      disabled={false}
+      onBusy={() => {}}
+    />
+  );
+  expect(screen.getByText(/Roles, sharing, comments/)).toBeTruthy();
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Check what will be exported' })
+  );
+  await screen.findByText('0 pages · 1 database · 1 row · 0 attachments');
+  expect(createObjectURL).not.toHaveBeenCalled();
+  expect(screen.getByRole('checkbox').getAttribute('aria-checked')).toBe(
+    'false'
+  );
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Download Tsuzunowa file' })
+  );
+  await screen.findByText('The file was downloaded.');
+  expect(click).toHaveBeenCalledOnce();
+  click.mockRestore();
+});
+
+it('writes nothing until the import is confirmed, and links the chosen person', async () => {
+  const { bytes } = await source.export(database);
+  const [bob, carol] = [person('Bob'), person('Carol')];
+  const target = new TransferWorkspace('here', 'https://new.test', [
+    bob,
+    carol,
+  ]);
+  const calls = target.connect();
+  render(<TsuzunowaImportDialog parentId="space" onClose={() => {}} />);
+  choose('Tsuzunowa file', bytes);
+  await screen.findByText('0 pages · 1 database · 1 row · 0 attachments');
+  expect(screen.getByText(/kept by name in a text column/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText('Person for Alice'), {
+    target: { value: carol.id },
+  });
+  expect(screen.queryByText(/kept by name in a text column/)).toBeNull();
+  expect(calls).not.toHaveBeenCalled();
+
+  fireEvent.click(screen.getByRole('button', { name: 'Import as new pages' }));
+  await screen.findByText(/Everything was imported/);
+  const link = screen.getByRole('link', { name: 'Open imported page' });
+  const root = link.getAttribute('href')!.split('/')[2]!;
+  const { fields } = target.nodes.get(root) as DatabaseAttributes;
+  expect(target.children(root, 'record')[0]!.attributes).toMatchObject({
+    name: 'First',
+    fields: { [Object.keys(fields)[0]!]: { value: [carol.id] } },
+  });
+  expect(
+    screen.queryByRole('button', { name: 'Import as new pages' })
+  ).toBeNull();
+});
+
+it('names what did not arrive', async () => {
+  const { bytes } = await source.export(database);
+  const target = new TransferWorkspace('here', 'https://new.test', [alice]);
+  target.connect();
+  target.refuse = (input) =>
+    (input.attributes as { type?: string })?.type === 'record'
+      ? 'No room left.'
+      : undefined;
+  render(<TsuzunowaImportDialog parentId="space" onClose={() => {}} />);
+  choose('Tsuzunowa file', bytes);
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Import as new pages' })
+  );
+  await screen.findByText(/Not everything was imported/);
+  expect(screen.getByRole('alert').textContent).toContain(
+    '“First”: No room left.'
+  );
+});
+
+it('says why a file is refused, and where a Tsuzunowa file belongs', async () => {
+  const { bytes } = await source.export(database);
+  const { unmount } = render(
+    <TsuzunowaImportDialog parentId="space" onClose={() => {}} />
+  );
+  choose('Tsuzunowa file', new Uint8Array([1, 2, 3]));
+  await waitFor(() =>
+    expect(screen.getByRole('alert').textContent).toBeTruthy()
+  );
+  unmount();
+  render(<NotionImportDialog parentId="space" onClose={() => {}} />);
+  choose('Notion export ZIP', bytes);
+  await screen.findByText(/This is a Tsuzunowa file/);
+});

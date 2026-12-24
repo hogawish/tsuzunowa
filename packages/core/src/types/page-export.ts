@@ -1,5 +1,6 @@
 import type { FileSubtype } from './files';
 import type { RichTextContent } from '../registry/documents/rich-text';
+import type { DatabaseViewAttributes } from '../registry/nodes/database-view';
 import type { FieldAttributes } from '../registry/nodes/field';
 import type { FieldValue } from '../registry/nodes/field-value';
 
@@ -8,6 +9,31 @@ export type PageExportChild = {
   id: string;
   name: string;
   kind: PageExportKind;
+  /** Where somebody put it in the sidebar. Left out when it was never moved. */
+  index?: string;
+};
+export type PageExportFile = {
+  id: string;
+  name: string;
+  subtype: FileSubtype;
+  mimeType: string;
+  size: number;
+};
+/**
+ * What only another Tsuzunowa workspace can use. The Notion exports do not
+ * read it.
+ */
+export type PageExportTransfer = {
+  /** The id this node had before it was imported here. */
+  originId?: string;
+  avatar?: string;
+  createdAt: string;
+  updatedAt: string | null;
+  locked?: boolean;
+  views?: (DatabaseViewAttributes & { id: string })[];
+  coverFileId?: string;
+  /** Files shown in the body or as the cover, and the files of a folder. */
+  files: PageExportFile[];
 };
 export type PageExportSnapshot = PageExportChild & {
   content: RichTextContent | null;
@@ -23,4 +49,9 @@ export type PageExportSnapshot = PageExportChild & {
   files: { id: string; name: string; subtype: FileSubtype; mimeType: string }[];
   children: PageExportChild[];
   nextOffset: number | null;
+  /** On the first page of the children only. */
+  transfer?: PageExportTransfer;
 };
+
+/** The metadata property that holds the id a node had where it came from. */
+export const TRANSFER_ORIGIN_KEY = 'tsuzunowa.id';

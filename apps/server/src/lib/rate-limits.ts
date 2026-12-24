@@ -46,6 +46,14 @@ export const isDeviceApiRateLimited = async (
   return await isRateLimited(`da:${deviceId}`, config.rateLimits.deviceApi);
 };
 
+/** Whole seconds until this device may ask again, for a Retry-After header. */
+export const getDeviceApiRetryAfter = async (
+  deviceId: string
+): Promise<number> => {
+  const left = await redis.pTTL(`rt:da:${deviceId}`);
+  return Math.max(1, Math.ceil(left / 1000));
+};
+
 export const isDeviceSocketRateLimited = async (
   deviceId: string
 ): Promise<boolean> => {

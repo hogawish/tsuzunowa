@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import { strFromU8, unzipSync } from 'fflate';
 import { expect, it, vi } from 'vitest';
 
@@ -133,6 +139,7 @@ it('exports synced server descendants through the gear, independently of mounted
     action: 'read-export',
     pageId: 'root',
     offset: 0,
+    reportLimit: true,
     userId: 'reader',
   });
   expect(executeMutation).toHaveBeenNthCalledWith(2, {
@@ -140,8 +147,95 @@ it('exports synced server descendants through the gear, independently of mounted
     action: 'read-export',
     pageId: 'child',
     offset: 0,
+    reportLimit: true,
     userId: 'reader',
   });
+});
+
+it('waits out the request limit for pages and attachments of a Notion ZIP', async () => {
+  const download = vi
+    .spyOn(notionExports, 'downloadNotionZip')
+    .mockImplementation(() => {});
+  const executeMutation = vi
+    .fn()
+    .mockResolvedValueOnce({
+      success: false,
+      error: { code: 'too_many_requests', message: 'Limited' },
+    })
+    .mockResolvedValue({
+      success: true,
+      output: {
+        action: 'read-export',
+        snapshot: {
+          id: 'root',
+          name: 'root',
+          kind: 'page',
+          files: [{ id: 'photo', name: 'photo.png', mimeType: 'image/png' }],
+          nextOffset: null,
+          children: [],
+          content: {
+            type: 'rich_text',
+            blocks: {
+              photo: {
+                id: 'photo',
+                parentId: 'root',
+                type: 'file',
+                index: 'a0',
+              },
+            },
+          },
+        },
+      },
+    });
+  const executeQuery = vi
+    .fn()
+    .mockResolvedValue({ url: 'http://localhost/photo', headers: {} });
+  Object.assign(window, { colanode: { executeMutation, executeQuery } });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 429 }))
+    .mockResolvedValue({
+      ok: true,
+      status: 200,
+      blob: async () => new Blob(['original'], { type: 'image/png' }),
+    });
+  vi.stubGlobal('fetch', fetch);
+  renderExport(
+    <PageExport title="Root" nodeId="root">
+      <p>Body</p>
+    </PageExport>
+  );
+  await openExport();
+  vi.useFakeTimers();
+  try {
+    fireEvent.click(screen.getByRole('button', { name: 'Notion ZIP' }));
+    await act(() => vi.advanceTimersByTimeAsync(9_000));
+    expect(screen.getByRole('status')).toHaveTextContent(
+      '0 pages read. Waiting until the server takes more requests…'
+    );
+    expect(executeMutation).toHaveBeenCalledOnce();
+
+    await act(() => vi.advanceTimersByTimeAsync(2_000));
+    expect(executeMutation).toHaveBeenCalledTimes(2);
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      '1 pages read. Waiting until the server takes more requests…'
+    );
+
+    await act(() => vi.advanceTimersByTimeAsync(10_000));
+    expect(fetch).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+  await waitFor(() => expect(download).toHaveBeenCalledOnce());
+  await waitFor(() => expect(screen.queryByRole('status')).toBeNull());
+  expect(screen.queryByRole('alert')).toBeNull();
+  expect(
+    Object.values(unzipSync(download.mock.calls[0]![0])).some(
+      (bytes) => strFromU8(bytes) === 'original'
+    )
+  ).toBe(true);
 });
 
 it('shows permission failures without downloading a partially collected hierarchy', async () => {
