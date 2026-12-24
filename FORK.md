@@ -70,6 +70,7 @@ upgrade, backup, rollback, and validation instructions.
 - Select table rows for bulk actions. Use manual sort to save a custom order
   per view and drag selected rows together.
 - Drag board cards within and between columns and manage grouping options.
+- Drag the tabs of a database's views to reorder them.
 - Reorder sidebar items and use the hide and archive controls.
 
 The preview targets the browser and a local self-hosted server.

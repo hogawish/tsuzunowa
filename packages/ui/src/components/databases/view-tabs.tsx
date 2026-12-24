@@ -1,17 +1,40 @@
 import { Search, X } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 
 import { ViewCreateButton } from '@colanode/ui/components/databases/view-create-button';
 import { ViewTab } from '@colanode/ui/components/databases/view-tab';
+import { ViewTabSortable } from '@colanode/ui/components/databases/view-tab-sortable';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useDatabaseViews } from '@colanode/ui/contexts/database-views';
+import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { moveView } from '@colanode/ui/lib/view-order';
 
 export const ViewTabs = () => {
+  const workspace = useWorkspace();
   const database = useDatabase();
   const databaseViews = useDatabaseViews();
   const { setKeyword, keyword } = useDatabaseView();
   const isLoading = !!databaseViews.isLoading;
+  const { views } = databaseViews;
+  // Until every tab is here, the place of a dropped tab is not known.
+  const canMove =
+    database.canEdit && !database.isLocked && !isLoading && views.length > 1;
+  const move = useCallback(
+    (viewId: string, anchorId: string, side: 'before' | 'after') => {
+      for (const { id, index } of moveView(views, viewId, anchorId, side))
+        workspace.collections.nodes.update(id, (draft) => {
+          if (draft.type === 'database_view') draft.index = index;
+        });
+    },
+    [workspace.collections, views]
+  );
   const row = useRef<HTMLDivElement>(null);
   const wasLoading = useRef(isLoading);
 
@@ -40,14 +63,28 @@ export const ViewTabs = () => {
         ref={row}
         className="database-view-tabs flex min-w-0 grow basis-28 flex-row items-center gap-3 overflow-x-auto"
       >
-        {databaseViews.views.map((view) => (
-          <ViewTab
-            key={view.id}
-            view={view}
-            isActive={view.id === databaseViews.activeViewId}
-            onClick={() => databaseViews.onActiveViewChange(view.id)}
-          />
-        ))}
+        {views.map((view, position) => {
+          const tab = (
+            <ViewTab
+              key={view.id}
+              view={view}
+              isActive={view.id === databaseViews.activeViewId}
+              onClick={() => databaseViews.onActiveViewChange(view.id)}
+            />
+          );
+          return canMove ? (
+            <ViewTabSortable
+              key={view.id}
+              viewId={view.id}
+              isFirst={position === 0}
+              onMove={move}
+            >
+              {tab}
+            </ViewTabSortable>
+          ) : (
+            tab
+          );
+        })}
         {isLoading && (
           <span
             role="status"

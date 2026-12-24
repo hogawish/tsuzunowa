@@ -7,11 +7,13 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
+import { DndProvider } from 'react-dnd';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { DatabaseViews } from '@colanode/ui/components/databases/database-views';
 import { DatabaseContext } from '@colanode/ui/contexts/database';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
+import { HTML5Backend } from '@colanode/ui/lib/dnd-backend';
 
 const state = vi.hoisted(() => ({
   views: [] as { id: string; name: string; layout: string }[],
@@ -133,7 +135,9 @@ const content = (canEdit = true, isLocked = false) => (
       }
     >
       <QueryClientProvider client={queryClient}>
-        <DatabaseViews />
+        <DndProvider backend={HTML5Backend}>
+          <DatabaseViews />
+        </DndProvider>
       </QueryClientProvider>
     </DatabaseContext.Provider>
   </WorkspaceContext.Provider>
