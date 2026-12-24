@@ -13,6 +13,13 @@ what an import does with it, and what does not survive the trip.
   **Import from Tsuzunowa**. It shows what is in the file and what cannot be
   carried over before anything is written, then creates new pages.
 
+- **Export some rows.** Tick rows in a table → **Export selected**. The file
+  holds those rows with their bodies, attachments and the pages in them, and
+  the columns and views of the database.
+- **Add rows to a database.** Settings gear of a database → **Import from
+  Tsuzunowa**. It asks whether the rows go into this database or into a new one
+  next to it. Any file made from a database works, whole or not.
+
 ## Why this is not part of the Notion ZIP
 
 The Notion ZIP turns values into text on purpose, because Notion reads HTML and
@@ -93,6 +100,31 @@ own workspace keep its relations to records outside the file.
 People are matched by id, then by email address when the file has them, then by
 a name that exactly one person has. The import shows the match for each person
 and lets it be changed before anything is written.
+
+## Adding rows to a database that is already there
+
+A file made from selected rows looks like one of the whole database with fewer
+rows in it. Rows that were not selected are only named, when a relation of a
+selected row leads to them, and follow the table above.
+
+When the rows go into an existing database, that database decides:
+
+- A column takes a value when it has the same name, ignoring spaces around it,
+  and the same type. A relation also has to lead into the same database.
+  Nothing is converted or guessed.
+- Columns without a match are listed before the import, each with the number of
+  values left out.
+- An option is matched by its name. Options the database does not have are left
+  out of the rows, unless the person ticks the box that names and adds them.
+  Only options the imported rows use are added. A locked database gets none.
+- People and rows that are not there are left out and listed, instead of going
+  to a new text column.
+- Its columns, views and existing rows are not changed. The views of the file
+  are not used.
+
+Missing options are added first. If that fails, no row is written.
+
+Importing the same file twice adds the rows twice.
 
 ## What is not carried over
 

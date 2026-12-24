@@ -2,10 +2,12 @@ import {
   getIdType,
   IdType,
   richTextContentSchema,
+  type DatabaseAttributes,
   type NodeAttributes,
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 
+import { findLocalNodes } from './client';
 import { formatMegabytes, transferLimits } from './format';
 import type { ImportNote, PlannedItem, TransferPlan } from './plan';
 import type { TransferArchive } from './read';
@@ -29,6 +31,49 @@ export type ImportResult = {
 
 const reasonOf = (cause: unknown) =>
   cause instanceof Error && cause.message ? cause.message : 'Unknown reason.';
+
+const addMissingOptions = async (
+  userId: string,
+  { databaseId, options }: NonNullable<TransferPlan['into']>
+) => {
+  if (Object.keys(options).length === 0) return;
+  // Read again, so that what changed since the preview is kept.
+  const [node] = await findLocalNodes(userId, [databaseId]);
+  if (node?.type !== 'database')
+    throw new Error('The database is not available any more.');
+  const attributes: DatabaseAttributes = {
+    type: 'database',
+    parentId: node.parentId,
+    name: node.name,
+    avatar: node.avatar,
+    nameField: node.nameField,
+    locked: node.locked,
+    publicationId: node.publicationId,
+    metadata: node.metadata,
+    fields: { ...node.fields },
+  };
+  for (const [id, added] of Object.entries(options)) {
+    const field = attributes.fields[id];
+    if (field?.type !== 'select' && field?.type !== 'multi_select')
+      throw new Error('A column changed meanwhile. Choose the file again.');
+    attributes.fields[id] = {
+      ...field,
+      options: {
+        ...field.options,
+        ...Object.fromEntries(added.map((option) => [option.id, option])),
+      },
+    };
+  }
+  const updated = await window.colanode.executeMutation({
+    type: 'node.update',
+    userId,
+    nodeId: databaseId,
+    attributes,
+  });
+  if (!updated.success) throw new Error(updated.error.message);
+  if (!updated.output.success)
+    throw new Error('The options could not be added to the database.');
+};
 
 /**
  * Writes a plan one node after another, each one whole before the next. What
@@ -54,6 +99,12 @@ export const applyTransfer = async (
     notTried: 0,
   };
   const total = plan.items.length;
+  if (plan.into) {
+    // Rows name these options, so nothing is written unless they are there.
+    await addMissingOptions(userId, plan.into);
+    result.rootId = plan.into.databaseId;
+    options.onRoot?.(result.rootId);
+  }
 
   const save = async (path: string, name: string, type: string) => {
     const bytes = archive.readFile(path) as Uint8Array<ArrayBuffer>;
@@ -172,7 +223,7 @@ export const applyTransfer = async (
     if (kind === 'database') result.created.databases++;
     else if (kind === 'record') result.created.rows++;
     else result.created.pages++;
-    if (position === 0) {
+    if (position === 0 && !plan.into) {
       result.rootId = item.id;
       options.onRoot?.(item.id);
     }

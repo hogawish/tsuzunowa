@@ -235,10 +235,11 @@ export class TransferWorkspace {
     return executeMutation;
   }
 
-  public async export(rootId: string, includeEmails = false) {
+  public async export(rootId: string, includeEmails = false, rows?: string[]) {
     this.connect();
     const { read, findNodes, findPeople } = createExportReader('me', 'account');
     const draft = await collectTransfer(rootId, {
+      rows,
       read,
       findNodes,
       findPeople,

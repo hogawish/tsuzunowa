@@ -1,5 +1,6 @@
 import {
   Copy,
+  FileInput,
   Image,
   LetterText,
   Settings,
@@ -17,6 +18,7 @@ import { NotionEnrichmentDialog } from '@colanode/ui/components/databases/notion
 import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
 import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
 import { PageExportMenuItem } from '@colanode/ui/components/pages/page-export';
+import { TsuzunowaImportDialog } from '@colanode/ui/components/pages/tsuzunowa-import-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -38,6 +40,7 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
   const [showDeleteDialog, setShowDeleteModal] = useState(false);
   const [showNotion, setShowNotion] = useState(false);
   const [showMove, setShowMove] = useState(false);
+  const [showImport, setShowImport] = useState(false);
 
   const canEdit = hasNodeRole(role, 'editor');
   const canDelete = hasNodeRole(role, 'admin');
@@ -81,6 +84,11 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
             Supplement from Notion / migration records
           </DropdownMenuItem>
           <DropdownMenuSeparator />
+          {canEdit && !database.publicationId && (
+            <DropdownMenuItem onSelect={() => setShowImport(true)}>
+              <FileInput className="size-4" /> Import from Tsuzunowa
+            </DropdownMenuItem>
+          )}
           {canEdit && !database.publicationId && (
             <DropdownMenuItem onSelect={() => setShowMove(true)}>
               Move to…
@@ -180,6 +188,13 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
         <NotionEnrichmentDialog
           database={database}
           onClose={() => setShowNotion(false)}
+        />
+      )}
+      {showImport && (
+        <TsuzunowaImportDialog
+          parentId={database.parentId}
+          database={database}
+          onClose={() => setShowImport(false)}
         />
       )}
       {showMove && (

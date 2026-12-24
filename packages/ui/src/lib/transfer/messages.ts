@@ -34,6 +34,13 @@ const messages: Record<ImportNoteCode, string> = {
     'Related rows that are not in the file are kept by name in a text column.',
   'relation-without-database':
     'Relation columns to a database that is not in the file have no database to choose from.',
+  'column-not-here':
+    'Values are left out when the database has no column with the same name and type.',
+  'option-not-here':
+    'Options the database does not have are left out of the rows.',
+  'person-left-out':
+    'People who are not in this workspace are left out of the rows.',
+  'record-left-out': 'Related rows that are not here are left out of the rows.',
   'filter-changed':
     'View filters lose people, rows or options that are not here, so these views can show more rows.',
 };
@@ -63,6 +70,15 @@ export const summarizeNotes = (notes: readonly ImportNote[]): NoteSummary[] => {
     groups.set(note.code, group);
   }
   return [...groups.values()];
+};
+
+/** How many rows have a value the database has no column for, by column. */
+export const countMissingColumns = (notes: readonly ImportNote[]) => {
+  const counts = new Map<string, number>();
+  for (const { code, detail } of notes)
+    if (code === 'column-not-here' && detail)
+      counts.set(detail, (counts.get(detail) ?? 0) + 1);
+  return [...counts].map(([name, rows]) => ({ name, rows }));
 };
 
 export const countTransfer = (manifest: TransferManifest) => {

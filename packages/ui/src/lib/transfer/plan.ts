@@ -13,6 +13,7 @@ import {
   type FolderAttributes,
   type PageAttributes,
   type RecordAttributes,
+  type SelectOptionAttributes,
 } from '@colanode/core';
 
 import { canOpenBody, flattenBody } from './document-schema';
@@ -39,7 +40,11 @@ export type ImportNoteCode =
   | 'person-not-linked'
   | 'record-not-linked'
   | 'relation-without-database'
-  | 'filter-changed';
+  | 'filter-changed'
+  | 'column-not-here'
+  | 'option-not-here'
+  | 'person-left-out'
+  | 'record-left-out';
 
 export type ImportNote = {
   code: ImportNoteCode;
@@ -72,6 +77,19 @@ export type PlannedItem = {
 export type TransferPlan = {
   items: PlannedItem[];
   notes: ImportNote[];
+  /** The database the rows are added to, instead of making a new one. */
+  into?: {
+    databaseId: string;
+    /** Options to add first, by the id of their column. */
+    options: Record<string, SelectOptionAttributes[]>;
+  };
+};
+
+export type IntoDatabase = {
+  id: string;
+  fields: Record<string, FieldAttributes>;
+  /** Whether options its columns do not have may be added to them. */
+  addOptions: boolean;
 };
 
 export type PlanOptions = {
@@ -81,6 +99,8 @@ export type PlanOptions = {
   people: ReadonlyMap<string, string | null>;
   /** Ids outside the file that this person can read at the destination. */
   existing: ReadonlySet<string>;
+  /** Adds the rows of the file to this database. */
+  into?: IntoDatabase;
 };
 
 const idTypes = {
@@ -104,8 +124,11 @@ const uniqueName = (name: string, taken: Set<string>) => {
 type PlannedDatabase = {
   map: DatabaseMap;
   fields: Record<string, FieldAttributes>;
-  /** The text column that keeps the names a column could not link. */
-  companion: (field: FieldAttributes) => string;
+  /**
+   * The text column that keeps the names a column could not link. A database
+   * that was there before gets no such column.
+   */
+  companion: ((field: FieldAttributes) => string) | null;
 };
 
 const planDatabase = (
@@ -167,19 +190,95 @@ const planDatabase = (
   };
 };
 
+const optionsOf = (field: FieldAttributes) =>
+  (field.type === 'select' || field.type === 'multi_select') && field.options
+    ? Object.values(field.options).sort((a, b) =>
+        compareString(a.index, b.index)
+      )
+    : [];
+
+const sameName = (a: string, b: string) => a.trim() === b.trim();
+
+/**
+ * Fits the columns of the file to those of a database that is already there:
+ * the same name and type, and for a relation the same database behind it.
+ */
+const fitDatabase = (
+  database: TransferDatabase,
+  into: IntoDatabase,
+  resolve: Pick<DatabaseMap, 'node' | 'person'>
+) => {
+  const fieldIds = new Map<string, string>();
+  const optionIds = new Map<string, string>();
+  const added: Record<string, SelectOptionAttributes[]> = {};
+  const targets = Object.values(into.fields).sort((a, b) =>
+    compareString(a.index, b.index)
+  );
+  const taken = new Set<string>();
+  for (const field of database.fields) {
+    const target = targets.find(
+      (other) =>
+        !taken.has(other.id) &&
+        other.type === field.type &&
+        sameName(other.name, field.name) &&
+        (field.type !== 'relation' ||
+          other.type !== 'relation' ||
+          (!!field.databaseId &&
+            resolve.node(field.databaseId) === other.databaseId))
+    );
+    if (!target) continue;
+    taken.add(target.id);
+    fieldIds.set(field.id, target.id);
+
+    const options = optionsOf(target);
+    for (const option of optionsOf(field)) {
+      const known = options.find((other) => sameName(other.name, option.name));
+      if (known) optionIds.set(option.id, known.id);
+      else if (into.addOptions) {
+        const created = {
+          ...option,
+          id: generateId(IdType.SelectOption),
+          index: generateFractionalIndex(options.at(-1)?.index ?? null, null),
+        };
+        options.push(created);
+        optionIds.set(option.id, created.id);
+        (added[target.id] ??= []).push(created);
+      }
+    }
+  }
+  const planned: PlannedDatabase = {
+    fields: into.fields,
+    map: {
+      fields: new Map(database.fields.map((field) => [field.id, field])),
+      field: (id) => fieldIds.get(id) ?? null,
+      option: (id) => optionIds.get(id) ?? null,
+      ...resolve,
+    },
+    companion: null,
+  };
+  return { planned, added };
+};
+
 /** Gives everything its new id and rewrites what refers to it. */
 export const planTransfer = (
   manifest: TransferManifest,
   options: PlanOptions
 ): TransferPlan => {
-  const { parentId, workspaceId, people, existing } = options;
+  const { parentId, workspaceId, people, existing, into } = options;
+  const root = manifest.nodes[0]!;
+  if (into && root.kind !== 'database')
+    throw new Error(
+      'This file holds a page, not the rows of a database. Import it from the menu of a page or Space.'
+    );
+  const isInto = (id: string) => !!into && id === root.id;
   // In the order of the file: the sidebar and unsorted tables order by id.
   const nodeIds = new Map(
     manifest.nodes.map((node) => [node.id, generateId(idTypes[node.kind])])
   );
+  if (into) nodeIds.set(root.id, into.id);
   const viewIds = new Map(
     manifest.nodes.flatMap((node) =>
-      node.kind === 'database'
+      node.kind === 'database' && !isInto(node.id)
         ? node.views.map(
             (view) => [view.id, generateId(IdType.DatabaseView)] as const
           )
@@ -213,19 +312,30 @@ export const planTransfer = (
     )
   );
 
-  const notes: ImportNote[] = manifest.notes.map(
-    ({ code, nodeId, detail, count }) => ({
+  const notes: ImportNote[] = manifest.notes
+    // The views of the file are not used when its rows are added.
+    .filter(
+      ({ code, nodeId }) =>
+        !(code === 'inline-view-unused' && nodeId && isInto(nodeId))
+    )
+    .map(({ code, nodeId, detail, count }) => ({
       code,
       item: nodeId && names.get(nodeId),
       detail,
       count,
-    })
-  );
+    }));
 
   const databases = new Map<string, PlannedDatabase>();
-  for (const item of manifest.nodes)
-    if (item.kind === 'database')
-      databases.set(item.id, planDatabase(item, { node, person }));
+  let addedOptions: Record<string, SelectOptionAttributes[]> = {};
+  for (const item of manifest.nodes) {
+    if (item.kind !== 'database') continue;
+    if (into && isInto(item.id)) {
+      const { planned, added } = fitDatabase(item, into, { node, person });
+      databases.set(item.id, planned);
+      addedOptions = added;
+    } else databases.set(item.id, planDatabase(item, { node, person }));
+  }
+  const usedOptions = new Set<string>();
 
   const planValues = (
     record: Extract<TransferNode, { kind: 'record' }>
@@ -238,10 +348,50 @@ export const planTransfer = (
         notes.push({ code: 'value-without-column', item: record.name });
         continue;
       }
+      const target = database.map.field(id);
+      if (!target) {
+        notes.push({
+          code: 'column-not-here',
+          item: record.name,
+          detail: field.name,
+        });
+        continue;
+      }
       const mapped = mapValue(field, value, database.map);
-      if (mapped.value) values[database.map.field(id)!] = mapped.value;
+      if (mapped.value) {
+        values[target] = mapped.value;
+        if (optionsOf(field).length > 0)
+          [mapped.value.value].flat().forEach((option) => {
+            if (typeof option === 'string') usedOptions.add(option);
+          });
+      }
       if (mapped.lost.length === 0) continue;
       const isPerson = field.type === 'collaborator';
+      const lostNames = () =>
+        mapped.lost
+          .map((lost) => (isPerson ? personNames : names).get(lost) || lost)
+          .join(', ');
+      if (!database.companion) {
+        const options = optionsOf(field);
+        const isOption = options.length > 0;
+        notes.push({
+          code: isOption
+            ? 'option-not-here'
+            : isPerson
+              ? 'person-left-out'
+              : 'record-left-out',
+          item: record.name,
+          detail: `${field.name}: ${
+            isOption
+              ? mapped.lost
+                  .map((id) => options.find((o) => o.id === id)?.name ?? id)
+                  .join(', ')
+              : lostNames()
+          }`,
+          count: mapped.lost.length,
+        });
+        continue;
+      }
       if (!isPerson && field.type !== 'relation') {
         notes.push({
           code: 'unsupported-value',
@@ -252,9 +402,7 @@ export const planTransfer = (
       }
       values[database.companion(field)] = {
         type: 'text',
-        value: mapped.lost
-          .map((lost) => (isPerson ? personNames : names).get(lost) || lost)
-          .join(', '),
+        value: lostNames(),
       };
       notes.push({
         code: isPerson ? 'person-not-linked' : 'record-not-linked',
@@ -344,7 +492,8 @@ export const planTransfer = (
       };
     };
 
-  const items = manifest.nodes.map((item): PlannedItem => {
+  const created = manifest.nodes.filter((item) => !isInto(item.id));
+  const items = created.map((item): PlannedItem => {
     const id = nodeIds.get(item.id)!;
     const parent = item.parentId ? nodeIds.get(item.parentId)! : parentId;
     const base = {
@@ -404,7 +553,21 @@ export const planTransfer = (
     }
   });
 
-  return { items, notes };
+  if (!into) return { items, notes };
+  return {
+    items,
+    notes,
+    into: {
+      databaseId: into.id,
+      // An option no row uses is of no use to the database it would join.
+      options: Object.fromEntries(
+        Object.entries(addedOptions).flatMap(([id, added]) => {
+          const used = added.filter((option) => usedOptions.has(option.id));
+          return used.length > 0 ? [[id, used]] : [];
+        })
+      ),
+    },
+  };
 };
 
 const isKnownAvatar = (avatar: string | null | undefined) =>

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
+import type { LocalDatabaseNode } from '@colanode/client/types';
 import { generateId, IdType, type DatabaseAttributes } from '@colanode/core';
 import { NotionImportDialog } from '@colanode/ui/components/pages/notion-import-dialog';
 import { TsuzunowaExport } from '@colanode/ui/components/pages/tsuzunowa-export';
@@ -191,4 +192,42 @@ it('says why a file is refused, and where a Tsuzunowa file belongs', async () =>
   render(<NotionImportDialog parentId="space" onClose={() => {}} />);
   choose('Notion export ZIP', bytes);
   await screen.findByText(/This is a Tsuzunowa file/);
+});
+
+it('offers to add the rows to the database it was opened from', async () => {
+  const { bytes } = await source.export(database);
+  const target = new TransferWorkspace('here', 'https://new.test', [alice]);
+  const stage = generateId(IdType.Field);
+  const mine = target.create(IdType.Database, {
+    type: 'database',
+    parentId: 'space',
+    name: 'Mine',
+    fields: {
+      [stage]: { id: stage, type: 'text', name: 'Stage', index: 'a0' },
+    },
+  });
+  target.connect();
+  render(
+    <TsuzunowaImportDialog
+      parentId="space"
+      database={
+        { id: mine, ...target.nodes.get(mine) } as unknown as LocalDatabaseNode
+      }
+      onClose={() => {}}
+    />
+  );
+  choose('Tsuzunowa file', bytes);
+  await screen.findByText('Columns without a match (1)');
+  expect(screen.getByText('Owner: 1 value left out')).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('Create a new database next to it'));
+  expect(
+    screen.getByRole('button', { name: 'Import as new pages' })
+  ).toBeTruthy();
+  fireEvent.click(screen.getByLabelText('Add them to Mine'));
+  fireEvent.click(screen.getByRole('button', { name: 'Add the rows' }));
+  await screen.findByText(/Everything was imported/);
+  expect(target.children(mine, 'record')).toHaveLength(1);
+  expect(
+    screen.getByRole('link', { name: 'Open the database' }).getAttribute('href')
+  ).toBe(`/here/${mine}`);
 });

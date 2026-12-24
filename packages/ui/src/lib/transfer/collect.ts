@@ -47,6 +47,8 @@ export type CollectOptions = {
   onProgress?: (nodes: number) => void;
   signal?: AbortSignal;
   limits?: Partial<typeof transferLimits>;
+  /** Takes only these rows of the database, with what is below them. */
+  rows?: readonly string[];
 };
 
 export type TransferDraft = {
@@ -117,6 +119,26 @@ const readWhole = async (id: string, options: CollectOptions) => {
   return { ...item, children: sortChildren([...children.values()]) };
 };
 
+/** The database itself, holding only the rows somebody chose. */
+const readWithRows = async (
+  id: string,
+  rows: readonly string[],
+  options: CollectOptions
+) => {
+  const item = await options.read(id, 0);
+  if (item.id !== id || item.kind !== 'database')
+    throw new Error('Rows can only be exported from a database.');
+  if (!item.transfer)
+    throw new Error('The server is too old to write a Tsuzunowa file.');
+  return {
+    ...item,
+    // The name is known once the row itself is read.
+    children: [...new Set(rows)]
+      .sort(compareString)
+      .map((row) => ({ id: row, name: '', kind: 'record' as const })),
+  };
+};
+
 const readTree = async (rootId: string, options: CollectOptions) => {
   const limits = { ...transferLimits, ...options.limits };
   const items = new Map<string, PageExportSnapshot>();
@@ -133,7 +155,11 @@ const readTree = async (rootId: string, options: CollectOptions) => {
       const read = await Promise.all(
         level
           .slice(start, start + PARALLEL_READS)
-          .map((id) => readWhole(id, options))
+          .map((id) =>
+            id === rootId && options.rows
+              ? readWithRows(id, options.rows, options)
+              : readWhole(id, options)
+          )
       );
       for (const item of read) {
         items.set(item.id, item);
