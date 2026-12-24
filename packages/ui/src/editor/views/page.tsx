@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { eq, useLiveQuery } from '@tanstack/react-db';
 import { type NodeViewProps } from '@tiptap/core';
 import { NodeViewWrapper } from '@tiptap/react';

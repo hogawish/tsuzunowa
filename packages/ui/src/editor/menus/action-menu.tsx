@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { useFloating, shift, offset, FloatingPortal } from '@floating-ui/react';
 import { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { NodeSelection } from '@tiptap/pm/state';
@@ -268,6 +269,14 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
     };
   }, [editor, menuOpen]);
 
+  const validTarget = () =>
+    editor?.isEditable &&
+    menuState.pos !== undefined &&
+    menuState.pos < editor.state.doc.content.size &&
+    (editor.state.doc.nodeAt(menuState.pos) === menuState.pmNode ||
+      (!!menuState.pmNode?.attrs.id &&
+        editor.state.doc.nodeAt(menuState.pos)?.attrs.id ===
+          menuState.pmNode.attrs.id));
   if (editor == null || editor.isDestroyed || (!menuState.show && !menuOpen)) {
     return null;
   }
@@ -296,7 +305,11 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
         <Plus
           className="size-4 cursor-pointer hover:text-foreground"
           onClick={() => {
-            if (menuState.pos === undefined || !menuState.domNode) {
+            if (
+              !validTarget() ||
+              menuState.pos === undefined ||
+              !menuState.domNode
+            ) {
               return;
             }
 
@@ -320,6 +333,7 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
           onOpenChange={(open) => {
             // A selection transaction may assign missing IDs. Read the live
             // node afterwards rather than the immutable hover snapshot.
+            if (open && !validTarget()) return;
             if (open && menuState.pos !== undefined) {
               view.current.dispatch(
                 view.current.state.tr.setSelection(
@@ -356,7 +370,12 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
                 if (dragging.current) event.preventDefault();
               }}
               onDragStart={(event) => {
-                if (menuState.pos === undefined || !menuState.domNode) {
+                if (
+                  !validTarget() ||
+                  menuState.pos === undefined ||
+                  !menuState.domNode
+                ) {
+                  event.preventDefault();
                   return;
                 }
 

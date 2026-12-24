@@ -56,6 +56,7 @@ export const startBlockDrag = (
     view.state.tr.setSelection(NodeSelection.create(view.state.doc, pos))
   );
 
+  const { doc: original, selection: selected } = view.state;
   const slice = selectedBlockSlice(view.state);
   const { dom, text } = view.serializeForClipboard(slice);
 
@@ -87,14 +88,44 @@ export const startBlockDrag = (
         // A block left selected would be replaced by the next key press.
         const { doc, tr } = view.state;
         const caret = Selection.findFrom(doc.resolve(0), 1, true);
-        if (caret) view.dispatch(tr.setSelection(caret));
-        view.dom.blur();
+        if (
+          view.state.selection instanceof NodeSelection &&
+          selected instanceof NodeSelection &&
+          view.state.selection.node.eq(selected.node)
+        ) {
+          if (caret) view.dispatch(tr.setSelection(caret));
+          view.dom.blur();
+        }
       }
       onEnd?.();
     });
   };
   const options = { capture: true, signal: events.signal };
-  window.addEventListener('drop', end, options);
+  window.addEventListener(
+    'drop',
+    (event) => {
+      // ProseMirror deletes the current selection before inserting the old
+      // slice. A concurrent edit can change both sides of that transaction.
+      const target = event.target;
+
+      const otherEditor =
+        target instanceof Element && target.closest('.ProseMirror');
+      const sameEditor = otherEditor === view.dom;
+      if (
+        (sameEditor &&
+          (view.isDestroyed ||
+            !view.editable ||
+            view.state.doc !== original ||
+            !view.state.selection.eq(selected))) ||
+        (!sameEditor && moveOnly && otherEditor)
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+      end();
+    },
+    options
+  );
   window.addEventListener('dragend', end, options);
   window.addEventListener('pointerdown', end, options);
   return end;

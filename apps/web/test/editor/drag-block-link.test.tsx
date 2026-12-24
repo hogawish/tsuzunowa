@@ -238,6 +238,55 @@ describe('dragging a block by its link', () => {
     expect(read()).toBe('one end page-a child');
   });
 
+  it('does not cut a changed selection or resurrect a concurrently deleted page', async () => {
+    const { editor, drag, link, read } = await open([
+      text('one'),
+      block('page-a'),
+      text('two'),
+    ]);
+    const { dataTransfer } = drag(link('page-a'));
+    act(() => {
+      editor.view.dispatch(editor.state.tr.deleteSelection());
+      editor.commands.setTextSelection({ from: 1, to: 4 });
+    });
+    const before = editor.getJSON();
+    vi.spyOn(editor.view, 'posAtCoords').mockReturnValue({
+      pos: editor.state.doc.content.size,
+      inside: -1,
+    });
+    fireEvent.drop(editor.view.dom, { dataTransfer });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 1)));
+    expect(read()).toBe('one two');
+    expect(editor.getJSON()).toEqual(before);
+  });
+  it('keeps references in their editor even if another editor has the same ID', async () => {
+    const { drag, link, read } = await open([block('page-a'), text('one')]);
+    const other = new Editor({
+      extensions: [
+        TiptapDocument,
+        TiptapText,
+        ParagraphNode,
+        PageNode,
+        IdExtension,
+      ],
+      content: { type: 'doc', content: [block('page-a'), text('two')] },
+    });
+    document.body.append(other.view.dom);
+    try {
+      const before = other.getJSON();
+      const { dataTransfer } = drag(link('page-a'));
+      vi.spyOn(other.view, 'posAtCoords').mockReturnValue({
+        pos: 0,
+        inside: -1,
+      });
+      expect(fireEvent.drop(other.view.dom, { dataTransfer })).toBe(false);
+      await act(() => new Promise((resolve) => setTimeout(resolve, 1)));
+      expect(other.getJSON()).toEqual(before);
+      expect(read()).toBe('page-a one');
+    } finally {
+      other.destroy();
+    }
+  });
   it('moves the page and not text that was selected before', async () => {
     const { editor, move, link, read } = await open([
       text('one'),

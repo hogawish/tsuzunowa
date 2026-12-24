@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { type NodeViewProps } from '@tiptap/core';
 import { NodeViewWrapper } from '@tiptap/react';
 
