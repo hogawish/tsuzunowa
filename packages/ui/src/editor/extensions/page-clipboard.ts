@@ -127,7 +127,7 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
 
       const names = new Map(nodes.map((node) => [node.id, node.name]));
       const { dom } = view.serializeForClipboard(slice);
-      for (const element of dom.querySelectorAll('page[id]')) {
+      for (const element of Array.from(dom.querySelectorAll('page[id]'))) {
         const id = element.getAttribute('id')!;
         if (names.has(id))
           element.append(nodeAnchor(workspaceId, id, names.get(id)!));
