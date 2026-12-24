@@ -13,6 +13,7 @@ import { LinkMark } from '@colanode/ui/editor/extensions/link';
 import { PageNode } from '@colanode/ui/editor/extensions/page';
 import { PageClipboardExtension } from '@colanode/ui/editor/extensions/page-clipboard';
 import { ParagraphNode } from '@colanode/ui/editor/extensions/paragraph';
+import { blockHandleOwners } from '@colanode/ui/editor/menus/block-handle-owners';
 
 import { fireClipboard, TestClipboard } from '../helpers/clipboard';
 
@@ -377,4 +378,47 @@ it('only cuts from the last editor selected by handle', () => {
   fireClipboard(document.body, 'cut', new TestClipboard());
   expect(outline(first)).toContain('apg');
   expect(outline(second)).not.toContain('bpg');
+});
+
+it.each(['body', 'handle'])(
+  'leaves a background page alone when a modal paragraph owns clipboard events on %s',
+  async (where) => {
+    const a = create([p('before', 'A'), page('apg')]);
+    const b = create([p('paragraph', 'B')], { documentId: 'modalpg' });
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    document.body.append(modal);
+    modal.append(b.view.dom);
+    const handle = document.createElement('button');
+    handle.setAttribute('aria-label', 'Block actions');
+    modal.append(handle);
+    const data = new TestClipboard();
+    select(a, 'apg');
+    fireClipboard(a.view.dom, 'copy', data);
+    select(b, 'paragraph');
+    const target = where === 'body' ? document.body : handle;
+    expect(fireClipboard(target, 'paste', data).defaultPrevented).toBe(false);
+    expect(fireClipboard(target, 'cut', data).defaultPrevented).toBe(false);
+    await idle();
+    expect(outline(a)).toEqual(['A', 'apg']);
+    expect(outline(b)).toEqual(['B']);
+    expect(mocks.execute).not.toHaveBeenCalled();
+  }
+);
+it('ignores an unowned handle and respects a non-page selection in a sibling editor', () => {
+  const a = create([p('before', 'A'), page('apg')]);
+  const b = create([p('paragraph', 'B')], { documentId: 'other' });
+  const handle = document.createElement('button');
+  handle.setAttribute('aria-label', 'Block actions');
+  document.body.append(handle);
+  const data = new TestClipboard();
+  select(a, 'apg');
+  expect(fireClipboard(handle, 'cut', data).defaultPrevented).toBe(false);
+  blockHandleOwners.set(handle, a.view.dom);
+  expect(fireClipboard(handle, 'copy', data).defaultPrevented).toBe(true);
+  select(b, 'paragraph');
+  expect(fireClipboard(document.body, 'cut', data).defaultPrevented).toBe(
+    false
+  );
+  expect(outline(a)).toEqual(['A', 'apg']);
 });

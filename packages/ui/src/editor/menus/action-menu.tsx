@@ -1,3 +1,4 @@
+// Modified in the Tsuzunowa fork.
 import { useFloating, shift, offset, FloatingPortal } from '@floating-ui/react';
 import { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { NodeSelection, TextSelection } from '@tiptap/pm/state';
@@ -12,6 +13,7 @@ import {
 } from '@colanode/ui/components/ui/popover';
 import { copyBlock } from '@colanode/ui/editor/copy-block';
 import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
+import { blockHandleOwners } from '@colanode/ui/editor/menus/block-handle-owners';
 import { MergeColumnsItem } from '@colanode/ui/editor/menus/merge-columns-item';
 import { useCopyBlockLink } from '@colanode/ui/hooks/use-copy-block-link';
 import { isInBlockHandleCorridor } from '@colanode/ui/lib/block-handle';
@@ -293,6 +295,9 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
           <PopoverTrigger asChild>
             <button
               type="button"
+              ref={(button) => {
+                if (button) blockHandleOwners.set(button, view.current.dom);
+              }}
               aria-label="Block actions"
               title="Click for block actions; drag to move"
               className="rounded-sm hover:bg-accent focus-visible:outline-2"

@@ -13,6 +13,7 @@ import { findNodePosById } from '@colanode/client/lib';
 import type { NodeDuplicateReport } from '@colanode/client/mutations';
 import type { LocalNode } from '@colanode/client/types';
 import { generateId, IdType } from '@colanode/core';
+import { blockHandleOwners } from '@colanode/ui/editor/menus/block-handle-owners';
 import { describeCopies, requestCopy } from '@colanode/ui/lib/duplicate-node';
 import { moveNode } from '@colanode/ui/lib/move-node';
 import {
@@ -356,6 +357,14 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
         view: (view) => {
           // The handle beside a block selects it but keeps the focus, so the
           // keys arrive outside the editor.
+          const ownsTarget = (target: Element) => {
+            const dialogs = document.querySelectorAll('[role="dialog"]');
+            const modal = dialogs[dialogs.length - 1];
+            if (modal && !modal.contains(view.dom)) return false;
+            if (target === document.body) return true;
+            const handle = target.closest('[aria-label="Block actions"]');
+            return !!handle && blockHandleOwners.get(handle) === view.dom;
+          };
           const fromHandle = (event: Event) =>
             selectedEditor === view &&
             !event.defaultPrevented &&
@@ -363,8 +372,7 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
             !view.dom.contains(event.target) &&
             !isTextTarget(event.target) &&
             !hasSelectedText() &&
-            (event.target === document.body ||
-              !!event.target.closest('[aria-label="Block actions"]')) &&
+            ownsTarget(event.target) &&
             view.state.selection instanceof NodeSelection &&
             isPage(view.state.selection.node);
           const keydown = (event: KeyboardEvent) => {
@@ -389,12 +397,7 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
           return {
             update: (current, previous) => {
               if (current.state.selection === previous.selection) return;
-              if (
-                current.state.selection instanceof NodeSelection &&
-                isPage(current.state.selection.node)
-              )
-                selectedEditor = current;
-              else if (selectedEditor === current) selectedEditor = undefined;
+              selectedEditor = current;
             },
             destroy: () => {
               if (selectedEditor === view) selectedEditor = undefined;
