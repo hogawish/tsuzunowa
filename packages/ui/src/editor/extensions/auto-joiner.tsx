@@ -56,7 +56,12 @@ export const AutoJoiner = Extension.create({
               if (
                 before.type === after.type &&
                 (before.type.name === 'bulletList' ||
-                  before.type.name === 'orderedList') &&
+                  (before.type.name === 'orderedList' &&
+                    before.attrs.type === after.attrs.type &&
+                    // A later number the writer kept is not the next item.
+                    [1, before.attrs.start + before.childCount].includes(
+                      after.attrs.start
+                    ))) &&
                 nodeIndent(before) === nodeIndent(after) &&
                 ranges.some(([from, to]) => pos >= from && pos <= to) &&
                 canJoin(state.doc, pos)

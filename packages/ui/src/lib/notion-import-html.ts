@@ -303,6 +303,9 @@ export function parseNotionDocument(
   // Inert template: never insert untrusted HTML into a live document, and
   // never fetch remote images/resources while inspecting an import.
   const template = notionTemplate(document, path, text);
+  const tableOfContents = !!template.content.querySelector(
+    'nav.table_of_contents'
+  );
   template.content
     .querySelectorAll('script,style,iframe,link,meta,nav')
     .forEach((node) => node.remove());
@@ -343,8 +346,18 @@ export function parseNotionDocument(
     body.firstElementChild.remove();
   const fragment = document.createDocumentFragment();
   fragment.append(...Array.from(body.childNodes));
-  return { title, fragment, row, properties, ambiguousPropertyTypes };
+  return {
+    title,
+    fragment,
+    row,
+    properties,
+    ambiguousPropertyTypes,
+    tableOfContents,
+  };
 }
+
+export const tableOfContentsWarning =
+  'A table of contents was left out; the headings it listed were kept.';
 
 type NotionPageReference = {
   path: string;
@@ -479,6 +492,132 @@ export function restoreNotionChildParents(
 
   return uncertain;
 }
+
+/** Notion's names for code languages the editor knows by another name. */
+const codeLanguages: Record<string, string | undefined> = {
+  js: 'javascript',
+  jsx: 'javascript',
+  ts: 'typescript',
+  tsx: 'typescript',
+  html: 'xml',
+  toml: 'ini',
+  plain: undefined,
+  plaintext: undefined,
+  text: undefined,
+};
+
+const codeLanguage = (elements: (Element | null)[]) => {
+  const names = elements
+    .flatMap((element) => [
+      element?.getAttribute('data-language'),
+      ...Array.from(element?.classList ?? []).map(
+        (name) => /^language-(.+)$/i.exec(name)?.[1]
+      ),
+    ])
+    .flatMap((name) => (name ? [name.toLowerCase()] : []));
+  if (names.includes('mermaid')) return 'mermaid';
+  const name = names[0];
+  return name && Object.hasOwn(codeLanguages, name)
+    ? codeLanguages[name]
+    : name;
+};
+
+const equationWarning =
+  'Equations are not drawn in the editor; their LaTeX source was kept as code.';
+
+/** The LaTeX of an equation, which its drawn characters do not give back. */
+const equationSource = (node: Element) =>
+  (
+    node.getAttribute('data-notion-equation') ??
+    node.getAttribute('data-notion-inline-equation') ??
+    node.querySelector('annotation[encoding="application/x-tex"]')?.textContent
+  )?.trim();
+
+/** The checkbox a to-do starts with, which Markdown may put in a paragraph. */
+const leadingCheckbox = (item: Element): Element | null => {
+  const first = Array.from(item.childNodes).find(
+    (node) => node.nodeType === 1 || node.textContent?.trim()
+  );
+  if (first?.nodeType !== 1) return null;
+  const element = first as Element;
+  if (element.tagName === 'P') return leadingCheckbox(element);
+  return element.matches('input[type="checkbox"],.checkbox-on,.checkbox-off')
+    ? element
+    : null;
+};
+
+/** The editor requires an item of a list to start with a line of text. */
+const withFirstLine = (content: JSONContent[]): JSONContent[] =>
+  content[0]?.type === 'paragraph'
+    ? content
+    : [{ type: 'paragraph' }, ...content];
+
+const orderedList = (
+  start: number,
+  type: string | undefined,
+  content: JSONContent[]
+): JSONContent => ({
+  type: 'orderedList',
+  ...((start !== 1 || type) && {
+    attrs: { ...(start !== 1 && { start }), ...(type && { type }) },
+  }),
+  content,
+});
+
+/** To-dos are a list of their own kind, so a list that mixes both is split. */
+const readList = (node: Element, blocks: JSONContent[]): JSONContent[] => {
+  const lists: JSONContent[] = [];
+  const type = /^[aAiI]$/.exec(node.getAttribute('type') ?? '')?.[0];
+  const start = Number(node.getAttribute('start') ?? 1);
+  let number = Number.isInteger(start) ? start : 1;
+  for (const block of blocks) {
+    const item = /^(list|task)Item$/.test(block.type ?? '')
+      ? block
+      : { type: 'listItem', content: withFirstLine([block]) };
+    const kind =
+      item.type === 'taskItem'
+        ? 'taskList'
+        : node.tagName === 'OL'
+          ? 'orderedList'
+          : 'bulletList';
+    const last = lists.at(-1);
+    if (last?.type === kind) last.content!.push(item);
+    else
+      lists.push(
+        kind === 'orderedList'
+          ? orderedList(number, type, [item])
+          : { type: kind, content: [item] }
+      );
+    number++;
+  }
+  return lists;
+};
+
+/**
+ * Notion exports every item as a list of its own and numbers it with `start`.
+ * Put to-dos, and numbers that carry on, back into one list.
+ */
+const joinLists = (blocks: JSONContent[]): JSONContent[] => {
+  const joined: JSONContent[] = [];
+  for (const block of blocks) {
+    const last = joined.at(-1);
+    const follows =
+      last?.type === block.type &&
+      getBlockIndent(last?.attrs) === getBlockIndent(block.attrs) &&
+      (block.type === 'taskList' ||
+        (block.type === 'orderedList' &&
+          last?.attrs?.type === block.attrs?.type &&
+          (block.attrs?.start ?? 1) ===
+            (last?.attrs?.start ?? 1) + last!.content!.length));
+    if (follows)
+      joined[joined.length - 1] = {
+        ...last,
+        content: [...last!.content!, ...block.content!],
+      };
+    else joined.push(block);
+  }
+  return joined;
+};
 
 /**
  * Notion writes the blocks nested under a paragraph into a `div.indented`
@@ -671,12 +810,29 @@ export function readNotionBlocks({
           );
       }
       if (node.tagName === 'BR') return [{ type: 'hardBreak' }];
+      if (
+        node.matches(
+          '[data-notion-inline-equation],.notion-text-equation-token'
+        )
+      ) {
+        const source = equationSource(node)?.replace(/\s+/g, ' ');
+        if (source) {
+          warnings.add(equationWarning);
+          // Inline code excludes other marks in the editor.
+          return [{ type: 'text', text: source, marks: [{ type: 'code' }] }];
+        }
+      }
       return inline(node.childNodes, base, next);
     });
   const blocks = (
     nodes: NodeListOf<ChildNode> | ChildNode[],
     base: string,
     depth = 0
+  ): JSONContent[] => joinLists(separateBlocks(nodes, base, depth));
+  const separateBlocks = (
+    nodes: NodeListOf<ChildNode> | ChildNode[],
+    base: string,
+    depth: number
   ): JSONContent[] => {
     if (depth > nesting.deepest) nesting.deepest = depth;
     if (depth > maxNestingDepth) throw new NotionNestingError(base, depth);
@@ -758,20 +914,26 @@ export function readNotionBlocks({
           ...block,
           attrs: { ...block.attrs, indent: getBlockIndent(block.attrs) + 1 },
         }));
+      if (node.matches('figure.equation')) {
+        const text = equationSource(node);
+        if (text) {
+          warnings.add(equationWarning);
+          return [
+            {
+              type: 'codeBlock',
+              attrs: { language: 'latex' },
+              content: [{ type: 'text', text }],
+            },
+          ];
+        }
+      }
       if (node.tagName === 'PRE') {
         const code = node.querySelector(':scope > code');
-        const isMermaid = [node, code].some(
-          (element) =>
-            element?.getAttribute('data-language')?.toLowerCase() ===
-              'mermaid' ||
-            Array.from(element?.classList ?? []).some(
-              (name) => name.toLowerCase() === 'language-mermaid'
-            )
-        );
+        const language = codeLanguage([node, code]);
         const source = (code ?? node).cloneNode(true) as Element;
         source.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
         const text = source.textContent ?? '';
-        if (isMermaid && !text.trim())
+        if (language === 'mermaid' && !text.trim())
           warnings.add(`Mermaid source was empty in ${base}.`);
         const background = Array.from(node.classList)
           .find((name) => /^block-color-\w+_background$/.test(name))
@@ -780,9 +942,9 @@ export function readNotionBlocks({
         return [
           {
             type: 'codeBlock',
-            ...((isMermaid || background) && {
+            ...((language || background) && {
               attrs: {
-                ...(isMermaid && { language: 'mermaid' }),
+                ...(language && { language }),
                 ...(background && { blockBackground: background }),
               },
             }),
@@ -1093,11 +1255,30 @@ export function readNotionBlocks({
           },
         ];
       }
+      if (node.matches('ul,ol'))
+        return readList(node, blocks(node.childNodes, base, depth + 1));
+      if (node.tagName === 'LI') {
+        const checkbox = leadingCheckbox(node);
+        const content = withFirstLine(
+          blocks(
+            Array.from(node.childNodes).filter((child) => child !== checkbox),
+            base,
+            depth + 1
+          )
+        );
+        if (!checkbox) return [{ type: 'listItem', content }];
+        // The space that stood between the checkbox and its text.
+        const first = content[0]!.content?.[0];
+        if (first?.type === 'text') {
+          first.text = first.text!.trimStart();
+          if (!first.text) content[0]!.content!.shift();
+        }
+        const checked =
+          checkbox.hasAttribute('checked') || checkbox.matches('.checkbox-on');
+        return [{ type: 'taskItem', attrs: { checked }, content }];
+      }
       const container = (
         {
-          UL: 'bulletList',
-          OL: 'orderedList',
-          LI: 'listItem',
           BLOCKQUOTE: 'blockquote',
           TABLE: 'table',
           TR: 'tableRow',
@@ -1107,10 +1288,7 @@ export function readNotionBlocks({
       )[node.tagName];
       if (container) {
         let content = blocks(node.childNodes, base, depth + 1);
-        if (
-          ['listItem', 'tableCell', 'tableHeader'].includes(container) &&
-          !content.length
-        )
+        if (['tableCell', 'tableHeader'].includes(container) && !content.length)
           content = [{ type: 'paragraph' }];
         return [{ type: container, content }];
       }
