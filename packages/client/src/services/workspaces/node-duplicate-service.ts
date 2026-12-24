@@ -4,7 +4,9 @@ import {
   collectContentDatabases,
   collectContentFiles,
   duplicateContent,
+  planBlockIds,
 } from '@colanode/client/lib/duplicate-content';
+import { mapRecordFields } from '@colanode/client/lib/map-record-fields';
 import { mapNode } from '@colanode/client/lib/mappers';
 import { fetchNode, fetchNodeTree } from '@colanode/client/lib/utils';
 import {
@@ -17,6 +19,7 @@ import type { PreparedNode } from '@colanode/client/services/workspaces/node-ser
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   LocalFileNode,
+  LocalFolderNode,
   LocalNode,
   LocalPageNode,
   LocalRecordNode,
@@ -25,7 +28,9 @@ import {
   compareString,
   createDebugger,
   FileAttributes,
+  FieldValue,
   FileStatus,
+  FolderAttributes,
   generateId,
   IdType,
   PageAttributes,
@@ -48,13 +53,35 @@ const PARALLEL_FILES = 4;
 // One body travels in one request, and the server refuses one over 10 MiB.
 // The update grows by a third when it is written as text.
 const MAX_BODY_UPDATE_BYTES = 6 * 1024 * 1024;
+// Everything is read before anything is written, so there is an end to how
+// much one copy can hold.
+const MAX_CHILDREN = 200;
+const PARALLEL_BODIES = 4;
 
 type SourceNode = LocalPageNode | LocalRecordNode;
+type ChildNode = LocalPageNode | LocalFolderNode;
+
+/** One node of the copy: the source itself, or a page or folder under it. */
+type Item = {
+  id: string;
+  source: SourceNode | ChildNode;
+  attributes: PageAttributes | RecordAttributes | FolderAttributes;
+};
 
 type FileCopy = {
   id: string;
+  /** The copy that holds this one. */
+  parentId: string;
   source: LocalFileNode;
   size: number;
+};
+
+type Assembled = {
+  nodes: PreparedNode[];
+  bodies: { id: string; content: RichTextContent; update: Uint8Array }[];
+  files: FileCopy[];
+  missingFiles: string[];
+  databases: string[];
 };
 
 const snapshotSchema = z.object({
@@ -63,6 +90,29 @@ const snapshotSchema = z.object({
   state: z.string().nullable(),
 });
 
+const inParallel = async <T, R>(
+  items: T[],
+  limit: number,
+  work: (item: T) => Promise<R>
+): Promise<R[]> => {
+  const results: R[] = [];
+  let next = 0;
+  let failed = false;
+  const run = async () => {
+    while (next < items.length && !failed) {
+      const index = next++;
+      try {
+        results[index] = await work(items[index]!);
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, run));
+  return results;
+};
+
 /** Ids that sort in the order they are handed out. */
 const orderedIds = (type: IdType, count: number): string[] =>
   Array.from({ length: count }, () => generateId(type)).sort(compareString);
@@ -70,12 +120,13 @@ const orderedIds = (type: IdType, count: number): string[] =>
 const copyName = (name: string) => `${name.trim() || 'Untitled'} (copy)`;
 
 /**
- * Copies a page or a record next to the original.
+ * Copies a page or a record, with the pages and folders under it.
  *
  * Everything that can fail for a reason outside this device, such as reading
  * the latest body or fetching an attachment, happens before anything is
  * written. The copy is then written in one transaction, so there is either a
- * whole copy or none.
+ * whole copy or none. When the pages under it cannot all be read, or are too
+ * many, the page is copied without them and the answer says so.
  */
 export class NodeDuplicateService {
   private readonly workspace: WorkspaceService;
@@ -89,13 +140,17 @@ export class NodeDuplicateService {
   public async duplicate(
     nodeId: string,
     duplicateId: string,
+    parentId?: string,
     answerWithin = ANSWER_WITHIN
   ): Promise<NodeDuplicateMutationOutput> {
     let answer = this.answers.get(duplicateId);
     if (!answer) {
-      // A second request for the same source while the first is at work gets
-      // the same copy, not another one.
-      answer = this.running.get(nodeId) ?? this.start(nodeId, duplicateId);
+      // A second request for the same source and place while the first is at
+      // work gets the same copy, not another one.
+      const key = `${nodeId}>${parentId ?? ''}`;
+      answer =
+        this.running.get(key) ??
+        this.start(key, this.copy(nodeId, duplicateId, parentId));
       this.answers.set(duplicateId, answer);
       const forget = () => {
         const timer = setTimeout(
@@ -126,30 +181,34 @@ export class NodeDuplicateService {
   }
 
   private start(
-    nodeId: string,
-    duplicateId: string
+    key: string,
+    copy: Promise<NodeDuplicateReport>
   ): Promise<NodeDuplicateReport> {
-    const work = this.copy(nodeId, duplicateId).finally(() => {
-      this.running.delete(nodeId);
+    const work = copy.finally(() => {
+      this.running.delete(key);
     });
     // The tab that asked may be gone by the time this fails.
-    work.catch((error) => debug(`Could not duplicate ${nodeId}: ${error}`));
-    this.running.set(nodeId, work);
+    work.catch((error) => debug(`Could not duplicate ${key}: ${error}`));
+    this.running.set(key, work);
     return work;
   }
 
   private async copy(
     nodeId: string,
-    duplicateId: string
+    duplicateId: string,
+    targetId?: string
   ): Promise<NodeDuplicateReport> {
-    const { database, nodes, documents, files, mutations } = this.workspace;
+    const { database, nodes } = this.workspace;
 
     // Another tab may have taken over between two questions about one copy.
     if (await fetchNode(database, duplicateId)) {
       return {
         nodeId: duplicateId,
         missingFiles: [],
+        copiedChildren: 0,
         skippedChildren: 0,
+        childrenUnknown: false,
+        skippedFields: [],
         sharesDatabases: false,
         databasesInSource: false,
       };
@@ -164,122 +223,335 @@ export class NodeDuplicateService {
 
     // Refuse before reading anything when the copy could not be created.
     let source = await this.readSource(nodeId);
-    const tree = await fetchNodeTree(database, source.parentId);
-    this.prepareCopy(source, duplicateId, tree);
+    const parentId = targetId ?? source.parentId;
+    const tree = await this.readTarget(source, parentId);
+    this.prepareNode(
+      duplicateId,
+      (await this.rootAttributes(source, parentId)).attributes,
+      tree
+    );
 
     if (this.workspace.account.server.isAvailable) {
       await nodes.catchUpNodes([nodeId]);
       source = await this.readSource(nodeId);
     }
+    const { attributes, skippedFields } = await this.rootAttributes(
+      source,
+      parentId
+    );
+    const root: Item = { id: duplicateId, source, attributes };
+    const { children, complete } = await this.readChildren(root);
 
-    const content = await this.readBody(source);
-    const found = content
-      ? collectContentFiles(nodeId, content)
-      : { fileIds: [], unfinishedUploads: 0 };
-    const { sources, missing } = await this.readFiles(source, found.fileIds);
-    const databases = content ? collectContentDatabases(nodeId, content) : [];
-    const skippedChildren = await this.countSkippedChildren(nodeId, databases);
-    const databasesInSource = await this.holdsAny(nodeId, databases);
-
-    const copies: FileCopy[] = [];
-    const fileIds = orderedIds(IdType.File, sources.length);
+    let items = [root, ...children];
+    let assembled: Assembled;
     try {
-      await this.copyFiles(sources, fileIds, copies, missing);
+      assembled = await this.assemble(items, tree);
+    } catch (error) {
+      if (children.length === 0) throw error;
+      debug(`Could not copy the pages under ${nodeId}: ${error}`);
+      items = [root];
+      assembled = await this.assemble(items, tree);
+    }
 
-      const idBySource = new Map(
-        copies.map((file) => [file.source.id, file.id])
+    try {
+      // Read before writing: once the copy exists nothing may fail.
+      const skippedChildren = await this.countSkippedChildren(
+        items,
+        assembled.databases
       );
-      const page = this.prepareCopy(source, duplicateId, tree, idBySource);
-      const pageNode = mapNode({
-        id: page.id,
-        type: source.type,
-        parent_id: source.parentId,
-        root_id: page.rootId,
-        attributes: JSON.stringify(page.attributes),
-        local_revision: '0',
-        server_revision: '0',
-        created_at: page.createdAt,
-        created_by: this.workspace.userId,
-        updated_at: null,
-        updated_by: null,
-        has_document: null,
-      });
-      const fileNodes = copies
-        .sort((a, b) => compareString(a.id, b.id))
-        .map((file) =>
-          nodes.prepareNode(file.id, this.fileAttributes(file, duplicateId), [
-            ...tree,
-            pageNode,
-          ])
-        );
-      const body = content
-        ? this.prepareBody(source.id, duplicateId, content, idBySource, missing)
-        : null;
-
-      // Parents are sent before what they hold: the server refuses the rest.
-      const mutationIds = orderedIds(IdType.Mutation, fileNodes.length + 2);
-      const created = await database.transaction().execute(async (trx) => {
-        await verifyCopy(
-          this.workspace,
-          trx,
-          tree,
-          [source, ...copies.map((f) => f.source)],
-          page
-        );
-        const createdNodes = [];
-        for (const [index, node] of [page, ...fileNodes].entries())
-          createdNodes.push(
-            await nodes.writeNode(trx, node, mutationIds[index])
-          );
-        const createdFiles = [];
-        for (const file of copies)
-          createdFiles.push(await files.writeCopy(trx, file.id));
-        const createdDocument = body
-          ? await documents.writeNewDocument(
-              trx,
-              duplicateId,
-              body.content,
-              body.update,
-              mutationIds.at(-1)
-            )
-          : null;
-        return { createdNodes, createdFiles, createdDocument };
-      });
-
-      // The copy exists from here on. Nothing below may report a failure.
-      copies.length = 0;
-      for (const node of created.createdNodes) nodes.publishNodeCreated(node);
-      if (created.createdDocument)
-        documents.publishDocumentCreated(created.createdDocument);
-      for (const file of created.createdFiles) {
-        await files
-          .publishCopy(file)
-          .catch((error) => debug(`Could not announce a file copy: ${error}`));
-      }
-      mutations
-        .scheduleSync()
-        .catch((error) => debug(`Could not schedule the copy: ${error}`));
-
+      const databasesInSource = await this.holdsAny(
+        nodeId,
+        assembled.databases
+      );
+      await this.write(assembled, items, tree);
       return {
         nodeId: duplicateId,
-        missingFiles: [
-          ...missing.values(),
-          ...Array.from(
-            { length: found.unfinishedUploads },
-            () => 'Unfinished upload'
-          ),
-        ],
+        missingFiles: assembled.missingFiles,
+        copiedChildren: items.length - 1,
         skippedChildren,
-        sharesDatabases: databases.length > 0,
+        childrenUnknown: !complete,
+        skippedFields,
+        sharesDatabases: assembled.databases.length > 0,
         databasesInSource,
       };
     } finally {
-      for (const file of copies) {
-        await files
-          .discardContent(file.id, file.source.extension)
-          .catch((error) => debug(`Could not discard a file copy: ${error}`));
-      }
+      await this.discard(assembled.files);
     }
+  }
+
+  /** Reads and prepares all of the copy without writing any node. */
+  private async assemble(items: Item[], tree: LocalNode[]): Promise<Assembled> {
+    const { nodes, account } = this.workspace;
+    if (items.length > 1 && account.server.isAvailable)
+      await nodes.catchUpNodes(items.slice(1).map((item) => item.source.id));
+
+    const contents = await inParallel(items, PARALLEL_BODIES, (item) =>
+      item.source.type === 'folder'
+        ? Promise.resolve(null)
+        : this.readBody(item.source)
+    );
+    const missing = new Map<string, string>();
+    const missingFiles: string[] = [];
+    const wanted: { parentId: string; source: LocalFileNode }[] = [];
+    for (const [index, item] of items.entries()) {
+      const content = contents[index];
+      const found = content
+        ? collectContentFiles(item.source.id, content)
+        : { fileIds: [], unfinishedUploads: 0 };
+      const read = await this.readFiles(item.source, found.fileIds);
+      for (const source of read.sources)
+        wanted.push({ parentId: item.id, source });
+      for (const [id, name] of read.missing) {
+        missing.set(id, name);
+        missingFiles.push(name);
+      }
+      for (let i = 0; i < found.unfinishedUploads; i++)
+        missingFiles.push('Unfinished upload');
+    }
+
+    const files: FileCopy[] = [];
+    try {
+      await this.copyFiles(wanted, files, missing, missingFiles);
+      files.sort((a, b) => compareString(a.id, b.id));
+
+      // One page may show a file that another one shows as well. Each gets a
+      // copy of its own.
+      const fileIds = new Map(
+        items.map((item) => [item.id, new Map<string, string>()])
+      );
+      for (const file of files)
+        fileIds.get(file.parentId)!.set(file.source.id, file.id);
+      const nodeIds = new Map(items.map((item) => [item.source.id, item.id]));
+
+      const trees = new Map<string, LocalNode[]>();
+      const prepared: PreparedNode[] = [];
+      for (const item of items) {
+        const parents = trees.get(item.attributes.parentId) ?? tree;
+        const node = this.prepareNode(
+          item.id,
+          this.withFiles(item.attributes, fileIds.get(item.id)!),
+          parents
+        );
+        prepared.push(node);
+        trees.set(item.id, [...parents, this.asLocalNode(node)]);
+      }
+      for (const file of files) {
+        prepared.push(
+          this.prepareNode(
+            file.id,
+            this.fileAttributes(file),
+            trees.get(file.parentId)!
+          )
+        );
+      }
+
+      const blockIds = new Map(
+        items.flatMap((item, index) => {
+          const content = contents[index];
+          return content
+            ? [
+                [
+                  item.source.id,
+                  planBlockIds(
+                    item.source.id,
+                    item.id,
+                    content,
+                    fileIds.get(item.id)!,
+                    nodeIds
+                  ),
+                ] as const,
+              ]
+            : [];
+        })
+      );
+      const bodies = items.flatMap((item, index) => {
+        const source = contents[index];
+        if (!source) return [];
+        const content = duplicateContent({
+          workspaceId: this.workspace.workspaceId,
+          sourceId: item.source.id,
+          targetId: item.id,
+          content: source,
+          fileIds: fileIds.get(item.id)!,
+          missingFiles: missing,
+          nodeIds,
+          blockIds,
+        });
+        return [{ id: item.id, content, update: this.bodyUpdate(content) }];
+      });
+
+      return {
+        nodes: prepared,
+        bodies,
+        files,
+        missingFiles,
+        databases: items.flatMap((item, index) => {
+          const content = contents[index];
+          return content
+            ? collectContentDatabases(item.source.id, content)
+            : [];
+        }),
+      };
+    } catch (error) {
+      await this.discard(files);
+      throw error;
+    }
+  }
+
+  private async write(
+    copy: Assembled,
+    items: Item[],
+    tree: LocalNode[]
+  ): Promise<void> {
+    const { database, nodes, documents, files, mutations } = this.workspace;
+    // Parents are sent before what they hold: the server refuses the rest.
+    const mutationIds = orderedIds(
+      IdType.Mutation,
+      copy.nodes.length + copy.bodies.length
+    );
+    const created = await database.transaction().execute(async (trx) => {
+      await verifyCopy(
+        this.workspace,
+        trx,
+        tree,
+        [...items.map((i) => i.source), ...copy.files.map((f) => f.source)],
+        copy.nodes[0]!
+      );
+      const createdNodes = [];
+      for (const [index, node] of copy.nodes.entries())
+        createdNodes.push(await nodes.writeNode(trx, node, mutationIds[index]));
+      const createdFiles = [];
+      for (const file of copy.files)
+        createdFiles.push(await files.writeCopy(trx, file.id));
+      const createdDocuments = [];
+      for (const [index, body] of copy.bodies.entries())
+        createdDocuments.push(
+          await documents.writeNewDocument(
+            trx,
+            body.id,
+            body.content,
+            body.update,
+            mutationIds[copy.nodes.length + index]
+          )
+        );
+      return { createdNodes, createdFiles, createdDocuments };
+    });
+
+    // The copy exists from here on. Nothing below may report a failure.
+    copy.files.length = 0;
+    for (const node of created.createdNodes) nodes.publishNodeCreated(node);
+    for (const document of created.createdDocuments)
+      if (document) documents.publishDocumentCreated(document);
+    for (const file of created.createdFiles) {
+      await files
+        .publishCopy(file)
+        .catch((error) => debug(`Could not announce a file copy: ${error}`));
+    }
+    mutations
+      .scheduleSync()
+      .catch((error) => debug(`Could not schedule the copy: ${error}`));
+  }
+
+  private async discard(files: FileCopy[]): Promise<void> {
+    for (const file of files.splice(0)) {
+      await this.workspace.files
+        .discardContent(file.id, file.source.extension)
+        .catch((error) => debug(`Could not discard a file copy: ${error}`));
+    }
+  }
+
+  /**
+   * Finds where the copy goes and what is above it. The place may come from a
+   * paste, so nothing about it is taken for granted.
+   */
+  private async readTarget(
+    source: SourceNode,
+    parentId: string
+  ): Promise<LocalNode[]> {
+    const tree = (await this.workspace.canReadCachedNode(parentId))
+      ? await fetchNodeTree(this.workspace.database, parentId)
+      : [];
+    const parent = tree.at(-1);
+    const accepted =
+      source.type === 'record'
+        ? parent?.type === 'database'
+        : !!parent &&
+          ['space', 'page', 'folder', 'record'].includes(parent.type);
+    if (!accepted) {
+      throw new MutationError(
+        MutationErrorCode.PageUpdateForbidden,
+        'A copy cannot be made here.'
+      );
+    }
+    return tree;
+  }
+
+  /**
+   * Lists the pages and folders under the source, parents first and in the
+   * order they were made. "complete" is false while the workspace is still
+   * arriving on this device: a list with gaps would pass for the whole.
+   */
+  private async readChildren(
+    root: Item
+  ): Promise<{ children: Item[]; complete: boolean }> {
+    const { database, account, userId } = this.workspace;
+    const key = `${userId}.${root.source.rootId}`;
+    const [initial, live] = await Promise.all([
+      account.app.metadata.get('sync.root.initial', key),
+      account.app.metadata.get('sync.root', key),
+    ]);
+    if (initial?.value !== 'true' && live?.value !== 'true')
+      return { children: [], complete: false };
+
+    const found: { source: ChildNode; parentId: string }[] = [];
+    const seen = new Set([root.source.id]);
+    let level = [root.source.id];
+    while (level.length > 0) {
+      const next: string[] = [];
+      for (const parentId of level) {
+        const rows = await database
+          .selectFrom('nodes')
+          .selectAll()
+          .where('parent_id', '=', parentId)
+          .where('type', 'in', ['page', 'folder'])
+          .orderBy('created_at', 'asc')
+          .orderBy('id', 'asc')
+          .execute();
+        for (const row of rows) {
+          const source = mapNode(row) as ChildNode;
+          if (seen.has(source.id)) continue;
+          if (source.type === 'page' && source.publicationId) continue;
+          if (!(await this.workspace.canReadCachedNode(source.id))) continue;
+          seen.add(source.id);
+          found.push({ source, parentId });
+          next.push(source.id);
+          if (found.length > MAX_CHILDREN)
+            return { children: [], complete: true };
+        }
+      }
+      level = next;
+    }
+
+    const ids = new Map([[root.source.id, root.id]]);
+    const ordered = orderedIds(IdType.Page, found.length);
+    const children = found.map(({ source, parentId }, index): Item => {
+      const id =
+        source.type === 'page'
+          ? ordered[index]!
+          : ordered[index]!.slice(0, -IdType.Page.length) + IdType.Folder;
+      ids.set(source.id, id);
+      return {
+        id,
+        source,
+        attributes: {
+          type: source.type,
+          name: source.name,
+          avatar: source.avatar ?? undefined,
+          parentId: ids.get(parentId)!,
+        },
+      };
+    });
+    return { children, complete: true };
   }
 
   private async readSource(nodeId: string): Promise<SourceNode> {
@@ -310,46 +582,84 @@ export class NodeDuplicateService {
    * says which source a node was imported from, and the copy was not: with it,
    * a lookup by source address would find two pages.
    */
-  private prepareCopy(
+  private async rootAttributes(
     source: SourceNode,
-    duplicateId: string,
-    tree: LocalNode[],
-    fileIds = new Map<string, string>()
-  ): PreparedNode {
+    parentId: string
+  ): Promise<{
+    attributes: PageAttributes | RecordAttributes;
+    skippedFields: string[];
+  }> {
     const shared = {
-      name: copyName(source.name),
+      // Only next to the original do two equal names need telling apart.
+      name: parentId === source.parentId ? copyName(source.name) : source.name,
       avatar: source.avatar ?? undefined,
-      parentId: source.parentId,
+      parentId,
     };
-    const attributes: PageAttributes | RecordAttributes =
-      source.type === 'page'
-        ? { type: 'page', ...shared }
-        : {
-            type: 'record',
-            ...shared,
-            databaseId: source.databaseId,
-            coverFileId: source.coverFileId
-              ? fileIds.get(source.coverFileId)
-              : undefined,
-            fields: Object.fromEntries(
-              Object.entries(source.fields).map(([id, field]) => [
-                id,
-                field.type === 'string_array'
-                  ? {
-                      ...field,
-                      value: field.value.map(
-                        (item) => fileIds.get(item) ?? item
-                      ),
-                    }
-                  : field,
-              ])
-            ),
-          };
+    if (source.type === 'page')
+      return { attributes: { type: 'page', ...shared }, skippedFields: [] };
 
+    let fields = source.fields;
+    let skippedFields: string[] = [];
+    if (parentId !== source.databaseId) {
+      const from = await fetchNode(this.workspace.database, source.databaseId);
+      const to = await fetchNode(this.workspace.database, parentId);
+      if (from?.type !== 'database' || to?.type !== 'database') {
+        throw new MutationError(
+          MutationErrorCode.PageUpdateForbidden,
+          'A copy cannot be made here.'
+        );
+      }
+      const mapped = mapRecordFields(source.fields, from.fields, to.fields);
+      fields = mapped.fields;
+      skippedFields = mapped.skipped;
+    }
+    return {
+      attributes: {
+        type: 'record',
+        ...shared,
+        databaseId: parentId,
+        coverFileId: source.coverFileId ?? undefined,
+        fields,
+      },
+      skippedFields,
+    };
+  }
+
+  /** Points a cover and file columns at the copies of the files they name. */
+  private withFiles<T extends Item['attributes']>(
+    attributes: T,
+    fileIds: Map<string, string>
+  ): T {
+    if (attributes.type !== 'record') return attributes;
+    const fields: Record<string, FieldValue> = Object.fromEntries(
+      Object.entries(attributes.fields).map(([id, field]) => [
+        id,
+        field.type === 'string_array'
+          ? {
+              ...field,
+              value: field.value.map((item) => fileIds.get(item) ?? item),
+            }
+          : field,
+      ])
+    );
+    return {
+      ...attributes,
+      coverFileId: attributes.coverFileId
+        ? fileIds.get(attributes.coverFileId)
+        : undefined,
+      fields,
+    };
+  }
+
+  private prepareNode(
+    id: string,
+    attributes: Item['attributes'] | FileAttributes,
+    tree: LocalNode[]
+  ): PreparedNode {
     try {
-      return this.workspace.nodes.prepareNode(duplicateId, attributes, tree);
+      return this.workspace.nodes.prepareNode(id, attributes, tree);
     } catch (error) {
-      debug(`Cannot create a copy of ${source.id}: ${error}`);
+      debug(`Cannot create the copy ${id}: ${error}`);
       throw new MutationError(
         MutationErrorCode.PageUpdateForbidden,
         'You do not have permission to create a page here.'
@@ -357,12 +667,30 @@ export class NodeDuplicateService {
     }
   }
 
-  private fileAttributes(file: FileCopy, parentId: string): FileAttributes {
+  /** The node as it will be, for checking what is to be created under it. */
+  private asLocalNode(node: PreparedNode): LocalNode {
+    return mapNode({
+      id: node.id,
+      type: node.attributes.type,
+      parent_id: 'parentId' in node.attributes ? node.attributes.parentId : '',
+      root_id: node.rootId,
+      attributes: JSON.stringify(node.attributes),
+      local_revision: '0',
+      server_revision: '0',
+      created_at: node.createdAt,
+      created_by: this.workspace.userId,
+      updated_at: null,
+      updated_by: null,
+      has_document: null,
+    });
+  }
+
+  private fileAttributes(file: FileCopy): FileAttributes {
     const { source } = file;
     return {
       type: 'file',
       subtype: source.subtype,
-      parentId,
+      parentId: file.parentId,
       index: source.index,
       name: source.name,
       originalName: source.originalName,
@@ -380,7 +708,9 @@ export class NodeDuplicateService {
    * whenever it can be reached. A body that cannot be confirmed is an error:
    * an empty or outdated copy would look like a whole one.
    */
-  private async readBody(source: SourceNode): Promise<RichTextContent | null> {
+  private async readBody(
+    source: SourceNode | ChildNode
+  ): Promise<RichTextContent | null> {
     const { database, account, workspaceId } = this.workspace;
     const state = await database
       .selectFrom('document_states')
@@ -461,21 +791,7 @@ export class NodeDuplicateService {
     );
   }
 
-  private prepareBody(
-    sourceId: string,
-    targetId: string,
-    source: RichTextContent,
-    fileIds: Map<string, string>,
-    missingFiles: Map<string, string>
-  ) {
-    const content = duplicateContent({
-      workspaceId: this.workspace.workspaceId,
-      sourceId,
-      targetId,
-      content: source,
-      fileIds,
-      missingFiles,
-    });
+  private bodyUpdate(content: RichTextContent): Uint8Array {
     const update = new YDoc().update(richTextContentSchema, content);
     if (!update) throw new Error('Invalid document state');
     if (update.byteLength > MAX_BODY_UPDATE_BYTES) {
@@ -484,14 +800,18 @@ export class NodeDuplicateService {
         'This page is too large to duplicate.'
       );
     }
-    return { content, update };
+    return update;
   }
 
   /**
-   * Finds the files to copy: those the body shows, and for a record also the
-   * ones it holds, because its cover and gallery picture come from there.
+   * Finds the files to copy: those the body shows, and for a folder or a
+   * record also the ones it holds. A record's cover and gallery picture come
+   * from there.
    */
-  private async readFiles(source: SourceNode, bodyFileIds: string[]) {
+  private async readFiles(
+    source: SourceNode | ChildNode,
+    bodyFileIds: string[]
+  ) {
     const { database, nodes, account } = this.workspace;
     const shown = [
       ...new Set(
@@ -528,7 +848,7 @@ export class NodeDuplicateService {
     // are made in that order.
     const sources = rows
       .map((row) => mapNode(row) as LocalFileNode)
-      .filter((file) => source.type === 'record' || wanted.has(file.id))
+      .filter((file) => source.type !== 'page' || wanted.has(file.id))
       .sort(
         (a, b) =>
           compareString(a.createdAt, b.createdAt) || compareString(a.id, b.id)
@@ -546,24 +866,34 @@ export class NodeDuplicateService {
   }
 
   private async copyFiles(
-    sources: LocalFileNode[],
-    fileIds: string[],
+    sources: { parentId: string; source: LocalFileNode }[],
     copies: FileCopy[],
-    missing: Map<string, string>
+    missing: Map<string, string>,
+    missingFiles: string[]
   ): Promise<void> {
+    const fileIds = orderedIds(IdType.File, sources.length);
+    const leaveOut = (source: LocalFileNode) => {
+      missing.set(source.id, source.name);
+      missingFiles.push(source.name);
+    };
     const { files, maxFileSize } = this.workspace;
     let next = 0;
     let failure: unknown;
     const work = async () => {
       while (next < sources.length && !failure) {
         const index = next++;
-        const source = sources[index]!;
+        const { source, parentId } = sources[index]!;
         if (maxFileSize && BigInt(source.size) > BigInt(maxFileSize)) {
-          missing.set(source.id, source.name);
+          leaveOut(source);
           continue;
         }
         // Listed before the bytes arrive, so a failure cleans it up as well.
-        const copy: FileCopy = { id: fileIds[index]!, source, size: 0 };
+        const copy: FileCopy = {
+          id: fileIds[index]!,
+          parentId,
+          source,
+          size: 0,
+        };
         copies.push(copy);
         try {
           const size = await files.copyContent(source, copy.id);
@@ -572,7 +902,7 @@ export class NodeDuplicateService {
             continue;
           }
           copies.splice(copies.indexOf(copy), 1);
-          missing.set(source.id, source.name);
+          leaveOut(source);
           await files.discardContent(copy.id, source.extension);
         } catch (error) {
           failure ??= error;
@@ -602,16 +932,19 @@ export class NodeDuplicateService {
 
   /** A database the body shows is not skipped: the copy shows it as well. */
   private async countSkippedChildren(
-    nodeId: string,
+    items: Item[],
     shownDatabases: string[]
   ): Promise<number> {
+    const copied = new Set(items.map((item) => item.source.id));
     const children = await this.workspace.database
       .selectFrom('nodes')
       .select('id')
-      .where('parent_id', '=', nodeId)
+      .where('parent_id', 'in', [...copied])
       .where('type', 'in', ['page', 'folder', 'database'])
       .execute();
     const shown = new Set(shownDatabases);
-    return children.filter((child) => !shown.has(child.id)).length;
+    return children.filter(
+      (child) => !shown.has(child.id) && !copied.has(child.id)
+    ).length;
   }
 }
