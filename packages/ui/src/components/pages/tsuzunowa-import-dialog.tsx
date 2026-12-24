@@ -13,6 +13,7 @@ import {
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
   applyTransfer,
+  ColumnsChangedError,
   type ImportFailure,
   type ImportResult,
 } from '@colanode/ui/lib/transfer/apply';
@@ -86,6 +87,8 @@ export const TsuzunowaImportDialog = ({
   const [people, setPeople] = useState<Map<string, string | null>>(new Map());
   const [addRows, setAddRows] = useState(true);
   const [addOptions, setAddOptions] = useState(false);
+  const [columns, setColumns] = useState<Map<string, string>>(new Map());
+  const [fields, setFields] = useState(database?.fields);
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [root, setRoot] = useState<string | null>(null);
@@ -94,6 +97,12 @@ export const TsuzunowaImportDialog = ({
   useEffect(() => () => running.current?.abort(), []);
   const busy = status !== null;
   const started = root !== null || result !== null;
+  // The preview follows the columns until the import starts. After that the
+  // import itself changes them, by adding options.
+  const latestFields = JSON.stringify(database?.fields);
+  useEffect(() => {
+    if (!running.current && !started) setFields(database?.fields);
+  }, [latestFields]);
 
   const holdsDatabase = opened?.archive.manifest.nodes[0]!.kind === 'database';
   const into = holdsDatabase && addRows ? database : undefined;
@@ -105,27 +114,40 @@ export const TsuzunowaImportDialog = ({
       people,
       existing: opened.existing,
       ...(into && {
-        into: { id: into.id, fields: into.fields, addOptions: addMissing },
+        into: {
+          id: into.id,
+          fields: fields ?? into.fields,
+          addOptions: addMissing,
+          columns,
+        },
       }),
     });
-  // By the id of the database and not its content: adding options changes it
-  // while the plan is being carried out.
   const plan = useMemo(
     () => makePlan(addOptions),
-    [opened, parentId, workspaceId, people, into?.id, addOptions]
+    [
+      opened,
+      parentId,
+      workspaceId,
+      people,
+      into?.id,
+      addOptions,
+      fields,
+      columns,
+    ]
   );
   const missingOptions = useMemo(
     () =>
       Object.values(makePlan(true)?.into?.options ?? {})
         .flat()
         .map((option) => option.name),
-    [opened, into?.id]
+    [opened, into?.id, fields, columns]
   );
   // Choosing a person changes no body, so these are worked out once a file.
   const bodyNotes = useMemo(
     () => (plan ? previewBodies(plan) : []),
     [opened, into?.id]
   );
+  const ambiguous = plan?.into?.ambiguous ?? [];
   const missingColumns = countMissingColumns(plan?.notes ?? []);
   const notes = useMemo(
     () => summarizeNotes([...(plan?.notes ?? []), ...bodyNotes]),
@@ -134,6 +156,7 @@ export const TsuzunowaImportDialog = ({
 
   const open = async (file: File | undefined) => {
     setOpened(null);
+    setColumns(new Map());
     setError(null);
     if (!file) return;
     setStatus('Checking the file…');
@@ -184,6 +207,7 @@ export const TsuzunowaImportDialog = ({
         })
       );
     } catch (cause) {
+      if (cause instanceof ColumnsChangedError) setFields(cause.fields);
       setError(cause instanceof Error ? cause.message : 'Import failed.');
     } finally {
       running.current = null;
@@ -292,6 +316,65 @@ export const TsuzunowaImportDialog = ({
                     </ul>
                   </div>
                 )}
+                {ambiguous.length > 0 && (
+                  <fieldset className="space-y-1">
+                    <legend className="font-medium">
+                      Columns whose name is there more than once (
+                      {ambiguous.length})
+                    </legend>
+                    <p className="text-muted-foreground">
+                      Choose where each one goes. Columns are counted after the
+                      name, in the order of the database. If you cannot tell
+                      them apart, rename one in the database first.
+                    </p>
+                    <div className="max-h-48 space-y-1 overflow-auto">
+                      {ambiguous.map((column) => (
+                        <label
+                          key={column.id}
+                          className="flex items-center justify-between gap-2"
+                        >
+                          <span className="min-w-0">
+                            {column.name} (column {column.position} of the file)
+                            <span className="block truncate text-muted-foreground">
+                              {column.rows.toLocaleString('en')}{' '}
+                              {column.rows === 1 ? 'value' : 'values'}
+                              {column.example &&
+                                `, such as “${column.example}”`}
+                            </span>
+                          </span>
+                          <select
+                            className="h-8 w-1/2 shrink-0 rounded border bg-background px-2"
+                            aria-label={`Column for ${column.name}, column ${column.position} of the file`}
+                            disabled={busy}
+                            value={column.chosen ?? ''}
+                            onChange={(event) => {
+                              const next = new Map(columns);
+                              if (event.target.value)
+                                next.set(column.id, event.target.value);
+                              else next.delete(column.id);
+                              setColumns(next);
+                            }}
+                          >
+                            <option value="">Leave out</option>
+                            {column.candidates.map((candidate) => (
+                              <option
+                                key={candidate.id}
+                                value={candidate.id}
+                                disabled={ambiguous.some(
+                                  (other) =>
+                                    other !== column &&
+                                    other.chosen === candidate.id
+                                )}
+                              >
+                                {candidate.name} (column {candidate.position})
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                      ))}
+                    </div>
+                  </fieldset>
+                )}
                 {missingOptions.length > 0 &&
                   (into.locked ? (
                     <p className="text-muted-foreground">
@@ -396,6 +479,7 @@ export const TsuzunowaImportDialog = ({
               {result.notTried > 0 &&
                 ` Stopped before ${result.notTried.toLocaleString('en')} pages and rows.`}
             </p>
+            {result.stopped && <p role="alert">{result.stopped}</p>}
             {result.failures.length > 0 && (
               <div role="alert" className="space-y-1">
                 <p className="font-medium">

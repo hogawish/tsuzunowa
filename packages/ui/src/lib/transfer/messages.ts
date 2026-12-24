@@ -38,6 +38,10 @@ const messages: Record<ImportNoteCode, string> = {
     'Relation columns to a database that is not in the file have no database to choose from.',
   'column-not-here':
     'Values are left out when the database has no column with the same name and type.',
+  'column-ambiguous':
+    'Values are left out when more than one column has the name, unless one was chosen.',
+  'option-ambiguous':
+    'Options are left out when more than one option of the column has the name.',
   'option-not-here':
     'Options the database does not have are left out of the rows.',
   'person-left-out':

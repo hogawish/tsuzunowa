@@ -40,7 +40,9 @@ export type ImportNoteCode =
   | 'relation-without-database'
   | 'filter-changed'
   | 'column-not-here'
+  | 'column-ambiguous'
   | 'option-not-here'
+  | 'option-ambiguous'
   | 'person-left-out'
   | 'record-left-out';
 
@@ -80,7 +82,29 @@ export type TransferPlan = {
     databaseId: string;
     /** Options to add first, by the id of their column. */
     options: Record<string, SelectOptionAttributes[]>;
+    /** The columns as they were when this was planned. */
+    fields: Record<string, FieldAttributes>;
+    /** Columns of the file whose name does not say which one is meant. */
+    ambiguous: AmbiguousColumn[];
+    /** Whether the columns still take the rows as they were planned. */
+    differs: (
+      fields: Record<string, FieldAttributes>,
+      since: 'preview' | 'start'
+    ) => boolean;
   };
+};
+
+export type AmbiguousColumn = {
+  id: string;
+  name: string;
+  /** Where it stands among the columns of the file, from 1. */
+  position: number;
+  candidates: { id: string; name: string; position: number }[];
+  chosen: string | null;
+  /** How many rows have a value in it. */
+  rows: number;
+  /** One of its values, to tell it from its namesake. */
+  example?: string;
 };
 
 export type IntoDatabase = {
@@ -88,6 +112,8 @@ export type IntoDatabase = {
   fields: Record<string, FieldAttributes>;
   /** Whether options its columns do not have may be added to them. */
   addOptions: boolean;
+  /** The column to fill, for each one of the file that could be several. */
+  columns?: ReadonlyMap<string, string>;
 };
 
 export type PlanOptions = {
@@ -198,63 +224,165 @@ const optionsOf = (field: FieldAttributes) =>
 const sameName = (a: string, b: string) => a.trim() === b.trim();
 
 /**
- * Fits the columns of the file to those of a database that is already there:
- * the same name and type, and for a relation the same database behind it.
+ * Pairs what is called the same on both sides. A name that more than one has
+ * on either side says nothing about which is meant, so those stay open. What
+ * has the same id is the same thing, whatever else shares its name.
  */
+const pairByName = <T extends { id: string; name: string }>(
+  sources: readonly T[],
+  targets: readonly T[],
+  comparable: (source: T, target: T) => boolean = () => true
+) => {
+  const pairs = new Map<string, string>();
+  const open = new Map<string, T[]>();
+  const fits = (source: T, target: T) =>
+    sameName(source.name, target.name) && comparable(source, target);
+  for (const source of sources) {
+    const candidates = targets.filter((target) => fits(source, target));
+    if (candidates.length === 0) continue;
+    const same = candidates.find((target) => target.id === source.id);
+    const rivals = sources.filter((other) => fits(other, candidates[0]!));
+    if (same) pairs.set(source.id, same.id);
+    else if (candidates.length === 1 && rivals.length === 1)
+      pairs.set(source.id, candidates[0]!.id);
+    else open.set(source.id, candidates);
+  }
+  return { pairs, open };
+};
+
+type ColumnMatch = {
+  columns: Map<string, string>;
+  /** Columns that could be more than one, with those they could be. */
+  openColumns: Map<string, FieldAttributes[]>;
+  options: Map<string, string>;
+  openOptions: Set<string>;
+  /** Options with a name the column does not have, by the id of the column. */
+  missingOptions: Map<string, SelectOptionAttributes[]>;
+};
+
+/**
+ * Finds the column of a database for each one in the file: the same name and
+ * type, and for a relation the same database behind it.
+ */
+const matchColumns = (
+  database: TransferDatabase,
+  fields: Record<string, FieldAttributes>,
+  choices: ReadonlyMap<string, string> | undefined,
+  node: DatabaseMap['node']
+): ColumnMatch => {
+  const targets = Object.values(fields).sort((a, b) =>
+    compareString(a.index, b.index)
+  );
+  const { pairs: columns, open: openColumns } = pairByName(
+    database.fields,
+    targets,
+    (field, target) =>
+      target.type === field.type &&
+      (field.type !== 'relation' ||
+        target.type !== 'relation' ||
+        (!!field.databaseId && node(field.databaseId) === target.databaseId))
+  );
+  const taken = new Set(columns.values());
+  for (const field of database.fields) {
+    const choice = choices?.get(field.id);
+    if (
+      !choice ||
+      taken.has(choice) ||
+      !openColumns.get(field.id)?.some((target) => target.id === choice)
+    )
+      continue;
+    columns.set(field.id, choice);
+    taken.add(choice);
+  }
+
+  const options = new Map<string, string>();
+  const openOptions = new Set<string>();
+  const missingOptions = new Map<string, SelectOptionAttributes[]>();
+  for (const field of database.fields) {
+    const targetId = columns.get(field.id);
+    if (!targetId) continue;
+    const source = optionsOf(field);
+    const { pairs, open } = pairByName(source, optionsOf(fields[targetId]!));
+    pairs.forEach((to, from) => options.set(from, to));
+    open.forEach((_, id) => openOptions.add(id));
+    for (const option of source) {
+      if (pairs.has(option.id) || open.has(option.id)) continue;
+      if (source.some((o) => o !== option && sameName(o.name, option.name)))
+        openOptions.add(option.id);
+      else
+        missingOptions.set(targetId, [
+          ...(missingOptions.get(targetId) ?? []),
+          option,
+        ]);
+    }
+  }
+  return { columns, openColumns, options, openOptions, missingOptions };
+};
+
+const sameEntries = (
+  planned: ReadonlyMap<string, string>,
+  now: ReadonlyMap<string, string>
+) => [...planned].every(([from, to]) => now.get(from) === to);
+
 const fitDatabase = (
   database: TransferDatabase,
   into: IntoDatabase,
-  resolve: Pick<DatabaseMap, 'node' | 'person'>
+  resolve: Pick<DatabaseMap, 'node' | 'person'>,
+  /** Options the rows turn out to use, known once those are planned. */
+  usedLater: ReadonlySet<string>
 ) => {
-  const fieldIds = new Map<string, string>();
-  const optionIds = new Map<string, string>();
+  const match = matchColumns(database, into.fields, into.columns, resolve.node);
+  const optionIds = new Map(match.options);
   const added: Record<string, SelectOptionAttributes[]> = {};
-  const targets = Object.values(into.fields).sort((a, b) =>
-    compareString(a.index, b.index)
-  );
-  const taken = new Set<string>();
-  for (const field of database.fields) {
-    const target = targets.find(
-      (other) =>
-        !taken.has(other.id) &&
-        other.type === field.type &&
-        sameName(other.name, field.name) &&
-        (field.type !== 'relation' ||
-          other.type !== 'relation' ||
-          (!!field.databaseId &&
-            resolve.node(field.databaseId) === other.databaseId))
-    );
-    if (!target) continue;
-    taken.add(target.id);
-    fieldIds.set(field.id, target.id);
+  if (into.addOptions)
+    for (const [columnId, options] of match.missingOptions)
+      added[columnId] = options.map((option) => {
+        const id = generateId(IdType.SelectOption);
+        optionIds.set(option.id, id);
+        return { ...option, id };
+      });
 
-    const options = optionsOf(target);
-    for (const option of optionsOf(field)) {
-      const known = options.find((other) => sameName(other.name, option.name));
-      if (known) optionIds.set(option.id, known.id);
-      else if (into.addOptions) {
-        const created = {
-          ...option,
-          id: generateId(IdType.SelectOption),
-          index: generateFractionalIndex(options.at(-1)?.index ?? null, null),
-        };
-        options.push(created);
-        optionIds.set(option.id, created.id);
-        (added[target.id] ??= []).push(created);
-      }
-    }
-  }
   const planned: PlannedDatabase = {
     fields: into.fields,
     map: {
       fields: new Map(database.fields.map((field) => [field.id, field])),
-      field: (id) => fieldIds.get(id) ?? null,
+      field: (id) => match.columns.get(id) ?? null,
       option: (id) => optionIds.get(id) ?? null,
       ...resolve,
     },
     companion: null,
   };
-  return { planned, added };
+  return {
+    planned,
+    added,
+    match,
+    differs: (
+      fields: Record<string, FieldAttributes>,
+      since: 'preview' | 'start'
+    ) => {
+      const now = matchColumns(database, fields, into.columns, resolve.node);
+      if (since === 'preview')
+        return !(
+          sameEntries(match.columns, now.columns) &&
+          sameEntries(now.columns, match.columns) &&
+          sameEntries(match.options, now.options) &&
+          sameEntries(now.options, match.options) &&
+          [...now.openColumns.keys()].join() ===
+            [...match.openColumns.keys()].join() &&
+          [...now.openOptions].join() === [...match.openOptions].join()
+        );
+      // From here on it only matters that what is written still fits.
+      const used = new Map(
+        [...optionIds].filter(
+          ([from, to]) => match.options.has(from) || usedLater.has(to)
+        )
+      );
+      return !(
+        sameEntries(match.columns, now.columns) &&
+        sameEntries(used, now.options)
+      );
+    },
+  };
 };
 
 /** Gives everything its new id and rewrites what refers to it. */
@@ -324,16 +452,15 @@ export const planTransfer = (
     }));
 
   const databases = new Map<string, PlannedDatabase>();
-  let addedOptions: Record<string, SelectOptionAttributes[]> = {};
+  const usedOptions = new Set<string>();
+  let fit: ReturnType<typeof fitDatabase> | null = null;
   for (const item of manifest.nodes) {
     if (item.kind !== 'database') continue;
     if (into && isInto(item.id)) {
-      const { planned, added } = fitDatabase(item, into, { node, person });
-      databases.set(item.id, planned);
-      addedOptions = added;
+      fit = fitDatabase(item, into, { node, person }, usedOptions);
+      databases.set(item.id, fit.planned);
     } else databases.set(item.id, planDatabase(item, { node, person }));
   }
-  const usedOptions = new Set<string>();
 
   const planValues = (
     record: Extract<TransferNode, { kind: 'record' }>
@@ -349,7 +476,9 @@ export const planTransfer = (
       const target = database.map.field(id);
       if (!target) {
         notes.push({
-          code: 'column-not-here',
+          code: fit?.match.openColumns.has(id)
+            ? 'column-ambiguous'
+            : 'column-not-here',
           item: record.name,
           detail: field.name,
         });
@@ -371,23 +500,31 @@ export const planTransfer = (
           .join(', ');
       if (!database.companion) {
         const options = optionsOf(field);
-        const isOption = options.length > 0;
-        notes.push({
-          code: isOption
-            ? 'option-not-here'
-            : isPerson
-              ? 'person-left-out'
-              : 'record-left-out',
-          item: record.name,
-          detail: `${field.name}: ${
-            isOption
-              ? mapped.lost
-                  .map((id) => options.find((o) => o.id === id)?.name ?? id)
-                  .join(', ')
-              : lostNames()
-          }`,
-          count: mapped.lost.length,
-        });
+        if (options.length === 0) {
+          notes.push({
+            code: isPerson ? 'person-left-out' : 'record-left-out',
+            item: record.name,
+            detail: `${field.name}: ${lostNames()}`,
+            count: mapped.lost.length,
+          });
+          continue;
+        }
+        for (const code of ['option-not-here', 'option-ambiguous'] as const) {
+          const lost = mapped.lost.filter(
+            (id) =>
+              !!fit?.match.openOptions.has(id) === (code === 'option-ambiguous')
+          );
+          if (lost.length === 0) continue;
+          const optionNames = lost.map(
+            (id) => options.find((option) => option.id === id)?.name ?? id
+          );
+          notes.push({
+            code,
+            item: record.name,
+            detail: `${field.name}: ${optionNames.join(', ')}`,
+            count: lost.length,
+          });
+        }
         continue;
       }
       if (!isPerson && field.type !== 'relation') {
@@ -545,7 +682,8 @@ export const planTransfer = (
     }
   });
 
-  if (!into) return { items, notes };
+  if (!into || !fit) return { items, notes };
+  const { added, match, differs } = fit;
   return {
     items,
     notes,
@@ -553,13 +691,55 @@ export const planTransfer = (
       databaseId: into.id,
       // An option no row uses is of no use to the database it would join.
       options: Object.fromEntries(
-        Object.entries(addedOptions).flatMap(([id, added]) => {
-          const used = added.filter((option) => usedOptions.has(option.id));
+        Object.entries(added).flatMap(([id, options]) => {
+          const used = options.filter((option) => usedOptions.has(option.id));
           return used.length > 0 ? [[id, used]] : [];
         })
       ),
+      fields: into.fields,
+      ambiguous: describeOpen(manifest, into.fields, match),
+      differs,
     },
   };
+};
+
+const describeOpen = (
+  { nodes: [database, ...nodes] }: TransferManifest,
+  fields: Record<string, FieldAttributes>,
+  match: ColumnMatch
+): AmbiguousColumn[] => {
+  if (database?.kind !== 'database') return [];
+  const inOrder = (columns: FieldAttributes[]) =>
+    [...columns].sort((a, b) => compareString(a.index, b.index));
+  const theirs = inOrder(database.fields);
+  const mine = inOrder(Object.values(fields));
+  return theirs.flatMap((field, position) => {
+    const candidates = match.openColumns.get(field.id);
+    if (!candidates) return [];
+    const values = nodes.flatMap((node) =>
+      node.kind === 'record' && node.parentId === database.id
+        ? (node.values[field.id] ?? [])
+        : []
+    );
+    const example = values.find(({ type }) =>
+      ['text', 'number'].includes(type)
+    )?.value;
+    return [
+      {
+        id: field.id,
+        name: field.name,
+        position: position + 1,
+        candidates: candidates.map((target) => ({
+          id: target.id,
+          name: target.name,
+          position: mine.indexOf(target) + 1,
+        })),
+        chosen: match.columns.get(field.id) ?? null,
+        rows: values.length,
+        ...(example !== undefined && { example: String(example).slice(0, 40) }),
+      },
+    ];
+  });
 };
 
 const isKnownAvatar = (avatar: string | null | undefined) =>

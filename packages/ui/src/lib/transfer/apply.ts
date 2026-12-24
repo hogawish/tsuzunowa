@@ -2,7 +2,7 @@ import {
   getIdType,
   IdType,
   richTextContentSchema,
-  type DatabaseAttributes,
+  type FieldAttributes,
   type NodeAttributes,
 } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
@@ -27,52 +27,53 @@ export type ImportResult = {
   notes: ImportNote[];
   /** Pages and rows not tried, because somebody stopped the import. */
   notTried: number;
+  /** Why it stopped by itself, when the rest could no longer be written. */
+  stopped?: string;
 };
 
 const reasonOf = (cause: unknown) =>
   cause instanceof Error && cause.message ? cause.message : 'Unknown reason.';
 
-const addMissingOptions = async (
-  userId: string,
-  { databaseId, options }: NonNullable<TransferPlan['into']>
-) => {
-  if (Object.keys(options).length === 0) return;
-  // Read again, so that what changed since the preview is kept.
+/** The columns are not the ones the preview was made for. */
+export class ColumnsChangedError extends Error {
+  constructor(public readonly fields: Record<string, FieldAttributes>) {
+    super(
+      'The columns of the database changed after the preview. Nothing was written. Check the preview again, then start.'
+    );
+  }
+}
+
+const readColumns = async (userId: string, databaseId: string) => {
   const [node] = await findLocalNodes(userId, [databaseId]);
   if (node?.type !== 'database')
     throw new Error('The database is not available any more.');
-  const attributes: DatabaseAttributes = {
-    type: 'database',
-    parentId: node.parentId,
-    name: node.name,
-    avatar: node.avatar,
-    nameField: node.nameField,
-    locked: node.locked,
-    publicationId: node.publicationId,
-    metadata: node.metadata,
-    fields: { ...node.fields },
-  };
-  for (const [id, added] of Object.entries(options)) {
-    const field = attributes.fields[id];
-    if (field?.type !== 'select' && field?.type !== 'multi_select')
-      throw new Error('A column changed meanwhile. Choose the file again.');
-    attributes.fields[id] = {
-      ...field,
-      options: {
-        ...field.options,
-        ...Object.fromEntries(added.map((option) => [option.id, option])),
-      },
-    };
-  }
-  const updated = await window.colanode.executeMutation({
-    type: 'node.update',
+  return node.fields;
+};
+
+const prepareDatabase = async (
+  userId: string,
+  { databaseId, options, fields, differs }: NonNullable<TransferPlan['into']>
+) => {
+  const now = await readColumns(userId, databaseId);
+  if (differs(now, 'preview')) throw new ColumnsChangedError(now);
+  const columns = Object.entries(options).map(([id, added]) => ({
+    id,
+    name: now[id]!.name,
+    type: fields[id]!.type,
+    options: added,
+  }));
+  if (columns.length === 0) return;
+  const added = await window.colanode.executeMutation({
+    type: 'database.options.add',
     userId,
-    nodeId: databaseId,
-    attributes,
+    databaseId,
+    columns,
   });
-  if (!updated.success) throw new Error(updated.error.message);
-  if (!updated.output.success)
-    throw new Error('The options could not be added to the database.');
+  if (added.success) return;
+  // It may have been refused because a column changed in that very moment.
+  const latest = await readColumns(userId, databaseId);
+  if (differs(latest, 'preview')) throw new ColumnsChangedError(latest);
+  throw new Error(added.error.message);
 };
 
 /**
@@ -101,7 +102,7 @@ export const applyTransfer = async (
   const total = plan.items.length;
   if (plan.into) {
     // Rows name these options, so nothing is written unless they are there.
-    await addMissingOptions(userId, plan.into);
+    await prepareDatabase(userId, plan.into);
     result.rootId = plan.into.databaseId;
     options.onRoot?.(result.rootId);
   }
@@ -190,6 +191,19 @@ export const applyTransfer = async (
     if (options.signal?.aborted) {
       result.notTried = total - position;
       break;
+    }
+    // An import can take minutes, and others go on working meanwhile.
+    if (plan.into && item.parentId === plan.into.databaseId) {
+      const now = await readColumns(userId, plan.into.databaseId).catch(
+        () => null
+      );
+      if (!now || plan.into.differs(now, 'start')) {
+        result.stopped = now
+          ? 'The columns of the database changed during the import, so it stopped there.'
+          : 'The database is not available any more, so the import stopped there.';
+        result.notTried = total - position;
+        break;
+      }
     }
     const { name, kind } = item.source;
     const fail = (

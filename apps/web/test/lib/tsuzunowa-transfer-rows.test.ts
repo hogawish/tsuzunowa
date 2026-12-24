@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { describe, expect, it } from 'vitest';
 
 import { mapContentsToBlocks } from '@colanode/client/lib';
@@ -146,7 +147,14 @@ const buildSource = () => {
 const importRows = async (
   target: TransferWorkspace,
   bytes: Uint8Array,
-  into?: { id: string; addOptions?: boolean }
+  into?: {
+    id: string;
+    addOptions?: boolean;
+    /** The column to use, by the id of the one in the file. */
+    columns?: Map<string, string>;
+    /** What happens between looking at the preview and starting. */
+    meanwhile?: () => void;
+  }
 ) => {
   target.connect();
   const archive = readTransfer(bytes);
@@ -162,9 +170,11 @@ const importRows = async (
         id: into.id,
         fields: (target.nodes.get(into.id) as DatabaseAttributes).fields,
         addOptions: into.addOptions ?? false,
+        columns: into.columns,
       },
     }),
   });
+  into?.meanwhile?.();
   const result = await applyTransfer(archive, plan, {
     userId: 'me',
     accountId: 'account',
@@ -327,7 +337,7 @@ describe('adding rows to a database that is there', () => {
     const { bytes } = await source.export(database, false, [three]);
     const { target, database: mine } = buildTarget();
     target.refuse = (input) =>
-      input.type === 'node.update' ? 'Not allowed.' : undefined;
+      input.type === 'database.options.add' ? 'Not allowed.' : undefined;
     const count = target.nodes.size;
     await expect(
       importRows(target, bytes, { id: mine, addOptions: true })
@@ -360,5 +370,312 @@ describe('adding rows to a database that is there', () => {
     await expect(importRows(target, bytes, { id: database })).rejects.toThrow(
       'holds a page'
     );
+  });
+});
+
+describe('names that more than one column or option has', () => {
+  type Values = Record<string, string | string[]>;
+  const build = (
+    workspace: TransferWorkspace,
+    fields: FieldAttributes[],
+    rows: Values[] = []
+  ) => {
+    const database = workspace.create(IdType.Database, {
+      type: 'database',
+      parentId: 'space',
+      name: 'Shots',
+      fields: byId(fields),
+    });
+    rows.forEach((values, position) =>
+      workspace.create(IdType.Record, {
+        type: 'record',
+        parentId: database,
+        databaseId: database,
+        name: `row ${position}`,
+        fields: Object.fromEntries(
+          Object.entries(values).map(([id, value]) => [
+            id,
+            Array.isArray(value)
+              ? { type: 'string_array', value }
+              : {
+                  type: id in byText ? 'text' : 'string',
+                  value,
+                },
+          ])
+        ) as RecordAttributes['fields'],
+      })
+    );
+    return database;
+  };
+  const byText: Record<string, true> = {};
+  const textColumn = (name: string, index: string) => {
+    const made = column(name, 'text', index);
+    byText[made.id] = true;
+    return made;
+  };
+  const start = async (
+    fields: FieldAttributes[],
+    rows: Values[],
+    mine: FieldAttributes[]
+  ) => {
+    const source = new TransferWorkspace('old', 'https://old.test');
+    const { bytes } = await source.export(build(source, fields, rows));
+    const target = new TransferWorkspace('new', 'https://new.test');
+    const database = build(target, mine);
+    const valuesOf = (name = 'row 0') => row(target, database, name).fields;
+    const stored = () => target.nodes.get(database) as DatabaseAttributes;
+    const change = (alter: (fields: Record<string, any>) => void) => {
+      const next = structuredClone(stored());
+      alter(next.fields);
+      target.nodes.set(database, next);
+    };
+    return { bytes, target, database, valuesOf, stored, change };
+  };
+  const codes = (plan: { notes: { code: string; detail?: string }[] }) =>
+    plan.notes.map(({ code, detail }) => `${code} ${detail}`);
+
+  it('leaves a value out when two columns here could take it', async () => {
+    const memo = textColumn('Memo', 'a0');
+    const mine = [textColumn('Memo', 'a0'), textColumn('Memo ', 'a1')];
+    const made = await start([memo], [{ [memo.id]: 'Hello' }], mine);
+    const { plan } = await importRows(made.target, made.bytes, {
+      id: made.database,
+    });
+    expect(made.valuesOf()).toEqual({});
+    expect(codes(plan)).toEqual(['column-ambiguous Memo']);
+    expect(plan.into!.ambiguous).toEqual([
+      expect.objectContaining({
+        id: memo.id,
+        name: 'Memo',
+        candidates: mine.map(({ id }) => expect.objectContaining({ id })),
+        chosen: null,
+      }),
+    ]);
+  });
+
+  it('fills the column that was chosen', async () => {
+    const memo = textColumn('Memo', 'a0');
+    const mine = [textColumn('Memo', 'a0'), textColumn('Memo', 'a1')];
+    const made = await start([memo], [{ [memo.id]: 'Hello' }], mine);
+    const { plan } = await importRows(made.target, made.bytes, {
+      id: made.database,
+      columns: new Map([[memo.id, mine[1]!.id]]),
+    });
+    expect(made.valuesOf()).toEqual({
+      [mine[1]!.id]: { type: 'text', value: 'Hello' },
+    });
+    expect(plan.notes).toEqual([]);
+  });
+
+  it('takes no choice of a column with another name or type', async () => {
+    const memo = textColumn('Memo', 'a0');
+    const other = textColumn('Other', 'a2');
+    const mine = [textColumn('Memo', 'a0'), textColumn('Memo', 'a1'), other];
+    const made = await start([memo], [{ [memo.id]: 'Hello' }], mine);
+    await importRows(made.target, made.bytes, {
+      id: made.database,
+      columns: new Map([[memo.id, other.id]]),
+    });
+    expect(made.valuesOf()).toEqual({});
+  });
+
+  it('leaves values out when two columns of the file have the name', async () => {
+    const file = [textColumn('Memo', 'a0'), textColumn('Memo', 'a1')];
+    const [first, second] = file as [FieldAttributes, FieldAttributes];
+    const mine = textColumn('Memo', 'a0');
+    const rows = [{ [first.id]: 'One', [second.id]: 'Two' }];
+    const made = await start(file, rows, [mine]);
+    const { plan } = await importRows(made.target, made.bytes, {
+      id: made.database,
+    });
+    expect(made.valuesOf()).toEqual({});
+    expect(codes(plan)).toEqual([
+      'column-ambiguous Memo',
+      'column-ambiguous Memo',
+    ]);
+
+    // One column takes one of them, also when both are sent there.
+    const both = await start(file, rows, [mine]);
+    await importRows(both.target, both.bytes, {
+      id: both.database,
+      columns: new Map([
+        [second.id, mine.id],
+        [first.id, mine.id],
+      ]),
+    });
+    expect(both.valuesOf()).toEqual({
+      [mine.id]: { type: 'text', value: 'One' },
+    });
+  });
+
+  it('knows its own columns and options by id, whatever they are called', async () => {
+    const source = new TransferWorkspace('old', 'https://old.test');
+    const memos = [textColumn('Memo', 'a0'), textColumn('Memo', 'a1')];
+    const stage = column('Stage', 'select', 'a2', ['Ready', 'Ready']);
+    const chosen = Object.keys(('options' in stage && stage.options) || {})[1]!;
+    const database = build(
+      source,
+      [...memos, stage],
+      [{ [memos[1]!.id]: 'Second', [stage.id]: chosen }]
+    );
+    const { bytes } = await source.export(database);
+    const before = source.children(database, 'record')[0]!;
+    const { plan } = await importRows(source, bytes, { id: database });
+    expect(plan.notes).toEqual([]);
+    const copy = source
+      .children(database, 'record')
+      .find(({ id }) => id !== before.id)!;
+    expect((copy.attributes as RecordAttributes).fields).toEqual(
+      (before.attributes as RecordAttributes).fields
+    );
+  });
+
+  it('leaves out an option that two options here could be', async () => {
+    const stage = column('Stage', 'multi_select', 'a0', ['Ready', 'Done']);
+    const mine = column('Stage', 'multi_select', 'a0', [
+      'Ready',
+      'Ready',
+      'Done',
+    ]);
+    const made = await start(
+      [stage],
+      [{ [stage.id]: [option(stage, 'Ready')!, option(stage, 'Done')!] }],
+      [mine]
+    );
+    const { plan } = await importRows(made.target, made.bytes, {
+      id: made.database,
+      addOptions: true,
+    });
+    expect(made.valuesOf()[mine.id]?.value).toEqual([option(mine, 'Done')]);
+    expect(codes(plan)).toEqual(['option-ambiguous Stage: Ready']);
+    expect(plan.into!.options).toEqual({});
+  });
+
+  it('neither fills nor adds an option the file has twice', async () => {
+    const stage = column('Stage', 'select', 'a0', ['New', 'New']);
+    const [first] = Object.keys(('options' in stage && stage.options) || {});
+    const mine = column('Stage', 'select', 'a0', ['Done']);
+    const made = await start([stage], [{ [stage.id]: first! }], [mine]);
+    const { plan } = await importRows(made.target, made.bytes, {
+      id: made.database,
+      addOptions: true,
+    });
+    expect(made.valuesOf()).toEqual({});
+    expect(codes(plan)).toEqual(['option-ambiguous Stage: New']);
+    expect(plan.into!.options).toEqual({});
+  });
+
+  describe('when the columns change after the preview', () => {
+    const memo = textColumn('Memo', 'a0');
+    const stage = column('Stage', 'select', 'a1', ['Ready', 'Waiting']);
+    const rows = [0, 1, 2].map((number) => ({
+      [memo.id]: `text ${number}`,
+      [stage.id]: option(stage, 'Waiting')!,
+    }));
+    const myMemo = textColumn('Memo', 'a0');
+    const myStage = column('Stage', 'select', 'a1', ['Ready']);
+    const begin = () => start([memo, stage], rows, [myMemo, myStage]);
+
+    it.each<[string, (fields: Record<string, any>) => void]>([
+      ['renamed', (fields) => (fields[myMemo.id].name = 'Remarks')],
+      ['of another type', (fields) => (fields[myMemo.id].type = 'url')],
+      ['deleted', (fields) => delete fields[myMemo.id]],
+      [
+        'no longer the only one',
+        (fields) => {
+          const twin = textColumn('Memo', 'a5');
+          fields[twin.id] = twin;
+        },
+      ],
+      [
+        'given the option meanwhile',
+        (fields) => {
+          fields[myStage.id].options.w = {
+            id: 'w',
+            name: 'Waiting',
+            color: 'red',
+            index: 'a9',
+          };
+        },
+      ],
+    ])('writes nothing: a column is %s', async (_, alter) => {
+      const made = await begin();
+      await expect(
+        importRows(made.target, made.bytes, {
+          id: made.database,
+          addOptions: true,
+          meanwhile: () => made.change(alter),
+        })
+      ).rejects.toThrow(/columns.*changed/i);
+      expect(made.target.children(made.database)).toEqual([]);
+      const { options } = made.stored().fields[myStage.id] as any;
+      expect(options).not.toHaveProperty(option(stage, 'Waiting')!);
+    });
+
+    it('goes on when something else about the database changed', async () => {
+      const made = await begin();
+      const { result } = await importRows(made.target, made.bytes, {
+        id: made.database,
+        addOptions: true,
+        meanwhile: () =>
+          made.change((fields) => {
+            const extra = textColumn('Extra', 'a7');
+            fields[extra.id] = extra;
+            fields[myMemo.id].index = 'a8';
+          }),
+      });
+      expect(result.created.rows).toBe(3);
+      expect(made.valuesOf()[myMemo.id]?.value).toBe('text 0');
+      expect(made.stored().fields[myMemo.id]!.index).toBe('a8');
+    });
+
+    it('adds options without undoing what someone else changes just then', async () => {
+      const made = await begin();
+      // Already stored, but not yet read when the options are sent.
+      made.target.refuse = (input) => {
+        if (
+          input.type === 'node.update' ||
+          input.type === 'database.options.add'
+        )
+          made.change((fields) => {
+            fields[myMemo.id].index = 'aZ';
+            fields[myStage.id].options.d = {
+              id: 'd',
+              name: 'Done',
+              color: 'blue',
+              index: 'a5',
+            };
+          });
+        return undefined;
+      };
+      await importRows(made.target, made.bytes, {
+        id: made.database,
+        addOptions: true,
+      });
+      const { fields } = made.stored();
+      expect(fields[myMemo.id]!.index).toBe('aZ');
+      const names = Object.values((fields[myStage.id] as any).options)
+        .sort((a: any, b: any) => (a.index < b.index ? -1 : 1))
+        .map((item: any) => item.name);
+      expect(names).toEqual(['Ready', 'Done', 'Waiting']);
+    });
+
+    it('stops before the next row, and says how far it came', async () => {
+      const made = await begin();
+      let created = 0;
+      made.target.refuse = (input) => {
+        if (input.type === 'node.create' && ++created === 2)
+          queueMicrotask(() =>
+            made.change((fields) => (fields[myMemo.id].name = 'Remarks'))
+          );
+        return undefined;
+      };
+      const { result } = await importRows(made.target, made.bytes, {
+        id: made.database,
+      });
+      expect(result.created.rows).toBe(2);
+      expect(result.notTried).toBe(1);
+      expect(result.stopped).toMatch(/columns.*changed/i);
+    });
   });
 });

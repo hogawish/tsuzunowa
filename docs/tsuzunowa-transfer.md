@@ -112,17 +112,31 @@ When the rows go into an existing database, that database decides:
 - A column takes a value when it has the same name, ignoring spaces around it,
   and the same type. A relation also has to lead into the same database.
   Nothing is converted or guessed.
+- A name that several columns have, here or in the file, does not say which one
+  is meant. Such a column is shown with its values and the columns it could go
+  to, and is left out unless the person picks one. A column that has the same
+  id is the same column and needs no question.
 - Columns without a match are listed before the import, each with the number of
   values left out.
 - An option is matched by its name. Options the database does not have are left
   out of the rows, unless the person ticks the box that names and adds them.
   Only options the imported rows use are added. A locked database gets none.
+  An option whose name is there twice, on either side, is left out and listed,
+  and never added.
 - People and rows that are not there are left out and listed, instead of going
   to a new text column.
 - Its columns, views and existing rows are not changed. The views of the file
   are not used.
 
-Missing options are added first. If that fails, no row is written.
+The columns are matched again right before anything is written. If the result
+is not the one in the preview, nothing is written and the preview shows the new
+state. The same check runs before every row: when a column that is being filled
+was renamed, deleted or changed its type, the import stops there and says how
+many rows are left. This sees what has reached this device.
+
+Missing options are added first, to the columns as they are stored at that
+moment (`database.options.add`), so nothing else about the database is sent
+back. If that fails, no row is written.
 
 Importing the same file twice adds the rows twice.
 
