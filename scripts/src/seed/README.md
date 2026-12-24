@@ -43,6 +43,26 @@ This directory contains a script that automatically creates a set of **dummy dat
    ```
    This command reads `accounts.json`, creates each account, sets up the workspace, and populates it with sample data. Once complete, you’ll have a fully seeded development instance of **Colanode** to explore.
 
+## A sample company
+
+The seed above is random text, which is good for load and bad for showing the
+app to somebody. This one fills a workspace with a small made-up CG studio
+instead: two top pages, and the databases, notes, meetings and tasks behind
+them, all linked to each other.
+
+```bash
+npm run seed:studio
+```
+
+It prints the account to sign in with. The words are the same on every run, and
+the dates move with the day it is run on, so the calendar and the timeline
+always have something around today. The content is in `studio/`: `pages.ts`,
+`databases.ts`, `tasks.ts` and `people.ts`. A key that points at nothing stops
+the script before it sends anything but the accounts.
+
+Every company, title and person in it is invented. Keep it that way: do not copy
+names or text from a real workspace into it.
+
 ## Notes
 
 - **Email Verification**: Make sure to disable email verification on your target server before running the seed script. Otherwise, the script will fail since it cannot complete the verification process for the generated accounts.
