@@ -405,6 +405,51 @@ describe('dragging a block by its link', () => {
     expect(editor.state.doc.child(2).attrs.id).not.toBe('rule');
     expect(editor.state.selection.empty).toBe(true);
   });
+  it.each([false, true])(
+    'clears a copied parent and child range unless the user selected other text (%s)',
+    async (userSelection) => {
+      const { editor, drag, link } = await open([
+        text('one'),
+        text('parent', {
+          externalRef: {
+            version: 1,
+            provider: 'direct-image',
+            sourceUrl: 'https://example.com/picture',
+          },
+        }),
+        text('child', { indent: 1 }),
+        text('end'),
+      ]);
+      const { dataTransfer } = drag(link('picture'));
+      const view = editor.view;
+      vi.spyOn(view, 'posAtCoords').mockReturnValue({
+        pos: view.state.doc.content.size,
+        inside: -1,
+      });
+      fireEvent(
+        view.dom,
+        Object.assign(
+          new MouseEvent('drop', {
+            bubbles: true,
+            cancelable: true,
+            ctrlKey: true,
+            altKey: true,
+          }),
+          { dataTransfer }
+        )
+      );
+      if (userSelection) editor.commands.setTextSelection({ from: 1, to: 3 });
+      await act(() => new Promise((resolve) => setTimeout(resolve, 1)));
+      expect(view.state.selection.empty).toBe(!userSelection);
+      if (userSelection) expect(view.state.selection.from).toBe(1);
+      act(() => {
+        view.dispatch(view.state.tr.insertText('x'));
+      });
+      expect(view.state.doc.childCount).toBe(6);
+      expect(view.state.doc.child(4).textContent).toBe('parent');
+      expect(view.state.doc.child(5).textContent).toBe('child');
+    }
+  );
   it('moves the page and not text that was selected before', async () => {
     const { editor, move, link, read } = await open([
       text('one'),

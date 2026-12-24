@@ -90,12 +90,12 @@ export const startBlockDrag = (
         const { doc, tr } = view.state;
         const caret = Selection.findFrom(doc.resolve(0), 1, true);
         if (
-          release instanceof NodeSelection &&
-          view.state.selection instanceof NodeSelection &&
-          (view.state.selection === release ||
-            (release.node.attrs.id &&
-              view.state.selection.node.type === release.node.type &&
-              view.state.selection.node.attrs.id === release.node.attrs.id))
+          view.state.selection === release ||
+          (release instanceof NodeSelection &&
+            view.state.selection instanceof NodeSelection &&
+            release.node.attrs.id &&
+            view.state.selection.node.type === release.node.type &&
+            view.state.selection.node.attrs.id === release.node.attrs.id)
         ) {
           if (caret) view.dispatch(tr.setSelection(caret));
           view.dom.blur();
@@ -134,13 +134,9 @@ export const startBlockDrag = (
           if (drop !== event || view.isDestroyed || view.state.doc === original)
             return;
           const next = view.state.selection;
-          if (
-            next instanceof NodeSelection &&
-            selected instanceof NodeSelection &&
-            next.node.type === selected.node.type &&
-            drop.defaultPrevented
-          )
-            release = next;
+          // Multiple pasted blocks are selected as a text range. Only
+          // clear that exact selection, never a later user selection.
+          if (drop.defaultPrevented && !next.empty) release = next;
         };
         dom.addEventListener('drop', remember, { once: true });
         setTimeout(() => dom.removeEventListener('drop', remember));
