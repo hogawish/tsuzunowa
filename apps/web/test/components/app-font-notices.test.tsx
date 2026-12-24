@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 
 import { InfoContainer } from '@colanode/ui/components/app/info-container';
+import { AppContext } from '@colanode/ui/contexts/app';
 
 vi.mock('@colanode/ui/contexts/server', () => ({
   useServer: () => ({
@@ -35,4 +36,19 @@ it('opens the bundled font licenses as plain text without fetching them', () => 
   expect(text).toHaveTextContent('Noto Serif JP');
   expect(text).toHaveTextContent('The Fraunces Project Authors');
   expect(text).toHaveTextContent('SIL OPEN FONT LICENSE');
+});
+
+it('links the generated library licenses only where the web build serves them', () => {
+  const link = () =>
+    screen.queryByRole('link', { name: 'Licenses of the bundled libraries' });
+  const view = (type: 'web' | 'desktop') => (
+    <AppContext.Provider value={{ type }}>
+      <InfoContainer />
+    </AppContext.Provider>
+  );
+  const { rerender } = render(view('web'));
+  fireEvent.click(screen.getByText('Third-party notices'));
+  expect(link()).toHaveAttribute('href', '/third-party-licenses.txt');
+  rerender(view('desktop'));
+  expect(link()).toBeNull();
 });

@@ -9,6 +9,16 @@ for (const route of ['/', '/workspace/page']) {
 const icon = await fetch(base + '/assets/tsuzunowa-logo-192.png');
 assert.equal(icon.status, 200);
 assert.match(icon.headers.get('content-type'), /image\/png/);
+for (const [file, content] of [
+  ['license.txt', /Apache License/],
+  ['third-party-notices.txt', /Twemoji/],
+  ['third-party-licenses.txt', /^react \d/m],
+]) {
+  const response = await fetch(`${base}/${file}`);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-type'), /text\/plain/);
+  assert.match(await response.text(), content);
+}
 const missing = await fetch(base + '/assets/not-a-real-bundle.js');
 assert.equal(missing.status, 404);
 console.log(

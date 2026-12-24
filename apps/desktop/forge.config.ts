@@ -50,6 +50,7 @@ const config: ForgeConfig = {
     },
     extraResource: [
       'assets',
+      path.resolve(__dirname, '../../LICENSE'),
       path.resolve(__dirname, '../../THIRD-PARTY-NOTICES'),
     ],
     osxSign: {

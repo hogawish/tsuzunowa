@@ -15,6 +15,8 @@ This folder contains a collection of one-time or utility scripts that support th
   - Generating sample workspaces
   - Populating these workspaces with example content like pages, databases, and messages
 
+- **License lists (`/licenses`)** - Collects the license texts of the npm packages that ship in the Web build and the API image. When you update the icons, emoji, bundled fonts or Lucide, update [THIRD-PARTY-NOTICES](../THIRD-PARTY-NOTICES) too; its test compares the versions.
+
 - **Postinstall Script (`/src/postinstall`)** - a script that runs immediately after you install dependencies (via `npm install`).
 
 ## Usage
