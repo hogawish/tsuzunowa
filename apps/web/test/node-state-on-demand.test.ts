@@ -8,8 +8,14 @@ import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspac
 import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
-import { generateId, IdType, pageAttributesSchema } from '@colanode/core';
-import type { SyncNodeUpdateData } from '@colanode/core';
+import {
+  generateId,
+  IdType,
+  pageAttributesSchema,
+  type PageAttributes,
+  type SpaceAttributes,
+  type SyncNodeUpdateData,
+} from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 
 const openDatabase = () => {
@@ -205,6 +211,75 @@ it('leaves an update unapplied when the state cannot be read', async () => {
       .executeTakeFirstOrThrow();
 
     expect(JSON.parse(node.attributes)).toMatchObject({ name: 'first' });
+  } finally {
+    await database.destroy();
+  }
+});
+
+it.each([
+  ['the server is out of reach', () => Promise.reject(new Error('offline'))],
+  ['the server does not know it yet', async () => ({ states: [] })],
+])('changes a node that was made here while %s', async (_, json) => {
+  const database = openDatabase();
+  const post = vi.fn(() => ({ json }));
+  const nodes = new NodeService({
+    database,
+    workspaceId: 'workspace',
+    userId: 'member',
+    accountId: 'account',
+    role: 'owner',
+    account: { id: 'account', client: { post } },
+    collaborations: { getGroupRoles: () => ({}) },
+    mutations: { scheduleSync: vi.fn() },
+    fetchesNodeStates: true,
+  } as unknown as WorkspaceService);
+  const spaceId = generateId(IdType.Space);
+  const pageId = generateId(IdType.Page);
+
+  try {
+    await new Migrator({
+      db: database,
+      provider: { getMigrations: async () => workspaceDatabaseMigrations },
+    }).migrateToLatest();
+    await nodes.insertNode(spaceId, {
+      type: 'space',
+      name: 'Space',
+      collaborators: { member: 'admin' },
+      visibility: 'private',
+    } as SpaceAttributes);
+    await nodes.insertNode(pageId, {
+      type: 'page',
+      name: 'first',
+      parentId: spaceId,
+    });
+    for (const name of ['second', 'third'])
+      expect(
+        await nodes.updateNode<PageAttributes>(pageId, (page) => ({
+          ...page,
+          name,
+        }))
+      ).toBe('success');
+
+    // What is sent makes the same page elsewhere, one change after another.
+    const updates = await database
+      .selectFrom('node_updates')
+      .selectAll()
+      .where('node_id', '=', pageId)
+      .orderBy('id')
+      .execute();
+    const elsewhere = new YDoc();
+    const seen = updates.map(({ data }) => {
+      elsewhere.applyUpdate(data);
+      return elsewhere.getObject();
+    });
+    expect(seen).toEqual(
+      ['first', 'second', 'third'].map((name) => ({
+        type: 'page',
+        name,
+        parentId: spaceId,
+      }))
+    );
+    expect(post).not.toHaveBeenCalled();
   } finally {
     await database.destroy();
   }
