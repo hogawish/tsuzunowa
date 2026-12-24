@@ -12,3 +12,5 @@ runtime
 coverage
 **/coverage
 *.log
+# Fonts left behind by an install from before they were removed.
+apps/**/assets/fonts

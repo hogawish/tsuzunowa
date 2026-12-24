@@ -224,12 +224,12 @@ describe('services/path-service', () => {
 
   describe('font', () => {
     it('builds font path with font name', () => {
-      expect(pathService.font('antonio.ttf')).toBe('assets/fonts/antonio.ttf');
+      expect(pathService.font('example.ttf')).toBe('assets/fonts/example.ttf');
     });
 
     it('handles different font formats', () => {
-      expect(pathService.font('satoshi-variable.woff2')).toBe(
-        'assets/fonts/satoshi-variable.woff2'
+      expect(pathService.font('example.woff2')).toBe(
+        'assets/fonts/example.woff2'
       );
     });
   });
