@@ -20,6 +20,7 @@ import { DatabaseNode } from '@colanode/ui/editor/extensions/database';
 import { DeleteControlExtension } from '@colanode/ui/editor/extensions/delete-control';
 import { DividerNode } from '@colanode/ui/editor/extensions/divider';
 import { DropcursorExtension } from '@colanode/ui/editor/extensions/dropcursor';
+import { EmbeddedDatabaseExtension } from '@colanode/ui/editor/extensions/embedded-database';
 import { FileNode } from '@colanode/ui/editor/extensions/file';
 import { FolderNode } from '@colanode/ui/editor/extensions/folder';
 import { HardBreakNode } from '@colanode/ui/editor/extensions/hard-break';
@@ -67,6 +68,7 @@ export {
   DividerNode,
   DocumentNode,
   DropcursorExtension,
+  EmbeddedDatabaseExtension,
   FileNode,
   TempFileNode,
   FolderNode,

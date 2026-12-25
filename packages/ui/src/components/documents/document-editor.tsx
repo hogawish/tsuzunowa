@@ -76,6 +76,7 @@ import {
   DividerNode,
   DocumentNode,
   DropcursorExtension,
+  EmbeddedDatabaseExtension,
   FileNode,
   FolderNode,
   Heading1Node,
@@ -365,6 +366,7 @@ export const DocumentEditor = ({
         DeleteControlExtension,
         DropcursorExtension,
         DatabaseNode,
+        EmbeddedDatabaseExtension,
         AutoJoiner,
         CommanderExtension.configure({
           commands: [
