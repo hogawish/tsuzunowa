@@ -54,6 +54,7 @@ import {
   buildNotionRecordFields,
   planNotionFields,
   type NotionImportRow,
+  type RelationLookup,
   type TypedFromApi,
 } from '../../packages/ui/src/lib/notion-import-fields';
 import {
@@ -1566,6 +1567,31 @@ async function planWithDocument(
       .filter(({ kind }) => kind === 'record')
       .map((item) => [item.id, item])
   );
+  // Rows by the ID the export writes at the end of every file name, which
+  // is what a relation cell points at. Matching on that rather than on the
+  // path means a cell finds its row wherever the export put the file, and
+  // whatever the cell's path is relative to.
+  const recordsByArchiveId = new Map<string, Item>();
+  for (const record of recordsById.values()) {
+    const id = archiveSourceId(record.path);
+    if (id && !recordsByArchiveId.has(id)) recordsByArchiveId.set(id, record);
+  }
+  // Every row has its ID by now, so a relation can name the rows it points
+  // at instead of keeping their names as text.
+  const relationLookup: RelationLookup = (_row, href) => {
+    let target: Item | undefined;
+    try {
+      target = recordsByArchiveId.get(
+        archiveSourceId(decodeURIComponent(href)) ?? ''
+      );
+    } catch {
+      target = recordsByArchiveId.get(archiveSourceId(href) ?? '');
+    }
+    const database = target?.parent ? items.get(target.parent) : undefined;
+    return target && database
+      ? { recordId: target.id, databaseId: database.id }
+      : undefined;
+  };
   const databaseFields = new Map<string, ReturnType<typeof planNotionFields>>();
   const columnTypes: DatabaseColumnTypes[] = [];
   for (const item of items.values()) {
@@ -1591,7 +1617,8 @@ async function planWithDocument(
             'named no time zone, so the clock of the machine running this ' +
             "import was used. Set timeZone to the workspace's own zone to " +
             'read it the same way wherever this runs.'
-        )
+        ),
+      relationLookup
     );
     databaseFields.set(item.path, columns);
     columnTypes.push(

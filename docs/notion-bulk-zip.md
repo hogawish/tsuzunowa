@@ -736,8 +736,30 @@ checkbox and date. A date column that holds ranges becomes two: the start keeps
 the column's name and the last day goes to `<name>(終了)`. Ranges with a time of
 day stay as text. Multi-select uses the exported tags and colors where
 available. Ambiguous values stay as text, and any typed-field fallback appears
-in the local report. To recover saved views or People assignments, use the
-optional API step below.
+in the local report.
+
+Where the exported rows cannot settle a column's type and the harvest holds
+Notion's own schema for that database, the column is built from the schema
+instead. Cells the resulting type cannot hold keep their text in a column
+beside it named `<name>(文字列変換)`, so widening a type never drops a value;
+without a free name for that column the column stays text, whole. Web
+addresses, email addresses and phone numbers can only arrive this way, since a
+CSV cannot tell them from any other text.
+
+A relation column names the rows it points at, rather than keeping their names
+as text: every row has its ID by the time columns are built, and a relation
+cell names the file the export wrote each target to. A cell naming a row the
+export does not contain, or a row in some other database, keeps its text beside
+the column and is reported. Where no target of a column can be found at all,
+nothing says which database the column points at and it stays text.
+
+A time of day is read on the clock the run's `timeZone` names. Notion writes a
+time with no zone after it, so without that setting the machine running the
+import decides, and the plan warns once that it did. When the row was made and
+when it was last touched arrive as ordinary date columns, never as the app's
+own created_at and updated_at, which here would show the day of the import.
+
+To recover saved views or People assignments, use the optional API step below.
 
 New ZIP plans record `databaseColumnTypes` in both
 `migration-report.plan.json` and `migration-report.verify.json`, together

@@ -55,8 +55,58 @@ const apiTypes = {
   phone_number: 'phone',
   rich_text: 'text',
   title: 'text',
+  // Settled on its own, below: a relation names rows, and the rows it names
+  // have IDs only once the whole plan has them.
+  relation: 'relation',
 } as const;
 type ApiType = (typeof apiTypes)[keyof typeof apiTypes];
+
+/**
+ * A row this column points at, and the database it lives in. The import
+ * knows both only once every row has its ID, which is why a relation is
+ * settled after the rest of the plan and not while a cell is read.
+ */
+export type RelationTarget = { recordId: string; databaseId: string };
+
+/**
+ * Where the rows a relation cell names are to be found. The export writes
+ * each as a page in the same archive, so the import looks it up by the
+ * path the cell points at, from the row the cell is in.
+ */
+export type RelationLookup = (
+  row: NotionImportRow,
+  href: string
+) => RelationTarget | undefined;
+
+/**
+ * Notion writes a relation cell as the row's name and the file it was
+ * exported to: "Some row (Folder/Some%20row%20<id>.html)", several of them
+ * joined by ", ". The name alone cannot find a row, since two rows may
+ * share one; the file can.
+ */
+export function readRelationTargets(raw: string) {
+  const targets: { name: string; href?: string }[] = [];
+  const pattern = new RegExp(String.raw`\(([^\s()]+\.html)\)`, 'g');
+  let at = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(raw))) {
+    targets.push({
+      name: raw
+        .slice(at, match.index)
+        .replace(/^\s*,\s*/, '')
+        .trim(),
+      href: match[1],
+    });
+    at = pattern.lastIndex;
+  }
+  // A name with no file after it: the export named a row it did not write.
+  const rest = raw
+    .slice(at)
+    .replace(/^\s*,\s*/, '')
+    .trim();
+  if (rest) targets.push({ name: rest });
+  return targets;
+}
 
 /** A column as Notion's own schema describes it. */
 export type NotionApiField = { type: string; options?: readonly string[] };
@@ -285,6 +335,11 @@ type PlannedColumn = {
    */
   keepsTextFor?: ApiType;
   /**
+   * Set on a relation column: the database its rows are in, and how a cell
+   * of it finds them.
+   */
+  relation?: { databaseId: string; lookup: RelationLookup };
+  /**
    * The clock the cells of this column were read on. It rides here so the
    * values built later cannot be read on a different one from the values
    * the column's own type was decided by.
@@ -312,7 +367,13 @@ export function planNotionFields(
   /** The clock to read a time of day on. The machine's, left out. */
   zone?: ImportZone,
   /** Told once, when no clock was named and a cell needed one. */
-  onZonelessTime?: () => void
+  onZonelessTime?: () => void,
+  /**
+   * How a relation cell finds the rows it names. Left out, a relation stays
+   * the text the export wrote, which is what an import with no archive to
+   * look in can do.
+   */
+  relationLookup?: RelationLookup
 ) {
   let index: string | null = null;
   const fallbackColumns: string[] = [];
@@ -347,12 +408,80 @@ export function planNotionFields(
    * could not type on their own. A cell the type cannot hold keeps its
    * text in a column of its own, so widening the type never drops a value.
    */
+  /**
+   * A column of rows in another database. Every target is looked up by the
+   * file the export wrote it to; a cell with a target that is not in the
+   * export, or is in some other database, keeps its text beside the column
+   * so the names are not lost.
+   */
+  const relationColumn = (
+    name: string,
+    column: number,
+    common: { id: string; name: string; index: string },
+    lookup: RelationLookup
+  ): PlannedColumn | undefined => {
+    const cells = rows.map((row) => ({
+      row,
+      targets: readRelationTargets(row.values?.[column] ?? ''),
+    }));
+    // A relation points at one database, so the first target that is found
+    // says which. Anything found elsewhere is left as text and reported.
+    let databaseId: string | undefined;
+    for (const { row, targets } of cells) {
+      for (const { href } of targets) {
+        const found = href ? lookup(row, href) : undefined;
+        if (found) {
+          databaseId ??= found.databaseId;
+          break;
+        }
+      }
+      if (databaseId) break;
+    }
+    // Not one target of the whole column could be found: nothing says which
+    // database this points at, so the names stay as they were written.
+    if (!databaseId) return;
+    const relation = { databaseId, lookup };
+    const unreadableRows = cells.filter(({ row, targets }) =>
+      targets.some(({ href }) => {
+        const found = href ? lookup(row, href) : undefined;
+        return !found || found.databaseId !== databaseId;
+      })
+    ).length;
+    const keptName = common.name + '(文字列変換)';
+    if (unreadableRows && headingsSeen.has(keptName)) return;
+    if (unreadableRows) {
+      index = generateFractionalIndex(index, null);
+      companions.push({
+        column,
+        name,
+        relation,
+        keepsTextFor: 'relation',
+        field: {
+          id: generateId(IdType.Field),
+          name: keptName,
+          index,
+          type: 'text',
+        },
+      });
+    }
+    onTypedFromApi?.({ name: common.name, type: 'relation', unreadableRows });
+    return {
+      column,
+      name,
+      relation,
+      field: { ...common, type: 'relation', databaseId },
+    };
+  };
   const typedFromApi = (
     name: string,
     column: number,
     common: { id: string; name: string; index: string }
   ): PlannedColumn | undefined => {
     const field = described.get(name);
+    if (field?.type === 'relation')
+      return relationLookup && !duplicateHeadings.has(name)
+        ? relationColumn(name, column, common, relationLookup)
+        : undefined;
     const type =
       field && Object.hasOwn(apiTypes, field.type)
         ? apiTypes[field.type as keyof typeof apiTypes]
@@ -590,9 +719,28 @@ export function buildNotionRecordFields(
     options,
     isRangeEnd,
     keepsTextFor,
+    relation,
     zone,
   } of columns) {
     const raw = row.values?.[column] ?? '';
+    if (relation) {
+      const targets = readRelationTargets(raw);
+      const found = targets.map(({ href }) =>
+        href ? relation.lookup(row, href) : undefined
+      );
+      const ids = found
+        .filter((target) => target?.databaseId === relation.databaseId)
+        .map((target) => target!.recordId);
+      if (keepsTextFor) {
+        // Only where something was lost: the rows it did find are in the
+        // column itself, and repeating them here would read as two columns
+        // of one value.
+        if (ids.length !== targets.length)
+          fields[field.id] = { type: 'text', value: raw };
+      } else if (ids.length)
+        fields[field.id] = { type: 'string_array', value: [...new Set(ids)] };
+      continue;
+    }
     if (isRangeEnd) {
       const range = readDateRange(raw, row.properties?.get(name), zone);
       if (range) fields[field.id] = { type: 'string', value: range.end };

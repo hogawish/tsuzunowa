@@ -4400,3 +4400,113 @@ test('with no zone named, a time of day with no zone is said once', () => {
   );
   assert.deepEqual(warned, []);
 });
+
+const relationCell = (name: string, file: string) =>
+  name + ' (Folder/' + name.replaceAll(' ', '%20') + '%20' + file + '.html)';
+
+test('a relation column names the rows it points at', () => {
+  // The export writes a relation cell as the row's name and the file it was
+  // written to, joined by ", ".
+  const rows = [
+    {
+      values: [
+        'First',
+        relationCell('Alpha', 'a'.repeat(32)) +
+          ', ' +
+          relationCell('Beta', 'b'.repeat(32)),
+      ],
+      properties: new Map([
+        ['Uses', { type: 'relation', tags: [], text: 'Alpha, Beta' }],
+      ]),
+    },
+    {
+      values: ['Second', relationCell('Missing', 'f'.repeat(32))],
+      properties: new Map([
+        ['Uses', { type: 'relation', tags: [], text: 'Missing' }],
+      ]),
+    },
+  ];
+  const known: Record<string, { recordId: string; databaseId: string }> = {
+    ['a'.repeat(32)]: { recordId: 'rec-a', databaseId: 'db-one' },
+    ['b'.repeat(32)]: { recordId: 'rec-b', databaseId: 'db-one' },
+  };
+  const lookup = (_row: unknown, href: string) => {
+    const match = decodeURIComponent(href).match(/([0-9a-f]{32})\.html$/);
+    return match ? known[match[1]!] : undefined;
+  };
+  const columns = planNotionFields(
+    ['Name', 'Uses'],
+    rows,
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    { Uses: { type: 'relation' } },
+    undefined,
+    undefined,
+    undefined,
+    lookup as never
+  );
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [
+      ['Uses', 'relation'],
+      ['Uses(文字列変換)', 'text'],
+    ]
+  );
+  // The column points at the database its rows are in, so the app can show
+  // their names.
+  assert.equal(
+    (columns[0]!.field as { databaseId?: string }).databaseId,
+    'db-one'
+  );
+  const relationId = columns[0]!.field.id;
+  const keptId = columns[1]!.field.id;
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [relationId]: { type: 'string_array', value: ['rec-a', 'rec-b'] },
+  });
+  // The row whose target the export never wrote keeps its names, in full.
+  const second = buildNotionRecordFields(columns, rows[1]!);
+  assert.equal(second[relationId], undefined);
+  assert.match((second[keptId] as { value: string }).value, /^Missing \(/);
+});
+
+test('without a way to find the rows, a relation stays text', () => {
+  const rows = [
+    {
+      values: ['First', relationCell('Alpha', 'a'.repeat(32))],
+      properties: new Map([
+        ['Uses', { type: 'relation', tags: [], text: 'Alpha' }],
+      ]),
+    },
+  ];
+  const plain = planNotionFields(
+    ['Name', 'Uses'],
+    rows,
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    { Uses: { type: 'relation' } }
+  );
+  assert.deepEqual(
+    plain.map(({ field }) => field.type),
+    ['text']
+  );
+  // Nor when no row it names is in the export at all: nothing then says
+  // which database the column points at.
+  const unknown = planNotionFields(
+    ['Name', 'Uses'],
+    rows,
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    { Uses: { type: 'relation' } },
+    undefined,
+    undefined,
+    undefined,
+    (() => undefined) as never
+  );
+  assert.deepEqual(
+    unknown.map(({ field }) => field.type),
+    ['text']
+  );
+});
