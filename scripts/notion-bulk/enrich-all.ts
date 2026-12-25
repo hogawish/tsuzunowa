@@ -40,6 +40,18 @@ export const enrichmentRunSchema = z.strictObject({
   startedAt: z.string(),
   endedAt: z.string().optional(),
   dryRun: z.boolean(),
+  /**
+   * Why the run stopped before reaching the end. A failure that is about
+   * the run rather than about one database — a key that is not accepted, a
+   * destination that cannot be reached — fails every database it is given,
+   * and marking them all failed would hide the one reason and throw away
+   * what an earlier run finished.
+   */
+  stopped: z.string().optional(),
+  /**
+   * Every database the run was given, in order. One with counts is done,
+   * one with a reason failed, and one with neither has not been reached.
+   */
   results: z.array(resultSchema),
 });
 
@@ -94,31 +106,47 @@ export async function enrichDatabases(
       databases.length,
     'The same database is listed twice for enrichment.'
   );
+  // Every database is in the record from the start, with what an earlier
+  // run finished already in its place. Written any other way, a run stopped
+  // partway would save only the databases it had reached this time and lose
+  // the ones finished before it, which the next run would then ask Notion
+  // for all over again.
   const run: EnrichmentRun = {
     format: 1,
     startedAt: before?.startedAt ?? new Date().toISOString(),
     dryRun,
-    results: [],
+    results: databases.map(
+      (database) => done.get(database.databaseId) ?? { ...database }
+    ),
   };
+  let repeated = 0;
+  let lastFailure: string | undefined;
   for (const [index, database] of databases.entries()) {
-    const finished = done.get(database.databaseId);
-    if (finished) {
-      run.results.push(finished);
+    if (done.has(database.databaseId)) {
       onProgress?.(index + 1, databases.length, database.databaseId);
       continue;
     }
     try {
-      run.results.push({ ...database, counts: await enrichOne(database) });
+      run.results[index] = { ...database, counts: await enrichOne(database) };
+      repeated = 0;
+      lastFailure = undefined;
     } catch (error) {
-      run.results.push({
-        ...database,
-        error: error instanceof Error ? error.message : String(error),
-      });
+      const reason = error instanceof Error ? error.message : String(error);
+      run.results[index] = { ...database, error: reason };
+      repeated = reason === lastFailure ? repeated + 1 : 1;
+      lastFailure = reason;
     }
     // Written after each database, not at the end: a run that is stopped
     // keeps what it has finished.
     await saveHarvestCheckpoint(path, run);
     onProgress?.(index + 1, databases.length, database.databaseId);
+    // The same reason twice over says the trouble is not this database.
+    // Stop on it, so the reason is plain and the databases not yet reached
+    // are left to be read rather than written down as failures.
+    if (repeated > 1) {
+      run.stopped = lastFailure;
+      break;
+    }
   }
   run.endedAt = new Date().toISOString();
   await saveHarvestCheckpoint(path, run);
