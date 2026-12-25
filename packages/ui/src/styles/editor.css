@@ -133,6 +133,25 @@ ul[data-type='taskList'] li[data-checked='true'] > div > p {
   text-decoration: line-through;
   text-decoration-thickness: 2px;
 }
+
+/* While a block is selected, ProseMirror hides the browser highlight inside it
+   by clearing the background alone. Text whose highlight has its own color,
+   like the white of an input, could not be read without that background. */
+.ProseMirror-hideselection *::selection {
+  color: currentcolor;
+}
+
+/* An input being edited in that block keeps its caret and the highlight its
+   own styles give it. */
+.ProseMirror-hideselection :is(input, textarea):focus {
+  caret-color: auto;
+
+  &::selection {
+    color: revert-layer;
+    background: revert-layer;
+  }
+}
+
 .tiptap .ProseMirror-selectednode {
   background-color: rgba(59, 130, 246, 0.16);
   outline: 1px solid rgba(59, 130, 246, 0.25);

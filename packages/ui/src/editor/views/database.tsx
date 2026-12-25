@@ -12,6 +12,7 @@ import { NodeProvider } from '@colanode/ui/components/nodes/node-provider';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useNode } from '@colanode/ui/contexts/node';
 import { dragBlockByLink } from '@colanode/ui/editor/drag-block';
+import { embeddedDatabaseProps } from '@colanode/ui/editor/extensions/embedded-database';
 import { isDatabaseRecordDrag } from '@colanode/ui/lib/database-drag';
 
 const UnavailableDatabase = ({ id }: { id: string }) => (
@@ -35,7 +36,12 @@ const LoadingDatabase = ({
   linked?: boolean;
   children?: ReactNode;
 }) => (
-  <NodeViewWrapper data-id={id} className="my-4 w-full" contentEditable={false}>
+  <NodeViewWrapper
+    {...embeddedDatabaseProps}
+    data-id={id}
+    className="my-4 w-full outline-none"
+    contentEditable={false}
+  >
     {/* The line the name of a linked database goes on. */}
     {linked && <p className="mb-1 text-sm">&nbsp;</p>}
     {children}
@@ -61,8 +67,9 @@ const DatabaseNodeViewContent = ({
   if (inline) {
     return (
       <NodeViewWrapper
+        {...embeddedDatabaseProps}
         data-id={id}
-        className="my-4 w-full"
+        className="my-4 w-full outline-none"
         contentEditable={false}
         onDragStart={(e: React.DragEvent<HTMLDivElement>) => {
           if (isDatabaseRecordDrag(e)) return;
