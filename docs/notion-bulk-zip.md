@@ -748,10 +748,15 @@ CSV cannot tell them from any other text.
 
 A relation column names the rows it points at, rather than keeping their names
 as text: every row has its ID by the time columns are built, and a relation
-cell names the file the export wrote each target to. A cell naming a row the
-export does not contain, or a row in some other database, keeps its text beside
-the column and is reported. Where no target of a column can be found at all,
-nothing says which database the column points at and it stays text.
+cell names the file the export wrote each target to. A row a column could not
+be made to point at — one the export does not contain, or one in some other
+database — is left out of the record entirely, its name included: a record is
+read by everyone the database is shared with, who need not be able to see what
+it names. Those names are listed in `relationsWithheld` in the plan
+report, which stays with the run, and counted in
+`relationsWithheldCount`. Where no
+target of a column can be found at all, nothing says which database it points
+at; the column is still a relation and stands empty.
 
 A time of day is read on the clock the run's `timeZone` names. Notion writes a
 time with no zone after it, so without that setting the machine running the

@@ -350,6 +350,23 @@ export type PlanSummary = {
   /** Columns the exported rows could not type, built from Notion's schema. */
   fieldsTypedFromApi: ({ path: string } & TypedFromApi)[];
   /**
+   * Rows a relation cell names that its column was not made to point at.
+   * None of this is written into the records, so the report that stays with
+   * the run is the only place it is kept, for whoever is running the import.
+   */
+  relationsWithheld: {
+    /** The database, and the row whose cell it is. */
+    database: string;
+    path: string;
+    /** The column, the cell as written, and the row it names. */
+    name: string;
+    value: string;
+    target: string;
+    reason: 'not-found' | 'other-database';
+  }[];
+  /** How many of them there are, which belongs in a summary read at a glance. */
+  relationsWithheldCount: number;
+  /**
    * The clock a time of day was read on, and whether the run named it. Named
    * nowhere, it is the machine's own, and the same export then imports
    * differently on a machine set to another zone.
@@ -504,7 +521,10 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
         (unreadableRows
           ? '; ' +
             unreadableRows +
-            ' cells it cannot hold are kept as text beside it'
+            (type === 'relation'
+              ? ' cells name rows it could not be made to point at, which are' +
+                ' listed in relationsWithheld and are in no record'
+              : ' cells it cannot hold are kept as text beside it')
           : ''),
     })),
     ...plan.oversizedFiles.map(({ path }) => ({
@@ -651,6 +671,8 @@ async function planWithDocument(
     warnings: [],
     fieldFallbacks: [],
     fieldsTypedFromApi: [],
+    relationsWithheld: [],
+    relationsWithheldCount: 0,
     timeZone: {
       zone:
         timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC',
@@ -1597,6 +1619,9 @@ async function planWithDocument(
   for (const item of items.values()) {
     if (item.kind !== 'database') continue;
     const rows = (item.records ?? []).map((id) => recordsById.get(id)!);
+    // The fields planner is told the row, not where it came from; this says
+    // which row each one was, for the report.
+    const rowPaths = new Map(rows.map((row) => [row, row.path] as const));
     const apiId = idsByPath.get(item.path) ?? archiveDatabaseId(item.path);
     const apiSource =
       apiId && csvById.get(apiId) !== null
@@ -1618,7 +1643,18 @@ async function planWithDocument(
             "import was used. Set timeZone to the workspace's own zone to " +
             'read it the same way wherever this runs.'
         ),
-      relationLookup
+      relationLookup,
+      (withheld) => {
+        totals.relationsWithheld.push({
+          database: item.path,
+          path: rowPaths.get(withheld.row) ?? '',
+          name: withheld.name,
+          value: withheld.value,
+          target: withheld.target,
+          reason: withheld.reason,
+        });
+        totals.relationsWithheldCount++;
+      }
     );
     databaseFields.set(item.path, columns);
     columnTypes.push(

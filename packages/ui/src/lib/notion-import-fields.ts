@@ -69,6 +69,25 @@ type ApiType = (typeof apiTypes)[keyof typeof apiTypes];
 export type RelationTarget = { recordId: string; databaseId: string };
 
 /**
+ * A row a relation cell names that the column was not made to point at.
+ * The name is not written into the record: whoever reads this database may
+ * have no sight of what it names, and a name, a path and an ID are readable
+ * by anyone the row is shared with. It is reported where the import runs
+ * instead, to the person running it.
+ */
+export type WithheldRelation = {
+  /** The row whose cell it is; the caller knows how to name it. */
+  row: NotionImportRow;
+  /** The column, as the export headed it. */
+  name: string;
+  /** The cell as the export wrote it. */
+  value: string;
+  /** The row it names, as the export wrote that name. */
+  target: string;
+  reason: 'not-found' | 'other-database';
+};
+
+/**
  * Where the rows a relation cell names are to be found. The export writes
  * each as a page in the same archive, so the import looks it up by the
  * path the cell points at, from the row the cell is in.
@@ -345,7 +364,7 @@ type PlannedColumn = {
    * Set on a relation column: the database its rows are in, and how a cell
    * of it finds them.
    */
-  relation?: { databaseId: string; lookup: RelationLookup };
+  relation?: { databaseId?: string; lookup: RelationLookup };
   /**
    * The clock the cells of this column were read on. It rides here so the
    * values built later cannot be read on a different one from the values
@@ -380,7 +399,13 @@ export function planNotionFields(
    * the text the export wrote, which is what an import with no archive to
    * look in can do.
    */
-  relationLookup?: RelationLookup
+  relationLookup?: RelationLookup,
+  /**
+   * Told of each row a relation cell names that its column was not made to
+   * point at. Nothing of it reaches the record, so this is the only place
+   * those names are kept, and it is read where the import runs.
+   */
+  onRelationWithheld?: (withheld: WithheldRelation) => void
 ) {
   let index: string | null = null;
   const fallbackColumns: string[] = [];
@@ -445,38 +470,36 @@ export function planNotionFields(
       if (databaseId) break;
     }
     // Not one target of the whole column could be found: nothing says which
-    // database this points at, so the names stay as they were written.
-    if (!databaseId) return;
+    // database this points at. The column is still the relation Notion says
+    // it is, and stands empty — writing the names into it instead would put
+    // them in front of everyone the rows are shared with.
     const relation = { databaseId, lookup };
-    const unreadableRows = cells.filter(({ row, targets }) =>
-      targets.some(({ href }) => {
-        const found = href ? lookup(row, href) : undefined;
+    let unreadableRows = 0;
+    for (const { row, targets } of cells) {
+      const withheld = targets.filter(({ href }) => {
+        const found = href && databaseId ? lookup(row, href) : undefined;
         return !found || found.databaseId !== databaseId;
-      })
-    ).length;
-    const keptName = common.name + '(文字列変換)';
-    if (unreadableRows && headingsSeen.has(keptName)) return;
-    if (unreadableRows) {
-      index = generateFractionalIndex(index, null);
-      companions.push({
-        column,
-        name,
-        relation,
-        keepsTextFor: 'relation',
-        field: {
-          id: generateId(IdType.Field),
-          name: keptName,
-          index,
-          type: 'text',
-        },
       });
+      if (!withheld.length) continue;
+      unreadableRows++;
+      for (const { name: target, href } of withheld)
+        onRelationWithheld?.({
+          row,
+          name: common.name,
+          value: row.values?.[column] ?? '',
+          target,
+          reason:
+            databaseId && href && lookup(row, href)
+              ? 'other-database'
+              : 'not-found',
+        });
     }
     onTypedFromApi?.({ name: common.name, type: 'relation', unreadableRows });
     return {
       column,
       name,
       relation,
-      field: { ...common, type: 'relation', databaseId },
+      field: { ...common, type: 'relation', ...(databaseId && { databaseId }) },
     };
   };
   const typedFromApi = (
@@ -731,20 +754,16 @@ export function buildNotionRecordFields(
   } of columns) {
     const raw = row.values?.[column] ?? '';
     if (relation) {
-      const targets = readRelationTargets(raw);
-      const found = targets.map(({ href }) =>
-        href ? relation.lookup(row, href) : undefined
-      );
-      const ids = found
+      // A row this column was not made to point at is left out of the
+      // record entirely, its name included. The record travels to everyone
+      // the database is shared with, who may have no sight of what it
+      // names; the names are reported where the import runs instead.
+      if (!relation.databaseId) continue;
+      const ids = readRelationTargets(raw)
+        .map(({ href }) => (href ? relation.lookup(row, href) : undefined))
         .filter((target) => target?.databaseId === relation.databaseId)
         .map((target) => target!.recordId);
-      if (keepsTextFor) {
-        // Only where something was lost: the rows it did find are in the
-        // column itself, and repeating them here would read as two columns
-        // of one value.
-        if (ids.length !== targets.length)
-          fields[field.id] = { type: 'text', value: raw };
-      } else if (ids.length)
+      if (ids.length)
         fields[field.id] = { type: 'string_array', value: [...new Set(ids)] };
       continue;
     }

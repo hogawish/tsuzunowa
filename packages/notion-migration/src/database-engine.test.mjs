@@ -856,3 +856,17 @@ test('a timeline grouped by a relation keeps its bars and names the column', () 
     },
   ]);
 });
+
+test('a relation is never built as a column beside the text it came from', () => {
+  // The enrichment turns a Notion property into a column of its own and
+  // keeps the text it came from beside it. A relation must not take that
+  // road: the text of a relation cell names rows that whoever reads this
+  // database need not be able to see.
+  assert.equal(
+    convertTypedField(
+      { id: 'uses', name: 'Uses', type: 'relation', relation: {} },
+      { id: 'uses-field', name: 'Uses', index: 'a0', type: 'text' }
+    ),
+    null
+  );
+});

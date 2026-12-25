@@ -4405,36 +4405,15 @@ test('with no zone named, a time of day with no zone is said once', () => {
 const relationCell = (name: string, file: string) =>
   name + ' (Folder/' + name.replaceAll(' ', '%20') + '%20' + file + '.html)';
 
-test('a relation column names the rows it points at', () => {
-  // The export writes a relation cell as the row's name and the file it was
-  // written to, joined by ", ".
-  const rows = [
-    {
-      values: [
-        'First',
-        relationCell('Alpha', 'a'.repeat(32)) +
-          ', ' +
-          relationCell('Beta', 'b'.repeat(32)),
-      ],
-      properties: new Map([
-        ['Uses', { type: 'relation', tags: [], text: 'Alpha, Beta' }],
-      ]),
-    },
-    {
-      values: ['Second', relationCell('Missing', 'f'.repeat(32))],
-      properties: new Map([
-        ['Uses', { type: 'relation', tags: [], text: 'Missing' }],
-      ]),
-    },
-  ];
-  const known: Record<string, { recordId: string; databaseId: string }> = {
-    ['a'.repeat(32)]: { recordId: 'rec-a', databaseId: 'db-one' },
-    ['b'.repeat(32)]: { recordId: 'rec-b', databaseId: 'db-one' },
-  };
-  const lookup = (_row: unknown, href: string) => {
-    const match = decodeURIComponent(href).match(/([0-9a-f]{32})\.html$/);
-    return match ? known[match[1]!] : undefined;
-  };
+// A relation cell, and what the import was able to make of it. Nothing a
+// column was not made to point at may reach a record: the rows travel to
+// everyone the database is shared with, who need not be able to see what a
+// cell names. The names are reported where the import runs instead.
+const planRelation = (
+  rows: { values: string[]; properties: Map<string, unknown> }[],
+  known: Record<string, { recordId: string; databaseId: string }>
+) => {
+  const withheld: Record<string, unknown>[] = [];
   const columns = planNotionFields(
     ['Name', 'Uses'],
     rows,
@@ -4445,14 +4424,44 @@ test('a relation column names the rows it points at', () => {
     undefined,
     undefined,
     undefined,
-    lookup as never
+    ((_row: unknown, href: string) => {
+      const match = decodeURIComponent(href).match(/([0-9a-f]{32})\.html$/);
+      return match ? known[match[1]!] : undefined;
+    }) as never,
+    ((entry: Record<string, unknown>) => withheld.push(entry)) as never
   );
+  return { columns, withheld };
+};
+
+// Everything a record, a column or a choice would carry to the destination,
+// as one string. Nothing withheld may be found anywhere in it.
+const everythingShared = (
+  columns: ReturnType<typeof planNotionFields>,
+  rows: { values: string[]; properties: Map<string, unknown> }[]
+) =>
+  JSON.stringify([
+    columns.map(({ field }) => field),
+    rows.map((row) => buildNotionRecordFields(columns, row)),
+  ]);
+
+const alpha = 'a'.repeat(32);
+const stray = 'f'.repeat(32);
+const elsewhere = 'e'.repeat(32);
+const found = { [alpha]: { recordId: 'rec-a', databaseId: 'db-one' } };
+const cell = (...names: [string, string][]) =>
+  names.map(([name, file]) => relationCell(name, file)).join(', ');
+const rowsOf = (...cells: string[]) =>
+  cells.map((value, order) => ({
+    values: ['Row ' + (order + 1), value],
+    properties: new Map([['Uses', { type: 'relation', tags: [], text: '' }]]),
+  }));
+
+test('a relation column names the rows it points at', () => {
+  const rows = rowsOf(cell(['Alpha', alpha]));
+  const { columns, withheld } = planRelation(rows, found);
   assert.deepEqual(
     columns.map(({ field }) => [field.name, field.type]),
-    [
-      ['Uses', 'relation'],
-      ['Uses(文字列変換)', 'text'],
-    ]
+    [['Uses', 'relation']]
   );
   // The column points at the database its rows are in, so the app can show
   // their names.
@@ -4460,26 +4469,82 @@ test('a relation column names the rows it points at', () => {
     (columns[0]!.field as { databaseId?: string }).databaseId,
     'db-one'
   );
-  const relationId = columns[0]!.field.id;
-  const keptId = columns[1]!.field.id;
   assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
-    [relationId]: { type: 'string_array', value: ['rec-a', 'rec-b'] },
+    [columns[0]!.field.id]: { type: 'string_array', value: ['rec-a'] },
   });
-  // The row whose target the export never wrote keeps its names, in full.
-  const second = buildNotionRecordFields(columns, rows[1]!);
-  assert.equal(second[relationId], undefined);
-  assert.match((second[keptId] as { value: string }).value, /^Missing \(/);
+  assert.deepEqual(withheld, []);
+});
+
+test('a row the export never wrote is named in the report, nowhere else', () => {
+  const rows = rowsOf(cell(['Alpha', alpha], ['Missing', stray]));
+  const { columns, withheld } = planRelation(rows, found);
+  // The one it found is still named.
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [columns[0]!.field.id]: { type: 'string_array', value: ['rec-a'] },
+  });
+  // Neither the name nor the file of the one it did not is anywhere a
+  // reader of the destination could reach.
+  const shared = everythingShared(columns, rows);
+  assert.equal(shared.includes('Missing'), false);
+  assert.equal(shared.includes(stray), false);
+  assert.equal(shared.includes('文字列変換'), false);
+  // It is in the report the run keeps, with why.
+  assert.deepEqual(
+    withheld.map(({ name, target, reason }) => [name, target, reason]),
+    [['Uses', 'Missing', 'not-found']]
+  );
+});
+
+test('a row in another database is named in the report, nowhere else', () => {
+  const rows = rowsOf(cell(['Alpha', alpha], ['Elsewhere', elsewhere]));
+  const { columns, withheld } = planRelation(rows, {
+    ...found,
+    [elsewhere]: { recordId: 'rec-e', databaseId: 'db-two' },
+  });
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [columns[0]!.field.id]: { type: 'string_array', value: ['rec-a'] },
+  });
+  const shared = everythingShared(columns, rows);
+  assert.equal(shared.includes('Elsewhere'), false);
+  assert.equal(shared.includes(elsewhere), false);
+  assert.equal(shared.includes('rec-e'), false);
+  assert.deepEqual(
+    withheld.map(({ target, reason }) => [target, reason]),
+    [['Elsewhere', 'other-database']]
+  );
+});
+
+test('a relation that found nothing is an empty column, not names', () => {
+  const rows = rowsOf(cell(['Missing', stray]), cell(['Other', elsewhere]));
+  const { columns, withheld } = planRelation(rows, {});
+  // The column stays what Notion says it is, and stands empty. Writing the
+  // names into it instead would show them to everyone the rows reach.
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [['Uses', 'relation']]
+  );
+  assert.equal(
+    (columns[0]!.field as { databaseId?: string }).databaseId,
+    undefined
+  );
+  for (const row of rows)
+    assert.deepEqual(buildNotionRecordFields(columns, row), {});
+  const shared = everythingShared(columns, rows);
+  for (const absent of ['Missing', 'Other', stray, elsewhere])
+    assert.equal(shared.includes(absent), false);
+  assert.deepEqual(
+    withheld.map(({ target, reason }) => [target, reason]),
+    [
+      ['Missing', 'not-found'],
+      ['Other', 'not-found'],
+    ]
+  );
 });
 
 test('without a way to find the rows, a relation stays text', () => {
-  const rows = [
-    {
-      values: ['First', relationCell('Alpha', 'a'.repeat(32))],
-      properties: new Map([
-        ['Uses', { type: 'relation', tags: [], text: 'Alpha' }],
-      ]),
-    },
-  ];
+  // An import with no archive to look in cannot tell a relation from any
+  // other column, and reads it as the export wrote it, as it always has.
+  const rows = rowsOf(cell(['Alpha', alpha]));
   const plain = planNotionFields(
     ['Name', 'Uses'],
     rows,
@@ -4490,24 +4555,6 @@ test('without a way to find the rows, a relation stays text', () => {
   );
   assert.deepEqual(
     plain.map(({ field }) => field.type),
-    ['text']
-  );
-  // Nor when no row it names is in the export at all: nothing then says
-  // which database the column points at.
-  const unknown = planNotionFields(
-    ['Name', 'Uses'],
-    rows,
-    new Set<string>(),
-    'Tasks',
-    undefined,
-    { Uses: { type: 'relation' } },
-    undefined,
-    undefined,
-    undefined,
-    (() => undefined) as never
-  );
-  assert.deepEqual(
-    unknown.map(({ field }) => field.type),
     ['text']
   );
 });
