@@ -96,7 +96,11 @@ const canClientWriteAttributes = (
     const value = readAttribute(next, key);
     return value === null || isEqual(value, readAttribute(previous, key));
   };
-  return nodeTypeHasCollaborators(next.type) || keeps('collaborators');
+  // Only publishing an approved version sets a publication.
+  return (
+    keeps('publicationId') &&
+    (nodeTypeHasCollaborators(next.type) || keeps('collaborators'))
+  );
 };
 
 export const mapNode = (node: SelectNode): Node => {

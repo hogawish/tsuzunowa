@@ -291,3 +291,54 @@ it('takes the identity and the creator of a node from its row', async () => {
     name: 'Page',
   });
 });
+
+describe('a publication', () => {
+  it('is not set by an edit or a new node', async () => {
+    const { create, read, spaceId, store, storePage, update } = await setup();
+    const publish = (attributes: Record<string, unknown>) => ({
+      ...attributes,
+      publicationId: 'publication',
+    });
+    const pageId = await storePage();
+    const folderId = await store(
+      IdType.Folder,
+      { type: 'folder', name: 'Folder', parentId: spaceId },
+      spaceId
+    );
+
+    for (const nodeId of [pageId, folderId]) {
+      for (const member of ['editor', 'admin'] as const)
+        expect(await update(member, nodeId, publish)).toBe(
+          MutationStatus.FORBIDDEN
+        );
+      expect(await read(nodeId)).not.toHaveProperty('publicationId');
+      expect(
+        await update('editor', nodeId, (attributes) => ({
+          ...attributes,
+          name: 'Renamed',
+        }))
+      ).toBe(MutationStatus.OK);
+    }
+    expect(
+      await create(
+        'editor',
+        IdType.Folder,
+        publish({ type: 'folder', name: 'Folder', parentId: spaceId })
+      )
+    ).toBe(MutationStatus.FORBIDDEN);
+  });
+
+  it('stays read-only once an approved version carries it', async () => {
+    const { storePage, update } = await setup();
+    const pageId = await storePage({ publicationId: 'publication' });
+    expect(
+      await update('admin', pageId, (attributes) => ({
+        ...attributes,
+        name: 'Renamed',
+      }))
+    ).toBe(MutationStatus.FORBIDDEN);
+    expect(
+      await update('admin', pageId, ({ publicationId: _, ...rest }) => rest)
+    ).toBe(MutationStatus.FORBIDDEN);
+  });
+});
