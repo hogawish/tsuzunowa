@@ -323,3 +323,34 @@ it('keeps the address of an embed and reports what it cannot read', () => {
   const known = read('<div><p>Text</p></div><figure><p>Text</p></figure>');
   expect(known.warnings.join()).not.toMatch(/Unrecognized|left out|Embedded/);
 });
+
+it('keeps an embedded HTML file as a file instead of a page of text', () => {
+  const report =
+    '<html><body><p>Chart</p><script>draw()</script></body></html>';
+  const plan = read(
+    '<figure id="f"><div class="source"><a href="files/report.html">report.html</a></div></figure>' +
+      '<iframe src="files/board.html"></iframe>' +
+      `<figure id="g"><div class="source">${link(OTHER, 'Other')}</div></figure>`,
+    {
+      'files/report.html': report,
+      'files/board.html': report,
+      [`${OTHER}.html`]: '<p>Other body</p>',
+    }
+  );
+  expect(plan.body.map(outline)).toEqual([
+    { file: 'files/report.html' },
+    { file: 'files/board.html' },
+    { paragraph: [['Other', `import:${OTHER}.html`]] },
+  ]);
+  expect(plan.items.map((item) => item.path)).not.toContain(
+    'files/report.html'
+  );
+  // Never a type a browser would open and run.
+  expect(plan.attachments).toMatchObject([
+    { name: 'report.html', mimeType: 'application/octet-stream' },
+    { name: 'board.html', mimeType: 'application/octet-stream' },
+  ]);
+  expect(new TextDecoder().decode(plan.files['files/report.html'])).toBe(
+    report
+  );
+});

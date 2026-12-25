@@ -236,7 +236,7 @@ export function scanNotionAttachments(
   const template = notionTemplate(document, path, text);
   return contentMedia(
     template.content,
-    mediaSources + ',a[download],figure.file a[href]'
+    mediaSources + ',a[download],figure.file a[href],.source > a[href]'
   ).flatMap((node) => {
     const target = localPath(
       path,
@@ -245,6 +245,15 @@ export function scanNotionAttachments(
         node.getAttribute('href') ??
         ''
     );
+    // An uploaded or embedded HTML, Markdown or CSV file is a file. Only a
+    // name with a Notion ID can be a page of the export.
+    if (
+      target &&
+      node.matches('iframe,.source > a') &&
+      /\.(?:html?|md|csv)$/i.test(target) &&
+      notionId(stem(target).replace(/_all$/i, ''))
+    )
+      return [];
     return target ? [target] : [];
   });
 }
