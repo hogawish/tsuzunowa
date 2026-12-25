@@ -17,6 +17,7 @@ import {
   AppService,
   type FileSystem,
   type KyselyService,
+  LibraryError,
   libraryManifestSchema,
   LibraryService,
   type LibraryStorage,
@@ -107,9 +108,10 @@ const makeStorage = (root: string): LibraryStorage => {
   const manifestOf = (id: string) => path.join(home, id, 'library.json');
   const read = (id: string) => {
     try {
-      return libraryManifestSchema.parse(
+      const manifest = libraryManifestSchema.parse(
         JSON.parse(fs.readFileSync(manifestOf(id), 'utf8'))
       );
+      return manifest.id === id ? manifest : null;
     } catch {
       return null;
     }
@@ -133,6 +135,31 @@ const makeStorage = (root: string): LibraryStorage => {
       fs.renameSync(`${target}.new`, target);
     },
     rename: async (from, to) => fs.renameSync(from, to),
+    // A folder stands in for the file, whose format is tested where it is made.
+    writeArchive: async ({ database, files, manifest, target }) => {
+      fs.mkdirSync(target);
+      fs.copyFileSync(database, path.join(target, 'library.db'));
+      if (fs.existsSync(files))
+        fs.cpSync(files, path.join(target, 'files'), { recursive: true });
+      fs.writeFileSync(
+        path.join(target, 'library.json'),
+        JSON.stringify(manifest)
+      );
+      return fs.existsSync(files) ? fs.readdirSync(files) : [];
+    },
+    readArchive: async (source, replace) => {
+      const manifest = libraryManifestSchema.parse(
+        JSON.parse(fs.readFileSync(path.join(source, 'library.json'), 'utf8'))
+      );
+      const target = path.join(home, manifest.id);
+      if (fs.existsSync(target)) {
+        if (!replace)
+          throw new LibraryError('already_exists', 'It is already here.');
+        fs.renameSync(target, `${target}.replaced-1`);
+      }
+      fs.cpSync(source, target, { recursive: true });
+      return manifest;
+    },
   };
 };
 

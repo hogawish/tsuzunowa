@@ -16,10 +16,29 @@ export interface LibraryStorage {
   /** The folders lie outside what signing out or a reset removes. */
   paths(id: string): LibraryPaths;
   join(...parts: string[]): string;
-  /** Leaves out folders whose manifest is missing or cannot be read. */
+  /**
+   * Leaves out folders whose manifest is missing or cannot be read, and those
+   * that were set aside, whose name is no longer the id in the manifest.
+   */
   listManifests(): Promise<LibraryManifest[]>;
   readManifest(id: string): Promise<LibraryManifest | null>;
   /** Replaces the manifest in one step, so a crash leaves the old or the new. */
   writeManifest(manifest: LibraryManifest): Promise<void>;
   rename(from: string, to: string): Promise<void>;
+  /**
+   * Writes a whole library to one file outside its folder, reads it back, and
+   * returns the names of the attachments it holds. A file that was there
+   * before stays until the new one is known to be good.
+   */
+  writeArchive(archive: {
+    database: string;
+    files: string;
+    manifest: LibraryManifest;
+    target: string;
+  }): Promise<string[]>;
+  /**
+   * Puts such a file back as a library. One that is already here is refused,
+   * or set aside when it is to be replaced; it is never removed.
+   */
+  readArchive(source: string, replace: boolean): Promise<LibraryManifest>;
 }

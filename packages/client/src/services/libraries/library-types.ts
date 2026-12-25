@@ -22,8 +22,11 @@ export const libraryManifestSchema = z.object({
 export type LibraryManifest = z.infer<typeof libraryManifestSchema>;
 
 export type LibraryErrorCode =
+  | 'already_exists'
   | 'damaged'
   | 'in_use'
+  | 'invalid_archive'
+  | 'no_space'
   | 'not_found'
   | 'too_new'
   | 'upgrade_failed';

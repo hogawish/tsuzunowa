@@ -169,6 +169,70 @@ export class LibraryService {
     });
   }
 
+  /**
+   * Writes the whole library to a file, and says which attachments could not
+   * be included because they are missing here too.
+   */
+  public export(id: string, target: string): Promise<{ missing: string[] }> {
+    return this.inTurn(async () => {
+      const library = this.opened.get(id);
+      if (!library)
+        throw new LibraryError('not_found', 'This library is not open.');
+      const paths = this.storage.paths(id);
+      await library.mutations.sync();
+      // Read before the copy is made. A change in between is then asked for
+      // again, and not taken for one the file holds.
+      const manifest: LibraryManifest = {
+        ...(await this.readManifest(id)),
+        exportedRevision: await library.getRevision(),
+        exportedAt: new Date().toISOString(),
+      };
+
+      await this.app.fs.makeDirectory(paths.backups);
+      const snapshot = this.storage.join(
+        paths.backups,
+        `export-${Date.now()}.db`
+      );
+      let held: Set<string>;
+      try {
+        await snapshotLibraryDatabase(library.libraryDatabase, snapshot);
+        held = new Set(
+          await this.storage.writeArchive({
+            database: snapshot,
+            files: paths.files,
+            manifest,
+            target,
+          })
+        );
+      } finally {
+        await this.app.fs.delete(snapshot).catch(() => {});
+      }
+      await this.storage.writeManifest(manifest);
+
+      const files = await library.database
+        .selectFrom('local_files')
+        .select(['id', 'path'])
+        .execute();
+      return {
+        missing: files
+          .filter(({ path }) => !held.has(path.split(/[\\/]/).pop()!))
+          .map(({ id }) => id),
+      };
+    });
+  }
+
+  /** Brings back an exported library, on this device or on another one. */
+  public restore(source: string, replace = false): Promise<LibraryManifest> {
+    return this.inTurn(async () => {
+      // Which library the file holds is not known yet, and an open one could
+      // not be set aside.
+      if (replace)
+        for (const library of [...this.opened.values()])
+          await this.stop(library);
+      return this.storage.readArchive(source, replace);
+    });
+  }
+
   /** Whether there is something new that no export holds, and for a while. */
   public async needsExport(id: string, now = Date.now()): Promise<boolean> {
     const library = this.opened.get(id);

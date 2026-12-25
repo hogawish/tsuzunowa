@@ -490,3 +490,62 @@ it('asks for an export only when there is something new', async () => {
   });
   expect(await device.libraries.needsExport(id, later)).toBe(false);
 });
+
+it('exports what is there, says what is missing, and restores elsewhere', async () => {
+  const library = await device.libraries.create('Notes');
+  const id = library.workspaceId;
+  const page = await addPage(library, await homeOf(library), 'Plan');
+  const file = await addFile(device, library, page, 'contents');
+  const lost = await addFile(device, library, page, 'lost');
+  const deleted = await addFile(device, library, page, 'in the trash');
+  await library.nodes.deleteNode(deleted.id);
+  const type = await openEditor(library, page);
+  await type('one', 'Just written');
+  fs.rmSync(lost.path);
+
+  const archive = path.join(root, 'archive');
+  expect(await device.libraries.export(id, archive)).toEqual({
+    missing: [lost.id],
+  });
+  const later = Date.now() + 8 * DAY;
+  expect(await device.libraries.needsExport(id, later)).toBe(false);
+  expect(fs.readdirSync(device.storage.paths(id).backups)).toEqual([]);
+  await expect(device.libraries.restore(archive)).rejects.toMatchObject({
+    code: 'already_exists',
+  });
+
+  const elsewhere = makeRoot();
+  const other = await startDevice(elsewhere);
+  try {
+    const manifest = await other.libraries.restore(archive);
+    const restored = await other.libraries.open(manifest.id);
+    expect(await mergeBody(restored, page)).toEqual(
+      await readBody(library, page)
+    );
+    const path = restored.paths.file(file.id, '.txt');
+    expect(fs.readFileSync(path, 'utf8')).toBe('contents');
+    expect(await restored.files.getLocalFile(file.id, false)).toMatchObject({
+      url: `local://${path}`,
+    });
+    expect(await restored.trash.restore(deleted.id)).toBe('restored');
+    // Taking it out of the trash is a change that the file does not hold.
+    expect(await other.libraries.needsExport(id, later)).toBe(true);
+  } finally {
+    await other.stop();
+    fs.rmSync(elsewhere, { recursive: true, force: true });
+  }
+});
+
+it('goes back to an export while the library is open', async () => {
+  const library = await device.libraries.create('Notes');
+  const id = library.workspaceId;
+  const page = await addPage(library, await homeOf(library), 'Plan');
+  const archive = path.join(root, 'archive');
+  await device.libraries.export(id, archive);
+  await library.nodes.deleteNode(page);
+
+  await device.libraries.restore(archive, true);
+  const restored = await device.libraries.open(id);
+  expect(await countRows(restored, 'nodes')).toBe(2);
+  expect((await device.libraries.list()).map(({ id }) => id)).toEqual([id]);
+});
