@@ -189,25 +189,57 @@ test('a run stopped partway keeps what an earlier run finished after it', async 
   });
 });
 
-test('a failure that is about the run stops it instead of failing the rest', async () => {
+test('two databases failing one fixed check do not stop the run', async () => {
+  await withOutput(async (output) => {
+    const databases = ['a', 'b', 'c', 'd'].map((letter) => ({
+      databaseId: id(letter),
+      dataSourceId: source(letter),
+    }));
+    // The checks on a single database are assertions with a fixed sentence
+    // each, so two separate databases failing one of them read alike.
+    const sameWords = 'The ZIP database carries no Notion database ID.';
+    const { run, calls } = await runWith(
+      output,
+      databases,
+      async (database) => {
+        if ([id('a'), id('b')].includes(database.databaseId)) {
+          const failure = new assert.AssertionError({ message: sameWords });
+          throw failure;
+        }
+        return { fieldsAdded: 1 };
+      }
+    );
+    // Every database is still asked, and the run ends of its own accord.
+    assert.deepEqual(calls, [id('a'), id('b'), id('c'), id('d')]);
+    assert.equal(run.stopped, undefined);
+    assert.deepEqual(
+      run.results.map(({ counts, error }) => (counts ? 'done' : error)),
+      [sameWords, sameWords, 'done', 'done']
+    );
+  });
+});
+
+test('a key the destination will not accept stops the run at once', async () => {
   await withOutput(async (output) => {
     const databases = ['a', 'b', 'c', 'd'].map((letter) => ({
       databaseId: id(letter),
       dataSourceId: source(letter),
     }));
     const { run, calls } = await runWith(output, databases, async () => {
-      throw new Error('The key was not accepted.');
+      throw Object.assign(new Error('Tsuzunowa HTTP 401 at /fields'), {
+        status: 401,
+      });
     });
-    // Two of one reason is enough to say it is not about the database.
-    assert.deepEqual(calls, [id('a'), id('b')]);
-    assert.equal(run.stopped, 'The key was not accepted.');
+    // No second database is asked: it would be refused the same way.
+    assert.deepEqual(calls, [id('a')]);
+    assert.equal(run.stopped, 'Tsuzunowa HTTP 401 at /fields');
     assert.deepEqual(
       run.results.map(({ counts, error }) =>
         counts ? 'done' : (error ?? 'not reached')
       ),
       [
-        'The key was not accepted.',
-        'The key was not accepted.',
+        'Tsuzunowa HTTP 401 at /fields',
+        'not reached',
         'not reached',
         'not reached',
       ]
@@ -215,7 +247,57 @@ test('a failure that is about the run stops it instead of failing the rest', asy
   });
 });
 
-test('different reasons are each database`s own, and the run goes on', async () => {
+test('never reaching Notion stops the run, and the next one carries on', async () => {
+  await withOutput(async (output) => {
+    const databases = ['a', 'b', 'c'].map((letter) => ({
+      databaseId: id(letter),
+      dataSourceId: source(letter),
+    }));
+    await runWith(output, databases, async () => {
+      throw new Error('Notion read failed', {
+        cause: Object.assign(new Error('fetch failed'), {
+          code: 'ENOTFOUND',
+        }),
+      });
+    });
+    // Once it can be reached again, the run resumes and finishes the rest.
+    const second = await runWith(output, databases, async () => ({
+      fieldsAdded: 1,
+    }));
+    assert.deepEqual(second.calls, [id('b'), id('c'), id('a')]);
+    assert.equal(
+      second.run.results.every(({ counts }) => counts),
+      true
+    );
+  });
+});
+
+test('a database that keeps failing is tried last, so the rest are reached', async () => {
+  await withOutput(async (output) => {
+    const databases = ['a', 'b', 'c'].map((letter) => ({
+      databaseId: id(letter),
+      dataSourceId: source(letter),
+    }));
+    // The first run stops on the first database, having reached no other.
+    await runWith(output, databases, async () => {
+      throw Object.assign(new Error('Notion returned 503'), { status: 503 });
+    });
+    // The second puts it last, so the two behind it are reached even if it
+    // fails again, which is what keeps a run from never getting past it.
+    const second = await runWith(output, databases, async (database) => {
+      if (database.databaseId === id('a'))
+        throw new assert.AssertionError({ message: 'Choose a verified one.' });
+      return { fieldsAdded: 1 };
+    });
+    assert.deepEqual(second.calls, [id('b'), id('c'), id('a')]);
+    assert.deepEqual(
+      second.run.results.map(({ counts }) => !!counts),
+      [false, true, true]
+    );
+  });
+});
+
+test('different reasons are its own database, and the run goes on', async () => {
   await withOutput(async (output) => {
     const databases = ['a', 'b', 'c'].map((letter) => ({
       databaseId: id(letter),

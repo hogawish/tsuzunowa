@@ -61,6 +61,65 @@ export type EnrichmentRun = z.infer<typeof enrichmentRunSchema>;
 export const enrichmentRunFile = (output: string) =>
   join(output, 'enrichment-run.json');
 
+/**
+ * Statuses that are an answer about this one database: it is not there, it
+ * was never shared, or what was asked of it was refused. The next database
+ * is a different question and may well be answered.
+ */
+const perDatabase = new Set([400, 403, 404, 409, 410, 422]);
+
+/**
+ * Statuses that are an answer about the run: the key, the destination, or
+ * Notion itself. Every database would be asked the same way and refused
+ * the same way, so there is nothing to be gained by asking.
+ */
+const perRun = new Set([401, 402, 407, 408, 429, 500, 502, 503, 504, 529]);
+
+/** Node's own names for never reaching the other end. */
+const unreachable =
+  /ECONNREFUSED|ECONNRESET|ENOTFOUND|EAI_AGAIN|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|CERT_|UND_ERR|fetch failed/i;
+
+/**
+ * Whether a failure is about the run or about the one database it came
+ * from. Read from what the failure is, never from the words it carries:
+ * the checks on a single database are written as assertions with a fixed
+ * sentence each, so two databases failing one of those read alike while
+ * being entirely separate matters.
+ */
+export function failureScope(error: unknown): 'run' | 'database' | 'unknown' {
+  const detail = error as {
+    name?: string;
+    status?: number;
+    cause?: unknown;
+    message?: string;
+  };
+  // A check on this database, written where the database is read.
+  if (detail?.name === 'AssertionError') return 'database';
+  // Notion refusing or deferring every request there is.
+  if (detail?.name === 'NotionRateError') return 'run';
+  if (typeof detail?.status === 'number') {
+    if (perDatabase.has(detail.status)) return 'database';
+    if (perRun.has(detail.status)) return 'run';
+  }
+  for (const level of [detail, detail?.cause]) {
+    const held = level as { code?: string; message?: string } | undefined;
+    if (
+      unreachable.test(held?.code ?? '') ||
+      unreachable.test(held?.message ?? '')
+    )
+      return 'run';
+  }
+  return 'unknown';
+}
+
+/**
+ * How many failures of a kind nothing recognises are allowed to follow one
+ * another, reading alike, before the run stops. High enough that a run of
+ * separate troubles still gets through them, low enough that a wall is not
+ * walked into for hours.
+ */
+const unknownLimit = 10;
+
 async function earlier(path: string, dryRun: boolean) {
   if (!existsSync(path)) return undefined;
   const run = enrichmentRunSchema.parse(
@@ -119,13 +178,29 @@ export async function enrichDatabases(
       (database) => done.get(database.databaseId) ?? { ...database }
     ),
   };
+  // A database an earlier run failed on goes last. Whatever stopped it may
+  // well stop this run too, and a run that spends itself on the same few
+  // databases every time never reaches the ones behind them.
+  const failedBefore = new Set(
+    (before?.results ?? [])
+      .filter((result) => result.error)
+      .map((result) => result.databaseId)
+  );
+  const order = [...databases.keys()].sort(
+    (left, right) =>
+      Number(failedBefore.has(databases[left]!.databaseId)) -
+      Number(failedBefore.has(databases[right]!.databaseId))
+  );
   let repeated = 0;
   let lastFailure: string | undefined;
-  for (const [index, database] of databases.entries()) {
+  let reached = 0;
+  for (const index of order) {
+    const database = databases[index]!;
     if (done.has(database.databaseId)) {
-      onProgress?.(index + 1, databases.length, database.databaseId);
+      onProgress?.(++reached, databases.length, database.databaseId);
       continue;
     }
+    let stop: string | undefined;
     try {
       run.results[index] = { ...database, counts: await enrichOne(database) };
       repeated = 0;
@@ -133,18 +208,30 @@ export async function enrichDatabases(
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       run.results[index] = { ...database, error: reason };
-      repeated = reason === lastFailure ? repeated + 1 : 1;
-      lastFailure = reason;
+      const scope = failureScope(error);
+      // About the run: every database would meet the same answer, so there
+      // is nothing to learn by asking them, and the ones not yet reached
+      // are better left unasked than written down as failures.
+      if (scope === 'run') stop = reason;
+      // About this database: the next one is a different question. However
+      // many follow one another, the run goes on.
+      else if (scope === 'database') {
+        repeated = 0;
+        lastFailure = undefined;
+      } else {
+        // Nothing recognises it. Going on is the safe reading, since the
+        // next database may differ, but a wall is not walked into forever.
+        repeated = reason === lastFailure ? repeated + 1 : 1;
+        lastFailure = reason;
+        if (repeated >= unknownLimit) stop = reason;
+      }
     }
     // Written after each database, not at the end: a run that is stopped
     // keeps what it has finished.
     await saveHarvestCheckpoint(path, run);
-    onProgress?.(index + 1, databases.length, database.databaseId);
-    // The same reason twice over says the trouble is not this database.
-    // Stop on it, so the reason is plain and the databases not yet reached
-    // are left to be read rather than written down as failures.
-    if (repeated > 1) {
-      run.stopped = lastFailure;
+    onProgress?.(++reached, databases.length, database.databaseId);
+    if (stop) {
+      run.stopped = stop;
       break;
     }
   }
