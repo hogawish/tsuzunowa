@@ -135,3 +135,21 @@ it('reads a bookmark card as its linked title and description', () => {
   ]);
   expect(warnings.join()).not.toContain('media file');
 });
+
+it('keeps the column widths of a table and the color of its rows', () => {
+  const { body } = read(
+    '<table class="simple-table"><thead class="simple-table-header"><tr><th class="simple-table-header-color simple-table-header" style="width:180.5px">A</th><th class="simple-table-header" style="width:320px">B</th></tr></thead>' +
+      '<tbody><tr class="block-color-blue_background"><td class="" style="width:180.5px">1</td><td class="block-color-red_background" style="width:320px"></td></tr>' +
+      '<tr><td class="">3</td><td class="">4</td></tr></tbody></table>'
+  );
+  expect(
+    body[0]!.content!.map((row) => row.content!.map((cell) => cell.attrs))
+  ).toEqual([
+    [{ colwidth: [181] }, { colwidth: [320] }],
+    [
+      { colwidth: [181], backgroundColor: 'blue' },
+      { colwidth: [320], backgroundColor: 'red' },
+    ],
+    [undefined, undefined],
+  ]);
+});

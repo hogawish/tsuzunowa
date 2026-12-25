@@ -768,6 +768,12 @@ const withBackground = (block: JSONContent, color: string): JSONContent => {
           attrs: { blockBackground: color, ...item.attrs },
         })),
       };
+    case 'tableRow':
+      // The editor colors cells. One with a color of its own keeps it.
+      return {
+        ...block,
+        content: block.content?.map((cell) => withBackground(cell, color)),
+      };
     case 'tableCell':
     case 'tableHeader':
       return { ...block, attrs: { backgroundColor: color, ...block.attrs } };
@@ -786,6 +792,15 @@ const withBackground = (block: JSONContent, color: string): JSONContent => {
 };
 /** A bookmark card: older exports write it as a div around two links. */
 const bookmarkCard = 'a.bookmark,div.bookmark.source';
+
+/** The width of its column, which Notion writes on every cell. */
+const cellWidth = (cell: Element) => {
+  const width = /(?:^|;)\s*width\s*:\s*([\d.]+)px/i.exec(
+    cell.getAttribute('style') ?? ''
+  )?.[1];
+  const pixels = Math.round(Number(width));
+  return pixels > 0 && cell.getAttribute('colspan') === null ? pixels : null;
+};
 
 /** Notion's exports write a Callout as an aside, older ones as a figure. */
 // Notion writes percentages, rounded so that equal columns can differ a little.
@@ -1602,7 +1617,14 @@ export function readNotionBlocks({
           !content.length
         )
           content = [{ type: 'paragraph' }];
-        return [{ type: container, content }];
+        const width = node.matches('td,th') ? cellWidth(node) : null;
+        return [
+          {
+            type: container,
+            ...(width && { attrs: { colwidth: [width] } }),
+            content,
+          },
+        ];
       }
       if (node.tagName === 'INPUT') {
         warnings.add('Checkbox inputs are imported as text/list content.');
