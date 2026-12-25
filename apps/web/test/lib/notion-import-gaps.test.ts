@@ -1,0 +1,102 @@
+import type { JSONContent } from '@tiptap/core';
+import { strToU8, zipSync } from 'fflate';
+import { expect, it } from 'vitest';
+
+import { previewNotionZip } from '@colanode/ui/lib/notion-import';
+
+// The class names and attributes of current Notion exports, around invented
+// text.
+const id = (digit: string) => digit.repeat(32);
+const PAGE = `Page ${id('1')}`;
+const CHILD = `Child ${id('2')}`;
+const OTHER = `Other ${id('3')}`;
+const link = (name: string, label: string) =>
+  `<a href="${encodeURIComponent(name)}.html">${label}</a>`;
+const childLink = `<a href="${encodeURIComponent(PAGE)}/${encodeURIComponent(CHILD)}.html">Child</a>`;
+
+const read = (body: string, files: Record<string, string> = {}) => {
+  const plan = previewNotionZip(
+    zipSync({
+      [`${PAGE}.html`]: strToU8(body),
+      ...Object.fromEntries(
+        Object.entries(files).map(([path, value]) => [path, strToU8(value)])
+      ),
+    })
+  );
+  const page = plan.items.find((item) => item.path === `${PAGE}.html`)!;
+  return { ...plan, body: page.body };
+};
+/** A document written as nested types, texts and marks. */
+const outline = (node: JSONContent): unknown => {
+  if (node.type === 'hardBreak') return '\n';
+  if (node.type === 'text')
+    return node.marks?.length
+      ? [
+          node.text,
+          ...node.marks.map((mark) =>
+            mark.type === 'link' ? mark.attrs!.href : mark.type
+          ),
+        ]
+      : node.text;
+  return {
+    [node.type!]:
+      node.attrs?.importTarget ??
+      node.attrs?.importAttachmentPath ??
+      (node.content ?? []).map(outline),
+  };
+};
+const pages = {
+  [`${PAGE}/${CHILD}.html`]: '<p>Child body</p>',
+  [`${OTHER}.html`]: '<p>Other body</p>',
+};
+const time = '<time datetime="2030-02-03">@February 3, 2030</time>';
+
+it.each([
+  ['a list item', '<ul><li>', '</li></ul>'],
+  ['a quote', '<blockquote>', '</blockquote>'],
+  ['a table cell', '<table><tbody><tr><td>', '</td></tr></tbody></table>'],
+])('keeps a sentence with links and dates whole in %s', (_, open, close) => {
+  const { body } = read(
+    `${open}See ${link(OTHER, 'Other')} and ${childLink} by ${time}, please${close}`,
+    pages
+  );
+  let block = body[0]!;
+  while (block.content![0]!.type !== 'text') {
+    expect(block.content).toHaveLength(1);
+    block = block.content![0]!;
+  }
+  expect(outline(block)).toEqual({
+    paragraph: [
+      'See ',
+      ['Other', `import:${OTHER}.html`],
+      ' and ',
+      ['Child', `import:${PAGE}/${CHILD}.html`],
+      ' by ',
+      '@February 3, 2030',
+      ', please',
+    ],
+  });
+});
+
+it('still places a child page where a line is only a link to it', () => {
+  const target = `${PAGE}/${CHILD}.html`;
+  expect(
+    read(`<ul><li>${childLink}</li></ul>`, pages).body.map(outline)
+  ).toEqual([
+    { bulletList: [{ listItem: [{ paragraph: [] }, { page: target }] }] },
+  ]);
+  expect(
+    read(
+      `<blockquote>Above<br/>${childLink}<br/>Below<br/>${link(OTHER, 'Other')}</blockquote>`,
+      pages
+    ).body.map(outline)
+  ).toEqual([
+    {
+      blockquote: [
+        { paragraph: ['Above'] },
+        { page: target },
+        { paragraph: ['Below', '\n', ['Other', `import:${OTHER}.html`]] },
+      ],
+    },
+  ]);
+});

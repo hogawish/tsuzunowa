@@ -1098,19 +1098,56 @@ export function readNotionBlocks({
       }
     }
     const grouped: ChildNode[] = [];
+    const isPageLink = (node: ChildNode) =>
+      isElement(node) &&
+      node.tagName === 'A' &&
+      byPath.has(localPath(base, node.getAttribute('href') ?? '') ?? '');
+    const isUnplacedChild = (link: ChildNode) => {
+      const item = resolvePage(
+        base,
+        (link as Element).getAttribute('href') ?? ''
+      );
+      return item?.parent === base && !placements.get(base)?.has(item.path);
+    };
     let run: ChildNode[] = [];
     const flush = () => {
-      if (
-        run.some(
-          (node) =>
-            node.textContent?.trim() ||
-            (isElement(node) && node.tagName === 'BR')
-        )
-      ) {
+      const holdsText = (node: ChildNode) => !!node.textContent?.trim();
+      const isBreak = (node: ChildNode) =>
+        isElement(node) && node.tagName === 'BR';
+      const write = (nodes: ChildNode[]) => {
+        if (!nodes.some((node) => holdsText(node) || isBreak(node))) return;
         const p = document.createElement('p');
-        p.append(...run.map((node) => node.cloneNode(true)));
+        p.append(...nodes.map((node) => node.cloneNode(true)));
         grouped.push(p);
-      }
+      };
+      // A line that is nothing but links to pages can place a page here. The
+      // same link within a sentence belongs to the sentence.
+      const lines: ChildNode[][] = [[]];
+      for (const node of run)
+        if (isBreak(node)) lines.push([]);
+        else lines.at(-1)!.push(node);
+      let text: ChildNode[] = [];
+      let afterPlaced = false;
+      lines.forEach((line, index) => {
+        const filled = line.filter(
+          (node) => holdsText(node) || isPageLink(node)
+        );
+        if (
+          filled.length > 0 &&
+          filled.every(isPageLink) &&
+          (filled.some(isUnplacedChild) || run.length === 1)
+        ) {
+          write(text);
+          text = [];
+          grouped.push(...filled);
+          afterPlaced = true;
+          return;
+        }
+        if (index > 0 && !afterPlaced) text.push(document.createElement('br'));
+        text.push(...line);
+        afterPlaced = false;
+      });
+      write(text);
       run = [];
     };
     for (const node of Array.from(nodes)) {
@@ -1122,15 +1159,12 @@ export function readNotionBlocks({
           ).some((link) => {
             const target =
               localPath(base, link.getAttribute('href') ?? '') ?? '';
-            return (
-              (node.tagName === 'A' && byPath.has(target)) ||
-              (!byPath.has(target) && hasFile(target))
-            );
+            return !byPath.has(target) && hasFile(target);
           }));
       if (
         node.nodeType === 3 ||
         (isElement(node) &&
-          (node.matches('strong,b,em,i,u,s,del,code,span,a,br') ||
+          (node.matches('strong,b,em,i,u,s,del,code,span,a,br,time') ||
             (node.tagName === 'MARK' && !node.querySelector(blockElements))) &&
           !isReference)
       )
