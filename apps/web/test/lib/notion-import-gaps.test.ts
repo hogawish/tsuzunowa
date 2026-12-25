@@ -153,3 +153,34 @@ it('keeps the column widths of a table and the color of its rows', () => {
     [undefined, undefined],
   ]);
 });
+
+it('keeps an underline however the export writes it', () => {
+  const border = '<span style="border-bottom:0.05em solid">';
+  const { body } = read(
+    `<p>One ${border}two</span> <strong>${border}three</span></strong> <u>four</u> <ins>five</ins> <span style="text-decoration: underline">six</span></p>` +
+      `<ul><li>${border}seven</span> <span style="padding:0em">eight</span></li></ul>`
+  );
+  expect(body.map(outline)).toEqual([
+    {
+      paragraph: [
+        'One ',
+        ['two', 'underline'],
+        ' ',
+        ['three', 'bold', 'underline'],
+        ' ',
+        ['four', 'underline'],
+        ' ',
+        ['five', 'underline'],
+        ' ',
+        ['six', 'underline'],
+      ],
+    },
+    {
+      bulletList: [
+        {
+          listItem: [{ paragraph: [['seven', 'underline'], ' ', 'eight'] }],
+        },
+      ],
+    },
+  ]);
+});

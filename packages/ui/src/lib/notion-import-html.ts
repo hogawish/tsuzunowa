@@ -751,6 +751,14 @@ const blockColor = (node: Element, pattern: RegExp) => {
   return null;
 };
 
+/** Exports draw an underline with a border, and have no element for it. */
+const isUnderlined = (node: Element) =>
+  node.matches('u,ins') ||
+  (node.tagName === 'SPAN' &&
+    /(?:^|;)\s*(?:border-bottom\s*:[^;]*\bsolid|text-decoration(?:-line)?\s*:[^;]*\bunderline)\b/i.test(
+      node.getAttribute('style') ?? ''
+    ));
+
 /** What a line of text cannot hold; a mark around these is read as blocks. */
 const blockElements =
   'p,div,ul,ol,table,figure,pre,blockquote,details,aside,h1,h2,h3,h4,hr';
@@ -1035,7 +1043,6 @@ export function readNotionBlocks({
         B: 'bold',
         EM: 'italic',
         I: 'italic',
-        U: 'underline',
         S: 'strike',
         DEL: 'strike',
         CODE: 'code',
@@ -1054,6 +1061,8 @@ export function readNotionBlocks({
         next = marks.filter((mark) => !isColor(mark));
       }
       if (tags[node.tagName]) next = [...next, { type: tags[node.tagName]! }];
+      if (isUnderlined(node) && !next.some((mark) => mark.type === 'underline'))
+        next = [...next, { type: 'underline' }];
       next = readColorMarks(node, next, base);
 
       if (node.tagName === 'A') {
@@ -1214,7 +1223,7 @@ export function readNotionBlocks({
         node.nodeType === 3 ||
         (isElement(node) &&
           !node.matches(bookmarkCard) &&
-          (node.matches('strong,b,em,i,u,s,del,code,span,a,br,time') ||
+          (node.matches('strong,b,em,i,u,ins,s,del,code,span,a,br,time') ||
             (node.tagName === 'MARK' && !node.querySelector(blockElements))) &&
           !isReference)
       )
