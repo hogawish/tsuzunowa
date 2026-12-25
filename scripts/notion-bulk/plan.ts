@@ -309,6 +309,18 @@ export type PlanSummary = {
     extraColumns?: boolean;
   }[];
   /**
+   * Embedded databases that showed no rows and whose source is not certain, so
+   * only their headings are in the text. Left out when there were none.
+   */
+  emptyDatabaseViews?: {
+    /** The page or row the table is on. */
+    path: string;
+    page: string;
+    name: string;
+    /** Databases with the same name or with all of its columns. */
+    candidates: { path: string; name: string }[];
+  }[];
+  /**
    * Embedded databases the export wrote as a reference to another file, as a
    * workspace export does. Left out when there were none.
    */
@@ -519,6 +531,19 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
     ...(plan.linkedDatabaseDifferences ?? []).map(({ code, path }) => ({
       code,
       source: { path },
+    })),
+    ...(plan.emptyDatabaseViews ?? []).map(({ path, name, candidates }) => ({
+      code: 'linked-db-empty-unresolved',
+      source: { path },
+      setting: name,
+      message:
+        'The embedded database showed no rows, so only its headings were kept.' +
+        (candidates.length
+          ? ' It may have shown: ' +
+            candidates
+              .map((database) => `${database.name} (${database.path})`)
+              .join(', ')
+          : ''),
     })),
     ...(plan.databaseEmbedDifferences ?? []).map(({ code, path, setting }) => ({
       code,
@@ -1153,17 +1178,26 @@ async function planWithDocument(
               .every((row) => titles.has(row.values[column]?.trim()))
           );
         };
-        const possibleExisting =
-          !missingSource &&
-          !ownStandalone(item) &&
-          [...knownDatabases].some(
-            (db) =>
-              db &&
-              ((table.name && cleanName(db.path) === table.name) ||
-                (headings.length > 0 &&
-                  headings.every((column) => db.columns?.includes(column)))) &&
-              (!ownsRows || showsRowsOf(db))
-          );
+        // A linked view is a block with an ID of its own. If Notion has a
+        // database with the ID of this block, the block is that database.
+        const isMissingDatabase =
+          !!table.ownerId &&
+          !archiveDbById.has(table.ownerId) &&
+          (!!notionRows?.databases[table.ownerId] ||
+            notionParents?.get(table.ownerId)?.objectKind === 'database');
+        const candidates =
+          missingSource || isMissingDatabase || ownStandalone(item)
+            ? []
+            : [...knownDatabases].filter(
+                (db) =>
+                  ((table.name && cleanName(db.path) === table.name) ||
+                    (headings.length > 0 &&
+                      headings.every((column) =>
+                        db.columns?.includes(column)
+                      ))) &&
+                  (!ownsRows || showsRowsOf(db))
+              );
+        const possibleExisting = candidates.length > 0;
         // Preserve ordinary page content if the archive contains conflicting
         // evidence of an existing database. If the source is missing, restore
         // the data available in the exported table as a new database.
@@ -1174,6 +1208,13 @@ async function planWithDocument(
           possibleExisting;
         keepTable =
           declaration === null || (owner.kind !== 'database' && linkedEvidence);
+        if (keepTable && table.rows.length < 2)
+          (totals.emptyDatabaseViews ??= []).push({
+            path: item.path,
+            page: item.name,
+            name: table.name,
+            candidates: candidates.map(({ path, name }) => ({ path, name })),
+          });
         totals.linkedDatabaseOwners!.push({
           path: tablePath,
           outcome:
@@ -1306,6 +1347,11 @@ async function planWithDocument(
   if (heldBackTables)
     warnings.add(
       `Kept ${heldBackTables} embedded ${heldBackTables === 1 ? 'table' : 'tables'} as ordinary tables without creating duplicate databases, because the database behind them could not be settled. linkedDatabaseOwners gives the reason for each.`
+    );
+
+  if (totals.emptyDatabaseViews)
+    warnings.add(
+      `Kept only the headings of ${totals.emptyDatabaseViews.length} embedded ${totals.emptyDatabaseViews.length === 1 ? 'database' : 'databases'} that showed no rows, because nothing in the export proves which database it was. emptyDatabaseViews names each one and the databases it may have shown.`
     );
 
   if (!items.size && !sourceUnion?.conflicts.length)

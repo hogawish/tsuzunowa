@@ -920,6 +920,9 @@ selection preserves the rows in the ZIP and does not reconstruct the original
 Notion filter. If a view cannot be reconstructed safely, its rows are kept as
 a separate table and matched rows link to the original records. The plan
 report identifies known fallback reasons against the embedded table paths.
+An embedded database that showed no rows becomes a view only if its own ID
+proves which database it is. Otherwise its headings are kept, and
+`emptyDatabaseViews` names it and the databases it may have shown.
 
 An export of a whole workspace does not write the rows of an embedded database
 into the page. It writes the name, a link to the database's file, and the

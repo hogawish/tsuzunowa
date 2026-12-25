@@ -18,7 +18,12 @@ import {
 } from './checkpoint';
 import { plannedHref } from './destination';
 import type { RowsFile } from './notion-rows';
-import { buildPlan, type DatabaseColumnTypes, type NotionParent } from './plan';
+import {
+  buildPlan,
+  planDifferences,
+  type DatabaseColumnTypes,
+  type NotionParent,
+} from './plan';
 import { creation } from './transfer';
 import {
   buildNotionRecordFields,
@@ -3342,6 +3347,64 @@ test('a table with a possible existing source and no ownership evidence stays a 
       }
     );
   }
+});
+
+test('an embedded database without rows is a view only of a database its ID proves', async () => {
+  const books = 'a'.repeat(32);
+  const files = (block: string) => ({
+    [csvFile('Books', books)]: 'Name,Year\nDune,1965',
+    [csvFile('Films', 'c'.repeat(32))]: 'Name,Year,Studio\nMetropolis,1927,Ufa',
+    'Shelf.html': page(
+      '<p>Shelf</p>' + exportedTable(block, 'Unread', ['Name', 'Year'], [])
+    ),
+  });
+  // The same columns only suggest a source, so both are named.
+  await planZipRows(files('d'.repeat(32)), (summary, fetch) => {
+    assert.equal(summary.databases, 2);
+    assert.equal(summary.linkedDatabaseViews, 0);
+    assert.deepEqual(summary.emptyDatabaseViews, [
+      {
+        path: 'Shelf.html',
+        page: 'Shelf',
+        name: 'Unread',
+        candidates: [
+          { path: csvFile('Books', books), name: 'Books' },
+          { path: csvFile('Films', 'c'.repeat(32)), name: 'Films' },
+        ],
+      },
+    ]);
+    assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+    const listed = planDifferences(summary).find(
+      ({ code }) => code === 'linked-db-empty-unresolved'
+    )!;
+    assert.equal(listed.setting, 'Unread');
+    assert(
+      listed.message!.includes('Books (') && listed.message!.includes('Films (')
+    );
+  });
+  await planZipRows(files(books), (summary, fetch, body) => {
+    assert.equal(summary.databases, 2);
+    assert.equal(summary.linkedDatabaseViews, 1);
+    assert.equal(summary.emptyDatabaseViews, undefined);
+    assert(
+      body(fetch('Shelf.html')!).includes(fetch(csvFile('Books', books))!.id)
+    );
+  });
+  // Notion has a database with the block's own ID: it is that one, and empty.
+  await planZipRows(
+    files('d'.repeat(32)),
+    (summary, fetch, body) => {
+      assert.equal(summary.databases, 3);
+      assert.equal(summary.emptyDatabaseViews, undefined);
+      const empty = fetch('Shelf.html#inline-db-0')!;
+      assert.equal(attributes(empty).type, 'database');
+      assert(body(fetch('Shelf.html')!).includes(empty.id));
+    },
+    false,
+    new Map<string, NotionParent>([
+      ['d'.repeat(32), { parent: null, kind: 'page', objectKind: 'database' }],
+    ])
+  );
 });
 
 test('a known missing source is restored even when an unrelated CSV has identical columns', async () => {
