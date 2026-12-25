@@ -182,9 +182,13 @@ test('an unconvertible condition is dropped and the rest of the AND is kept', ()
   assert.equal(filters[0]?.fieldId, 'stage-field');
   assert.deepEqual(filters[0]?.value, ['stage-todo']);
   // The people property binds to no destination field, so the report names
-  // the Notion property it could not read rather than inventing a field.
+  // the Notion property it could not read, by the name its people gave it
+  // and the kind of column that would have been needed, rather than by the
+  // identifier Notion knows it as, which nobody reading the report can look
+  // up. The identifier is nowhere else to be read: the report is shown as it
+  // stands and nothing matches on this.
   const dropped = result.details.find(({ code }) => code === 'view-filter');
-  assert.equal(dropped?.setting, 'owner');
+  assert.equal(dropped?.setting, 'Owner (no people column here to read)');
   assert.equal(dropped?.approximate, true);
 });
 

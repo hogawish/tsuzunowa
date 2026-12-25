@@ -130,6 +130,10 @@ function readTypedValue(
   zone?: ImportZone
 ): ImportedValue | null | undefined {
   if (isPlain(type)) return (raw || property?.text || '').trim() || null;
+  // A relation is not a value to be read: it names rows, and they are found
+  // where the column is built, from the file each name is followed by. Saying
+  // the cell cannot be held is the safe answer, since it keeps the text.
+  if (type === 'relation') return undefined;
   return readValue(type, raw, property, zone);
 }
 
