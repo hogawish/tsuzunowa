@@ -34,6 +34,7 @@ import {
   verifyStoredUploadDigest,
 } from '@colanode/server/lib/personal-uploads';
 import { storage } from '@colanode/server/lib/storage';
+import { buildFileStoragePath } from '@colanode/server/lib/storage/paths';
 import { RedisLocker } from '@colanode/server/lib/storage/tus/redis-locker';
 import { removeUploadWhileLocked } from '@colanode/server/lib/storage/upload-cleanup';
 import {
@@ -124,14 +125,15 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
 
       const personal = request.workspace.kind === 'personal';
       const fixed = personal || !!file.uploadSha256;
+      const path = buildFileStoragePath({
+        workspaceId,
+        fileId,
+        version: file.version,
+        extension: file.extension,
+      });
       if (
-        fixed &&
-        (!Number.isSafeInteger(file.size) ||
-          file.size < 0 ||
-          [workspaceId, fileId, file.version, file.extension].some((part) =>
-            // eslint-disable-next-line no-control-regex -- reject control characters in storage paths.
-            /[/\\\u0000-\u001f]/.test(part)
-          ))
+        path === null ||
+        (fixed && (!Number.isSafeInteger(file.size) || file.size < 0))
       ) {
         return reply.code(400).send({
           code: ApiErrorCode.ValidationError,
@@ -139,7 +141,6 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      const path = `files/${workspaceId}/${fileId}_${file.version}${file.extension}`;
       const url = generateUrl(
         request,
         `/client/v1/workspaces/${workspaceId}/files/${fileId}/tus`
