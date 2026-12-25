@@ -63,7 +63,7 @@ export class WorkspaceUpdateMutationHandler implements MutationHandler<Workspace
       }
 
       const workspace = mapWorkspace(updatedWorkspace);
-      workspaceService.updateWorkspace(workspace);
+      await workspaceService.updateWorkspace(workspace);
 
       eventBus.publish({
         type: 'workspace.updated',

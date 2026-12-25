@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import { canSeeEmailAddresses } from '@colanode/core';
 import { TsuzunowaNotes } from '@colanode/ui/components/pages/tsuzunowa-notes';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Checkbox } from '@colanode/ui/components/ui/checkbox';
@@ -45,7 +46,8 @@ export const TsuzunowaExport = ({
   disabled: boolean;
   onBusy: (busy: boolean) => void;
 }) => {
-  const { userId, accountId, workspaceId } = useWorkspace();
+  const { userId, accountId, workspaceId, role } = useWorkspace();
+  const canIncludeEmails = canSeeEmailAddresses(role);
   const [waiting, setWaiting] = useState<string | null>(null);
   const reader = useMemo(
     () => createExportReader(userId, accountId, setWaiting),
@@ -103,7 +105,7 @@ export const TsuzunowaExport = ({
     run('Writing the file…', async (signal) => {
       const result = await writeTransfer(draft, {
         ...reader,
-        includeEmails,
+        includeEmails: canIncludeEmails && includeEmails,
         signal,
         onProgress: (done, total) =>
           setStatus(`Loading attachments… ${done} / ${total}`),
@@ -160,15 +162,19 @@ export const TsuzunowaExport = ({
                 {people.length === 1 ? 'person' : 'people'} that columns or
                 filters refer to.
               </p>
-              <label className="flex items-start gap-2">
-                <Checkbox
-                  checked={includeEmails}
-                  disabled={busy || disabled}
-                  onCheckedChange={(value) => setIncludeEmails(value === true)}
-                />
-                Also put their email addresses in the file, so they can be
-                recognised in another workspace
-              </label>
+              {canIncludeEmails && (
+                <label className="flex items-start gap-2">
+                  <Checkbox
+                    checked={includeEmails}
+                    disabled={busy || disabled}
+                    onCheckedChange={(value) =>
+                      setIncludeEmails(value === true)
+                    }
+                  />
+                  Also put their email addresses in the file, so they can be
+                  recognised in another workspace
+                </label>
+              )}
             </div>
           )}
         </div>
