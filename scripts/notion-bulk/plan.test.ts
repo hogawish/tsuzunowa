@@ -4988,3 +4988,61 @@ test('an embedded database shows its name once', async () => {
     }
   );
 });
+
+test('a row page without a database keeps no name of a related row outside the import', async () => {
+  const lost = 'Lost/' + rowFile('Solaris', 'c'.repeat(32));
+  const author = rowFile('Author', 'd'.repeat(32));
+  const gone = 'f'.repeat(32);
+  await planZipRows(
+    {
+      [lost]:
+        propertyRows([
+          [
+            'relation',
+            'Written by',
+            `<a href="../${encodeURI(author)}">Author</a><a href="../Private/Secret%20${gone}.html"><span class="icon">📄</span>Secret</a>`,
+          ],
+          ['relation', 'Client', `<a href="Hidden%20${gone}.html">Hidden</a>`],
+        ]) + page('<p>Ocean</p>'),
+      [author]: page('<p>Author body</p>'),
+    },
+    (summary, fetch, body) => {
+      const kept = fetch(lost)!;
+      assert.equal(attributes(kept).type, 'page');
+      assert.deepEqual(blockTexts(body(kept)), [
+        'Written by',
+        'Author',
+        'Ocean',
+      ]);
+      assert(body(kept).includes(fetch(author)!.id));
+      assert.doesNotMatch(
+        body(kept) + JSON.stringify(attributes(kept)),
+        new RegExp('Secret|Hidden|Private|' + gone)
+      );
+      assert.deepEqual(
+        summary.relationsWithheld.map(({ database, path, name, target }) => [
+          database,
+          path,
+          name,
+          target,
+        ]),
+        [
+          [undefined, lost, 'Written by', 'Secret'],
+          [undefined, lost, 'Client', 'Hidden'],
+        ]
+      );
+      assert.equal(summary.relationsWithheldCount, 2);
+      const notices = planDifferences(summary).filter(
+        ({ code }) => code === 'relation-withheld'
+      );
+      assert.deepEqual(
+        notices.map(({ setting, count }) => [setting, count]),
+        [
+          ['Written by', 1],
+          ['Client', 1],
+        ]
+      );
+      assert.doesNotMatch(JSON.stringify(notices), /Secret|Hidden/);
+    }
+  );
+});

@@ -312,7 +312,24 @@ export type NotionRowProperty = {
   date?: string;
   dateEnd?: string;
   checked?: boolean;
+  /** The rows a relation names. */
+  relations?: { target: string; link?: Element }[];
 };
+
+/** The rows a relation cell names, each with its link when it has one. */
+function readRelations(cell: Element) {
+  const rest = cell.cloneNode(true) as Element;
+  rest.querySelectorAll('a[href],.icon').forEach((node) => node.remove());
+  const unlinked = rest.textContent?.replace(/^[\s,]+|[\s,]+$/g, '');
+  return [
+    ...Array.from(cell.querySelectorAll('a[href]'), (link) => {
+      const name = link.cloneNode(true) as Element;
+      name.querySelectorAll('.icon').forEach((icon) => icon.remove());
+      return { target: name.textContent?.trim() ?? '', link };
+    }),
+    ...(unlinked ? [{ target: unlinked }] : []),
+  ];
+}
 
 function readRowProperties(fragment: DocumentFragment) {
   const properties = new Map<string, NotionRowProperty | null>();
@@ -359,6 +376,7 @@ function readRowProperties(fragment: DocumentFragment) {
         cell.querySelectorAll('time[datetime]')[1]?.getAttribute('datetime') ??
         undefined,
       checked: on === off ? undefined : on,
+      ...(type === 'relation' && { relations: readRelations(cell) }),
     });
   }
   return { properties, ambiguousPropertyTypes };
@@ -367,16 +385,87 @@ function readRowProperties(fragment: DocumentFragment) {
 export const rowValuesWarning = (pages: number) =>
   `Kept the property values of ${pages} database ${pages === 1 ? 'row' : 'rows'} as a table at the top of the page, because the owning database could not be confirmed.`;
 
+export const relationsWithheldWarning =
+  'Some row pages name related rows that are not in this import. The names were left out of the pages and are listed in the report.';
+
+/** A related row that a page's values name and this import does not hold. */
+export type WithheldRowRelation = {
+  /** The property, as the export headed it. */
+  name: string;
+  /** The cell as the export wrote it. */
+  value: string;
+  /** The row it names, as the export wrote that name. */
+  target: string;
+  reason: 'not-found';
+};
+
+/** One entry for each property that lost names, without the names. */
+export const relationDifferences = (
+  withheld: readonly { path: string; name: string }[]
+) => {
+  const seen = new Map<string, { path: string; name: string; count: number }>();
+  for (const { path, name } of withheld) {
+    const key = path + '\0' + name;
+    const entry = seen.get(key) ?? { path, name, count: 0 };
+    entry.count++;
+    seen.set(key, entry);
+  }
+  return Array.from(seen.values(), ({ path, name, count }) => ({
+    code: 'relation-withheld',
+    source: { path },
+    setting: name,
+    count,
+    message:
+      'Related rows that are not in this import were left out of the page. Their names are listed in relationsWithheld.',
+  }));
+};
+
 /**
  * The values of a row belong in the fields of its database. A row that stays
  * an ordinary page has no fields, so its values are written above its text
  * instead of being lost. Returns nothing when no property holds a value.
+ *
+ * A related row stays as a link when this import holds it. The name of any
+ * other is told to `onRelationWithheld` and is not written: whoever reads
+ * this page may have no sight of what it names.
  */
 export function rowValuesTable(
   document: Document,
   source: Element | null,
-  properties?: ReadonlyMap<string, NotionRowProperty | null>
+  {
+    properties,
+    hasPage,
+    onRelationWithheld,
+  }: {
+    properties?: ReadonlyMap<string, NotionRowProperty | null>;
+    hasPage: (href: string) => boolean;
+    onRelationWithheld: (withheld: WithheldRowRelation) => void;
+  }
 ) {
+  const relationLinks = (
+    name: string,
+    value: string,
+    relations: { target: string; link?: Element }[],
+    own: boolean
+  ) => {
+    const links = document.createDocumentFragment();
+    for (const { target, link } of relations) {
+      const href = link?.getAttribute('href') ?? '';
+      const address = link && missingPageLink(link);
+      // A path is only good from the page it was written on.
+      const found = [own || /^https?:/i.test(href) ? href : '', address].find(
+        (href) => href && hasPage(href)
+      );
+      if (!link || !found) {
+        onRelationWithheld({ name, value, target, reason: 'not-found' });
+        continue;
+      }
+      const kept = link.cloneNode(true) as Element;
+      kept.setAttribute('href', found);
+      links.append(...(links.childNodes.length ? [', '] : []), kept);
+    }
+    return links;
+  };
   const table = document.createElement('table');
   const seen = new Set<string>();
   const add = (name: string, value: Node) => {
@@ -394,6 +483,15 @@ export function rowValuesTable(
     const cell = row.cells[1]?.cloneNode(true) as Element | undefined;
     if (!cell) continue;
     seen.add(name.normalize('NFC'));
+    if (row.matches('.property-row-relation'))
+      cell.replaceChildren(
+        relationLinks(
+          name,
+          cell.textContent?.trim() ?? '',
+          readRelations(cell),
+          true
+        )
+      );
     cell
       .querySelectorAll('.user-icon,.status-dot')
       .forEach((icon) => icon.remove());
@@ -403,13 +501,9 @@ export function rowValuesTable(
         box.replaceWith(box.matches('.checkbox-on') ? '☑' : '☐')
       );
     const files = row.matches('.property-row-file');
-    // The export separates several labels, people or relations by style only.
+    // The export separates several labels or people by style only.
     cell
-      .querySelectorAll(
-        row.matches('.property-row-relation')
-          ? 'a[href]'
-          : '.selected-value,.user'
-      )
+      .querySelectorAll('.selected-value,.user')
       .forEach((value, index) => index && value.before(', '));
     if (!cell.textContent?.trim() && !cell.querySelector('img,a[href]'))
       continue;
@@ -427,9 +521,26 @@ export function rowValuesTable(
     add(name, value);
   }
   // Another export of the same row may list properties this one left out.
-  for (const [name, property] of properties ?? [])
-    if (!seen.has(name) && property?.text)
+  for (const [name, property] of properties ?? []) {
+    if (seen.has(name) || !property?.text) continue;
+    if (property.type !== 'relation') {
       add(name, document.createTextNode(property.text));
+      continue;
+    }
+    const links = relationLinks(
+      name,
+      property.text,
+      property.relations ?? [{ target: property.text }],
+      false
+    );
+    if (!links.childNodes.length) continue;
+    // The span keeps a lone page link a link.
+    const paragraph = document.createElement('p');
+    const span = document.createElement('span');
+    span.append(links);
+    paragraph.append(span);
+    add(name, paragraph);
+  }
   return table.rows.length ? table : null;
 }
 

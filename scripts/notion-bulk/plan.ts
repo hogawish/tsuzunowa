@@ -73,6 +73,8 @@ import {
   readBlockLinks,
   readNotionBlocks,
   readNotionChildPaths,
+  relationDifferences,
+  relationsWithheldWarning,
   restoreNotionChildParents,
   rowValuesTable,
   rowValuesWarning,
@@ -380,8 +382,11 @@ export type PlanSummary = {
    * the run is the only place it is kept, for whoever is running the import.
    */
   relationsWithheld: {
-    /** The database, and the row whose cell it is. */
-    database: string;
+    /**
+     * The database, and the row whose cell it is. A row whose database is
+     * not settled is a page, and has none.
+     */
+    database?: string;
     path: string;
     /** The column, the cell as written, and the row it names. */
     name: string;
@@ -584,6 +589,9 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
               : ' cells it cannot hold are kept as text beside it')
           : ''),
     })),
+    ...relationDifferences(
+      plan.relationsWithheld.filter(({ database }) => !database)
+    ),
     ...plan.oversizedFiles.map(({ path }) => ({
       code: 'oversized-attachment',
       source: { path },
@@ -2255,7 +2263,18 @@ async function planWithDocument(
             // The text is read first, so a page it places stays there.
             const values =
               item.kind === 'page' && item.row
-                ? rowValuesTable(document, propertyTable, item.properties)
+                ? rowValuesTable(document, propertyTable, {
+                    properties: item.properties,
+                    hasPage: (href) => !!resolvePage(item.html!, href),
+                    onRelationWithheld: (withheld) => {
+                      totals.relationsWithheld.push({
+                        path: item.path,
+                        ...withheld,
+                      });
+                      totals.relationsWithheldCount++;
+                      warnings.add(relationsWithheldWarning);
+                    },
+                  })
                 : null;
             if (values) {
               // An empty file cannot be uploaded. Its name is still a value.

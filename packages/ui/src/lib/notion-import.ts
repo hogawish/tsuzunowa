@@ -55,6 +55,9 @@ import {
   notionId,
   missingIconsWarning,
   type NotionPageIcon,
+  relationDifferences,
+  relationsWithheldWarning,
+  type WithheldRowRelation,
 } from './notion-import-html';
 import {
   folderIndex,
@@ -100,6 +103,8 @@ export type NotionImportPlan = {
   fields: Map<string, ReturnType<typeof planNotionFields>>;
   /** Columns kept as text because the export was ambiguous or unsupported. */
   fieldFallbacks: { path: string; name: string }[];
+  /** Related rows that a page's values name and this ZIP does not hold. */
+  relationsWithheld: ({ path: string } & WithheldRowRelation)[];
   linkedDatabaseViews: number;
   calloutDifferences?: { path: string; code: string }[];
   linkedDatabaseDifferences: {
@@ -473,19 +478,20 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   }
   const embedded = resolveDatabaseEmbeds(planned, embeddableDatabases);
   for (const [path, item] of aliases) byPath.set(path, item);
+  const resolvePage = (base: string, href: string) => {
+    const local = byPath.get(localPath(base, href) ?? '');
+    if (local) return local;
+    const id = linkedNotionId(href) ?? '';
+    const item = byNotionId.get(id) ?? archiveDatabases.get(id);
+    return item && byPath.get(item.path) === item ? item : undefined;
+  };
   const { blocks, references, attachments, calloutDifferences } =
     readNotionBlocks({
       document,
       byPath,
       hasFile: (path) => Object.hasOwn(normalized, path),
       warnings,
-      resolvePage: (base, href) => {
-        const local = byPath.get(localPath(base, href) ?? '');
-        if (local) return local;
-        const id = linkedNotionId(href) ?? '';
-        const item = byNotionId.get(id) ?? archiveDatabases.get(id);
-        return item && byPath.get(item.path) === item ? item : undefined;
-      },
+      resolvePage,
       linkedBlocks,
     });
   // Only the immediate, uniquely owned directory is stronger evidence than
@@ -551,13 +557,20 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   // Resolve every structural parent before interpreting page links. Backlinks,
   // self-links and repeated links must not become cyclic/duplicate native nodes.
   let rowValuePages = 0;
+  const relationsWithheld: NotionImportPlan['relationsWithheld'] = [];
   for (const item of planned) {
     const body = bodies.get(item.path);
     if (body && item.kind !== 'database') {
       item.body = blocks(body.childNodes, item.path);
       const values =
         item.kind === 'page' && item.row
-          ? rowValuesTable(document, propertyTables.get(item.path) ?? null)
+          ? rowValuesTable(document, propertyTables.get(item.path) ?? null, {
+              hasPage: (href) => !!resolvePage(item.path, href),
+              onRelationWithheld: (withheld) => {
+                relationsWithheld.push({ path: item.path, ...withheld });
+                warnings.add(relationsWithheldWarning);
+              },
+            })
           : null;
       if (values) {
         item.body.unshift(...blocks([values], item.path));
@@ -605,6 +618,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     warnings: [...warnings],
     fields,
     fieldFallbacks,
+    relationsWithheld,
     linkedDatabaseViews,
     linkedDatabaseDifferences,
     embeddedViews,
@@ -645,6 +659,7 @@ export function notionZipPreviewReport(
       source: { path },
       setting: name,
     })),
+    ...relationDifferences(plan.relationsWithheld),
     ...plan.warnings.map((message) => ({ code: 'zip-warning', message })),
   ];
   const countsByCode = new Map<string, number>();
@@ -669,6 +684,8 @@ export function notionZipPreviewReport(
       attachments: plan.attachments.length,
     },
     linkedDatabaseViews: plan.linkedDatabaseViews,
+    relationsWithheld: plan.relationsWithheld,
+    relationsWithheldCount: plan.relationsWithheld.length,
     differenceCounts: Object.fromEntries(countsByCode),
     differences,
   };
