@@ -27,6 +27,50 @@ const notionTypes = {
 type ImportedType = (typeof notionTypes)[keyof typeof notionTypes];
 type ImportedValue = string | number | boolean | string[];
 
+/**
+ * What Notion calls a column, where the import can build that column from
+ * the schema alone. A CSV cannot tell a web address, an email address or a
+ * phone number from any other text, so those three only ever arrive here.
+ * Types whose value lives outside the row — people, relations, rollups,
+ * formulas, files and the row's own history — are left out: the schema
+ * names them, but the exported cell does not carry what they hold.
+ */
+const apiTypes = {
+  select: 'select',
+  status: 'select',
+  multi_select: 'multi_select',
+  number: 'number',
+  date: 'date',
+  checkbox: 'boolean',
+  url: 'url',
+  email: 'email',
+  phone_number: 'phone',
+  rich_text: 'text',
+  title: 'text',
+} as const;
+type ApiType = (typeof apiTypes)[keyof typeof apiTypes];
+
+/** A column as Notion's own schema describes it. */
+export type NotionApiField = { type: string; options?: readonly string[] };
+
+const plainTypes = ['url', 'email', 'phone'] as const;
+const isPlain = (type: ApiType): type is (typeof plainTypes)[number] =>
+  (plainTypes as readonly string[]).includes(type);
+
+/**
+ * The cell, read as the column's type. `null` is an empty cell and
+ * `undefined` a cell this type cannot hold, which is what decides whether
+ * the original text has to be kept beside it.
+ */
+function readTypedValue(
+  type: ApiType,
+  raw: string,
+  property?: NotionRowProperty | null
+): ImportedValue | null | undefined {
+  if (isPlain(type)) return (raw || property?.text || '').trim() || null;
+  return readValue(type, raw, property);
+}
+
 const propertyType = (property: NotionRowProperty) =>
   Object.hasOwn(notionTypes, property.type)
     ? notionTypes[property.type as keyof typeof notionTypes]
@@ -169,6 +213,19 @@ type PlannedColumn = {
   isSourceText?: boolean;
   /** Holds the last day of the date ranges in this column. */
   isRangeEnd?: boolean;
+  /**
+   * Holds the original text of the cells the column beside it could not
+   * hold, and the type that column was read as.
+   */
+  keepsTextFor?: ApiType;
+};
+
+/** What the import did with a column the exported rows could not type. */
+export type TypedFromApi = {
+  name: string;
+  type: ApiType;
+  /** Cells the column's own type cannot hold, kept as text beside it. */
+  unreadableRows: number;
 };
 
 export function planNotionFields(
@@ -176,7 +233,10 @@ export function planNotionFields(
   rows: readonly NotionImportRow[],
   warnings: Set<string>,
   databaseName: string,
-  onFallback?: (name: string) => void
+  onFallback?: (name: string) => void,
+  /** Notion's own schema for this database, by column name. */
+  apiFields?: Readonly<Record<string, NotionApiField>>,
+  onTypedFromApi?: (typed: TypedFromApi) => void
 ) {
   let index: string | null = null;
   const fallbackColumns: string[] = [];
@@ -188,6 +248,101 @@ export function planNotionFields(
     headingsSeen.add(name);
   }
   const rangeEnds: PlannedColumn[] = [];
+  const companions: PlannedColumn[] = [];
+  const described = new Map<string, NotionApiField>();
+  for (const [heading, field] of Object.entries(apiFields ?? {}))
+    described.set(heading.trim().normalize('NFC'), field);
+  /**
+   * The column as Notion's schema has it, for a column the exported rows
+   * could not type on their own. A cell the type cannot hold keeps its
+   * text in a column of its own, so widening the type never drops a value.
+   */
+  const typedFromApi = (
+    name: string,
+    column: number,
+    common: { id: string; name: string; index: string }
+  ): PlannedColumn | undefined => {
+    const field = described.get(name);
+    const type =
+      field && Object.hasOwn(apiTypes, field.type)
+        ? apiTypes[field.type as keyof typeof apiTypes]
+        : undefined;
+    // Text is where the column already is, so the schema adds nothing. Two
+    // columns of one name cannot be told apart by name here either.
+    if (!type || type === 'text' || duplicateHeadings.has(name)) return;
+    const cell = (row: NotionImportRow) =>
+      readTypedValue(
+        type,
+        row.values?.[column] ?? '',
+        row.properties?.get(name)
+      );
+    const unreadableRows = rows.filter((row) => cell(row) === undefined).length;
+    const keptName = common.name + '(文字列変換)';
+    // Without a free name for the kept text, the column stays text whole,
+    // rather than losing the cells the narrower type cannot hold.
+    if (unreadableRows && headingsSeen.has(keptName.trim().normalize('NFC')))
+      return;
+    let planned: PlannedColumn;
+    if (type === 'select' || type === 'multi_select') {
+      const options = new Map<string, SelectOptionAttributes>();
+      const colors = new Map<string, string>();
+      for (const row of rows)
+        for (const tag of row.properties?.get(name)?.tags ?? [])
+          if (tag.color && /^[a-z]+$/.test(tag.color) && !colors.has(tag.name))
+            colors.set(tag.name, tag.color === 'default' ? 'gray' : tag.color);
+      let optionIndex: string | null = null;
+      const add = (option: string) => {
+        if (options.has(option)) return;
+        optionIndex = generateFractionalIndex(optionIndex, null);
+        options.set(option, {
+          id: generateId(IdType.SelectOption),
+          name: option,
+          index: optionIndex,
+          color: colors.get(option) ?? 'gray',
+        });
+      };
+      // Notion's own order first, so the column reads as it did there, and
+      // then anything the rows hold that the schema no longer lists.
+      for (const option of field?.options ?? []) add(option);
+      for (const row of rows) {
+        const value = cell(row);
+        for (const option of typeof value === 'string'
+          ? [value]
+          : Array.isArray(value)
+            ? value
+            : [])
+          add(option);
+      }
+      planned = {
+        column,
+        name,
+        options,
+        field: {
+          ...common,
+          type,
+          options: Object.fromEntries(
+            [...options.values()].map((option) => [option.id, option])
+          ),
+        },
+      };
+    } else planned = { column, name, field: { ...common, type } };
+    if (unreadableRows) {
+      index = generateFractionalIndex(index, null);
+      companions.push({
+        column,
+        name,
+        keepsTextFor: type,
+        field: {
+          id: generateId(IdType.Field),
+          name: keptName,
+          index,
+          type: 'text',
+        },
+      });
+    }
+    onTypedFromApi?.({ name: common.name, type, unreadableRows });
+    return planned;
+  };
   const columns = headings.slice(1).map<PlannedColumn>((heading, offset) => {
     const column = offset + 1;
     const name = heading.trim().normalize('NFC');
@@ -205,7 +360,14 @@ export function planNotionFields(
       })
     );
     const [candidate] = evidence;
+    // A column with no cell at all says nothing about itself, and nothing
+    // is at stake in typing it here: the enrichment gives an empty column
+    // its type afterwards, where a live Notion can still be asked.
+    const askApi = () =>
+      candidate ? typedFromApi(name, column, common) : undefined;
     if (!candidate || candidate === 'text') {
+      const fromApi = askApi();
+      if (fromApi) return fromApi;
       if (evidence.size > 1) fallbackColumns.push(common.name);
       return {
         column,
@@ -227,6 +389,8 @@ export function planNotionFields(
           ) === undefined
       )
     ) {
+      const fromApi = askApi();
+      if (fromApi) return fromApi;
       fallbackColumns.push(common.name);
       return { column, name, field: { ...common, type: 'text' } };
     }
@@ -310,7 +474,7 @@ export function planNotionFields(
     );
   }
   // After the others, so a column's place still follows its heading's.
-  return [...columns, ...rangeEnds];
+  return [...columns, ...rangeEnds, ...companions];
 }
 
 export function buildNotionRecordFields(
@@ -318,14 +482,36 @@ export function buildNotionRecordFields(
   row: NotionImportRow
 ): Record<string, FieldValue> {
   const fields: Record<string, FieldValue> = {};
-  for (const { column, name, field, options, isRangeEnd } of columns) {
+  for (const {
+    column,
+    name,
+    field,
+    options,
+    isRangeEnd,
+    keepsTextFor,
+  } of columns) {
     const raw = row.values?.[column] ?? '';
     if (isRangeEnd) {
       const range = readDateRange(raw, row.properties?.get(name));
       if (range) fields[field.id] = { type: 'string', value: range.end };
+    } else if (keepsTextFor) {
+      // Only the cells the typed column beside it could not hold. A cell it
+      // did hold is already there, and would read as two columns of one
+      // value here.
+      const source = row.properties?.get(name);
+      if (readTypedValue(keepsTextFor, raw, source) === undefined)
+        fields[field.id] = { type: 'text', value: raw || source?.text || '' };
     } else if (field.type === 'text') {
       const source = row.properties?.get(name);
       fields[field.id] = { type: 'text', value: raw || source?.text || '' };
+    } else if (
+      field.type === 'url' ||
+      field.type === 'email' ||
+      field.type === 'phone'
+    ) {
+      const value = readTypedValue(field.type, raw, row.properties?.get(name));
+      if (typeof value === 'string')
+        fields[field.id] = { type: 'string', value };
     } else if (field.type === 'select' || field.type === 'multi_select') {
       const value = readValue(field.type, raw, row.properties?.get(name));
       if (typeof value === 'string')

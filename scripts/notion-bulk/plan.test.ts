@@ -23,6 +23,7 @@ import { creation } from './transfer';
 import {
   buildNotionRecordFields,
   planNotionFields,
+  type TypedFromApi,
 } from '../../packages/ui/src/lib/notion-import-fields';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
@@ -4073,4 +4074,152 @@ test('a row page without a database keeps its values above its text', async () =
       },
       reverse
     );
+});
+
+const apiRow = (type: string, text: string, name = 'Count', csv = text) => ({
+  values: ['Row', csv],
+  properties: new Map([[name, { type, tags: [], text, checked: undefined }]]),
+});
+const planFromApi = (
+  rows: ReturnType<typeof apiRow>[],
+  heading: string,
+  field: { type: string; options?: string[] } | undefined,
+  warnings = new Set<string>()
+) => {
+  const typed: TypedFromApi[] = [];
+  const fallbacks: string[] = [];
+  const columns = planNotionFields(
+    ['Name', heading],
+    rows,
+    warnings,
+    'Tasks',
+    (name) => fallbacks.push(name),
+    field && { [heading]: field },
+    (entry) => typed.push(entry)
+  );
+  return { columns, typed, fallbacks, warnings };
+};
+
+test("a column the rows cannot type is built from Notion's own schema", () => {
+  const rows = [apiRow('number', '3'), apiRow('number', 'about 3')];
+  const { columns, typed, fallbacks } = planFromApi(rows, 'Count', {
+    type: 'number',
+  });
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [
+      ['Count', 'number'],
+      ['Count(文字列変換)', 'text'],
+    ]
+  );
+  assert.deepEqual(typed, [
+    { name: 'Count', type: 'number', unreadableRows: 1 },
+  ]);
+  // The column is no longer one the import gave up on.
+  assert.deepEqual(fallbacks, []);
+  const [count, kept] = columns.map(({ field }) => field);
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [count!.id]: { type: 'number', value: 3 },
+  });
+  // A cell the number column cannot hold is kept, not dropped.
+  assert.deepEqual(buildNotionRecordFields(columns, rows[1]!), {
+    [kept!.id]: { type: 'text', value: 'about 3' },
+  });
+});
+
+test('without the schema the same column stays text, whole', () => {
+  const rows = [apiRow('number', '3'), apiRow('number', 'about 3')];
+  const { columns, typed, fallbacks } = planFromApi(rows, 'Count', undefined);
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [['Count', 'text']]
+  );
+  assert.deepEqual(typed, []);
+  assert.deepEqual(fallbacks, ['Count']);
+  const id = columns[0]!.field.id;
+  assert.deepEqual(buildNotionRecordFields(columns, rows[1]!), {
+    [id]: { type: 'text', value: 'about 3' },
+  });
+});
+
+test('a text column Notion calls a web address becomes one', () => {
+  // No CSV can tell a web address from any other text, so this type only
+  // ever arrives with the schema.
+  const rows = [
+    apiRow('text', 'https://example.invalid/a', 'Link'),
+    apiRow('text', '', 'Link'),
+  ];
+  const { columns, typed } = planFromApi(rows, 'Link', { type: 'url' });
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [['Link', 'url']]
+  );
+  // A web address column holds any text, so nothing is kept beside it.
+  assert.deepEqual(typed, [{ name: 'Link', type: 'url', unreadableRows: 0 }]);
+  const id = columns[0]!.field.id;
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [id]: { type: 'string', value: 'https://example.invalid/a' },
+  });
+  assert.deepEqual(buildNotionRecordFields(columns, rows[1]!), {});
+});
+
+test("choices keep Notion's order, and a choice only the rows hold is added", () => {
+  const rows = [
+    apiRow('text', 'Done', 'Stage'),
+    apiRow('text', 'Dropped', 'Stage'),
+  ];
+  const { columns } = planFromApi(rows, 'Stage', {
+    type: 'select',
+    options: ['To do', 'Doing', 'Done'],
+  });
+  const field = columns[0]!.field;
+  assert.equal(field.type, 'select');
+  if (field.type !== 'select') throw Error('Missing select');
+  assert.deepEqual(
+    Object.values(field.options ?? {})
+      .sort((a, b) => (a.index < b.index ? -1 : 1))
+      .map(({ name }) => name),
+    ['To do', 'Doing', 'Done', 'Dropped']
+  );
+});
+
+test('a column whose kept-text name is taken stays text', () => {
+  const rows = [apiRow('number', '3'), apiRow('number', 'about 3')];
+  const typed: TypedFromApi[] = [];
+  const columns = planNotionFields(
+    ['Name', 'Count', 'Count(文字列変換)'],
+    rows,
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    { Count: { type: 'number' } },
+    (entry) => typed.push(entry)
+  );
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [
+      ['Count', 'text'],
+      ['Count(文字列変換)', 'text'],
+    ]
+  );
+  assert.deepEqual(typed, []);
+});
+
+test('two columns of one name are left as text, schema or not', () => {
+  const rows = [apiRow('number', '3', 'Count')];
+  const typed: TypedFromApi[] = [];
+  const columns = planNotionFields(
+    ['Name', 'Count', 'Count'],
+    rows,
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    { Count: { type: 'number' } },
+    (entry) => typed.push(entry)
+  );
+  assert.deepEqual(
+    columns.map(({ field }) => field.type),
+    ['text', 'text']
+  );
+  assert.deepEqual(typed, []);
 });

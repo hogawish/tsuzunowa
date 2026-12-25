@@ -54,6 +54,7 @@ import {
   buildNotionRecordFields,
   planNotionFields,
   type NotionImportRow,
+  type TypedFromApi,
 } from '../../packages/ui/src/lib/notion-import-fields';
 import {
   cleanName,
@@ -345,6 +346,8 @@ export type PlanSummary = {
   blockedDocuments: number;
   warnings: string[];
   fieldFallbacks: { path: string; name: string }[];
+  /** Columns the exported rows could not type, built from Notion's schema. */
+  fieldsTypedFromApi: ({ path: string } & TypedFromApi)[];
   rowBodyDifferences: RowBodyDifference[];
   ambiguousFolderParents: string[];
   unresolvedParents: string[];
@@ -483,6 +486,19 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
       code: 'zip-field-kept-as-text',
       source: { path },
       setting: name,
+    })),
+    ...plan.fieldsTypedFromApi.map(({ path, name, type, unreadableRows }) => ({
+      code: unreadableRows ? 'zip-field-typed-partly' : 'zip-field-typed',
+      source: { path },
+      setting: name,
+      reason:
+        'Notion calls this column ' +
+        type +
+        (unreadableRows
+          ? '; ' +
+            unreadableRows +
+            ' cells it cannot hold are kept as text beside it'
+          : ''),
     })),
     ...plan.oversizedFiles.map(({ path }) => ({
       code: 'oversized-attachment',
@@ -624,6 +640,7 @@ async function planWithDocument(
     blockedDocuments: 0,
     warnings: [],
     fieldFallbacks: [],
+    fieldsTypedFromApi: [],
     rowBodyDifferences: [],
     ambiguousFolderParents: [],
     unresolvedParents: [],
@@ -1536,19 +1553,21 @@ async function planWithDocument(
   for (const item of items.values()) {
     if (item.kind !== 'database') continue;
     const rows = (item.records ?? []).map((id) => recordsById.get(id)!);
-    const columns = planNotionFields(
-      item.columns ?? [],
-      rows,
-      warnings,
-      item.name,
-      (name) => totals.fieldFallbacks.push({ path: item.path, name })
-    );
-    databaseFields.set(item.path, columns);
     const apiId = idsByPath.get(item.path) ?? archiveDatabaseId(item.path);
     const apiSource =
       apiId && csvById.get(apiId) !== null
         ? notionRows?.databases[apiId]
         : undefined;
+    const columns = planNotionFields(
+      item.columns ?? [],
+      rows,
+      warnings,
+      item.name,
+      (name) => totals.fieldFallbacks.push({ path: item.path, name }),
+      apiSource?.fields,
+      (typed) => totals.fieldsTypedFromApi.push({ path: item.path, ...typed })
+    );
+    databaseFields.set(item.path, columns);
     columnTypes.push(
       describeColumns(
         item,
