@@ -23,11 +23,11 @@ export const RecordAttributes = () => {
           .sort((a, b) => a.index.localeCompare(b.index))
           .map((field) => (
             <Fragment key={field.id}>
-              <div className="flex flex-row gap-2 h-8">
-                <div className="w-60 max-w-60">
+              <div className="flex min-h-8 flex-row gap-2">
+                <div className="w-60 max-w-60 shrink-0">
                   <RecordField field={field} />
                 </div>
-                <div className="group/value relative flex-1 max-w-lg p-1">
+                <div className="group/value relative min-w-0 flex-1 max-w-lg p-1">
                   {isRecordFieldEmpty(record, field) && (
                     // Out of the way while someone types: a number is saved
                     // only when they leave the box.
@@ -38,7 +38,7 @@ export const RecordAttributes = () => {
                       Empty
                     </span>
                   )}
-                  <RecordFieldValue field={field} />
+                  <RecordFieldValue field={field} multiline />
                 </div>
               </div>
             </Fragment>

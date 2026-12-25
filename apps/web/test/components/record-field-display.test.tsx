@@ -1,10 +1,11 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { FieldAttributes } from '@colanode/core';
 import { RecordAttributes } from '@colanode/ui/components/records/record-attributes';
 import { RecordProvider } from '@colanode/ui/components/records/record-provider';
 import { getSelectOptionColorClass } from '@colanode/ui/lib/databases';
+import { buildPageExport } from '@colanode/ui/lib/page-export';
 
 import {
   mountDatabase,
@@ -284,6 +285,47 @@ describe('a record page', () => {
     ]);
     expect(screen.queryByText('Empty')).toBeNull();
   });
+});
+
+describe('a long text on a record page', () => {
+  const text = 'First line\nSecond line\n\nLast line';
+  const [note] = typed;
+  const record = testRecord(
+    'full',
+    'Shot 1',
+    { note: { type: 'text', value: text } },
+    { createdBy: 'other' }
+  );
+  const exported = () =>
+    buildPageExport(document.querySelector('body > div')!, 'Shot 1');
+
+  it('keeps its lines and can be typed in', async () => {
+    const { nodes, mutate } = await showPage(record, [note!]);
+    const box = screen.getByRole('textbox', { name: 'Note' });
+    expect(box).toHaveValue(text);
+    fireEvent.change(box, { target: { value: text + '\nMore' } });
+    expect(nodes.get('full')).toMatchObject({
+      fields: { note: { type: 'text', value: text + '\nMore' } },
+    });
+    // It is saved once typing stops, which is not left for the next test.
+    await waitFor(() => expect(mutate).toHaveBeenCalledOnce());
+  });
+
+  it('keeps its lines for someone who cannot edit', async () => {
+    await showPage(record, [note!], 'viewer');
+    expect(screen.queryByRole('textbox', { name: 'Note' })).toBeNull();
+    const shown = screen.getByText(/First line/);
+    expect(shown.textContent).toBe(text);
+    expect(shown).toHaveClass('whitespace-pre-wrap');
+  });
+
+  it.each(['admin', 'viewer'] as const)(
+    'is in the exported page once for a role of %s',
+    async (role) => {
+      await showPage(record, [note!], role);
+      expect((await exported()).split(text)).toHaveLength(2);
+    }
+  );
 });
 
 it('keeps the dark colours of a cell and a grey option neutral', async () => {
