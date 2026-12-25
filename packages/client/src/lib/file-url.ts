@@ -6,12 +6,20 @@ const inertType = /^(?:image|audio|video)\/(?!.*xml)/;
  * video keep their type there. An SVG picture can hold a page of its own; as a
  * `data:` URL it still draws, and belongs to no site. Everything else is plain
  * data to save.
+ *
+ * The server names only the types that are safe to open, so a caller that knows
+ * the file passes the type it was uploaded with.
  */
-export const createFileUrl = async (file: Blob): Promise<string> => {
-  const type = file.type.split(';')[0]!.trim().toLowerCase();
+export const createFileUrl = async (
+  file: Blob,
+  mimeType: string = file.type
+): Promise<string> => {
+  const type = mimeType.split(';')[0]!.trim().toLowerCase();
   if (type === 'image/svg+xml') return readDataUrl(retype(file, type));
   return URL.createObjectURL(
-    inertType.test(type) ? file : retype(file, 'application/octet-stream')
+    file.type === type && inertType.test(type)
+      ? file
+      : retype(file, inertType.test(type) ? type : 'application/octet-stream')
   );
 };
 

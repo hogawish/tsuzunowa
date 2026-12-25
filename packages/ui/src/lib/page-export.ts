@@ -54,7 +54,7 @@ const safeLink = (value: string) => {
     return null;
   }
 };
-const blobImageData = async (blob: Blob) => {
+const blobImageData = async (blob: Blob, mimeType = '') => {
   // Some storage download responses omit Content-Type, including cached blob
   // URLs. Recognize actual image signatures rather than trusting a filename or
   // treating an arbitrary untyped response as an image.
@@ -84,6 +84,8 @@ const blobImageData = async (blob: Blob) => {
     else if (text(4, 8) === 'ftyp' && ['avif', 'avis'].includes(text(8, 12)))
       type = 'image/avif';
     else if (text(0, 2) === 'BM') type = 'image/bmp';
+    // The server does not name every kind of picture. The page knows the rest.
+    else if (mimeType.startsWith('image/')) type = mimeType;
     if (type) blob = new Blob([blob], { type });
   }
   if (!blob.type.startsWith('image/'))
@@ -227,7 +229,11 @@ export const buildPageExport = async (
         const resolve = () => {
           if (!options?.resolveImage)
             throw new Error('A page image could not be loaded for export.');
-          return options.resolveImage(imageId).then(blobImageData);
+          return options
+            .resolveImage(imageId)
+            .then((blob) =>
+              blobImageData(blob, node.dataset.exportAttachmentMime)
+            );
         };
         const existing = node.querySelector<HTMLImageElement>('img');
         const src = existing?.currentSrc || existing?.src;

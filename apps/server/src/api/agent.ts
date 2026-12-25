@@ -40,6 +40,7 @@ import {
 } from '@colanode/server/lib/nodes';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
 import { storage } from '@colanode/server/lib/storage';
+import { setFileHeaders } from '@colanode/server/lib/storage/file-response';
 
 const workspaceParams = z.object({ workspaceId: agentId });
 const nodeParams = workspaceParams.extend({ nodeId: agentId });
@@ -557,7 +558,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
     '/workspaces/:workspaceId/files/:nodeId',
     { schema: { params: nodeParams } },
     async (request, reply) => {
-      const path = await withAgentKey(
+      const stored = await withAgentKey(
         request.headers.authorization,
         request.params.workspaceId,
         async (tx, workspace, scopes) => {
@@ -577,13 +578,17 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             .where('workspace_id', '=', workspace.id)
             .where('version_id', '=', file.version)
             .executeTakeFirst();
-          return upload?.uploaded_at ? upload.path : null;
+          return upload?.uploaded_at
+            ? { path: upload.path, name: file.name }
+            : null;
         }
       );
-      if (!path) return reply.code(404).send(unavailable);
+      if (!stored) return reply.code(404).send(unavailable);
       try {
-        const download = await storage.download(path);
-        return reply.type('application/octet-stream').send(download.stream);
+        const download = await storage.download(stored.path);
+        // An agent reads the bytes, so no type is passed on.
+        setFileHeaders(reply, { name: stored.name });
+        return reply.send(download.stream);
       } catch {
         return reply.code(404).send(unavailable);
       }
