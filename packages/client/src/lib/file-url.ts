@@ -17,13 +17,25 @@ export const createFileUrl = async (file: Blob): Promise<string> => {
 
 const retype = (file: Blob, type: string) => file.slice(0, file.size, type);
 
-const readDataUrl = (file: Blob) =>
-  new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
-  });
+// Both are multiples of three bytes, so the encoded parts join without padding.
+const readSize = 3 * 256 * 1024;
+const encodeSize = 3 * 8 * 1024;
+
+/** Reads a part at a time, so a large picture does not hold up the thread. */
+const readDataUrl = async (file: Blob) => {
+  const parts = [`data:${file.type};base64,`];
+  for (let start = 0; start < file.size; start += readSize) {
+    const bytes = new Uint8Array(
+      await file.slice(start, start + readSize).arrayBuffer()
+    );
+    for (let at = 0; at < bytes.length; at += encodeSize) {
+      parts.push(
+        btoa(String.fromCharCode(...bytes.subarray(at, at + encodeSize)))
+      );
+    }
+  }
+  return parts.join('');
+};
 
 /** The same for an SVG picture that is already at hand as text. */
 export const createSvgUrl = (svg: string) =>

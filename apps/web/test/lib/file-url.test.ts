@@ -56,6 +56,19 @@ describe('the URL of a file', () => {
     }
   );
 
+  it.each([0, 1, 2, 3, 24_577, 786_431, 786_432, 786_433, 5_000_000])(
+    'keeps every byte of a picture of %i bytes',
+    async (size) => {
+      const bytes = Uint8Array.from({ length: size }, (_, i) => (i * 7) % 256);
+      const url = await createFileUrl(
+        new Blob([bytes], { type: 'image/svg+xml' })
+      );
+      const body = url.slice('data:image/svg+xml;base64,'.length);
+      expect(Buffer.from(body, 'base64').equals(bytes)).toBe(true);
+      expect(body).toBe(Buffer.from(bytes).toString('base64'));
+    }
+  );
+
   it('does the same for a drawn diagram', async () => {
     expect(await read(createSvgUrl(svg))).toBe(svg);
     expect(await read(createSvgUrl('a\uD800b'))).toBe('a\uFFFDb');
