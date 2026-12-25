@@ -17,6 +17,7 @@ import { ownAgentKeyRoutes, serverAgentKeyRoutes } from './agent-keys';
 import { ownManagementRoutes, adminManagementRoutes } from './agent-management';
 import { agentMembershipDelegationRoutes } from './agent-membership-delegations';
 import { serverAppearanceRoutes } from './server-appearance';
+import { serverUsageRoutes } from './server-usage';
 import { workspaceCreationGrantRoutes } from './workspace-creation-grants';
 
 export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
@@ -56,6 +57,9 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     });
     subInstance.register(serverAppearanceRoutes, {
       prefix: '/server-administration/appearance',
+    });
+    subInstance.register(serverUsageRoutes, {
+      prefix: '/server-administration/usage',
     });
     subInstance.register(accountVerificationSettingsRoutes, {
       prefix: '/server-administration/account-verification',

@@ -16,6 +16,7 @@ import { postgresConfigSchema } from './postgres';
 import { rateLimitsConfigSchema } from './rate-limits';
 import { redisConfigSchema } from './redis';
 import { storageConfigSchema } from './storage';
+import { usageConfigSchema } from './usage';
 import {
   resolveConfigReference,
   resolveOptionalConfigReference,
@@ -54,6 +55,7 @@ const configSchema = z.object({
   ai: aiConfigSchema,
   jobs: jobsConfigSchema,
   logging: loggingConfigSchema,
+  usage: usageConfigSchema,
   workspace: workspaceConfigSchema,
   notionMigration: z
     .object({

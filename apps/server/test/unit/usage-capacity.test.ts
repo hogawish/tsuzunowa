@@ -74,24 +74,39 @@ it('rolls up payloads by current Space, Workspace, and server without fanout', a
         ('d2', 'record', 'b', 'w1', 2, decode('01020304', 'hex'), now(), 'fixture');
     `.execute(trx);
 
-    const nodeSpaceBytes = Buffer.byteLength('{"type": "space"}');
-    const spaceANodeBytes =
-      nodeSpaceBytes +
-      Buffer.byteLength('{"type": "record", "name": "東"}') +
-      2 * Buffer.byteLength('{"type": "file"}');
+    // Sizes are what PostgreSQL keeps on disk for each value.
+    const stored = async (table: string, column: string, ids: string[]) => {
+      const { rows } = await sql<{ bytes: string }>`
+        SELECT sum(pg_column_size(${sql.ref(column)}))::text AS bytes
+        FROM ${sql.id(table)} WHERE id = ANY(${ids})`.execute(trx);
+      return Number(rows[0]!.bytes);
+    };
+    const nodeSpaceBytes = await stored('nodes', 'attributes', ['b']);
+    const spaceANodeBytes = await stored('nodes', 'attributes', [
+      'a',
+      'record',
+      'file',
+      'pending',
+    ]);
     const workspaceNodeBytes =
       spaceANodeBytes +
       nodeSpaceBytes +
-      Buffer.byteLength('{"type": "chat"}{"type": "record"}');
-    const documentBytes = Buffer.byteLength('{"title": "東"}');
+      (await stored('nodes', 'attributes', ['chat', 'chat-record']));
+    const documentBytes = await stored('documents', 'content', ['record']);
+    const emptyBytes = await stored('documents', 'content', ['other']);
+    const spaceAHistory =
+      (await stored('node_updates', 'data', ['n1', 'n2'])) +
+      (await stored('node_updates', 'merged_updates', ['n1'])) +
+      (await stored('document_updates', 'data', ['d1', 'd2']));
+    const lostHistory = await stored('node_updates', 'data', ['n3']);
     const workspaceTotals = {
       nodes: '7',
       records: '2',
       nodeBytes: String(workspaceNodeBytes),
-      documentBytes: String(documentBytes + 2),
+      documentBytes: String(documentBytes + emptyBytes),
       files: '2',
       fileBytes: '9007199254741000',
-      historyBytes: '17',
+      historyBytes: String(spaceAHistory + lostHistory),
     };
     const singleSpaceTotals = {
       ...zeros,
@@ -120,7 +135,7 @@ it('rolls up payloads by current Space, Workspace, and server without fanout', a
           documentBytes: String(documentBytes),
           files: '1',
           fileBytes: '9007199254740993',
-          historyBytes: '12',
+          historyBytes: String(spaceAHistory),
         },
         { workspaceId: 'w1', spaceId: 'b', ...singleSpaceTotals },
         { workspaceId: 'w2', spaceId: '', ...singleSpaceTotals },
@@ -128,5 +143,29 @@ it('rolls up payloads by current Space, Workspace, and server without fanout', a
       ])
     );
     expect(rows).toHaveLength(7);
+  });
+});
+
+it('counts a large body at its stored size without expanding it', async () => {
+  await database.transaction().execute(async (trx) => {
+    for (const table of [
+      'workspaces',
+      'nodes',
+      'documents',
+      'uploads',
+      'node_updates',
+      'document_updates',
+    ])
+      await sql`CREATE TEMP TABLE ${sql.id(table)} (
+        LIKE ${sql.id('public', table)} INCLUDING DEFAULTS INCLUDING GENERATED
+      ) ON COMMIT DROP`.execute(trx);
+    await sql`
+      INSERT INTO documents (id, workspace_id, revision, content, created_at, created_by)
+      VALUES ('d', 'w', 1, jsonb_build_object('text', repeat('sample ', 100000)), now(), 'fixture')
+    `.execute(trx);
+    const total = (await readCapacity(trx)).find((row) => !row.workspaceId);
+    const bytes = Number(total?.documentBytes);
+    expect(bytes).toBeGreaterThan(0);
+    expect(bytes).toBeLessThan(100_000);
   });
 });

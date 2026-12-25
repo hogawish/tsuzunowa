@@ -19,6 +19,8 @@ export const readCapacity = async (
 ): Promise<CapacityRow[]> => {
   // Aggregate each payload source before rolling up across scopes. A row whose
   // owner is missing still consumes workspace/server capacity until cleanup.
+  // pg_column_size reads the stored length from the row itself. Measuring the
+  // text form instead would fetch and expand every body on each sample.
   const result = await sql<CapacityRow>`
     WITH payloads (
       workspace_id, root_id, nodes, records, node_bytes, document_bytes,
@@ -26,14 +28,14 @@ export const readCapacity = async (
     ) AS (
       SELECT workspace_id, root_id, count(*),
         count(*) FILTER (WHERE type = 'record'),
-        sum(octet_length(attributes::text)), 0, 0, 0, 0
+        sum(pg_column_size(attributes)::bigint), 0, 0, 0, 0
       FROM nodes
       GROUP BY workspace_id, root_id
 
       UNION ALL
 
       SELECT d.workspace_id, n.root_id, 0, 0, 0,
-        sum(octet_length(d.content::text)), 0, 0, 0
+        sum(pg_column_size(d.content)::bigint), 0, 0, 0
       FROM documents d
       LEFT JOIN nodes n ON n.id = d.id AND n.workspace_id = d.workspace_id
       GROUP BY d.workspace_id, n.root_id
@@ -49,7 +51,7 @@ export const readCapacity = async (
       UNION ALL
 
       SELECT u.workspace_id, n.root_id, 0, 0, 0, 0, 0, 0,
-        sum(octet_length(u.data)::bigint + coalesce(octet_length(u.merged_updates::text), 0))
+        sum(pg_column_size(u.data)::bigint + coalesce(pg_column_size(u.merged_updates), 0))
       FROM node_updates u
       LEFT JOIN nodes n ON n.id = u.node_id AND n.workspace_id = u.workspace_id
       GROUP BY u.workspace_id, n.root_id
@@ -57,7 +59,7 @@ export const readCapacity = async (
       UNION ALL
 
       SELECT u.workspace_id, n.root_id, 0, 0, 0, 0, 0, 0,
-        sum(octet_length(u.data)::bigint + coalesce(octet_length(u.merged_updates::text), 0))
+        sum(pg_column_size(u.data)::bigint + coalesce(pg_column_size(u.merged_updates), 0))
       FROM document_updates u
       LEFT JOIN nodes n ON n.id = u.document_id AND n.workspace_id = u.workspace_id
       GROUP BY u.workspace_id, n.root_id

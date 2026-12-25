@@ -8,6 +8,7 @@ import {
 } from '@colanode/ui/components/accounts/agent-keys';
 import { AgentMembershipDelegations } from '@colanode/ui/components/accounts/agent-membership-delegations';
 import { ServerAppearanceSettings } from '@colanode/ui/components/accounts/server-appearance-settings';
+import { ServerUsage } from '@colanode/ui/components/accounts/usage/server-usage';
 import { WorkspaceCreationManagement } from '@colanode/ui/components/accounts/workspace-creation-management';
 import { BreadcrumbItem } from '@colanode/ui/components/layouts/containers/breadcrumb-item';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
@@ -60,6 +61,7 @@ const ServerAdministration = () => {
               audience={{ audience: 'server' }}
             />
             <WorkspaceCreationManagement accountId={accountId} />
+            <ServerUsage accountId={accountId} />
           </>
         ) : (
           <p role="status">
