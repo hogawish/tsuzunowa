@@ -388,6 +388,24 @@ describe('deleting a block', () => {
     expect(read()).toBe('a b c');
   });
 
+  it.each([
+    ['z', { shiftKey: true }],
+    ['Z', { shiftKey: true }],
+    ['y', {}],
+    ['Y', {}],
+  ])('is redone with %s %o', async (key, modifiers) => {
+    const { read, select, press } = await open([text('a'), text('z')]);
+    select('a');
+    await press('Delete');
+    await press('z', { ctrlKey: true });
+    expect(read()).toBe('a z');
+    await press(key, { ctrlKey: true, ...modifiers });
+    expect(read()).toBe('z');
+    // With Caps Lock on.
+    await press('Z', { ctrlKey: true });
+    expect(read()).toBe('a z');
+  });
+
   it('is saved without waiting', async () => {
     const { select, press } = await open([text('a'), text('b')]);
     select('b');
