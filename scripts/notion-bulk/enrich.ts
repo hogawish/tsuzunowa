@@ -37,7 +37,7 @@ export const enrichmentSchema = z.strictObject({
 });
 
 type Enrichment = z.infer<typeof enrichmentSchema>;
-type EnrichmentClient = {
+export type EnrichmentClient = {
   enrichmentDatabase(
     id: string,
     includeUsage?: boolean

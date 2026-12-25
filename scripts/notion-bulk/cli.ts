@@ -39,6 +39,7 @@ import {
 import { deltaSchema, syncDelta } from './delta';
 import { bindDestination, portablePlan } from './destination';
 import { enrichDatabase, enrichmentSchema } from './enrich';
+import { enrichDatabases, enrichmentListSchema } from './enrich-all';
 import { harvestForPlan } from './harvest';
 import { parentsFileSchema } from './notion-parents';
 import { rowsFileSchema } from './notion-rows';
@@ -175,7 +176,9 @@ const configSchema = z
       }, 'Not a time zone this machine knows.')
       .optional(),
     sync: deltaSchema.optional(),
-    enrichment: enrichmentSchema.optional(),
+    // One database, or a list of them run one after another. The list is
+    // resumable: a run stopped partway skips what it finished.
+    enrichment: z.union([enrichmentSchema, enrichmentListSchema]).optional(),
     repairPreview: z
       .union([
         followupSelectionSchema,
@@ -1077,6 +1080,24 @@ async function main() {
       const enrichment = config.enrichment;
       assert(enrichment, 'Set enrichment in the ZIP run configuration.');
       const dryRun = flags.includes('--dry-run');
+      if ('databases' in enrichment) {
+        const total = enrichment.databases.length;
+        return write(
+          await withClient(target, !dryRun, (client) =>
+            enrichDatabases(
+              db,
+              client,
+              target,
+              enrichment.databases,
+              output,
+              dryRun,
+              undefined,
+              (done) =>
+                console.error('enrich ' + done + '/' + total + ' databases')
+            )
+          )
+        );
+      }
       return write(
         await withClient(target, !dryRun, (client) =>
           enrichDatabase(db, client, target, enrichment, output, dryRun)
