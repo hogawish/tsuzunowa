@@ -1,5 +1,5 @@
 import { sql, type Kysely, type Transaction } from 'kysely';
-import { cloneDeep } from 'lodash-es';
+import { cloneDeep, isEqual } from 'lodash-es';
 
 import {
   CanCreateNodeContext,
@@ -20,6 +20,7 @@ import {
   nodeCatchUpUpdateLimit,
   nodeCatchUpByteLimit,
   nodeMetadataSchema,
+  nodeTypeHasCollaborators,
   preserveFileUploadDigest,
   UpdateNodeMutationData,
 } from '@colanode/core';
@@ -77,17 +78,40 @@ const canWriteNodeAttributes = async (
   return canReadChatNode(workspaceId, attributes.parentId);
 };
 
+const readAttribute = (attributes: NodeAttributes | null, key: string) =>
+  (attributes as Record<string, unknown> | null)?.[key] ?? null;
+
+/**
+ * Whether a client may write these attributes, whatever its role on the node.
+ * Only the keys that decide access are looked at. A key that is already there
+ * may stay or be removed, so nodes that carry one can still be edited.
+ */
+const canClientWriteAttributes = (
+  previous: NodeAttributes | null,
+  next: NodeAttributes
+): boolean => {
+  if (previous && previous.type !== next.type) return false;
+
+  const keeps = (key: string) => {
+    const value = readAttribute(next, key);
+    return value === null || isEqual(value, readAttribute(previous, key));
+  };
+  return nodeTypeHasCollaborators(next.type) || keeps('collaborators');
+};
+
 export const mapNode = (node: SelectNode): Node => {
   const attributes = node.attributes as NodeAttributes;
+  // The columns come last: attributes are written by clients and must not
+  // stand in for the identity or the creator of the node.
   return {
+    parentId: node.parent_id,
+    ...attributes,
     id: node.id,
     rootId: node.root_id,
-    parentId: node.parent_id,
     createdAt: node.created_at.toISOString(),
     createdBy: node.created_by,
     updatedAt: node.updated_at?.toISOString() ?? null,
     updatedBy: node.updated_by ?? null,
-    ...attributes,
   };
 };
 
@@ -441,7 +465,7 @@ export const createNodeFromMutation = async (
   lap?.('decode');
   const allowed = await canWriteNodeAttributes(workspace.id, attributes);
   lap?.('writePolicy');
-  if (!allowed) {
+  if (!allowed || !canClientWriteAttributes(null, attributes)) {
     return MutationStatus.FORBIDDEN;
   }
   const model = getNodeModel(attributes.type);
@@ -628,7 +652,10 @@ const tryUpdateNodeFromMutation = async (
   ydoc.applyUpdate(update);
 
   let attributes = ydoc.getObject<NodeAttributes>();
-  if (!(await canWriteNodeAttributes(workspace.id, attributes))) {
+  if (
+    !canClientWriteAttributes(previousAttributes, attributes) ||
+    !(await canWriteNodeAttributes(workspace.id, attributes))
+  ) {
     return { type: 'success', output: MutationStatus.FORBIDDEN };
   }
   // Older clients treat unknown fields as plain values or omit them from
