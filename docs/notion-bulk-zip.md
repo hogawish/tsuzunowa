@@ -79,7 +79,9 @@ If Notion identifies a named ancestor omitted from the ZIP and its parent
 chain can be placed, the next plan creates a placeholder page containing
 the original Notion link. The report counts these in
 `notionStandInParents`. Original page contents still require migration
-from the source. Inspect `unresolvedParents`, `notionApiHiddenParents`
+from the source. An item Notion places inside a database row stays in that
+row. If the row's text does not show it, it is added at the end and counted
+in `rowChildrenShown`. Inspect `unresolvedParents`, `notionApiHiddenParents`
 and the harvest files for any remaining differences.
 
 The API row ID

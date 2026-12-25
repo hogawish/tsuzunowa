@@ -2105,6 +2105,65 @@ test('a page Notion puts in a database lands where it can be seen', async () => 
   );
 });
 
+test('what Notion puts inside a row stays in that row and in its text', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const top = `Top ${id('1')}.html`;
+  const jobs = `Top/Jobs ${id('2')}.csv`;
+  const row = `Top/Jobs/Paint ${id('3')}.html`;
+  // No folder here names an item, so the archive only leads up to Top.
+  const parts = `Top/Unknown/Parts ${id('4')}.csv`;
+  const flat = `Flat ${id('5')}.csv`;
+  const linked = `Linked ${id('6')}.csv`;
+  const note = `Note ${id('7')}.html`;
+  // Its own block is on Top, whatever Notion answers later.
+  const home = `Top/Home ${id('8')}.csv`;
+  const homeBlock = id('8').replace(
+    /^(.{8})(.{4})(.{4})(.{4})(.{12})$/,
+    '$1-$2-$3-$4-$5'
+  );
+  await planZipRows(
+    {
+      [top]: page(
+        `<div id="${homeBlock}" class="collection-content"><h4 class="collection-title">Home</h4><a href="${encodeURI(home)}"><code>Home</code></a></div>`
+      ),
+      [jobs]: 'Name,Status\nPaint,Open',
+      [row]: page(
+        `<h1>Paint</h1><p>Text</p><a href="${encodeURI('../../' + linked)}">Linked</a>`
+      ),
+      [parts]: 'Name,Size\nBrush,2',
+      [flat]: 'Name,Size\nTin,3',
+      [linked]: 'Name,Size\nRag,1',
+      [note]: page('<p>note</p>'),
+      [home]: 'Name,Size\nShelf,1',
+    },
+    (summary, fetch, body) => {
+      const owner = fetch(row)!;
+      assert.equal(attributes(owner).type, 'record');
+      for (const path of [parts, flat, linked, note]) {
+        const child = fetch(path)!;
+        assert.equal(child.parent_id, owner.id, path);
+        // A record shows its text and nothing else.
+        assert(body(owner).includes(child.id));
+      }
+      assert.equal(fetch(home)!.parent_id, fetch(top)!.id);
+      assert(!body(owner).includes(fetch(home)!.id));
+      assert.equal(summary.rowChildrenShown, 3);
+      assert.equal(summary.notionApiHiddenParents, 0);
+      assert.deepEqual(summary.unresolvedParents, []);
+    },
+    false,
+    new Map<string, NotionParent>([
+      [id('1'), { parent: null, kind: 'page' }],
+      [id('2'), { parent: id('1'), kind: 'page' }],
+      [id('3'), { parent: id('2'), kind: 'database' }],
+      ...['4', '5', '6', '7', '8'].map((digit): [string, NotionParent] => [
+        id(digit),
+        { parent: id('3'), kind: 'page' },
+      ]),
+    ])
+  );
+});
+
 test('folded CSV databases keep a named missing workspace-level ancestor', async () => {
   const id = (digit: string) => digit.repeat(32);
   const database = `Missing ${id('1')}_Jobs ${id('2')}_all.csv`;

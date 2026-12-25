@@ -355,8 +355,10 @@ export type PlanSummary = {
   notionApiParents: number;
   /** Unplaced items whose immediate API parent is a database. */
   notionApiDatabaseParents: number;
-  /** Existing database or record ancestors passed over to find a visible parent. */
+  /** Existing database ancestors passed over to find a visible parent. */
   notionApiHiddenParents: number;
+  /** Items under a row that were added to the end of its text. */
+  rowChildrenShown: number;
   /** Pages made for ancestors Notion names that the export left out. */
   notionStandInParents: number;
   /** Pages the archive marks as rows that no database claimed. */
@@ -645,6 +647,7 @@ async function planWithDocument(
     notionApiParents: 0,
     notionApiDatabaseParents: 0,
     notionApiHiddenParents: 0,
+    rowChildrenShown: 0,
     notionStandInParents: 0,
     unclaimedRowPages: 0,
     rowValuePages: 0,
@@ -1390,6 +1393,12 @@ async function planWithDocument(
   );
   const uncertain = restoreNotionChildParents(childPaths, byPath, warnings);
   const harvestedParents = new Map<string, string>();
+  // Databases the archive itself shows to be on the page they are under.
+  const settledHomes = new Set(
+    embedded.resolved.flatMap(({ item, embed, database }) =>
+      embed.home && database.parent === item.path ? [database] : []
+    )
+  );
   const standIns = new Map<string, Item>();
   /**
    * The page that stands in for an ancestor the export left out. One per
@@ -1424,7 +1433,16 @@ async function planWithDocument(
       !archiveParents.has(item.path)
     )
       delete item.parent;
-    if (item.parent) continue;
+    // The folder a database is in may name no item, and the parent found is
+    // then the next one up. Notion may know that a row is in between.
+    const known = item.parent ? items.get(item.parent) : undefined;
+    if (
+      item.parent &&
+      (item.kind !== 'database' ||
+        known?.kind === 'record' ||
+        settledHomes.has(item))
+    )
+      continue;
     // Walk up until the chain reaches something the archive also holds:
     // a container may sit between the two without being exported.
     const seen = new Set([notionId]);
@@ -1433,7 +1451,8 @@ async function planWithDocument(
     // tree, so each one that Notion gives a name for gets a page of its own.
     const absent: string[] = [];
     let placed = notionParents!.get(notionId);
-    if (placed?.kind === 'database') totals.notionApiDatabaseParents++;
+    if (!known && placed?.kind === 'database')
+      totals.notionApiDatabaseParents++;
     let owner;
     for (;;) {
       while (
@@ -1447,21 +1466,22 @@ async function planWithDocument(
       }
       const found = placed?.parent ? parentNodes.get(placed.parent) : undefined;
       if (!found) break;
-      if (placed!.kind !== 'database' && found.kind === 'page') {
+      if (placed!.kind !== 'database' && found.kind !== 'database') {
         owner = found;
         break;
       }
-      // A database lists its own rows and views and nothing else, and a
-      // record shows only its own document, so an item placed under either
-      // is in the tree but on no screen. Carry on to the nearest ancestor
-      // that can show it, which keeps the shape without hiding the item.
-      totals.notionApiHiddenParents++;
+      // A database lists its own rows and views and nothing else, so an item
+      // placed under one is in the tree but on no screen. Carry on to the
+      // nearest ancestor that can show it, which keeps the shape without
+      // hiding the item. A row can show it: see rowChildren below.
+      if (!known) totals.notionApiHiddenParents++;
       if (seen.has(placed!.parent!)) break;
       seen.add(placed!.parent!);
       placed = notionParents!.get(placed!.parent!);
     }
     if (owner?.path === item.path || (!owner && placed?.parent !== null))
       continue;
+    if (known && (owner?.kind !== 'record' || inside(owner, item))) continue;
     let under: string | undefined = owner?.path;
     for (let step = absent.length - 1; step >= 0; step--) {
       const ancestor = absent[step]!;
@@ -1476,11 +1496,11 @@ async function planWithDocument(
   }
   const harvestedCycles = cyclicPaths(
     harvestedParents.keys(),
-    (path) => items.get(path)?.parent ?? harvestedParents.get(path)
+    (path) => harvestedParents.get(path) ?? items.get(path)?.parent
   );
   for (const [child, parent] of harvestedParents) {
     if (harvestedCycles.has(child)) {
-      uncertain.add(child);
+      if (!items.get(child)!.parent) uncertain.add(child);
       warnings.add('Circular Notion API parent relationships were ignored.');
     } else {
       items.get(child)!.parent = parent;
@@ -1656,7 +1676,18 @@ async function planWithDocument(
     views.push(view.path);
     viewsByDatabase.set(database.path, views);
   }
-  const embedDifferences = [...embedded.differences, ...embeds.differences];
+  const embedDifferences = [
+    // Notion may have settled a parent the archive was in two minds about.
+    ...embedded.differences.filter(
+      ({ path, code, setting }) =>
+        code !== 'linked-db-parent-conflict' ||
+        !embeds.placements.some(
+          ({ item, embed, native }) =>
+            native && item.path === path && embed.name === setting
+        )
+    ),
+    ...embeds.differences,
+  ];
   if (embedDifferences.length)
     totals.databaseEmbedDifferences = embedDifferences;
   if (embeds.placements.length)
@@ -1668,6 +1699,17 @@ async function planWithDocument(
         embeds.placements.filter(({ view }) => view?.sorts.length).length,
       parents: homeParents,
     };
+  // A record shows nothing but its own document, so what is under it has to be
+  // in there. A page lists its children without that.
+  const rowChildren = new Map<Item, Item[]>();
+  for (const item of items.values()) {
+    const parent = item.parent ? items.get(item.parent) : undefined;
+    if (parent?.kind !== 'record') continue;
+    if (item.standIn) byPath.set(item.path, item);
+    const children = rowChildren.get(parent) ?? [];
+    children.push(item);
+    rowChildren.set(parent, children);
+  }
   const visited = new Set<string>();
   const visiting = new Set<string>();
   const insert = db.prepare(
@@ -1965,6 +2007,29 @@ async function planWithDocument(
               },
             ],
           });
+      }
+      const children = rowChildren.get(item) ?? [];
+      if (children.length) {
+        const shown = new Set<Item | undefined>();
+        const look = (blocks: typeof content): void => {
+          for (const { attrs, content: inner } of blocks) {
+            if (attrs?.importTarget)
+              shown.add(byPath.get(attrs.importTarget as string));
+            if (inner) look(inner);
+          }
+        };
+        look(content);
+        for (const child of children) {
+          if (shown.has(child)) continue;
+          content.push({
+            type: child.kind === 'database' ? 'database' : 'page',
+            attrs: {
+              importTarget: child.path,
+              inline: child.kind === 'database',
+            },
+          });
+          totals.rowChildrenShown++;
+        }
       }
       const plannedFiles: {
         id: string;
