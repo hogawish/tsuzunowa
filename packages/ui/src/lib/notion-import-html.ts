@@ -125,8 +125,14 @@ export const archivePath = (path: string) => {
   return parts.join('/');
 };
 export const localPath = (base: string, href: string): string | null => {
-  if (/^[a-z][a-z\d+.-]*:|^\/\//i.test(href) || href.startsWith('#'))
-    return null;
+  if (/^[a-z][a-z\d+.-]*:|^\/\//i.test(href)) return null;
+  // Notion leaves a # in a page's name as it is. One that is still followed
+  // by a file name belongs to the path, unless it comes after a document.
+  href = href.replace(
+    /(?<!\.(?:html?|md|csv))#(?=.*\.[a-z\d]{2,5}(?:[?#]|$))/gi,
+    '%23'
+  );
+  if (href.startsWith('#')) return null;
   try {
     const value = decodeURIComponent(href.split(/[?#]/)[0]!).replaceAll(
       '\\',
@@ -156,6 +162,19 @@ const plainId = (id: string) => id.replaceAll('-', '').toLowerCase();
 export const linkedBlockId = (href: string) => {
   const id = new RegExp(`#(${blockId})$`, 'i').exec(href)?.[1];
   return id ? plainId(id) : undefined;
+};
+
+/** The address in Notion of a page that a link names but the export lacks. */
+const missingPageLink = (link: Element) => {
+  const href = link.getAttribute('href') ?? '';
+  // Only the name matters here, and the folder can be above the export.
+  const target = localPath('', href.replace(/^(?:\.\.?\/)+/, ''));
+  if (!target || !/\.(?:html?|md|csv)$/i.test(target)) return null;
+  const id =
+    notionId(stem(target).replace(/_all$/i, '')) ??
+    notionId(link.getAttribute('data-notion-page-id') ?? '');
+  const block = linkedBlockId(href);
+  return id && `https://www.notion.so/${id}${block ? `#${block}` : ''}`;
 };
 
 /** The links to blocks in a page's source, as a cheap look ahead. */
@@ -1159,12 +1178,16 @@ export function readNotionBlocks({
       if (node.tagName === 'A') {
         const href = node.getAttribute('href') ?? '';
         const linked = linkedBlockId(href);
-        const item = resolvePage(
-          base,
-          linked && href.startsWith('#')
-            ? encodeURIComponent(base.split('/').at(-1)!)
-            : href
-        );
+        const address = missingPageLink(node);
+        const item =
+          resolvePage(
+            base,
+            linked && href.startsWith('#')
+              ? encodeURIComponent(base.split('/').at(-1)!)
+              : href
+          ) ??
+          // The page can be in the archive at another place.
+          (address ? resolvePage(base, address) : undefined);
         if (item)
           next = [
             ...next,
@@ -1178,7 +1201,12 @@ export function readNotionBlocks({
           ];
         else if (safeLink(href))
           next = [...next, { type: 'link', attrs: { href } }];
-        else if (href && !href.startsWith('#'))
+        else if (address) {
+          next = [...next, { type: 'link', attrs: { href: address } }];
+          warnings.add(
+            'Links to pages outside the export lead to those pages in Notion.'
+          );
+        } else if (href && !href.startsWith('#'))
           warnings.add(
             'Some local links are missing from the ZIP and were kept as text.'
           );

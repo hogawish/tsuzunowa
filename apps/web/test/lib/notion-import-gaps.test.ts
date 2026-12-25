@@ -444,3 +444,37 @@ it('leads a link to a heading or a block to that block', async () => {
   });
   expect(JSON.stringify(others)).not.toContain('importBlockId');
 });
+
+it('leads a link to a page outside the export to Notion', () => {
+  const missing = '7'.repeat(32);
+  const named = `Tasks ${id('8')}`;
+  const { body, warnings } = read(
+    `<p>See <a href="../Team/Gone%20${missing}.html">Gone</a></p>` +
+      `<figure class="link-to-page"><a href="Rows%20${missing}_all.csv">Rows</a></figure>` +
+      `<p><a href="Gone%20${missing}.html#${'9'.repeat(32)}">Part</a></p>` +
+      `<p><a href="Short.html" data-notion-page-id="${uuid('6')}">Short</a></p>` +
+      `<p><a href="Elsewhere/${encodeURIComponent(OTHER)}.html">Moved</a></p>` +
+      `<p><a href="#1 Plans/${encodeURIComponent(named)}.html">Numbered</a></p>` +
+      '<p><a href="notes.html">Notes</a></p>',
+    {
+      [`${OTHER}.html`]: '<p>Other body</p>',
+      [`#1 Plans/${named}.html`]: '<p>Tasks</p>',
+    }
+  );
+  const notion = 'https://www.notion.so/';
+  expect(body.map(outline)).toEqual([
+    { paragraph: ['See ', ['Gone', notion + missing]] },
+    { paragraph: [['Rows', notion + missing]] },
+    { paragraph: [['Part', `${notion}${missing}#${'9'.repeat(32)}`]] },
+    { paragraph: [['Short', notion + '6'.repeat(32)]] },
+    { paragraph: [['Moved', `import:${OTHER}.html`]] },
+    { paragraph: [['Numbered', `import:#1 Plans/${named}.html`]] },
+    { paragraph: ['Notes'] },
+  ]);
+  expect(warnings).toEqual(
+    expect.arrayContaining([
+      'Links to pages outside the export lead to those pages in Notion.',
+      'Some local links are missing from the ZIP and were kept as text.',
+    ])
+  );
+});

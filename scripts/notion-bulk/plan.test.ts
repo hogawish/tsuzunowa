@@ -4928,3 +4928,28 @@ test('a page keeps its sentences, cards, tables, columns and files', async () =>
     }
   );
 });
+
+test('a link to a page outside the export leads to Notion', async () => {
+  const from = 'From ' + '1'.repeat(32) + '.html';
+  const moved = 'Team/Moved ' + '2'.repeat(32) + '.html';
+  const gone = '3'.repeat(32);
+  await planZipRows(
+    {
+      [from]: page(
+        `<p><a href="Team/Gone%20${gone}.html">Gone</a></p>` +
+          `<p><a href="Old/Moved%20${'2'.repeat(32)}.html">Moved</a></p>`
+      ),
+      [moved]: page('<p>Here</p>'),
+    },
+    (summary, fetch, body) => {
+      const text = body(fetch(from)!);
+      assert(text.includes(`"https://www.notion.so/${gone}"`));
+      assert(text.includes(fetch(moved)!.id));
+      assert(
+        summary.warnings.includes(
+          'Links to pages outside the export lead to those pages in Notion.'
+        )
+      );
+    }
+  );
+});
