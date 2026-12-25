@@ -1,4 +1,8 @@
 # Paired, versioned images. Existing installations must pin their original project name.
+#
+# The web service is the only one published. It serves the app and passes API
+# requests on to the server, by default over HTTP on http://localhost:4000.
+# docs/gateway.md covers HTTPS, certificates, and using your own proxy instead.
 name: tsuzunowa
 services:
   postgres:
@@ -35,8 +39,7 @@ services:
         condition: service_healthy
       valkey:
         condition: service_healthy
-    ports:
-      - '127.0.0.1:3000:3000'
+    networks: [default, gateway]
     volumes:
       - uploads:/app/data
       # Never copy this one to another server. See apps/server/README.md.
@@ -60,20 +63,45 @@ services:
   web:
     image: ${TSUZUNOWA_WEB_IMAGE:-ghcr.io/hogawish/tsuzunowa-web:v0.2.0-alpha.3}
     platform: linux/amd64
+    command: [caddy, run, --config, /etc/caddy/gateway.Caddyfile]
+    environment:
+      TSUZUNOWA_SITE_ADDRESS: ${TSUZUNOWA_SITE_ADDRESS:-http://}
+      TSUZUNOWA_CERTIFICATE: ${TSUZUNOWA_CERTIFICATE:-public}
+      TSUZUNOWA_EXTERNAL_PROXIES: ${TSUZUNOWA_EXTERNAL_PROXIES:-}
+      TSUZUNOWA_API_PREFIX: ${TSUZUNOWA_API_PREFIX:-}
     ports:
-      - '127.0.0.1:4000:8080'
+      - '${TSUZUNOWA_BIND_ADDRESS:-127.0.0.1}:${TSUZUNOWA_HTTP_PORT:-4000}:8080'
+      - '${TSUZUNOWA_BIND_ADDRESS:-127.0.0.1}:${TSUZUNOWA_HTTPS_PORT:-4443}:8443'
+    networks:
+      gateway:
+        # The one address from which the server receives forwarded requests.
+        ipv4_address: ${TSUZUNOWA_GATEWAY_SUBNET:-10.213.77}.2
+    volumes:
+      # Certificates and their private keys. Keep it across updates.
+      - caddy:/data
     read_only: true
     tmpfs:
       - /tmp
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     healthcheck:
-      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/']
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8081/']
       interval: 3s
       timeout: 3s
       retries: 30
+networks:
+  # Only the web service and the server are on this network.
+  gateway:
+    ipam:
+      config:
+        - subnet: ${TSUZUNOWA_GATEWAY_SUBNET:-10.213.77}.0/28
+          gateway: ${TSUZUNOWA_GATEWAY_SUBNET:-10.213.77}.1
+          # Docker hands out addresses from the upper half only, so none of them
+          # can take the web service's.
+          ip_range: ${TSUZUNOWA_GATEWAY_SUBNET:-10.213.77}.8/29
 volumes:
   postgres:
   valkey:
   uploads:
   identity:
+  caddy:

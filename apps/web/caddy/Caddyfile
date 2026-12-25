@@ -1,0 +1,16 @@
+# The image's default: only the Web app's files, over HTTP on port 8080. The
+# proxy in front of it handles HTTPS and sends API requests to the server.
+{
+	admin off
+	persist_config off
+	grace_period 5s
+	# Nothing to store: this configuration has no certificates.
+	storage_check off
+	storage_clean_interval off
+}
+
+import app.caddy
+
+http://:8080 {
+	import web-app
+}

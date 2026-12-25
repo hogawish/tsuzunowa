@@ -39,6 +39,48 @@ new project and verify the existing pages and attachments before switching
 over. Keep the original project and volumes available for rollback. A project
 name change by itself creates a separate stack.
 
+## Update to the built-in gateway
+
+In releases after `v0.2.0-alpha.3`, `release.yaml` publishes only the Web
+service. It passes the API on, so port 3000 is closed and the server's address
+becomes `http://localhost:4000/config`. See [the built-in gateway](gateway.md).
+
+Browsers remember the server's old address, and changes they have not sent yet
+belong to it. To keep both addresses as they were, add the second Compose file
+to your usual command:
+
+```sh
+docker compose -p <project> -f hosting/docker/release.yaml \
+  -f hosting/docker/external-proxy.yaml up -d --wait
+```
+
+To move to the gateway instead, first let every browser finish syncing. After
+the update, add the server again under its new address and sign in.
+
+### Go back
+
+The gateway changes no data, so the previous Compose file works on the same
+volumes. Keep a copy of it, and note the two image versions you run, before you
+update. Then use the same project name:
+
+```sh
+docker compose -p <project> -f <previous release.yaml> up -d --wait
+docker network rm <project>_gateway
+```
+
+Set `TSUZUNOWA_WEB_IMAGE` to the previous Web image. An older Web image does not
+contain the gateway, and a newer one runs with either file. Keep the server image
+as it is: once a newer server has changed the database, an older one needs the
+[paired backup](../hosting/backup/README.md) from before the update. The addresses
+are the earlier ones again, so let every browser finish syncing first. The `caddy`
+volume stays, and the next update uses its certificates again.
+
+### Your own Compose file
+
+It keeps working if it runs the Web image without a command:
+the image still serves the app's files over HTTP on port 8080. The files are now
+in `/srv`, and Caddy replaces Nginx.
+
 ## Start without building
 
 These commands start a fresh project. For an existing installation, follow
@@ -79,6 +121,8 @@ that it is on the repository's `main` history, and runs before any image push:
   `sharp` image processing and real storage writes under the non-root user.
 - Web root/deep links, approved icon, non-root operation and genuine 404
   responses for missing assets instead of silently returning HTML.
+- The built-in gateway over HTTP and HTTPS, the address it reports for a visitor,
+  and the arrangement without it.
 
 Both application images run as non-root. The supplied Compose file uses a
 read-only application filesystem, a writable uploads volume and `/tmp`, drops
@@ -147,6 +191,9 @@ The build writes that list and fails if a package has no license text.
 | License                | `/license.txt`              | `/app/LICENSE`                  |
 | Fonts, icons and emoji | `/third-party-notices.txt`  | `/app/THIRD-PARTY-NOTICES`      |
 | npm packages           | `/third-party-licenses.txt` | `/app/THIRD-PARTY-LICENSES.txt` |
+
+The Web image also has the licenses of Caddy and the Go packages in it, under
+`/usr/share/licenses/caddy`.
 
 The Web paths are URLs. In the app they are under **App information**,
 **Third-party notices**.

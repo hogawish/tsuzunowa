@@ -1,0 +1,58 @@
+# The built-in gateway: HTTPS, the Web app's files, and the API and its
+# WebSockets on one address. docs/gateway.md describes the settings.
+{
+	# No configuration endpoint, not even inside the container.
+	admin off
+	persist_config off
+	skip_install_trust
+	grace_period 5s
+
+	# The container has no privileges to open ports 80 and 443. The Compose file
+	# publishes these two as the public ports.
+	http_port 8080
+	https_port 8443
+
+	servers {
+		# HTTP/3 would announce port 8443, which is not the public port.
+		protocols h1 h2
+
+		# Only these may report a visitor's address on someone's behalf.
+		trusted_proxies static {$TSUZUNOWA_EXTERNAL_PROXIES}
+		trusted_proxies_strict
+	}
+}
+
+import app.caddy
+
+(certificate-public) {
+}
+
+(certificate-internal) {
+	tls internal
+}
+
+(api) {
+	reverse_proxy server:3000 {
+		# The server receives one address, the one Caddy established itself.
+		header_up X-Forwarded-For {client_ip}
+		header_up -CF-Connecting-IP
+	}
+}
+
+{$TSUZUNOWA_SITE_ADDRESS:http://} {
+	import certificate-{$TSUZUNOWA_CERTIFICATE:public}
+
+	handle /config {
+		rewrite * {$TSUZUNOWA_API_PREFIX}/config
+		import api
+	}
+
+	@api path {$TSUZUNOWA_API_PREFIX}/config {$TSUZUNOWA_API_PREFIX}/client/* {$TSUZUNOWA_API_PREFIX}/agent/*
+	handle @api {
+		import api
+	}
+
+	handle {
+		import web-app
+	}
+}

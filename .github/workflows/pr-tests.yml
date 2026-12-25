@@ -119,11 +119,19 @@ jobs:
           SOURCE_SHA: ${{ github.sha }}
         run: |
           docker run --rm --entrypoint sh "tsuzunowa-pr-server:ci-$SOURCE_SHA" -c 'cd /app && test -s LICENSE && test -s THIRD-PARTY-NOTICES && grep -q "^fastify [0-9]" THIRD-PARTY-LICENSES.txt'
-          docker run --rm --entrypoint sh "tsuzunowa-pr-web:ci-$SOURCE_SHA" -c 'cd /usr/share/nginx/html && test -s license.txt && test -s third-party-notices.txt && grep -q "^react [0-9]" third-party-licenses.txt'
+          docker run --rm --entrypoint sh "tsuzunowa-pr-web:ci-$SOURCE_SHA" -c 'cd /srv && test -s license.txt && test -s third-party-notices.txt && grep -q "^react [0-9]" third-party-licenses.txt'
 
       - name: Verify version and SHA in production artifacts
         env:
           SOURCE_SHA: ${{ github.sha }}
         run: |
           docker run --rm --entrypoint sh "tsuzunowa-pr-server:ci-$SOURCE_SHA" -c 'grep -qF -- "$1" /app/apps/server/dist/index.js && grep -qF -- "$2" /app/apps/server/dist/index.js' sh "ci-$SOURCE_SHA" "$SOURCE_SHA"
-          docker run --rm --entrypoint sh "tsuzunowa-pr-web:ci-$SOURCE_SHA" -c 'grep -rlF -- "$1" /usr/share/nginx/html/assets >/dev/null && grep -rlF -- "$2" /usr/share/nginx/html/assets >/dev/null' sh "ci-$SOURCE_SHA" "$SOURCE_SHA"
+          docker run --rm --entrypoint sh "tsuzunowa-pr-web:ci-$SOURCE_SHA" -c 'grep -rlF -- "$1" /srv/assets >/dev/null && grep -rlF -- "$2" /srv/assets >/dev/null' sh "ci-$SOURCE_SHA" "$SOURCE_SHA"
+
+      - name: Test the Compose deployment
+        env:
+          TSUZUNOWA_SERVER_IMAGE: tsuzunowa-pr-server:ci-${{ github.sha }}
+          TSUZUNOWA_WEB_IMAGE: tsuzunowa-pr-web:ci-${{ github.sha }}
+          EXPECTED_BUILD_VERSION: ci-${{ github.sha }}
+          EXPECTED_BUILD_SHA: ${{ github.sha }}
+        run: hosting/docker/smoke.sh
