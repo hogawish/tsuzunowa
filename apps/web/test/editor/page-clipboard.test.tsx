@@ -591,6 +591,80 @@ it.each([
   }
 );
 
+it.each(['another page', 'its own page'])(
+  'does not take a database that has not loaded out of its place, pasted in %s',
+  async (where) => {
+    const loaded = databases.adb!;
+    delete databases.adb;
+    try {
+      const editor = create([database('adb'), p('one', 'Text')]);
+      const target =
+        where === 'its own page'
+          ? editor
+          : create([p('x', '')], { documentId: 'otherpg' });
+      const clipboard = new TestClipboard();
+      select(editor, 'adb');
+      fireClipboard(editor.view.dom, 'cut', clipboard);
+      fireClipboard(target.view.dom, 'paste', clipboard);
+      await idle();
+      expect(mocks.execute).not.toHaveBeenCalled();
+      expect(shown(target)).toEqual([target === editor ? original : view()]);
+      expect(mocks.toast.warning).toHaveBeenCalledTimes(
+        target === editor ? 0 : 1
+      );
+    } finally {
+      databases.adb = loaded;
+    }
+  }
+);
+
+it('shows a linked view until the database has moved', async () => {
+  let confirm = () => {};
+  mocks.execute.mockImplementation(async (input) => {
+    if (input.action === 'apply')
+      await new Promise<void>((resolve) => (confirm = resolve));
+    return {
+      success: true,
+      output: {
+        action: input.action,
+        result:
+          input.action === 'preview'
+            ? { status: 'ready', approval: 'yes', details: {} }
+            : { status: 'applied', details: {} },
+      },
+    };
+  });
+  const editor = create([database('adb'), p('one', 'Text')]);
+  const target = create([p('x', '')], { documentId: 'otherpg' });
+  const clipboard = new TestClipboard();
+  select(editor, 'adb');
+  fireClipboard(editor.view.dom, 'cut', clipboard);
+  fireClipboard(target.view.dom, 'paste', clipboard);
+  await waitFor(() => expect(calls('node.move')).toHaveLength(2));
+  expect(shown(target)).toEqual([view()]);
+  confirm();
+  await idle();
+  expect(shown(target)).toEqual([original]);
+});
+
+it('pastes a reference to a database that lives elsewhere as a linked view', async () => {
+  const editor = create([database('adb'), p('one', 'Text')], {
+    documentId: 'thirdpg',
+  });
+  const target = create([p('x', '')], { documentId: 'otherpg' });
+  const clipboard = new TestClipboard();
+  select(editor, 'adb');
+  fireClipboard(editor.view.dom, 'cut', clipboard);
+  fireClipboard(target.view.dom, 'paste', clipboard);
+  await idle();
+  expect(shown(target)).toEqual([view()]);
+  expect(mocks.execute).not.toHaveBeenCalled();
+  // Where it was cut, the block returns as it was.
+  fireClipboard(editor.view.dom, 'paste', clipboard);
+  await idle();
+  expect(shown(editor)).toEqual([original]);
+});
+
 it('pastes a link to a database copied by another account', async () => {
   const editor = create([database('adb')], { userId: 'someone' });
   const target = create([p('x', '')], { documentId: 'otherpg' });

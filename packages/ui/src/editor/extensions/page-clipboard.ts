@@ -43,6 +43,8 @@ type PastedNode = {
   /** The id of the block that is pasted. */
   id: string;
   attrs: Attrs;
+  /** What the block becomes once the database is known to have moved here. */
+  movedAttrs?: Attrs;
   action: 'copy' | 'move' | 'link';
 };
 
@@ -58,6 +60,14 @@ const isPageOrDatabase = (node: ProseMirrorNode) =>
 /** The page or database a block shows. */
 const shownId = (node: ProseMirrorNode): string =>
   node.attrs.sourceDatabaseId || node.attrs.id;
+
+/** The block a database lives in, in the page that is its parent. */
+const ownBlock = (databaseId: string, inline: boolean) => ({
+  id: databaseId,
+  inline,
+  sourceDatabaseId: null,
+  sourceViewId: null,
+});
 
 /** A block that shows a database without being its place. */
 const linkedView = (databaseId: string, viewId: string | null) => ({
@@ -141,16 +151,25 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
       );
       if (!node?.database) return false;
 
-      const { id: databaseId, viewId, inline } = node.database;
+      const { id: databaseId, viewId, inline, cutFrom } = node.database;
       const present =
         findNodePosById(view.state.doc, node.id) != null ||
         [...accepted.pasted.values()].some(({ id }) => id === node.id);
       const returns = accepted.clipboard.action === 'cut' && !present;
-      const attrs = !returns
-        ? linkedView(databaseId, viewId)
-        : databaseId === node.id
-          ? { id: node.id, inline }
-          : { ...linkedView(databaseId, viewId), id: node.id };
+      const isView = databaseId !== node.id;
+      // A database that has not loaded can only be known to be where it was.
+      const parentId = getNode(databaseId)?.parentId;
+      const isHome =
+        parentId === documentId ||
+        (cutFrom === documentId && (!parentId || !!node.linked));
+      const attrs =
+        returns && !isView && isHome
+          ? ownBlock(databaseId, inline)
+          : {
+              ...linkedView(databaseId, viewId),
+              ...(returns && isView && { id: node.id }),
+            };
+      const moves = returns && !isView && !isHome && !node.linked;
       accepted.pasted.set(element, {
         type: 'database',
         sourceId: databaseId,
@@ -158,7 +177,8 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
         name: node.name,
         id: attrs.id,
         attrs,
-        action: returns && !node.linked ? 'move' : 'link',
+        movedAttrs: moves ? ownBlock(databaseId, inline) : undefined,
+        action: moves ? 'move' : 'link',
       });
       return attrs;
     };
@@ -191,6 +211,7 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
                   id: shownId(block),
                   viewId: sourceViewId ?? null,
                   inline: !!inline,
+                  cutFrom: cut ? documentId : undefined,
                 }
               : undefined,
         });
@@ -360,15 +381,16 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
     const finishMove = async (view: EditorView, moved: PastedNode) => {
       const isDatabase = moved.type === 'database';
       const node = getNode(moved.sourceId);
-      // Only the place a database is in may have the block with its own id.
-      const linkInstead = () => {
+      if (node?.type !== moved.type) {
         if (isDatabase)
-          changeBlock(view, moved.id, linkedView(moved.sourceId, null));
-      };
-      if (node?.type !== moved.type) return;
+          toast.warning(
+            'The database was not moved, so a linked view of it was pasted.',
+            { description: 'It has not loaded yet.' }
+          );
+        return;
+      }
       if (node.parentId === documentId) return;
       if (!moved.originalParentId || node.parentId !== moved.originalParentId) {
-        linkInstead();
         toast.warning(
           `The original location changed. A ${isDatabase ? 'linked view' : 'link'} was pasted instead.`
         );
@@ -376,9 +398,15 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
       }
       try {
         await moveNode(userId, node.id, node.parentId, documentId);
+        // Not before: undo could bring back a block that claims the database.
+        if (
+          moved.movedAttrs &&
+          !view.isDestroyed &&
+          findNodePosById(view.state.doc, node.id) == null
+        )
+          changeBlock(view, moved.id, moved.movedAttrs);
       } catch (error) {
         // Nothing is lost: the item is where it was and the block shows it.
-        linkInstead();
         toast.warning(
           isDatabase
             ? 'The database was not moved, so a linked view of it was pasted.'

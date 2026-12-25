@@ -636,6 +636,95 @@ describe('a selected block', () => {
   });
 });
 
+describe('undoing the paste of a database cut from another page', () => {
+  const wait = (ms: number) =>
+    act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+  // The id of the block, and the database it is a linked view of.
+  const databases = (editor: Editor) => {
+    const found: [string, string | null][] = [];
+    editor.state.doc.descendants(({ type, attrs }) => {
+      if (type.name === 'database')
+        found.push([attrs.id, attrs.sourceDatabaseId]);
+    });
+    return found;
+  };
+  const linked = [[expect.stringMatching(/bl$/), 'adb']];
+
+  it.each([
+    ['has not loaded', 'missing'],
+    ['cannot move', 'refused'],
+    ['moves', 'moved'],
+  ])('never shows it as its place when it %s', async (_, outcome) => {
+    if (outcome !== 'missing')
+      nodes.set('adb', {
+        id: 'adb',
+        type: 'database',
+        name: 'Shots',
+        parentId: 'elsewhere',
+      });
+    executeMutation.mockImplementation(async (input) => {
+      if (input.type !== 'node.move') return { success: true };
+      // Longer than it takes to save the paste.
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      const result =
+        outcome === 'refused'
+          ? { status: 'blocked', details: {} }
+          : input.action === 'preview'
+            ? { status: 'ready', approval: 'yes', details: {} }
+            : { status: 'applied', details: {} };
+      return { success: true, output: { action: input.action, result } };
+    });
+    const { editor, caret, press } = await open([text('a'), text('z')]);
+    const clipboard = new TestClipboard();
+    clipboard.setData(
+      'text/html',
+      '<page id="adb" data-pm-slice="0 0 []"></page>'
+    );
+    clipboard.setData(
+      'application/x-colanode-nodes',
+      JSON.stringify({
+        userId: 'actor',
+        workspaceId: 'workspace',
+        action: 'cut',
+        nodes: [
+          {
+            id: 'adb',
+            type: 'database',
+            name: 'Shots',
+            originalParentId: outcome === 'missing' ? undefined : 'elsewhere',
+            linked: false,
+            database: {
+              id: 'adb',
+              viewId: null,
+              inline: true,
+              cutFrom: 'elsewhere',
+            },
+          },
+        ],
+      })
+    );
+    caret('z', 'end');
+    act(() => {
+      fireClipboard(editor.view.dom, 'paste', clipboard);
+    });
+    await wait(2500);
+    const settled = outcome === 'moved' ? [['adb', null]] : linked;
+    expect(databases(editor)).toEqual(settled);
+
+    const seen: unknown[] = [];
+    for (const key of ['z', 'z', 'y', 'y']) {
+      await press(key, { ctrlKey: true });
+      seen.push(databases(editor));
+    }
+    // A step back from the move itself is a linked view as well.
+    expect(seen).toEqual(
+      outcome === 'moved'
+        ? [linked, [], linked, settled]
+        : [[], [], linked, linked]
+    );
+  });
+});
+
 describe('what the menu says before deleting', () => {
   const note = () => {
     const button = screen.getByRole('menuitem', { name: 'Delete' });

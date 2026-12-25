@@ -22,6 +22,8 @@ const clipboardSchema = z.object({
             id: z.string(),
             viewId: z.string().nullable(),
             inline: z.boolean(),
+            /** The page the block was in. */
+            cutFrom: z.string().optional(),
           })
           .optional(),
         originalParentId: z.string().optional(),
