@@ -4105,3 +4105,71 @@ test('a row page without a database keeps its values above its text', async () =
       reverse
     );
 });
+
+test('a page keeps its sentences, cards, tables, columns and files', async () => {
+  const page1 = 'Page ' + '1'.repeat(32);
+  const other = 'Other ' + '2'.repeat(32) + '.html';
+  const child = page1 + '/Child ' + '3'.repeat(32) + '.html';
+  const url = 'https://example.com/guide';
+  const href = (path: string) => encodeURI(path);
+  const report = '<p>Chart</p><script>draw()</script>';
+  await planZipRows(
+    {
+      [page1 + '.html']: page(
+        `<ul><li>See <a href="${href(other)}">Other</a> and <a href="${href(child)}">Child</a> by <time datetime="2030-02-03">@February 3</time>, please</li></ul>` +
+          `<figure id="b"><a href="${url}" class="bookmark source"><div class="bookmark-info"><div class="bookmark-text"><div class="bookmark-title">A guide</div><div class="bookmark-description">How to start</div></div><div class="bookmark-href"><img src="https://example.com/favicon.ico" class="icon bookmark-icon"/>${url}</div></div></a></figure>` +
+          '<div class="column-list"><div class="column" style="width:50%"><table class="simple-table"><tbody><tr class="block-color-blue_background"><td style="width:240px">Cell</td></tr></tbody></table></div><div class="column" style="width:50%"></div></div>' +
+          '<h4>Small <span style="border-bottom:0.05em solid">print</span></h4>' +
+          `<iframe src="${url}"></iframe>` +
+          '<figure id="f"><div class="source"><a href="files/_A_.html" data-notion-file-alias="【A】.html">_A_.html</a></div></figure>'
+      ),
+      [other]: page('<p>Other body</p>'),
+      [child]: page('<p>Child body</p>'),
+      'files/_A_.html': report,
+    },
+    (summary, fetch, body) => {
+      const planned = fetch(page1 + '.html')!;
+      const blocks = Object.values(
+        (
+          JSON.parse(body(planned)) as {
+            blocks: Record<
+              string,
+              {
+                type: string;
+                attrs?: Record<string, unknown>;
+                content?: {
+                  type: string;
+                  text?: string;
+                  marks?: { type: string; attrs?: { href?: string } }[];
+                }[];
+              }
+            >;
+          }
+        ).blocks
+      );
+      assert.deepEqual(blockTexts(body(planned)), [
+        'See Other and Child by @February 3, please',
+        'A guideHow to start',
+        'Cell',
+        'Small print',
+        url,
+      ]);
+      const texts = blocks.flatMap((block) => block.content ?? []);
+      const markOf = (text: string) =>
+        texts.find((leaf) => leaf.text === text)?.marks?.[0];
+      assert(markOf('Child')!.attrs!.href!.endsWith(fetch(child)!.id));
+      assert.equal(markOf('A guide')!.attrs!.href, url);
+      assert.equal(markOf('print')!.type, 'underline');
+      assert.equal(markOf(url)!.attrs!.href, url);
+      assert(!blocks.some((block) => block.type === 'columnList'));
+      assert.deepEqual(
+        blocks.find((block) => block.type === 'tableCell')!.attrs,
+        { colwidth: [240], backgroundColor: 'blue' }
+      );
+      assert(blocks.some((block) => block.type === 'heading3'));
+      assert(blocks.some((block) => block.type === 'file'));
+      assert.equal(summary.attachments, 1);
+      assert.equal(fetch('files/_A_.html'), undefined);
+    }
+  );
+});
