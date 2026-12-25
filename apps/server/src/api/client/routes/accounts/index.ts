@@ -7,6 +7,7 @@ import {
   readPersonalWorkspaceAllowance,
 } from '@colanode/server/lib/creation-policy';
 
+import { accessMonitorRoutes } from './access-monitor';
 import { accountApprovalRoutes } from './account-approvals';
 import { accountPasswordChangeRoute } from './account-password-change';
 import { accountRecoveryInventoryRoutes } from './account-recovery-inventory';
@@ -62,6 +63,9 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     });
     subInstance.register(accountApprovalRoutes, {
       prefix: '/server-administration/account-approvals',
+    });
+    subInstance.register(accessMonitorRoutes, {
+      prefix: '/server-administration/access',
     });
     subInstance.register(accountRecoveryInventoryRoutes, {
       prefix: '/server-administration/account-recovery-inventory',

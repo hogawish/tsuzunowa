@@ -38,19 +38,21 @@ const deleteWorkspaceUsers = async (workspaceId: string) => {
   let hasMore = true;
 
   while (hasMore) {
-    const result = await database
-      .deleteFrom('users')
-      .returning(['id'])
-      .where(
-        'id',
-        'in',
-        database
-          .selectFrom('users')
-          .select('id')
-          .where('workspace_id', '=', workspaceId)
-          .limit(BATCH_SIZE)
-      )
-      .execute();
+    const result = await database.transaction().execute((trx) =>
+      trx
+        .deleteFrom('users')
+        .returning(['id'])
+        .where(
+          'id',
+          'in',
+          trx
+            .selectFrom('users')
+            .select('id')
+            .where('workspace_id', '=', workspaceId)
+            .limit(BATCH_SIZE)
+        )
+        .execute()
+    );
 
     if (result.length === 0) {
       hasMore = false;
@@ -122,7 +124,11 @@ const deleteWorkspaceNodes = async (workspaceId: string) => {
       .where('document_id', 'in', nodeIds)
       .execute();
 
-    await database.deleteFrom('nodes').where('id', 'in', nodeIds).execute();
+    await database
+      .transaction()
+      .execute((trx) =>
+        trx.deleteFrom('nodes').where('id', 'in', nodeIds).execute()
+      );
   }
 };
 

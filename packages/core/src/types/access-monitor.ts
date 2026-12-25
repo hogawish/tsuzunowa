@@ -1,0 +1,168 @@
+import type { NodeRole } from '@colanode/core/registry/nodes/core';
+import type { WorkspaceRole } from '@colanode/core/types/workspaces';
+
+/** Who made a change to someone's access. */
+export type AccessActorType =
+  | 'account'
+  | 'agent_key'
+  | 'management_key'
+  | 'server'
+  | 'unknown';
+
+export const accessChangeKinds = [
+  'workspace_role',
+  'account_status',
+  'space_access',
+  'page_share',
+  'page_invitation',
+  'space_invitation',
+  'group',
+  'group_member',
+  'group_access',
+  'agent_key',
+  'management_key',
+  'membership_delegation',
+  'workspace_policy',
+  'workspace_creation',
+  'verification_mode',
+  'server_operator',
+  'location',
+] as const;
+export type AccessChangeKind = (typeof accessChangeKinds)[number];
+
+export type AccessAction = 'added' | 'changed' | 'removed';
+export type AccessSubjectType =
+  | 'user'
+  | 'account'
+  | 'group'
+  | 'email'
+  | 'agent_key'
+  | 'management_key';
+export type AccessTargetType =
+  | 'server'
+  | 'workspace'
+  | 'space'
+  | 'chat'
+  | 'page'
+  | 'folder'
+  | 'database'
+  | 'group';
+/** The access itself, before or after a change. */
+export type AccessState = Record<string, unknown>;
+
+/**
+ * A space, chat, page or similar. `hidden` means that the reader cannot open
+ * it, so its name is withheld. `deleted` means that it no longer exists.
+ */
+export type AccessItem = {
+  id: string;
+  type: AccessTargetType;
+  name: string | null;
+  hidden?: boolean;
+  deleted?: boolean;
+};
+
+export type AccessPerson = {
+  userId: string;
+  accountId: string;
+  name: string;
+  email: string;
+  role: WorkspaceRole;
+  /** False when they have been removed or have not joined yet. */
+  canEnter: boolean;
+  /** Latest sign-in or sync of a device that is still signed in. */
+  lastActiveAt: string | null;
+};
+
+export type AccessReason =
+  | { via: 'direct'; role: NodeRole }
+  | { via: 'group'; role: NodeRole; groupId: string; groupName: string }
+  | {
+      via: 'share';
+      role: 'viewer' | 'editor';
+      page: AccessItem;
+      /** Reaches pages inside the shared page's folders too. */
+      includesFolders: boolean;
+      groupId?: string;
+      groupName?: string;
+    }
+  // The server allows it, but nothing listed here explains it.
+  | { via: 'other' };
+
+export type AccessGrant = {
+  item: AccessItem;
+  role: NodeRole;
+  reasons: AccessReason[];
+};
+
+export type AccessPersonReport = { person: AccessPerson; items: AccessGrant[] };
+export type AccessItemReport = {
+  item: AccessItem;
+  people: { person: AccessPerson; role: NodeRole; reasons: AccessReason[] }[];
+};
+
+export type AccessHistoryEntry = {
+  id: string;
+  occurredAt: string;
+  workspace: { id: string; name: string | null } | null;
+  actor: {
+    type: AccessActorType;
+    accountId: string | null;
+    name: string | null;
+    keyId: string | null;
+    keyName: string | null;
+    source: string | null;
+  };
+  kind: AccessChangeKind;
+  action: AccessAction;
+  subject: {
+    type: AccessSubjectType;
+    id: string;
+    name: string | null;
+    email: string | null;
+  } | null;
+  target: AccessItem | null;
+  before: AccessState | null;
+  after: AccessState | null;
+};
+
+export type AccessHistoryPage = {
+  entries: AccessHistoryEntry[];
+  /** Pass as `before` to read older entries. */
+  nextBefore: string | null;
+  recordedSince: string;
+  retentionDays: number;
+};
+
+export type AccessAttention = {
+  unusedDays: number;
+  recentDays: number;
+  guests: AccessPersonReport[];
+  admins: {
+    accountId: string;
+    name: string;
+    email: string;
+    role: WorkspaceRole | 'operator';
+    lastActiveAt: string | null;
+    unused: boolean;
+  }[];
+  keys: {
+    id: string;
+    type: 'agent_key' | 'management_key';
+    name: string;
+    accountName: string;
+    lastUsedAt: string | null;
+    expiresAt: string;
+    unused: boolean;
+  }[];
+  /** Page shares stay until someone removes them. */
+  openShares: {
+    page: AccessItem;
+    subject: { type: 'user' | 'group'; id: string; name: string };
+    role: 'viewer' | 'editor';
+    includesFolders: boolean;
+  }[];
+  recentStrong: AccessHistoryEntry[];
+};
+
+export type AccessWorkspace = { id: string; name: string };
