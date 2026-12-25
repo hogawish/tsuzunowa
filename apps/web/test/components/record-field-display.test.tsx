@@ -1,0 +1,121 @@
+import { screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import type { FieldAttributes } from '@colanode/core';
+
+import {
+  mountDatabase,
+  testRecord,
+  testView,
+  unmountDatabase,
+} from '../helpers/database';
+
+vi.mock('@colanode/ui/hooks/use-metadata', () => ({
+  useMetadata: () => [undefined, vi.fn()],
+}));
+vi.mock('@colanode/ui/components/avatars/avatar', () => ({
+  Avatar: () => null,
+}));
+
+afterEach(unmountDatabase);
+
+const option = (id: string, name: string) => ({
+  id,
+  name,
+  color: 'gray',
+  index: id,
+});
+const status: FieldAttributes = {
+  id: 'status',
+  type: 'select',
+  name: 'Status',
+  index: 'a0',
+  options: { doing: option('doing', 'In progress') },
+};
+const tags: FieldAttributes = {
+  id: 'tags',
+  type: 'multi_select',
+  name: 'Tags',
+  index: 'a1',
+  options: { one: option('one', 'Layout'), two: option('two', 'Colour') },
+};
+const owner: FieldAttributes = {
+  id: 'owner',
+  type: 'collaborator',
+  name: 'Owner',
+  index: 'a2',
+};
+const parent: FieldAttributes = {
+  id: 'parent',
+  type: 'relation',
+  name: 'Parent',
+  index: 'a3',
+  databaseId: 'db',
+};
+const by: FieldAttributes = {
+  id: 'by',
+  type: 'created_by',
+  name: 'Created by',
+  index: 'a4',
+};
+const updated: FieldAttributes = {
+  id: 'updated',
+  type: 'updated_at',
+  name: 'Updated',
+  index: 'a5',
+};
+const card = (id: string) =>
+  document.querySelector<HTMLElement>(`[data-record-id="${id}"]`)!;
+
+describe('a canvas card', () => {
+  const show = async (fields: FieldAttributes[]) => {
+    const view = testView({ layout: 'canvas' });
+    await mountDatabase({
+      fields,
+      views: [view],
+      records: [
+        testRecord(
+          'full',
+          'Shot 1',
+          {
+            status: { type: 'string', value: 'doing' },
+            tags: { type: 'string_array', value: ['one', 'two'] },
+            owner: { type: 'string_array', value: ['other'] },
+            parent: { type: 'string_array', value: ['bare'] },
+          },
+          { updatedAt: '2026-02-03T04:05:06.000Z', updatedBy: 'other' }
+        ),
+        testRecord('bare', 'Shot 2'),
+      ],
+    });
+    await screen.findByRole('link', { name: 'Shot 1' });
+  };
+
+  it('names the chosen options, not their ids', async () => {
+    await show([status, tags]);
+    expect(card('full')).toHaveTextContent('StatusIn progressTagsLayoutColour');
+  });
+
+  it('names people and related records', async () => {
+    await show([owner, parent]);
+    await waitFor(() =>
+      expect(card('full')).toHaveTextContent('OwnerBobParentShot 2')
+    );
+  });
+
+  it('shows who made the record and when it changed', async () => {
+    await show([by, updated]);
+    const time = new Date('2026-02-03T04:05:06.000Z');
+    await waitFor(() =>
+      expect(card('full')).toHaveTextContent(
+        `Created byAliceUpdated${time.toLocaleDateString()} ${time.toLocaleTimeString()}`
+      )
+    );
+  });
+
+  it('leaves out a field with no value', async () => {
+    await show([status, tags]);
+    expect(within(card('bare')).queryByText('Status')).toBeNull();
+    expect(within(card('bare')).queryByText('Tags')).toBeNull();
+  });
+});

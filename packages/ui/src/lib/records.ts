@@ -1,0 +1,37 @@
+import type { LocalRecordNode } from '@colanode/client/types';
+import type { FieldAttributes } from '@colanode/core';
+
+/**
+ * Whether a field has nothing to show for a record. A checkbox always shows
+ * something, and so does who made the record and when.
+ */
+export const isRecordFieldEmpty = (
+  record: Pick<LocalRecordNode, 'fields' | 'updatedBy'>,
+  field: FieldAttributes
+): boolean => {
+  const value = record.fields[field.id]?.value;
+  switch (field.type) {
+    case 'boolean':
+    case 'created_at':
+    case 'created_by':
+    case 'updated_at':
+      return false;
+    case 'updated_by':
+      return !record.updatedBy;
+    case 'file':
+      // Files have no value to show in a view yet.
+      return true;
+    case 'select':
+      return typeof value !== 'string' || !field.options?.[value];
+    case 'multi_select':
+      return (
+        !Array.isArray(value) || !value.some((id) => !!field.options?.[id])
+      );
+    case 'relation':
+      return !field.databaseId || !Array.isArray(value) || value.length === 0;
+    case 'collaborator':
+      return !Array.isArray(value) || value.length === 0;
+    default:
+      return value === undefined || value === null || value === '';
+  }
+};

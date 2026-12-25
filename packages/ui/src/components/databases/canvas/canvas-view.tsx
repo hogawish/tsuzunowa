@@ -1,15 +1,19 @@
 import type { LocalDatabaseViewNode } from '@colanode/client/types';
+import { extractNodeRole } from '@colanode/core';
 import { CanvasSurface } from '@colanode/ui/components/databases/canvas/canvas-surface';
 import { DatabaseRecordLink } from '@colanode/ui/components/databases/database-record-link';
 import { ViewFilterButton } from '@colanode/ui/components/databases/search/view-filter-button';
 import { ViewSearchBar } from '@colanode/ui/components/databases/search/view-search-bar';
 import { ViewSettings } from '@colanode/ui/components/databases/view-settings';
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
+import { RecordFieldValue } from '@colanode/ui/components/records/record-field-value';
+import { RecordProvider } from '@colanode/ui/components/records/record-provider';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
+import { isRecordFieldEmpty } from '@colanode/ui/lib/records';
 
 export const CanvasView = ({
   viewNode,
@@ -44,13 +48,39 @@ export const CanvasView = ({
           records={result.data.map((record) => ({
             id: record.id,
             name: record.name,
-            details: database.fields
-              .slice(0, 2)
-              .map((field) => {
-                const value = record.fields[field.id]?.value;
-                return `${field.name}: ${Array.isArray(value) ? value.join(', ') : (value ?? '—')}`;
-              })
-              .join(' · '),
+            details: (
+              <RecordProvider
+                record={record}
+                role={
+                  extractNodeRole(
+                    record,
+                    workspace.userId,
+                    workspace.groupRoles
+                  ) ?? database.role
+                }
+              >
+                {database.fields
+                  .slice(0, 2)
+                  .filter((field) => !isRecordFieldEmpty(record, field))
+                  .map((field) => (
+                    // Two of these fill what a card has under its name.
+                    <div
+                      key={field.id}
+                      className="flex h-[22px] items-center gap-1"
+                    >
+                      <span
+                        className="max-w-20 shrink-0 truncate"
+                        title={field.name}
+                      >
+                        {field.name}
+                      </span>
+                      <div className="h-full min-w-0 flex-1 overflow-hidden">
+                        <RecordFieldValue field={field} readOnly />
+                      </div>
+                    </div>
+                  ))}
+              </RecordProvider>
+            ),
           }))}
           canvas={viewNode.canvas}
           canEdit={database.canEdit && !database.isLocked && !database.shared}
