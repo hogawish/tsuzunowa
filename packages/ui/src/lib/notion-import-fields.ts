@@ -23,6 +23,12 @@ const notionTypes = {
   date: 'date',
   checkbox: 'boolean',
   text: 'text',
+  // When the row was made, and when it was last touched, as Notion recorded
+  // them. They go in an ordinary date column: the app's own created_at and
+  // updated_at read the row's history here, which is the import, so they
+  // would show the day the import ran instead of the day of the work.
+  created_time: 'date',
+  last_edited_time: 'date',
 } as const;
 type ImportedType = (typeof notionTypes)[keyof typeof notionTypes];
 type ImportedValue = string | number | boolean | string[];
@@ -32,8 +38,8 @@ type ImportedValue = string | number | boolean | string[];
  * the schema alone. A CSV cannot tell a web address, an email address or a
  * phone number from any other text, so those three only ever arrive here.
  * Types whose value lives outside the row — people, relations, rollups,
- * formulas, files and the row's own history — are left out: the schema
- * names them, but the exported cell does not carry what they hold.
+ * formulas and files — are left out: the schema names them, but the
+ * exported cell does not carry what they hold.
  */
 const apiTypes = {
   select: 'select',
@@ -41,6 +47,8 @@ const apiTypes = {
   multi_select: 'multi_select',
   number: 'number',
   date: 'date',
+  created_time: 'date',
+  last_edited_time: 'date',
   checkbox: 'boolean',
   url: 'url',
   email: 'email',
@@ -101,8 +109,12 @@ function readDate(raw: string) {
     if (index < 0) return undefined;
     raw = `${named[3]}-${String(index + 1).padStart(2, '0')}-${named[2]!.padStart(2, '0')}`;
   }
+  // Notion writes a time of day with no zone after it, as the wall clock the
+  // workspace showed: 2026-03-27T17:42. Refused, the whole column falls back
+  // to text; read as UTC, every such cell moves by the offset. It is read
+  // where the import runs, which is where the workspace it came from is.
   if (
-    !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(
+    !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(
       raw
     )
   )

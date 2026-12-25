@@ -4223,3 +4223,89 @@ test('two columns of one name are left as text, schema or not', () => {
   );
   assert.deepEqual(typed, []);
 });
+
+// Notion writes these as the workspace's wall clock, with no zone after it.
+const stampRow = (type: string, datetime: string, shown: string) => ({
+  values: ['Row', shown],
+  properties: new Map([
+    [
+      'When',
+      { type, tags: [], text: shown, date: datetime, checked: undefined },
+    ],
+  ]),
+});
+
+test('a column of when the row was made becomes an ordinary date column', () => {
+  const rows = [
+    stampRow('created_time', '2023-03-27T17:42', 'March 27, 2023 5:42 PM'),
+    stampRow('created_time', '2024-01-02T09:00', 'January 2, 2024 9:00 AM'),
+  ];
+  const columns = planNotionFields(
+    ['Name', 'When'],
+    rows,
+    new Set<string>(),
+    'Tasks'
+  );
+  // Not created_at: that one reads this row's history, which is the import.
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [['When', 'date']]
+  );
+  const id = columns[0]!.field.id;
+  // The clock Notion showed, kept: read where the import runs.
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [id]: { type: 'string', value: new Date('2023-03-27T17:42').toISOString() },
+  });
+  assert.equal(
+    new Date(
+      (buildNotionRecordFields(columns, rows[0]!)[id] as { value: string })
+        .value
+    ).getHours(),
+    17
+  );
+});
+
+test('a date column that carries a time of day is no longer kept as text', () => {
+  const rows = [
+    stampRow('date', '2026-05-25T15:00', 'May 25, 2026 3:00 PM'),
+    stampRow('date', '2026-05-26', 'May 26, 2026'),
+  ];
+  const fallbacks: string[] = [];
+  const columns = planNotionFields(
+    ['Name', 'When'],
+    rows,
+    new Set<string>(),
+    'Tasks',
+    (name) => fallbacks.push(name)
+  );
+  assert.deepEqual(
+    columns.map(({ field }) => field.type),
+    ['date']
+  );
+  assert.deepEqual(fallbacks, []);
+  const id = columns[0]!.field.id;
+  const value = (row: (typeof rows)[number]) =>
+    (buildNotionRecordFields(columns, row)[id] as { value: string }).value;
+  assert.equal(new Date(value(rows[0]!)).getHours(), 15);
+  assert.equal(new Date(value(rows[1]!)).getDate(), 26);
+});
+
+test('a last edited column goes in beside the rest, when every row has one', () => {
+  const rows = [
+    stampRow(
+      'last_edited_time',
+      '2026-10-30T16:35',
+      'October 30, 2026 4:35 PM'
+    ),
+  ];
+  const columns = planNotionFields(
+    ['Name', 'When'],
+    rows,
+    new Set<string>(),
+    'Tasks'
+  );
+  assert.deepEqual(
+    columns.map(({ field }) => field.type),
+    ['date']
+  );
+});
