@@ -76,6 +76,7 @@ const outline = (parent: ProseMirrorNode): string =>
     )
     .join(' ');
 
+const focused = () => document.activeElement as HTMLElement;
 const executeMutation = vi.fn();
 let original: typeof HTMLElement.prototype.getBoundingClientRect;
 beforeEach(() => {
@@ -346,6 +347,37 @@ describe('deleting a block', () => {
     expect(editor.view.hasFocus()).toBe(true);
     expect(screen.queryByRole('menu')).not.toBeInTheDocument();
   });
+
+  it.each(['Delete', 'Backspace'])(
+    'takes %s while the menu is open',
+    async (key) => {
+      const { editor, read, menu, press, typingAt } = await open([
+        text('a'),
+        text('b'),
+        text('c', 1),
+        text('d'),
+      ]);
+      const opened = await menu('b');
+      await waitFor(() => expect(opened).toContainElement(focused()));
+
+      // Neither a held key nor one that edits a field of the menu counts.
+      await press(key, { repeat: true });
+      const field = opened.appendChild(document.createElement('input'));
+      fireEvent.keyDown(field, { key });
+      field.remove();
+      expect(read()).toBe('a b c d');
+
+      // The list to choose a type from does not use these keys itself.
+      act(() => screen.getByRole('combobox', { name: 'Turn into' }).focus());
+      await press(key);
+      expect(read()).toBe('a d');
+      expect(typingAt()).toBe('a|');
+      await waitFor(() =>
+        expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+      );
+      expect(editor.view.hasFocus()).toBe(true);
+    }
+  );
 
   it('takes the key after the menu is closed', async () => {
     const { read, menu, press } = await open([

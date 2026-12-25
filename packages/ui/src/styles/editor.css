@@ -152,6 +152,14 @@ ul[data-type='taskList'] li[data-checked='true'] > div > p {
   }
 }
 
+/* The body of a closed toggle. The browser skips its content except to find
+   text in it. Its boxes keep their padding, so take them out of the page. */
+.tiptap [hidden='until-found'] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .tiptap .ProseMirror-selectednode {
   background-color: rgba(59, 130, 246, 0.16);
   outline: 1px solid rgba(59, 130, 246, 0.25);

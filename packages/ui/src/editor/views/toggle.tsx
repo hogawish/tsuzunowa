@@ -1,11 +1,16 @@
 import { type NodeViewProps } from '@tiptap/core';
 import { NodeViewContent, NodeViewWrapper } from '@tiptap/react';
 import { ChevronRight } from 'lucide-react';
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect } from 'react';
 
 import { getToggleHeadingLevel } from '@colanode/core';
 import { defaultClasses } from '@colanode/ui/editor/classes';
 import { useToggleOpen } from '@colanode/ui/hooks/use-toggle-open';
+import {
+  setToggleClosed,
+  takeCreatedToggle,
+  type ToggleStorage,
+} from '@colanode/ui/lib/toggle-state';
 import { cn } from '@colanode/ui/lib/utils';
 
 export const ToggleNodeView = ({ node, editor }: NodeViewProps) => {
@@ -14,12 +19,17 @@ export const ToggleNodeView = ({ node, editor }: NodeViewProps) => {
   const [open, setOpen] = useToggleOpen(id);
   const level = getToggleHeadingLevel(node.attrs.headingLevel);
 
+  useLayoutEffect(() => {
+    if (id && takeCreatedToggle(editor, id)) setOpen(true);
+  }, [editor, id, setOpen]);
+
+  useLayoutEffect(() => {
+    if (id) setToggleClosed(editor, id, !open);
+  }, [editor, id, open]);
+
   // The editor asks us to open (Enter on the summary, Tab into this toggle).
   useEffect(() => {
-    const storage = editor.storage as unknown as Record<
-      string,
-      { listeners?: Set<(toggleId: string) => void> } | undefined
-    >;
+    const storage = editor.storage as unknown as { toggle?: ToggleStorage };
     const listeners = storage.toggle?.listeners;
     if (!listeners || !id) {
       return;
@@ -66,9 +76,10 @@ export const ToggleNodeView = ({ node, editor }: NodeViewProps) => {
       <NodeViewContent
         className={cn(
           'pl-7',
-          // TipTap wraps the children in an inner div[data-node-view-content-react]
+          // TipTap wraps the children in an inner div[data-node-view-content-react].
+          // Those with the attribute are hidden by it, but can still be found.
           !open &&
-            '[&>[data-node-view-content-react]>*:not(:first-child)]:hidden'
+            '[&>[data-node-view-content-react]>*:not(:first-child,[hidden])]:hidden'
         )}
       />
     </NodeViewWrapper>

@@ -72,11 +72,8 @@ export const FolderForm = ({
           </Button>
         ) : (
           <AvatarPopover
-            onPick={(newAvatar) => {
-              if (newAvatar === values.avatar) return;
-
-              form.setFieldValue('avatar', newAvatar);
-            }}
+            avatar={avatar}
+            onPick={(newAvatar) => form.setFieldValue('avatar', newAvatar)}
           >
             <Button type="button" variant="outline" size="icon">
               <Avatar id={id} name={name} avatar={avatar} className="size-6" />

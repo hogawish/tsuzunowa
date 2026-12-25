@@ -3,10 +3,20 @@ import { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { EditorState, TextSelection } from '@tiptap/pm/state';
 import { ReactNodeViewRenderer } from '@tiptap/react';
 
-import { getToggleHeadingLevel, type ToggleHeadingLevel } from '@colanode/core';
+import {
+  generateId,
+  getToggleHeadingLevel,
+  IdType,
+  type ToggleHeadingLevel,
+} from '@colanode/core';
 import { defaultClasses } from '@colanode/ui/editor/classes';
 import { ToggleNodeView } from '@colanode/ui/editor/views/toggle';
 import { nestedEndIndex } from '@colanode/ui/lib/block-indent';
+import {
+  closedTogglesPlugin,
+  markToggleCreated,
+  type ToggleStorage,
+} from '@colanode/ui/lib/toggle-state';
 
 declare module '@tiptap/core' {
   interface Commands<ReturnType> {
@@ -16,8 +26,6 @@ declare module '@tiptap/core' {
     };
   }
 }
-
-type OpenListener = (toggleId: string) => void;
 
 const TOGGLE = 'toggle';
 
@@ -78,7 +86,8 @@ export const findTargetRun = (
  * Toggle (collapsible) block.
  * Content: the first paragraph is the always-visible summary line,
  * the following blocks are the collapsible body.
- * Open/closed state is stored in the viewer's local preferences.
+ * Open/closed state is stored in the viewer's local preferences. A toggle is
+ * closed until the viewer opens it, or makes it.
  * Toggling never creates document history.
  *
  * Keyboard (Notion-like):
@@ -86,7 +95,7 @@ export const findTargetRun = (
  *  - Tab: move the selected block(s) into the toggle just above them.
  *  - Shift+Tab: move the selected block(s) (direct children) out of their toggle.
  */
-export const ToggleNode = Node.create({
+export const ToggleNode = Node.create<object, ToggleStorage>({
   name: TOGGLE,
   group: 'block',
   content: 'paragraph block*',
@@ -111,10 +120,7 @@ export const ToggleNode = Node.create({
   },
 
   addStorage() {
-    return {
-      // The node view subscribes here to be told to open.
-      listeners: new Set<OpenListener>(),
-    };
+    return { listeners: new Set(), created: new Set(), closed: new Set() };
   },
 
   parseHTML() {
@@ -136,7 +142,7 @@ export const ToggleNode = Node.create({
     return {
       setToggle:
         (headingLevel = null) =>
-        ({ state, tr, dispatch, chain }) => {
+        ({ editor, state, tr, dispatch, chain }) => {
           const { $from, $to } = state.selection;
           const depth = $from.depth - 1;
           // Restyle an existing summary without replacing its ID or children.
@@ -155,10 +161,13 @@ export const ToggleNode = Node.create({
             }
             return true;
           }
-          return chain()
+          const id = generateId(IdType.Block);
+          const wrapped = chain()
             .setNode('paragraph')
-            .wrapIn(this.name, { headingLevel })
+            .wrapIn(this.name, { headingLevel, id })
             .run();
+          if (wrapped && dispatch) markToggleCreated(editor, id);
+          return wrapped;
         },
     };
   },
@@ -170,7 +179,7 @@ export const ToggleNode = Node.create({
         return;
       }
 
-      this.storage.listeners.forEach((listener: OpenListener) => listener(id));
+      this.storage.listeners.forEach((listener) => listener(id));
     };
 
     return {
@@ -277,6 +286,10 @@ export const ToggleNode = Node.create({
         return true;
       },
     };
+  },
+
+  addProseMirrorPlugins() {
+    return [closedTogglesPlugin(this.storage)];
   },
 
   addNodeView() {
