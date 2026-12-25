@@ -101,6 +101,16 @@ describe('changing the type of a view', () => {
     expect(view).toMatchObject({ layout: 'table', timeline: null });
   });
 
+  it('keeps the rows sorted when a sorted view becomes a table', () => {
+    const sorts = {
+      s: { id: 's', fieldId: 'text', direction: 'asc' as const },
+    };
+    const list = { layout: 'list' as const, manualSort: true };
+    expect(change({ ...list, sorts }, 'table').manualSort).toBe(false);
+    // Without a sort the rows were in the saved order, and stay in it.
+    expect(change(list, 'table').manualSort).toBe(true);
+  });
+
   it('renames only a view that is called after its type', () => {
     expect(change({ name: 'Table' }, 'list').name).toBe('List');
     expect(change({}, 'list').name).toBe('My view');
