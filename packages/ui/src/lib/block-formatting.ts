@@ -4,6 +4,7 @@ import { NodeSelection } from '@tiptap/pm/state';
 
 import { getToggleHeadingLevel } from '@colanode/core';
 import { editorColors } from '@colanode/ui/lib/editor';
+import { markToggleCreated } from '@colanode/ui/lib/toggle-state';
 
 export const blockTypes = [
   ['paragraph', 'Text'],
@@ -224,6 +225,7 @@ export const convertBlock = (
   });
   if (selectedPos !== undefined)
     tr.setSelection(NodeSelection.create(tr.doc, selectedPos));
+  if (isToggle && id) markToggleCreated(editor, id);
   editor.view.dispatch(tr.scrollIntoView());
   return true;
 };
