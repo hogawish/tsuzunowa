@@ -10,6 +10,7 @@ import { ViewFilterButton } from '@colanode/ui/components/databases/search/view-
 import { ViewSearchBar } from '@colanode/ui/components/databases/search/view-search-bar';
 import { ViewSortButton } from '@colanode/ui/components/databases/search/view-sort-button';
 import { ViewFullscreenButton } from '@colanode/ui/components/databases/view-fullscreen-button';
+import { ViewNewRecordButton } from '@colanode/ui/components/databases/view-new-record-button';
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
 import { RecordCardField } from '@colanode/ui/components/records/record-card-field';
 import { RecordProvider } from '@colanode/ui/components/records/record-provider';
@@ -43,6 +44,7 @@ export const GalleryView = ({
           <GallerySettings view={viewNode} />
           <ViewSortButton />
           <ViewFilterButton />
+          <ViewNewRecordButton />
         </div>
       </div>
       <ViewSearchBar />

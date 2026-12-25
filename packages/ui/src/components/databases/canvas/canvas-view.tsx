@@ -4,6 +4,7 @@ import { CanvasSurface } from '@colanode/ui/components/databases/canvas/canvas-s
 import { DatabaseRecordLink } from '@colanode/ui/components/databases/database-record-link';
 import { ViewFilterButton } from '@colanode/ui/components/databases/search/view-filter-button';
 import { ViewSearchBar } from '@colanode/ui/components/databases/search/view-search-bar';
+import { ViewNewRecordButton } from '@colanode/ui/components/databases/view-new-record-button';
 import { ViewSettings } from '@colanode/ui/components/databases/view-settings';
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
 import { RecordFieldValue } from '@colanode/ui/components/records/record-field-value';
@@ -31,6 +32,7 @@ export const CanvasView = ({
         <div className="flex shrink-0 items-center justify-end">
           <ViewSettings />
           <ViewFilterButton />
+          <ViewNewRecordButton />
         </div>
       </div>
       <ViewSearchBar />

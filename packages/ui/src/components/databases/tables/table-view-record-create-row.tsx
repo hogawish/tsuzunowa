@@ -15,7 +15,7 @@ export const TableViewRecordCreateRow = () => {
     <button
       type="button"
       className="database-table-add-row animate-fade-in flex h-8 w-full cursor-pointer flex-row items-center gap-1 border-b pl-2 text-muted-foreground hover:bg-accent"
-      onClick={() => view.createRecord()}
+      onClick={() => view.createRecord([], { open: false })}
     >
       <Plus className="size-4" />
       <span className="text-sm">Add record</span>

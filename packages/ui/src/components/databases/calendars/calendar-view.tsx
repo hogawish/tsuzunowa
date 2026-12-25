@@ -8,6 +8,7 @@ import { ViewFilterButton } from '@colanode/ui/components/databases/search/view-
 import { ViewSearchBar } from '@colanode/ui/components/databases/search/view-search-bar';
 import { ViewSortButton } from '@colanode/ui/components/databases/search/view-sort-button';
 import { ViewFullscreenButton } from '@colanode/ui/components/databases/view-fullscreen-button';
+import { ViewNewRecordButton } from '@colanode/ui/components/databases/view-new-record-button';
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
@@ -30,6 +31,7 @@ export const CalendarView = () => {
           <CalendarViewSettings />
           <ViewSortButton />
           <ViewFilterButton />
+          <ViewNewRecordButton />
         </div>
       </div>
       <ViewSearchBar />
