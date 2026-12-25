@@ -22,6 +22,7 @@ import { buildPlan, type DatabaseColumnTypes, type NotionParent } from './plan';
 import { creation } from './transfer';
 import {
   buildNotionRecordFields,
+  readRelationTargets,
   planNotionFields,
   type TypedFromApi,
 } from '../../packages/ui/src/lib/notion-import-fields';
@@ -4509,4 +4510,48 @@ test('without a way to find the rows, a relation stays text', () => {
     unknown.map(({ field }) => field.type),
     ['text']
   );
+});
+
+test('a relation cell is read through brackets, commas and unclosed names', () => {
+  const id = (c: string) => c.repeat(32);
+  // Notion leaves a bracket in a name as it is and writes a space as %20,
+  // so the file is the only part of a cell with no spaces in it. It also
+  // drops a closing bracket from a name it has shortened.
+  const cell =
+    'Plan (draft) (Folder/Plan%20(draft)%20' +
+    id('a') +
+    '.html), ' +
+    'Rig (floating (Folder/Rig%20(floating%20' +
+    id('b') +
+    '.html), ' +
+    'Red, green and blue (Folder/Red,%20green%20and%20blue%20' +
+    id('c') +
+    '.html)';
+  assert.deepEqual(readRelationTargets(cell), [
+    {
+      name: 'Plan (draft)',
+      href: 'Folder/Plan%20(draft)%20' + id('a') + '.html',
+    },
+    {
+      name: 'Rig (floating',
+      href: 'Folder/Rig%20(floating%20' + id('b') + '.html',
+    },
+    {
+      name: 'Red, green and blue',
+      href: 'Folder/Red,%20green%20and%20blue%20' + id('c') + '.html',
+    },
+  ]);
+});
+
+test('a relation cell naming a row the export never wrote keeps the name', () => {
+  const id = 'd'.repeat(32);
+  assert.deepEqual(
+    readRelationTargets('Written (Folder/Written%20' + id + '.html), Absent'),
+    [
+      { name: 'Written', href: 'Folder/Written%20' + id + '.html' },
+      { name: 'Absent' },
+    ]
+  );
+  // An empty cell names nothing at all.
+  assert.deepEqual(readRelationTargets(''), []);
 });

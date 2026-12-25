@@ -86,24 +86,27 @@ export type RelationLookup = (
  */
 export function readRelationTargets(raw: string) {
   const targets: { name: string; href?: string }[] = [];
-  const pattern = new RegExp(String.raw`\(([^\s()]+\.html)\)`, 'g');
+  // The file is the only part with no spaces in it: the export writes a
+  // space as %20 but leaves a bracket in a page's name exactly as it is,
+  // and may leave it unclosed. So the file is read as the run of
+  // non-space characters ending in .html that opens after a space, and
+  // everything before that is the name, brackets and commas and all.
+  const pattern = new RegExp(String.raw`(^|\s)\(([^\s]+\.html)\)`, 'g');
+  const separator = new RegExp(String.raw`^\s*,\s*`);
   let at = 0;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(raw))) {
     targets.push({
       name: raw
-        .slice(at, match.index)
-        .replace(/^\s*,\s*/, '')
+        .slice(at, match.index + match[1]!.length)
+        .replace(separator, '')
         .trim(),
-      href: match[1],
+      href: match[2],
     });
     at = pattern.lastIndex;
   }
   // A name with no file after it: the export named a row it did not write.
-  const rest = raw
-    .slice(at)
-    .replace(/^\s*,\s*/, '')
-    .trim();
+  const rest = raw.slice(at).replace(separator, '').trim();
   if (rest) targets.push({ name: rest });
   return targets;
 }
