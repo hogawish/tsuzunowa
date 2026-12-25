@@ -4833,7 +4833,7 @@ test('a relation cell naming a row the export never wrote keeps the name', () =>
   assert.deepEqual(readRelationTargets(''), []);
 });
 
-test('a relation holds nothing back only when a cell of Notion was matched', () => {
+test('a relation holds its names back with no cell of Notion to go on', () => {
   // Whether Notion's own row was matched to the exported one decides what
   // is known about the column's type. It must not decide whether the names
   // in its cells are written into the records: unasked, the column stays
