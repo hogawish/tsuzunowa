@@ -9,11 +9,12 @@ import {
   emailPasswordResetCompleteOutputSchema,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 import {
   generatePasswordHash,
   verifyOtpCode,
 } from '@colanode/server/lib/accounts';
-import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
+import { eventBus } from '@colanode/server/lib/event-bus';
 
 export const emailPasswordResetCompleteRoute: FastifyPluginCallbackZod = (
   instance,
@@ -44,13 +45,13 @@ export const emailPasswordResetCompleteRoute: FastifyPluginCallbackZod = (
       }
 
       const password = await generatePasswordHash(input.password);
-      const updatedAccount = await database
+      const removedDevices = await database
         .transaction()
         .execute(async (tx) => {
           const manual = (await readAccountVerificationMode(tx)) === 'manual';
-          return tx
+          const updated = await tx
             .updateTable('accounts')
-            .returningAll()
+            .returning('id')
             .set({
               password,
               ...(manual ? {} : { status: AccountStatus.Active }),
@@ -59,20 +60,31 @@ export const emailPasswordResetCompleteRoute: FastifyPluginCallbackZod = (
             .where('id', '=', accountId)
             .$if(manual, (q) => q.where('status', '!=', AccountStatus.Pending))
             .executeTakeFirst();
+          if (!updated) return null;
+
+          // Sign out every device together with the password change.
+          return tx
+            .deleteFrom('devices')
+            .where('account_id', '=', accountId)
+            .returning('id')
+            .execute();
         });
 
-      if (!updatedAccount) {
+      if (!removedDevices) {
         return reply.code(400).send({
           code: ApiErrorCode.AccountOtpInvalid,
           message: 'Invalid or expired code. Please request a new code.',
         });
       }
 
-      // automatically logout all devices
-      await database
-        .deleteFrom('devices')
-        .where('account_id', '=', accountId)
-        .execute();
+      for (const device of removedDevices) {
+        eventBus.publish({
+          type: 'device.deleted',
+          accountId,
+          deviceId: device.id,
+          reason: 'password-change',
+        });
+      }
 
       const output: EmailPasswordResetCompleteOutput = {
         success: true,

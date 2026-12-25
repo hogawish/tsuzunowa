@@ -1,15 +1,23 @@
-import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { EventEmitter } from 'node:events';
 
-import { AccountStatus, ApiErrorCode } from '@colanode/core';
+import { afterAll, afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
+
+import {
+  AccountStatus,
+  ApiErrorCode,
+  SESSION_EXPIRED_SOCKET_CODE,
+} from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { redis } from '@colanode/server/data/redis';
 import { buildLoginVerifyOutput } from '@colanode/server/lib/accounts';
 import { config } from '@colanode/server/lib/config';
 import { fetchOtp } from '@colanode/server/lib/otps';
 import { jobService } from '@colanode/server/services/job-service';
+import { socketService } from '@colanode/server/services/socket-service';
 
 import { buildTestApp } from '../helpers/app';
-import { createAccount } from '../helpers/seed';
+import { createAccount, createDevice } from '../helpers/seed';
 
 const app = buildTestApp();
 const originalEmail = config.email;
@@ -78,6 +86,46 @@ it('resets a password with the emailed code, once', async () => {
   expect(results.map((r) => r.statusCode).sort()).toEqual([200, 400]);
   expect((await login(account.email, 'OldPass123!')).statusCode).toBe(400);
   expect((await login(account.email, 'NewPass123!')).statusCode).toBe(200);
+});
+
+it('closes the open connections of every device it signs out', async () => {
+  const account = await createAccount({ password: 'OldPass123!' });
+  const other = await createAccount();
+  const connect = async (accountId: string) => {
+    const { device } = await createDevice({ accountId });
+    const socket = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.OPEN,
+      pause: vi.fn(),
+      resume: vi.fn(),
+      send: vi.fn(),
+      close: vi.fn(),
+    });
+    const ticket = await socketService.initSocket(
+      { id: accountId, deviceId: device.id },
+      { ip: '192.0.2.1', platform: 'test', version: 'test', type: 'web' }
+    );
+    expect(
+      await socketService.addConnection(ticket, socket as unknown as WebSocket)
+    ).toBe(true);
+    return socket;
+  };
+  const sockets = [await connect(account.id), await connect(account.id)];
+  const unrelated = await connect(other.id);
+  try {
+    const { id } = await startReset(account.email);
+    const code = await readCode(id);
+    expect((await completeReset(id, wrongCode(code))).statusCode).toBe(400);
+    for (const socket of sockets) expect(socket.close).not.toHaveBeenCalled();
+
+    expect((await completeReset(id, code)).statusCode).toBe(200);
+    for (const socket of sockets)
+      expect(socket.close).toHaveBeenCalledExactlyOnceWith(
+        SESSION_EXPIRED_SOCKET_CODE
+      );
+    expect(unrelated.close).not.toHaveBeenCalled();
+  } finally {
+    for (const socket of [...sockets, unrelated]) socket.emit('close');
+  }
 });
 
 it('creates no code when email is disabled and answers the same for any address', async () => {
