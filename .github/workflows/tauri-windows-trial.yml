@@ -19,9 +19,6 @@ jobs:
     name: Build and try the installer
     runs-on: windows-latest
     timeout-minutes: 40
-    env:
-      # The CLI is pinned here, so that the trial leaves package-lock.json alone.
-      TAURI_CLI: '@tauri-apps/cli@2.12.4'
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -34,13 +31,19 @@ jobs:
           rustc --version
           cargo --version
 
+      # The CLI has a lock file of its own, so that the trial leaves the one of
+      # the whole repository alone.
+      - name: Install the Tauri CLI
+        working-directory: apps/tauri/cli
+        run: npm ci --ignore-scripts
+
       - name: Make the icons
         working-directory: apps/tauri
-        run: npx --yes $env:TAURI_CLI icon ../../assets/branding/tsuzunowa-symbol.svg
+        run: node cli/node_modules/@tauri-apps/cli/tauri.js icon ../../assets/branding/tsuzunowa-symbol.svg
 
       - name: Build the installer
         working-directory: apps/tauri
-        run: npx --yes $env:TAURI_CLI build -- --locked
+        run: node cli/node_modules/@tauri-apps/cli/tauri.js build -- --locked
 
       - name: Record the files
         run: |
