@@ -1,6 +1,7 @@
 import { Extension } from '@tiptap/core';
 import {
   DOMParser as ProseMirrorDOMParser,
+  type Attrs,
   type Node as ProseMirrorNode,
   type ParseRule,
   type Slice,
@@ -34,12 +35,14 @@ export type PageClipboardOptions = {
   getNode: (id: string) => LocalNode | undefined;
 };
 
-type PastedPage = {
+type PastedNode = {
+  type: 'page' | 'database';
   sourceId: string;
   originalParentId?: string;
   name: string;
   /** The id of the block that is pasted. */
   id: string;
+  attrs: Attrs;
   action: 'copy' | 'move' | 'link';
 };
 
@@ -48,16 +51,31 @@ type PastedPage = {
 let pasting = false;
 let selectedEditor: EditorView | undefined;
 
-const isPage = (node: ProseMirrorNode) =>
-  node.type.name === 'page' && typeof node.attrs.id === 'string';
+const isPageOrDatabase = (node: ProseMirrorNode) =>
+  ['page', 'database'].includes(node.type.name) &&
+  typeof node.attrs.id === 'string';
+
+/** The page or database a block shows. */
+const shownId = (node: ProseMirrorNode): string =>
+  node.attrs.sourceDatabaseId || node.attrs.id;
+
+/** A block that shows a database without being its place. */
+const linkedView = (databaseId: string, viewId: string | null) => ({
+  id: generateId(IdType.Block),
+  inline: true,
+  sourceDatabaseId: databaseId,
+  sourceViewId: viewId,
+});
 
 /**
  * Pasting a page block makes a page: a copy of the one that was copied, or the
- * same one when it was cut. The blocks around it are pasted as they always
- * were, and other apps receive the name and a link.
+ * same one when it was cut. A database is never copied with its rows: pasting
+ * it adds a linked view of the same database, and one that was cut moves. The
+ * blocks around them are pasted as they always were, and other apps receive
+ * the name and a link.
  *
- * A page block is only read from the clipboard when it was put there by this
- * person in this workspace. Anywhere else it is the link it contains.
+ * These blocks are only read from the clipboard when they were put there by
+ * this person in this workspace. Anywhere else they are the link they contain.
  */
 export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
   name: 'pageClipboard',
@@ -71,17 +89,17 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
     // Set while one paste is being read, and empty at any other time.
     let accepted: {
       clipboard: NodeClipboard;
-      pasted: Map<Element, PastedPage>;
+      pasted: Map<Element, PastedNode>;
     } | null = null;
     let repeating = false;
 
     const acceptPage = (
       element: HTMLElement,
       view: EditorView
-    ): { id: string } | false => {
+    ): Attrs | false => {
       if (!accepted) return false;
       const known = accepted.pasted.get(element);
-      if (known) return { id: known.id };
+      if (known) return known.type === 'page' && known.attrs;
       const node = accepted.clipboard.nodes.find(
         ({ id, type }) => type === 'page' && id === element.getAttribute('id')
       );
@@ -97,18 +115,55 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
         : accepted.clipboard.action === 'cut' && !present
           ? 'move'
           : 'copy';
-      const page: PastedPage = {
+      const id = action === 'copy' ? generateId(IdType.Page) : node.id;
+      accepted.pasted.set(element, {
+        type: 'page',
         sourceId: node.id,
         originalParentId: node.originalParentId,
         name: node.name,
-        id: action === 'copy' ? generateId(IdType.Page) : node.id,
+        id,
+        attrs: { id },
         action,
-      };
-      accepted.pasted.set(element, page);
-      return { id: page.id };
+      });
+      return { id };
     };
 
-    const copyPages = (
+    const acceptDatabase = (
+      element: HTMLElement,
+      view: EditorView
+    ): Attrs | false => {
+      if (!accepted) return false;
+      const known = accepted.pasted.get(element);
+      if (known) return known.type === 'database' && known.attrs;
+      const node = accepted.clipboard.nodes.find(
+        ({ id, type }) =>
+          type === 'database' && id === element.getAttribute('id')
+      );
+      if (!node?.database) return false;
+
+      const { id: databaseId, viewId, inline } = node.database;
+      const present =
+        findNodePosById(view.state.doc, node.id) != null ||
+        [...accepted.pasted.values()].some(({ id }) => id === node.id);
+      const returns = accepted.clipboard.action === 'cut' && !present;
+      const attrs = !returns
+        ? linkedView(databaseId, viewId)
+        : databaseId === node.id
+          ? { id: node.id, inline }
+          : { ...linkedView(databaseId, viewId), id: node.id };
+      accepted.pasted.set(element, {
+        type: 'database',
+        sourceId: databaseId,
+        originalParentId: node.originalParentId,
+        name: node.name,
+        id: attrs.id,
+        attrs,
+        action: returns && !node.linked ? 'move' : 'link',
+      });
+      return attrs;
+    };
+
+    const copyNodes = (
       view: EditorView,
       event: ClipboardEvent,
       cut: boolean
@@ -117,37 +172,53 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
       const slice = view.state.selection.content();
       const nodes: NodeClipboard['nodes'] = [];
       slice.content.descendants((block) => {
-        if (!isPage(block)) return;
-        const id = block.attrs.id as string;
-        const node = getNode(id);
+        if (!isPageOrDatabase(block)) return;
+        const type = block.type.name as 'page' | 'database';
+        const { id, inline, sourceViewId } = block.attrs;
+        const shown = getNode(shownId(block));
+        const node =
+          shown?.type === 'page' || shown?.type === 'database' ? shown : null;
         nodes.push({
           id,
-          type: 'page',
-          name: node?.type === 'page' ? node.name : '',
-          originalParentId:
-            cut && node?.type === 'page' ? node.parentId : undefined,
-          linked: node?.type === 'page' && node.parentId !== documentId,
+          type,
+          name: node?.name ?? '',
+          originalParentId: cut ? node?.parentId : undefined,
+          linked:
+            shownId(block) !== id || (!!node && node.parentId !== documentId),
+          database:
+            type === 'database'
+              ? {
+                  id: shownId(block),
+                  viewId: sourceViewId ?? null,
+                  inline: !!inline,
+                }
+              : undefined,
         });
       });
       if (nodes.length === 0) return false;
 
-      const names = new Map(nodes.map((node) => [node.id, node.name]));
+      const links = new Map(
+        nodes.map(({ id, name, database }) => [
+          id,
+          { id: database?.id ?? id, name },
+        ])
+      );
       const { dom } = view.serializeForClipboard(slice);
       for (const element of Array.from(dom.querySelectorAll('page[id]'))) {
-        const id = element.getAttribute('id')!;
-        if (names.has(id))
-          element.append(nodeAnchor(workspaceId, id, names.get(id)!));
+        const link = links.get(element.getAttribute('id')!);
+        if (link) element.append(nodeAnchor(workspaceId, link.id, link.name));
       }
       const text = slice.content.textBetween(
         0,
         slice.content.size,
         '\n\n',
-        (leaf) =>
-          isPage(leaf)
-            ? nodeText(workspaceId, leaf.attrs.id, names.get(leaf.attrs.id)!)
-            : leaf.type.name === 'hardBreak'
-              ? '\n'
-              : (leaf.type.spec.leafText?.(leaf) ?? '')
+        (leaf) => {
+          const link = isPageOrDatabase(leaf) && links.get(leaf.attrs.id);
+          if (link) return nodeText(workspaceId, link.id, link.name);
+          return leaf.type.name === 'hardBreak'
+            ? '\n'
+            : (leaf.type.spec.leafText?.(leaf) ?? '');
+        }
       );
       writeNodeClipboard(
         event.clipboardData,
@@ -170,14 +241,14 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
     const beginPaste = (view: EditorView, event: ClipboardEvent): boolean => {
       accepted = null;
       const clipboard = readNodeClipboard(event.clipboardData);
-      const pages = clipboard?.nodes.filter(({ type }) => type === 'page');
-      if (!clipboard || !pages?.length || !view.editable) return false;
+      const nodes = clipboard?.nodes.filter(({ type }) => type !== 'record');
+      if (!clipboard || !nodes?.length || !view.editable) return false;
       if (
         clipboard.userId !== userId ||
         clipboard.workspaceId !== workspaceId
       ) {
         toast.info(
-          'Pages from another workspace or account cannot be duplicated here. A link was pasted.'
+          'Pages and databases from another workspace or account cannot be pasted here. A link was pasted.'
         );
         return false;
       }
@@ -190,14 +261,14 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
         toast.info('The last paste is still being duplicated.');
         return refuse();
       }
-      if (pages.length > MAX_PASTED_NODES) {
+      if (nodes.length > MAX_PASTED_NODES) {
         toast.error(
-          `Up to ${MAX_PASTED_NODES} pages can be pasted at a time. Nothing was pasted.`
+          `Up to ${MAX_PASTED_NODES} pages and databases can be pasted at a time. Nothing was pasted.`
         );
         return refuse();
       }
 
-      const current = { clipboard, pasted: new Map<Element, PastedPage>() };
+      const current = { clipboard, pasted: new Map<Element, PastedNode>() };
       accepted = current;
       // The paste itself runs to its end before this does.
       queueMicrotask(() => {
@@ -214,23 +285,24 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
     const changeBlock = (
       view: EditorView,
       id: string,
-      change: 'remove' | { id: string }
+      change: 'remove' | Attrs
     ) => {
       if (view.isDestroyed || !view.editable) return;
       const pos = findNodePosById(view.state.doc, id);
       const node = pos == null ? null : view.state.doc.nodeAt(pos);
-      if (pos == null || !node || !isPage(node)) return;
+      if (pos == null || !node || !isPageOrDatabase(node)) return;
       view.dispatch(
         (change === 'remove'
           ? view.state.tr.delete(pos, pos + node.nodeSize)
-          : view.state.tr.setNodeAttribute(pos, 'id', change.id)
+          : view.state.tr.setNodeMarkup(pos, null, { ...node.attrs, ...change })
         ).setMeta('addToHistory', false)
       );
     };
 
-    const finishPaste = async (view: EditorView, pages: PastedPage[]) => {
-      const copies = pages.filter(({ action }) => action === 'copy');
-      const moves = pages.filter(({ action }) => action === 'move');
+    const finishPaste = async (view: EditorView, nodes: PastedNode[]) => {
+      const copies = nodes.filter(({ action }) => action === 'copy');
+      const moves = nodes.filter(({ action }) => action === 'move');
+      if (copies.length + moves.length === 0) return;
       pasting = true;
       const toastId = copies.length > 0 ? toast.loading('Duplicating…') : null;
       const reports: NodeDuplicateReport[] = [];
@@ -254,14 +326,14 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
             );
           }
         }
-        for (const page of moves) {
+        for (const moved of moves) {
           if (
             view.isDestroyed ||
             !view.editable ||
-            findNodePosById(view.state.doc, page.id) == null
+            findNodePosById(view.state.doc, moved.id) == null
           )
             continue;
-          await finishMove(page);
+          await finishMove(view, moved);
         }
       } finally {
         pasting = false;
@@ -285,23 +357,37 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
       else toast.success('Duplicated', options);
     };
 
-    const finishMove = async (page: PastedPage) => {
-      const node = getNode(page.sourceId);
-      if (node?.type !== 'page' || node.parentId === documentId) return;
-      if (!page.originalParentId || node.parentId !== page.originalParentId) {
+    const finishMove = async (view: EditorView, moved: PastedNode) => {
+      const isDatabase = moved.type === 'database';
+      const node = getNode(moved.sourceId);
+      // Only the place a database is in may have the block with its own id.
+      const linkInstead = () => {
+        if (isDatabase)
+          changeBlock(view, moved.id, linkedView(moved.sourceId, null));
+      };
+      if (node?.type !== moved.type) return;
+      if (node.parentId === documentId) return;
+      if (!moved.originalParentId || node.parentId !== moved.originalParentId) {
+        linkInstead();
         toast.warning(
-          'The original location changed. A link was pasted instead.'
+          `The original location changed. A ${isDatabase ? 'linked view' : 'link'} was pasted instead.`
         );
         return;
       }
       try {
         await moveNode(userId, node.id, node.parentId, documentId);
       } catch (error) {
-        // Nothing is lost: the page is where it was and the block opens it.
-        toast.warning('The page was not moved, so a link to it was pasted.', {
-          description: error instanceof Error ? error.message : undefined,
-          duration: 15_000,
-        });
+        // Nothing is lost: the item is where it was and the block shows it.
+        linkInstead();
+        toast.warning(
+          isDatabase
+            ? 'The database was not moved, so a linked view of it was pasted.'
+            : 'The page was not moved, so a link to it was pasted.',
+          {
+            description: error instanceof Error ? error.message : undefined,
+            duration: 15_000,
+          }
+        );
       }
     };
 
@@ -310,12 +396,19 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
       node: 'page',
       getAttrs: (element) => acceptPage(element, editor.view),
     };
+    // Both kinds of block are written with the same tag.
+    const databaseRule: ParseRule = {
+      tag: 'page[id]',
+      node: 'database',
+      getAttrs: (element) => acceptDatabase(element, editor.view),
+    };
 
     return [
       new Plugin({
         props: {
           clipboardParser: new ProseMirrorDOMParser(schema, [
             pageRule,
+            ...(schema.nodes.database ? [databaseRule] : []),
             ...ProseMirrorDOMParser.fromSchema(schema).rules,
           ]),
           handleDOMEvents: {
@@ -323,8 +416,8 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
               repeating = event.repeat;
               return false;
             },
-            copy: (view, event) => copyPages(view, event, false),
-            cut: (view, event) => copyPages(view, event, true),
+            copy: (view, event) => copyNodes(view, event, false),
+            cut: (view, event) => copyNodes(view, event, true),
             paste: beginPaste,
           },
           handlePaste: (view, _event, slice) => {
@@ -332,11 +425,11 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
             if (
               !accepted?.pasted.size ||
               !(selection instanceof NodeSelection) ||
-              !isPage(selection.node) ||
+              !isPageOrDatabase(selection.node) ||
               !isClosed(slice)
             )
               return false;
-            // Copying a page leaves it selected. Pasting then adds the copy
+            // Copying a block leaves it selected. Pasting then adds the copy
             // after it instead of putting it in its place.
             const tr = view.state.tr.insert(selection.to, slice.content);
             const last = selection.to + slice.content.size;
@@ -374,15 +467,15 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
             !hasSelectedText() &&
             ownsTarget(event.target) &&
             view.state.selection instanceof NodeSelection &&
-            isPage(view.state.selection.node);
+            isPageOrDatabase(view.state.selection.node);
           const keydown = (event: KeyboardEvent) => {
             repeating = event.repeat;
           };
           const copy = (event: ClipboardEvent) => {
-            if (fromHandle(event)) copyPages(view, event, false);
+            if (fromHandle(event)) copyNodes(view, event, false);
           };
           const cut = (event: ClipboardEvent) => {
-            if (fromHandle(event)) copyPages(view, event, true);
+            if (fromHandle(event)) copyNodes(view, event, true);
           };
           const paste = (event: ClipboardEvent) => {
             if (!fromHandle(event) || beginPaste(view, event) || !accepted)
