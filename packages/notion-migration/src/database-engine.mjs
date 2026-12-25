@@ -648,6 +648,9 @@ export function createDatabaseConverter(generateNKeysBetween) {
   ) {
     const details = [];
     const fields = new Map();
+    // Notion's columns that no column here can hold, by the ID a view names
+    // them with.
+    const unmatched = new Map();
     for (const source of Object.values(properties)) {
       const type =
         source.type === 'people' ? 'collaborator' : fieldTypes.get(source.type);
@@ -665,7 +668,15 @@ export function createDatabaseConverter(generateNKeysBetween) {
                   (type === 'collaborator' &&
                     entry.name === source.name + ' (Notion People)'))
             );
-      if (matches.length !== 1) continue;
+      if (matches.length !== 1) {
+        // No column of the right kind to hold this one. A condition or a
+        // sort that names it has nothing to work on and is dropped below,
+        // and the report then says which column, and why, instead of an
+        // identifier nobody can look up.
+        unmatched.set(source.id, source);
+        unmatched.set(decodedId(source.id), source);
+        continue;
+      }
       const target = matches[0];
       const optionIds = new Map();
       for (const option of source[source.type]?.options ?? []) {
@@ -706,13 +717,20 @@ export function createDatabaseConverter(generateNKeysBetween) {
       view,
       fields,
       (...key) => stableId(key[0], databaseId, view.id, ...key.slice(1)),
-      (code, setting, approximate) =>
+      (code, setting, approximate) => {
+        // A dropped condition or sort names the column it was on. Where that
+        // column is one nothing here can hold, say so by name: "the column
+        // is gone" is what a person can act on, and a bare ID is not.
+        const lost = unmatched.get(setting);
         details.push({
           code,
-          setting,
+          setting: lost
+            ? lost.name + ' (no ' + lost.type + ' column here to read)'
+            : setting,
           view: view.name,
           ...(approximate && { approximate: true }),
-        })
+        });
+      }
     );
     return { settings, details };
   }
