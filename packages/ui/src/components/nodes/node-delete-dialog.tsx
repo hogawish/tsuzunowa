@@ -11,6 +11,7 @@ import {
 } from '@colanode/ui/components/ui/alert-dialog';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { leaveNode } from '@colanode/ui/lib/leave-node';
 
 interface NodeDeleteDialogProps {
   id: string;
@@ -30,39 +31,9 @@ export const NodeDeleteDialog = ({
   const workspace = useWorkspace();
   const router = useRouter();
 
-  // if the current node is opened in a modal we just navigate to the node route
-  // if the current node is opened in a full screen view we just navigate to the home route
   const handleDelete = () => {
     workspace.collections.nodes.delete(id);
-    const matches = router.state.matches.toReversed();
-
-    for (const match of matches) {
-      if (
-        match.routeId === '/workspace/$userId/$nodeId/modal/$modalNodeId' &&
-        match.params.modalNodeId === id
-      ) {
-        router.navigate({
-          to: '/workspace/$userId/$nodeId',
-          params: {
-            userId: workspace.userId,
-            nodeId: match.params.nodeId,
-          },
-        });
-      }
-
-      if (
-        match.routeId === '/workspace/$userId/$nodeId' &&
-        match.params.nodeId === id
-      ) {
-        router.navigate({
-          to: '/workspace/$userId/home',
-          params: {
-            userId: workspace.userId,
-          },
-        });
-      }
-    }
-
+    leaveNode(router, workspace.userId, id);
     onOpenChange(false);
   };
 

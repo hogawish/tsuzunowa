@@ -608,20 +608,28 @@ export class NodeService {
       return 'not_found';
     }
 
-    const lookup = await this.readNodeState(nodeId);
-    if (lookup.status !== 'found') {
-      debug(`Cannot update node ${nodeId}: its state could not be read`);
-      return 'failed';
-    }
-    const nodeState = lookup.state;
-
     const nodeUpdates = await this.workspace.database
       .selectFrom('node_updates')
       .where('node_id', '=', nodeId)
       .selectAll()
       .execute();
 
-    const ydoc = new YDoc(nodeState.state);
+    // A node that was made here and is not confirmed by the server yet is
+    // complete in its own updates. The server may not know it, or may be out
+    // of reach, and neither is a reason to refuse the next change to it.
+    const isUnconfirmed =
+      BigInt(node.serverRevision) === BigInt(0) && nodeUpdates.length > 0;
+    let state: Uint8Array | undefined;
+    if (!isUnconfirmed) {
+      const lookup = await this.readNodeState(nodeId);
+      if (lookup.status !== 'found') {
+        debug(`Cannot update node ${nodeId}: its state could not be read`);
+        return 'failed';
+      }
+      state = lookup.state.state;
+    }
+
+    const ydoc = new YDoc(state);
     for (const update of nodeUpdates) {
       ydoc.applyUpdate(update.data);
     }

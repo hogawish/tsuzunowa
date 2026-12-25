@@ -3,6 +3,8 @@ import { Folder } from 'lucide-react';
 import { EditorCommand, LocalFolderNode } from '@colanode/client/types';
 import { generateId, IdType } from '@colanode/core/lib/id.js';
 import { collections } from '@colanode/ui/collections';
+import { removeUnsavedBlock } from '@colanode/ui/editor/unsaved-block';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 export const FolderCommand: EditorCommand = {
   key: 'folder',
@@ -35,7 +37,9 @@ export const FolderCommand: EditorCommand = {
       serverRevision: '0',
     };
 
-    nodes.insert(folder);
+    const { isPersisted } = nodes.insert(folder, {
+      metadata: callerReportsUnsaved,
+    });
 
     editor
       .chain()
@@ -48,5 +52,6 @@ export const FolderCommand: EditorCommand = {
         },
       })
       .run();
+    removeUnsavedBlock(editor, folder.id, isPersisted.promise);
   },
 };

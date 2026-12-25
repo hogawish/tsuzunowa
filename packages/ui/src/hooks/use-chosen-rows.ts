@@ -5,6 +5,7 @@ import type { LocalDatabaseViewNode } from '@colanode/client/types';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 /**
  * Changes the rows a view is narrowed to. The selection is saved in the view,
@@ -27,7 +28,7 @@ export const useChosenRows = () => {
       // the write. An optimistic restriction would remount the table early.
       const transaction = workspace.collections.nodes.update(
         view.id,
-        { optimistic: false },
+        { optimistic: false, metadata: callerReportsUnsaved },
         (draft) => {
           if (draft.type !== 'database_view' || draft.parentId !== database.id)
             throw new Error('The view is unavailable.');

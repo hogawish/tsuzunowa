@@ -19,6 +19,7 @@ import {
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 interface DatabaseCreateDialogProps {
   spaceId: string;
@@ -34,7 +35,7 @@ export const DatabaseCreateDialog = ({
   const workspace = useWorkspace();
   const navigate = useNavigate({ from: '/workspace/$userId' });
 
-  const { mutate } = useMutation({
+  const { mutate, isPending } = useMutation({
     mutationFn: async (values: DatabaseFormValues) => {
       const nodes = workspace.collections.nodes;
 
@@ -80,7 +81,9 @@ export const DatabaseCreateDialog = ({
         serverRevision: '0',
       };
 
-      nodes.insert([database, view]);
+      // Until it is saved the dialog stays, with what was typed into it.
+      await nodes.insert([database, view], { metadata: callerReportsUnsaved })
+        .isPersisted.promise;
       return database;
     },
     onSuccess: (database) => {
@@ -115,7 +118,9 @@ export const DatabaseCreateDialog = ({
           onCancel={() => {
             onOpenChange(false);
           }}
-          onSubmit={(values) => mutate(values)}
+          onSubmit={(values) => {
+            if (!isPending) mutate(values);
+          }}
         />
       </DialogContent>
     </Dialog>

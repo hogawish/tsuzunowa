@@ -8,6 +8,7 @@ import { RecordFieldValue } from '@colanode/ui/components/records/record-field-v
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 import {
   dragTimelineSpan,
   formatDay,
@@ -111,6 +112,7 @@ export const TimelineRow = ({ barClass }: { barClass?: string }) => {
       try {
         const transaction = workspace.collections.nodes.update(
           record.id,
+          { metadata: callerReportsUnsaved },
           (draft) => {
             if (draft.type !== 'record') return;
             const changes = moveTimelineFields(

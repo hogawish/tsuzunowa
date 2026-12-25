@@ -265,7 +265,7 @@ describe('Duplicate in the row menu', () => {
   it('adds the new row to a view that shows chosen rows', async () => {
     state.recordIds = ['record'];
     const draft = { type: 'database_view', recordIds: ['record'] };
-    state.updateView.mockImplementation((_id, change) => {
+    state.updateView.mockImplementation((_id, _options, change) => {
       change(draft);
       return { isPersisted: { promise: Promise.resolve() } };
     });

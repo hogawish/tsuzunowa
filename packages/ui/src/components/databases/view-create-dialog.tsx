@@ -30,6 +30,7 @@ import { Spinner } from '@colanode/ui/components/ui/spinner';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { databaseViewTypes } from '@colanode/ui/lib/database-view-types';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 import { cn } from '@colanode/ui/lib/utils';
 
 const formSchema = z.object({
@@ -118,7 +119,8 @@ export const ViewCreateDialog = ({
         localRevision: '0',
         serverRevision: '0',
       };
-      nodes.insert(view);
+      await nodes.insert(view, { metadata: callerReportsUnsaved }).isPersisted
+        .promise;
       return viewId;
     },
     onSuccess: () => {

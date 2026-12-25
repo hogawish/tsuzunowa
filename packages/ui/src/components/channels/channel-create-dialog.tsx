@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 interface ChannelCreateDialogProps {
   spaceId: string;
@@ -31,7 +32,7 @@ export const ChannelCreateDialog = ({
   const workspace = useWorkspace();
   const navigate = useNavigate({ from: '/workspace/$userId' });
 
-  const { mutate } = useMutation({
+  const { mutate, isPending } = useMutation({
     mutationFn: async (values: ChannelFormValues) => {
       const channelId = generateId(IdType.Channel);
       const nodes = workspace.collections.nodes;
@@ -50,7 +51,9 @@ export const ChannelCreateDialog = ({
         serverRevision: '0',
       };
 
-      nodes.insert(channel);
+      // Until it is saved the dialog stays, with what was typed into it.
+      await nodes.insert(channel, { metadata: callerReportsUnsaved })
+        .isPersisted.promise;
       return channel;
     },
     onSuccess: (channel) => {
@@ -85,7 +88,9 @@ export const ChannelCreateDialog = ({
           onCancel={() => {
             onOpenChange(false);
           }}
-          onSubmit={(values) => mutate(values)}
+          onSubmit={(values) => {
+            if (!isPending) mutate(values);
+          }}
         />
       </DialogContent>
     </Dialog>

@@ -20,6 +20,7 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useDuplicateNode } from '@colanode/ui/hooks/use-duplicate-node';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 interface TableViewRowProps {
   index: number;
@@ -52,10 +53,14 @@ export const TableViewRow = ({
   // A view that shows chosen rows only would leave the new row out.
   const showInView = (recordId: string) => {
     if (!view.recordIds) return;
-    const transaction = workspace.collections.nodes.update(view.id, (draft) => {
-      if (draft.type === 'database_view' && draft.recordIds)
-        draft.recordIds = [...draft.recordIds, recordId];
-    });
+    const transaction = workspace.collections.nodes.update(
+      view.id,
+      { metadata: callerReportsUnsaved },
+      (draft) => {
+        if (draft.type === 'database_view' && draft.recordIds)
+          draft.recordIds = [...draft.recordIds, recordId];
+      }
+    );
     void transaction.isPersisted.promise.catch(() => {
       toast.error('Could not add the new record to the chosen rows.');
     });
