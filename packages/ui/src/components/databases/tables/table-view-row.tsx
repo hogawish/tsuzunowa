@@ -38,7 +38,8 @@ const nameColumn = 'name';
 
 /**
  * Enter ends typing in a cell and goes on in the same column of the next row.
- * On the last row it only ends typing.
+ * On the last row it only ends typing. Shift+Enter is left to the box, where it
+ * starts a new line in a text.
  */
 const goToNextRow = (event: KeyboardEvent<HTMLDivElement>) => {
   const cell = event.currentTarget;
@@ -50,7 +51,9 @@ const goToNextRow = (event: KeyboardEvent<HTMLDivElement>) => {
     event.metaKey ||
     event.altKey ||
     isInputMethodKey(event.nativeEvent) ||
-    !(input instanceof HTMLInputElement) ||
+    !(
+      input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement
+    ) ||
     // A list opened from the cell is not in it, but its keys arrive here too.
     !cell.contains(input)
   )
@@ -70,7 +73,9 @@ const goToNextRow = (event: KeyboardEvent<HTMLDivElement>) => {
     next?.querySelector<HTMLElement>('[data-edit-name]')?.click();
     return;
   }
-  const nextInput = next?.querySelector('input');
+  const nextInput = next?.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+    'input, textarea'
+  );
   nextInput?.focus();
   nextInput?.setSelectionRange(nextInput.value.length, nextInput.value.length);
 };
@@ -115,7 +120,7 @@ export const TableViewRow = ({
           <div
             ref={row}
             data-selected={selection.selected.has(record.id)}
-            className="database-table-row relative animate-fade-in flex flex-row items-center gap-0.5 border-b data-[selected=true]:bg-accent/50"
+            className="database-table-row relative has-[textarea:focus]:z-20 animate-fade-in flex flex-row items-center gap-0.5 border-b data-[selected=true]:bg-accent/50"
           >
             {onReorder && (
               <TableRowDragHandle
@@ -151,7 +156,7 @@ export const TableViewRow = ({
               return (
                 <div
                   key={`row-${record.id}-${field.field.id}`}
-                  className="database-table-cell h-8 border-r p-1 overflow-hidden"
+                  className="database-table-cell h-8 border-r p-1 overflow-hidden has-[textarea:focus]:z-20 has-[textarea:focus]:overflow-visible"
                   style={{ width: `${field.width}px` }}
                   data-column={field.field.id}
                   onKeyDown={goToNextRow}

@@ -417,7 +417,7 @@ const SelectableTableBody = ({
       )}
       <div
         ref={visibleTable}
-        className="database-table-scroll mt-2 w-full min-w-full max-w-full overflow-auto pr-5"
+        className="database-table-scroll mt-2 w-full min-w-full max-w-full overflow-auto pr-5 has-[[data-opens]:focus]:pb-44"
       >
         {/* The columns decide how wide the table is. Inside the frame the
             rows have to keep that width rather than be squeezed into it: a

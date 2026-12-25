@@ -41,7 +41,9 @@ const cell = (row: number, column: string) =>
     .querySelectorAll<HTMLElement>('.database-table-row')
     [row]!.querySelector<HTMLElement>(`[data-column="${column}"]`)!;
 const box = (row: number, column: string) =>
-  cell(row, column).querySelector('input');
+  cell(row, column).querySelector<HTMLInputElement | HTMLTextAreaElement>(
+    'input, textarea'
+  );
 
 describe('Enter in a table cell', () => {
   const show = async () => {
@@ -79,6 +81,43 @@ describe('Enter in a table cell', () => {
     fireEvent.keyDown(box(1, 'name')!, { key: 'Enter' });
     expect(box(1, 'name')).toBeNull();
     expect(nodes.get('b')).toMatchObject({ name: 'Shot 2' });
+  });
+
+  it('keeps the lines of a text, and starts a new one with Shift', async () => {
+    const lines = 'First line\nSecond line';
+    const { nodes, mutate } = await mountDatabase({
+      fields: [note, count],
+      records: [
+        testRecord('a', 'Shot 1', { note: { type: 'text', value: lines } }),
+        testRecord('b', 'Shot 2'),
+      ],
+    });
+    await screen.findByText('Shot 2');
+    const input = box(0, 'note')!;
+    expect(input.value).toBe(lines);
+
+    // Opened and left again.
+    input.focus();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(box(1, 'note')).toHaveFocus();
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    expect(mutate).not.toHaveBeenCalled();
+
+    input.focus();
+    const newLine = createEvent.keyDown(input, {
+      key: 'Enter',
+      shiftKey: true,
+    });
+    fireEvent(input, newLine);
+    expect(newLine.defaultPrevented).toBe(false);
+    expect(input).toHaveFocus();
+    fireEvent.change(input, { target: { value: input.value + '\nThird' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(box(1, 'note')).toHaveFocus();
+    expect(nodes.get('a')).toMatchObject({
+      fields: { note: { value: lines + '\nThird' } },
+    });
+    await waitFor(() => expect(mutate).toHaveBeenCalledOnce());
   });
 
   it.each([
