@@ -37,6 +37,12 @@ export const rowsFileSchema = z.strictObject({
       // database read before marks existed is read again rather than
       // trusted, since its rows would carry none and tell nothing apart.
       marked: z.boolean().optional(),
+      // True where only the columns were asked for and the rows never were.
+      // An empty list of rows then says nothing about how many rows Notion
+      // holds, and no reader may take it for none. An entry written before
+      // this existed carries no such claim, so it is read as rows, as it
+      // always was, and a run resumed from one reads on unchanged.
+      schemaOnly: z.boolean().optional(),
       rows: z.array(
         z.strictObject({
           id: z.string().regex(hex),
@@ -442,7 +448,7 @@ export async function harvestRows({
     if (!fields) {
       unreadable.add(database);
       result.missing = [...unreadable].sort();
-    } else result.databases[database] = { fields, rows: [] };
+    } else result.databases[database] = { fields, rows: [], schemaOnly: true };
     result.fetchedAt = new Date().toISOString();
     if (save) await save(result);
   }

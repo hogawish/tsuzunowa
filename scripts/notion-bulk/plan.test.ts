@@ -4309,3 +4309,94 @@ test('a last edited column goes in beside the rest, when every row has one', () 
     ['date']
   );
 });
+
+test('a named time zone reads the same clock wherever the import runs', () => {
+  const rows = [
+    stampRow('created_time', '2023-03-27T17:42', 'March 27, 2023 5:42 PM'),
+  ];
+  const read = (zone: string | undefined) => {
+    const columns = planNotionFields(
+      ['Name', 'When'],
+      rows,
+      new Set<string>(),
+      'Tasks',
+      undefined,
+      undefined,
+      undefined,
+      zone
+    );
+    const id = columns[0]!.field.id;
+    return (buildNotionRecordFields(columns, rows[0]!)[id] as { value: string })
+      .value;
+  };
+  // 17:42 in Tokyo is 08:42 the same day in UTC, whatever clock this runs on.
+  assert.equal(read('Asia/Tokyo'), '2023-03-27T08:42:00.000Z');
+  assert.equal(read('UTC'), '2023-03-27T17:42:00.000Z');
+  // The machine decides only when the run names no zone.
+  assert.equal(read(undefined), new Date('2023-03-27T17:42').toISOString());
+});
+
+test('a named zone holds across a change of clock', () => {
+  const rows = [
+    stampRow('created_time', '2026-07-01T12:00', 'July 1, 2026 12:00 PM'),
+  ];
+  const columns = planNotionFields(
+    ['Name', 'When'],
+    rows,
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    undefined,
+    undefined,
+    'America/New_York'
+  );
+  const id = columns[0]!.field.id;
+  // July is summer time there: four hours behind UTC, not five.
+  assert.equal(
+    (buildNotionRecordFields(columns, rows[0]!)[id] as { value: string }).value,
+    '2026-07-01T16:00:00.000Z'
+  );
+});
+
+test('with no zone named, a time of day with no zone is said once', () => {
+  const warned: string[] = [];
+  planNotionFields(
+    ['Name', 'When'],
+    [stampRow('created_time', '2023-03-27T17:42', 'March 27, 2023 5:42 PM')],
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => warned.push('zoneless')
+  );
+  assert.deepEqual(warned, ['zoneless']);
+  // A day with no time of day needs no clock, so nothing is said.
+  warned.length = 0;
+  planNotionFields(
+    ['Name', 'When'],
+    [stampRow('date', '2026-05-26', 'May 26, 2026')],
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => warned.push('zoneless')
+  );
+  assert.deepEqual(warned, []);
+  // Nor when the run named one.
+  planNotionFields(
+    ['Name', 'When'],
+    [stampRow('created_time', '2023-03-27T17:42', 'March 27, 2023 5:42 PM')],
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    undefined,
+    undefined,
+    'Asia/Tokyo',
+    () => warned.push('zoneless')
+  );
+  assert.deepEqual(warned, []);
+});

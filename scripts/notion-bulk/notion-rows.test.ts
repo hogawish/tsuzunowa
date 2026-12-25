@@ -560,3 +560,35 @@ test('a database that cannot be read for its columns is reported, not retried', 
   assert.equal(result.databases[id('c')], undefined);
   assert.deepEqual(result.missing, [id('c')]);
 });
+
+test('a database read only for its columns is not taken for an empty one', async () => {
+  const answer = (url: string) => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => null },
+    json: async () =>
+      /\/query$/.test(url)
+        ? { results: [], has_more: false, next_cursor: null }
+        : { properties: { Name: { type: 'title' } } },
+  });
+  const read = await harvestRows({
+    databases: [],
+    schemas: [id('a')],
+    token: 'secret',
+    spacingMs: 0,
+    fetcher: async (url: string) => answer(url) as never,
+  });
+  const entry = read.databases[id('a')]!;
+  assert.equal(entry.rows.length, 0);
+  // The claim that says so, which every reader of the rows has to honour.
+  assert.equal(entry.schemaOnly, true);
+  // An entry whose rows were read carries no such claim, even with none.
+  const rowsRead = await harvestRows({
+    databases: [id('a')],
+    token: 'secret',
+    spacingMs: 0,
+    fetcher: async (url: string) => answer(url) as never,
+  });
+  assert.equal(rowsRead.databases[id('a')]!.rows.length, 0);
+  assert.equal(rowsRead.databases[id('a')]!.schemaOnly, undefined);
+});

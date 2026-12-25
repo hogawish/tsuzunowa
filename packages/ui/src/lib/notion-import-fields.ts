@@ -73,10 +73,11 @@ const isPlain = (type: ApiType): type is (typeof plainTypes)[number] =>
 function readTypedValue(
   type: ApiType,
   raw: string,
-  property?: NotionRowProperty | null
+  property?: NotionRowProperty | null,
+  zone?: ImportZone
 ): ImportedValue | null | undefined {
   if (isPlain(type)) return (raw || property?.text || '').trim() || null;
-  return readValue(type, raw, property);
+  return readValue(type, raw, property, zone);
 }
 
 const propertyType = (property: NotionRowProperty) =>
@@ -99,7 +100,57 @@ const englishMonths = [
   'december',
 ];
 
-function readDate(raw: string) {
+/**
+ * Where a cell's wall clock is to be read. Notion writes a time of day with
+ * no zone after it, as the clock the workspace showed, so something has to
+ * say which clock that was. Left out, the machine running the import says,
+ * which is right only where that machine stands with the workspace.
+ */
+export type ImportZone = string | undefined;
+
+/** How far a zone is from UTC at an instant, in milliseconds. */
+function zoneOffset(zone: string, at: number) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(new Date(at));
+  const part = (type: string) =>
+    Number(parts.find((entry) => entry.type === type)?.value);
+  return (
+    Date.UTC(
+      part('year'),
+      part('month') - 1,
+      part('day'),
+      part('hour'),
+      part('minute'),
+      part('second')
+    ) - at
+  );
+}
+
+/**
+ * The instant a wall clock named, in a zone. The offset is asked for twice:
+ * the first answer is the offset at the wrong instant, and the two differ
+ * across a change of clock.
+ */
+function instantInZone(wall: string, zone: string) {
+  const guess = Date.parse(wall + 'Z');
+  if (!Number.isFinite(guess)) return undefined;
+  const instant = guess - zoneOffset(zone, guess - zoneOffset(zone, guess));
+  return Number.isFinite(instant) ? new Date(instant).toISOString() : undefined;
+}
+
+/** A time of day with nothing after it to say which clock it is. */
+export const zonelessTime = (raw: string) =>
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(raw.trim());
+
+function readDate(raw: string, zone?: ImportZone) {
   const named = raw.match(/^@?\s*([a-z]+)\s+(\d{1,2}),\s*(\d{4})$/i);
   if (named) {
     const month = named[1]!.toLowerCase();
@@ -125,6 +176,7 @@ function readDate(raw: string) {
     day.toISOString().slice(0, 10) !== raw.slice(0, 10)
   )
     return undefined;
+  if (zone && zonelessTime(raw)) return instantInZone(raw, zone);
   const date = new Date(raw);
   return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }
@@ -132,7 +184,8 @@ function readDate(raw: string) {
 // Notion exports a range as "January 1, 2026 → January 5, 2026".
 function readDateRange(
   raw: string,
-  property?: NotionRowProperty | null
+  property?: NotionRowProperty | null,
+  zone?: ImportZone
 ): { start: string; end: string } | null | undefined {
   const texts = [raw, property?.text ?? '']
     .map((text) => text.trim())
@@ -143,15 +196,15 @@ function readDateRange(
   const [first, ...rest] = texts.map((text) => {
     const [start, end, ...more] = text
       .split('→')
-      .map((part) => readDate(part.trim()));
+      .map((part) => readDate(part.trim(), zone));
     return start && end && more.length === 0 && start <= end
       ? { start, end }
       : undefined;
   });
   if (!first) return undefined;
   if (
-    (property?.date && readDate(property.date) !== first.start) ||
-    (property?.dateEnd && readDate(property.dateEnd) !== first.end)
+    (property?.date && readDate(property.date, zone) !== first.start) ||
+    (property?.dateEnd && readDate(property.dateEnd, zone) !== first.end)
   )
     return undefined;
   return rest.every((e) => e?.start === first.start && e.end === first.end)
@@ -162,7 +215,8 @@ function readDateRange(
 function readValue(
   type: ImportedType,
   raw: string,
-  property?: NotionRowProperty | null
+  property?: NotionRowProperty | null,
+  zone?: ImportZone
 ): ImportedValue | null | undefined {
   const value = (raw || property?.text || '').trim();
   if (type === 'text') return raw;
@@ -176,12 +230,12 @@ function readValue(
     return property.checked;
   }
   if (type === 'date') {
-    const range = readDateRange(raw, property);
+    const range = readDateRange(raw, property, zone);
     if (range !== null) return range?.start;
     const html = property?.date || property?.text;
-    if (!html) return value ? readDate(value) : null;
-    const date = readDate(html);
-    const csv = readDate(raw.trim());
+    if (!html) return value ? readDate(value, zone) : null;
+    const date = readDate(html, zone);
+    const csv = readDate(raw.trim(), zone);
     return csv && csv !== date ? undefined : date;
   }
   if (type === 'select' || type === 'multi_select') {
@@ -230,6 +284,12 @@ type PlannedColumn = {
    * hold, and the type that column was read as.
    */
   keepsTextFor?: ApiType;
+  /**
+   * The clock the cells of this column were read on. It rides here so the
+   * values built later cannot be read on a different one from the values
+   * the column's own type was decided by.
+   */
+  zone?: ImportZone;
 };
 
 /** What the import did with a column the exported rows could not type. */
@@ -248,7 +308,11 @@ export function planNotionFields(
   onFallback?: (name: string) => void,
   /** Notion's own schema for this database, by column name. */
   apiFields?: Readonly<Record<string, NotionApiField>>,
-  onTypedFromApi?: (typed: TypedFromApi) => void
+  onTypedFromApi?: (typed: TypedFromApi) => void,
+  /** The clock to read a time of day on. The machine's, left out. */
+  zone?: ImportZone,
+  /** Told once, when no clock was named and a cell needed one. */
+  onZonelessTime?: () => void
 ) {
   let index: string | null = null;
   const fallbackColumns: string[] = [];
@@ -258,6 +322,20 @@ export function planNotionFields(
     const name = heading.trim().normalize('NFC');
     if (headingsSeen.has(name)) duplicateHeadings.add(name);
     headingsSeen.add(name);
+  }
+  // Without a named clock the machine's own is used, and the same export
+  // then imports differently on a machine set to another zone. Said once,
+  // for the export, not for each column: it is the export that is short of
+  // the answer, whatever any column is finally built as.
+  if (!zone && onZonelessTime) {
+    const anyZoneless = rows.some((row) =>
+      [...(row.properties?.values() ?? [])].some(
+        (property) =>
+          (property?.date && zonelessTime(property.date)) ||
+          (property?.dateEnd && zonelessTime(property.dateEnd))
+      )
+    );
+    if (anyZoneless) onZonelessTime();
   }
   const rangeEnds: PlannedColumn[] = [];
   const companions: PlannedColumn[] = [];
@@ -286,7 +364,8 @@ export function planNotionFields(
       readTypedValue(
         type,
         row.values?.[column] ?? '',
-        row.properties?.get(name)
+        row.properties?.get(name),
+        zone
       );
     const unreadableRows = rows.filter((row) => cell(row) === undefined).length;
     const keptName = common.name + '(文字列変換)';
@@ -397,7 +476,8 @@ export function planNotionFields(
           readValue(
             candidate,
             row.values?.[column] ?? '',
-            row.properties?.get(name)
+            row.properties?.get(name),
+            zone
           ) === undefined
       )
     ) {
@@ -409,7 +489,11 @@ export function planNotionFields(
     if (
       candidate === 'date' &&
       rows.some((row) =>
-        readDateRange(row.values?.[column] ?? '', row.properties?.get(name))
+        readDateRange(
+          row.values?.[column] ?? '',
+          row.properties?.get(name),
+          zone
+        )
       )
     ) {
       // A date column here holds one day, so the last day gets its own. Kept
@@ -448,7 +532,8 @@ export function planNotionFields(
       const value = readValue(
         candidate,
         row.values?.[column] ?? '',
-        row.properties?.get(name)
+        row.properties?.get(name),
+        zone
       );
       for (const option of typeof value === 'string'
         ? [value]
@@ -486,7 +571,11 @@ export function planNotionFields(
     );
   }
   // After the others, so a column's place still follows its heading's.
-  return [...columns, ...rangeEnds, ...companions];
+  // Every column carries the clock its cells were read on, so that building
+  // the values later cannot pick a different one.
+  return [...columns, ...rangeEnds, ...companions].map((planned) =>
+    zone ? { ...planned, zone } : planned
+  );
 }
 
 export function buildNotionRecordFields(
@@ -501,17 +590,18 @@ export function buildNotionRecordFields(
     options,
     isRangeEnd,
     keepsTextFor,
+    zone,
   } of columns) {
     const raw = row.values?.[column] ?? '';
     if (isRangeEnd) {
-      const range = readDateRange(raw, row.properties?.get(name));
+      const range = readDateRange(raw, row.properties?.get(name), zone);
       if (range) fields[field.id] = { type: 'string', value: range.end };
     } else if (keepsTextFor) {
       // Only the cells the typed column beside it could not hold. A cell it
       // did hold is already there, and would read as two columns of one
       // value here.
       const source = row.properties?.get(name);
-      if (readTypedValue(keepsTextFor, raw, source) === undefined)
+      if (readTypedValue(keepsTextFor, raw, source, zone) === undefined)
         fields[field.id] = { type: 'text', value: raw || source?.text || '' };
     } else if (field.type === 'text') {
       const source = row.properties?.get(name);
@@ -521,11 +611,16 @@ export function buildNotionRecordFields(
       field.type === 'email' ||
       field.type === 'phone'
     ) {
-      const value = readTypedValue(field.type, raw, row.properties?.get(name));
+      const value = readTypedValue(
+        field.type,
+        raw,
+        row.properties?.get(name),
+        zone
+      );
       if (typeof value === 'string')
         fields[field.id] = { type: 'string', value };
     } else if (field.type === 'select' || field.type === 'multi_select') {
-      const value = readValue(field.type, raw, row.properties?.get(name));
+      const value = readValue(field.type, raw, row.properties?.get(name), zone);
       if (typeof value === 'string')
         fields[field.id] = { type: 'string', value: options!.get(value)!.id };
       else if (Array.isArray(value))
@@ -538,7 +633,7 @@ export function buildNotionRecordFields(
       field.type === 'boolean' ||
       field.type === 'number'
     ) {
-      const value = readValue(field.type, raw, row.properties?.get(name));
+      const value = readValue(field.type, raw, row.properties?.get(name), zone);
       if (typeof value === 'string')
         fields[field.id] = { type: 'string', value };
       if (typeof value === 'boolean')

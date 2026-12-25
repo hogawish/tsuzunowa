@@ -158,6 +158,22 @@ const configSchema = z
     rows: z.string().refine(isAbsolute).optional(),
     // A title is weak evidence; the run says whether this archive needs it.
     pairRowsByTitle: z.boolean().default(false),
+    // The clock to read a time of day on. Notion writes a time with no zone
+    // after it, as the clock the workspace showed, so without this the
+    // machine running the import decides, and a server kept on UTC moves
+    // every such time by its offset. Name the workspace's own zone, as IANA
+    // spells it.
+    timeZone: z
+      .string()
+      .refine((zone) => {
+        try {
+          new Intl.DateTimeFormat('en-US', { timeZone: zone });
+          return true;
+        } catch {
+          return false;
+        }
+      }, 'Not a time zone this machine knows.')
+      .optional(),
     sync: deltaSchema.optional(),
     enrichment: enrichmentSchema.optional(),
     repairPreview: z
@@ -931,7 +947,8 @@ async function main() {
               parents,
               config.pairRowsByTitle,
               rows,
-              union
+              union,
+              config.timeZone
             );
           };
           const firstStarted = performance.now();

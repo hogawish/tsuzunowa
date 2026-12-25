@@ -348,6 +348,12 @@ export type PlanSummary = {
   fieldFallbacks: { path: string; name: string }[];
   /** Columns the exported rows could not type, built from Notion's schema. */
   fieldsTypedFromApi: ({ path: string } & TypedFromApi)[];
+  /**
+   * The clock a time of day was read on, and whether the run named it. Named
+   * nowhere, it is the machine's own, and the same export then imports
+   * differently on a machine set to another zone.
+   */
+  timeZone: { zone: string; fromRun: boolean };
   rowBodyDifferences: RowBodyDifference[];
   ambiguousFolderParents: string[];
   unresolvedParents: string[];
@@ -572,7 +578,8 @@ export async function buildPlan(
   notionParents?: ReadonlyMap<string, NotionParent>,
   pairRowsByTitle = false,
   notionRows?: RowsFile,
-  sourceUnion?: SourceUnion
+  sourceUnion?: SourceUnion,
+  timeZone?: string
 ): Promise<PlanSummary> {
   const dom = new JSDOM('');
   try {
@@ -585,7 +592,8 @@ export async function buildPlan(
       notionParents,
       pairRowsByTitle,
       notionRows,
-      sourceUnion
+      sourceUnion,
+      timeZone
     );
   } finally {
     dom.window.close();
@@ -601,7 +609,8 @@ async function planWithDocument(
   notionParents?: ReadonlyMap<string, NotionParent>,
   pairRowsByTitle = false,
   notionRows?: RowsFile,
-  sourceUnion?: SourceUnion
+  sourceUnion?: SourceUnion,
+  timeZone?: string
 ): Promise<PlanSummary> {
   const rootId = generateId(IdType.Page);
   const warnings = new Set([
@@ -641,6 +650,11 @@ async function planWithDocument(
     warnings: [],
     fieldFallbacks: [],
     fieldsTypedFromApi: [],
+    timeZone: {
+      zone:
+        timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC',
+      fromRun: timeZone !== undefined,
+    },
     rowBodyDifferences: [],
     ambiguousFolderParents: [],
     unresolvedParents: [],
@@ -836,6 +850,8 @@ async function planWithDocument(
   }
   const harvestedOwners = new Map<string, string | null>();
   for (const [owner, source] of Object.entries(notionRows?.databases ?? {})) {
+    // Its columns were asked for, its rows never were: it owns nothing here.
+    if (source.schemaOnly) continue;
     for (const { id } of source.rows) {
       const existing = harvestedOwners.get(id);
       harvestedOwners.set(
@@ -894,7 +910,9 @@ async function planWithDocument(
     if (!owner) return;
     const source = notionRows?.databases[owner];
     const table = csvById.get(owner);
-    if (!source) return;
+    // No answer rather than a refusal: the rows of this database were never
+    // asked for, so there is nothing here to disagree with the export.
+    if (!source || source.schemaOnly) return;
     if (
       !table ||
       (difference.databasePath &&
@@ -1565,7 +1583,15 @@ async function planWithDocument(
       item.name,
       (name) => totals.fieldFallbacks.push({ path: item.path, name }),
       apiSource?.fields,
-      (typed) => totals.fieldsTypedFromApi.push({ path: item.path, ...typed })
+      (typed) => totals.fieldsTypedFromApi.push({ path: item.path, ...typed }),
+      timeZone,
+      () =>
+        warnings.add(
+          'The export holds a time of day with no zone after it, and the run ' +
+            'named no time zone, so the clock of the machine running this ' +
+            "import was used. Set timeZone to the workspace's own zone to " +
+            'read it the same way wherever this runs.'
+        )
     );
     databaseFields.set(item.path, columns);
     columnTypes.push(
