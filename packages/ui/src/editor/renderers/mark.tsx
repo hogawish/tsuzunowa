@@ -1,8 +1,13 @@
 import { JSONContent } from '@tiptap/core';
 import { Fragment } from 'react';
 
+import { isLinkAddress } from '@colanode/core';
 import { defaultClasses } from '@colanode/ui/editor/classes';
 import { fixedEditorTextColors } from '@colanode/ui/lib/editor';
+import {
+  plainLinkAttributes,
+  showLinkAddress,
+} from '@colanode/ui/lib/link-address';
 
 interface MarkRendererProps {
   node: JSONContent;
@@ -46,16 +51,31 @@ export const MarkRenderer = ({ node, children }: MarkRendererProps) => {
           </span>
         );
       } else if (mark.type === 'link' && mark.attrs?.href) {
-        result = (
-          <a
-            href={mark.attrs.href}
-            target="_blank"
-            className={defaultClasses.link}
-            rel="noreferrer"
-          >
-            {result}
-          </a>
-        );
+        const address: unknown = mark.attrs.href;
+        if (isLinkAddress(address)) {
+          result = (
+            <a
+              href={address}
+              target="_blank"
+              className={defaultClasses.link}
+              rel="noopener noreferrer"
+            >
+              {result}
+            </a>
+          );
+        } else {
+          const { class: className, ...attributes } =
+            plainLinkAttributes(address);
+          result = (
+            <span
+              {...attributes}
+              className={className}
+              onClick={() => showLinkAddress(String(address))}
+            >
+              {result}
+            </span>
+          );
+        }
       }
     });
   }

@@ -17,3 +17,18 @@ export const readOpenableUrl = (value: unknown): string | null => {
 };
 
 export const isValidUrl = (url: string) => readOpenableUrl(url) !== null;
+
+/**
+ * Whether a link in a text may lead to this address. Links to pages of the
+ * same site are stored without a scheme, so those are accepted here too.
+ */
+export const isLinkAddress = (value: unknown): value is string => {
+  if (typeof value !== 'string' || !value.trim()) return false;
+  try {
+    return openableProtocols.has(
+      new URL(value, 'https://relative.invalid').protocol
+    );
+  } catch {
+    return false;
+  }
+};
