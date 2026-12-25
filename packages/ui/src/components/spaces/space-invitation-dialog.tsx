@@ -89,7 +89,7 @@ export const SpaceInvitationDialog = ({
     }
   };
 
-  const inviteOne = async (email: string) => {
+  const inviteOne = async ({ email, inWorkspace }: Invitee) => {
     const server = collections.accounts.get(accountId)?.server;
     if (!server) throw new Error('Could not identify the invitation server.');
     const result = await window.colanode.executeMutation({
@@ -99,6 +99,8 @@ export const SpaceInvitationDialog = ({
       spaceId,
       email,
       role,
+      // Only someone picked from the search is known to have an account.
+      ...(inWorkspace === false && { direct: true }),
     });
     if (!result.success) throw new Error(result.error.message);
     if (result.output.action !== 'invite' || !result.output.token) return;
@@ -145,8 +147,8 @@ export const SpaceInvitationDialog = ({
         <DialogHeader>
           <DialogTitle>Invite to Space</DialogTitle>
           <DialogDescription>
-            Search for people by name or email. Existing members receive access
-            immediately. Send the invitation link to new guests. The link
+            Members and people you pick from the suggestions receive access
+            immediately. Send the invitation link to anyone else. The link
             expires after 7 days.
           </DialogDescription>
         </DialogHeader>

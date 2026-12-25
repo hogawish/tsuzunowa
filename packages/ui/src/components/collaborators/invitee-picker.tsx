@@ -344,8 +344,8 @@ export const InviteePicker = ({
             className="text-xs text-muted-foreground"
           >
             {person.inWorkspace === false
-              ? `${person.name ?? person.email} is not in this workspace and will join as a guest.`
-              : `${person.email} will join as a guest if they are not in this workspace yet.`}
+              ? `${person.name ?? person.email} is not in this workspace. Inviting adds them as a guest right away.`
+              : `${person.email} gets an invitation link to join as a guest if they are not in this workspace yet.`}
           </p>
         ))}
     </div>

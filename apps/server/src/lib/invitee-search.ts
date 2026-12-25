@@ -12,8 +12,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
-import { config } from '@colanode/server/lib/config';
-import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
+import { canReachServerAccounts } from '@colanode/server/lib/creation-policy';
 import {
   getUserSpaceGroupRoles,
   strongestRole,
@@ -42,17 +41,6 @@ const readTargetTree = async (
   return rows.map(mapNode);
 };
 
-/**
- * Whether this person may look up accounts outside the Workspace. A server
- * that lets everyone create a team Workspace would otherwise open its list of
- * accounts to anyone who creates one.
- */
-export const canSearchServerAccounts = ({ kind, user }: WorkspaceContext) =>
-  kind === 'team' &&
-  hasWorkspaceRole(user.role, 'admin') &&
-  allowsWorkspaceInvitations(kind) &&
-  config.workspace.creation !== 'all';
-
 const normalizeQuery = (query: string) =>
   query.normalize('NFKC').replace(/\s+/g, '').toLowerCase();
 
@@ -77,7 +65,7 @@ export const searchInvitees = async (
   const query = normalizeQuery(input);
   if (!query) return { people: [] };
   const everyone =
-    canSearchServerAccounts(workspace) &&
+    canReachServerAccounts(workspace.kind, user.role) &&
     [...query].length >= SERVER_SEARCH_MIN_LENGTH;
 
   const name = sql<string>`coalesce(member.custom_name, member.name, account.name)`;

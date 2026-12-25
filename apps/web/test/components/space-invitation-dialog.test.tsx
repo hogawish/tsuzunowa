@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { expect, it, vi } from 'vitest';
@@ -6,6 +7,7 @@ import type {
   InviteeSearchMutationInput,
   SpaceInvitationInput,
 } from '@colanode/client/mutations';
+import { PageShareDialog } from '@colanode/ui/components/pages/page-share-dialog';
 import { SpaceInvitationDialog } from '@colanode/ui/components/spaces/space-invitation-dialog';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
 
@@ -122,3 +124,71 @@ it('invites everyone picked and keeps only those who failed', async () => {
     screen.getByRole('button', { name: 'Do not invite removed@example.com' })
   ).toBeEnabled();
 });
+
+it.each(['page', 'space'] as const)(
+  'adds someone picked from outside to a %s without a link',
+  async (place) => {
+    const executeMutation = vi.fn(
+      async (input: { type: string; action?: string }) =>
+        input.type === 'invitee.search'
+          ? {
+              success: true,
+              output: {
+                people: [
+                  {
+                    name: 'Rin',
+                    email: 'rin@example.com',
+                    avatar: null,
+                    inWorkspace: false,
+                    currentRole: null,
+                  },
+                ],
+              },
+            }
+          : {
+              success: true,
+              output: { action: input.action, invitations: [], viewers: [] },
+            }
+    );
+    window.colanode = {
+      executeMutation,
+      executeQuery: vi.fn(async () => ({ groups: [], grants: [] })),
+    } as never;
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <WorkspaceContext.Provider
+          value={
+            { accountId: 'owner', userId: 'admin', workspaceId: 'ws' } as never
+          }
+        >
+          {place === 'page' ? (
+            <PageShareDialog pageId="page" onClose={() => {}} />
+          ) : (
+            <SpaceInvitationDialog spaceId="space" onClose={() => {}} />
+          )}
+        </WorkspaceContext.Provider>
+      </QueryClientProvider>
+    );
+    const field = await screen.findByLabelText('Name or email');
+    await vi.waitFor(() => expect(field).toBeEnabled());
+    await user.type(field, 'rin');
+    await user.click(await screen.findByRole('option', { name: /Rin/ }));
+    expect(screen.getByRole('note')).toHaveTextContent(
+      'adds them as a guest right away'
+    );
+    await user.click(screen.getByRole('button', { name: 'Invite' }));
+    await vi.waitFor(() =>
+      expect(executeMutation).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'invite',
+          email: 'rin@example.com',
+          direct: true,
+        })
+      )
+    );
+    await vi.waitFor(() => expect(field).toBeEnabled());
+    expect(screen.queryByLabelText(/^Invitation link for/)).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  }
+);

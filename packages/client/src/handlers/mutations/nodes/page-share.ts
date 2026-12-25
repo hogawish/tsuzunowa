@@ -132,7 +132,11 @@ export class PageShareMutationHandler
         case 'invite': {
           const result = await client
             .post(`${path}/invitations`, {
-              json: { email: input.email, role: input.role },
+              json: {
+                email: input.email,
+                role: input.role,
+                direct: input.direct,
+              },
             })
             .json<{ token?: string }>();
           return { action: 'invite', token: result.token };

@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeEach, expect, it, vi } from 'vitest';
 
 import {
   AccountStatus,
@@ -13,6 +13,9 @@ import { database } from '@colanode/server/data/database';
 import { redis } from '@colanode/server/data/redis';
 import type { SelectAccount } from '@colanode/server/data/schema';
 import { config } from '@colanode/server/lib/config';
+import { eventBus } from '@colanode/server/lib/event-bus';
+import { jobService } from '@colanode/server/services/job-service';
+import type { Event } from '@colanode/server/types/events';
 
 import { buildTestApp } from '../helpers/app';
 import {
@@ -419,4 +422,227 @@ it('does not accept an Agent key of the Workspace owner', async () => {
     payload: { query: tag, target },
   });
   expect(response.statusCode).toBe(404);
+});
+
+type InviteBody = { email: string; role?: string; direct?: boolean };
+
+const inviteTo = async (
+  workspaceId: string,
+  headers: Record<string, string>,
+  place: 'page' | 'space',
+  id: string,
+  { email, role = 'viewer', direct = true }: InviteBody
+) => {
+  const response = await app.inject({
+    method: 'POST',
+    url:
+      `/client/v1/workspaces/${workspaceId}/` +
+      (place === 'page'
+        ? `page-shares/${id}/invitations`
+        : `space-invitations/${id}`),
+    headers,
+    payload: { email, role, direct },
+  });
+  return { status: response.statusCode, body: response.json() };
+};
+
+const membership = (workspaceId: string, account: SelectAccount) =>
+  database
+    .selectFrom('users')
+    .select(['id', 'role', 'status', 'created_by'])
+    .where('workspace_id', '=', workspaceId)
+    .where('account_id', '=', account.id)
+    .executeTakeFirst();
+
+it.each([
+  ['owner', 'page'],
+  ['admin', 'page'],
+  ['owner', 'space'],
+  ['admin', 'space'],
+] as const)(
+  'lets a Workspace %s add a registered person to a %s without a link',
+  async (role, place) => {
+    const fixture = await setup();
+    const { workspace, users, accounts } = fixture;
+    const own = await ownPage(fixture, users[role].id);
+    const id = place === 'page' ? own.pageId : own.spaceId;
+    const headers = await headersFor(accounts[role]);
+    const { stranger } = accounts;
+    const jobs = vi.spyOn(jobService, 'addJob').mockResolvedValue(undefined);
+    const events: Event[] = [];
+    const subscription = eventBus.subscribe((event) => events.push(event));
+
+    // A link sent before stops working once the person is in.
+    const link = await inviteTo(workspace.id, headers, place, id, {
+      email: stranger.email,
+      direct: false,
+    });
+    expect(link.body).toEqual({ type: 'invited', token: expect.any(String) });
+    expect(await membership(workspace.id, stranger)).toBeUndefined();
+
+    const result = await inviteTo(workspace.id, headers, place, id, {
+      email: stranger.email.toUpperCase(),
+      role: 'editor',
+    });
+    expect(result).toEqual({ status: 200, body: { type: 'shared' } });
+    const member = await membership(workspace.id, stranger);
+    expect(member).toMatchObject({
+      role: 'guest',
+      status: UserStatus.Active,
+      created_by: accounts[role].id,
+    });
+    expect(events).toContainEqual({
+      type: 'user.created',
+      accountId: stranger.id,
+      userId: member!.id,
+      workspaceId: workspace.id,
+    });
+    eventBus.unsubscribe(subscription);
+    expect(jobs.mock.calls).toEqual([
+      [{ type: 'email.workspace.invitation.send', userId: member!.id }],
+    ]);
+    jobs.mockRestore();
+    // The person's own devices learn who brought them in.
+    const synced = await app.inject({
+      method: 'POST',
+      url: '/client/v1/accounts/sync',
+      headers: await headersFor(stranger),
+    });
+    expect(synced.json().workspaces).toContainEqual(
+      expect.objectContaining({
+        id: workspace.id,
+        name: workspace.name,
+        user: {
+          id: member!.id,
+          accountId: stranger.id,
+          role: 'guest',
+          invitedBy: accounts[role].name,
+        },
+      })
+    );
+    const accepted = await app.inject({
+      method: 'POST',
+      url: `/client/v1/workspaces/${place}-invitations/accept`,
+      headers: await headersFor(stranger),
+      payload: { token: link.body.token },
+    });
+    expect(accepted.statusCode).toBe(404);
+    const found = await search(workspace.id, headers, stranger.email, {
+      type: place,
+      id,
+    });
+    expect(found.people).toMatchObject([
+      { inWorkspace: true, currentRole: 'editor' },
+    ]);
+  }
+);
+
+it('refuses to add someone directly for anyone who cannot search the server', async () => {
+  const fixture = await setup();
+  const { workspace, users, accounts } = fixture;
+  const { stranger } = accounts;
+  const [member, guest, owner] = await Promise.all([
+    headersFor(accounts.member),
+    headersFor(accounts.guest),
+    headersFor(accounts.owner),
+  ]);
+  const memberOwned = await ownPage(fixture, users.member.id);
+  const guestOwned = await ownPage(fixture, users.guest.id);
+  const body = { email: stranger.email };
+  for (const [headers, own] of [
+    [member, memberOwned],
+    [guest, guestOwned],
+  ] as const) {
+    expect(
+      (await inviteTo(workspace.id, headers, 'page', own.pageId, body)).status
+    ).toBe(403);
+    expect(
+      (await inviteTo(workspace.id, headers, 'space', own.spaceId, body)).status
+    ).toBe(403);
+  }
+  // An owner who does not administer the page or Space.
+  expect(
+    (await inviteTo(workspace.id, owner, 'page', memberOwned.pageId, body))
+      .status
+  ).toBe(404);
+  expect(
+    (await inviteTo(workspace.id, owner, 'space', memberOwned.spaceId, body))
+      .status
+  ).toBe(403);
+  expect(await membership(workspace.id, stranger)).toBeUndefined();
+});
+
+it.each([
+  ['a personal Workspace', 'personal', 'managed'],
+  ['a Workspace without a recorded kind', null, 'managed'],
+  ['a server where anyone can create a team Workspace', 'team', 'all'],
+] as const)('does not add anyone directly from %s', async (_, kind, policy) => {
+  config.workspace.creation = policy;
+  const fixture = await setup(kind);
+  const { workspace, users, accounts } = fixture;
+  const own = await ownPage(fixture, users.owner.id);
+  const headers = await headersFor(accounts.owner);
+  const { stranger, member } = accounts;
+  for (const [place, id] of [
+    ['page', own.pageId],
+    ['space', own.spaceId],
+  ] as const) {
+    const direct = { email: stranger.email };
+    expect(
+      (await inviteTo(workspace.id, headers, place, id, direct)).status
+    ).toBe(403);
+    expect(await membership(workspace.id, stranger)).toBeUndefined();
+    // Links and existing members work as before.
+    expect(
+      (
+        await inviteTo(workspace.id, headers, place, id, {
+          ...direct,
+          direct: false,
+        })
+      ).body.type
+    ).toBe('invited');
+    expect(
+      (
+        await inviteTo(workspace.id, headers, place, id, {
+          email: member.email,
+        })
+      ).body.type
+    ).toBe('shared');
+  }
+});
+
+it('does not add inactive, unknown or removed people directly', async () => {
+  const fixture = await setup();
+  const { tag, person, join, workspace, users, accounts } = fixture;
+  const own = await ownPage(fixture, users.owner.id);
+  const headers = await headersFor(accounts.owner);
+  const removed = await person('Removed');
+  await join(removed, 'none', UserStatus.Removed);
+  const inactive = await Promise.all([
+    person('Pending', AccountStatus.Pending),
+    person('Unverified', AccountStatus.Unverified),
+    person('Suspended', 3 as AccountStatus),
+  ]);
+  for (const [place, id] of [
+    ['page', own.pageId],
+    ['space', own.spaceId],
+  ] as const) {
+    for (const email of [
+      ...inactive.map((account) => account.email),
+      removed.email,
+      `nobody.${tag}@example.com`,
+    ]) {
+      const result = await inviteTo(workspace.id, headers, place, id, {
+        email,
+      });
+      expect(result.status).toBe(403);
+      expect(result.body).not.toHaveProperty('token');
+    }
+  }
+  for (const account of inactive)
+    expect(await membership(workspace.id, account)).toBeUndefined();
+  expect(await membership(workspace.id, removed)).toMatchObject({
+    role: 'none',
+    status: UserStatus.Removed,
+  });
 });

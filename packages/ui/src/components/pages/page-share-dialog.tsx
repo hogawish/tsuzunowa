@@ -116,7 +116,7 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
     }
   };
 
-  const inviteOne = async (email: string) => {
+  const inviteOne = async ({ email, inWorkspace }: Invitee) => {
     const result = await window.colanode.executeMutation({
       type: 'page.share',
       action: 'invite',
@@ -124,6 +124,8 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
       pageId,
       email,
       role,
+      // Only someone picked from the search is known to have an account.
+      ...(inWorkspace === false && { direct: true }),
     });
     if (!result.success) throw new Error(result.error.message);
     if (result.output.action !== 'invite' || !result.output.token) return;

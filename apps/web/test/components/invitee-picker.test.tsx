@@ -137,7 +137,7 @@ it('says before inviting that someone from outside joins as a guest', async () =
   await user.click(await option('Hana Partner'));
   expect(onChange).toHaveBeenLastCalledWith(['hana.p@example.com']);
   expect(screen.getByRole('note')).toHaveTextContent(
-    'Hana Partner is not in this workspace and will join as a guest.'
+    'Hana Partner is not in this workspace. Inviting adds them as a guest right away.'
   );
   await user.keyboard('{Backspace}');
   expect(onChange).toHaveBeenLastCalledWith([]);
@@ -193,7 +193,7 @@ it('adds the typed address, not a longer one that starts the same way', async ()
   await user.keyboard('{Enter}');
   expect(onChange).toHaveBeenLastCalledWith(['kai@example.com']);
   expect(screen.getByRole('note')).toHaveTextContent(
-    'will join as a guest if they are not in this workspace yet'
+    'gets an invitation link to join as a guest if they are not in this workspace yet'
   );
 });
 

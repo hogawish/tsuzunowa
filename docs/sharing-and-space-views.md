@@ -9,10 +9,11 @@ Workspace owners and administrators who also administer the Space can open
 **Space settings → Collaborators → Invite to Space**. [Find the people](#find-people-to-invite)
 and choose **Can view** or **Can edit**.
 
-Existing Workspace members receive Space access immediately. For someone new,
-copy the invitation link and send it to them. They must sign in on the same
-server with the invited email address and accept within seven days. Acceptance
-adds them as a Workspace Guest and grants access to the Space at the chosen role.
+Existing Workspace members, and people picked from the suggestions, receive Space
+access immediately. For anyone else, copy the invitation link and send it to
+them. They must sign in on the same server with the invited email address and
+accept within seven days. Acceptance adds them as a Workspace Guest and grants
+access to the Space at the chosen role.
 Any separate Space or page permissions still apply. An invitation preserves an
 existing stronger role. Cancel unaccepted invitations in the invite dialog and
 manage accepted access in the Space's Collaborators list.
@@ -22,10 +23,11 @@ manage accepted access in the Space's Collaborators list.
 Open the page menu and choose **Share page**. Select **Can view** or **Can edit**,
 then [find the people](#find-people-to-invite).
 
-- An active member of the Workspace receives access immediately.
-- A new recipient receives an invitation link to copy and deliver yourself.
+- An active member of the Workspace, or a person picked from the suggestions,
+  receives access immediately.
+- Any other recipient receives an invitation link to copy and deliver yourself.
   Workspace owner/admin permission and page administration are required to
-  invite a new guest. Automatic invitation email delivery is not implemented.
+  invite a new guest. The link is not sent by email.
 - The recipient signs in or creates an account on the same self-hosted server
   with the invited email, then opens the invitation link. It expires after
   seven days and is consumed when accepted.
@@ -72,8 +74,16 @@ The server decides who can be found:
   who already have the chosen access or more cannot be picked again. Someone
   who can view can be picked while **Can edit** is selected. To lower access
   given on a page, remove it and invite the person again.
-- For someone outside the Workspace, the field says that they will join as a
-  guest. They join after accepting the invitation link, as described above.
+- Someone outside the Workspace who is picked from the suggestions joins as a
+  guest as soon as you choose **Invite**, without an invitation link. The field
+  says so before you invite them. Their open app shows the Workspace and who
+  invited them, and they receive an email if the server sends email. A person
+  removed from the Workspace cannot be added this way.
+- An address typed in full gets an invitation link unless the person is already
+  in the Workspace. The field does not say whether it has an account.
+- Only people who can search the whole server can add someone directly. The
+  server checks this again for every invitation, along with the permission to
+  manage the page or Space.
 - Agent keys cannot use this search.
 
 ## Understand inherited access

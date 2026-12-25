@@ -28,14 +28,14 @@ export const readRemainingText = (text: string) =>
  */
 export const inviteEach = async (
   people: Invitee[],
-  invite: (email: string) => Promise<string | undefined>
+  invite: (person: Invitee) => Promise<string | undefined>
 ) => {
   const links: InviteLink[] = [];
   const failed: Invitee[] = [];
   const errors: string[] = [];
   for (const person of people) {
     try {
-      const url = await invite(person.email);
+      const url = await invite(person);
       if (url) links.push({ email: person.email, url });
     } catch (cause) {
       failed.push(person);
