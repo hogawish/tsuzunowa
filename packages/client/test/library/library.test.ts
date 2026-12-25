@@ -1,0 +1,492 @@
+import fs from 'node:fs';
+import path from 'node:path';
+
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+
+import { FileStatus, generateId, IdType } from '@colanode/core';
+
+import {
+  addFile,
+  addPage,
+  countRows,
+  type Device,
+  homeOf,
+  makeRoot,
+  mergeBody,
+  openEditor,
+  readBody,
+  startDevice,
+} from './device';
+import { libraryDatabaseMigrations } from '../../src/services/libraries/library-database';
+
+const DAY = 24 * 60 * 60 * 1000;
+
+let root: string;
+let device: Device;
+let requests: string[];
+
+beforeEach(async () => {
+  requests = [];
+  const refuse = (target: unknown) => {
+    requests.push(String((target as { url?: string })?.url ?? target));
+    throw new Error('No connection is allowed.');
+  };
+  vi.stubGlobal('fetch', async (target: unknown) => refuse(target));
+  vi.stubGlobal(
+    'WebSocket',
+    class {
+      constructor(target: unknown) {
+        refuse(target);
+      }
+    }
+  );
+  root = makeRoot();
+  device = await startDevice(root);
+});
+
+afterEach(async () => {
+  await device.stop().catch(() => {});
+  vi.unstubAllGlobals();
+  fs.rmSync(root, { recursive: true, force: true });
+  // Whatever a test did, none of it may have asked for a connection.
+  expect(requests).toEqual([]);
+});
+
+const restart = async () => {
+  await device.stop();
+  device = await startDevice(root);
+};
+
+it('keeps pages, databases and text without a server or an account', async () => {
+  const library = await device.libraries.create('Notes');
+  const id = library.workspaceId;
+  const page = await addPage(library, await homeOf(library), 'Plan');
+  const database = generateId(IdType.Database);
+  await library.nodes.createNode({
+    id: database,
+    parentId: page,
+    attributes: { type: 'database', name: 'Tasks', parentId: page, fields: {} },
+  });
+  await library.nodes.createNode({
+    id: generateId(IdType.Record),
+    parentId: database,
+    attributes: {
+      type: 'record',
+      name: 'First',
+      parentId: database,
+      databaseId: database,
+      fields: {},
+    },
+  });
+  const type = await openEditor(library, page);
+  await type('one', 'Hello');
+  expect(
+    await library.nodes.updateNode(page, (page) => ({
+      ...page,
+      name: 'Plan B',
+    }))
+  ).toBe('success');
+
+  for (const table of ['servers', 'accounts', 'workspaces'] as const)
+    expect(
+      await device.app.database.selectFrom(table).selectAll().execute()
+    ).toEqual([]);
+
+  await restart();
+  expect((await device.libraries.list()).map(({ name }) => name)).toEqual([
+    'Notes',
+  ]);
+  const reopened = await device.libraries.open(id);
+  expect(device.app.getWorkspace(reopened.userId)).toBe(reopened);
+  const names = await reopened.database
+    .selectFrom('nodes')
+    .select('attributes')
+    .orderBy('id')
+    .execute();
+  expect(names.map((row) => JSON.parse(row.attributes).name).sort()).toEqual([
+    'First',
+    'Home',
+    'Plan B',
+    'Tasks',
+  ]);
+  expect(await readBody(reopened, page)).toMatchObject({
+    blocks: { one: { content: [{ text: 'Hello' }] } },
+  });
+});
+
+it('settles every change and leaves nothing waiting', async () => {
+  const library = await device.libraries.create('Notes');
+  const page = await addPage(library, await homeOf(library), 'Plan');
+  const type = await openEditor(library, page);
+  for (let i = 0; i < 20; i++) await type(`b${i}`, `Line ${i}`);
+  await library.nodes.updateNode(page, (page) => ({ ...page, name: 'New' }));
+
+  const before = Number(await library.getRevision());
+  expect(await library.mutations.sync()).toBe(true);
+  expect(Number(await library.getRevision())).toBeGreaterThan(before);
+  for (const table of [
+    'mutations',
+    'node_updates',
+    'document_updates',
+  ] as const)
+    expect(await countRows(library, table)).toBe(0);
+  expect(await mergeBody(library, page)).toEqual(await readBody(library, page));
+
+  // A settled page can still be changed, from its state alone.
+  expect(
+    await library.nodes.updateNode(page, (page) => ({ ...page, name: 'Newer' }))
+  ).toBe('success');
+});
+
+it('loses no edit that is written while others are being settled', async () => {
+  const library = await device.libraries.create('Notes');
+  const page = await addPage(library, await homeOf(library), 'Plan');
+  const type = await openEditor(library, page);
+  let writing = true;
+  const settling = (async () => {
+    while (writing) {
+      await library.mutations.sync();
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+  })();
+  for (let i = 0; i < 150; i++) {
+    await Promise.all([
+      type(`b${i}`, `Line ${i}`),
+      library.nodes.updateNode(page, (page) => ({ ...page, name: `N${i}` })),
+    ]);
+  }
+  writing = false;
+  await settling;
+  await library.mutations.sync();
+
+  const body = await readBody(library, page);
+  expect(Object.keys(body!.blocks)).toHaveLength(150);
+  expect(await mergeBody(library, page)).toEqual(body);
+  const node = await library.database
+    .selectFrom('nodes')
+    .select('attributes')
+    .where('id', '=', page)
+    .executeTakeFirstOrThrow();
+  expect(JSON.parse(node.attributes).name).toBe('N149');
+});
+
+it('finishes after a crash what was waiting before it', async () => {
+  const library = await device.libraries.create('Notes');
+  const page = await addPage(library, await homeOf(library), 'Plan');
+  await library.mutations.sync();
+  const type = await openEditor(library, page);
+  await type('one', 'Written just before');
+  expect(await countRows(library, 'mutations')).toBeGreaterThan(0);
+  await device.crash(library);
+
+  device = await startDevice(root);
+  const reopened = await device.libraries.open(library.workspaceId);
+  expect(await countRows(reopened, 'mutations')).toBe(0);
+  expect(await mergeBody(reopened, page)).toMatchObject({
+    blocks: { one: { content: [{ text: 'Written just before' }] } },
+  });
+});
+
+it('does not let one change it cannot settle hold up the others', async () => {
+  const library = await device.libraries.create('Notes');
+  const home = await homeOf(library);
+  const broken = await addPage(library, home, 'Broken');
+  await library.database
+    .insertInto('node_updates')
+    .values({
+      id: 'zz',
+      node_id: broken,
+      data: new Uint8Array([255, 255, 255]),
+      created_at: new Date().toISOString(),
+    })
+    .execute();
+  const fine = await addPage(library, home, 'Fine');
+  expect(await library.mutations.sync()).toBe(false);
+
+  const states = await library.database
+    .selectFrom('node_states')
+    .select('id')
+    .execute();
+  expect(states.map(({ id }) => id)).toContain(fine);
+  expect(await countRows(library, 'mutations')).toBe(1);
+});
+
+it('holds an attachment as the original and never clears it as a cache', async () => {
+  const library = await device.libraries.create('Notes');
+  const page = await addPage(library, await homeOf(library), 'Plan');
+  const file = await addFile(device, library, page, 'contents');
+  const node = await library.database
+    .selectFrom('nodes')
+    .select('attributes')
+    .where('id', '=', file.id)
+    .executeTakeFirstOrThrow();
+  expect(JSON.parse(node.attributes).status).toBe(FileStatus.Ready);
+  expect(await countRows(library, 'uploads')).toBe(0);
+
+  await library.database
+    .updateTable('local_files')
+    .set({ opened_at: new Date(Date.now() - 400 * DAY).toISOString() })
+    .execute();
+  await library.files.cleanupFiles();
+  expect(fs.readFileSync(file.path, 'utf8')).toBe('contents');
+
+  const saved = path.join(root, 'saved.txt');
+  await library.files.initManualDownload(file.id, saved);
+  expect(fs.readFileSync(saved, 'utf8')).toBe('contents');
+});
+
+it('finds its attachments after the folder has moved', async () => {
+  const library = await device.libraries.create('Notes');
+  const page = await addPage(library, await homeOf(library), 'Plan');
+  const file = await addFile(device, library, page, 'contents');
+  await device.stop();
+
+  const moved = `${root}-moved`;
+  fs.renameSync(root, moved);
+  root = moved;
+  device = await startDevice(root);
+  const reopened = await device.libraries.open(library.workspaceId);
+  const found = await reopened.files.getLocalFile(file.id, true);
+  expect(found?.url).toBe(`local://${reopened.paths.file(file.id, '.txt')}`);
+});
+
+it('copies a page with its text and attachment', async () => {
+  const library = await device.libraries.create('Notes');
+  const page = await addPage(library, await homeOf(library), 'Plan');
+  const file = await addFile(device, library, page, 'contents');
+  const type = await openEditor(library, page);
+  await type('one', 'Hello');
+  await type(file.id, '', 'file');
+  await library.mutations.sync();
+
+  const copy = generateId(IdType.Page);
+  const report = await library.nodeDuplicates.duplicate(page, copy);
+  expect(report).toMatchObject({ missingFiles: [], childrenUnknown: false });
+  const texts = Object.values((await readBody(library, copy))!.blocks);
+  expect(texts).toContainEqual(
+    expect.objectContaining({ content: [{ type: 'text', text: 'Hello' }] })
+  );
+  const copied = await library.database
+    .selectFrom('nodes')
+    .select(['id', 'attributes'])
+    .where('parent_id', '=', copy)
+    .where('type', '=', 'file')
+    .executeTakeFirstOrThrow();
+  expect(JSON.parse(copied.attributes).status).toBe(FileStatus.Ready);
+  expect(fs.readFileSync(library.paths.file(copied.id, '.txt'), 'utf8')).toBe(
+    'contents'
+  );
+});
+
+it('takes everything below a page to the trash and brings it back', async () => {
+  const library = await device.libraries.create('Notes');
+  const home = await homeOf(library);
+  const parent = await addPage(library, home, 'Parent');
+  const page = await addPage(library, parent, 'Page');
+  const child = await addPage(library, page, 'Child');
+  const file = await addFile(device, library, child, 'contents');
+  const outer = await openEditor(library, parent);
+  await outer('text', 'Around it');
+  await outer(page, '', 'page');
+  const inner = await openEditor(library, child);
+  await inner('one', 'Settled');
+  await library.mutations.sync();
+  await inner('two', 'Still waiting');
+  const nodes = await library.database
+    .selectFrom('nodes')
+    .select(['id', 'attributes', 'root_id', 'created_at'])
+    .orderBy('id')
+    .execute();
+  const body = await readBody(library, child);
+
+  await library.nodes.deleteNode(page);
+  expect(await countRows(library, 'nodes')).toBe(2);
+  expect(Object.keys((await readBody(library, parent))!.blocks)).toEqual([
+    'text',
+  ]);
+  expect(await library.trash.list()).toMatchObject([
+    { id: page, name: 'Page', count: 3 },
+  ]);
+  expect(fs.existsSync(file.path)).toBe(true);
+
+  const id = library.workspaceId;
+  await restart();
+  const reopened = await device.libraries.open(id);
+  expect(await reopened.trash.restore(page)).toBe('restored');
+  expect(
+    await reopened.database
+      .selectFrom('nodes')
+      .select(['id', 'attributes', 'root_id', 'created_at'])
+      .orderBy('id')
+      .execute()
+  ).toEqual(nodes);
+  expect(await readBody(reopened, child)).toEqual(body);
+  expect(await mergeBody(reopened, child)).toEqual(body);
+  expect((await readBody(reopened, parent))!.blocks[page]).toMatchObject({
+    type: 'page',
+  });
+  expect(await reopened.files.getLocalFile(file.id, false)).toMatchObject({
+    id: file.id,
+  });
+  expect(await reopened.trash.list()).toEqual([]);
+  expect(await countRows(reopened, 'library_trash_documents')).toBe(0);
+  expect(
+    await reopened.nodes.updateNode(child, (page) => ({ ...page, name: 'C2' }))
+  ).toBe('success');
+});
+
+it('removes for good only what the trash has let go of', async () => {
+  const library = await device.libraries.create('Notes');
+  const home = await homeOf(library);
+  const old = await addPage(library, home, 'Old');
+  const oldFile = await addFile(device, library, old, 'old');
+  const kept = await addPage(library, home, 'Kept');
+  const keptFile = await addFile(device, library, kept, 'kept');
+  await library.nodes.deleteNode(old);
+  await library.nodes.deleteNode(kept);
+  await library.libraryDatabase
+    .updateTable('library_trash')
+    .set({ deleted_at: new Date(Date.now() - 31 * DAY).toISOString() })
+    .where('id', '=', old)
+    .execute();
+
+  expect(await library.trash.removeExpired()).toBe(1);
+  expect(fs.existsSync(oldFile.path)).toBe(false);
+  expect(fs.existsSync(keptFile.path)).toBe(true);
+  expect((await library.trash.list()).map(({ id }) => id)).toEqual([kept]);
+
+  expect(await library.trash.empty()).toBe(1);
+  expect(fs.existsSync(keptFile.path)).toBe(false);
+  expect(await countRows(library, 'library_trash_nodes')).toBe(0);
+});
+
+it('asks for the parent first when that was deleted too', async () => {
+  const library = await device.libraries.create('Notes');
+  const parent = await addPage(library, await homeOf(library), 'Parent');
+  const page = await addPage(library, parent, 'Page');
+  await library.nodes.deleteNode(page);
+  await library.nodes.deleteNode(parent);
+  expect(await library.trash.restore(page)).toBe('parent_missing');
+  expect(await library.trash.restore(parent)).toBe('restored');
+  expect(await library.trash.restore(page)).toBe('restored');
+  expect(await library.trash.restore(page)).toBe('not_found');
+});
+
+it('opens in one place at a time', async () => {
+  const library = await device.libraries.create('Notes');
+  const other = await startDevice(root);
+  await expect(other.libraries.open(library.workspaceId)).rejects.toMatchObject(
+    {
+      code: 'in_use',
+    }
+  );
+  await other.stop();
+  await device.libraries.close(library.workspaceId);
+  await device.libraries.open(library.workspaceId);
+});
+
+it('is out of reach of what clears an account', async () => {
+  const library = await device.libraries.create('Notes');
+  await expect(library.delete()).rejects.toThrow();
+  expect(library.paths.directory.startsWith(device.app.path.app)).toBe(false);
+  expect(fs.existsSync(library.paths.database)).toBe(true);
+});
+
+it('refuses a damaged database and goes back to a backup', async () => {
+  const library = await device.libraries.create('Notes');
+  const id = library.workspaceId;
+  const page = await addPage(library, await homeOf(library), 'Plan');
+  await restart();
+  // Opening it makes the backup of the day.
+  await device.libraries.open(id);
+  const [backup] = await device.libraries.listBackups(id);
+  await device.libraries.close(id);
+
+  const { database } = device.storage.paths(id);
+  const damaged = Buffer.alloc(fs.statSync(database).size, 7);
+  fs.writeFileSync(database, damaged);
+  await expect(device.libraries.open(id)).rejects.toMatchObject({
+    code: 'damaged',
+  });
+  expect(fs.readFileSync(database).equals(damaged)).toBe(true);
+
+  const restored = await device.libraries.restoreBackup(id, backup!.name);
+  expect(
+    await restored.database
+      .selectFrom('nodes')
+      .select('id')
+      .where('id', '=', page)
+      .executeTakeFirst()
+  ).toEqual({ id: page });
+  const aside = fs
+    .readdirSync(path.dirname(database))
+    .find((name) => /\.replaced-\d+$/.test(name));
+  expect(
+    fs.readFileSync(path.join(path.dirname(database), aside!)).equals(damaged)
+  ).toBe(true);
+});
+
+it('does not replace a missing database with an empty one', async () => {
+  const library = await device.libraries.create('Notes');
+  const id = library.workspaceId;
+  await device.libraries.close(id);
+  const { database } = device.storage.paths(id);
+  fs.rmSync(database);
+  await expect(device.libraries.open(id)).rejects.toMatchObject({
+    code: 'damaged',
+  });
+  expect(fs.existsSync(database)).toBe(false);
+});
+
+it('undoes a conversion that fails and refuses a newer database', async () => {
+  const library = await device.libraries.create('Notes');
+  const id = library.workspaceId;
+  const page = await addPage(library, await homeOf(library), 'Plan');
+  await device.libraries.close(id);
+
+  const next = '00099-next';
+  try {
+    libraryDatabaseMigrations[next] = {
+      up: async (db) => {
+        await db.deleteFrom('nodes').execute();
+        throw new Error('It went wrong halfway.');
+      },
+    };
+    await expect(device.libraries.open(id)).rejects.toMatchObject({
+      code: 'upgrade_failed',
+    });
+
+    libraryDatabaseMigrations[next] = {
+      up: async (db) => {
+        await db.schema.createTable('later').addColumn('id', 'text').execute();
+      },
+    };
+    const upgraded = await device.libraries.open(id);
+    expect(
+      await upgraded.database.selectFrom('nodes').select('id').execute()
+    ).toContainEqual({ id: page });
+    await device.libraries.close(id);
+  } finally {
+    delete libraryDatabaseMigrations[next];
+  }
+  await expect(device.libraries.open(id)).rejects.toMatchObject({
+    code: 'too_new',
+  });
+});
+
+it('asks for an export only when there is something new', async () => {
+  const library = await device.libraries.create('Notes');
+  const id = library.workspaceId;
+  await library.mutations.sync();
+  const later = Date.now() + 8 * DAY;
+  expect(await device.libraries.needsExport(id)).toBe(false);
+  expect(await device.libraries.needsExport(id, later)).toBe(true);
+
+  const manifest = (await device.storage.readManifest(id))!;
+  await device.storage.writeManifest({
+    ...manifest,
+    exportedAt: new Date().toISOString(),
+    exportedRevision: await library.getRevision(),
+  });
+  expect(await device.libraries.needsExport(id, later)).toBe(false);
+});

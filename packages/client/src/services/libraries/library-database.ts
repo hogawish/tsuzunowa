@@ -1,0 +1,228 @@
+import { Kysely, Migration, Migrator, sql } from 'kysely';
+
+import {
+  WorkspaceDatabaseSchema,
+  workspaceDatabaseMigrations,
+} from '@colanode/client/databases/workspace';
+import { LibraryError } from '@colanode/client/services/libraries/library-types';
+
+interface LibraryTrashTable {
+  /** The node that was deleted. What it held is in library_trash_nodes. */
+  id: string;
+  name: string | null;
+  type: string;
+  parent_id: string | null;
+  /** The block that showed the node in the body of its parent. */
+  parent_block: string | null;
+  deleted_at: string;
+}
+
+interface LibraryTrashNodeTable {
+  id: string;
+  trash_id: string;
+  depth: number;
+  root_id: string;
+  attributes: string;
+  local_revision: string;
+  server_revision: string;
+  created_at: string;
+  created_by: string;
+  updated_at: string | null;
+  updated_by: string | null;
+  has_document: number | null;
+  state: Uint8Array | null;
+  state_revision: string | null;
+}
+
+interface LibraryTrashDocumentTable {
+  id: string;
+  content: string;
+  local_revision: string;
+  server_revision: string;
+  created_at: string;
+  created_by: string;
+  updated_at: string | null;
+  updated_by: string | null;
+  last_opened_at: string | null;
+  state: Uint8Array | null;
+  state_revision: string | null;
+}
+
+export interface LibraryDatabaseSchema extends WorkspaceDatabaseSchema {
+  library_trash: LibraryTrashTable;
+  library_trash_nodes: LibraryTrashNodeTable;
+  library_trash_documents: LibraryTrashDocumentTable;
+}
+
+const createTrash: Migration = {
+  up: async (db) => {
+    await sql`
+      create table library_trash (
+        id text primary key not null,
+        name text,
+        type text not null,
+        parent_id text,
+        parent_block text,
+        deleted_at text not null
+      )
+    `.execute(db);
+    await sql`
+      create table library_trash_nodes (
+        id text primary key not null,
+        trash_id text not null references library_trash (id),
+        depth integer not null,
+        root_id text not null,
+        attributes text not null,
+        local_revision integer not null,
+        server_revision integer not null,
+        created_at text not null,
+        created_by text not null,
+        updated_at text,
+        updated_by text,
+        has_document integer,
+        state blob,
+        state_revision integer
+      )
+    `.execute(db);
+    await sql`
+      create index library_trash_nodes_trash_id_index
+        on library_trash_nodes (trash_id)
+    `.execute(db);
+    await sql`
+      create table library_trash_documents (
+        id text primary key not null,
+        content text not null,
+        local_revision integer not null,
+        server_revision integer not null,
+        created_at text not null,
+        created_by text not null,
+        updated_at text,
+        updated_by text,
+        last_opened_at text,
+        state blob,
+        state_revision integer
+      )
+    `.execute(db);
+  },
+};
+
+export const libraryDatabaseMigrations: Record<string, Migration> = {
+  '00001-create-trash': createTrash,
+};
+
+type AnyDatabase = Kysely<LibraryDatabaseSchema>;
+type Migrations = Record<string, Migration>;
+
+/**
+ * The workspace tables are the ones every client uses. What only a library
+ * has is numbered apart from them, so neither list waits for the other.
+ */
+const steps = (workspace: Migrations, library: Migrations) => [
+  { table: 'kysely_migration', migrations: workspace },
+  { table: 'library_migration', migrations: library },
+];
+
+const appliedMigrations = async (db: AnyDatabase, table: string) => {
+  const exists = await sql`
+    select 1 from sqlite_master where type = 'table' and name = ${table}
+  `.execute(db);
+  if (exists.rows.length === 0) return [];
+  const { rows } = await sql<{ name: string }>`
+    select name from ${sql.table(table)}
+  `.execute(db);
+  return rows.map(({ name }) => name);
+};
+
+/** Says whether the database is new, current, behind this app or ahead of it. */
+export const readLibraryVersion = async (
+  db: AnyDatabase,
+  workspace: Migrations = workspaceDatabaseMigrations,
+  library: Migrations = libraryDatabaseMigrations
+): Promise<'empty' | 'current' | 'behind' | 'ahead'> => {
+  let applied = 0;
+  let known = 0;
+  for (const { table, migrations } of steps(workspace, library)) {
+    const names = await appliedMigrations(db, table);
+    if (names.some((name) => !(name in migrations))) return 'ahead';
+    applied += names.length;
+    known += Object.keys(migrations).length;
+  }
+  if (applied === 0) return 'empty';
+  return applied === known ? 'current' : 'behind';
+};
+
+export const migrateLibrary = async (
+  db: AnyDatabase,
+  workspace: Migrations = workspaceDatabaseMigrations,
+  library: Migrations = libraryDatabaseMigrations
+): Promise<void> => {
+  for (const { table, migrations } of steps(workspace, library)) {
+    const { error } = await new Migrator({
+      db,
+      provider: { getMigrations: () => Promise.resolve(migrations) },
+      migrationTableName: table,
+      migrationLockTableName: `${table}_lock`,
+    }).migrateToLatest();
+    if (error) throw error;
+  }
+};
+
+/** Throws unless SQLite finds the whole file sound. */
+export const checkLibraryDatabase = async (
+  db: AnyDatabase,
+  full = false
+): Promise<void> => {
+  const { rows } = await (
+    full ? sql`pragma integrity_check(1)` : sql`pragma quick_check(1)`
+  ).execute(db);
+  const found = Object.values((rows[0] ?? {}) as Record<string, unknown>)[0];
+  if (found !== 'ok') {
+    throw new LibraryError(
+      'damaged',
+      'The database of this library is damaged.'
+    );
+  }
+};
+
+/**
+ * Keeps the database to this process and makes each change reach the disk
+ * before it counts as saved. SQLite gives the lock back when the process
+ * ends, however it ends.
+ */
+export const claimLibraryDatabase = async (db: AnyDatabase): Promise<void> => {
+  await sql`pragma synchronous = full`.execute(db);
+  await sql`pragma locking_mode = exclusive`.execute(db);
+  await db.connection().execute(async (connection) => {
+    await sql`begin immediate`.execute(connection);
+    await sql`commit`.execute(connection);
+  });
+};
+
+/** Names what SQLite reports in its own words, from whichever driver. */
+export const asLibraryError = (error: unknown): unknown => {
+  if (error instanceof LibraryError) return error;
+  const text = String(error);
+  if (/database is locked|busy/i.test(text)) {
+    return new LibraryError(
+      'in_use',
+      'This library is open in another window of the app.',
+      { cause: error }
+    );
+  }
+  if (/malformed|not a database|corrupt/i.test(text)) {
+    return new LibraryError(
+      'damaged',
+      'The database of this library is damaged.',
+      { cause: error }
+    );
+  }
+  return error;
+};
+
+/** Writes a consistent copy of the open database to a file that is not there. */
+export const snapshotLibraryDatabase = async (
+  db: AnyDatabase,
+  path: string
+): Promise<void> => {
+  await sql`vacuum into ${path}`.execute(db);
+};
