@@ -65,10 +65,13 @@ export const mapUser = (row: SelectUser): User => {
 
 export const mapNode = (row: SelectNode): LocalNode => {
   const attributes = JSON.parse(row.attributes) as NodeAttributes;
+  // The columns come last: attributes must not stand in for the identity or
+  // the creator of the node.
   return {
+    parentId: row.parent_id,
+    ...attributes,
     id: row.id,
     rootId: row.root_id,
-    parentId: row.parent_id,
     createdAt: row.created_at,
     createdBy: row.created_by,
     updatedAt: row.updated_at,
@@ -76,7 +79,6 @@ export const mapNode = (row: SelectNode): LocalNode => {
     localRevision: row.local_revision,
     serverRevision: row.server_revision,
     hasDocument: row.has_document == null ? undefined : row.has_document === 1,
-    ...attributes,
   };
 };
 

@@ -1,6 +1,13 @@
 import { generateKeyBetween } from 'fractional-indexing-jittered';
 
-import { Node, NodeAttributes, NodeRole } from '@colanode/core';
+import { Node, NodeAttributes, NodeRole, NodeType } from '@colanode/core';
+
+/**
+ * Only a space or a chat says who may open it. Everything inside one follows
+ * it, so the same key on any other node grants nothing.
+ */
+export const nodeTypeHasCollaborators = (type: NodeType): boolean =>
+  type === 'space' || type === 'chat';
 
 export const extractNodeCollaborators = (
   attributes: NodeAttributes | NodeAttributes[]
@@ -9,7 +16,11 @@ export const extractNodeCollaborators = (
   const collaborators: Record<string, NodeRole> = {};
 
   for (const item of items) {
-    if ('collaborators' in item && item.collaborators) {
+    if (
+      nodeTypeHasCollaborators(item.type) &&
+      'collaborators' in item &&
+      item.collaborators
+    ) {
       for (const [collaboratorId, role] of Object.entries(item.collaborators)) {
         collaborators[collaboratorId] = role as NodeRole;
       }

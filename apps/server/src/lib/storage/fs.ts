@@ -1,7 +1,7 @@
 import { createReadStream, createWriteStream, promises as fs } from 'fs';
+import { dirname } from 'path';
 import { Readable } from 'stream';
 
-import { FileStore } from '@tus/file-store';
 import { DataStore } from '@tus/server';
 
 import { redis } from '@colanode/server/data/redis';
@@ -9,6 +9,8 @@ import type {
   FileStorageProviderConfig,
   TusConfig,
 } from '@colanode/server/lib/config/storage';
+import { resolveStoragePath } from '@colanode/server/lib/storage/paths';
+import { ContainedFileStore } from '@colanode/server/lib/storage/tus/contained-file-store';
 import { RedisKvStore } from '@colanode/server/lib/storage/tus/redis-kv';
 
 import type { Storage } from './core';
@@ -19,7 +21,7 @@ export class FileSystemStorage implements Storage {
 
   constructor(config: FileStorageProviderConfig, tusConfig: TusConfig) {
     this.directory = config.directory;
-    this.store = new FileStore({
+    this.store = new ContainedFileStore({
       directory: this.directory,
       configstore:
         tusConfig.cache.type === 'redis'
@@ -32,10 +34,21 @@ export class FileSystemStorage implements Storage {
     return this.store;
   }
 
+  // Nothing is stored outside the directory, so such a path is reported the
+  // same way as a file that is not there.
+  private resolve(path: string): string {
+    const fullPath = resolveStoragePath(this.directory, path);
+    if (!fullPath)
+      throw Object.assign(new Error('The stored file does not exist.'), {
+        code: 'ENOENT',
+      });
+    return fullPath;
+  }
+
   async download(
     path: string
   ): Promise<{ stream: Readable; contentType?: string }> {
-    const fullPath = `${this.directory}/${path}`;
+    const fullPath = this.resolve(path);
     const stream = createReadStream(fullPath);
 
     return {
@@ -45,7 +58,7 @@ export class FileSystemStorage implements Storage {
   }
 
   async delete(path: string): Promise<void> {
-    const fullPath = `${this.directory}/${path}`;
+    const fullPath = this.resolve(path);
     await fs.unlink(fullPath);
   }
 
@@ -55,9 +68,8 @@ export class FileSystemStorage implements Storage {
     _contentType: string,
     _contentLength?: bigint
   ): Promise<void> {
-    const fullPath = `${this.directory}/${path}`;
-    const dirPath = fullPath.substring(0, fullPath.lastIndexOf('/'));
-    await fs.mkdir(dirPath, { recursive: true });
+    const fullPath = this.resolve(path);
+    await fs.mkdir(dirname(fullPath), { recursive: true });
 
     if (data instanceof Buffer) {
       await fs.writeFile(fullPath, data);

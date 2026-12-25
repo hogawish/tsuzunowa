@@ -4,6 +4,9 @@ import { z } from 'zod/v4';
 import { ApiErrorCode } from '@colanode/core';
 import { storage } from '@colanode/server/lib/storage';
 
+// The form generateId gives an avatar.
+const avatarIdPattern = /^[0-9a-z]+av$/;
+
 export const avatarDownloadRoute: FastifyPluginCallbackZod = (
   instance,
   _,
@@ -18,8 +21,15 @@ export const avatarDownloadRoute: FastifyPluginCallbackZod = (
       }),
     },
     handler: async (request, reply) => {
+      const { avatarId } = request.params;
+      if (!avatarIdPattern.test(avatarId)) {
+        return reply.code(404).send({
+          code: ApiErrorCode.AvatarDownloadFailed,
+          message: 'Avatar not found.',
+        });
+      }
+
       try {
-        const avatarId = request.params.avatarId;
         const { stream } = await storage.download(`avatars/${avatarId}.jpeg`);
 
         reply.header('Content-Type', 'image/jpeg');
