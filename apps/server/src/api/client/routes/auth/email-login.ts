@@ -14,7 +14,10 @@ import {
   verifyPassword,
 } from '@colanode/server/lib/accounts';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
-import { isAuthEmailRateLimited } from '@colanode/server/lib/rate-limits';
+import {
+  isLoginRateLimited,
+  rememberLoginIp,
+} from '@colanode/server/lib/rate-limits';
 
 export const emailLoginRoute: FastifyPluginCallbackZod = (
   instance,
@@ -37,7 +40,10 @@ export const emailLoginRoute: FastifyPluginCallbackZod = (
       const input = request.body;
       const email = input.email.toLowerCase();
 
-      const isEmailRateLimited = await isAuthEmailRateLimited(email);
+      const isEmailRateLimited = await isLoginRateLimited(
+        email,
+        request.client.ip
+      );
       if (isEmailRateLimited) {
         return reply.code(429).send({
           code: ApiErrorCode.TooManyRequests,
@@ -98,6 +104,7 @@ export const emailLoginRoute: FastifyPluginCallbackZod = (
           message: 'Invalid email or password.',
         });
       }
+      await rememberLoginIp(email, request.client.ip);
       return output;
     },
   });

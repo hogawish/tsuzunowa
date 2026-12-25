@@ -27,6 +27,11 @@ import {
   generateOtpCode,
   saveOtp,
 } from '@colanode/server/lib/otps';
+import {
+  clearAccountCodeAttempts,
+  isAccountCodeRateLimited,
+  isCodeRateLimited,
+} from '@colanode/server/lib/rate-limits';
 import { generateToken } from '@colanode/server/lib/tokens';
 import { createDefaultWorkspace } from '@colanode/server/lib/workspaces';
 import { emailService } from '@colanode/server/services/email-service';
@@ -239,15 +244,17 @@ export const buildLoginVerifyOutput = async (
   const expiresAt = new Date(
     Date.now() + ms(`${config.account.otpTimeout} seconds`)
   ).toISOString();
-  const otpCode = generateOtpCode();
+  const output: LoginVerifyOutput = { type: 'verify', id, expiresAt };
+
+  // A code exists only when it can be delivered to the account's address.
+  if (!config.email.enabled) return output;
 
   const otp: Otp<AccountVerifyOtpAttributes> = {
     id,
     expiresAt,
-    otp: otpCode,
+    otp: generateOtpCode(),
     attributes: {
       accountId: account.id,
-      attempts: 0,
     },
   };
 
@@ -257,11 +264,7 @@ export const buildLoginVerifyOutput = async (
     otpId: id,
   });
 
-  return {
-    type: 'verify',
-    id,
-    expiresAt,
-  };
+  return output;
 };
 
 export const verifyOtpCode = async (
@@ -273,20 +276,20 @@ export const verifyOtpCode = async (
     return null;
   }
 
-  if (otp.otp !== otpCode) {
-    if (otp.attributes.attempts >= 3) {
-      await deleteOtp(id);
-      return null;
-    }
-
-    otp.attributes.attempts++;
-
-    await saveOtp(id, otp);
+  // Every attempt is counted before the code is compared, so attempts sent
+  // together cannot share one count.
+  const { accountId } = otp.attributes;
+  if (await isCodeRateLimited(id)) {
+    await deleteOtp(id);
     return null;
   }
+  if (await isAccountCodeRateLimited(accountId)) return null;
+  if (otp.otp !== otpCode) return null;
 
-  await deleteOtp(id);
-  return otp.attributes.accountId;
+  // Only the request that removes the code may use it.
+  if (!(await deleteOtp(id))) return null;
+  await clearAccountCodeAttempts(accountId);
+  return accountId;
 };
 
 export const sendEmailVerifyEmail = async (otpId: string): Promise<void> => {

@@ -19,7 +19,7 @@ import {
 } from '@colanode/server/lib/accounts';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 import { eventBus } from '@colanode/server/lib/event-bus';
-import { isAuthEmailRateLimited } from '@colanode/server/lib/rate-limits';
+import { isRegisterRateLimited } from '@colanode/server/lib/rate-limits';
 
 export const emailRegisterRoute: FastifyPluginCallbackZod = (
   instance,
@@ -41,7 +41,7 @@ export const emailRegisterRoute: FastifyPluginCallbackZod = (
       const input = request.body;
       const email = input.email.toLowerCase();
 
-      const isEmailRateLimited = await isAuthEmailRateLimited(email);
+      const isEmailRateLimited = await isRegisterRateLimited(email);
       if (isEmailRateLimited) {
         return reply.code(429).send({
           code: ApiErrorCode.TooManyRequests,

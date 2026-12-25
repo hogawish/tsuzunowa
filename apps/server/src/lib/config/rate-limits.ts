@@ -4,6 +4,8 @@ const DEFAULT_AUTH_IP_LIMIT = 100;
 const DEFAULT_AUTH_IP_WINDOW = 600; // in seconds
 const DEFAULT_AUTH_EMAIL_LIMIT = 10;
 const DEFAULT_AUTH_EMAIL_WINDOW = 600; // in seconds
+const DEFAULT_AUTH_CODE_LIMIT = 20;
+const DEFAULT_AUTH_CODE_WINDOW = 3600; // in seconds
 const DEFAULT_DEVICE_API_LIMIT = 100;
 const DEFAULT_DEVICE_API_WINDOW = 60; // in seconds
 const DEFAULT_DEVICE_SOCKET_LIMIT = 20;
@@ -23,6 +25,10 @@ export const rateLimitsConfigSchema = z
     authEmail: rateLimitSchema(
       DEFAULT_AUTH_EMAIL_LIMIT,
       DEFAULT_AUTH_EMAIL_WINDOW
+    ),
+    authCode: rateLimitSchema(
+      DEFAULT_AUTH_CODE_LIMIT,
+      DEFAULT_AUTH_CODE_WINDOW
     ),
     deviceApi: rateLimitSchema(
       DEFAULT_DEVICE_API_LIMIT,

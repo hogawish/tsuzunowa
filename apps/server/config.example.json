@@ -37,6 +37,7 @@
   "rateLimits": {
     "authIp": { "limit": 100, "window": 600 },
     "authEmail": { "limit": 10, "window": 600 },
+    "authCode": { "limit": 20, "window": 3600 },
     "deviceApi": { "limit": 100, "window": 60 },
     "deviceSocket": { "limit": 20, "window": 60 }
   },
