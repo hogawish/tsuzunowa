@@ -64,6 +64,7 @@ export const emailPasswordResetInitRoute: FastifyPluginCallbackZod = (
 
       if (
         !account ||
+        account.status === AccountStatus.Suspended ||
         ((await readAccountVerificationMode()) === 'manual' &&
           account.status === AccountStatus.Pending)
       ) {

@@ -14,6 +14,8 @@ export enum ApiErrorCode {
   AccountOtpInvalid = 'account_otp_invalid',
   AccountOtpTooManyAttempts = 'account_otp_too_many_attempts',
   AccountPendingVerification = 'account_pending_verification',
+  AccountSuspended = 'account_suspended',
+  AccountOnlyOwner = 'account_only_owner',
   EmailOrPasswordIncorrect = 'email_or_password_incorrect',
   CurrentPasswordIncorrect = 'current_password_incorrect',
   PasswordNotSet = 'password_not_set',

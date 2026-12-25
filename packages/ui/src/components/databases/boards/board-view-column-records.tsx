@@ -20,6 +20,7 @@ import {
 } from '@colanode/ui/hooks/use-ordered-records-query';
 import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
+import { useViewRecordsQuery } from '@colanode/ui/hooks/use-view-records-query';
 
 export const BoardViewColumnRecords = () => {
   const view = useDatabaseView();
@@ -63,6 +64,9 @@ const PagedBoardColumn = ({
   // Keep the current page budget when a first drag creates a saved order.
   const loadMore = () =>
     setShown((count) => Math.max(count, shown + rowsPerPage));
+  // A column nobody has arranged follows the order of the whole view.
+  if (!order?.length && view.manualSort)
+    return <ViewOrderBoardColumn filters={filters} />;
   return order?.length && !view.keyword ? (
     <OrderedBoardColumn
       filters={filters}
@@ -116,6 +120,11 @@ const OrderedBoardColumn = ({
     shown,
     loadMore
   );
+  return <BoardColumnCards filters={filters} query={query} />;
+};
+
+const ViewOrderBoardColumn = ({ filters }: Pick<BoardPageProps, 'filters'>) => {
+  const query = useViewRecordsQuery(filters);
   return <BoardColumnCards filters={filters} query={query} />;
 };
 

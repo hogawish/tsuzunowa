@@ -518,6 +518,107 @@ it('points out what deserves a second look', async () => {
   });
 });
 
+it('does not count suspended people among those who can open something', async () => {
+  const f = await setup();
+  await share(f, f.guest.userId);
+  await f.manage({
+    action: 'grant.set',
+    groupId: await f.group('Readers', f.admin.userId),
+    targetId: f.space,
+    role: 'viewer',
+  });
+  const operator = await createAccount({ name: 'Operator' });
+  const other = await createAccount({ name: 'Other operator' });
+  config.administration.operatorAccountIds = [operator.id, other.id];
+  const headers = await signIn(operator.id);
+  const set = async (action: 'suspend' | 'resume') => {
+    for (const id of [f.guest.account.id, f.admin.account.id, other.id])
+      await request(
+        headers,
+        'POST',
+        `/client/v1/accounts/server-administration/accounts/${id}/${action}`,
+        {}
+      );
+  };
+  const look = async () => {
+    const [people, space, page, guest, attention, whole] = await Promise.all([
+      read<{ people: AccessPerson[] }>(
+        f.owner.headers,
+        `${f.base}/access/people`
+      ),
+      read<AccessItemReport>(
+        f.owner.headers,
+        `${f.base}/access/items/${f.space}`
+      ),
+      read<AccessItemReport>(
+        f.owner.headers,
+        `${f.base}/access/items/${f.page}`
+      ),
+      read<AccessPersonReport>(
+        f.owner.headers,
+        `${f.base}/access/people/${f.guest.userId}`
+      ),
+      read<AccessAttention>(f.owner.headers, `${f.base}/access/attention`),
+      read<AccessAttention>(headers, `${server}/attention`),
+    ]);
+    const names = (report: AccessItemReport) =>
+      report.people.map(({ person }) => person.name);
+    return {
+      suspended: people.people
+        .filter((person) => person.suspended)
+        .map((person) => person.name),
+      active: people.people
+        .filter((person) => person.canEnter)
+        .map((person) => person.name),
+      space: names(space),
+      page: names(page),
+      guest: guest.items.length,
+      guests: attention.guests.length,
+      admins: attention.admins.map((admin) => admin.name),
+      shares: attention.openShares.length,
+      operators: whole.admins.map((admin) => admin.name),
+    };
+  };
+  const everyone = {
+    suspended: [],
+    active: ['The admin', 'The collaborator', 'The guest', 'The owner'],
+    space: ['The admin', 'The owner'],
+    page: ['The admin', 'The guest', 'The owner'],
+    guest: 1,
+    guests: 1,
+    admins: ['The admin', 'The owner'],
+    shares: 1,
+    operators: ['Operator', 'Other operator'],
+  };
+  expect(await look()).toEqual(everyone);
+
+  await set('suspend');
+  expect(await look()).toEqual({
+    suspended: ['The admin', 'The guest'],
+    active: ['The collaborator', 'The owner'],
+    space: ['The owner'],
+    page: ['The owner'],
+    guest: 0,
+    guests: 0,
+    admins: ['The owner'],
+    shares: 0,
+    operators: ['Operator'],
+  });
+  const history = await read<AccessHistoryPage>(
+    headers,
+    `${server}/history?kind=account_status&subject=${f.guest.account.id}`
+  );
+  expect(history.entries[0]).toMatchObject({
+    actor: { name: 'Operator' },
+    subject: { name: 'The guest' },
+    before: { status: 'active' },
+    after: { status: 'suspended' },
+  });
+
+  await set('resume');
+  expect(await look()).toEqual(everyone);
+});
+
 it('exports CSV that a spreadsheet will not run', async () => {
   const f = await setup();
   await database

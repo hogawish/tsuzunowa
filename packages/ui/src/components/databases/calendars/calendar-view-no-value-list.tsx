@@ -3,8 +3,7 @@ import { InView } from 'react-intersection-observer';
 import { DatabaseViewFilterAttributes, FieldAttributes } from '@colanode/core';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { DatabaseRecordLink } from '@colanode/ui/components/databases/database-record-link';
-import { useDatabaseView } from '@colanode/ui/contexts/database-view';
-import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
+import { useViewRecordsQuery } from '@colanode/ui/hooks/use-view-records-query';
 
 interface CalendarViewNoValueListProps {
   filters: DatabaseViewFilterAttributes[];
@@ -15,10 +14,8 @@ export const CalendarViewNoValueList = ({
   filters,
   field,
 }: CalendarViewNoValueListProps) => {
-  const view = useDatabaseView();
-
   const { data, fetchNextPage, hasNextPage, isFetchingNextPage } =
-    useRecordsQuery(filters, view.sorts);
+    useViewRecordsQuery(filters);
 
   const records = data;
 

@@ -1,6 +1,6 @@
 import { sql } from 'kysely';
 
-import type { AccessAttention } from '@colanode/core';
+import { type AccessAttention, AccountStatus } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
 
@@ -142,7 +142,7 @@ export const readWorkspaceAttention = async (
     openShares: await mapWithLimit(
       [
         ...shares
-          // Someone who was removed keeps the row but cannot come in.
+          // Someone who was removed or suspended keeps the row but cannot come in.
           .filter((share) => names.has(share.viewer_id))
           .map((share) => ({
             pageId: share.page_id,
@@ -184,6 +184,7 @@ export const readServerAttention = async (
           .selectFrom('accounts')
           .select(['id', 'name', 'email', lastActive.as('last_active_at')])
           .where('id', 'in', operators)
+          .where('status', '!=', AccountStatus.Suspended)
           .orderBy('name')
           .execute()
       : [],

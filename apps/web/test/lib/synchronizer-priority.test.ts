@@ -54,7 +54,7 @@ const build = () => {
 it('releases other roots after one minute on a server that never reports completion', () => {
   const noop = () => {};
   const service = new SyncService({
-    users: { syncServerUser: noop },
+    users: { syncServerUser: noop, lacksContactDetails: async () => false },
     collaborations: { syncServerCollaboration: noop },
     nodes: {
       syncServerNodeUpdate: noop,
@@ -173,7 +173,7 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
   ]);
   const noop = async () => {};
   Object.assign(workspace, {
-    users: { syncServerUser: noop },
+    users: { syncServerUser: noop, lacksContactDetails: async () => false },
     collaborations: {
       syncServerCollaboration: noop,
       getActiveCollaborations: () =>

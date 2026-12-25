@@ -60,6 +60,7 @@ import { indexRecordDatabaseMismatches } from './00057-index-record-database-mis
 import { createNotionPageTransfers } from './00058-create-notion-page-transfers';
 import { pageShareFolderScope } from './00059-page-share-folder-scope';
 import { createAccessHistory } from './00060-create-access-history';
+import { createAccountSuspensions } from './00062-create-account-suspensions';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -127,4 +128,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00058_create_notion_page_transfers': createNotionPageTransfers,
   '00059_page_share_folder_scope': pageShareFolderScope,
   '00060_create_access_history': createAccessHistory,
+  '00062_create_account_suspensions': createAccountSuspensions,
 };

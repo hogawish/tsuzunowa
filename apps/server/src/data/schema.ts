@@ -568,6 +568,16 @@ export interface DatabaseSchema {
     approved_by: string;
     approved_at: Date;
   };
+  account_suspensions: {
+    sequence: GeneratedAlways<string>;
+    account_id: string;
+    previous_status: number;
+    /** Null when the suspension was applied from the server's command line. */
+    suspended_by: string | null;
+    suspended_at: Date;
+    resumed_by: string | null;
+    resumed_at: Date | null;
+  };
   agent_keys: {
     id: string;
     account_id: string;

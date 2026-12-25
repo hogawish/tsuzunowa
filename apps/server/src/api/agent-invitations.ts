@@ -1,6 +1,14 @@
 import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
-import { AccountStatus, generateId, IdType, UserStatus } from '@colanode/core';
+import {
+  AccountStatus,
+  canSeeEmailAddresses,
+  generateId,
+  hideContactDetails,
+  IdType,
+  UserStatus,
+  type WorkspaceRole,
+} from '@colanode/core';
 import {
   withManagementKey,
   canManageMembershipSpace,
@@ -10,6 +18,10 @@ import { agentId, recordAgentEvent } from '@colanode/server/lib/agent-keys';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { getOrCreateInvitationAccount } from '@colanode/server/lib/workspace-invitations';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import {
+  clearMemberAccessAsManager,
+  publishClearedAccess,
+} from '@colanode/server/lib/member-access';
 import { jobService } from '@colanode/server/services/job-service';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
 
@@ -35,8 +47,8 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
       const result = await withManagementKey(
         request.headers.authorization,
         request.params.workspaceId,
-        async (tx) =>
-          tx
+        async (tx, manager) => {
+          const users = await tx
             .selectFrom('users')
             .innerJoin('accounts', 'accounts.id', 'users.account_id')
             .select([
@@ -49,7 +61,15 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             ])
             .where('users.workspace_id', '=', request.params.workspaceId)
             .orderBy('users.id')
-            .execute(),
+            .execute();
+          // The delegation can be held by a guest.
+          const self = users.find(({ id }) => id === manager.membershipUserId);
+          return canSeeEmailAddresses(self?.role as WorkspaceRole | undefined)
+            ? users
+            : users.map((user) =>
+                user === self ? user : hideContactDetails(user)
+              );
+        },
         'membership'
       );
       return result ?? reply.code(403).send(denied);
@@ -136,7 +156,12 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             existing.status === UserStatus.Active &&
             existing.role !== 'none'
           )
-            return { member: existing, created: false, changed: false };
+            return {
+              member: existing,
+              created: false,
+              changed: false,
+              cleared: [],
+            };
           if (
             existing &&
             !(await canReactivateMembership(
@@ -147,6 +172,13 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             ))
           )
             return null;
+          const cleared = existing
+            ? await clearMemberAccessAsManager(
+                tx,
+                { workspaceId, userId: existing.id },
+                manager.account_id
+              )
+            : [];
           const saved = existing
             ? await tx
                 .updateTable('users')
@@ -184,12 +216,13 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             manager.account_id,
             existing ? 'invite.restore' : 'invite.create'
           );
-          return { member: saved, created: !existing, changed: true };
+          return { member: saved, created: !existing, changed: true, cleared };
         },
         'membership'
       );
       if (!result) return reply.code(403).send(denied);
       const user = result.member;
+      publishClearedAccess(result.cleared);
       if (result.changed) {
         const event = {
           userId: user.id,

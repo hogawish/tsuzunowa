@@ -68,8 +68,10 @@ export type AccessPerson = {
   name: string;
   email: string;
   role: WorkspaceRole;
-  /** False when they have been removed or have not joined yet. */
+  /** False when they have been removed, are suspended or have not joined yet. */
   canEnter: boolean;
+  /** The account is suspended on the whole server. */
+  suspended: boolean;
   /** Latest sign-in or sync of a device that is still signed in. */
   lastActiveAt: string | null;
 };

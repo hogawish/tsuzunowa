@@ -330,7 +330,7 @@ const helpers = [
     LANGUAGE sql IMMUTABLE AS $$
       SELECT jsonb_build_object('status', CASE status
         WHEN 0 THEN 'invited' WHEN 1 THEN 'active' WHEN 2 THEN 'unverified'
-        ELSE status::text END)
+        WHEN 3 THEN 'suspended' ELSE status::text END)
     $$`,
   // The access of a key by workspace, and under 'server' what is not tied to
   // one. NULL when the key is revoked.

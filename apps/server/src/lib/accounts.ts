@@ -3,6 +3,7 @@ import type { Transaction } from 'kysely';
 import ms from 'ms';
 
 import {
+  ApiErrorCode,
   IdType,
   AccountStatus,
   UserStatus,
@@ -43,6 +44,12 @@ import {
   AccountVerifyOtpAttributes,
   AccountPasswordResetOtpAttributes,
 } from '@colanode/server/types/otps';
+
+/** Only for someone who has already proven that the account is theirs. */
+export const accountSuspendedError = {
+  code: ApiErrorCode.AccountSuspended,
+  message: 'This account is suspended. Contact your administrator.',
+};
 
 export const generatePasswordHash = async (
   password: string
@@ -103,6 +110,7 @@ export async function buildLoginSuccessOutput(
   client: ClientContext,
   expectedPassword?: string
 ): Promise<LoginSuccessOutput | null> {
+  if (account.status === AccountStatus.Suspended) return null;
   const manual = (await readAccountVerificationMode()) === 'manual';
   if (manual && account.status !== AccountStatus.Active) return null;
   const users = await database
@@ -190,19 +198,22 @@ export async function buildLoginSuccessOutput(
       .returning('id')
       .executeTakeFirst();
 
-  // Device issuance using a verified password must serialize with changes.
+  // Device issuance must serialize with suspension and, when a password was
+  // verified, with password changes.
   const device = await database.transaction().execute(async (trx) => {
     const currentManual = (await readAccountVerificationMode(trx)) === 'manual';
-    if (expectedPassword === undefined && !currentManual)
-      return insertDevice(trx);
+    const checkStatus = expectedPassword !== undefined || currentManual;
     const match = await trx
       .selectFrom('accounts')
       .select('id')
       .where('id', '=', account.id)
-      .where(
-        'status',
-        '=',
-        currentManual ? AccountStatus.Active : account.status
+      .where('status', '!=', AccountStatus.Suspended)
+      .$if(checkStatus, (q) =>
+        q.where(
+          'status',
+          '=',
+          currentManual ? AccountStatus.Active : account.status
+        )
       )
       .$if(expectedPassword !== undefined, (q) =>
         q.where('password', '=', expectedPassword!)

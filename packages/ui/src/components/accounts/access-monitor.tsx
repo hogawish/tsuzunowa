@@ -274,7 +274,9 @@ const People = ({ scope }: { scope: Scope }) => {
               </>
             ) : (
               <p className={muted}>
-                This person is not an active member of the workspace.
+                {report.person.suspended
+                  ? 'This account is suspended. The person cannot open anything until it is resumed.'
+                  : 'This person is not an active member of the workspace.'}
               </p>
             )}
           </>
@@ -312,7 +314,11 @@ const People = ({ scope }: { scope: Scope }) => {
                     {person.email}
                   </p>
                 </>,
-                person.canEnter ? person.role : 'not active',
+                person.suspended
+                  ? `${person.role} (suspended)`
+                  : person.canEnter
+                    ? person.role
+                    : 'not active',
                 date(person.lastActiveAt, 'Unknown'),
                 <Button
                   size="sm"

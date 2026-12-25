@@ -16,6 +16,7 @@ import {
   expireAccessHistory,
   recordServerOperators,
 } from '@colanode/server/lib/access-monitor/retention';
+import { suspendAccount } from '@colanode/server/lib/account-suspension';
 import { runAsActor } from '@colanode/server/lib/change-actor';
 import { config } from '@colanode/server/lib/config';
 import { createNode } from '@colanode/server/lib/nodes';
@@ -271,6 +272,142 @@ it('records approval of an account', async () => {
   } finally {
     config.account.verificationType = verification;
   }
+});
+
+it('records suspending and resuming an account, and the keys that end', async () => {
+  const f = await setup();
+  const operator = await createAccount();
+  config.administration.operatorAccountIds = [operator.id];
+  const headers = await signIn(operator.id);
+  const space = await createSpaceNode({
+    workspaceId: f.workspaceId,
+    userId: f.member.userId,
+  });
+  const key = (
+    await request(f.member.headers, 'POST', '/client/v1/accounts/agent-keys', {
+      workspaceId: f.workspaceId,
+      name: 'Helper',
+      expiresAt: expiresAt(),
+      scopes: { [space]: 'read' },
+    })
+  ).json().id as string;
+  const accounts = `/client/v1/accounts/server-administration/accounts/${f.member.account.id}`;
+  const status = (before: string, after: string) =>
+    entry({
+      kind: 'account_status',
+      action: 'changed',
+      subject_id: f.member.account.id,
+      before: { status: before },
+      after: { status: after },
+    });
+
+  const suspended = await recordedBy(() =>
+    request(headers, 'POST', `${accounts}/suspend`, {})
+  );
+  expect(suspended).toHaveLength(2);
+  expect(suspended).toEqual(
+    expect.arrayContaining([
+      status('active', 'suspended'),
+      entry({
+        kind: 'agent_key',
+        action: 'removed',
+        subject_id: key,
+        workspace_id: f.workspaceId,
+      }),
+    ])
+  );
+  for (const row of suspended) expect(row).toMatchObject(by(operator.id));
+
+  // Asking again changes nothing, and neither does a refusal.
+  expect(
+    await recordedBy(async () => {
+      await request(headers, 'POST', `${accounts}/suspend`, {});
+      await request(f.owner.headers, 'POST', `${accounts}/resume`, {}, 403);
+    })
+  ).toEqual([]);
+
+  const resumed = await recordedBy(() =>
+    request(headers, 'POST', `${accounts}/resume`, {})
+  );
+  expect(resumed).toEqual([status('suspended', 'active')]);
+  expect(resumed[0]).toMatchObject(by(operator.id));
+
+  // As the command that is used after restoring a backup does it.
+  const applied = await recordedBy(() =>
+    runAsActor({ type: 'server', source: 'account-suspensions' }, () =>
+      suspendAccount({ accountId: f.member.account.id, actorId: null })
+    )
+  );
+  expect(applied).toEqual([status('active', 'suspended')]);
+  expect(applied[0]).toMatchObject({
+    actor_type: 'server',
+    actor_source: 'account-suspensions',
+  });
+});
+
+it('records what a returning member gets back or loses', async () => {
+  const f = await setup();
+  const { userId } = f.member;
+  await request(f.owner.headers, 'PATCH', `${f.base}/users/${userId}/role`, {
+    role: 'none',
+  });
+  const space = generateId(IdType.Space);
+  await createNode({
+    ...f.place,
+    nodeId: space,
+    rootId: space,
+    attributes: {
+      type: 'space',
+      name: 'Shared space',
+      visibility: 'private',
+      collaborators: { [f.owner.userId]: 'admin', [userId]: 'editor' },
+    },
+  });
+  await database
+    .insertInto('page_shares')
+    .values({ page_id: f.page, viewer_id: userId })
+    .execute();
+  const setRole = (role: string, extra: object = {}) =>
+    recordedBy(() =>
+      request(f.owner.headers, 'PATCH', `${f.base}/users/${userId}/role`, {
+        role,
+        ...extra,
+      })
+    );
+  const role = (action: string) =>
+    entry({
+      ...by(f.owner.account.id),
+      kind: 'workspace_role',
+      action,
+      subject_id: userId,
+    });
+
+  expect(await setRole('collaborator', { restoreAccess: true })).toEqual([
+    role('added'),
+  ]);
+  expect(await setRole('none')).toEqual([role('removed')]);
+  const fresh = await setRole('collaborator');
+  expect(fresh).toHaveLength(3);
+  expect(fresh).toEqual(
+    expect.arrayContaining([
+      role('added'),
+      entry({
+        ...by(f.owner.account.id),
+        kind: 'space_access',
+        action: 'removed',
+        subject_id: userId,
+        target_id: space,
+        before: { role: 'editor' },
+      }),
+      entry({
+        ...by(f.owner.account.id),
+        kind: 'page_share',
+        action: 'removed',
+        subject_id: userId,
+        target_id: f.page,
+      }),
+    ])
+  );
 });
 
 it('records making and deleting a workspace, and the cleanup after it', async () => {

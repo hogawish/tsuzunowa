@@ -13,7 +13,8 @@ Each entry says when, by whom, about whom, where, and the access before and
 after. "By whom" is a person, an Agent key, a management key, or the server
 itself (sign-in, a background job, or the configuration).
 
-- Workspace roles, including joining and removal, and account status
+- Workspace roles, including joining and removal, and account status, including
+  suspension
 - Who may open a space or chat
 - Page shares, including the reach into folders
 - Groups, their members, and what they may open
@@ -62,6 +63,9 @@ The default is 400 days, and the minimum is 31.
 The report asks the same functions that the server uses to open a page
 (`readPageAccess`), to sync a space or chat (`getRootSyncAccess`), and to enter a
 workspace (`canEnterWorkspace`). It does not calculate access on its own.
+
+People whose account is suspended keep their place in the workspace, but are not
+counted among those who can open something. The list of people marks them.
 
 Workspace owners and administrators cannot open every space. The names of spaces
 and pages that the reader cannot open are hidden, and only their type and ID are

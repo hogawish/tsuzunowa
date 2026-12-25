@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 
 import {
+  AccountStatus,
   type AccessGrant,
   type AccessItem,
   type AccessItemReport,
@@ -199,21 +200,28 @@ export const createAccessReader = (
         'users.role as user_role',
         'users.status as user_status',
         'workspaces.status as status',
+        'accounts.status as account_status',
         lastActive.as('last_active_at'),
       ])
       .where('users.workspace_id', '=', workspaceId)
       .orderBy('users.name')
       .orderBy('users.id')
       .execute();
-    return rows.map((row) => ({
-      userId: row.id,
-      accountId: row.account_id,
-      name: row.custom_name || row.name,
-      email: row.email,
-      role: row.user_role,
-      canEnter: canEnterWorkspace(row),
-      lastActiveAt: row.last_active_at?.toISOString() ?? null,
-    }));
+    return rows.map((row) => {
+      // They keep their place in the workspace, but the server lets them in
+      // nowhere until the account is resumed.
+      const suspended = row.account_status === AccountStatus.Suspended;
+      return {
+        userId: row.id,
+        accountId: row.account_id,
+        name: row.custom_name || row.name,
+        email: row.email,
+        role: row.user_role,
+        canEnter: !suspended && canEnterWorkspace(row),
+        suspended,
+        lastActiveAt: row.last_active_at?.toISOString() ?? null,
+      };
+    });
   };
 
   /** Spaces, chats, and the pages that someone or some group was given. */
