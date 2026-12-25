@@ -100,3 +100,38 @@ it('still places a child page where a line is only a link to it', () => {
     },
   ]);
 });
+
+const SITE = 'https://example.com/guide';
+const card = (title: string, description = '', image = '') =>
+  `<figure id="b"><a href="${SITE}" class="bookmark source"><div class="bookmark-info"><div class="bookmark-text"><div class="bookmark-title">${title}</div>${description && `<div class="bookmark-description">${description}</div>`}</div><div class="bookmark-href"><img src="https://example.com/favicon.ico" class="icon bookmark-icon"/>${SITE}</div></div>${image}</a></figure>`;
+
+it('reads a bookmark card as its linked title and description', () => {
+  const { body, warnings } = read(
+    card(
+      'A guide',
+      'How to start',
+      '<img src="https://example.com/cover.png" class="bookmark-image"/>'
+    ) +
+      card('Title only') +
+      card('') +
+      `<ul><li>Item${card('Nested')}</li></ul>` +
+      `<figure><div class="bookmark source"><img style="width:1.2em" src="https://example.com/favicon.ico"/><a href="${SITE}">Older card</a><br/><a class="bookmark-href" href="${SITE}">${SITE}</a></div></figure>`
+  );
+  expect(body.map(outline)).toEqual([
+    { paragraph: [['A guide', SITE], '\n', 'How to start'] },
+    { paragraph: [['Title only', SITE]] },
+    { paragraph: [[SITE, SITE]] },
+    {
+      bulletList: [
+        {
+          listItem: [
+            { paragraph: ['Item'] },
+            { paragraph: [['Nested', SITE]] },
+          ],
+        },
+      ],
+    },
+    { paragraph: [['Older card', SITE]] },
+  ]);
+  expect(warnings.join()).not.toContain('media file');
+});

@@ -784,6 +784,9 @@ const withBackground = (block: JSONContent, color: string): JSONContent => {
       return block;
   }
 };
+/** A bookmark card: older exports write it as a div around two links. */
+const bookmarkCard = 'a.bookmark,div.bookmark.source';
+
 /** Notion's exports write a Callout as an aside, older ones as a figure. */
 // Notion writes percentages, rounded so that equal columns can differ a little.
 const EQUAL_WIDTHS_TOLERANCE = 0.01;
@@ -1068,6 +1071,37 @@ export function readNotionBlocks({
       }
       return inline(node.childNodes, base, next);
     });
+  /** A card becomes its linked title, with the description under it. */
+  const readBookmark = (node: Element, base: string): JSONContent[] => {
+    const line = (element: Element | null) =>
+      element?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    const whole = node.tagName === 'A';
+    const target = whole ? node : node.querySelector('a[href]');
+    const address = target?.getAttribute('href') ?? '';
+    const card = document.createElement('p');
+    const link = document.createElement('a');
+    link.setAttribute('href', address);
+    link.textContent =
+      line(whole ? node.querySelector('.bookmark-title') : target) ||
+      line(node.querySelector('.bookmark-href')) ||
+      address;
+    card.append(link);
+    const description = line(node.querySelector('.bookmark-description'));
+    if (description) card.append(document.createElement('br'), description);
+    const content = inline(card.childNodes, base);
+    // The preview picture belongs to the linked site. One the export carries
+    // is kept; an address of another is not worth a line of its own.
+    const pictures = Array.from(
+      node.querySelectorAll('img.bookmark-image')
+    ).flatMap((picture) => {
+      const path = localPath(base, picture.getAttribute('src') ?? '');
+      return path && hasFile(path) ? fileBlock(path, picture) : [];
+    });
+    return [
+      ...(content.length ? [{ type: 'paragraph', content }] : []),
+      ...pictures,
+    ];
+  };
   const blocks = (
     nodes: NodeListOf<ChildNode> | ChildNode[],
     base: string,
@@ -1164,6 +1198,7 @@ export function readNotionBlocks({
       if (
         node.nodeType === 3 ||
         (isElement(node) &&
+          !node.matches(bookmarkCard) &&
           (node.matches('strong,b,em,i,u,s,del,code,span,a,br,time') ||
             (node.tagName === 'MARK' && !node.querySelector(blockElements))) &&
           !isReference)
@@ -1328,6 +1363,7 @@ export function readNotionBlocks({
       }
       if (node.tagName === 'CALLOUT' || node.matches('.callout'))
         calloutIssue(base, 'callout-structure');
+      if (node.matches(bookmarkCard)) return readBookmark(node, base);
       if (node.matches('figure') && contentMedia(node).length > 0) {
         const sources = new Set(
           contentMedia(node, mediaSources)
