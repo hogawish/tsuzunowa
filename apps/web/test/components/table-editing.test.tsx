@@ -3,10 +3,11 @@ import {
   fireEvent,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import type { FieldAttributes } from '@colanode/core';
+import type { DatabaseViewLayout, FieldAttributes } from '@colanode/core';
 
 import {
   mountDatabase,
@@ -175,6 +176,57 @@ describe('a row added to a table', () => {
     ).toContain('Shot 3');
     expect(path()).toBe('/workspace/user/db');
     await waitFor(() => expect(mutate).toHaveBeenCalledTimes(2));
+  });
+
+  it('can be opened while its name is typed, and keeps the name', async () => {
+    const { nodes, path } = await show();
+    const row = await add();
+    const input = box(row, 'name')!;
+    fireEvent.change(input, { target: { value: 'Shot 3' } });
+    const open = within(cell(row, 'name')).getByRole('link', { name: 'Open' });
+    // Pressing the button alone does not end typing.
+    expect(fireEvent.mouseDown(open)).toBe(false);
+    fireEvent.click(open);
+    const added = [...nodes.values()].find(
+      (node) => 'name' in node && node.name === 'Shot 3'
+    )!;
+    await waitFor(() =>
+      expect(path()).toBe('/workspace/user/db/modal/' + added.id)
+    );
+  });
+
+  it('is opened by the button above the table', async () => {
+    const { nodes, path } = await show();
+    const before = new Set(nodes.keys());
+    fireEvent.click(screen.getByRole('button', { name: 'New' }));
+    const id = [...nodes.keys()].find((key) => !before.has(key as string));
+    expect(id).toBeDefined();
+    await waitFor(() => expect(path()).toBe('/workspace/user/db/modal/' + id));
+    expect(rowCount()).toBe(3);
+    expect(box(2, 'name')).toBeNull();
+  });
+
+  it.each(['list', 'board', 'calendar', 'gallery', 'timeline', 'canvas'])(
+    'is opened by the same button above a %s',
+    async (layout) => {
+      const { path } = await mountDatabase({
+        fields: [note],
+        views: [testView({ layout: layout as DatabaseViewLayout })],
+      });
+      fireEvent.click(await screen.findByRole('button', { name: 'New' }));
+      await waitFor(() => expect(path()).toContain('/db/modal/'));
+    }
+  );
+
+  it('is not offered to someone who cannot add one', async () => {
+    await mountDatabase({
+      fields: [note],
+      records: [testRecord('a', 'Shot 1')],
+      role: 'viewer',
+    });
+    await screen.findByText('Shot 1');
+    expect(screen.queryByRole('button', { name: 'New' })).toBeNull();
+    expect(screen.queryByText('Add record')).toBeNull();
   });
 
   it.each([

@@ -46,7 +46,14 @@ interface DatabaseViewContext {
   closeSorts: () => void;
   openFieldFilter: (fieldId: string) => void;
   closeFieldFilter: (fieldId: string) => void;
-  createRecord: (filters?: DatabaseViewFilterAttributes[]) => void;
+  /**
+   * Adds a record that fits the filters, and opens it. A table can leave it
+   * closed: the name is then typed in the row.
+   */
+  createRecord: (
+    filters?: DatabaseViewFilterAttributes[],
+    options?: { open?: boolean }
+  ) => void;
   /** Rows added to the table since its filters, search or sort last changed. */
   newRowIds?: readonly string[];
   addNewRow?: (recordId: string) => void;

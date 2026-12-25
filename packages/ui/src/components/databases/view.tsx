@@ -242,7 +242,10 @@ export const View = ({ view }: ViewProps) => {
         addNewRow,
         namingRowId,
         endNaming: () => setNamingRowId(null),
-        createRecord: async (filters?: DatabaseViewFilterAttributes[]) => {
+        createRecord: async (
+          filters?: DatabaseViewFilterAttributes[],
+          { open = true }: { open?: boolean } = {}
+        ) => {
           if (database.shared) return;
           const viewFilters = Object.values(view.filters ?? {}) ?? [];
           const extraFilters = filters ?? [];
@@ -289,7 +292,7 @@ export const View = ({ view }: ViewProps) => {
             });
           };
           const persisted = nodes.insert(record).isPersisted.promise;
-          if (layout === 'table') {
+          if (!open) {
             // The name is typed in the row, so nothing is opened over it.
             const nameInRow = () => {
               addNewRow(recordId);
@@ -312,6 +315,7 @@ export const View = ({ view }: ViewProps) => {
             return;
           }
 
+          addNewRow(recordId);
           // A row that is not saved does not leave its empty window open.
           persisted.then(showInView, () =>
             leaveNode(router, workspace.userId, recordId)

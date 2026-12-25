@@ -11,6 +11,7 @@ import { TimelineGrid } from '@colanode/ui/components/databases/timelines/timeli
 import { TimelineViewNoDate } from '@colanode/ui/components/databases/timelines/timeline-view-no-date';
 import { TimelineViewSettings } from '@colanode/ui/components/databases/timelines/timeline-view-settings';
 import { ViewFullscreenButton } from '@colanode/ui/components/databases/view-fullscreen-button';
+import { ViewNewRecordButton } from '@colanode/ui/components/databases/view-new-record-button';
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useDatabase } from '@colanode/ui/contexts/database';
@@ -47,6 +48,7 @@ export const TimelineView = ({
           <TimelineViewSettings timeline={timeline} dateFields={dateFields} />
           <ViewSortButton />
           <ViewFilterButton />
+          <ViewNewRecordButton />
         </div>
       </div>
       <ViewSearchBar />
