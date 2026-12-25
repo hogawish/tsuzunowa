@@ -157,6 +157,13 @@ export class AppService {
     return this.workspaces.get(userId) ?? null;
   }
 
+  /** Serves a workspace that no account on this device lists. */
+  public adoptWorkspace(service: WorkspaceService): void {
+    if (this.workspaces.has(service.userId))
+      throw new Error('This workspace is already open.');
+    this.workspaces.set(service.userId, service);
+  }
+
   /** Stop returning a disposed workspace while its durable row awaits cleanup. */
   public retireWorkspace(userId: string, service: WorkspaceService): void {
     if (this.workspaces.get(userId) === service) this.workspaces.delete(userId);

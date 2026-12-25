@@ -4,7 +4,7 @@ import ms from 'ms';
 
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { EventLoop } from '@colanode/client/lib/event-loop';
-import { AccountSocket } from '@colanode/client/services/accounts/account-socket';
+import { WorkspaceAccount } from '@colanode/client/services/accounts/workspace-account';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   SynchronizerOutputMessage,
@@ -26,7 +26,7 @@ export class Synchronizer<TInput extends SynchronizerInput> {
   private id: string;
   private readonly input: TInput;
   private readonly workspace: WorkspaceService;
-  private readonly connection: AccountSocket;
+  private readonly connection: WorkspaceAccount['socket'];
   private readonly baseCursorKey: string;
   private cursorKey: string;
   private loadingCursor = false;

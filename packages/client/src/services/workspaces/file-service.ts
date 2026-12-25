@@ -41,20 +41,19 @@ const debug = createDebugger('desktop:service:file');
 
 export type CreatedFileCopy = {
   localFile: SelectLocalFile;
-  upload: SelectUpload;
+  /** Absent when there is no server to send the file to. */
+  upload?: SelectUpload;
 };
 
 export class FileService {
-  private readonly app: AppService;
-  private readonly workspace: WorkspaceService;
-  private readonly filesDir: string;
+  protected readonly app: AppService;
+  protected readonly workspace: WorkspaceService;
+  protected readonly filesDir: string;
 
   constructor(workspace: WorkspaceService) {
     this.app = workspace.account.app;
     this.workspace = workspace;
-    this.filesDir = this.workspace.account.app.path.workspaceFiles(
-      this.workspace.userId
-    );
+    this.filesDir = this.workspace.paths.files;
   }
 
   public async init(): Promise<void> {
@@ -363,19 +362,22 @@ export class FileService {
       userId: this.workspace.userId,
       accountId: this.workspace.accountId,
     };
-    await this.app.jobs.addJob(
-      {
-        type: 'file.upload',
-        userId: this.workspace.userId,
-        fileId: localFile.id,
-      },
-      { delay: ms('2 seconds') }
-    );
+    if (upload) {
+      await this.app.jobs.addJob(
+        {
+          type: 'file.upload',
+          userId: this.workspace.userId,
+          fileId: localFile.id,
+        },
+        { delay: ms('2 seconds') }
+      );
+    }
     eventBus.publish({
       type: 'local.file.created',
       workspace,
       localFile: mapLocalFile(localFile, await this.app.fs.url(localFile.path)),
     });
+    if (!upload) return;
     eventBus.publish({
       type: 'upload.created',
       workspace,
@@ -603,10 +605,10 @@ export class FileService {
     return createdDownload;
   }
 
-  private buildFilePath(id: string, extension: string): string {
+  protected buildFilePath(id: string, extension: string): string {
     const suffix =
       extension && !extension.startsWith('.') ? '.' + extension : extension;
-    return this.app.path.workspaceFile(this.workspace.userId, id, suffix);
+    return this.workspace.paths.file(id, suffix);
   }
 
   public async cleanupFiles(): Promise<void> {
@@ -622,9 +624,7 @@ export class FileService {
       const batch = fsFiles.splice(0, 100);
       // Match the registered cache path, including legacy Bridge names without
       // a dotted suffix. Parsing those names as IDs deletes valid local images.
-      const paths = batch.map((file) =>
-        this.app.path.workspaceFile(this.workspace.userId, file, '')
-      );
+      const paths = batch.map((file) => this.workspace.paths.file(file, ''));
       const localFiles = await this.workspace.database
         .selectFrom('local_files')
         .select(['path'])

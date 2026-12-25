@@ -9,7 +9,8 @@ import {
 import { cachedNodeOutsideChat } from '@colanode/client/lib/chat-policy';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMetadata } from '@colanode/client/lib/mappers';
-import { AccountService } from '@colanode/client/services/accounts/account-service';
+import { WorkspaceAccount } from '@colanode/client/services/accounts/workspace-account';
+import { PathService } from '@colanode/client/services/path-service';
 import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
 import { CollaborationService } from '@colanode/client/services/workspaces/collaboration-service';
 import { DatabaseAheadService } from '@colanode/client/services/workspaces/database-ahead-service';
@@ -29,17 +30,51 @@ import { createDebugger, WorkspaceRole, WorkspaceStatus } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:workspace');
 
+/** Where a workspace keeps its data on this device. */
+export type WorkspacePaths = {
+  directory: string;
+  database: string;
+  files: string;
+  file: (fileId: string, extension: string) => string;
+};
+
+/** The place of a workspace that belongs to an account on a server. */
+export const accountWorkspacePaths = (
+  path: PathService,
+  userId: string
+): WorkspacePaths => ({
+  directory: path.workspace(userId),
+  database: path.workspaceDatabase(userId),
+  files: path.workspaceFiles(userId),
+  file: (id, extension) => path.workspaceFile(userId, id, extension),
+});
+
+/** Decides when the changes made on this device are final. */
+export type WorkspaceMutations = Pick<
+  MutationService,
+  'scheduleSync' | 'schedulePending' | 'sync'
+>;
+
+/** What a workspace without a server does in its own way. */
+export type WorkspaceParts = {
+  paths: WorkspacePaths;
+  nodes: (workspace: WorkspaceService) => NodeService;
+  files: (workspace: WorkspaceService) => FileService;
+  mutations: (workspace: WorkspaceService) => WorkspaceMutations;
+};
+
 export class WorkspaceService {
   public readonly workspace: Workspace;
   public readonly database: Kysely<WorkspaceDatabaseSchema>;
-  public readonly account: AccountService;
+  public readonly account: WorkspaceAccount;
+  public readonly paths: WorkspacePaths;
   public readonly nodes: NodeService;
   public readonly documents: DocumentService;
   public readonly nodeDuplicates: NodeDuplicateService;
   public readonly nodeInteractions: NodeInteractionService;
   public readonly nodeReactions: NodeReactionService;
   public readonly files: FileService;
-  public readonly mutations: MutationService;
+  public readonly mutations: WorkspaceMutations;
   public readonly users: UserService;
   public readonly collaborations: CollaborationService;
   public readonly synchronizer: SyncService;
@@ -52,28 +87,34 @@ export class WorkspaceService {
   private readonly workspaceFilesCleanJobScheduleId: string;
   private disposed = false;
 
-  constructor(workspace: Workspace, account: AccountService) {
+  constructor(
+    workspace: Workspace,
+    account: WorkspaceAccount,
+    parts?: WorkspaceParts
+  ) {
     debug(`Initializing workspace service ${workspace.workspaceId}`);
 
     this.workspace = workspace;
     this.account = account;
+    this.paths =
+      parts?.paths ?? accountWorkspacePaths(account.app.path, workspace.userId);
     this.readOnDemand =
       account.app.meta.workspaceReadMode === 'on-demand' &&
       account.server.server.attributes.workspaceBrowse === true;
 
     this.database = account.app.kysely.build<WorkspaceDatabaseSchema>({
-      path: account.app.path.workspaceDatabase(this.workspace.userId),
+      path: this.paths.database,
       readonly: false,
     });
     this.browseCache = new BrowseCache(this.database);
 
-    this.nodes = new NodeService(this);
+    this.nodes = parts?.nodes(this) ?? new NodeService(this);
     this.nodeDuplicates = new NodeDuplicateService(this);
     this.nodeInteractions = new NodeInteractionService(this);
     this.nodeReactions = new NodeReactionService(this);
     this.documents = new DocumentService(this);
-    this.files = new FileService(this);
-    this.mutations = new MutationService(this);
+    this.files = parts?.files(this) ?? new FileService(this);
+    this.mutations = parts?.mutations(this) ?? new MutationService(this);
     this.users = new UserService(this);
     this.collaborations = new CollaborationService(this);
     this.synchronizer = new SyncService(this);
@@ -82,6 +123,14 @@ export class WorkspaceService {
     this.nodeCounters = new NodeCountersService(this);
 
     this.workspaceFilesCleanJobScheduleId = `workspace.files.clean.${this.account.id}.${this.workspace.workspaceId}`;
+  }
+
+  /**
+   * Whether this device holds the only copy of the workspace. Nothing is
+   * missing from it then, and nothing in it may be dropped as a cache.
+   */
+  public get holdsEverything(): boolean {
+    return false;
   }
 
   /**
@@ -196,7 +245,7 @@ export class WorkspaceService {
     );
   }
 
-  private async migrate(): Promise<void> {
+  protected async migrate(): Promise<void> {
     debug(
       `Migrating workspace database for workspace ${this.workspace.workspaceId}`
     );
@@ -271,17 +320,8 @@ export class WorkspaceService {
       await this.dispose();
       if (strict) this.account.app.retireWorkspace(this.workspace.userId, this);
 
-      const databasePath = this.account.app.path.workspaceDatabase(
-        this.workspace.userId
-      );
-
-      await this.account.app.kysely.delete(databasePath);
-
-      const workspacePath = this.account.app.path.workspace(
-        this.workspace.userId
-      );
-
-      await this.account.app.fs.delete(workspacePath);
+      await this.account.app.kysely.delete(this.paths.database);
+      await this.account.app.fs.delete(this.paths.directory);
 
       const deletedMetadata = await this.account.app.database
         .deleteFrom('metadata')

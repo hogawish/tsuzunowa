@@ -13,7 +13,10 @@ import { FileService } from '@colanode/client/services/workspaces/file-service';
 import { MutationService } from '@colanode/client/services/workspaces/mutation-service';
 import { NodeDuplicateService } from '@colanode/client/services/workspaces/node-duplicate-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
-import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
+import {
+  accountWorkspacePaths,
+  type WorkspaceService,
+} from '@colanode/client/services/workspaces/workspace-service';
 import {
   type Block,
   FileStatus,
@@ -138,6 +141,7 @@ const setup = async (role: NodeRole = 'editor') => {
     database,
     workspaceId: WORKSPACE,
     userId: USER,
+    paths: accountWorkspacePaths(new WebPathService(), USER),
     accountId: 'account',
     role: 'collaborator',
     status: 1,

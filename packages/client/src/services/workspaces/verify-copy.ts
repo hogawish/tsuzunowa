@@ -16,7 +16,8 @@ function stale(): never {
   );
 }
 export function checkMembership(workspace: WorkspaceService, rootId: string) {
-  if (workspace.readOnDemand) return;
+  // The one member of a library owns all of it, and nobody grants access.
+  if (workspace.readOnDemand || workspace.holdsEverything) return;
   const membership = workspace.collaborations.getCollaboration(rootId);
   if (!membership || membership.deleted_at) stale();
 }

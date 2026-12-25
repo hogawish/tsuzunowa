@@ -501,6 +501,7 @@ it('retries after a file deletion failure without disposing an open workspace tw
     database: { destroy },
     synchronizer: { destroy: vi.fn() },
     radar: { destroy: vi.fn() },
+    paths: { directory: 'saved', database: 'saved.db' },
     dispose: WorkspaceService.prototype.dispose,
     delete: WorkspaceService.prototype.delete,
   });

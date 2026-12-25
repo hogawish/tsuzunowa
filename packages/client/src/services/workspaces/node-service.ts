@@ -125,7 +125,7 @@ export class MissingNodeStateError extends Error {
 class IncompleteNodeError extends Error {}
 
 export class NodeService {
-  private readonly workspace: WorkspaceService;
+  protected readonly workspace: WorkspaceService;
   private missedDeletions: 'unchecked' | 'checking' | 'checked' = 'unchecked';
 
   constructor(workspaceService: WorkspaceService) {
@@ -838,11 +838,12 @@ export class NodeService {
     return null;
   }
 
-  public async deleteNode(nodeId: string) {
+  /** The node, once it is known that this user may delete it. */
+  protected async readDeletable(nodeId: string): Promise<LocalNode | null> {
     const tree = await fetchNodeTree(this.workspace.database, nodeId);
     const node = tree[tree.length - 1];
     if (!node || node.id !== nodeId) {
-      return 'not_found';
+      return null;
     }
 
     const model = getNodeModel(node.type);
@@ -860,6 +861,14 @@ export class NodeService {
 
     if (!model.canDelete(canDeleteNodeContext)) {
       throw new Error('Insufficient permissions');
+    }
+    return node;
+  }
+
+  public async deleteNode(nodeId: string): Promise<'not_found' | undefined> {
+    const node = await this.readDeletable(nodeId);
+    if (!node) {
+      return 'not_found';
     }
 
     const { deletedNode, createdMutation } = await this.workspace.database

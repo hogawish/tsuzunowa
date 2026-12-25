@@ -9,7 +9,10 @@ import { WorkspaceBrowseQueryHandler } from '@colanode/client/handlers/queries/w
 import type { AppService } from '@colanode/client/services/app-service';
 import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
 import { FileService } from '@colanode/client/services/workspaces/file-service';
-import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
+import {
+  accountWorkspacePaths,
+  type WorkspaceService,
+} from '@colanode/client/services/workspaces/workspace-service';
 import { WebPathService } from '@colanode/web/services/path-service';
 
 const { DatabaseSync } = createRequire(import.meta.url)(
@@ -104,6 +107,7 @@ const setup = (extension: string, present: boolean) => {
   const app = { fs, path: new WebPathService(), jobs: { addJob } };
   const workspace = {
     userId: 'viewer',
+    paths: accountWorkspacePaths(app.path, 'viewer'),
     workspaceId: 'space',
     accountId: 'account',
     database,

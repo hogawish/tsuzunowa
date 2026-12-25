@@ -494,13 +494,13 @@ export class NodeDuplicateService {
   private async readChildren(
     root: Item
   ): Promise<{ children: Item[]; complete: boolean }> {
-    const { database, account, userId } = this.workspace;
+    const { database, account, userId, holdsEverything } = this.workspace;
     const key = `${userId}.${root.source.rootId}`;
     const [initial, live] = await Promise.all([
       account.app.metadata.get('sync.root.initial', key),
       account.app.metadata.get('sync.root', key),
     ]);
-    if (initial?.value !== 'true' && live?.value !== 'true')
+    if (!holdsEverything && initial?.value !== 'true' && live?.value !== 'true')
       return { children: [], complete: false };
 
     const found: { source: ChildNode; parentId: string }[] = [];
@@ -697,7 +697,9 @@ export class NodeDuplicateService {
       mimeType: source.mimeType,
       extension: source.extension,
       size: file.size,
-      status: FileStatus.Pending,
+      status: this.workspace.holdsEverything
+        ? FileStatus.Ready
+        : FileStatus.Pending,
       version: generateId(IdType.Version),
     };
   }
@@ -742,7 +744,8 @@ export class NodeDuplicateService {
     };
 
     // The server has never seen this node, so all there is of it is here.
-    if (String(source.serverRevision) === '0') return read(held);
+    if (String(source.serverRevision) === '0' || this.workspace.holdsEverything)
+      return read(held);
 
     if (!account.server.isAvailable) {
       if (held.length > 0) return read(held);

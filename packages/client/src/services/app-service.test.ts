@@ -208,6 +208,7 @@ describe('partial startup and retry', () => {
       workspaceInitializations: new Map(),
       kysely: { build: () => database, delete: removeDatabase },
       path: {
+        workspace: () => 'saved',
         workspaceDatabase: () => 'saved.db',
         workspaceFiles: () => 'saved-files',
       },
