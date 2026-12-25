@@ -1,8 +1,15 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import type { Editor } from '@tiptap/core';
 import { Document } from '@tiptap/extension-document';
 import { Paragraph } from '@tiptap/extension-paragraph';
 import { Text } from '@tiptap/extension-text';
+import { NodeSelection } from '@tiptap/pm/state';
 import { EditorContent, useEditor } from '@tiptap/react';
 import { expect, it, vi } from 'vitest';
 
@@ -43,10 +50,16 @@ vi.mock('@colanode/ui/components/ui/link', () => ({
   Link: ({
     children,
     className,
+    'data-export-image-id': id,
   }: {
     children: React.ReactNode;
     className?: string;
-  }) => <a className={className}>{children}</a>,
+    'data-export-image-id'?: string;
+  }) => (
+    <a className={className} data-export-image-id={id}>
+      {children}
+    </a>
+  ),
 }));
 
 const Example = ({
@@ -86,9 +99,28 @@ it('changes one actual image alignment without altering another image, and persi
       }}
     />
   );
-  const [first] = await screen.findAllByRole('combobox', {
-    name: 'Image alignment',
-  });
+  await screen.findByAltText('one.png');
+  const fields = () =>
+    screen.queryAllByRole<HTMLSelectElement>('combobox', {
+      name: 'Image alignment',
+    });
+  // Selected by the editor itself, as the first thing in the document.
+  expect(instance?.state.selection).toBeInstanceOf(NodeSelection);
+  expect(fields()).toHaveLength(0);
+  const select = (pos: number) =>
+    act(() => {
+      const { state, view } = instance!;
+      view.focus();
+      view.dispatch(
+        state.tr.setSelection(NodeSelection.create(state.doc, pos))
+      );
+    });
+  select(1);
+  await waitFor(() => expect(fields().map((x) => x.value)).toEqual(['center']));
+  select(0);
+  await waitFor(() => expect(fields().map((x) => x.value)).toEqual(['left']));
+  const [first] = fields();
+  first!.focus();
   expect(screen.getByAltText('one.png').parentElement?.style.width).toBe(
     '240px'
   );
@@ -97,6 +129,10 @@ it('changes one actual image alignment without altering another image, and persi
     expect(instance?.state.doc.firstChild?.attrs.imageAlign).toBe('right')
   );
   expect(instance?.state.doc.lastChild?.attrs.imageAlign).toBe('center');
+  // The same field stays, to try another position.
+  expect(fields()).toEqual([first]);
+  expect(first).toHaveFocus();
+  expect(first!.value).toBe('right');
   expect(screen.getByAltText('one.png').parentElement?.style.marginLeft).toBe(
     'auto'
   );
@@ -125,6 +161,14 @@ it('changes one actual image alignment without altering another image, and persi
       imageAlign: 'center',
     }),
   ]);
+});
+
+it('selects the image that is clicked, which also opens it', async () => {
+  let instance: Editor | undefined;
+  render(<Example onEditor={(editor) => (instance = editor)} />);
+  fireEvent.click(await screen.findByAltText('two.png'));
+  expect(instance!.state.selection).toBeInstanceOf(NodeSelection);
+  expect(instance!.state.selection.from).toBe(1);
 });
 
 it('displays the saved layout in a read-only editor without alignment controls', async () => {
