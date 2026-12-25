@@ -15,12 +15,16 @@ export type SourceCandidate = {
   /** How much its export holds. Equal copies are taken from the fullest. */
   weight?: number;
 };
-/** Copies that differ, where the one written last is used. */
+/** Copies that differ, where the one from a preferred export is used. */
 export type SourceVersion = {
   id: string;
   format: SourceCandidate['format'];
   path: string;
-  older: string[];
+  unused: string[];
+  /** Rows of a table that only the copies not used hold. */
+  unusedRows?: number;
+  /** Columns of a table that only the copies not used hold. */
+  unusedColumns?: string[];
 };
 export type SourceConflict = {
   id: string;
@@ -35,7 +39,13 @@ export type SourceConflict = {
   owners?: string[];
   parents?: string[];
 };
-export function unifyNotionSources(candidates: readonly SourceCandidate[]): {
+export function unifyNotionSources(
+  candidates: readonly SourceCandidate[],
+  options?: {
+    /** Exports to take a page from when its copies differ, best first. */
+    prefer?: readonly string[];
+  }
+): {
   aliases: Map<string, string>;
   held: Set<string>;
   conflicts: SourceConflict[];
