@@ -5,9 +5,12 @@ import { RecordField } from '@colanode/ui/components/records/record-field';
 import { RecordFieldValue } from '@colanode/ui/components/records/record-field-value';
 import { RecordName } from '@colanode/ui/components/records/record-name';
 import { useDatabase } from '@colanode/ui/contexts/database';
+import { useRecord } from '@colanode/ui/contexts/record';
+import { isRecordFieldEmpty } from '@colanode/ui/lib/records';
 
 export const RecordAttributes = () => {
   const database = useDatabase();
+  const record = useRecord();
 
   return (
     <div className="flex flex-col gap-2">
@@ -24,7 +27,17 @@ export const RecordAttributes = () => {
                 <div className="w-60 max-w-60">
                   <RecordField field={field} />
                 </div>
-                <div className="flex-1 max-w-lg p-1">
+                <div className="group/value relative flex-1 max-w-lg p-1">
+                  {isRecordFieldEmpty(record, field) && (
+                    // Out of the way while someone types: a number is saved
+                    // only when they leave the box.
+                    <span
+                      data-export-exclude
+                      className="pointer-events-none absolute top-1 left-1 text-sm leading-6 text-muted-foreground group-focus-within/value:hidden"
+                    >
+                      Empty
+                    </span>
+                  )}
                   <RecordFieldValue field={field} />
                 </div>
               </div>

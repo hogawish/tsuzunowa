@@ -2,6 +2,9 @@ import { screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { FieldAttributes } from '@colanode/core';
+import { RecordAttributes } from '@colanode/ui/components/records/record-attributes';
+import { RecordProvider } from '@colanode/ui/components/records/record-provider';
+import { getSelectOptionColorClass } from '@colanode/ui/lib/databases';
 
 import {
   mountDatabase,
@@ -221,4 +224,74 @@ describe('a table cell', () => {
     expect(screen.queryByDisplayValue('A short note')).toBeNull();
     expect(screen.getByText('https://example.com')).toBeVisible();
   });
+});
+
+const showPage = async (
+  record: ReturnType<typeof testRecord>,
+  fields: FieldAttributes[],
+  role: 'admin' | 'viewer' = 'admin'
+) => {
+  const mounted = await mountDatabase({
+    children: (
+      <RecordProvider record={record as never} role={role}>
+        <RecordAttributes />
+      </RecordProvider>
+    ),
+    fields,
+    records: [record, testRecord('other-row', 'Shot 2')],
+    role,
+  });
+  await screen.findByText(fields[0]!.name);
+  return mounted;
+};
+
+describe('a record page', () => {
+  const due: FieldAttributes = {
+    id: 'due',
+    type: 'date',
+    name: 'Due',
+    index: 'c0',
+  };
+  const done: FieldAttributes = {
+    id: 'done',
+    type: 'boolean',
+    name: 'Done',
+    index: 'c1',
+  };
+
+  it.each(['admin', 'viewer'] as const)(
+    'marks every kind of field with no value as empty for a role of %s',
+    async (role) => {
+      const fields = [...all, due];
+      await showPage(
+        testRecord('bare', 'Shot 1', {}, { createdBy: 'other' }),
+        fields,
+        role
+      );
+      expect(screen.getAllByText('Empty')).toHaveLength(fields.length);
+      // An exported page has the values only.
+      for (const mark of screen.getAllByText('Empty'))
+        expect(mark).toHaveAttribute('data-export-exclude');
+    }
+  );
+
+  it('does not mark a zero, a checkbox or the time of a change as empty', async () => {
+    await showPage(testRecord('full', 'Shot 1', typedValues), [
+      ...typed,
+      done,
+      by,
+      updated,
+    ]);
+    expect(screen.queryByText('Empty')).toBeNull();
+  });
+});
+
+it('keeps the dark colours of a cell and a grey option neutral', async () => {
+  await mountDatabase({
+    fields: typed,
+    records: [testRecord('full', 'Shot 1', typedValues)],
+  });
+  const cell = await screen.findByDisplayValue('A short note');
+  expect(cell.className).not.toContain('dark:bg-input');
+  expect(getSelectOptionColorClass('gray')).not.toContain('dark:bg-gray');
 });
