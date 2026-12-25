@@ -37,7 +37,7 @@ export const enrichmentSchema = z.strictObject({
 });
 
 type Enrichment = z.infer<typeof enrichmentSchema>;
-type EnrichmentClient = {
+export type EnrichmentClient = {
   enrichmentDatabase(
     id: string,
     includeUsage?: boolean
@@ -63,8 +63,30 @@ type PeopleValue = {
   id: string;
   type: string;
   people?: Person[];
+  created_by?: Person;
+  last_edited_by?: Person;
   has_more?: boolean;
 };
+
+/**
+ * The column types whose value is one or more people. Who made a row and
+ * who last touched it name a person just as a people column does, and the
+ * export writes only their name, which no account can be found from. Each
+ * becomes a column of people here, where Notion can still be asked who
+ * they are. A person with no account found is left out of the column, the
+ * same as in a people column.
+ */
+const peopleTypes = ['people', 'created_by', 'last_edited_by'];
+
+/** The people a value holds, whichever of those types it is. */
+const peopleOf = (value: PeopleValue) =>
+  value.type === 'people'
+    ? value.people
+    : value.type === 'created_by'
+      ? value.created_by && [value.created_by]
+      : value.type === 'last_edited_by'
+        ? value.last_edited_by && [value.last_edited_by]
+        : undefined;
 type SourceRow = {
   object: string;
   id: string;
@@ -304,9 +326,13 @@ export async function enrichDatabase(
       viewBindings[property.id] = fieldId;
       return { id: fieldId, name: property.name };
     };
-    for (const property of properties.filter(({ type }) => type !== 'people'))
+    for (const property of properties.filter(
+      ({ type }) => !peopleTypes.includes(type)
+    ))
       await companion(property, false);
-    for (const property of properties.filter(({ type }) => type === 'people')) {
+    for (const property of properties.filter(({ type }) =>
+      peopleTypes.includes(type)
+    )) {
       const field = await companion(property, true);
       if (field) bindings.set(property.id, field);
     }
@@ -368,12 +394,18 @@ export async function enrichDatabase(
           const property = Object.values(row.properties ?? {}).find(
             ({ id }) => id === sourceFieldId
           );
-          if (property?.type !== 'people' || !Array.isArray(property.people)) {
+          const held = property && peopleOf(property);
+          if (!Array.isArray(held)) {
             note('people-read-incomplete');
             continue;
           }
-          let people = property.people;
-          if (property.has_more || people.length >= 25) {
+          let people = held;
+          // Only a people column holds more than it answers with; who made
+          // a row, and who last touched it, are one person each.
+          if (
+            property.type === 'people' &&
+            (property.has_more || people.length >= 25)
+          ) {
             const field = encodeURIComponent(decodeURIComponent(sourceFieldId));
             people = [];
             try {
@@ -496,11 +528,33 @@ export async function enrichDatabase(
     }
 
     let listed = 0;
-    let lastIndex =
+    // The views the import itself made, by the checkpoint that made them.
+    const importedViews = new Set(
+      (
+        db
+          .prepare(
+            "SELECT id FROM nodes WHERE parent_id=? AND created=1 AND json_extract(attrs,'$.type')='database_view'"
+          )
+          .all(databaseId) as { id: string }[]
+      ).map(({ id }) => id)
+    );
+    // Notion's own views go in front of it. A database that had views of its
+    // own in Notion should open on the first of those, named and arranged as
+    // the people using it arranged them, not on the plain table the import
+    // made to hold the rows. Where the import's table is the only view, it
+    // stays first by being the only one.
+    const importedIndex =
       views
+        .filter(({ id }) => importedViews.has(id))
         .map(({ attributes }) => attributes.index)
-        .sort()
-        .at(-1) ?? null;
+        .sort()[0] ?? null;
+    // Where the import's own table is gone, they follow the last view there.
+    let lastIndex: string | null = importedIndex
+      ? null
+      : (views
+          .map(({ attributes }) => attributes.index)
+          .sort()
+          .at(-1) ?? null);
     try {
       for await (const ref of notion.paginate('/views', {
         params: { database_id: sourceId },
@@ -586,7 +640,7 @@ export async function enrichDatabase(
           name: view.name,
           index:
             existing?.attributes.index ??
-            generateFractionalIndex(lastIndex, null),
+            generateFractionalIndex(lastIndex, importedIndex),
         };
         if (existing) {
           if (isDeepStrictEqual(next, existing.attributes)) counts.unchanged++;

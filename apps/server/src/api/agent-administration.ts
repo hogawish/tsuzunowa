@@ -35,6 +35,10 @@ import {
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import {
+  clearMemberAccessAsManager,
+  publishClearedAccess,
+} from '@colanode/server/lib/member-access';
+import {
   fetchNodeUpdates,
   persistNodeUpdate,
   publishNodeUpdate,
@@ -519,6 +523,15 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
                 return null;
             }
           }
+          const cleared =
+            role !== 'none' &&
+            (target.status !== UserStatus.Active || target.role === 'none')
+              ? await clearMemberAccessAsManager(
+                  tx,
+                  { workspaceId, userId },
+                  manager.account_id
+                )
+              : [];
           const saved = await tx
             .updateTable('users')
             .set({
@@ -538,18 +551,20 @@ export const agentAdministrationRoutes: FastifyPluginCallbackZod = (
             manager.account_id,
             'member.role'
           );
-          return saved;
+          return { saved, cleared };
         },
         'either'
       );
       if (!result) return reply.code(403).send(denied);
+      const { saved, cleared } = result;
+      publishClearedAccess(cleared);
       eventBus.publish({
         type: 'user.updated',
-        userId: result.id,
-        accountId: result.account_id,
+        userId: saved.id,
+        accountId: saved.account_id,
         workspaceId,
       });
-      return result;
+      return saved;
     }
   );
 

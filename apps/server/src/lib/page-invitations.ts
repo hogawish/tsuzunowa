@@ -131,9 +131,11 @@ export const acceptPageInvitation = async (
       .executeTakeFirst();
     const inviter = await trx
       .selectFrom('users')
-      .select(['id', 'status', 'role', 'account_id'])
-      .where('id', '=', invitation.inviter_id)
-      .where('workspace_id', '=', workspaceId)
+      .innerJoin('accounts', 'accounts.id', 'users.account_id')
+      .select(['users.id', 'users.status', 'users.role', 'users.account_id'])
+      .where('users.id', '=', invitation.inviter_id)
+      .where('users.workspace_id', '=', workspaceId)
+      .where('accounts.status', '=', AccountStatus.Active)
       .executeTakeFirst();
     if (
       workspace?.status !== WorkspaceStatus.Active ||

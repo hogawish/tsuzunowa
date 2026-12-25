@@ -14,6 +14,7 @@ import {
 import { database } from '@colanode/server/data/database';
 import { UpdateAccount } from '@colanode/server/data/schema';
 import {
+  accountSuspendedError,
   buildLoginSuccessOutput,
   buildLoginVerifyOutput,
 } from '@colanode/server/lib/accounts';
@@ -187,6 +188,8 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
           const existingGoogleId = existingAccount.attributes?.googleId;
           if (existingGoogleId && existingGoogleId !== googleUser.id)
             return { error: 'duplicate' } as const;
+          if (existingAccount.status === AccountStatus.Suspended)
+            return { error: 'suspended' } as const;
           const updateAccount: UpdateAccount = {};
           if (existingGoogleId !== googleUser.id) {
             const newAttributes: AccountAttributes = {
@@ -237,6 +240,8 @@ export const googleLoginRoute: FastifyPluginCallbackZod = (
           .executeTakeFirstOrThrow();
         return { account, mode, created: true } as const;
       });
+      if ('error' in result && result.error === 'suspended')
+        return reply.code(400).send(accountSuspendedError);
       if ('error' in result)
         return reply.code(400).send({
           code: ApiErrorCode.GoogleAuthFailed,

@@ -1,7 +1,10 @@
 import {
+  canSeeEmailAddresses,
+  hideContactDetails,
   SynchronizerOutputMessage,
   SyncUserData,
   SyncUsersInput,
+  type WorkspaceRole,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { SelectUser } from '@colanode/server/data/schema';
@@ -18,7 +21,7 @@ export class UserSynchronizer extends BaseSynchronizer<SyncUsersInput> {
       return null;
     }
 
-    return this.buildMessage(users);
+    return this.buildMessage(users, await this.canSeeEmailAddresses());
   }
 
   public async fetchDataFromEvent(
@@ -33,7 +36,18 @@ export class UserSynchronizer extends BaseSynchronizer<SyncUsersInput> {
       return null;
     }
 
-    return this.buildMessage(users);
+    return this.buildMessage(users, await this.canSeeEmailAddresses());
+  }
+
+  // Read for every batch: a connection outlives a change of role.
+  private async canSeeEmailAddresses(): Promise<boolean> {
+    const viewer = await database
+      .selectFrom('users')
+      .select('role')
+      .where('id', '=', this.user.userId)
+      .where('workspace_id', '=', this.user.workspaceId)
+      .executeTakeFirst();
+    return canSeeEmailAddresses(viewer?.role as WorkspaceRole | undefined);
   }
 
   private async fetchUsers() {
@@ -73,7 +87,8 @@ export class UserSynchronizer extends BaseSynchronizer<SyncUsersInput> {
   }
 
   private buildMessage(
-    unsyncedUsers: SelectUser[]
+    unsyncedUsers: SelectUser[],
+    showEmailAddresses: boolean
   ): SynchronizerOutputMessage<SyncUsersInput> {
     const items: SyncUserData[] = unsyncedUsers.map((user) => ({
       id: user.id,
@@ -96,7 +111,10 @@ export class UserSynchronizer extends BaseSynchronizer<SyncUsersInput> {
       id: this.id,
       items: items.map((item) => ({
         cursor: item.revision,
-        data: item,
+        data:
+          showEmailAddresses || item.id === this.user.userId
+            ? item
+            : hideContactDetails(item),
       })),
     };
   }

@@ -33,6 +33,7 @@ export * from './synchronizers';
 export * from './lib/nodes';
 export * from './lib/texts';
 export * from './lib/permissions';
+export * from './lib/contact-details';
 export * from './types/groups';
 export * from './types/invitee-search';
 export * from './types/api';

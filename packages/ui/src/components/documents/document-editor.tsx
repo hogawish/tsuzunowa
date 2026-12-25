@@ -458,8 +458,10 @@ export const DocumentEditor = ({
             return false;
           }
 
+          // Shift and Caps Lock make it a capital letter.
+          const key = event.key.toLowerCase();
           if (
-            event.key === 'z' &&
+            key === 'z' &&
             (event.metaKey || event.ctrlKey) &&
             !event.shiftKey
           ) {
@@ -473,7 +475,7 @@ export const DocumentEditor = ({
             return true;
           }
           if (
-            event.key === 'z' &&
+            key === 'z' &&
             (event.metaKey || event.ctrlKey) &&
             event.shiftKey
           ) {
@@ -486,7 +488,7 @@ export const DocumentEditor = ({
             });
             return true;
           }
-          if (event.key === 'y' && (event.metaKey || event.ctrlKey)) {
+          if (key === 'y' && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
             performRedo({
               editor: editorRef.current,

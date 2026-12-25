@@ -9,6 +9,8 @@ import type {
 import { AppService } from '@colanode/client/services/app-service';
 
 import { AccountApprovalsQueryHandler } from './accounts/account-approvals';
+import { AccountSuspensionsQueryHandler } from './accounts/account-suspensions';
+import { UserPreviousAccessQueryHandler } from './users/user-previous-access';
 import { AccountUnsentChangesQueryHandler } from './accounts/account-unsent-changes';
 import { AccountVerificationQueryHandler } from './accounts/account-verification';
 import { AccountListQueryHandler } from './accounts/accounts-list';
@@ -81,6 +83,8 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'account.unsent.changes': new AccountUnsentChangesQueryHandler(app),
     'creation.capability': new CreationCapabilityQueryHandler(app),
     'account.approvals': new AccountApprovalsQueryHandler(app),
+    'account.suspensions': new AccountSuspensionsQueryHandler(app),
+    'user.previous-access': new UserPreviousAccessQueryHandler(app),
     'account.verification-settings': new AccountVerificationQueryHandler(app),
     'agent.keys': new AgentKeysQueryHandler(app),
     'workspace.creation-grants': new WorkspaceCreationGrantsQueryHandler(app),

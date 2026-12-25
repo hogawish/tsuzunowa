@@ -4,6 +4,7 @@ import { MutationMap } from '@colanode/client/mutations';
 import { AppService } from '@colanode/client/services';
 
 import { AccountApprovalMutationHandler } from './accounts/account-approval';
+import { AccountSuspensionMutationHandler } from './accounts/account-suspension';
 import { AccountLogoutMutationHandler } from './accounts/account-logout';
 import { AccountPasswordChangeMutationHandler } from './accounts/account-password-change';
 import { AccountUpdateMutationHandler } from './accounts/account-update';
@@ -132,6 +133,7 @@ export const buildMutationHandlerMap = (
     'account.update': new AccountUpdateMutationHandler(app),
     'account.password.change': new AccountPasswordChangeMutationHandler(app),
     'account.approval': new AccountApprovalMutationHandler(app),
+    'account.suspension': new AccountSuspensionMutationHandler(app),
     'account.verification-settings.change':
       new AccountVerificationMutationHandler(app),
     'server.appearance.change': new ServerAppearanceMutationHandler(app),

@@ -159,7 +159,12 @@ it.each(['page', 'space'] as const)(
       <QueryClientProvider client={new QueryClient()}>
         <WorkspaceContext.Provider
           value={
-            { accountId: 'owner', userId: 'admin', workspaceId: 'ws' } as never
+            {
+              accountId: 'owner',
+              userId: 'admin',
+              workspaceId: 'ws',
+              role: 'owner',
+            } as never
           }
         >
           {place === 'page' ? (

@@ -11,6 +11,7 @@ import {
 } from '@colanode/client/lib/mappers';
 import { describeReauthenticationRefusal } from '@colanode/client/lib/reauthentication-refusal';
 import { syncMetrics } from '@colanode/client/lib/sync-metrics';
+import { removeWorkspaceFromDevice } from '@colanode/client/services/accounts/account-removal';
 import { AccountSocket } from '@colanode/client/services/accounts/account-socket';
 import { AppService } from '@colanode/client/services/app-service';
 import { ServerService } from '@colanode/client/services/server-service';
@@ -57,9 +58,12 @@ export class AccountService {
       ) {
         this.handleMessage(event.message);
       } else if (
-        event.type === 'server.availability.changed' &&
-        event.isAvailable &&
-        event.domain === this.server.domain
+        (event.type === 'server.availability.changed' &&
+          event.isAvailable &&
+          event.domain === this.server.domain) ||
+        // A role that changed while this device was away was never announced.
+        (event.type === 'account.connection.opened' &&
+          event.accountId === this.account.id)
       ) {
         this.app.jobs.triggerJobSchedule(this.accountSyncJobScheduleId);
       }
@@ -157,17 +161,24 @@ export class AccountService {
    * Signs back in after the session was invalidated. The signed-out state is
    * required here, so a stale response cannot replace a live session.
    */
-  public async restoreSession(login: LoginSuccessOutput): Promise<void> {
-    await this.applyLogin(login, true);
+  public async restoreSession(
+    login: LoginSuccessOutput,
+    revision: number
+  ): Promise<void> {
+    await this.applyLogin(login, revision, true);
   }
 
   /** Replaces an existing session while the caller holds its account lock. */
-  public async replaceSession(login: LoginSuccessOutput): Promise<void> {
-    await this.applyLogin(login, false);
+  public async replaceSession(
+    login: LoginSuccessOutput,
+    revision: number
+  ): Promise<void> {
+    await this.applyLogin(login, revision, false);
   }
 
   private async applyLogin(
     login: LoginSuccessOutput,
+    revision: number,
     requireSignedOut: boolean
   ): Promise<void> {
     const refusal =
@@ -185,7 +196,7 @@ export class AccountService {
       );
     }
 
-    const applied = await this.applySnapshot(login, this.token, {
+    const applied = await this.applySnapshot(login, this.token, revision, {
       token: login.token,
       deviceId: login.deviceId,
     });
@@ -333,7 +344,7 @@ export class AccountService {
           !this.app.accountSessions.isCurrent(this.id, revision)
         )
           return;
-        if (await this.applySnapshot(response, token))
+        if (await this.applySnapshot(response, token, revision))
           this.socket.checkConnection();
       });
     } catch (error) {
@@ -360,13 +371,19 @@ export class AccountService {
 
   /**
    * Returns false when the session changed while the write was in flight, so
-   * callers do not treat a sign-in that lost the race as a success.
+   * callers do not treat a sign-in that lost the race as a success. The
+   * revision is the one captured before the answer was requested.
    */
   private async applySnapshot(
     response: AccountSyncOutput,
     expectedToken: string,
+    revision: number,
     session?: { token: string; deviceId: string }
   ): Promise<boolean> {
+    const sessions = this.app.accountSessions;
+    for (const workspace of response.workspaces)
+      sessions.confirmWorkspace(workspace.user.id, revision);
+
     const hasChanges =
       response.account.name !== this.account.name ||
       response.account.avatar !== this.account.avatar;
@@ -401,11 +418,10 @@ export class AccountService {
 
         const createdWorkspaces: SelectWorkspace[] = [];
         const updatedWorkspaces: SelectWorkspace[] = [];
-        const deletedWorkspaces: SelectWorkspace[] = [];
 
         const currentWorkspaces = await trx
           .selectFrom('workspaces')
-          .select('user_id')
+          .selectAll()
           .where('account_id', '=', this.account.id)
           .execute();
 
@@ -460,22 +476,11 @@ export class AccountService {
         const serverUserIds = new Set(
           response.workspaces.map((w) => w.user.id)
         );
-        const usersToDelete = currentWorkspaces
-          .filter((workspace) => !serverUserIds.has(workspace.user_id))
-          .map((workspace) => workspace.user_id);
-
-        if (usersToDelete.length > 0) {
-          const deleted = await trx
-            .deleteFrom('workspaces')
-            .returningAll()
-            .where('user_id', 'in', usersToDelete)
-            .where('account_id', '=', this.account.id)
-            .execute();
-
-          for (const deletedWorkspace of deleted) {
-            deletedWorkspaces.push(deletedWorkspace);
-          }
-        }
+        const deletedWorkspaces = currentWorkspaces.filter(
+          (workspace) =>
+            !serverUserIds.has(workspace.user_id) &&
+            sessions.canRemoveWorkspace(workspace.user_id, revision)
+        );
 
         return {
           updatedAccount,
@@ -487,19 +492,29 @@ export class AccountService {
 
     if (!result || this.token !== expectedToken) return false;
     const account = mapAccount(result.updatedAccount);
+    // This person is no longer in these workspaces, so their data leaves the
+    // device too. What could not be removed is tried again on the next sync.
     for (const deletedWorkspace of result.deletedWorkspaces) {
-      eventBus.publish({
-        type: 'workspace.deleted',
-        workspace: mapWorkspace(deletedWorkspace),
-      });
+      try {
+        await removeWorkspaceFromDevice(this.app, deletedWorkspace);
+      } catch (error) {
+        debug('Workspace removal will retry on the next sync', error);
+        eventBus.publish({
+          type: 'workspace.deleted',
+          workspace: mapWorkspace(deletedWorkspace),
+        });
+      }
     }
 
-    for (const row of result.updatedWorkspaces) {
+    const roleChanges = result.updatedWorkspaces.map((row) => {
       const workspace = mapWorkspace(row);
-      this.app.getWorkspace(workspace.userId)?.updateWorkspace(workspace);
-    }
+      return this.app
+        .getWorkspace(workspace.userId)
+        ?.updateWorkspace(workspace);
+    });
     this.updateAccount(account);
     eventBus.publish({ type: 'account.updated', account });
+    await Promise.all(roleChanges);
 
     const inviters = new Map(
       response.workspaces.map(({ user }) => [user.id, user.invitedBy])

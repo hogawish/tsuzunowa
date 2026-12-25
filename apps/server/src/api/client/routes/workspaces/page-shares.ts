@@ -4,6 +4,7 @@ import { z } from 'zod/v4';
 import {
   ApiErrorCode,
   type Block,
+  canSeeEmailAddresses,
   extractNodeName,
   extractNodeRole,
   FileStatus,
@@ -11,6 +12,7 @@ import {
   getBlockIndent,
   hasNodeRole,
   hasWorkspaceRole,
+  hideContactDetails,
   type Node,
   richTextContentSchema,
   UserStatus,
@@ -741,6 +743,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           message: 'Page sharing is unavailable.',
         });
       }
+      const showEmailAddresses = canSeeEmailAddresses(user.role);
       const viewers = await database
         .selectFrom('page_shares')
         .innerJoin('users', 'users.id', 'page_shares.viewer_id')
@@ -759,10 +762,22 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         .selectFrom('page_invitations')
         .select(['email', 'role'])
         .where('page_id', '=', pageId)
+        // Only the address identifies a pending invitation. Somebody who may
+        // not see addresses still manages those they typed themselves.
+        .$if(!showEmailAddresses, (query) =>
+          query.where('inviter_id', '=', user.id)
+        )
         .where('expires_at', '>', new Date())
         .orderBy('email')
         .execute();
-      return { viewers, invitations };
+      return {
+        viewers: showEmailAddresses
+          ? viewers
+          : viewers.map((viewer) =>
+              viewer.id === user.id ? viewer : hideContactDetails(viewer)
+            ),
+        invitations,
+      };
     }
   );
 

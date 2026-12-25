@@ -9,10 +9,13 @@ import type {
   PageShareRole,
   PageShareViewer,
 } from '@colanode/client/mutations';
+import type { User } from '@colanode/client/types';
+import { canSeeEmailAddresses } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { GroupAccess } from '@colanode/ui/components/collaborators/group-access';
 import { InvitationLinks } from '@colanode/ui/components/collaborators/invitation-links';
 import { InviteePicker } from '@colanode/ui/components/collaborators/invitee-picker';
+import { NodeCollaboratorSearch } from '@colanode/ui/components/collaborators/node-collaborator-search';
 import { FolderPageAccess } from '@colanode/ui/components/pages/folder-page-access';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
@@ -22,6 +25,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
+import { Input } from '@colanode/ui/components/ui/input';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
   inviteEach,
@@ -54,7 +58,11 @@ export const PageShareDialog = ({ pageId, onClose }: PageShareDialogProps) => {
 };
 
 const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
-  const { userId, workspaceId, accountId } = useWorkspace();
+  const workspace = useWorkspace();
+  const { userId, workspaceId, accountId } = workspace;
+  // Somebody who is not shown addresses chooses people by name.
+  const choosesByName = !canSeeEmailAddresses(workspace.role);
+  const [members, setMembers] = useState<User[]>([]);
   const [viewers, setViewers] = useState<PageShareViewer[]>([]);
   const [invitations, setInvitations] = useState<PageShareInvitation[]>([]);
   const [people, setPeople] = useState<Invitee[]>([]);
@@ -89,7 +97,7 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
       links.filter((link) => !isSameEmail(link.email, email))
     );
 
-  const submit = async (input: PageShareMutationInput) => {
+  const submit = async (input: PageShareMutationInput): Promise<boolean> => {
     setBusy(true);
     setError('');
     try {
@@ -105,12 +113,14 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
           'Could not reload access. Reopen sharing to check the current permissions.'
         );
       }
+      return true;
     } catch (error) {
       setError(
         error instanceof Error
           ? error.message
           : 'Could not update page sharing.'
       );
+      return false;
     } finally {
       setBusy(false);
     }
@@ -170,6 +180,23 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
     }
   };
 
+  const addMembers = async () => {
+    for (const person of members) {
+      const share = {
+        type: 'page.share',
+        action: 'set',
+        userId,
+        pageId,
+        viewerId: person.id,
+        enabled: true,
+      } as const;
+      if (!(await submit(share))) return;
+      // A new share only allows viewing.
+      if (role !== 'viewer' && !(await submit({ ...share, role }))) return;
+      setMembers((current) => current.filter(({ id }) => id !== person.id));
+    }
+  };
+
   const copy = async (link: string, label: string) => {
     try {
       await navigator.clipboard.writeText(link);
@@ -195,26 +222,59 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
         <DialogHeader>
           <DialogTitle>Share page</DialogTitle>
           <DialogDescription>
-            Search for people by name or email. Access includes child pages and
-            attachments added now or later. Pages inside folders are off by
-            default. Turn them on separately for each person or group to grant
-            view access. Changes apply on the next request. Previously loaded
-            content and downloaded files remain with the viewer.
+            {choosesByName
+              ? 'Choose people by name, or invite by email.'
+              : 'Search for people by name or email.'}{' '}
+            Access includes child pages and attachments added now or later.
+            Pages inside folders are off by default. Turn them on separately for
+            each person or group to grant view access. Changes apply on the next
+            request. Previously loaded content and downloaded files remain with
+            the viewer.
           </DialogDescription>
         </DialogHeader>
+        {choosesByName && (
+          <div className="flex gap-2">
+            <div className="min-w-0 flex-1">
+              <NodeCollaboratorSearch
+                value={members}
+                onChange={setMembers}
+                excluded={[userId, ...viewers.map((viewer) => viewer.id)]}
+              />
+            </div>
+            <Button
+              disabled={busy || members.length === 0}
+              onClick={() => void addMembers()}
+            >
+              Add
+            </Button>
+          </div>
+        )}
         <form
           className="flex flex-wrap items-start gap-2"
           onSubmit={(event) => void invite(event)}
         >
-          <InviteePicker
-            target={{ type: 'page', id: pageId }}
-            role={role}
-            value={people}
-            onChange={setPeople}
-            text={text}
-            onTextChange={setText}
-            disabled={busy}
-          />
+          {choosesByName ? (
+            <Input
+              type="email"
+              aria-label="Invitee email"
+              placeholder="Email address"
+              required
+              value={text}
+              disabled={busy}
+              onChange={(event) => setText(event.target.value)}
+              className="min-w-0 flex-1 basis-40"
+            />
+          ) : (
+            <InviteePicker
+              target={{ type: 'page', id: pageId }}
+              role={role}
+              value={people}
+              onChange={setPeople}
+              text={text}
+              onTextChange={setText}
+              disabled={busy}
+            />
+          )}
           <select
             aria-label="Page access"
             className="h-9 rounded-md border bg-background px-2 text-sm"
@@ -288,8 +348,8 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
                   name={viewer.email || viewer.name}
                   enabled={viewer.includeFolderDescendants === true}
                   disabled={busy}
-                  save={(includeFolderDescendants, previewToken) =>
-                    submit({
+                  save={async (includeFolderDescendants, previewToken) => {
+                    await submit({
                       type: 'page.share',
                       action: 'set',
                       pageId,
@@ -298,8 +358,8 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
                       enabled: true,
                       includeFolderDescendants,
                       ...(previewToken ? { previewToken } : {}),
-                    })
-                  }
+                    });
+                  }}
                 />
               </li>
             ))}

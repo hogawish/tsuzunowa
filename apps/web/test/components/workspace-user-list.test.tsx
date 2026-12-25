@@ -29,7 +29,11 @@ const users = [
   user('u4', 'Example Bob', 'collaborator'),
 ];
 
-const setup = (list = users, onPageAccess = vi.fn()) => {
+const setup = (
+  list = users,
+  onPageAccess = vi.fn(),
+  role: User['role'] = 'owner'
+) => {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <WorkspaceContext.Provider
@@ -37,7 +41,7 @@ const setup = (list = users, onPageAccess = vi.fn()) => {
           workspaceId: 'workspace',
           userId: 'actor',
           accountId: 'account',
-          role: 'owner',
+          role,
           collections: {} as never,
         }}
       >
@@ -120,3 +124,32 @@ it('searches users that are not on the first page', () => {
   search('n129@');
   expect(shown()).toEqual(['n129']);
 });
+
+it('offers a guest names only', () => {
+  setup(
+    users.map((item) => ({ ...item, email: '' })),
+    undefined,
+    'guest'
+  );
+  expect(screen.getByRole('searchbox')).toHaveAttribute(
+    'placeholder',
+    'Search by name'
+  );
+  expect(screen.queryByRole('option', { name: 'Email' })).toBeNull();
+  search('alice');
+  expect(screen.getByText('Sample Alice')).toBeInTheDocument();
+  expect(screen.queryByText('Example Bob')).toBeNull();
+});
+
+it.each(['owner', 'admin', 'collaborator'] as const)(
+  'lets the %s search and sort by email',
+  (role) => {
+    setup(undefined, undefined, role);
+    expect(screen.getByRole('searchbox')).toHaveAttribute(
+      'placeholder',
+      'Search by name or email'
+    );
+    expect(screen.getByRole('option', { name: 'Email' })).toBeInTheDocument();
+    expect(shown()).toHaveLength(4);
+  }
+);

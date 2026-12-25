@@ -7,10 +7,12 @@ import {
   type ContentReviewResponse,
   type DocumentContent,
   type NodeAttributes,
+  canSeeEmailAddresses,
   extractNodeRole,
   generateId,
   getNodeModel,
   hasNodeRole,
+  hideEmailAddresses,
   IdType,
 } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
@@ -209,7 +211,14 @@ export const listContentReviews = async (
         ...(row.decided_by ? [row.decided_by] : []),
       ])
       .execute();
-    const names = new Map(actors.map((a) => [a.id, a.name]));
+    const names = new Map(
+      actors.map((a) => [
+        a.id,
+        canSeeEmailAddresses(workspace.user.role) || a.id === workspace.user.id
+          ? a.name
+          : hideEmailAddresses(a.name),
+      ])
+    );
     reviews.push({
       id: row.id,
       version: row.version,

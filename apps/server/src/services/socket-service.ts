@@ -28,9 +28,7 @@ class SocketService {
         if (connection) {
           this.connections.delete(event.deviceId);
           connection.close(
-            event.reason === 'password-change'
-              ? SESSION_EXPIRED_SOCKET_CODE
-              : undefined
+            event.reason ? SESSION_EXPIRED_SOCKET_CODE : undefined
           );
         }
 
