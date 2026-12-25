@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { InView } from 'react-intersection-observer';
 
 import type { User } from '@colanode/client/types';
-import type { WorkspaceRole } from '@colanode/core';
+import { canSeeEmailAddresses, type WorkspaceRole } from '@colanode/core';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Input } from '@colanode/ui/components/ui/input';
@@ -10,6 +10,7 @@ import {
   WorkspaceUserRoleDropdown,
   workspaceRoles,
 } from '@colanode/ui/components/workspaces/workspace-user-role-dropdown';
+import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
   listWorkspaceUsers,
   type WorkspaceUserSort,
@@ -29,6 +30,7 @@ export const WorkspaceUserList = ({
   canEdit,
   onPageAccess,
 }: WorkspaceUserListProps) => {
+  const showEmails = canSeeEmailAddresses(useWorkspace().role);
   const [search, setSearch] = useState('');
   const [role, setRole] = useState<WorkspaceRole | 'all'>('all');
   const [sort, setSort] = useState<WorkspaceUserSort>('oldest');
@@ -43,7 +45,9 @@ export const WorkspaceUserList = ({
         <Input
           type="search"
           aria-label="Search users"
-          placeholder="Search by name or email"
+          placeholder={
+            showEmails ? 'Search by name or email' : 'Search by name'
+          }
           className="min-w-48 flex-1"
           value={search}
           onChange={(event) => {
@@ -76,11 +80,13 @@ export const WorkspaceUserList = ({
             setLimit(USERS_PER_PAGE);
           }}
         >
-          {workspaceUserSorts.map((item) => (
-            <option key={item.value} value={item.value}>
-              {item.name}
-            </option>
-          ))}
+          {workspaceUserSorts
+            .filter((item) => showEmails || item.value !== 'email')
+            .map((item) => (
+              <option key={item.value} value={item.value}>
+                {item.name}
+              </option>
+            ))}
         </select>
       </div>
       <p role="status" className="text-sm text-muted-foreground">
