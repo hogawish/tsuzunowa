@@ -1,5 +1,5 @@
 import { PhoneFieldAttributes, StringFieldValue } from '@colanode/core';
-import { Input } from '@colanode/ui/components/ui/input';
+import { RecordValueInput } from '@colanode/ui/components/records/values/record-value-input';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useRecordField } from '@colanode/ui/hooks/use-record-field';
 
@@ -18,27 +18,16 @@ export const RecordPhoneValue = ({
   });
 
   return (
-    <Input
+    <RecordValueInput
       value={value?.value ?? ''}
-      readOnly={!record.canEdit || readOnly}
-      onChange={(e) => {
-        const newValue = e.target.value;
-        if (!record.canEdit || readOnly) return;
-
-        if (newValue === value?.value) {
-          return;
-        }
-
-        if (newValue === null || newValue === '') {
+      readOnly={!record.canEdit || !!readOnly}
+      onChange={(newValue) => {
+        if (newValue === '') {
           clearValue();
         } else {
-          setValue({
-            type: 'string',
-            value: newValue,
-          });
+          setValue({ type: 'string', value: newValue });
         }
       }}
-      className="flex h-full w-full cursor-pointer flex-row items-center gap-1 p-0 border-none text-sm focus-visible:cursor-text"
     />
   );
 };

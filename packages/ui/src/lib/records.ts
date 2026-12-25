@@ -1,12 +1,11 @@
-import type { LocalRecordNode } from '@colanode/client/types';
-import type { FieldAttributes } from '@colanode/core';
+import type { FieldAttributes, FieldValue } from '@colanode/core';
 
 /**
  * Whether a field has nothing to show for a record. A checkbox always shows
  * something, and so does who made the record and when.
  */
 export const isRecordFieldEmpty = (
-  record: Pick<LocalRecordNode, 'fields' | 'updatedBy'>,
+  record: { fields: Record<string, FieldValue>; updatedBy?: string | null },
   field: FieldAttributes
 ): boolean => {
   const value = record.fields[field.id]?.value;

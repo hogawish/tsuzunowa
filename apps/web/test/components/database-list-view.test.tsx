@@ -45,10 +45,8 @@ vi.mock('@colanode/ui/components/databases/database-record-link', () => ({
 vi.mock('@colanode/ui/components/records/record-provider', () => ({
   RecordProvider: ({ children }: { children: React.ReactNode }) => children,
 }));
-vi.mock('@colanode/ui/components/records/record-field-value', () => ({
-  RecordFieldValue: ({ readOnly }: { readOnly: boolean }) => (
-    <span>{readOnly ? 'Read only' : 'Editable'}</span>
-  ),
+vi.mock('@colanode/ui/components/records/record-card-field', () => ({
+  RecordCardField: () => <span>Read only</span>,
 }));
 vi.mock('@colanode/ui/components/databases/view-tabs', () => ({
   ViewTabs: () => null,

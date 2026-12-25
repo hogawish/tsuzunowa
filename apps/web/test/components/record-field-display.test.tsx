@@ -119,3 +119,106 @@ describe('a canvas card', () => {
     expect(within(card('bare')).queryByText('Tags')).toBeNull();
   });
 });
+
+const typed: FieldAttributes[] = [
+  { id: 'note', type: 'text', name: 'Note', index: 'b0' },
+  { id: 'count', type: 'number', name: 'Count', index: 'b1' },
+  { id: 'link', type: 'url', name: 'Link', index: 'b2' },
+  { id: 'mail', type: 'email', name: 'Mail', index: 'b3' },
+  { id: 'phone', type: 'phone', name: 'Phone', index: 'b4' },
+];
+const typedValues = {
+  note: { type: 'text', value: 'A short note' },
+  count: { type: 'number', value: 0 },
+  link: { type: 'string', value: 'https://example.com' },
+  mail: { type: 'string', value: 'a@example.com' },
+  phone: { type: 'string', value: '000-1111' },
+} as const;
+const all = [status, tags, owner, parent, ...typed];
+
+describe.each(['list', 'board', 'gallery', 'calendar'])(
+  'a record in the %s layout',
+  (layout) => {
+    const due: FieldAttributes = {
+      id: 'due',
+      type: 'date',
+      name: 'Due',
+      index: 'c0',
+    };
+    const now = new Date();
+    const today = {
+      due: {
+        type: 'string' as const,
+        value: new Date(
+          Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())
+        ).toISOString(),
+      },
+    };
+    const show = async () => {
+      await mountDatabase({
+        fields: [...all, due],
+        views: [
+          testView({
+            layout,
+            groupBy:
+              layout === 'board'
+                ? 'status'
+                : layout === 'calendar'
+                  ? 'due'
+                  : undefined,
+            fields: Object.fromEntries(
+              all.map(({ id }) => [id, { id, display: true }])
+            ),
+          }),
+        ],
+        records: [
+          testRecord('full', 'Shot 1', { ...typedValues, ...today }),
+          testRecord('bare', 'Shot 2', today),
+        ],
+      });
+      const at = async (name: string) => {
+        const title = await screen.findByText(name);
+        return (title.closest('li') ??
+          title.closest('.database-gallery-card') ??
+          title.closest('a'))!;
+      };
+      return { full: await at('Shot 1'), bare: await at('Shot 2') };
+    };
+
+    it('shows typed values as text, not as boxes to type in', async () => {
+      const { full } = await show();
+      for (const text of [
+        'A short note',
+        '0',
+        'https://example.com',
+        'a@example.com',
+        '000-1111',
+      ])
+        expect(within(full as HTMLElement).getByText(text)).toBeVisible();
+      expect(full.querySelector('input')).toBeNull();
+    });
+
+    it('leaves nothing where a value is missing', async () => {
+      const { bare } = await show();
+      expect(bare.querySelector('input')).toBeNull();
+      for (const { name } of all)
+        expect(bare.querySelector(`[title="${name}"]`)).toBeNull();
+    });
+  }
+);
+
+describe('a table cell', () => {
+  it('is typed in by someone who can edit, and only read by someone who cannot', async () => {
+    const records = [
+      testRecord('full', 'Shot 1', typedValues, { createdBy: 'other' }),
+    ];
+    await mountDatabase({ fields: typed, records });
+    expect(await screen.findByDisplayValue('A short note')).toBeVisible();
+    await unmountDatabase();
+
+    await mountDatabase({ fields: typed, records, role: 'viewer' });
+    expect(await screen.findByText('A short note')).toBeVisible();
+    expect(screen.queryByDisplayValue('A short note')).toBeNull();
+    expect(screen.getByText('https://example.com')).toBeVisible();
+  });
+});

@@ -4,7 +4,7 @@ import { toast } from 'sonner';
 
 import { DatabaseRecordLink } from '@colanode/ui/components/databases/database-record-link';
 import { useTimeline } from '@colanode/ui/components/databases/timelines/timeline-context';
-import { RecordFieldValue } from '@colanode/ui/components/records/record-field-value';
+import { RecordCardField } from '@colanode/ui/components/records/record-card-field';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -201,9 +201,11 @@ export const TimelineRow = ({ barClass }: { barClass?: string }) => {
               <span className={isShort ? 'sr-only' : undefined}>{name}</span>
               {!isShort &&
                 view.fields.map(({ field }) => (
-                  <span key={field.id} className="shrink-0" title={field.name}>
-                    <RecordFieldValue field={field} readOnly />
-                  </span>
+                  <RecordCardField
+                    key={field.id}
+                    field={field}
+                    className="max-w-60 shrink-0"
+                  />
                 ))}
             </DatabaseRecordLink>
             {record.canEdit && timeline.endField && (
