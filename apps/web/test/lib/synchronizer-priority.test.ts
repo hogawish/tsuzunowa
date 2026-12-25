@@ -56,7 +56,11 @@ it('releases other roots after one minute on a server that never reports complet
   const service = new SyncService({
     users: { syncServerUser: noop },
     collaborations: { syncServerCollaboration: noop },
-    nodes: { syncServerNodeUpdate: noop, syncServerNodeDelete: noop },
+    nodes: {
+      syncServerNodeUpdate: noop,
+      syncServerNodeDelete: noop,
+      restoreMissedDeletions: noop,
+    },
     nodeInteractions: { syncServerNodeInteraction: noop },
     nodeReactions: { syncServerNodeReaction: noop },
     documents: { syncServerDocumentUpdate: noop },
@@ -177,7 +181,11 @@ it('repairs revoked pending roots and orders delayed writes, removal and re-gran
       getCollaboration: (id: string) =>
         active.has(id) ? { node_id: id } : undefined,
     },
-    nodes: { syncServerNodeUpdate: noop, syncServerNodeDelete: noop },
+    nodes: {
+      syncServerNodeUpdate: noop,
+      syncServerNodeDelete: noop,
+      restoreMissedDeletions: noop,
+    },
     nodeInteractions: { syncServerNodeInteraction: noop },
     nodeReactions: { syncServerNodeReaction: noop },
     documents: { syncServerDocumentUpdate: noop },

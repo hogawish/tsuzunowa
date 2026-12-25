@@ -9,6 +9,10 @@ import {
   SelectNodeState,
   WorkspaceDatabaseSchema,
 } from '@colanode/client/databases/workspace';
+import {
+  clearDeletedNode,
+  queuedDeletions,
+} from '@colanode/client/lib/deleted-nodes';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import {
   mapDownload,
@@ -47,12 +51,13 @@ import {
   DatabaseAheadNode,
   NodeCatchUpOutput,
   NodeCatchUpRequest,
+  NodeCatchUpUpdate,
   nodeCatchUpPageSize,
   NodeStatesInput,
   NodeStatesOutput,
   nodeStatesPageSize,
 } from '@colanode/core';
-import { decodeState, encodeState, YDoc } from '@colanode/crdt';
+import { decodeState, encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
 
 const UPDATE_RETRIES_LIMIT = 20;
 const MAX_CREATE_BATCH = 16;
@@ -116,8 +121,12 @@ export class MissingNodeStateError extends Error {
   }
 }
 
+/** An update that changes a node, but does not say what the node is. */
+class IncompleteNodeError extends Error {}
+
 export class NodeService {
   private readonly workspace: WorkspaceService;
+  private missedDeletions: 'unchecked' | 'checking' | 'checked' = 'unchecked';
 
   constructor(workspaceService: WorkspaceService) {
     this.workspace = workspaceService;
@@ -866,13 +875,15 @@ export class NodeService {
           throw new Error('Failed to delete node');
         }
 
+        const tombstone = {
+          data: JSON.stringify(deletedNode),
+          deleted_at: new Date().toISOString(),
+        };
         await trx
           .insertInto('tombstones')
-          .values({
-            id: deletedNode.id,
-            data: JSON.stringify(deletedNode),
-            deleted_at: new Date().toISOString(),
-          })
+          .values({ id: deletedNode.id, ...tombstone })
+          // One can be left from an earlier deletion of a node that came back.
+          .onConflict((cb) => cb.column('id').doUpdateSet(tombstone))
           .execute();
 
         const deleteMutationData: DeleteNodeMutationData = {
@@ -1124,7 +1135,7 @@ export class NodeService {
           .executeTakeFirst();
 
         if (!existingNode) {
-          const result = await this.tryCreateServerNode(update);
+          const result = await this.tryCreateMissingNode(update);
           if (result) {
             return;
           }
@@ -1150,13 +1161,160 @@ export class NodeService {
     throw new Error('Node update retries exhausted.', { cause: lastError });
   }
 
+  /**
+   * Creates the node an update is for. The update can be a change to a node
+   * that was here once: one deleted on this device, whose deletion never
+   * reached the server. That node is asked for whole, as it is on the server.
+   */
+  private async tryCreateMissingNode(
+    update: SyncNodeUpdateData
+  ): Promise<boolean> {
+    const deleted = await this.workspace.database
+      .selectFrom('tombstones')
+      .select('id')
+      .where('id', '=', update.nodeId)
+      .executeTakeFirst();
+
+    if (!deleted) {
+      try {
+        return await this.tryCreateServerNode(update);
+      } catch (error) {
+        if (!(error instanceof IncompleteNodeError)) throw error;
+      }
+    } else if (
+      (await queuedDeletions(this.workspace.database)).has(update.nodeId)
+    ) {
+      // It stays deleted. Should the server refuse that, the state is asked
+      // for again, because the one here does not include this update.
+      if (this.workspace.fetchesNodeStates) {
+        await this.workspace.database
+          .deleteFrom('node_states')
+          .where('id', '=', update.nodeId)
+          .execute();
+      }
+      return true;
+    }
+
+    let node: ServerNodeCreation | undefined;
+    try {
+      node = (await this.fetchServerNodes([update.nodeId]))[0];
+    } catch (error) {
+      debug(`Could not ask for node ${update.nodeId}: ${error}`);
+      throw new MissingNodeStateError(update.nodeId);
+    }
+
+    // The server answered without it: it is gone, or this user may not read
+    // it. The stream must not wait for it.
+    if (!node) return true;
+    const isCreated = await this.tryCreateServerNode(
+      node,
+      undefined,
+      undefined,
+      true
+    );
+    // An update too large for that answer is not in it, and still applies.
+    return isCreated && BigInt(node.revision) >= BigInt(update.revision);
+  }
+
+  /**
+   * Brings back what was deleted here and is still on the server, so that it
+   * can be seen, and deleted again. Earlier versions could lose a deletion on
+   * its way. Once for each start is enough.
+   */
+  public async restoreMissedDeletions(): Promise<void> {
+    if (this.missedDeletions !== 'unchecked') return;
+    this.missedDeletions = 'checking';
+
+    try {
+      const tombstones = await this.workspace.database
+        .selectFrom('tombstones')
+        .select('id')
+        .where('id', 'not in', (eb) => eb.selectFrom('nodes').select('id'))
+        // The ones of reactions are made of two parts.
+        .where('id', 'not like', '%-%')
+        .execute();
+      const queued = await queuedDeletions(this.workspace.database);
+      const ids = tombstones
+        .map(({ id }) => id)
+        .filter((id) => !queued.has(id));
+
+      for (let i = 0; i < ids.length; i += nodeCatchUpPageSize) {
+        const nodes = await this.fetchServerNodes(
+          ids.slice(i, i + nodeCatchUpPageSize)
+        );
+        for (const node of nodes) {
+          try {
+            await this.tryCreateServerNode(node, undefined, undefined, true);
+          } catch (error) {
+            debug(`Could not restore node ${node.nodeId}: ${error}`);
+          }
+        }
+      }
+      this.missedDeletions = 'checked';
+    } catch (error) {
+      debug(`Could not look for missed deletions: ${error}`);
+      this.missedDeletions = 'unchecked';
+    }
+  }
+
+  /**
+   * Asks for nodes this device does not hold, each made of all its updates.
+   * The server leaves out what is gone and what this user may not read.
+   */
+  private async fetchServerNodes(ids: string[]): Promise<ServerNodeCreation[]> {
+    const updates = new Map<string, NodeCatchUpUpdate[]>(
+      ids.map((id) => [id, []])
+    );
+    let isComplete = false;
+    while (!isComplete) {
+      const nodes: NodeCatchUpRequest[] = ids.map((id) => ({
+        id,
+        after: updates.get(id)!.at(-1)?.revision ?? '0',
+      }));
+      const output = await this.workspace.account.client
+        .post(`v1/workspaces/${this.workspace.workspaceId}/node-catch-up`, {
+          json: { nodes },
+        })
+        .json<NodeCatchUpOutput>();
+      for (const update of output.updates) {
+        updates.get(update.nodeId)?.push(update);
+      }
+      // An answer is limited in size, so only an empty one is the end.
+      isComplete = output.updates.length === 0;
+    }
+
+    return [...updates.values()].flatMap((all): ServerNodeCreation[] => {
+      const last = all.at(-1);
+      if (!last) return [];
+      const data = mergeUpdates(all.map(({ data }) => decodeState(data)));
+      if (!new YDoc(data).getObject<Partial<NodeAttributes>>().type) return [];
+      const [first] = all
+        .flatMap((update) => [update, ...(update.mergedUpdates ?? [])])
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+      const isChanged = first!.id !== last.id;
+      return [
+        {
+          ...last,
+          data: encodeState(data),
+          createdAt: first!.createdAt,
+          createdBy: first!.createdBy,
+          updatedAt: isChanged ? last.createdAt : null,
+          updatedBy: isChanged ? last.createdBy : null,
+          mergedUpdates: null,
+        },
+      ];
+    });
+  }
+
   private async tryCreateServerNode(
     update: ServerNodeCreation,
     canContinue?: () => boolean,
-    canPublish?: (id: string) => boolean
+    canPublish?: (id: string) => boolean,
+    isRestored = false
   ): Promise<boolean> {
     const ydoc = new YDoc(update.data);
     const attributes = ydoc.getObject<NodeAttributes>();
+    if (!attributes.type) throw new IncompleteNodeError();
     const created = await this.workspace.database
       .transaction()
       .execute(async (trx) => {
@@ -1167,6 +1325,17 @@ export class NodeService {
             .where('id', '=', update.nodeId)
             .executeTakeFirst();
           if (deleted || !canContinue()) return null;
+        }
+        if (isRestored) {
+          // It can have come back, and been deleted again, in the meantime.
+          const isHere = await trx
+            .selectFrom('nodes')
+            .select('id')
+            .where('id', '=', update.nodeId)
+            .executeTakeFirst();
+          if (isHere || (await queuedDeletions(trx)).has(update.nodeId))
+            return null;
+          await clearDeletedNode(trx, update.nodeId);
         }
         const node = await this.writeServerNodeCreation(
           trx,
