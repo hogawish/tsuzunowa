@@ -125,16 +125,6 @@ export type SelectNodeCounter = Selectable<NodeCounterTable>;
 export type CreateNodeCounter = Insertable<NodeCounterTable>;
 export type UpdateNodeCounter = Updateable<NodeCounterTable>;
 
-interface NodeTextTable {
-  id: ColumnType<string, string, never>;
-  name: ColumnType<string | null, string | null, string | null>;
-  attributes: ColumnType<string | null, string | null, string | null>;
-}
-
-export type SelectNodeText = Selectable<NodeTextTable>;
-export type CreateNodeText = Insertable<NodeTextTable>;
-export type UpdateNodeText = Updateable<NodeTextTable>;
-
 interface CollaborationTable {
   group_role: ColumnType<
     'viewer' | 'editor' | null,
@@ -201,15 +191,6 @@ interface DocumentUpdateTable {
 export type SelectDocumentUpdate = Selectable<DocumentUpdateTable>;
 export type CreateDocumentUpdate = Insertable<DocumentUpdateTable>;
 export type UpdateDocumentUpdate = Updateable<DocumentUpdateTable>;
-
-interface DocumentTextTable {
-  id: ColumnType<string, string, never>;
-  text: ColumnType<string | null, string | null, string | null>;
-}
-
-export type SelectDocumentText = Selectable<DocumentTextTable>;
-export type CreateDocumentText = Insertable<DocumentTextTable>;
-export type UpdateDocumentText = Updateable<DocumentTextTable>;
 
 interface MutationTable {
   id: ColumnType<string, string, never>;
@@ -332,12 +313,10 @@ export interface WorkspaceDatabaseSchema {
   node_reactions: NodeReactionTable;
   node_references: NodeReferenceTable;
   node_counters: NodeCounterTable;
-  node_texts: NodeTextTable;
   documents: DocumentTable;
   record_activity: RecordActivityTable;
   document_states: DocumentStateTable;
   document_updates: DocumentUpdateTable;
-  document_texts: DocumentTextTable;
   collaborations: CollaborationTable;
   local_files: LocalFileTable;
   uploads: UploadTable;

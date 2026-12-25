@@ -595,12 +595,10 @@ export class SyncService {
     const candidates = db
       .selectFrom('documents as doc')
       .leftJoin('document_states as state', 'state.id', 'doc.id')
-      .leftJoin('document_texts as text', 'text.id', 'doc.id')
       .select([
         'doc.id',
         sql<number>`coalesce(length(state.state), 0)
-          + length(cast(doc.content as blob))
-          + coalesce(length(cast(text.text as blob)), 0)`.as('bytes'),
+          + length(cast(doc.content as blob))`.as('bytes'),
         sql<string>`coalesce(doc.last_opened_at, doc.updated_at, doc.created_at)`.as(
           'recent'
         ),
@@ -651,10 +649,6 @@ export class SyncService {
         const removedIds = removed.map(({ id }) => id);
         await trx
           .deleteFrom('document_states')
-          .where('id', 'in', removedIds)
-          .execute();
-        await trx
-          .deleteFrom('document_texts')
           .where('id', 'in', removedIds)
           .execute();
         await trx

@@ -38,7 +38,6 @@ import {
   IdType,
   createDebugger,
   NodeAttributes,
-  NodeText,
   DeleteNodeMutationData,
   SyncNodeUpdateData,
   SyncNodeTombstoneData,
@@ -89,7 +88,6 @@ export type PreparedNode = {
   update: Uint8Array;
   updateId: string;
   createdAt: string;
-  text: NodeText | null;
   references: CreateNodeReference[];
 };
 
@@ -311,7 +309,6 @@ export class NodeService {
       update,
       updateId: generateId(IdType.Update),
       createdAt,
-      text: model.extractText(id, attributes),
       references: model.extractMentions(id, attributes).map((mention) => ({
         node_id: id,
         reference_id: mention.target,
@@ -374,17 +371,6 @@ export class NodeService {
         retries: 0,
       })
       .execute();
-
-    if (node.text) {
-      await trx
-        .insertInto('node_texts')
-        .values({
-          id: node.id,
-          name: node.text.name,
-          attributes: node.text.attributes,
-        })
-        .execute();
-    }
 
     const createdNodeReferences =
       node.references.length > 0
@@ -463,7 +449,6 @@ export class NodeService {
     const updateId = generateId(IdType.Update);
     const createdAt = new Date().toISOString();
     const rootId = tree[0]?.id ?? id;
-    const nodeText = model.extractText(id, attributes);
     const mentions = model.extractMentions(id, attributes);
     const nodeReferencesToCreate: CreateNodeReference[] = mentions.map(
       (mention) => ({
@@ -532,17 +517,6 @@ export class NodeService {
 
         if (!createdMutation) {
           throw new Error('Failed to create mutation');
-        }
-
-        if (nodeText) {
-          await trx
-            .insertInto('node_texts')
-            .values({
-              id: id,
-              name: nodeText.name,
-              attributes: nodeText.attributes,
-            })
-            .execute();
         }
 
         let createdNodeReferences: SelectNodeReference[] = [];
@@ -692,7 +666,6 @@ export class NodeService {
 
     const attributes = ydoc.getObject<NodeAttributes>();
     const localRevision = BigInt(node.localRevision) + BigInt(1);
-    const nodeText = model.extractText(nodeId, attributes);
 
     const beforeMentions = model.extractMentions(nodeId, node);
     const afterMentions = model.extractMentions(nodeId, attributes);
@@ -757,17 +730,6 @@ export class NodeService {
 
       if (!createdMutation) {
         throw new Error('Failed to create mutation');
-      }
-
-      if (nodeText) {
-        await trx
-          .insertInto('node_texts')
-          .values({
-            id: nodeId,
-            name: nodeText.name,
-            attributes: nodeText.attributes,
-          })
-          .execute();
       }
 
       const { createdNodeReferences, deletedNodeReferences } =
@@ -1496,7 +1458,6 @@ export class NodeService {
     attributes: NodeAttributes
   ): Promise<CreatedServerNode> {
     const model = getNodeModel(attributes.type);
-    const nodeText = model.extractText(update.nodeId, attributes);
     const mentions = model.extractMentions(update.nodeId, attributes);
     const nodeReferencesToCreate = mentions.map((mention) => ({
       node_id: update.nodeId,
@@ -1540,17 +1501,6 @@ export class NodeService {
           state: ydoc.getState(),
         })
         .onConflict((cb) => cb.doNothing())
-        .execute();
-    }
-
-    if (nodeText) {
-      await trx
-        .insertInto('node_texts')
-        .values({
-          id: update.nodeId,
-          name: nodeText.name,
-          attributes: nodeText.attributes,
-        })
         .execute();
     }
 
@@ -1644,7 +1594,6 @@ export class NodeService {
     const localRevision = BigInt(existingNode.local_revision) + BigInt(1);
 
     const model = getNodeModel(attributes.type);
-    const nodeText = model.extractText(existingNode.id, attributes);
 
     const beforeAttributes = JSON.parse(existingNode.attributes);
     const beforeMentions = model.extractMentions(
@@ -1701,17 +1650,6 @@ export class NodeService {
 
         if (!upsertedState) {
           throw new Error('Failed to update node state');
-        }
-
-        if (nodeText) {
-          await trx
-            .insertInto('node_texts')
-            .values({
-              id: existingNode.id,
-              name: nodeText.name,
-              attributes: nodeText.attributes,
-            })
-            .execute();
         }
 
         if (updatesToDelete.length > 0) {
@@ -2030,7 +1968,6 @@ export class NodeService {
 
     const attributes = ydoc.getObject<NodeAttributes>();
     const model = getNodeModel(attributes.type);
-    const nodeText = model.extractText(node.id, attributes);
     const localRevision = BigInt(node.local_revision) + BigInt(1);
 
     const beforeAttributes = JSON.parse(node.attributes);
@@ -2072,17 +2009,6 @@ export class NodeService {
             before: mapNode(updatedNode),
             after: mapNode(node),
           });
-        }
-
-        if (nodeText) {
-          await trx
-            .insertInto('node_texts')
-            .values({
-              id: node.id,
-              name: nodeText.name,
-              attributes: nodeText.attributes,
-            })
-            .execute();
         }
 
         const { createdNodeReferences, deletedNodeReferences } =
