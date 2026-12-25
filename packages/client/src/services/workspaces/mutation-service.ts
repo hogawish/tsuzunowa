@@ -25,6 +25,9 @@ const debug = createDebugger('desktop:service:mutation');
 
 export class MutationService {
   private readonly workspace: WorkspaceService;
+  private readonly startedAt = new Date().toISOString();
+  // What was sent and is still queued, and whether the server may have it.
+  private readonly sentMutations = new Map<string, boolean>();
 
   constructor(workspaceService: WorkspaceService) {
     this.workspace = workspaceService;
@@ -89,7 +92,7 @@ export class MutationService {
     }
 
     const allMutations: Mutation[] = pendingMutations.map(mapMutation);
-    const { validMutations, deletedMutationIds } =
+    const { validMutations, deletedMutationIds, superseded } =
       this.consolidateMutations(allMutations);
 
     if (deletedMutationIds.size > 0) {
@@ -124,6 +127,7 @@ export class MutationService {
         const body: SyncMutationsInput = {
           mutations: batch,
         };
+        for (const { id } of batch) this.sentMutations.set(id, true);
 
         const response = await this.workspace.account.client
           .post(`v1/workspaces/${this.workspace.workspaceId}/mutations`, {
@@ -142,6 +146,12 @@ export class MutationService {
         let retryDocumentUpdates = false;
 
         for (const result of response.results) {
+          // An error of the server's can come after it stored the change.
+          this.sentMutations.set(
+            result.id,
+            result.status < MutationStatus.BAD_REQUEST ||
+              result.status === MutationStatus.INTERNAL_SERVER_ERROR
+          );
           if (
             result.status === MutationStatus.OK ||
             result.status === MutationStatus.CREATED
@@ -162,6 +172,13 @@ export class MutationService {
           } else {
             unsyncedMutationIds.push(result.id);
           }
+        }
+
+        const supersededIds = syncedMutationIds.flatMap(
+          (id) => superseded.get(id) ?? []
+        );
+        if (supersededIds.length > 0) {
+          await this.deleteMutations(supersededIds, 'consolidated');
         }
 
         if (syncedMutationIds.length > 0) {
@@ -253,6 +270,8 @@ export class MutationService {
       `Deleting ${mutationIds.length} local mutations for user ${this.workspace.userId}. Reason: ${reason}`
     );
 
+    for (const id of mutationIds) this.sentMutations.delete(id);
+
     const deleted = await this.workspace.database
       .deleteFrom('mutations')
       .where('id', 'in', mutationIds)
@@ -295,6 +314,9 @@ export class MutationService {
   private consolidateMutations(mutations: Mutation[]) {
     const validMutations: Mutation[] = [];
     const deletedMutationIds: Set<string> = new Set();
+    const supersededMutationIds: Set<string> = new Set();
+    // For each deletion of a node, everything queued for that node before it.
+    const superseded: Map<string, string[]> = new Map();
 
     for (let i = mutations.length - 1; i >= 0; i--) {
       const mutation = mutations[i];
@@ -306,78 +328,54 @@ export class MutationService {
         continue;
       }
 
-      if (mutation.type === 'node.delete') {
-        for (let j = i - 1; j >= 0; j--) {
-          const previousMutation = mutations[j];
-          if (!previousMutation) {
-            continue;
-          }
+      if (supersededMutationIds.has(mutation.id)) {
+        continue;
+      }
 
-          if (
-            previousMutation.type === 'node.create' &&
-            previousMutation.data.nodeId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(mutation.id);
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'node.update' &&
-            previousMutation.data.nodeId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(mutation.id);
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'node.delete' &&
-            previousMutation.data.nodeId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'document.update' &&
-            previousMutation.data.documentId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'node.interaction.seen' &&
-            previousMutation.data.nodeId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'node.interaction.opened' &&
-            previousMutation.data.nodeId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'node.reaction.create' &&
-            previousMutation.data.nodeId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'node.reaction.delete' &&
-            previousMutation.data.nodeId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(previousMutation.id);
-          }
+      if (mutation.type === 'node.delete') {
+        const { nodeId } = mutation.data;
+        const earlier = mutations
+          .slice(0, i)
+          .filter(({ data }) =>
+            'documentId' in data
+              ? data.documentId === nodeId
+              : data.nodeId === nodeId
+          );
+        const create = earlier.find(({ type }) => type === 'node.create');
+
+        if (create && !this.mayBeOnServer(create)) {
+          deletedMutationIds.add(mutation.id);
+          for (const { id } of earlier) deletedMutationIds.add(id);
+        } else {
+          // They are not sent, but stay queued until the server has taken the
+          // deletion: if it refuses, the node comes back with its edits.
+          for (const { id } of earlier) supersededMutationIds.add(id);
+          superseded.set(
+            mutation.id,
+            earlier.map(({ id }) => id)
+          );
+          // Sent again, the creation tells the server what is being deleted.
+          if (create) supersededMutationIds.delete(create.id);
         }
       } else if (mutation.type === 'node.reaction.delete') {
-        for (let j = i - 1; j >= 0; j--) {
-          const previousMutation = mutations[j];
-          if (!previousMutation) {
-            continue;
-          }
+        const { nodeId, reaction } = mutation.data;
+        const earlier = mutations
+          .slice(0, i)
+          .filter(
+            ({ type, data }) =>
+              (type === 'node.reaction.create' ||
+                type === 'node.reaction.delete') &&
+              data.nodeId === nodeId &&
+              data.reaction === reaction
+          );
 
-          if (
-            previousMutation.type === 'node.reaction.create' &&
-            previousMutation.data.nodeId === mutation.data.nodeId &&
-            previousMutation.data.reaction === mutation.data.reaction
-          ) {
-            deletedMutationIds.add(mutation.id);
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'node.reaction.delete' &&
-            previousMutation.data.nodeId === mutation.data.nodeId &&
-            previousMutation.data.reaction === mutation.data.reaction
-          ) {
-            deletedMutationIds.add(previousMutation.id);
-          }
+        for (const { id } of earlier) deletedMutationIds.add(id);
+        // When the first of them is a deletion, the server has the reaction.
+        if (
+          earlier[0]?.type === 'node.reaction.create' &&
+          !earlier.some((previous) => this.mayBeOnServer(previous))
+        ) {
+          deletedMutationIds.add(mutation.id);
         }
       } else if (mutation.type === 'node.interaction.seen') {
         for (let j = i - 1; j >= 0; j--) {
@@ -417,6 +415,18 @@ export class MutationService {
     return {
       validMutations: validMutations.reverse(),
       deletedMutationIds,
+      superseded,
     };
+  }
+
+  /**
+   * Whether the server may have taken a creation that is still queued here. A
+   * request can reach it and its answer get lost, and one from before the last
+   * start may have been under way when that ended.
+   */
+  private mayBeOnServer(mutation: Mutation): boolean {
+    return (
+      this.sentMutations.get(mutation.id) ?? mutation.createdAt < this.startedAt
+    );
   }
 }
