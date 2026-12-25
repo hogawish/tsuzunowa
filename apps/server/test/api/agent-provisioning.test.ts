@@ -793,6 +793,16 @@ it('delegates invitation and member management without content, key issuance, or
         })
       ).statusCode
     ).toBe(403);
+    expect(
+      (
+        await request(
+          key,
+          'PATCH',
+          base + '/users/' + targetUser.id + '/role',
+          { role: 'owner' }
+        )
+      ).statusCode
+    ).toBe(400);
     const acl = base + '/spaces/' + space + '/members/';
     expect(
       (await request(key, 'PATCH', acl + managerUser.id, { role: 'admin' }))

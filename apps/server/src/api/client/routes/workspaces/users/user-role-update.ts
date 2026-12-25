@@ -8,10 +8,21 @@ import {
   apiErrorOutputSchema,
   userOutputSchema,
   WorkspaceStatus,
+  findWorkspaceRoleChangeDenial,
+  hasWorkspaceRole,
+  type WorkspaceRoleDenial,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { eventBus } from '@colanode/server/lib/event-bus';
+
+const denialMessages: Record<WorkspaceRoleDenial, string> = {
+  'not-manager': 'Only owners and admins can change roles in this workspace.',
+  self: 'You cannot change your own role. Ask an owner to change it.',
+  'owner-required':
+    'Only an owner can choose owners and admins or change their roles.',
+  'personal-workspace': 'A personal workspace can only have one owner.',
+};
 
 export const userRoleUpdateRoute: FastifyPluginCallbackZod = (
   instance,
@@ -45,101 +56,90 @@ export const userRoleUpdateRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      if (workspace.user.role !== 'owner' && workspace.user.role !== 'admin') {
-        return reply.code(403).send({
-          code: ApiErrorCode.UserUpdateNoAccess,
-          message: 'You do not have access to update users to this workspace.',
+      const appliesInvitationPolicy =
+        input.role !== 'none' && !allowsWorkspaceInvitations(workspace.kind);
+
+      const result = await database.transaction().execute(async (tx) => {
+        // Both rows stay locked until the change is stored, and always in the
+        // same order. The person making the change therefore still has their
+        // role when it takes effect. As nobody changes their own role, and
+        // only an owner changes an owner, that owner remains: two owners who
+        // demote each other at once cannot leave the workspace without one.
+        const users = await tx
+          .selectFrom('users')
+          .selectAll()
+          .where('id', 'in', [workspace.user.id, userId])
+          .where('workspace_id', '=', workspace.id)
+          .orderBy('id')
+          .forUpdate()
+          .execute();
+        const actor = users.find((user) => user.id === workspace.user.id);
+        const target = users.find((user) => user.id === userId);
+        const actorRole =
+          actor?.status === UserStatus.Active ? actor.role : 'none';
+
+        if (!hasWorkspaceRole(actorRole, 'admin')) {
+          return { denial: 'not-manager' } as const;
+        }
+        if (!target) return { denial: 'not-found' } as const;
+
+        const denial = findWorkspaceRoleChangeDenial({
+          actor: { userId: workspace.user.id, role: actorRole },
+          target: { userId: target.id, role: target.role },
+          role: input.role,
+          kind: workspace.kind,
         });
-      }
+        if (denial) return { denial } as const;
 
-      const userToUpdate = await database
-        .selectFrom('users')
-        .selectAll()
-        .where('id', '=', userId)
-        .where('workspace_id', '=', workspace.id)
-        .executeTakeFirst();
+        // A role change may retain an active member, but must not reactivate a
+        // removed membership.
+        if (
+          appliesInvitationPolicy &&
+          (target.status !== UserStatus.Active || target.role === 'none')
+        ) {
+          return { denial: 'invitations-disabled' } as const;
+        }
 
-      if (!userToUpdate) {
+        const updatedUser = await tx
+          .updateTable('users')
+          .returningAll()
+          .set({
+            role: input.role,
+            status:
+              input.role === 'none' ? UserStatus.Removed : UserStatus.Active,
+            updated_at: new Date(),
+            updated_by: request.account.id,
+          })
+          .where('id', '=', target.id)
+          .executeTakeFirstOrThrow();
+        return { updatedUser } as const;
+      });
+
+      if (result.denial === 'not-found') {
         return reply.code(404).send({
           code: ApiErrorCode.UserNotFound,
           message: 'User not found.',
         });
       }
-
-      if (userToUpdate.id === workspace.user.id) {
-        return reply.code(403).send({
-          code: ApiErrorCode.UserUpdateNoAccess,
-          message: 'You cannot modify your own role.',
-        });
-      }
-
-      if (userToUpdate.role === 'owner') {
-        return reply.code(403).send({
-          code: ApiErrorCode.UserUpdateNoAccess,
-          message: 'The workspace owner role cannot be modified.',
-        });
-      }
-
-      if (input.role === 'owner') {
-        return reply.code(403).send({
-          code: ApiErrorCode.UserUpdateNoAccess,
-          message: 'The owner role cannot be assigned through this endpoint.',
-        });
-      }
-
-      if (
-        workspace.user.role !== 'owner' &&
-        (userToUpdate.role === 'admin' || input.role === 'admin')
-      ) {
-        return reply.code(403).send({
-          code: ApiErrorCode.UserUpdateNoAccess,
-          message: 'Only the workspace owner can manage admins.',
-        });
-      }
-
-      const status =
-        input.role === 'none' ? UserStatus.Removed : UserStatus.Active;
-
-      const appliesInvitationPolicy =
-        status === UserStatus.Active &&
-        !allowsWorkspaceInvitations(workspace.kind);
-      // A role change may retain an active member, but must not reactivate a
-      // removed membership, including a removal committed during this request.
-      let update = database
-        .updateTable('users')
-        .returningAll()
-        .set({
-          role: input.role,
-          status,
-          updated_at: new Date(),
-          updated_by: request.account.id,
-        })
-        .where('id', '=', userToUpdate.id)
-        .where('workspace_id', '=', workspace.id);
-      if (appliesInvitationPolicy)
-        update = update
-          .where('status', '=', UserStatus.Active)
-          .where('role', '!=', 'none');
-      const updatedUser = await update.executeTakeFirst();
-
-      if (!updatedUser && appliesInvitationPolicy) {
+      if (result.denial === 'invitations-disabled') {
         return reply.code(403).send({
           code: ApiErrorCode.UserInviteNoAccess,
           message: 'This server disables invitations to personal workspaces.',
         });
       }
-      if (!updatedUser) {
-        return reply.code(400).send({
-          code: ApiErrorCode.UserNotFound,
-          message: 'User not found.',
+      if (result.denial) {
+        return reply.code(403).send({
+          code: ApiErrorCode.UserUpdateNoAccess,
+          message: denialMessages[result.denial],
         });
       }
+      const { updatedUser } = result;
 
       eventBus.publish({
         type: 'user.updated',
-        userId: userToUpdate.id,
-        accountId: userToUpdate.account_id,
-        workspaceId: userToUpdate.workspace_id,
+        userId: updatedUser.id,
+        accountId: updatedUser.account_id,
+        workspaceId: updatedUser.workspace_id,
       });
 
       return {
