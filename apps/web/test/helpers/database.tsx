@@ -233,7 +233,10 @@ export const mountDatabase = async ({
     }),
   });
   const screen = render(<RouterProvider router={router as never} />);
-  await waitFor(() => expect(router.state.status).toBe('idle'));
+  // The first test of a file also waits for its modules to be ready.
+  await waitFor(() => expect(router.state.status).toBe('idle'), {
+    timeout: 4000,
+  });
   return {
     ...screen,
     nodes,
