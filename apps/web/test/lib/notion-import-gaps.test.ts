@@ -292,3 +292,34 @@ it('imports a level 4 heading as a level 3 heading', () => {
     'Headings below level 3 were converted to level 3.'
   );
 });
+
+it('keeps the address of an embed and reports what it cannot read', () => {
+  const map = 'https://example.com/map?a=1';
+  const { body, warnings } = read(
+    `<iframe src="${map}"></iframe><p>Before <iframe src="//example.com/board"></iframe></p>` +
+      `<figure id="s"><div class="source">${map.replace('&', '&amp;')}</div></figure>`
+  );
+  const board = 'https://example.com/board';
+  expect(body.map(outline)).toEqual([
+    { paragraph: [[map, map]] },
+    { paragraph: ['Before '] },
+    { paragraph: [[board, board]] },
+    { paragraph: [[map, map]] },
+  ]);
+  expect(warnings).toContain(
+    'Embedded content was kept as a link to its address.'
+  );
+
+  const unknown = read(
+    '<figure id="e"><div class="source"><a href=""></a></div></figure><notion-poll>Lunch?</notion-poll>'
+  );
+  expect(unknown.body.map(outline)).toEqual([{ paragraph: ['Lunch?'] }]);
+  expect(unknown.warnings).toEqual(
+    expect.arrayContaining([
+      'An embed or file without an address in the export was left out.',
+      'Unrecognized content (notion-poll) was imported as the text it holds.',
+    ])
+  );
+  const known = read('<div><p>Text</p></div><figure><p>Text</p></figure>');
+  expect(known.warnings.join()).not.toMatch(/Unrecognized|left out|Embedded/);
+});

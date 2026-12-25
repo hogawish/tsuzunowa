@@ -183,8 +183,8 @@ export const isNotionDecoration = (node: Element) => {
     return false;
   return node.matches(decoration);
 };
-const media = 'img,video,audio,object,embed';
-const mediaSources = 'img,video,audio,source,object,embed';
+const media = 'img,video,audio,object,embed,iframe';
+const mediaSources = 'img,video,audio,source,object,embed,iframe';
 /** Media that stands for itself, with Notion's own chrome left out. */
 const contentMedia = (node: Element | DocumentFragment, selector = media) =>
   Array.from(node.querySelectorAll(selector)).filter(
@@ -389,7 +389,7 @@ export function parseNotionDocument(
     'nav.table_of_contents'
   );
   template.content
-    .querySelectorAll('script,style,iframe,link,meta,nav')
+    .querySelectorAll('script,style,link,meta,nav')
     .forEach((node) => node.remove());
   const title =
     template.content
@@ -821,6 +821,12 @@ const cellWidth = (cell: Element) => {
   const pixels = Math.round(Number(width));
   return pixels > 0 && cell.getAttribute('colspan') === null ? pixels : null;
 };
+
+/** Elements without a block of their own, whose content is read instead. */
+const wrappers =
+  'div,figure,figcaption,section,article,main,header,footer,nav,address,center,' +
+  'summary,thead,tbody,tfoot,colgroup,col,caption,dl,dt,dd,label,font,mark,' +
+  'span,a,strong,b,em,i,u,ins,s,del,code,time,small,sub,sup,kbd,abbr,cite,q,callout';
 
 /** Whether blocks show nothing: no text, and nothing that stands for itself. */
 const isBlank = (blocks: JSONContent[]): boolean =>
@@ -1268,7 +1274,7 @@ export function readNotionBlocks({
             ]
           : [];
       if (!isElement(node)) return [];
-      if (node.matches('script,style,iframe,link,meta')) return [];
+      if (node.matches('script,style,link,meta')) return [];
       if (isLeftoverParagraph(node)) return [];
       if (isNestedUnderParagraph(node))
         return blocks(node.childNodes, base, depth + 1).map((block) => ({
@@ -1411,6 +1417,14 @@ export function readNotionBlocks({
       if (node.tagName === 'CALLOUT' || node.matches('.callout'))
         calloutIssue(base, 'callout-structure');
       if (node.matches(bookmarkCard)) return readBookmark(node, base);
+      // An embed the export could not name is its bare address.
+      const address = node.matches('.source') ? node.textContent!.trim() : '';
+      if (!node.children.length && /^https?:\/\/\S+$/i.test(address)) {
+        const link = document.createElement('a');
+        link.setAttribute('href', address);
+        link.textContent = address;
+        return [{ type: 'paragraph', content: inline([link], base) }];
+      }
       if (node.matches('figure') && contentMedia(node).length > 0) {
         const sources = new Set(
           contentMedia(node, mediaSources)
@@ -1461,9 +1475,11 @@ export function readNotionBlocks({
         const path = localPath(base, source);
         if (path && hasFile(path)) return fileBlock(path, node);
         warnings.add(
-          'An external or missing media file was kept as a text link; it was not downloaded.'
+          node.tagName === 'IFRAME'
+            ? 'Embedded content was kept as a link to its address.'
+            : 'An external or missing media file was kept as a text link; it was not downloaded.'
         );
-        const href = safeLink(source);
+        const href = safeLink(source.replace(/^\/\//, 'https://'));
         return [
           {
             type: 'paragraph',
@@ -1682,7 +1698,16 @@ export function readNotionBlocks({
         warnings.add('Checkbox inputs are imported as text/list content.');
         return [];
       }
-      return blocks(node.childNodes, base, depth + 1);
+      if (!node.matches(wrappers))
+        warnings.add(
+          `Unrecognized content (${node.tagName.toLowerCase()}) was imported as the text it holds.`
+        );
+      const content = blocks(node.childNodes, base, depth + 1);
+      if (node.tagName === 'FIGURE' && !content.length)
+        warnings.add(
+          'An embed or file without an address in the export was left out.'
+        );
+      return content;
     };
     const result = grouped.flatMap((node): JSONContent[] => {
       if (!isElement(node)) return readBlock(node);
