@@ -1,6 +1,9 @@
 import { eventBus } from '@colanode/client/lib';
 import {
   AppService,
+  LibraryError,
+  LibraryErrorCode,
+  LibraryManifest,
   LibraryService,
   LibraryWorkspace,
 } from '@colanode/client/services';
@@ -14,6 +17,10 @@ import {
 import { TauriFileSystem } from '@colanode/tauri/services/file-system';
 import { invoke } from '@colanode/tauri/services/host';
 import { TauriKyselyService } from '@colanode/tauri/services/kysely-service';
+import {
+  chooseSave,
+  createLibraryControls,
+} from '@colanode/tauri/services/library-controls';
 import { TauriLibraryStorage } from '@colanode/tauri/services/library-storage';
 import { TauriPathService } from '@colanode/tauri/services/path-service';
 
@@ -22,17 +29,24 @@ import iconsUrl from '../../../../assets/icons/icons.db?url';
 
 /** The library that was open last, which is opened again at the next start. */
 const LAST = ['app', 'library'] as const;
+/** What went wrong just before the page was loaded anew. */
+const FAILURE = 'library.failure';
 
 export type LibraryApp = {
   libraries: LibraryService;
   /** The one that is open, or why the last one could not be opened. */
   opened: LibraryWorkspace | null;
   failure: unknown;
+  /** The id of the one that could not be opened. */
+  failedId: string | null;
   /**
    * Opens one library in place of another. The page is loaded anew, so that
    * nothing of the one before can stay on the screen or in memory.
    */
   enter: (id: string) => Promise<void>;
+  /** Asks for an exported file. Null when the person changed their mind. */
+  chooseLibrary: () => Promise<string | null>;
+  restore: (source: string, replace: boolean) => Promise<LibraryManifest>;
 };
 
 export const startApp = async (): Promise<LibraryApp> => {
@@ -58,16 +72,15 @@ export const startApp = async (): Promise<LibraryApp> => {
     app,
     new TauriLibraryStorage(invoke, fs, path)
   );
-  const reload = async () => {
+  const reload = async (id: string | null) => {
+    if (id) await app.metadata.set(...LAST, id);
+    else await app.metadata.delete(...LAST);
     // The tabs lead to pages of the library that was open.
     await app.database.updateTable('tabs').set({ location: '/' }).execute();
     await libraries.closeAll();
     window.location.reload();
   };
-  const enter = async (id: string) => {
-    await app.metadata.set(...LAST, id);
-    await reload();
-  };
+  let opened: LibraryWorkspace | null = null;
 
   window.eventBus = eventBus;
   window.colanode = {
@@ -75,10 +88,16 @@ export const startApp = async (): Promise<LibraryApp> => {
     reset: async () => {
       throw new Error('Libraries are not reset.');
     },
-    leaveLibrary: async () => {
-      await app.metadata.delete(...LAST);
-      await reload();
-    },
+    library: createLibraryControls(
+      invoke,
+      libraries,
+      () => opened,
+      reload,
+      (error) => {
+        const code = error instanceof LibraryError ? error.code : '';
+        sessionStorage.setItem(FAILURE, code);
+      }
+    ),
     executeMutation: (input) => app.mediator.executeMutation(input),
     executeQuery: (input) => app.mediator.executeQuery(input),
     executeQueryAndSubscribe: (key, input) =>
@@ -90,20 +109,36 @@ export const startApp = async (): Promise<LibraryApp> => {
       if (url) await invoke('open_url', { url });
     },
     showItemInFolder: async () => {},
-    showFileSaveDialog: async () => undefined,
+    showFileSaveDialog: ({ name }) => chooseSave(invoke, name),
   };
 
   const last = await app.metadata.get(...LAST);
-  let opened: LibraryWorkspace | null = null;
-  let failure: unknown;
-  if (last) {
+  const lastId = last ? (JSON.parse(last.value) as string) : null;
+  let failure = readFailure();
+  if (lastId && !failure) {
     try {
-      opened = await libraries.open(JSON.parse(last.value) as string);
+      opened = await libraries.open(lastId);
     } catch (error) {
       failure = error;
     }
   }
-  return { libraries, opened, failure, enter };
+  return {
+    libraries,
+    opened,
+    failure,
+    failedId: failure ? lastId : null,
+    enter: reload,
+    chooseLibrary: () => invoke<string | null>('choose_library'),
+    restore: (source, replace) => libraries.restore(source, replace),
+  };
+};
+
+const readFailure = (): unknown => {
+  const code = sessionStorage.getItem(FAILURE);
+  sessionStorage.removeItem(FAILURE);
+  return code === null
+    ? undefined
+    : new LibraryError(code as LibraryErrorCode, 'The copy was not used.');
 };
 
 const nameOf = (url: string) => url.split('/').pop()!;

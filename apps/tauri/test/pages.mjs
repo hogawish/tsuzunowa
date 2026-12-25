@@ -1,7 +1,7 @@
 // Uses the app as a person would: `node test/pages.mjs`, after `vite build`
 // and `cargo build`. Pictures go to the folder given as the first argument.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -73,6 +73,18 @@ const run = async () => {
   await app.until(shown);
   await sleep(700);
   await picture('page');
+
+  // Saved to a place outside the library.
+  const saved = join(folder, '保存.png');
+  await app.click('.ProseMirror img');
+  await app.evaluate(
+    `window.__TAURI__.core.invoke('test_choose', { path: ${JSON.stringify(saved)} })`
+  );
+  await app.click('button', 'Save');
+  await app.until(`document.body.innerText.includes('File saved')`);
+  assert.ok(statSync(saved).size > 100);
+  await app.press('Escape', 'Escape', 27);
+  await app.until(`!document.querySelector('[role=dialog]')`);
 
   await measure('create a database', async () => {
     await create('database', '作業の一覧');

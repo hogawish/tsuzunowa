@@ -1,5 +1,6 @@
 mod archive;
 mod database;
+mod dialog;
 mod failure;
 mod files;
 mod places;
@@ -10,9 +11,10 @@ use std::path::PathBuf;
 use serde_json::Value as Json;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewWindowBuilder};
-use tauri::{Manager, State, Url};
+use tauri::{Manager, State, Url, WebviewWindow};
 
 use database::{Answer, Databases, Param};
+use dialog::Ask;
 use failure::{Failure, Outcome};
 use places::Places;
 
@@ -118,6 +120,42 @@ fn decode(path: &str) -> Outcome<String> {
         .ok_or_else(|| Failure::new("refused", "This is not a path."))
 }
 
+/// Asks a person for a place, which the page may then use.
+fn choose(window: &WebviewWindow, places: &Places, ask: Ask) -> Outcome<Option<String>> {
+    #[cfg(debug_assertions)]
+    let answer = places.answer.lock().unwrap().take();
+    #[cfg(not(debug_assertions))]
+    let answer = None;
+    let chosen = match answer {
+        Some(path) => Some(path),
+        None => {
+            let owner = window
+                .hwnd()
+                .map_err(|error| Failure::new("io", error.to_string()))?;
+            dialog::show(owner, ask)?
+        }
+    };
+    Ok(chosen.map(|path| {
+        places.choose(path.clone());
+        path.to_string_lossy().into_owned()
+    }))
+}
+
+#[tauri::command(async)]
+fn choose_save(
+    window: WebviewWindow,
+    places: State<Places>,
+    name: String,
+    library: bool,
+) -> Outcome<Option<String>> {
+    choose(&window, &places, Ask::Save { name, library })
+}
+
+#[tauri::command(async)]
+fn choose_library(window: WebviewWindow, places: State<Places>) -> Outcome<Option<String>> {
+    choose(&window, &places, Ask::OpenLibrary)
+}
+
 #[tauri::command(async)]
 fn library_export(
     places: State<Places>,
@@ -152,7 +190,8 @@ fn open_url(url: Url) -> Outcome<()> {
 #[cfg(debug_assertions)]
 #[tauri::command]
 fn test_choose(places: State<Places>, path: String) {
-    places.choose(path.into());
+    places.choose(path.clone().into());
+    *places.answer.lock().unwrap() = Some(path.into());
 }
 
 #[cfg(debug_assertions)]
@@ -178,7 +217,11 @@ fn open_window(app: &tauri::App) -> tauri::Result<()> {
     WebviewWindowBuilder::from_config(app, config)?
         .additional_browser_args(&browser_args())
         .on_navigation(|url| url.host_str() == Some("tauri.localhost"))
-        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .on_new_window(|url, _| {
+            // A link in a page. Its address may be anything.
+            let _ = open_url(url);
+            NewWindowResponse::Deny
+        })
         .build()?;
     Ok(())
 }
@@ -236,6 +279,8 @@ pub fn run() {
             file_rename,
             file_read,
             file_write,
+            choose_save,
+            choose_library,
             library_export,
             library_restore,
             open_url,

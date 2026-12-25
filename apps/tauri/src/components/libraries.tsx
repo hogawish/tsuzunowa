@@ -1,18 +1,31 @@
-import { LibraryBig, Plus } from 'lucide-react';
+import { FolderInput, LibraryBig, Plus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
 import {
+  LibraryBackup,
   LibraryError,
   LibraryErrorCode,
   LibraryManifest,
 } from '@colanode/client/services';
 import { LibraryApp } from '@colanode/tauri/services/start';
+import { LibraryBackups } from '@colanode/ui/components/libraries/library-backups';
+import {
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@colanode/ui/components/ui/alert-dialog';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Input } from '@colanode/ui/components/ui/input';
 import { Spinner } from '@colanode/ui/components/ui/spinner';
 
 const messages: Partial<Record<LibraryErrorCode, string>> = {
   damaged: 'This library is damaged and could not be opened.',
+  invalid_archive: 'This file is not an exported library.',
+  no_space: 'There is not enough space on this PC.',
   in_use: 'This library is open in another window. Close it there first.',
   not_found: 'This library is no longer on this PC.',
   too_new: 'This library needs a newer version of the app.',
@@ -30,22 +43,42 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState(app.failure);
+  // A file whose library is on this PC already.
+  const [known, setKnown] = useState<string>();
+  const [backups, setBackups] = useState<LibraryBackup[]>([]);
 
   useEffect(() => {
     app.libraries.list().then((found) => {
       setLibraries(found.sort((a, b) => a.name.localeCompare(b.name)));
     }, setFailure);
+    if (app.failedId)
+      app.libraries.listBackups(app.failedId).then(setBackups, () => {});
   }, [app]);
 
-  const enter = async (find: () => Promise<string>) => {
+  const enter = async (find: () => Promise<string | null>) => {
     setBusy(true);
     setFailure(undefined);
     try {
-      await app.enter(await find());
+      const id = await find();
+      if (id) await app.enter(id);
+      else setBusy(false);
     } catch (error) {
       console.error('Could not open the library.', error);
       setFailure(error);
       setBusy(false);
+    }
+  };
+
+  const restore = async (): Promise<string | null> => {
+    const source = await app.chooseLibrary();
+    if (!source) return null;
+    try {
+      return (await app.restore(source, false)).id;
+    } catch (error) {
+      if (!(error instanceof LibraryError) || error.code !== 'already_exists')
+        throw error;
+      setKnown(source);
+      return null;
     }
   };
 
@@ -63,6 +96,23 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
           <p role="alert" className="text-sm text-destructive">
             {describe(failure)}
           </p>
+        )}
+        {backups.length > 0 && (
+          <div className="flex max-h-80 flex-col gap-2 overflow-y-auto">
+            <p className="text-sm">
+              You can go back to one of the copies the app has made of it:
+            </p>
+            <LibraryBackups
+              backups={backups}
+              fate="The damaged library is set aside in the data folder and not removed."
+              onRestore={(name) =>
+                enter(async () => {
+                  await app.libraries.restoreBackup(app.failedId!, name);
+                  return app.failedId;
+                })
+              }
+            />
+          </div>
         )}
         {!libraries && !failure && <Spinner />}
         {!!libraries?.length && (
@@ -102,7 +152,46 @@ export const Libraries = ({ app }: { app: LibraryApp }) => {
             Create
           </Button>
         </form>
+        <Button
+          variant="outline"
+          disabled={busy}
+          onClick={() => void enter(restore)}
+        >
+          <FolderInput />
+          Restore from an exported file…
+        </Button>
       </div>
+      <AlertDialog
+        open={!!known}
+        onOpenChange={(open) => {
+          if (!open) setKnown(undefined);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              This library is on this PC already
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              The one in the file takes its place. What was written here after
+              the file was made will no longer be shown. The library that is
+              here now is set aside in the data folder and not removed.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <Button
+              onClick={() => {
+                const source = known!;
+                setKnown(undefined);
+                void enter(async () => (await app.restore(source, true)).id);
+              }}
+            >
+              Use the one in the file
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </main>
   );
 };

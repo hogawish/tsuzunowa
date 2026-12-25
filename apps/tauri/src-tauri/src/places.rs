@@ -10,6 +10,9 @@ use crate::failure::{Failure, Outcome};
 pub struct Places {
     root: PathBuf,
     chosen: Mutex<HashSet<PathBuf>>,
+    /// What a test answers the next dialog with.
+    #[cfg(debug_assertions)]
+    pub answer: Mutex<Option<PathBuf>>,
 }
 
 impl Places {
@@ -17,6 +20,8 @@ impl Places {
         Self {
             root,
             chosen: Mutex::default(),
+            #[cfg(debug_assertions)]
+            answer: Mutex::default(),
         }
     }
 

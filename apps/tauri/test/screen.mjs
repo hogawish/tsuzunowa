@@ -1,4 +1,5 @@
 // Drives the pages of a debug build through the DevTools protocol.
+/* global WebSocket */
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -99,9 +100,18 @@ export const startApp = async (folder, { args = '', port = 9333 } = {}) => {
     }).at(-1)`;
   const click = async (selector, text, options = {}) => {
     const target = find(selector, text);
-    const [x, y] = await until(`(() => { const e = ${target}; if (!e) return;
+    const locate = () =>
+      until(`(() => { const e = ${target}; if (!e) return;
       e.scrollIntoView({ block: 'nearest' }); const b = e.getBoundingClientRect();
       return [b.x + b.width / 2, b.y + b.height / 2]; })()`);
+    // Menus and dialogs slide in, and a click would miss them on the way.
+    let [x, y] = await locate();
+    for (let still = false; !still; ) {
+      await sleep(60);
+      const [left, top] = await locate();
+      still = left === x && top === y;
+      [x, y] = [left, top];
+    }
     await send('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
     const button = { x, y, button: options.button ?? 'left', clickCount: 1 };
     await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...button });

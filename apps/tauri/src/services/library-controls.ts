@@ -1,0 +1,74 @@
+import {
+  LibraryService,
+  LibraryTrash,
+  LibraryWorkspace,
+} from '@colanode/client/services';
+import { Invoke } from '@colanode/tauri/services/host';
+import type { LibraryControls } from '@colanode/ui/window';
+
+/** Where to save a file. Undefined when the person changes their mind. */
+export const chooseSave = async (
+  invoke: Invoke,
+  name: string,
+  library = false
+): Promise<string | undefined> => {
+  // Windows refuses these, and the dialog would come up without a name.
+  const allowed = name.replace(/[<>:"/\\|?*]/g, '_');
+  const path = await invoke<string | null>('choose_save', {
+    name: allowed,
+    library,
+  });
+  return path ?? undefined;
+};
+
+export const createLibraryControls = (
+  invoke: Invoke,
+  libraries: LibraryService,
+  getOpen: () => LibraryWorkspace | null,
+  /** Loads the page anew, on the open library or on the list. */
+  reload: (id: string | null) => Promise<void>,
+  /** Keeps what went wrong for the page that is loaded next. */
+  remember: (error: unknown) => void
+): LibraryControls => {
+  const current = () => {
+    const library = getOpen();
+    if (!library) throw new Error('No library is open.');
+    return library;
+  };
+  const id = () => current().workspaceId;
+  const trash = (): LibraryTrash => current().trash;
+
+  return {
+    leave: () => reload(null),
+    rename: (name) => libraries.rename(id(), name),
+    getExportState: async () => ({
+      exportedAt:
+        (await libraries.list()).find((library) => library.id === id())
+          ?.exportedAt ?? null,
+      isDue: await libraries.needsExport(id()),
+    }),
+    export: async () => {
+      const day = new Date().toLocaleDateString('sv');
+      const name = `${current().workspace.name} ${day}.zip`;
+      const target = await chooseSave(invoke, name, true);
+      if (!target) return null;
+      const { missing } = await libraries.export(id(), target);
+      return { missing: missing.length };
+    },
+    listBackups: () => libraries.listBackups(id()),
+    restoreBackup: async (name) => {
+      const library = id();
+      try {
+        await libraries.restoreBackup(library, name);
+      } catch (error) {
+        remember(error);
+      }
+      // It was closed on the way, and the page cannot go on without it.
+      await reload(library);
+    },
+    listTrash: () => trash().list(),
+    restoreFromTrash: (item) => trash().restore(item),
+    deleteFromTrash: async (item) => void (await trash().delete(item)),
+    emptyTrash: async () => void (await trash().empty()),
+  };
+};
