@@ -905,7 +905,9 @@ identities and any write that could not be confirmed. The original ZIP
 `verify` checks the pre-enrichment shape, so perform that verification before
 adding fields or views. Enrichment has its own read-back report.
 
-Check the plan warnings for CSV rows without paired body pages. A body can be
+Check the plan warnings for CSV rows without paired body pages. If the export
+has no page for a row, `row-body-not-exported` in the report lists the row by
+name under its database. Its values are imported, but its text is not. A body can be
 paired through the database's export folder, a body reference in the row, or a
 matching link in the database's companion HTML table. If the same row appears
 in multiple HTML tables, the planner collects every occurrence first. An exact

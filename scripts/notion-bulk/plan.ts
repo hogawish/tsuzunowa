@@ -253,6 +253,8 @@ export type PlanDifference = {
   setting?: string;
   message?: string;
   reason?: RowBodyDifference['reason'];
+  /** The rows of the source database it is about, by name. */
+  rows?: string[];
 };
 
 export type PlanSummary = {
@@ -359,6 +361,11 @@ export type PlanSummary = {
   warnings: string[];
   fieldFallbacks: { path: string; name: string }[];
   rowBodyDifferences: RowBodyDifference[];
+  /**
+   * Rows, by database, that have values but whose page is not in the export.
+   * A row whose page is there and was not matched is a rowBodyDifference.
+   */
+  rowsWithoutBody?: { path: string; name: string; rows: string[] }[];
   ambiguousFolderParents: string[];
   unresolvedParents: string[];
   /** Nodes that carry a reservation the plan could not settle. */
@@ -507,6 +514,15 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
       source: { path },
       ...(databasePath && { setting: databasePath }),
       ...(reason && { reason }),
+    })),
+    ...(plan.rowsWithoutBody ?? []).map(({ path, name, rows }) => ({
+      code: 'row-body-not-exported',
+      count: rows.length,
+      source: { path },
+      setting: name,
+      rows,
+      message:
+        'The export has no page for these rows. Their values are imported and their text is not.',
     })),
     ...plan.fieldFallbacks.map(({ path, name }) => ({
       code: 'zip-field-kept-as-text',
@@ -1054,6 +1070,37 @@ async function planWithDocument(
     warnings.add(
       `Kept ${unpairedCsvRows} CSV ${unpairedCsvRows === 1 ? 'row' : 'rows'} without paired body pages. These rows lacked a matching body or unambiguous ownership evidence.`
     );
+  // A page that was held back is in the export, and may be that of any row of
+  // its name. Where its database is not known either, that is any database.
+  const heldNames = new Set<string>();
+  const heldKey = (database: string, name: string) =>
+    // A page without a title is exported as Untitled, its row as an empty cell.
+    database + '\0' + (name.trim() || 'Untitled');
+  for (const { path, databasePath } of differences)
+    heldNames.add(heldKey(databasePath ?? '', items.get(path)?.name ?? ''));
+  for (const { kind, html, path, name } of items.values()) {
+    if (kind !== 'page' || !html) continue;
+    const folder = dir(path).slice(0, -1);
+    const owner = folders.exact.get(folder) ?? folders.shortened.get(folder);
+    if (owner?.kind === 'database') heldNames.add(heldKey(owner.path, name));
+  }
+  for (const { database, rows } of csvTables) {
+    const missing = rows.slice(1).flatMap((row, index) => {
+      const name = row.values[0] ?? '';
+      return bodies.has(row) ||
+        references.has(row) ||
+        heldNames.has(heldKey(database.path, name)) ||
+        heldNames.has(heldKey('', name))
+        ? []
+        : [name.trim() || `Untitled (row ${index + 1})`];
+    });
+    if (missing.length)
+      (totals.rowsWithoutBody ??= []).push({
+        path: database.path,
+        name: database.name,
+        rows: missing,
+      });
+  }
 
   // Notion exports a linked view of a database as another table of its own
   // rows. Every row of such a table is a page that already belongs to that

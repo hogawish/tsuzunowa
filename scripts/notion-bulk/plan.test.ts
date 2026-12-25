@@ -880,6 +880,36 @@ test('treats a link to another branch of the archive as a reference', async () =
   );
 });
 
+test('names the rows whose page is not in the export, by database', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const tasks = csvFile('Tasks', id('a'));
+  const parts = csvFile('Parts', id('b'));
+  await planZipRows(
+    {
+      [tasks]:
+        'Name,Status\nHere,Open\nGone,Done\n,Open\nTwice,Open\nTwice,Open',
+      ['Tasks/' + rowFile('Here', id('1'))]: page('<p>text</p>'),
+      // One of two equal rows. It is in the export, and which row is unknown.
+      ['Tasks/' + rowFile('Twice', id('2'))]: page('<p>text</p>'),
+      // Two rows without a title. Either may be the one page there is.
+      [parts]: 'Name,Size\nBrush,1\n,2\n,3',
+      ['Parts/' + rowFile('Untitled', id('4'))]: page('<p>text</p>'),
+      ['Parts/' + rowFile('Brush', id('3'))]: page('<p>text</p>'),
+    },
+    (summary) => {
+      assert.deepEqual(summary.rowsWithoutBody, [
+        { path: tasks, name: 'Tasks', rows: ['Gone', 'Untitled (row 3)'] },
+      ]);
+      const listed = planDifferences(summary).filter(
+        ({ code }) => code === 'row-body-not-exported'
+      );
+      assert.equal(listed.length, 1);
+      assert.equal(listed[0]!.setting, 'Tasks');
+      assert.deepEqual(listed[0]!.rows, ['Gone', 'Untitled (row 3)']);
+    }
+  );
+});
+
 test('leaves ambiguous names and competing CSV claims unpaired', async () => {
   const first = 'Shared aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html';
   const second = 'Shared bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html';
