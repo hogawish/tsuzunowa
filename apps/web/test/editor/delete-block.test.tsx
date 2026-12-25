@@ -13,7 +13,8 @@ import type { Editor } from '@tiptap/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { closed, nodes } = vi.hoisted(() => ({
+const { closed, nodes, info } = vi.hoisted(() => ({
+  info: vi.fn(),
   closed: new Set<unknown>(),
   nodes: new Map<string, unknown>(),
 }));
@@ -24,6 +25,10 @@ vi.mock(import('@tanstack/react-db'), async (importOriginal) => ({
     data: nodes.get(id),
   })) as never,
 }));
+vi.mock(import('sonner'), async (importOriginal) => {
+  const { toast, ...rest } = await importOriginal();
+  return { ...rest, toast: Object.assign(toast, { info }) };
+});
 vi.mock('@colanode/ui/components/documents/document-block-menu', () => ({
   DocumentBlockMenu: ({ children }: { children: ReactNode }) => children,
 }));
@@ -41,6 +46,8 @@ import { YDoc } from '@colanode/crdt';
 import { DocumentEditor } from '@colanode/ui/components/documents/document-editor';
 import { AppContext } from '@colanode/ui/contexts/app';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
+
+import { fireClipboard, TestClipboard } from '../helpers/clipboard';
 
 const text = (id: string, indent = 0): JSONContent => ({
   type: 'paragraph',
@@ -86,6 +93,7 @@ beforeEach(() => {
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
   Range.prototype.getBoundingClientRect = () => new DOMRect();
   executeMutation.mockReset().mockResolvedValue({ success: true });
+  info.mockReset();
   closed.clear();
   nodes.clear();
   nodes.set('space', { id: 'space', type: 'space', parentId: null });
@@ -412,6 +420,24 @@ describe('deleting a block', () => {
     expect(read()).toBe('a b c');
   });
 
+  it.each([
+    ['z', { shiftKey: true }],
+    ['Z', { shiftKey: true }],
+    ['y', {}],
+    ['Y', {}],
+  ])('is redone with %s %o', async (key, modifiers) => {
+    const { read, select, press } = await open([text('a'), text('z')]);
+    select('a');
+    await press('Delete');
+    await press('z', { ctrlKey: true });
+    expect(read()).toBe('a z');
+    await press(key, { ctrlKey: true, ...modifiers });
+    expect(read()).toBe('z');
+    // With Caps Lock on.
+    await press('Z', { ctrlKey: true });
+    expect(read()).toBe('a z');
+  });
+
   it('is saved without waiting', async () => {
     const { select, press } = await open([text('a'), text('b')]);
     select('b');
@@ -572,6 +598,51 @@ describe('a selected block', () => {
     expect(read()).toBe('a b new z');
   });
 
+  it.each(['file', 'folder'])(
+    'stays when it is a %s, which cannot be pasted',
+    async (id) => {
+      const { editor, read, select } = await open([
+        text('a'),
+        node(id, id),
+        text('z'),
+      ]);
+      const clipboard = new TestClipboard();
+      select(id);
+      act(() => {
+        fireClipboard(editor.view.dom, 'copy', clipboard);
+        fireClipboard(editor.view.dom, 'paste', clipboard);
+      });
+      expect(clipboard.getData('text/html')).toContain(id);
+      expect(read()).toBe(`a ${id} z`);
+      expect(info).toHaveBeenCalledOnce();
+    }
+  );
+
+  it('and selected text stay when there is nothing to paste', async () => {
+    const { editor, read, select } = await open([text('a'), text('z')]);
+    const clipboard = new TestClipboard();
+    clipboard.setData(
+      'text/html',
+      '<page id="exampledb" inline="true" data-pm-slice="0 0 []"></page>'
+    );
+    select('a');
+    act(() => {
+      fireClipboard(editor.view.dom, 'paste', clipboard);
+    });
+    act(() => {
+      editor.view.dispatch(
+        editor.state.tr.setSelection(
+          TextSelection.create(editor.state.doc, 1, 2)
+        )
+      );
+    });
+    act(() => {
+      fireClipboard(editor.view.dom, 'paste', clipboard);
+    });
+    expect(read()).toBe('a z');
+    expect(info).toHaveBeenCalledTimes(2);
+  });
+
   it('takes a paste as one step when a save is due', async () => {
     const { editor, read, caret, select, press } = await open([
       text('a'),
@@ -594,6 +665,95 @@ describe('a selected block', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe('undoing the paste of a database cut from another page', () => {
+  const wait = (ms: number) =>
+    act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+  // The id of the block, and the database it is a linked view of.
+  const databases = (editor: Editor) => {
+    const found: [string, string | null][] = [];
+    editor.state.doc.descendants(({ type, attrs }) => {
+      if (type.name === 'database')
+        found.push([attrs.id, attrs.sourceDatabaseId]);
+    });
+    return found;
+  };
+  const linked = [[expect.stringMatching(/bl$/), 'adb']];
+
+  it.each([
+    ['has not loaded', 'missing'],
+    ['cannot move', 'refused'],
+    ['moves', 'moved'],
+  ])('never shows it as its place when it %s', async (_, outcome) => {
+    if (outcome !== 'missing')
+      nodes.set('adb', {
+        id: 'adb',
+        type: 'database',
+        name: 'Shots',
+        parentId: 'elsewhere',
+      });
+    executeMutation.mockImplementation(async (input) => {
+      if (input.type !== 'node.move') return { success: true };
+      // Longer than it takes to save the paste.
+      await new Promise((resolve) => setTimeout(resolve, 800));
+      const result =
+        outcome === 'refused'
+          ? { status: 'blocked', details: {} }
+          : input.action === 'preview'
+            ? { status: 'ready', approval: 'yes', details: {} }
+            : { status: 'applied', details: {} };
+      return { success: true, output: { action: input.action, result } };
+    });
+    const { editor, caret, press } = await open([text('a'), text('z')]);
+    const clipboard = new TestClipboard();
+    clipboard.setData(
+      'text/html',
+      '<page id="adb" data-pm-slice="0 0 []"></page>'
+    );
+    clipboard.setData(
+      'application/x-colanode-nodes',
+      JSON.stringify({
+        userId: 'actor',
+        workspaceId: 'workspace',
+        action: 'cut',
+        nodes: [
+          {
+            id: 'adb',
+            type: 'database',
+            name: 'Shots',
+            originalParentId: outcome === 'missing' ? undefined : 'elsewhere',
+            linked: false,
+            database: {
+              id: 'adb',
+              viewId: null,
+              inline: true,
+              cutFrom: 'elsewhere',
+            },
+          },
+        ],
+      })
+    );
+    caret('z', 'end');
+    act(() => {
+      fireClipboard(editor.view.dom, 'paste', clipboard);
+    });
+    await wait(2500);
+    const settled = outcome === 'moved' ? [['adb', null]] : linked;
+    expect(databases(editor)).toEqual(settled);
+
+    const seen: unknown[] = [];
+    for (const key of ['z', 'z', 'y', 'y']) {
+      await press(key, { ctrlKey: true });
+      seen.push(databases(editor));
+    }
+    // A step back from the move itself is a linked view as well.
+    expect(seen).toEqual(
+      outcome === 'moved'
+        ? [linked, [], linked, settled]
+        : [[], [], linked, linked]
+    );
   });
 });
 

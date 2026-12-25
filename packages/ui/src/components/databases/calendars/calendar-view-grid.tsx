@@ -2,6 +2,7 @@ import { ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { DayPicker, DayProps, getDefaultClassNames } from 'react-day-picker';
 
+import { orderRecordIds } from '@colanode/client/lib';
 import {
   FieldAttributes,
   isSameDay,
@@ -63,7 +64,14 @@ export const CalendarViewGrid = ({ field }: CalendarViewGridProps) => {
   );
 
   const query = useRecordsQuery(filters, view.sorts, 200);
-  const records = query.data;
+  // The rows of a day follow the saved order, if the view has one in use.
+  const records = useMemo(() => {
+    if (!view.manualSort || !view.manualRowOrder) return query.data;
+    const byId = new Map(query.data.map((record) => [record.id, record]));
+    return orderRecordIds([...byId.keys()], view.manualRowOrder).map(
+      (id) => byId.get(id)!
+    );
+  }, [query.data, view.manualSort, view.manualRowOrder]);
 
   const grid = (
     <DayPicker

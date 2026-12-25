@@ -103,7 +103,10 @@ export const View = ({ view }: ViewProps) => {
         sorts,
         groupBy: view.groupBy,
         boardCardOrder: view.boardCardOrder,
-        manualSort: layout === 'table' && view.manualSort,
+        // Only a table can set its sorts aside for the saved order. The other
+        // layouts have no such switch, so there a sort always counts.
+        manualSort:
+          view.manualSort && (layout === 'table' || sorts.length === 0),
         manualRowOrder: view.manualRowOrder,
         // Every row and count query reads this one value, so a selection that
         // is turned off is off in all layouts alike.

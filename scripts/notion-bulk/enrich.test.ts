@@ -315,6 +315,16 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
           },
         ],
       };
+      checkpoint
+        .prepare(
+          'INSERT INTO nodes(id,path,parent_id,attrs,created) VALUES (?,?,?,?,1)'
+        )
+        .run(
+          'initial-table',
+          'Tasks.csv#view',
+          databaseRow.id,
+          JSON.stringify(destination.views[0]!.attributes)
+        );
       checkpoint.prepare('UPDATE nodes SET attrs=? WHERE id=?').run(
         JSON.stringify({
           ...db,
@@ -409,6 +419,7 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
           },
         },
         Owner: { id: 'owner', name: 'Owner', type: 'people' },
+        'Made by': { id: 'madeby', name: 'Made by', type: 'created_by' },
         Notes: { id: 'notes', name: 'Notes', type: 'rich_text' },
         Stage: {
           id: 'stage',
@@ -439,6 +450,14 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
                   id: rowId,
                   parent: { data_source_id: sourceId },
                   properties: {
+                    'Made by': {
+                      id: 'madeby',
+                      type: 'created_by',
+                      created_by: {
+                        type: 'person',
+                        person: { email: 'Fixture@EXAMPLE.invalid' },
+                      },
+                    },
                     Owner: {
                       id: 'owner',
                       type: 'people',
@@ -512,7 +531,9 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         notion
       );
       assert.equal(writes, 0);
-      assert.equal(dryRun.wouldAdd, 6);
+      // Two of these are the column of who made the row and that row's own
+      // value in it: who made a row names a person, as a people column does.
+      assert.equal(dryRun.wouldAdd, 8);
       assert.equal(dryRun.typedFieldsWouldAdd, 1);
       assert.equal(dryRun.textFieldsWouldRename, 2);
       await assert.rejects(
@@ -609,6 +630,15 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
           index: 'a0',
         },
       });
+      // The database had views of its own in Notion, so it opens on the
+      // first of those, in Notion's order, and the table the import made to
+      // hold the rows comes last.
+      assert.deepEqual(
+        [...destination.views]
+          .sort((a, b) => (a.attributes.index < b.attributes.index ? -1 : 1))
+          .map(({ attributes }) => attributes.name),
+        ['table', 'Local edited board', 'gallery', 'Imported table']
+      );
       const stage = destination.fields[typedId]!;
       assert.equal(stage.type, 'select');
       assert.equal(stage.name, emptyColumn.name);
@@ -634,10 +664,18 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
         [['name', 'asc']]
       );
       assert.equal(table.fields?.[labels.id]?.display, true);
-      const people = Object.values(destination.fields).find(
+      const everyone = Object.values(destination.fields).filter(
         ({ type }) => type === 'collaborator'
-      )!;
-      assert.equal(people.name, 'Owner');
+      );
+      const people = everyone.find(({ name }) => name === 'Owner')!;
+      // Who made the row became a column of people too, and holds the one
+      // account that was found for it.
+      const madeBy = everyone.find(({ name }) => name === 'Made by')!;
+      assert.equal(everyone.length, 2);
+      assert.deepEqual(storedRecord.fields[madeBy.id], {
+        type: 'string_array',
+        value: [member],
+      });
       const originalOwner = Object.values(db.fields).find(
         ({ name }) => name === 'Owner'
       )!;

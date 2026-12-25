@@ -58,6 +58,7 @@ import {
   notionCsvFolderStem,
   readCollections,
   selectRowBodies,
+  wholeNotionTable,
   type Collection,
   type CsvTable,
   type LinkedDatabaseDifference,
@@ -236,7 +237,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   const aliases = new Map<string, NotionImportItem>();
   const csvTables: CsvTable<NotionImportItem>[] = [];
   for (const [path, rows] of csvs) {
-    // Notion sometimes includes an additional _all CSV beside the main CSV.
+    // Joined to the main CSV below, not a database of its own.
     if (
       /_all\.csv$/i.test(path) &&
       csvs.has(path.replace(/_all\.csv$/i, '.csv'))
@@ -255,7 +256,17 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     database.kind = 'database';
     byPath.set(database.path, database);
     aliases.set(path, database);
-    csvTables.push({ path, database, rows });
+    const all = csvs.get(path.replace(/\.csv$/i, '_all.csv'));
+    csvTables.push({
+      path,
+      database,
+      rows: all
+        ? wholeNotionTable(
+            rows.map(({ values }) => values),
+            all.map(({ values }) => values)
+          ).map((values) => ({ values }))
+        : rows,
+    });
   }
   const childPaths = new Map(
     Array.from(bodies, ([path, body]) => [

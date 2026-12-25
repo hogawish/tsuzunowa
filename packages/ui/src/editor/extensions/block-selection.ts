@@ -20,6 +20,7 @@ import {
   referenceIds,
   selectedWholeBlock,
   selectsReference,
+  showNothingPasted,
   showReferencesKept,
 } from '@colanode/ui/lib/block-selection';
 
@@ -246,11 +247,13 @@ export const BlockSelectionExtension = Extension.create<{
           handleTextInput: (view) =>
             !!selectedWholeBlock(view.state) && !enterBlock(view),
           handlePaste(view, event, slice) {
-            if (
-              view.editable &&
-              (slice.size || event.clipboardData?.files.length)
-            )
-              lineBelow(view);
+            if (!view.editable) return false;
+            // The editor would put this nothing in place of the selection.
+            if (!slice.size && !event.clipboardData?.files.length) {
+              showNothingPasted();
+              return true;
+            }
+            lineBelow(view);
             return false;
           },
         },

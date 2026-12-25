@@ -12,10 +12,20 @@ const clipboardSchema = z.object({
     .array(
       z.object({
         id: z.string(),
-        type: z.enum(['page', 'record']),
+        type: z.enum(['page', 'record', 'database']),
         name: z.string(),
-        /** The block only pointed at a page that lives somewhere else. */
+        /** The block only pointed at an item that lives somewhere else. */
         linked: z.boolean().optional(),
+        /** How a database was shown. Its block may have an id of its own. */
+        database: z
+          .object({
+            id: z.string(),
+            viewId: z.string().nullable(),
+            inline: z.boolean(),
+            /** The page the block was in. */
+            cutFrom: z.string().optional(),
+          })
+          .optional(),
         originalParentId: z.string().optional(),
       })
     )

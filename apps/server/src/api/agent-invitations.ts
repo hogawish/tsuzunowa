@@ -1,6 +1,14 @@
 import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
-import { AccountStatus, generateId, IdType, UserStatus } from '@colanode/core';
+import {
+  AccountStatus,
+  canSeeEmailAddresses,
+  generateId,
+  hideContactDetails,
+  IdType,
+  UserStatus,
+  type WorkspaceRole,
+} from '@colanode/core';
 import {
   withManagementKey,
   canManageMembershipSpace,
@@ -39,8 +47,8 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
       const result = await withManagementKey(
         request.headers.authorization,
         request.params.workspaceId,
-        async (tx) =>
-          tx
+        async (tx, manager) => {
+          const users = await tx
             .selectFrom('users')
             .innerJoin('accounts', 'accounts.id', 'users.account_id')
             .select([
@@ -53,7 +61,15 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             ])
             .where('users.workspace_id', '=', request.params.workspaceId)
             .orderBy('users.id')
-            .execute(),
+            .execute();
+          // The delegation can be held by a guest.
+          const self = users.find(({ id }) => id === manager.membershipUserId);
+          return canSeeEmailAddresses(self?.role as WorkspaceRole | undefined)
+            ? users
+            : users.map((user) =>
+                user === self ? user : hideContactDetails(user)
+              );
+        },
         'membership'
       );
       return result ?? reply.code(403).send(denied);
