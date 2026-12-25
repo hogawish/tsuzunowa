@@ -2,7 +2,7 @@ import { useCallback, useRef, useState } from 'react';
 import { useDrag, useDrop } from 'react-dnd';
 
 import { DatabaseRecordLink } from '@colanode/ui/components/databases/database-record-link';
-import { RecordFieldValue } from '@colanode/ui/components/records/record-field-value';
+import { RecordCardField } from '@colanode/ui/components/records/record-card-field';
 import { useBoardView } from '@colanode/ui/contexts/board-view';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useRecord } from '@colanode/ui/contexts/record';
@@ -148,20 +148,23 @@ export const BoardViewRecordCard = ({
         />
       )}
       <DatabaseRecordLink recordId={record.id}>
-        <p className={hasName ? 'database-card-title' : 'text-muted-foreground'}>
+        <p
+          className={hasName ? 'database-card-title' : 'text-muted-foreground'}
+        >
           {hasName ? name : 'Unnamed'}
         </p>
         {view.fields.length > 0 && (
-          <div className="flex flex-col gap-1 mt-2">
+          <div className="mt-2 flex flex-col gap-1 empty:hidden">
             {view.fields.map((viewField) => {
               if (!viewField.display) {
                 return null;
               }
 
               return (
-                <div key={viewField.field.id}>
-                  <RecordFieldValue field={viewField.field} readOnly={true} />
-                </div>
+                <RecordCardField
+                  key={viewField.field.id}
+                  field={viewField.field}
+                />
               );
             })}
           </div>

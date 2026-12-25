@@ -5,12 +5,12 @@ import {
   StringFieldValue,
   UrlFieldAttributes,
 } from '@colanode/core';
+import { RecordValueInput } from '@colanode/ui/components/records/values/record-value-input';
 import {
   HoverCard,
   HoverCardContent,
   HoverCardTrigger,
 } from '@colanode/ui/components/ui/hover-card';
-import { Input } from '@colanode/ui/components/ui/input';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useRecordField } from '@colanode/ui/hooks/use-record-field';
 import { cn } from '@colanode/ui/lib/utils';
@@ -27,32 +27,26 @@ export const RecordUrlValue = ({ field, readOnly }: RecordUrlValueProps) => {
   });
   const url = value?.value ?? '';
   const canOpen = url && isValidUrl(url);
+  const isReadOnly = !record.canEdit || !!readOnly;
+
+  if (isReadOnly && !url) return null;
 
   return (
     <HoverCard openDelay={300}>
-      <HoverCardTrigger>
-        <Input
-          value={url}
-          readOnly={!record.canEdit || readOnly}
-          onChange={(e) => {
-            const newValue = e.target.value;
-            if (!record.canEdit || readOnly) return;
-
-            if (newValue === url) {
-              return;
-            }
-
-            if (newValue === null || newValue === '') {
-              clearValue();
-            } else {
-              setValue({
-                type: 'string',
-                value: newValue,
-              });
-            }
-          }}
-          className="flex h-full w-full cursor-pointer flex-row items-center gap-1 border-none p-0 text-sm shadow-none focus-visible:cursor-text"
-        />
+      <HoverCardTrigger asChild>
+        <div className="h-full w-full">
+          <RecordValueInput
+            value={url}
+            readOnly={isReadOnly}
+            onChange={(newValue) => {
+              if (newValue === '') {
+                clearValue();
+              } else {
+                setValue({ type: 'string', value: newValue });
+              }
+            }}
+          />
+        </div>
       </HoverCardTrigger>
       <HoverCardContent
         className={cn(
