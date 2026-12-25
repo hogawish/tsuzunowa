@@ -5,6 +5,7 @@ import { eventBus } from '@colanode/client/lib';
 import { syncMetricsWorkerName } from '@colanode/client/lib/sync-metrics';
 import { AppLoading } from '@colanode/ui/components/app/app-loading';
 import { AppStartupError } from '@colanode/ui/components/app/app-startup-error';
+import { openExternalUrl } from '@colanode/ui/lib/external-url';
 import { BrowserNotSupported } from '@colanode/web/components/browser-not-supported';
 import { LocalDatabaseConnection } from '@colanode/web/lib/local-database-connection';
 import { installRenderDiagnostics } from '@colanode/web/lib/render-diagnostics';
@@ -127,7 +128,7 @@ const initializeApp = async () => {
       connection.call((api) => api.saveTempFile(file), true),
     unsubscribeQuery: (key) => connection.unsubscribe(key),
     openExternalUrl: async (url) => {
-      window.open(url, '_blank');
+      openExternalUrl(url);
     },
     showItemInFolder: async () => {
       // No-op on web

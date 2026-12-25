@@ -5,6 +5,10 @@ for (const route of ['/', '/workspace/page']) {
   assert.equal(response.status, 200);
   assert.match(await response.text(), /<title>Tsuzunowa<\/title>/);
   assert.match(response.headers.get('cache-control'), /no-store/);
+  assert.match(
+    response.headers.get('content-security-policy'),
+    /^script-src 'self' /
+  );
 }
 const icon = await fetch(base + '/assets/tsuzunowa-logo-192.png');
 assert.equal(icon.status, 200);

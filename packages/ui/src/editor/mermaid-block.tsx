@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useInView } from 'react-intersection-observer';
 
+import { createSvgUrl } from '@colanode/client/lib';
 import { cn } from '@colanode/ui/lib/utils';
 
 const modes = [
@@ -41,10 +42,7 @@ export const MermaidBlock = ({
       settled = true;
       window.clearTimeout(stopAfter);
       worker?.terminate();
-      const url = svg
-        ? URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }))
-        : null;
-      setPreview({ source, url });
+      setPreview({ source, url: svg ? createSvgUrl(svg) : null });
     };
     const startAfter = window.setTimeout(() => {
       try {
@@ -68,13 +66,6 @@ export const MermaidBlock = ({
       worker?.terminate();
     };
   }, [source, showPreview, inView, renderedSource]);
-
-  // Keep the last successful image visible while the next edit is rendered.
-  useEffect(() => {
-    return () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-    };
-  }, [previewUrl]);
 
   return (
     <div ref={ref} className="@container">

@@ -1,6 +1,7 @@
 import { createContext, useEffect, useState } from 'react';
 import { useInView } from 'react-intersection-observer';
 
+import { createFileUrl } from '@colanode/client/lib';
 import type { SharedFile } from '@colanode/client/mutations';
 import { FileIcon } from '@colanode/ui/components/files/file-icon';
 import { FileSaveButton } from '@colanode/ui/components/files/file-save-button';
@@ -61,8 +62,13 @@ export const SharedFileBlock = ({
       if (!response.ok) throw new Error('File is unavailable.');
       const blob = await response.blob();
       if (controller.signal.aborted) return;
-      objectUrl = URL.createObjectURL(blob);
-      setPreview(objectUrl);
+      const url = await createFileUrl(blob);
+      if (controller.signal.aborted) {
+        URL.revokeObjectURL(url);
+        return;
+      }
+      objectUrl = url;
+      setPreview(url);
     };
     void fetchPreview().catch(() => {
       if (!controller.signal.aborted) setPreview(null);
