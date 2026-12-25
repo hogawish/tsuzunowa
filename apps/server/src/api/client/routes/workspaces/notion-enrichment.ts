@@ -7,6 +7,7 @@ import { z } from 'zod/v4';
 import {
   ApiErrorCode,
   UserStatus,
+  canSeeEmailAddresses,
   fieldAttributesSchema,
   generateFractionalIndex,
   getNodeModel,
@@ -144,6 +145,10 @@ export const notionEnrichmentRoutes: FastifyPluginCallbackZod = (
         .where('status', '=', UserStatus.Active)
         .where('role', '!=', 'none')
         .where(sql<string>`lower(btrim(email))`, 'in', [...new Set(emails)])
+        // An answer would tell whose address it is.
+        .$if(!canSeeEmailAddresses(workspace.user.role), (query) =>
+          query.where('id', '=', workspace.user.id)
+        )
         .execute();
       const matches = new Map<string, string | null>();
       for (const row of rows) {

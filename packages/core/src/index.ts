@@ -33,6 +33,7 @@ export * from './synchronizers';
 export * from './lib/nodes';
 export * from './lib/texts';
 export * from './lib/permissions';
+export * from './lib/contact-details';
 export * from './types/groups';
 export * from './types/api';
 export * from './types/notion-repair';

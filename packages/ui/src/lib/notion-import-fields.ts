@@ -23,9 +23,138 @@ const notionTypes = {
   date: 'date',
   checkbox: 'boolean',
   text: 'text',
+  // When the row was made, and when it was last touched, as Notion recorded
+  // them. They go in an ordinary date column: the app's own created_at and
+  // updated_at read the row's history here, which is the import, so they
+  // would show the day the import ran instead of the day of the work.
+  created_time: 'date',
+  last_edited_time: 'date',
 } as const;
 type ImportedType = (typeof notionTypes)[keyof typeof notionTypes];
 type ImportedValue = string | number | boolean | string[];
+
+/**
+ * What Notion calls a column, where the import can build that column from
+ * the schema alone. A CSV cannot tell a web address, an email address or a
+ * phone number from any other text, so those three only ever arrive here.
+ * Types whose value lives outside the row — people, relations, rollups,
+ * formulas and files — are left out: the schema names them, but the
+ * exported cell does not carry what they hold.
+ */
+const apiTypes = {
+  select: 'select',
+  status: 'select',
+  multi_select: 'multi_select',
+  number: 'number',
+  date: 'date',
+  created_time: 'date',
+  last_edited_time: 'date',
+  checkbox: 'boolean',
+  url: 'url',
+  email: 'email',
+  phone_number: 'phone',
+  rich_text: 'text',
+  title: 'text',
+  // Settled on its own, below: a relation names rows, and the rows it names
+  // have IDs only once the whole plan has them.
+  relation: 'relation',
+} as const;
+type ApiType = (typeof apiTypes)[keyof typeof apiTypes];
+
+/**
+ * A row this column points at, and the database it lives in. The import
+ * knows both only once every row has its ID, which is why a relation is
+ * settled after the rest of the plan and not while a cell is read.
+ */
+export type RelationTarget = { recordId: string; databaseId: string };
+
+/**
+ * A row a relation cell names that the column was not made to point at.
+ * The name is not written into the record: whoever reads this database may
+ * have no sight of what it names, and a name, a path and an ID are readable
+ * by anyone the row is shared with. It is reported where the import runs
+ * instead, to the person running it.
+ */
+export type WithheldRelation = {
+  /** The row whose cell it is; the caller knows how to name it. */
+  row: NotionImportRow;
+  /** The column, as the export headed it. */
+  name: string;
+  /** The cell as the export wrote it. */
+  value: string;
+  /** The row it names, as the export wrote that name. */
+  target: string;
+  reason: 'not-found' | 'other-database';
+};
+
+/**
+ * Where the rows a relation cell names are to be found. The export writes
+ * each as a page in the same archive, so the import looks it up by the
+ * path the cell points at, from the row the cell is in.
+ */
+export type RelationLookup = (
+  row: NotionImportRow,
+  href: string
+) => RelationTarget | undefined;
+
+/**
+ * Notion writes a relation cell as the row's name and the file it was
+ * exported to: "Some row (Folder/Some%20row%20<id>.html)", several of them
+ * joined by ", ". The name alone cannot find a row, since two rows may
+ * share one; the file can.
+ */
+export function readRelationTargets(raw: string) {
+  const targets: { name: string; href?: string }[] = [];
+  // The file is the only part with no spaces in it: the export writes a
+  // space as %20 but leaves a bracket in a page's name exactly as it is,
+  // and may leave it unclosed. So the file is read as the run of
+  // non-space characters ending in .html that opens after a space, and
+  // everything before that is the name, brackets and commas and all.
+  const pattern = new RegExp(String.raw`(^|\s)\(([^\s]+\.html)\)`, 'g');
+  const separator = new RegExp(String.raw`^\s*,\s*`);
+  let at = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(raw))) {
+    targets.push({
+      name: raw
+        .slice(at, match.index + match[1]!.length)
+        .replace(separator, '')
+        .trim(),
+      href: match[2],
+    });
+    at = pattern.lastIndex;
+  }
+  // A name with no file after it: the export named a row it did not write.
+  const rest = raw.slice(at).replace(separator, '').trim();
+  if (rest) targets.push({ name: rest });
+  return targets;
+}
+
+/** A column as Notion's own schema describes it. */
+export type NotionApiField = { type: string; options?: readonly string[] };
+
+const plainTypes = ['url', 'email', 'phone'] as const;
+const isPlain = (type: ApiType): type is (typeof plainTypes)[number] =>
+  (plainTypes as readonly string[]).includes(type);
+
+/**
+ * The cell, read as the column's type. `null` is an empty cell and
+ * `undefined` a cell this type cannot hold, which is what decides whether
+ * the original text has to be kept beside it.
+ */
+function readTypedValue(
+  type: ApiType,
+  raw: string,
+  property?: NotionRowProperty | null,
+  zone?: ImportZone
+): ImportedValue | null | undefined {
+  if (isPlain(type)) return (raw || property?.text || '').trim() || null;
+  // A relation is not a value to be read: it names rows, and they are found
+  // where the column is built, from the file each name is followed by. Saying
+  // the cell cannot be held is the safe answer, since it keeps the text.
+  if (type === 'relation') return undefined;
+  return readValue(type, raw, property, zone);
+}
 
 const propertyType = (property: NotionRowProperty) =>
   Object.hasOwn(notionTypes, property.type)
@@ -47,7 +176,57 @@ const englishMonths = [
   'december',
 ];
 
-function readDate(raw: string) {
+/**
+ * Where a cell's wall clock is to be read. Notion writes a time of day with
+ * no zone after it, as the clock the workspace showed, so something has to
+ * say which clock that was. Left out, the machine running the import says,
+ * which is right only where that machine stands with the workspace.
+ */
+export type ImportZone = string | undefined;
+
+/** How far a zone is from UTC at an instant, in milliseconds. */
+function zoneOffset(zone: string, at: number) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: zone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(new Date(at));
+  const part = (type: string) =>
+    Number(parts.find((entry) => entry.type === type)?.value);
+  return (
+    Date.UTC(
+      part('year'),
+      part('month') - 1,
+      part('day'),
+      part('hour'),
+      part('minute'),
+      part('second')
+    ) - at
+  );
+}
+
+/**
+ * The instant a wall clock named, in a zone. The offset is asked for twice:
+ * the first answer is the offset at the wrong instant, and the two differ
+ * across a change of clock.
+ */
+function instantInZone(wall: string, zone: string) {
+  const guess = Date.parse(wall + 'Z');
+  if (!Number.isFinite(guess)) return undefined;
+  const instant = guess - zoneOffset(zone, guess - zoneOffset(zone, guess));
+  return Number.isFinite(instant) ? new Date(instant).toISOString() : undefined;
+}
+
+/** A time of day with nothing after it to say which clock it is. */
+export const zonelessTime = (raw: string) =>
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(raw.trim());
+
+function readDate(raw: string, zone?: ImportZone) {
   const named = raw.match(/^@?\s*([a-z]+)\s+(\d{1,2}),\s*(\d{4})$/i);
   if (named) {
     const month = named[1]!.toLowerCase();
@@ -57,8 +236,12 @@ function readDate(raw: string) {
     if (index < 0) return undefined;
     raw = `${named[3]}-${String(index + 1).padStart(2, '0')}-${named[2]!.padStart(2, '0')}`;
   }
+  // Notion writes a time of day with no zone after it, as the wall clock the
+  // workspace showed: 2026-03-27T17:42. Refused, the whole column falls back
+  // to text; read as UTC, every such cell moves by the offset. It is read
+  // where the import runs, which is where the workspace it came from is.
   if (
-    !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(
+    !/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(
       raw
     )
   )
@@ -69,6 +252,7 @@ function readDate(raw: string) {
     day.toISOString().slice(0, 10) !== raw.slice(0, 10)
   )
     return undefined;
+  if (zone && zonelessTime(raw)) return instantInZone(raw, zone);
   const date = new Date(raw);
   return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
 }
@@ -76,7 +260,8 @@ function readDate(raw: string) {
 // Notion exports a range as "January 1, 2026 → January 5, 2026".
 function readDateRange(
   raw: string,
-  property?: NotionRowProperty | null
+  property?: NotionRowProperty | null,
+  zone?: ImportZone
 ): { start: string; end: string } | null | undefined {
   const texts = [raw, property?.text ?? '']
     .map((text) => text.trim())
@@ -87,15 +272,15 @@ function readDateRange(
   const [first, ...rest] = texts.map((text) => {
     const [start, end, ...more] = text
       .split('→')
-      .map((part) => readDate(part.trim()));
+      .map((part) => readDate(part.trim(), zone));
     return start && end && more.length === 0 && start <= end
       ? { start, end }
       : undefined;
   });
   if (!first) return undefined;
   if (
-    (property?.date && readDate(property.date) !== first.start) ||
-    (property?.dateEnd && readDate(property.dateEnd) !== first.end)
+    (property?.date && readDate(property.date, zone) !== first.start) ||
+    (property?.dateEnd && readDate(property.dateEnd, zone) !== first.end)
   )
     return undefined;
   return rest.every((e) => e?.start === first.start && e.end === first.end)
@@ -106,7 +291,8 @@ function readDateRange(
 function readValue(
   type: ImportedType,
   raw: string,
-  property?: NotionRowProperty | null
+  property?: NotionRowProperty | null,
+  zone?: ImportZone
 ): ImportedValue | null | undefined {
   const value = (raw || property?.text || '').trim();
   if (type === 'text') return raw;
@@ -120,12 +306,12 @@ function readValue(
     return property.checked;
   }
   if (type === 'date') {
-    const range = readDateRange(raw, property);
+    const range = readDateRange(raw, property, zone);
     if (range !== null) return range?.start;
     const html = property?.date || property?.text;
-    if (!html) return value ? readDate(value) : null;
-    const date = readDate(html);
-    const csv = readDate(raw.trim());
+    if (!html) return value ? readDate(value, zone) : null;
+    const date = readDate(html, zone);
+    const csv = readDate(raw.trim(), zone);
     return csv && csv !== date ? undefined : date;
   }
   if (type === 'select' || type === 'multi_select') {
@@ -169,6 +355,30 @@ type PlannedColumn = {
   isSourceText?: boolean;
   /** Holds the last day of the date ranges in this column. */
   isRangeEnd?: boolean;
+  /**
+   * Holds the original text of the cells the column beside it could not
+   * hold, and the type that column was read as.
+   */
+  keepsTextFor?: ApiType;
+  /**
+   * Set on a relation column: the database its rows are in, and how a cell
+   * of it finds them.
+   */
+  relation?: { databaseId?: string; lookup: RelationLookup };
+  /**
+   * The clock the cells of this column were read on. It rides here so the
+   * values built later cannot be read on a different one from the values
+   * the column's own type was decided by.
+   */
+  zone?: ImportZone;
+};
+
+/** What the import did with a column the exported rows could not type. */
+export type TypedFromApi = {
+  name: string;
+  type: ApiType;
+  /** Cells the column's own type cannot hold, kept as text beside it. */
+  unreadableRows: number;
 };
 
 export function planNotionFields(
@@ -176,7 +386,26 @@ export function planNotionFields(
   rows: readonly NotionImportRow[],
   warnings: Set<string>,
   databaseName: string,
-  onFallback?: (name: string) => void
+  onFallback?: (name: string) => void,
+  /** Notion's own schema for this database, by column name. */
+  apiFields?: Readonly<Record<string, NotionApiField>>,
+  onTypedFromApi?: (typed: TypedFromApi) => void,
+  /** The clock to read a time of day on. The machine's, left out. */
+  zone?: ImportZone,
+  /** Told once, when no clock was named and a cell needed one. */
+  onZonelessTime?: () => void,
+  /**
+   * How a relation cell finds the rows it names. Left out, a relation stays
+   * the text the export wrote, which is what an import with no archive to
+   * look in can do.
+   */
+  relationLookup?: RelationLookup,
+  /**
+   * Told of each row a relation cell names that its column was not made to
+   * point at. Nothing of it reaches the record, so this is the only place
+   * those names are kept, and it is read where the import runs.
+   */
+  onRelationWithheld?: (withheld: WithheldRelation) => void
 ) {
   let index: string | null = null;
   const fallbackColumns: string[] = [];
@@ -187,7 +416,183 @@ export function planNotionFields(
     if (headingsSeen.has(name)) duplicateHeadings.add(name);
     headingsSeen.add(name);
   }
+  // Without a named clock the machine's own is used, and the same export
+  // then imports differently on a machine set to another zone. Said once,
+  // for the export, not for each column: it is the export that is short of
+  // the answer, whatever any column is finally built as.
+  if (!zone && onZonelessTime) {
+    const anyZoneless = rows.some((row) =>
+      [...(row.properties?.values() ?? [])].some(
+        (property) =>
+          (property?.date && zonelessTime(property.date)) ||
+          (property?.dateEnd && zonelessTime(property.dateEnd))
+      )
+    );
+    if (anyZoneless) onZonelessTime();
+  }
   const rangeEnds: PlannedColumn[] = [];
+  const companions: PlannedColumn[] = [];
+  const described = new Map<string, NotionApiField>();
+  for (const [heading, field] of Object.entries(apiFields ?? {}))
+    described.set(heading.trim().normalize('NFC'), field);
+  /**
+   * The column as Notion's schema has it, for a column the exported rows
+   * could not type on their own. A cell the type cannot hold keeps its
+   * text in a column of its own, so widening the type never drops a value.
+   */
+  /**
+   * A column of rows in another database. Every target is looked up by the
+   * file the export wrote it to; a cell with a target that is not in the
+   * export, or is in some other database, keeps its text beside the column
+   * so the names are not lost.
+   */
+  const relationColumn = (
+    name: string,
+    column: number,
+    common: { id: string; name: string; index: string },
+    lookup: RelationLookup
+  ): PlannedColumn | undefined => {
+    const cells = rows.map((row) => ({
+      row,
+      targets: readRelationTargets(row.values?.[column] ?? ''),
+    }));
+    // A relation points at one database, so the first target that is found
+    // says which. Anything found elsewhere is left as text and reported.
+    let databaseId: string | undefined;
+    for (const { row, targets } of cells) {
+      for (const { href } of targets) {
+        const found = href ? lookup(row, href) : undefined;
+        if (found) {
+          databaseId ??= found.databaseId;
+          break;
+        }
+      }
+      if (databaseId) break;
+    }
+    // Not one target of the whole column could be found: nothing says which
+    // database this points at. The column is still the relation Notion says
+    // it is, and stands empty — writing the names into it instead would put
+    // them in front of everyone the rows are shared with.
+    const relation = { databaseId, lookup };
+    let unreadableRows = 0;
+    for (const { row, targets } of cells) {
+      const withheld = targets.filter(({ href }) => {
+        const found = href && databaseId ? lookup(row, href) : undefined;
+        return !found || found.databaseId !== databaseId;
+      });
+      if (!withheld.length) continue;
+      unreadableRows++;
+      for (const { name: target, href } of withheld)
+        onRelationWithheld?.({
+          row,
+          name: common.name,
+          value: row.values?.[column] ?? '',
+          target,
+          reason:
+            databaseId && href && lookup(row, href)
+              ? 'other-database'
+              : 'not-found',
+        });
+    }
+    onTypedFromApi?.({ name: common.name, type: 'relation', unreadableRows });
+    return {
+      column,
+      name,
+      relation,
+      field: { ...common, type: 'relation', ...(databaseId && { databaseId }) },
+    };
+  };
+  const typedFromApi = (
+    name: string,
+    column: number,
+    common: { id: string; name: string; index: string }
+  ): PlannedColumn | undefined => {
+    const field = described.get(name);
+    if (field?.type === 'relation')
+      return relationLookup && !duplicateHeadings.has(name)
+        ? relationColumn(name, column, common, relationLookup)
+        : undefined;
+    const type =
+      field && Object.hasOwn(apiTypes, field.type)
+        ? apiTypes[field.type as keyof typeof apiTypes]
+        : undefined;
+    // Text is where the column already is, so the schema adds nothing. Two
+    // columns of one name cannot be told apart by name here either.
+    if (!type || type === 'text' || duplicateHeadings.has(name)) return;
+    const cell = (row: NotionImportRow) =>
+      readTypedValue(
+        type,
+        row.values?.[column] ?? '',
+        row.properties?.get(name),
+        zone
+      );
+    const unreadableRows = rows.filter((row) => cell(row) === undefined).length;
+    const keptName = common.name + '(文字列変換)';
+    // Without a free name for the kept text, the column stays text whole,
+    // rather than losing the cells the narrower type cannot hold.
+    if (unreadableRows && headingsSeen.has(keptName.trim().normalize('NFC')))
+      return;
+    let planned: PlannedColumn;
+    if (type === 'select' || type === 'multi_select') {
+      const options = new Map<string, SelectOptionAttributes>();
+      const colors = new Map<string, string>();
+      for (const row of rows)
+        for (const tag of row.properties?.get(name)?.tags ?? [])
+          if (tag.color && /^[a-z]+$/.test(tag.color) && !colors.has(tag.name))
+            colors.set(tag.name, tag.color === 'default' ? 'gray' : tag.color);
+      let optionIndex: string | null = null;
+      const add = (option: string) => {
+        if (options.has(option)) return;
+        optionIndex = generateFractionalIndex(optionIndex, null);
+        options.set(option, {
+          id: generateId(IdType.SelectOption),
+          name: option,
+          index: optionIndex,
+          color: colors.get(option) ?? 'gray',
+        });
+      };
+      // Notion's own order first, so the column reads as it did there, and
+      // then anything the rows hold that the schema no longer lists.
+      for (const option of field?.options ?? []) add(option);
+      for (const row of rows) {
+        const value = cell(row);
+        for (const option of typeof value === 'string'
+          ? [value]
+          : Array.isArray(value)
+            ? value
+            : [])
+          add(option);
+      }
+      planned = {
+        column,
+        name,
+        options,
+        field: {
+          ...common,
+          type,
+          options: Object.fromEntries(
+            [...options.values()].map((option) => [option.id, option])
+          ),
+        },
+      };
+    } else planned = { column, name, field: { ...common, type } };
+    if (unreadableRows) {
+      index = generateFractionalIndex(index, null);
+      companions.push({
+        column,
+        name,
+        keepsTextFor: type,
+        field: {
+          id: generateId(IdType.Field),
+          name: keptName,
+          index,
+          type: 'text',
+        },
+      });
+    }
+    onTypedFromApi?.({ name: common.name, type, unreadableRows });
+    return planned;
+  };
   const columns = headings.slice(1).map<PlannedColumn>((heading, offset) => {
     const column = offset + 1;
     const name = heading.trim().normalize('NFC');
@@ -205,7 +610,22 @@ export function planNotionFields(
       })
     );
     const [candidate] = evidence;
+    // A column no cell of Notion’s own was matched to says nothing about
+    // itself, and nothing is at stake in typing it here: the enrichment
+    // gives an empty column its type afterwards, where a live Notion can
+    // still be asked. A relation is the exception. What is at stake there
+    // is not the type but the cells, which name rows: unasked, the column
+    // stays the text the export wrote, and those names go into the records
+    // of a database that may be read by people who cannot see what they
+    // name. Whether a cell of Notion’s own was matched decides nothing
+    // about that.
+    const askApi = () =>
+      candidate || described.get(name)?.type === 'relation'
+        ? typedFromApi(name, column, common)
+        : undefined;
     if (!candidate || candidate === 'text') {
+      const fromApi = askApi();
+      if (fromApi) return fromApi;
       if (evidence.size > 1) fallbackColumns.push(common.name);
       return {
         column,
@@ -223,17 +643,24 @@ export function planNotionFields(
           readValue(
             candidate,
             row.values?.[column] ?? '',
-            row.properties?.get(name)
+            row.properties?.get(name),
+            zone
           ) === undefined
       )
     ) {
+      const fromApi = askApi();
+      if (fromApi) return fromApi;
       fallbackColumns.push(common.name);
       return { column, name, field: { ...common, type: 'text' } };
     }
     if (
       candidate === 'date' &&
       rows.some((row) =>
-        readDateRange(row.values?.[column] ?? '', row.properties?.get(name))
+        readDateRange(
+          row.values?.[column] ?? '',
+          row.properties?.get(name),
+          zone
+        )
       )
     ) {
       // A date column here holds one day, so the last day gets its own. Kept
@@ -272,7 +699,8 @@ export function planNotionFields(
       const value = readValue(
         candidate,
         row.values?.[column] ?? '',
-        row.properties?.get(name)
+        row.properties?.get(name),
+        zone
       );
       for (const option of typeof value === 'string'
         ? [value]
@@ -310,7 +738,11 @@ export function planNotionFields(
     );
   }
   // After the others, so a column's place still follows its heading's.
-  return [...columns, ...rangeEnds];
+  // Every column carries the clock its cells were read on, so that building
+  // the values later cannot pick a different one.
+  return [...columns, ...rangeEnds, ...companions].map((planned) =>
+    zone ? { ...planned, zone } : planned
+  );
 }
 
 export function buildNotionRecordFields(
@@ -318,16 +750,59 @@ export function buildNotionRecordFields(
   row: NotionImportRow
 ): Record<string, FieldValue> {
   const fields: Record<string, FieldValue> = {};
-  for (const { column, name, field, options, isRangeEnd } of columns) {
+  for (const {
+    column,
+    name,
+    field,
+    options,
+    isRangeEnd,
+    keepsTextFor,
+    relation,
+    zone,
+  } of columns) {
     const raw = row.values?.[column] ?? '';
+    if (relation) {
+      // A row this column was not made to point at is left out of the
+      // record entirely, its name included. The record travels to everyone
+      // the database is shared with, who may have no sight of what it
+      // names; the names are reported where the import runs instead.
+      if (!relation.databaseId) continue;
+      const ids = readRelationTargets(raw)
+        .map(({ href }) => (href ? relation.lookup(row, href) : undefined))
+        .filter((target) => target?.databaseId === relation.databaseId)
+        .map((target) => target!.recordId);
+      if (ids.length)
+        fields[field.id] = { type: 'string_array', value: [...new Set(ids)] };
+      continue;
+    }
     if (isRangeEnd) {
-      const range = readDateRange(raw, row.properties?.get(name));
+      const range = readDateRange(raw, row.properties?.get(name), zone);
       if (range) fields[field.id] = { type: 'string', value: range.end };
+    } else if (keepsTextFor) {
+      // Only the cells the typed column beside it could not hold. A cell it
+      // did hold is already there, and would read as two columns of one
+      // value here.
+      const source = row.properties?.get(name);
+      if (readTypedValue(keepsTextFor, raw, source, zone) === undefined)
+        fields[field.id] = { type: 'text', value: raw || source?.text || '' };
     } else if (field.type === 'text') {
       const source = row.properties?.get(name);
       fields[field.id] = { type: 'text', value: raw || source?.text || '' };
+    } else if (
+      field.type === 'url' ||
+      field.type === 'email' ||
+      field.type === 'phone'
+    ) {
+      const value = readTypedValue(
+        field.type,
+        raw,
+        row.properties?.get(name),
+        zone
+      );
+      if (typeof value === 'string')
+        fields[field.id] = { type: 'string', value };
     } else if (field.type === 'select' || field.type === 'multi_select') {
-      const value = readValue(field.type, raw, row.properties?.get(name));
+      const value = readValue(field.type, raw, row.properties?.get(name), zone);
       if (typeof value === 'string')
         fields[field.id] = { type: 'string', value: options!.get(value)!.id };
       else if (Array.isArray(value))
@@ -340,7 +815,7 @@ export function buildNotionRecordFields(
       field.type === 'boolean' ||
       field.type === 'number'
     ) {
-      const value = readValue(field.type, raw, row.properties?.get(name));
+      const value = readValue(field.type, raw, row.properties?.get(name), zone);
       if (typeof value === 'string')
         fields[field.id] = { type: 'string', value };
       if (typeof value === 'boolean')

@@ -52,6 +52,7 @@ it.each(['Escape', 'Close', 'Revoked'])(
               userId: 'owner',
               workspaceId: 'workspace',
               accountId: 'account',
+              role: 'owner',
             } as never
           }
         >

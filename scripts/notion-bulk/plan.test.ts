@@ -27,7 +27,9 @@ import {
 import { creation } from './transfer';
 import {
   buildNotionRecordFields,
+  readRelationTargets,
   planNotionFields,
+  type TypedFromApi,
 } from '../../packages/ui/src/lib/notion-import-fields';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
@@ -4375,6 +4377,560 @@ test('a row page without a database keeps its values above its text', async () =
       },
       reverse
     );
+});
+
+const apiRow = (type: string, text: string, name = 'Count', csv = text) => ({
+  values: ['Row', csv],
+  properties: new Map([[name, { type, tags: [], text, checked: undefined }]]),
+});
+const planFromApi = (
+  rows: ReturnType<typeof apiRow>[],
+  heading: string,
+  field: { type: string; options?: string[] } | undefined,
+  warnings = new Set<string>()
+) => {
+  const typed: TypedFromApi[] = [];
+  const fallbacks: string[] = [];
+  const columns = planNotionFields(
+    ['Name', heading],
+    rows,
+    warnings,
+    'Tasks',
+    (name) => fallbacks.push(name),
+    field && { [heading]: field },
+    (entry) => typed.push(entry)
+  );
+  return { columns, typed, fallbacks, warnings };
+};
+
+test("a column the rows cannot type is built from Notion's own schema", () => {
+  const rows = [apiRow('number', '3'), apiRow('number', 'about 3')];
+  const { columns, typed, fallbacks } = planFromApi(rows, 'Count', {
+    type: 'number',
+  });
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [
+      ['Count', 'number'],
+      ['Count(文字列変換)', 'text'],
+    ]
+  );
+  assert.deepEqual(typed, [
+    { name: 'Count', type: 'number', unreadableRows: 1 },
+  ]);
+  // The column is no longer one the import gave up on.
+  assert.deepEqual(fallbacks, []);
+  const [count, kept] = columns.map(({ field }) => field);
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [count!.id]: { type: 'number', value: 3 },
+  });
+  // A cell the number column cannot hold is kept, not dropped.
+  assert.deepEqual(buildNotionRecordFields(columns, rows[1]!), {
+    [kept!.id]: { type: 'text', value: 'about 3' },
+  });
+});
+
+test('without the schema the same column stays text, whole', () => {
+  const rows = [apiRow('number', '3'), apiRow('number', 'about 3')];
+  const { columns, typed, fallbacks } = planFromApi(rows, 'Count', undefined);
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [['Count', 'text']]
+  );
+  assert.deepEqual(typed, []);
+  assert.deepEqual(fallbacks, ['Count']);
+  const id = columns[0]!.field.id;
+  assert.deepEqual(buildNotionRecordFields(columns, rows[1]!), {
+    [id]: { type: 'text', value: 'about 3' },
+  });
+});
+
+test('a text column Notion calls a web address becomes one', () => {
+  // No CSV can tell a web address from any other text, so this type only
+  // ever arrives with the schema.
+  const rows = [
+    apiRow('text', 'https://example.invalid/a', 'Link'),
+    apiRow('text', '', 'Link'),
+  ];
+  const { columns, typed } = planFromApi(rows, 'Link', { type: 'url' });
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [['Link', 'url']]
+  );
+  // A web address column holds any text, so nothing is kept beside it.
+  assert.deepEqual(typed, [{ name: 'Link', type: 'url', unreadableRows: 0 }]);
+  const id = columns[0]!.field.id;
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [id]: { type: 'string', value: 'https://example.invalid/a' },
+  });
+  assert.deepEqual(buildNotionRecordFields(columns, rows[1]!), {});
+});
+
+test("choices keep Notion's order, and a choice only the rows hold is added", () => {
+  const rows = [
+    apiRow('text', 'Done', 'Stage'),
+    apiRow('text', 'Dropped', 'Stage'),
+  ];
+  const { columns } = planFromApi(rows, 'Stage', {
+    type: 'select',
+    options: ['To do', 'Doing', 'Done'],
+  });
+  const field = columns[0]!.field;
+  assert.equal(field.type, 'select');
+  if (field.type !== 'select') throw Error('Missing select');
+  assert.deepEqual(
+    Object.values(field.options ?? {})
+      .sort((a, b) => (a.index < b.index ? -1 : 1))
+      .map(({ name }) => name),
+    ['To do', 'Doing', 'Done', 'Dropped']
+  );
+});
+
+test('a column whose kept-text name is taken stays text', () => {
+  const rows = [apiRow('number', '3'), apiRow('number', 'about 3')];
+  const typed: TypedFromApi[] = [];
+  const columns = planNotionFields(
+    ['Name', 'Count', 'Count(文字列変換)'],
+    rows,
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    { Count: { type: 'number' } },
+    (entry) => typed.push(entry)
+  );
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [
+      ['Count', 'text'],
+      ['Count(文字列変換)', 'text'],
+    ]
+  );
+  assert.deepEqual(typed, []);
+});
+
+test('two columns of one name are left as text, schema or not', () => {
+  const rows = [apiRow('number', '3', 'Count')];
+  const typed: TypedFromApi[] = [];
+  const columns = planNotionFields(
+    ['Name', 'Count', 'Count'],
+    rows,
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    { Count: { type: 'number' } },
+    (entry) => typed.push(entry)
+  );
+  assert.deepEqual(
+    columns.map(({ field }) => field.type),
+    ['text', 'text']
+  );
+  assert.deepEqual(typed, []);
+});
+
+// Notion writes these as the workspace's wall clock, with no zone after it.
+const stampRow = (type: string, datetime: string, shown: string) => ({
+  values: ['Row', shown],
+  properties: new Map([
+    [
+      'When',
+      { type, tags: [], text: shown, date: datetime, checked: undefined },
+    ],
+  ]),
+});
+
+test('a column of when the row was made becomes an ordinary date column', () => {
+  const rows = [
+    stampRow('created_time', '2023-03-27T17:42', 'March 27, 2023 5:42 PM'),
+    stampRow('created_time', '2024-01-02T09:00', 'January 2, 2024 9:00 AM'),
+  ];
+  const columns = planNotionFields(
+    ['Name', 'When'],
+    rows,
+    new Set<string>(),
+    'Tasks'
+  );
+  // Not created_at: that one reads this row's history, which is the import.
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [['When', 'date']]
+  );
+  const id = columns[0]!.field.id;
+  // The clock Notion showed, kept: read where the import runs.
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [id]: { type: 'string', value: new Date('2023-03-27T17:42').toISOString() },
+  });
+  assert.equal(
+    new Date(
+      (buildNotionRecordFields(columns, rows[0]!)[id] as { value: string })
+        .value
+    ).getHours(),
+    17
+  );
+});
+
+test('a date column that carries a time of day is no longer kept as text', () => {
+  const rows = [
+    stampRow('date', '2026-05-25T15:00', 'May 25, 2026 3:00 PM'),
+    stampRow('date', '2026-05-26', 'May 26, 2026'),
+  ];
+  const fallbacks: string[] = [];
+  const columns = planNotionFields(
+    ['Name', 'When'],
+    rows,
+    new Set<string>(),
+    'Tasks',
+    (name) => fallbacks.push(name)
+  );
+  assert.deepEqual(
+    columns.map(({ field }) => field.type),
+    ['date']
+  );
+  assert.deepEqual(fallbacks, []);
+  const id = columns[0]!.field.id;
+  const value = (row: (typeof rows)[number]) =>
+    (buildNotionRecordFields(columns, row)[id] as { value: string }).value;
+  assert.equal(new Date(value(rows[0]!)).getHours(), 15);
+  assert.equal(new Date(value(rows[1]!)).getDate(), 26);
+});
+
+test('a last edited column goes in beside the rest, when every row has one', () => {
+  const rows = [
+    stampRow(
+      'last_edited_time',
+      '2026-10-30T16:35',
+      'October 30, 2026 4:35 PM'
+    ),
+  ];
+  const columns = planNotionFields(
+    ['Name', 'When'],
+    rows,
+    new Set<string>(),
+    'Tasks'
+  );
+  assert.deepEqual(
+    columns.map(({ field }) => field.type),
+    ['date']
+  );
+});
+
+test('a named time zone reads the same clock wherever the import runs', () => {
+  const rows = [
+    stampRow('created_time', '2023-03-27T17:42', 'March 27, 2023 5:42 PM'),
+  ];
+  const read = (zone: string | undefined) => {
+    const columns = planNotionFields(
+      ['Name', 'When'],
+      rows,
+      new Set<string>(),
+      'Tasks',
+      undefined,
+      undefined,
+      undefined,
+      zone
+    );
+    const id = columns[0]!.field.id;
+    return (buildNotionRecordFields(columns, rows[0]!)[id] as { value: string })
+      .value;
+  };
+  // 17:42 in Tokyo is 08:42 the same day in UTC, whatever clock this runs on.
+  assert.equal(read('Asia/Tokyo'), '2023-03-27T08:42:00.000Z');
+  assert.equal(read('UTC'), '2023-03-27T17:42:00.000Z');
+  // The machine decides only when the run names no zone.
+  assert.equal(read(undefined), new Date('2023-03-27T17:42').toISOString());
+});
+
+test('a named zone holds across a change of clock', () => {
+  const rows = [
+    stampRow('created_time', '2026-07-01T12:00', 'July 1, 2026 12:00 PM'),
+  ];
+  const columns = planNotionFields(
+    ['Name', 'When'],
+    rows,
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    undefined,
+    undefined,
+    'America/New_York'
+  );
+  const id = columns[0]!.field.id;
+  // July is summer time there: four hours behind UTC, not five.
+  assert.equal(
+    (buildNotionRecordFields(columns, rows[0]!)[id] as { value: string }).value,
+    '2026-07-01T16:00:00.000Z'
+  );
+});
+
+test('with no zone named, a time of day with no zone is said once', () => {
+  const warned: string[] = [];
+  planNotionFields(
+    ['Name', 'When'],
+    [stampRow('created_time', '2023-03-27T17:42', 'March 27, 2023 5:42 PM')],
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => warned.push('zoneless')
+  );
+  assert.deepEqual(warned, ['zoneless']);
+  // A day with no time of day needs no clock, so nothing is said.
+  warned.length = 0;
+  planNotionFields(
+    ['Name', 'When'],
+    [stampRow('date', '2026-05-26', 'May 26, 2026')],
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    () => warned.push('zoneless')
+  );
+  assert.deepEqual(warned, []);
+  // Nor when the run named one.
+  planNotionFields(
+    ['Name', 'When'],
+    [stampRow('created_time', '2023-03-27T17:42', 'March 27, 2023 5:42 PM')],
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    undefined,
+    undefined,
+    'Asia/Tokyo',
+    () => warned.push('zoneless')
+  );
+  assert.deepEqual(warned, []);
+});
+
+const relationCell = (name: string, file: string) =>
+  name + ' (Folder/' + name.replaceAll(' ', '%20') + '%20' + file + '.html)';
+
+// A relation cell, and what the import was able to make of it. Nothing a
+// column was not made to point at may reach a record: the rows travel to
+// everyone the database is shared with, who need not be able to see what a
+// cell names. The names are reported where the import runs instead.
+const planRelation = (
+  rows: { values: string[]; properties: Map<string, unknown> }[],
+  known: Record<string, { recordId: string; databaseId: string }>
+) => {
+  const withheld: Record<string, unknown>[] = [];
+  const columns = planNotionFields(
+    ['Name', 'Uses'],
+    rows,
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    { Uses: { type: 'relation' } },
+    undefined,
+    undefined,
+    undefined,
+    ((_row: unknown, href: string) => {
+      const match = decodeURIComponent(href).match(/([0-9a-f]{32})\.html$/);
+      return match ? known[match[1]!] : undefined;
+    }) as never,
+    ((entry: Record<string, unknown>) => withheld.push(entry)) as never
+  );
+  return { columns, withheld };
+};
+
+// Everything a record, a column or a choice would carry to the destination,
+// as one string. Nothing withheld may be found anywhere in it.
+const everythingShared = (
+  columns: ReturnType<typeof planNotionFields>,
+  rows: { values: string[]; properties: Map<string, unknown> }[]
+) =>
+  JSON.stringify([
+    columns.map(({ field }) => field),
+    rows.map((row) => buildNotionRecordFields(columns, row)),
+  ]);
+
+const alpha = 'a'.repeat(32);
+const stray = 'f'.repeat(32);
+const elsewhere = 'e'.repeat(32);
+const found = { [alpha]: { recordId: 'rec-a', databaseId: 'db-one' } };
+const cell = (...names: [string, string][]) =>
+  names.map(([name, file]) => relationCell(name, file)).join(', ');
+const rowsOf = (...cells: string[]) =>
+  cells.map((value, order) => ({
+    values: ['Row ' + (order + 1), value],
+    properties: new Map([['Uses', { type: 'relation', tags: [], text: '' }]]),
+  }));
+
+test('a relation column names the rows it points at', () => {
+  const rows = rowsOf(cell(['Alpha', alpha]));
+  const { columns, withheld } = planRelation(rows, found);
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [['Uses', 'relation']]
+  );
+  // The column points at the database its rows are in, so the app can show
+  // their names.
+  assert.equal(
+    (columns[0]!.field as { databaseId?: string }).databaseId,
+    'db-one'
+  );
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [columns[0]!.field.id]: { type: 'string_array', value: ['rec-a'] },
+  });
+  assert.deepEqual(withheld, []);
+});
+
+test('a row the export never wrote is named in the report, nowhere else', () => {
+  const rows = rowsOf(cell(['Alpha', alpha], ['Missing', stray]));
+  const { columns, withheld } = planRelation(rows, found);
+  // The one it found is still named.
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [columns[0]!.field.id]: { type: 'string_array', value: ['rec-a'] },
+  });
+  // Neither the name nor the file of the one it did not is anywhere a
+  // reader of the destination could reach.
+  const shared = everythingShared(columns, rows);
+  assert.equal(shared.includes('Missing'), false);
+  assert.equal(shared.includes(stray), false);
+  assert.equal(shared.includes('文字列変換'), false);
+  // It is in the report the run keeps, with why.
+  assert.deepEqual(
+    withheld.map(({ name, target, reason }) => [name, target, reason]),
+    [['Uses', 'Missing', 'not-found']]
+  );
+});
+
+test('a row in another database is named in the report, nowhere else', () => {
+  const rows = rowsOf(cell(['Alpha', alpha], ['Elsewhere', elsewhere]));
+  const { columns, withheld } = planRelation(rows, {
+    ...found,
+    [elsewhere]: { recordId: 'rec-e', databaseId: 'db-two' },
+  });
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [columns[0]!.field.id]: { type: 'string_array', value: ['rec-a'] },
+  });
+  const shared = everythingShared(columns, rows);
+  assert.equal(shared.includes('Elsewhere'), false);
+  assert.equal(shared.includes(elsewhere), false);
+  assert.equal(shared.includes('rec-e'), false);
+  assert.deepEqual(
+    withheld.map(({ target, reason }) => [target, reason]),
+    [['Elsewhere', 'other-database']]
+  );
+});
+
+test('a relation that found nothing is an empty column, not names', () => {
+  const rows = rowsOf(cell(['Missing', stray]), cell(['Other', elsewhere]));
+  const { columns, withheld } = planRelation(rows, {});
+  // The column stays what Notion says it is, and stands empty. Writing the
+  // names into it instead would show them to everyone the rows reach.
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [['Uses', 'relation']]
+  );
+  assert.equal(
+    (columns[0]!.field as { databaseId?: string }).databaseId,
+    undefined
+  );
+  for (const row of rows)
+    assert.deepEqual(buildNotionRecordFields(columns, row), {});
+  const shared = everythingShared(columns, rows);
+  for (const absent of ['Missing', 'Other', stray, elsewhere])
+    assert.equal(shared.includes(absent), false);
+  assert.deepEqual(
+    withheld.map(({ target, reason }) => [target, reason]),
+    [
+      ['Missing', 'not-found'],
+      ['Other', 'not-found'],
+    ]
+  );
+});
+
+test('without a way to find the rows, a relation stays text', () => {
+  // An import with no archive to look in cannot tell a relation from any
+  // other column, and reads it as the export wrote it, as it always has.
+  const rows = rowsOf(cell(['Alpha', alpha]));
+  const plain = planNotionFields(
+    ['Name', 'Uses'],
+    rows,
+    new Set<string>(),
+    'Tasks',
+    undefined,
+    { Uses: { type: 'relation' } }
+  );
+  assert.deepEqual(
+    plain.map(({ field }) => field.type),
+    ['text']
+  );
+});
+
+test('a relation cell is read through brackets, commas and unclosed names', () => {
+  const id = (c: string) => c.repeat(32);
+  // Notion leaves a bracket in a name as it is and writes a space as %20,
+  // so the file is the only part of a cell with no spaces in it. It also
+  // drops a closing bracket from a name it has shortened.
+  const cell =
+    'Plan (draft) (Folder/Plan%20(draft)%20' +
+    id('a') +
+    '.html), ' +
+    'Rig (floating (Folder/Rig%20(floating%20' +
+    id('b') +
+    '.html), ' +
+    'Red, green and blue (Folder/Red,%20green%20and%20blue%20' +
+    id('c') +
+    '.html)';
+  assert.deepEqual(readRelationTargets(cell), [
+    {
+      name: 'Plan (draft)',
+      href: 'Folder/Plan%20(draft)%20' + id('a') + '.html',
+    },
+    {
+      name: 'Rig (floating',
+      href: 'Folder/Rig%20(floating%20' + id('b') + '.html',
+    },
+    {
+      name: 'Red, green and blue',
+      href: 'Folder/Red,%20green%20and%20blue%20' + id('c') + '.html',
+    },
+  ]);
+});
+
+test('a relation cell naming a row the export never wrote keeps the name', () => {
+  const id = 'd'.repeat(32);
+  assert.deepEqual(
+    readRelationTargets('Written (Folder/Written%20' + id + '.html), Absent'),
+    [
+      { name: 'Written', href: 'Folder/Written%20' + id + '.html' },
+      { name: 'Absent' },
+    ]
+  );
+  // An empty cell names nothing at all.
+  assert.deepEqual(readRelationTargets(''), []);
+});
+
+test('a relation holds its names back with no cell of Notion to go on', () => {
+  // Whether Notion's own row was matched to the exported one decides what
+  // is known about the column's type. It must not decide whether the names
+  // in its cells are written into the records: unasked, the column stays
+  // the text the export wrote, and the names go in with it.
+  const rows = [
+    {
+      values: ['Row one', cell(['Alpha', alpha], ['Missing', stray])],
+      properties: new Map<string, never>(),
+    },
+  ];
+  const { columns, withheld } = planRelation(rows, found);
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [['Uses', 'relation']]
+  );
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [columns[0]!.field.id]: { type: 'string_array', value: ['rec-a'] },
+  });
+  const shared = everythingShared(columns, rows);
+  assert.equal(shared.includes('Missing'), false);
+  assert.equal(shared.includes(stray), false);
+  assert.deepEqual(
+    withheld.map(({ target, reason }) => [target, reason]),
+    [['Missing', 'not-found']]
+  );
 });
 
 test('a page keeps its sentences, cards, tables, columns and files', async () => {

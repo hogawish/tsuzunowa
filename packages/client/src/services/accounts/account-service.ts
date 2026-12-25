@@ -57,9 +57,12 @@ export class AccountService {
       ) {
         this.handleMessage(event.message);
       } else if (
-        event.type === 'server.availability.changed' &&
-        event.isAvailable &&
-        event.domain === this.server.domain
+        (event.type === 'server.availability.changed' &&
+          event.isAvailable &&
+          event.domain === this.server.domain) ||
+        // A role that changed while this device was away was never announced.
+        (event.type === 'account.connection.opened' &&
+          event.accountId === this.account.id)
       ) {
         this.app.jobs.triggerJobSchedule(this.accountSyncJobScheduleId);
       }
@@ -494,12 +497,15 @@ export class AccountService {
       });
     }
 
-    for (const row of result.updatedWorkspaces) {
+    const roleChanges = result.updatedWorkspaces.map((row) => {
       const workspace = mapWorkspace(row);
-      this.app.getWorkspace(workspace.userId)?.updateWorkspace(workspace);
-    }
+      return this.app
+        .getWorkspace(workspace.userId)
+        ?.updateWorkspace(workspace);
+    });
     this.updateAccount(account);
     eventBus.publish({ type: 'account.updated', account });
+    await Promise.all(roleChanges);
 
     for (const [type, rows] of [
       ['workspace.created', result.createdWorkspaces],
