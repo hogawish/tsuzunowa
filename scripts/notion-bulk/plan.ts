@@ -13,6 +13,7 @@ import {
 
 import { documentText, type ArchiveFile } from './archive';
 import { putMeta } from './checkpoint';
+import { placeDataSources } from './data-sources';
 import {
   DESTINATION_LINK_ATTRIBUTE,
   PLACEHOLDER_PARENT_ID,
@@ -26,6 +27,8 @@ import {
   type NotionDatabase,
   type RowsFile,
 } from './notion-rows';
+import { pairRowsByValues } from './pair-by-values';
+import { rowFolderOwners } from './row-folders';
 import {
   rowsWithoutBody,
   type RowsWithoutBody,
@@ -123,6 +126,8 @@ type Item = NotionImportRow & {
   linkedBody?: string;
   /** The archive marks this page as a row of some database. */
   row?: boolean;
+  /** The address of a title that is one link. */
+  titleLink?: string;
   /**
    * No file of its own: a page standing in for an ancestor Notion names but
    * the export left out, so the items below it keep their nesting.
@@ -424,6 +429,8 @@ export type PlanSummary = {
   titlePairedRows: number;
   /** Row bodies bound to their row by the ID Notion holds for it. */
   notionBoundRows: number;
+  /** Row bodies whose title and values leave one row, and no other page. */
+  valuePairedRows?: number;
 };
 
 /**
@@ -684,6 +691,11 @@ export async function buildPlan(
   timeZone?: string
 ): Promise<PlanSummary> {
   const dom = new JSDOM('');
+  const placed = placeDataSources(
+    [...archive.keys()].filter((path) => /\.csv$/i.test(path)),
+    notionRows,
+    notionParents
+  );
   try {
     return await planWithDocument(
       db,
@@ -691,9 +703,9 @@ export async function buildPlan(
       archive,
       rootName,
       maxFileBytes,
-      notionParents,
+      placed.notionParents,
       pairRowsByTitle,
-      notionRows,
+      placed.notionRows,
       sourceUnion,
       timeZone
     );
@@ -817,6 +829,7 @@ async function planWithDocument(
           explicitAttachments.add(target);
       const {
         title,
+        titleLink,
         fragment,
         row,
         properties,
@@ -840,6 +853,7 @@ async function planWithDocument(
         kind: 'page',
         html: path,
         row,
+        ...(titleLink && { titleLink }),
         ...(properties.size && { properties }),
         ...(ambiguousPropertyTypes.size && { ambiguousPropertyTypes }),
         collections: readCollections(fragment, path),
@@ -996,6 +1010,13 @@ async function planWithDocument(
     if (table !== undefined)
       harvestedDatabaseOwners.set(id, table?.database ?? null);
   }
+  const rowOwners = rowFolderOwners(csvTables, aliases);
+  const byValues = pairRowsByValues(
+    csvTables,
+    items.values(),
+    rowOwners,
+    notionParents
+  );
   const boundByDb = new Map<
     string,
     ReturnType<typeof bindRows<CollectionRow>>
@@ -1033,9 +1054,17 @@ async function planWithDocument(
       return null;
     let pairing = boundByDb.get(owner);
     if (!pairing) {
+      // What the values settle leaves fewer rows that read the same.
+      const taken = new Set<CollectionRow>();
+      const settledIds = new Set<string>();
+      for (const [page, claim] of byValues) {
+        if (claim.table !== table) continue;
+        taken.add(claim.row);
+        settledIds.add(notionId(stem(page.path)) ?? '');
+      }
       pairing = bindRows(
-        source.rows,
-        table.rows.slice(1),
+        source.rows.filter((row) => !settledIds.has(row.id)),
+        table.rows.slice(1).filter((row) => !taken.has(row)),
         table.rows[0]?.values ?? [],
         new Set(
           Object.entries(source.fields)
@@ -1060,6 +1089,22 @@ async function planWithDocument(
       });
     return { row, table };
   }
+  const claimedByValues = new Set<string>();
+  function resolveHeldRow(body: Item, difference: RowBodyDifference) {
+    const claim = byValues.get(body);
+    // Only where nothing in the archive speaks for another place.
+    if (
+      claim &&
+      (difference.reason === 'never-seen' ||
+        ((difference.reason === 'no-row-matched' ||
+          difference.reason === 'several-rows-matched') &&
+          difference.databasePath === claim.table.database.path))
+    ) {
+      claimedByValues.add(body.path);
+      return claim;
+    }
+    return notionRows && resolveApiRow(body, difference);
+  }
   // Gather and resolve every body claim before changing any item to a record.
   const folders = folderIndex(
     items,
@@ -1076,7 +1121,7 @@ async function planWithDocument(
       {
         pairByTitle: pairRowsByTitle,
         pathAliases: sourceUnion ? aliases : undefined,
-        resolveApiRow: notionRows && resolveApiRow,
+        resolveApiRow: resolveHeldRow,
       }
     );
   const assignedBodyPaths = new Set(
@@ -1088,7 +1133,11 @@ async function planWithDocument(
     // dropped is already named among the differences above.
     ...weaklyPaired.filter(({ path }) => assignedBodyPaths.has(path)),
   ];
-  totals.notionBoundRows = notionBound;
+  let valuePaired = 0;
+  for (const difference of claimedByValues)
+    if (assignedBodyPaths.has(difference)) valuePaired++;
+  totals.valuePairedRows = valuePaired;
+  totals.notionBoundRows = notionBound - valuePaired;
   const orderedBodies = totals.rowBodyDifferences.filter(
     ({ code }) => code === 'row-body-row-chosen-by-order'
   ).length;
@@ -1155,7 +1204,7 @@ async function planWithDocument(
   const { missing, undecided } = rowsWithoutBody(
     csvTables,
     items,
-    aliases,
+    rowOwners,
     new Map(differences.map(({ path, databasePath }) => [path, databasePath])),
     (row) => bodies.has(row) || references.has(row)
   );

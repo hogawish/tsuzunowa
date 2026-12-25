@@ -505,11 +505,11 @@ test('a second plan on one checkpoint replaces the first, once it is cleared', a
     [csv]: 'Name,State\nTwin,Red\nTwin,Blue',
   };
   for (const [index, path] of paths.entries())
+    // The page words the value its own way, so only Notion can tell them apart.
     files[path] =
-      '<table class="properties"><tr class="property-row-status"><th>State</th><td>' +
-      '<span class="selected-value">' +
-      (index ? 'Blue' : 'Red') +
-      '</span></td></tr></table>' +
+      '<table class="properties"><tr class="property-row-person"><th>State</th><td>' +
+      (index ? 'Person B' : 'Person A') +
+      '</td></tr></table>' +
       page('<p>Unique body ' + index + '</p>');
   const answered: RowsFile = {
     format: 1,
@@ -630,7 +630,9 @@ test('harvested row IDs place every body and keep ZIP and API column types disti
       // The last two rows read the same on every comparable column, so
       // the export cannot say which body is which. Each still joins a row
       // of its own rather than being left beside the database as a page.
-      assert.equal(summary.notionBoundRows, 4);
+      // The first two differ in a value the pages show.
+      assert.equal(summary.valuePairedRows, 2);
+      assert.equal(summary.notionBoundRows, 2);
       assert.equal(summary.titlePairedRows, 0);
       assert.deepEqual(
         summary.rowBodyDifferences

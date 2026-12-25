@@ -1,13 +1,7 @@
-import {
-  dir,
-  notionId,
-  stem,
-} from '../../packages/ui/src/lib/notion-import-html';
-import {
-  inlineFolderStem,
-  shortStem,
-  type CollectionRow,
-  type CsvTable,
+import type { rowFolderOwners } from './row-folders';
+import type {
+  CollectionRow,
+  CsvTable,
 } from '../../packages/ui/src/lib/notion-import-rows';
 
 type Item = {
@@ -27,31 +21,6 @@ const key = (text?: string) => (text ?? '').trim().normalize('NFC');
 // A page without a title is exported as Untitled, its row as an empty cell.
 const title = (text?: string) => key(text) || 'Untitled';
 
-/** Every folder an export may keep the row pages of this database in. */
-function rowFolders(path: string) {
-  const full = stem(path);
-  const short = shortStem(path);
-  const id = notionId(full.replace(/_all$/i, ''));
-  const inline = inlineFolderStem(path);
-  // The CSV of a database without a name is "Untitled Database", its folder
-  // is "Untitled".
-  const names = [
-    short,
-    short.replace(/(^|\/)Untitled Database$/, '$1Untitled'),
-  ];
-  return [
-    full,
-    full.replace(/_all$/i, ''),
-    // Where two databases of a folder share a name, Notion adds the first and
-    // last four digits of the ID.
-    ...names.flatMap((name) => [
-      name,
-      ...(id ? [`${name} ${id.slice(0, 4)}-${id.slice(-4)}`] : []),
-    ]),
-    ...(inline ? [inline] : []),
-  ];
-}
-
 /**
  * The rows no page was joined to, in two lists that must not be confused:
  * those the export has no page for, and those whose page may be one of the
@@ -60,18 +29,11 @@ function rowFolders(path: string) {
 export function rowsWithoutBody<T extends Item>(
   tables: readonly CsvTable<T>[],
   items: ReadonlyMap<string, T>,
-  aliases: ReadonlyMap<string, T>,
+  owners: ReturnType<typeof rowFolderOwners<T>>,
   /** Pages held back, with the path of their database where it is known. */
   held: ReadonlyMap<string, string | undefined>,
   joined: (row: CollectionRow) => boolean
 ) {
-  const pathsOf = new Map<T, string[]>();
-  for (const [path, item] of aliases)
-    pathsOf.set(item, [...(pathsOf.get(item) ?? []), path]);
-  const placesOf = (item: T, ...paths: string[]) => [
-    ...new Set([item.path, ...paths, ...(pathsOf.get(item) ?? [])]),
-  ];
-
   const states = tables.map((table) => {
     const rows = table.rows
       .slice(1)
@@ -91,16 +53,11 @@ export function rowsWithoutBody<T extends Item>(
   const byPath = new Map(
     states.map((state) => [state.table.database.path, state])
   );
-  const byFolder = new Map<string, Set<State>>();
+  const stateOf = new Map(states.map((state) => [state.table, state]));
   const byOpenName = new Map<string, Set<State>>();
-  const add = (index: Map<string, Set<State>>, at: string, state: State) =>
-    index.set(at, (index.get(at) ?? new Set()).add(state));
-  for (const state of states) {
-    const { path, database } = state.table;
-    for (const place of placesOf(database, path))
-      for (const folder of rowFolders(place)) add(byFolder, folder, state);
-    for (const { name } of state.open) add(byOpenName, name, state);
-  }
+  for (const state of states)
+    for (const { name } of state.open)
+      byOpenName.set(name, (byOpenName.get(name) ?? new Set()).add(state));
 
   // The properties a page lists are the columns of its database. A CSV that
   // holds one view may have fewer of them.
@@ -116,15 +73,11 @@ export function rowsWithoutBody<T extends Item>(
   for (const page of items.values()) {
     if (page.kind !== 'page' || !page.html) continue;
     const known = byPath.get(held.get(page.path) ?? '');
-    const owners = new Set(
-      known
-        ? [known]
-        : placesOf(page).flatMap((path) => [
-            ...(byFolder.get(dir(path).slice(0, -1)) ?? []),
-          ])
-    );
+    const places = known
+      ? [known]
+      : [...owners.byFolder(page)].map((table) => stateOf.get(table)!);
     const name = title(page.name);
-    if (!owners.size) {
+    if (!places.length) {
       if (!page.row && !held.has(page.path)) continue;
       for (const state of byOpenName.get(name) ?? [])
         if (sameColumns(page, state))
@@ -133,8 +86,8 @@ export function rowsWithoutBody<T extends Item>(
     }
     // A CSV writes a title that is a link, a date or a mention in its own
     // way, so the page's title may be that of no row.
-    const unnamed = [...owners].every(({ names }) => !names.has(name));
-    for (const state of owners)
+    const unnamed = places.every(({ names }) => !names.has(name));
+    for (const state of places)
       if (unnamed) state.unnamed++;
       else state.named.set(name, (state.named.get(name) ?? 0) + 1);
   }

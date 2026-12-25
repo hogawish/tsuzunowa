@@ -404,6 +404,13 @@ export function parseNotionDocument(
     template.content
       .querySelector('h1.page-title,header h1,title')
       ?.textContent?.trim() || cleanName(path);
+  // A CSV writes a title that is one link as its address, not its text.
+  const heading = template.content.querySelector('h1.page-title');
+  const link = heading?.querySelector('a[href]');
+  const titleLink =
+    link && link.textContent?.trim() === heading?.textContent?.trim()
+      ? link.getAttribute('href')!
+      : undefined;
   // Notion writes a properties table only for a page that is a row of a
   // database. A page outside a database cannot carry properties, so this
   // marks the page as a row even when the archive loses the owning table.
@@ -440,6 +447,7 @@ export function parseNotionDocument(
   fragment.append(...Array.from(body.childNodes));
   return {
     title,
+    titleLink,
     fragment,
     row,
     propertyTable,

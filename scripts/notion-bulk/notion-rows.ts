@@ -10,11 +10,13 @@
 
 import { z } from 'zod/v4';
 
-import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
 import { dashed, plain } from './notion-parents';
 import { readNotion } from './notion-read';
+import { notionId, stem } from '../../packages/ui/src/lib/notion-import-html';
 
 const hex = /^[0-9a-f]{32}$/;
+// The first version that reads the tables of a database one by one.
+const SOURCES_VERSION = '2025-09-03';
 
 export const rowsFileSchema = z.strictObject({
   format: z.literal(1),
@@ -43,6 +45,10 @@ export const rowsFileSchema = z.strictObject({
       // this existed carries no such claim, so it is read as rows, as it
       // always was, and a run resumed from one reads on unchanged.
       schemaOnly: z.boolean().optional(),
+      // Set on one table of a database that has several, which is then listed
+      // by the ID of the table: the database it is in, and the table's name.
+      database: z.string().regex(hex).optional(),
+      name: z.string().optional(),
       rows: z.array(
         z.strictObject({
           id: z.string().regex(hex),
@@ -307,14 +313,14 @@ export async function harvestRows({
     missing: [...(resume?.missing ?? [])].sort(),
   };
   const unreadable = new Set(result.missing);
-  const ask = (url: string, body?: unknown) =>
+  const ask = (url: string, body?: unknown, version = '2022-06-28') =>
     readNotion(
       () =>
         fetcher(url, {
           method: body ? 'POST' : 'GET',
           headers: {
             authorization: `Bearer ${token}`,
-            'notion-version': '2022-06-28',
+            'notion-version': version,
             'content-type': 'application/json',
           },
           ...(body !== undefined && { body: JSON.stringify(body) }),
@@ -324,21 +330,24 @@ export async function harvestRows({
       url,
       spacingMs,
       // A database with more than one data source is refused with a 400 by
-      // this API version. That database simply cannot be read here, which
-      // the unreadable list already says; it is no reason to throw away
-      // every database read before it.
+      // the older API version, and is then asked for source by source. One
+      // that cannot be read either way goes on the unreadable list; it is no
+      // reason to throw away every database read before it.
       [400, 403, 404]
     );
   // The schema says what each column is, which a CSV never states. It is
   // read even when this run only compares text, because the export keeps
   // no record of it and Notion may not be reachable later. One call, and
   // no page of rows, so a database whose rows nobody needs costs only this.
-  const describe = async (database: string) => {
+  const describe = async (path: string, version?: string) => {
     const fields: NotionDatabase['fields'] = Object.create(null);
     const described = await ask(
-      `https://api.notion.com/v1/databases/${dashed(database)}`
+      `https://api.notion.com/v1/${path}`,
+      undefined,
+      version
     );
-    if (described.status < 200 || described.status >= 300) return null;
+    const { status } = described;
+    if (status < 200 || status >= 300) return { status, fields: null };
     const body = described.body as {
       properties?: Record<string, { type?: string; [key: string]: unknown }>;
     };
@@ -355,30 +364,20 @@ export async function harvestRows({
         }),
       };
     }
-    return fields;
+    return { status, fields };
   };
-  let done = 0;
-  for (const database of databases) {
-    if (result.databases[database]?.marked) {
-      onProgress?.(++done, databases.length);
-      continue;
-    }
+  // Every row, or nothing where one page of them could not be read.
+  const readRows = async (path: string, version?: string) => {
     const rows: NotionRow[] = [];
-    const described = await describe(database);
-    const fields =
-      described ?? (Object.create(null) as NotionDatabase['fields']);
-    let readable = described !== null;
     let cursor: string | undefined;
     const cursors = new Set<string>();
-    while (readable) {
+    for (;;) {
       const response = await ask(
-        `https://api.notion.com/v1/databases/${dashed(database)}/query`,
-        { page_size: 100, ...(cursor && { start_cursor: cursor }) }
+        `https://api.notion.com/v1/${path}/query`,
+        { page_size: 100, ...(cursor && { start_cursor: cursor }) },
+        version
       );
-      if (response.status < 200 || response.status >= 300) {
-        readable = false;
-        break;
-      }
+      if (response.status < 200 || response.status >= 300) return null;
       const body = response.body as {
         results?: { id?: string; properties?: Record<string, unknown> }[];
         next_cursor?: string | null;
@@ -390,15 +389,10 @@ export async function harvestRows({
         typeof body.has_more !== 'boolean' ||
         body.request_status?.incomplete_reason ||
         (body.has_more && (!body.next_cursor || cursors.has(body.next_cursor)))
-      ) {
-        readable = false;
-        break;
-      }
+      )
+        return null;
       for (const row of body.results) {
-        if (typeof row.id !== 'string' || !hex.test(plain(row.id))) {
-          readable = false;
-          break;
-        }
+        if (typeof row.id !== 'string' || !hex.test(plain(row.id))) return null;
         const values: Record<string, string> = Object.create(null);
         const marks: Record<string, string> = Object.create(null);
         let title = '';
@@ -421,15 +415,65 @@ export async function harvestRows({
         });
       }
       cursor = body.has_more ? (body.next_cursor ?? undefined) : undefined;
-      if (!cursor) break;
+      if (!cursor) return rows;
       cursors.add(cursor);
     }
-    if (readable) {
-      result.databases[database] = {
+  };
+  // A database with several tables answers only the version that knows them,
+  // which reads each table by an ID of its own.
+  const readSources = async (database: string) => {
+    const answer = await ask(
+      `https://api.notion.com/v1/databases/${dashed(database)}`,
+      undefined,
+      SOURCES_VERSION
+    );
+    const { data_sources: sources } = (answer.body ?? {}) as {
+      data_sources?: { id?: string; name?: string }[];
+    };
+    if (answer.status !== 200 || !Array.isArray(sources) || !sources.length)
+      return null;
+    const read = new Map<string, NotionDatabase>();
+    for (const { id, name } of sources) {
+      if (typeof id !== 'string' || !hex.test(plain(id))) return null;
+      const path = `data_sources/${dashed(plain(id))}`;
+      const { fields } = await describe(path, SOURCES_VERSION);
+      const rows = fields && (await readRows(path, SOURCES_VERSION));
+      if (!rows) return null;
+      read.set(plain(id), {
         fields: { ...fields },
         marked: true,
+        database,
+        ...(name && { name }),
         rows,
-      };
+      });
+    }
+    return read;
+  };
+  let done = 0;
+  for (const database of databases) {
+    if (
+      result.databases[database]?.marked ||
+      (!unreadable.has(database) &&
+        Object.values(result.databases).some(
+          (source) => source.database === database
+        ))
+    ) {
+      onProgress?.(++done, databases.length);
+      continue;
+    }
+    const path = `databases/${dashed(database)}`;
+    const { status, fields } = await describe(path);
+    const rows = fields && (await readRows(path));
+    const read = rows
+      ? new Map([[database, { fields: { ...fields }, marked: true, rows }]])
+      : status === 400
+        ? await readSources(database)
+        : null;
+    if (read) {
+      for (const [id, source] of read) {
+        result.databases[id] = source;
+        unreadable.delete(id);
+      }
       unreadable.delete(database);
     } else unreadable.add(database);
     result.missing = [...unreadable].sort();
@@ -444,7 +488,7 @@ export async function harvestRows({
   // answer was their rows or their schema by itself.
   for (const database of schemas) {
     if (result.databases[database] || unreadable.has(database)) continue;
-    const fields = await describe(database);
+    const { fields } = await describe(`databases/${dashed(database)}`);
     if (!fields) {
       unreadable.add(database);
       result.missing = [...unreadable].sort();
