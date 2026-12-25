@@ -610,11 +610,19 @@ export function planNotionFields(
       })
     );
     const [candidate] = evidence;
-    // A column with no cell at all says nothing about itself, and nothing
-    // is at stake in typing it here: the enrichment gives an empty column
-    // its type afterwards, where a live Notion can still be asked.
+    // A column no cell of Notion’s own was matched to says nothing about
+    // itself, and nothing is at stake in typing it here: the enrichment
+    // gives an empty column its type afterwards, where a live Notion can
+    // still be asked. A relation is the exception. What is at stake there
+    // is not the type but the cells, which name rows: unasked, the column
+    // stays the text the export wrote, and those names go into the records
+    // of a database that may be read by people who cannot see what they
+    // name. Whether a cell of Notion’s own was matched decides nothing
+    // about that.
     const askApi = () =>
-      candidate ? typedFromApi(name, column, common) : undefined;
+      candidate || described.get(name)?.type === 'relation'
+        ? typedFromApi(name, column, common)
+        : undefined;
     if (!candidate || candidate === 'text') {
       const fromApi = askApi();
       if (fromApi) return fromApi;

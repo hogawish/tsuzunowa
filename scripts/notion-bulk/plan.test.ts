@@ -4602,3 +4602,31 @@ test('a relation cell naming a row the export never wrote keeps the name', () =>
   // An empty cell names nothing at all.
   assert.deepEqual(readRelationTargets(''), []);
 });
+
+test('a relation holds nothing back only when a cell of Notion was matched', () => {
+  // Whether Notion's own row was matched to the exported one decides what
+  // is known about the column's type. It must not decide whether the names
+  // in its cells are written into the records: unasked, the column stays
+  // the text the export wrote, and the names go in with it.
+  const rows = [
+    {
+      values: ['Row one', cell(['Alpha', alpha], ['Missing', stray])],
+      properties: new Map<string, never>(),
+    },
+  ];
+  const { columns, withheld } = planRelation(rows, found);
+  assert.deepEqual(
+    columns.map(({ field }) => [field.name, field.type]),
+    [['Uses', 'relation']]
+  );
+  assert.deepEqual(buildNotionRecordFields(columns, rows[0]!), {
+    [columns[0]!.field.id]: { type: 'string_array', value: ['rec-a'] },
+  });
+  const shared = everythingShared(columns, rows);
+  assert.equal(shared.includes('Missing'), false);
+  assert.equal(shared.includes(stray), false);
+  assert.deepEqual(
+    withheld.map(({ target, reason }) => [target, reason]),
+    [['Missing', 'not-found']]
+  );
+});
