@@ -76,6 +76,17 @@ export const View = ({ view }: ViewProps) => {
   const [isSortsOpened, setIsSortsOpened] = useState(false);
   const [isChosenRowsOpened, setChosenRowsOpened] = useState(false);
   const [openedFieldFilters, setOpenedFieldFilters] = useState<string[]>([]);
+  // A new row stays in sight even if the view would leave it out, until the
+  // person asks for other rows.
+  const scope = JSON.stringify([keyword, filters, sorts, !!view.manualSort]);
+  const [newRows, setNewRows] = useState({ scope, ids: [] as string[] });
+  const newRowIds = newRows.scope === scope ? newRows.ids : [];
+  const [namingRowId, setNamingRowId] = useState<string | null>(null);
+  const addNewRow = (recordId: string) =>
+    setNewRows((current) => ({
+      scope,
+      ids: [...(current.scope === scope ? current.ids : []), recordId],
+    }));
 
   return (
     <DatabaseViewContext.Provider
@@ -226,6 +237,10 @@ export const View = ({ view }: ViewProps) => {
         closeFieldFilter: (fieldId: string) => {
           setOpenedFieldFilters((prev) => prev.filter((id) => id !== fieldId));
         },
+        newRowIds,
+        addNewRow,
+        namingRowId,
+        endNaming: () => setNamingRowId(null),
         createRecord: async (filters?: DatabaseViewFilterAttributes[]) => {
           if (database.shared) return;
           const viewFilters = Object.values(view.filters ?? {}) ?? [];
@@ -272,12 +287,34 @@ export const View = ({ view }: ViewProps) => {
               toast.error('Could not add the new record to the chosen rows.');
             });
           };
+          const persisted = nodes.insert(record).isPersisted.promise;
+          if (layout === 'table') {
+            // The name is typed in the row, so nothing is opened over it.
+            const nameInRow = () => {
+              addNewRow(recordId);
+              setNamingRowId(recordId);
+            };
+            if (view.recordIds && chosenRowsEnabled) {
+              // The table starts over when its chosen rows change. Wait for
+              // that, or what has been typed by then is lost.
+              persisted.then(
+                () => {
+                  showInView();
+                  nameInRow();
+                },
+                () => {}
+              );
+            } else {
+              nameInRow();
+              persisted.catch(() => {});
+            }
+            return;
+          }
+
           // A row that is not saved does not leave its empty window open.
-          nodes
-            .insert(record)
-            .isPersisted.promise.then(showInView, () =>
-              leaveNode(router, workspace.userId, recordId)
-            );
+          persisted.then(showInView, () =>
+            leaveNode(router, workspace.userId, recordId)
+          );
 
           navigate({
             from: '/workspace/$userId/$nodeId',

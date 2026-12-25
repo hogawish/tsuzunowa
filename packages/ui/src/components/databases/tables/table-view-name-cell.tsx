@@ -6,6 +6,7 @@ import { RecordNode } from '@colanode/core';
 import { SharedRecordDialog } from '@colanode/ui/components/databases/shared-record-dialog';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useDatabase } from '@colanode/ui/contexts/database';
+import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { isInputMethodKey } from '@colanode/ui/lib/ime';
@@ -60,13 +61,19 @@ interface TableViewNameCellProps {
 
 export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
   const workspace = useWorkspace();
-  const [isEditing, setIsEditing] = React.useState(false);
+  const { namingRowId, endNaming } = useDatabaseView();
+  const [isEditing, setIsEditing] = React.useState(namingRowId === record.id);
+  const stopEditing = () => {
+    setIsEditing(false);
+    if (namingRowId === record.id) endNaming?.();
+  };
 
   const shared = !!useDatabase().shared;
   const canEdit = useRecord().canEdit;
   const hasName = record.name && record.name.length > 0;
 
   const handleSave = (newName: string) => {
+    stopEditing();
     if (newName === record.name) return;
 
     const nodes = workspace.collections.nodes;
@@ -76,8 +83,6 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
       }
       draft.name = newName;
     });
-
-    setIsEditing(false);
   };
 
   if (shared)
@@ -103,7 +108,7 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
         <NameEditor
           initialValue={record.name ?? ''}
           onSave={handleSave}
-          onCancel={() => setIsEditing(false)}
+          onCancel={stopEditing}
         />
       ) : (
         <Fragment>

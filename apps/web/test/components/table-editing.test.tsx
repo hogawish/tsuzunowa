@@ -11,6 +11,7 @@ import type { FieldAttributes } from '@colanode/core';
 import {
   mountDatabase,
   testRecord,
+  testView,
   unmountDatabase,
 } from '../helpers/database';
 
@@ -94,5 +95,99 @@ describe('Enter in a table cell', () => {
       expect(event.defaultPrevented).toBe(false);
       expect(input).toHaveFocus();
     }
+  });
+});
+
+describe('a row added to a table', () => {
+  const leftOut = /new and (is|are) kept here/;
+  const show = async (view = testView(), rows = 2) => {
+    const mounted = await mountDatabase({
+      fields: [note, count],
+      views: [view],
+      records: Array.from({ length: rows }, (_, index) =>
+        // The ids sort before the one of a new row.
+        testRecord(`00r${String(index).padStart(2, '0')}`, `Shot ${index}`, {
+          count: { type: 'number', value: index },
+        })
+      ),
+    });
+    await screen.findByText('Shot 1');
+    return mounted;
+  };
+  const rowCount = () =>
+    document.querySelectorAll('.database-table-row').length;
+  const add = async () => {
+    const before = rowCount();
+    fireEvent.click(screen.getByRole('button', { name: 'Add record' }));
+    await waitFor(() => expect(rowCount()).toBe(before + 1));
+    return before;
+  };
+
+  it('is named in place, without opening it', async () => {
+    const { nodes, mutate, path } = await show();
+    const row = await add();
+    expect(box(row, 'name')).toHaveFocus();
+    expect(screen.queryByText(leftOut)).toBeNull();
+    fireEvent.change(box(row, 'name')!, { target: { value: 'Shot 3' } });
+    fireEvent.keyDown(box(row, 'name')!, { key: 'Enter' });
+    expect(await screen.findByText('Shot 3')).toBeVisible();
+    expect(
+      [...nodes.values()].map((node) => 'name' in node && node.name)
+    ).toContain('Shot 3');
+    expect(path()).toBe('/workspace/user/db');
+    await waitFor(() => expect(mutate).toHaveBeenCalledTimes(2));
+  });
+
+  it.each([
+    [
+      'a filter',
+      testView({
+        filters: {
+          name: {
+            id: 'name',
+            type: 'field',
+            fieldId: 'name',
+            operator: 'contains',
+            value: 'Shot',
+          },
+        },
+      }),
+      3,
+    ],
+    ['the number of rows read', testView({ rowsPerPage: 10 }), 12],
+  ])(
+    'stays in sight with a reason when %s leaves it out',
+    async (_, view, rows) => {
+      const { path } = await show(view, rows);
+      const row = await add();
+      expect(await screen.findByText(leftOut)).toBeVisible();
+      fireEvent.change(box(row, 'name')!, { target: { value: 'Added' } });
+      fireEvent.blur(box(row, 'name')!);
+      expect(await screen.findByText('Added')).toBeVisible();
+
+      await add();
+      expect(screen.getByText(/The last 2 rows are new/)).toBeVisible();
+      expect(screen.getByText('Added')).toBeVisible();
+      expect(path()).toBe('/workspace/user/db');
+    }
+  );
+
+  it('is named in place in a view of chosen rows', async () => {
+    const { nodes } = await show(testView({ recordIds: ['00r00', '00r01'] }));
+    const row = await add();
+    await waitFor(() => expect(box(row, 'name')).toHaveFocus());
+    expect(
+      (nodes.get('view') as unknown as { recordIds: string[] }).recordIds
+    ).toHaveLength(3);
+    expect(screen.queryByText(leftOut)).toBeNull();
+  });
+
+  it('is not opened when it is a copy', async () => {
+    const { path } = await show(testView({ rowsPerPage: 10 }), 12);
+    fireEvent.contextMenu(screen.getByText('Shot 1'));
+    fireEvent.click(await screen.findByText('Duplicate this row'));
+    expect(await screen.findByText(leftOut)).toBeVisible();
+    expect(screen.getAllByText('Shot 1')).toHaveLength(2);
+    expect(path()).toBe('/workspace/user/db');
   });
 });

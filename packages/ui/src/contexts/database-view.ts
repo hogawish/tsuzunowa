@@ -45,6 +45,12 @@ interface DatabaseViewContext {
   openFieldFilter: (fieldId: string) => void;
   closeFieldFilter: (fieldId: string) => void;
   createRecord: (filters?: DatabaseViewFilterAttributes[]) => void;
+  /** Rows added to the table since its filters, search or sort last changed. */
+  newRowIds?: readonly string[];
+  addNewRow?: (recordId: string) => void;
+  /** The new row whose name is typed in place. */
+  namingRowId?: string | null;
+  endNaming?: () => void;
 }
 
 export const DatabaseViewContext = createContext<DatabaseViewContext>(

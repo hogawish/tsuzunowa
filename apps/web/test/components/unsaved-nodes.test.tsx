@@ -43,8 +43,9 @@ vi.mock('@colanode/ui/components/avatars/avatar-popover', () => ({
 vi.mock('@colanode/ui/hooks/use-metadata', () => ({
   useMetadata: () => [undefined, vi.fn()],
 }));
-vi.mock('@colanode/ui/components/databases/tables/table-view', () => ({
-  TableView: () => {
+// A table names a new row in place; the other layouts open it.
+vi.mock('@colanode/ui/components/databases/list-view', () => ({
+  ListView: () => {
     const view = useContext(DatabaseViewContext);
     return <button onClick={() => void view.createRecord()}>Add row</button>;
   },
@@ -71,10 +72,10 @@ const view = {
   ...base,
   id: 'view',
   type: 'database_view',
-  name: 'Table',
+  name: 'List',
   parentId: 'db',
   rootId: 'space',
-  layout: 'table',
+  layout: 'list',
   index: 'a0',
 };
 

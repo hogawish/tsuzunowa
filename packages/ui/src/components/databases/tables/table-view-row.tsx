@@ -173,7 +173,15 @@ export const TableViewRow = ({
             </ContextMenuItem>
             <ContextMenuItem
               disabled={!canDuplicate}
-              onSelect={() => void duplicate(record, showInView)}
+              onSelect={() =>
+                void duplicate(record, {
+                  stay: true,
+                  onCreated: (recordId) => {
+                    showInView(recordId);
+                    view.addNewRow?.(recordId);
+                  },
+                })
+              }
             >
               Duplicate this row
             </ContextMenuItem>

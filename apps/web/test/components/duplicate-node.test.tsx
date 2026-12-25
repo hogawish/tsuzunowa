@@ -270,8 +270,20 @@ describe('Duplicate in the row menu', () => {
       return { isPersisted: { promise: Promise.resolve() } };
     });
     await userEvent.click(await openRowMenu());
-    await waitFor(() => expect(state.navigate).toHaveBeenCalledOnce());
+    await waitFor(() => expect(state.toast.success).toHaveBeenCalledOnce());
     expect(draft.recordIds).toEqual(['record', 'copy']);
+  });
+
+  it('stays in the table and offers to open the copy', async () => {
+    await userEvent.click(await openRowMenu());
+    await waitFor(() => expect(state.toast.success).toHaveBeenCalledOnce());
+    expect(state.navigate).not.toHaveBeenCalled();
+    const [, options] = state.toast.success.mock.calls[0] as unknown as [
+      string,
+      { action: { onClick: () => void } },
+    ];
+    options.action.onClick();
+    expect(state.navigate).toHaveBeenCalledOnce();
   });
 
   it('is disabled for someone who cannot add records', async () => {
