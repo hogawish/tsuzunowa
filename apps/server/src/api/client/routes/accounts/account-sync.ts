@@ -8,6 +8,8 @@ import {
   UserStatus,
   accountSyncOutputSchema,
   apiErrorOutputSchema,
+  canSeeEmailAddresses,
+  hideEmailAddresses,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 
@@ -109,7 +111,11 @@ export const accountSyncRoute: FastifyPluginCallbackZod = (
               id: user.id,
               accountId: user.account_id,
               role: user.role as WorkspaceRole,
-              invitedBy: user.invited_by ?? undefined,
+              invitedBy:
+                user.invited_by &&
+                !canSeeEmailAddresses(user.role as WorkspaceRole)
+                  ? hideEmailAddresses(user.invited_by)
+                  : (user.invited_by ?? undefined),
             },
           });
         }

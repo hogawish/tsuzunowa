@@ -120,7 +120,9 @@ export const addRegisteredGuest = async (
   const inviter = await trx
     .selectFrom('users')
     .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
+    .innerJoin('accounts', 'accounts.id', 'users.account_id')
     .select(['users.role', 'users.account_id', 'workspaces.kind'])
+    .where('accounts.status', '=', AccountStatus.Active)
     .where('users.id', '=', input.inviterId)
     .where('users.status', '=', UserStatus.Active)
     .where('workspaces.id', '=', input.workspaceId)

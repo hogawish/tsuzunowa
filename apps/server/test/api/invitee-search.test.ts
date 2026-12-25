@@ -12,8 +12,14 @@ import {
 import { database } from '@colanode/server/data/database';
 import { redis } from '@colanode/server/data/redis';
 import type { SelectAccount } from '@colanode/server/data/schema';
+import {
+  resumeAccount,
+  suspendAccount,
+} from '@colanode/server/lib/account-suspension';
+import { sendWorkspaceInvitationEmail } from '@colanode/server/lib/accounts';
 import { config } from '@colanode/server/lib/config';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import { emailService } from '@colanode/server/services/email-service';
 import { jobService } from '@colanode/server/services/job-service';
 import type { Event } from '@colanode/server/types/events';
 
@@ -237,7 +243,7 @@ it('leaves out inactive accounts, removed people and the searcher', async () => 
   await person('Pending', AccountStatus.Pending);
   await person('Unverified', AccountStatus.Unverified);
   // Any status added later, such as a suspension, must stay hidden as well.
-  await person('Suspended', 3 as AccountStatus);
+  await person('Suspended', AccountStatus.Suspended);
   await join(await person('Invited', AccountStatus.Pending), 'collaborator');
   await join(await person('Norole'), 'none');
   await join(await person('Removed'), 'collaborator', UserStatus.Removed);
@@ -621,7 +627,7 @@ it('does not add inactive, unknown or removed people directly', async () => {
   const inactive = await Promise.all([
     person('Pending', AccountStatus.Pending),
     person('Unverified', AccountStatus.Unverified),
-    person('Suspended', 3 as AccountStatus),
+    person('Suspended', AccountStatus.Suspended),
   ]);
   for (const [place, id] of [
     ['page', own.pageId],
@@ -645,4 +651,186 @@ it('does not add inactive, unknown or removed people directly', async () => {
     role: 'none',
     status: UserStatus.Removed,
   });
+});
+
+it('does not find or add someone while their account is suspended', async () => {
+  const fixture = await setup();
+  const { workspace, users, accounts } = fixture;
+  const own = await ownPage(fixture, users.owner.id);
+  const headers = await headersFor(accounts.owner);
+  const jobs = vi.spyOn(jobService, 'addJob').mockResolvedValue(undefined);
+  const { stranger, member } = accounts;
+  const strangerHeaders = await headersFor(stranger);
+  const places = [
+    ['page', own.pageId],
+    ['space', own.spaceId],
+  ] as const;
+  const targets: InviteeSearchTarget[] = [
+    ...places.map(([type, id]) => ({ type, id })),
+    { type: 'workspace' },
+  ];
+  // Both are found first, as if picked just before the suspension.
+  for (const target of targets)
+    for (const { email } of [stranger, member])
+      expect(
+        (await search(workspace.id, headers, email, target)).people
+      ).toHaveLength(1);
+  for (const { id } of [stranger, member])
+    expect(
+      await suspendAccount({ accountId: id, actorId: null })
+    ).toMatchObject({ type: 'success' });
+  for (const target of targets)
+    for (const { email } of [stranger, member])
+      expect(
+        (await search(workspace.id, headers, email, target)).people
+      ).toEqual([]);
+
+  for (const [place, id] of places) {
+    for (const { email } of [stranger, member]) {
+      const direct = await inviteTo(workspace.id, headers, place, id, {
+        email,
+      });
+      expect(direct.status).toBe(403);
+      expect(direct.body).not.toHaveProperty('token');
+    }
+    // A typed address gets the same link as an address without an account.
+    // Nobody can open it with a suspended account.
+    const link = await inviteTo(workspace.id, headers, place, id, {
+      email: stranger.email,
+      direct: false,
+    });
+    expect(link.body).toEqual({ type: 'invited', token: expect.any(String) });
+    const accepted = await app.inject({
+      method: 'POST',
+      url: `/client/v1/workspaces/${place}-invitations/accept`,
+      headers: strangerHeaders,
+      payload: { token: link.body.token },
+    });
+    expect(accepted.statusCode).toBe(401);
+  }
+  const added = await app.inject({
+    method: 'POST',
+    url: `/client/v1/workspaces/${workspace.id}/users`,
+    headers,
+    payload: { users: [{ email: stranger.email, role: 'collaborator' }] },
+  });
+  expect(added.json()).toEqual({
+    users: [],
+    errors: [{ email: stranger.email, error: 'This person cannot be added.' }],
+  });
+  expect(await membership(workspace.id, stranger)).toBeUndefined();
+  expect(jobs).not.toHaveBeenCalled();
+
+  const operators = config.administration.operatorAccountIds;
+  config.administration.operatorAccountIds = [accounts.admin.id];
+  try {
+    expect(
+      await resumeAccount({
+        accountId: stranger.id,
+        actorId: accounts.admin.id,
+      })
+    ).toMatchObject({ type: 'success' });
+  } finally {
+    config.administration.operatorAccountIds = operators;
+  }
+  const resumed = await inviteTo(workspace.id, headers, 'page', own.pageId, {
+    email: stranger.email,
+  });
+  expect(resumed.body).toEqual({ type: 'shared' });
+  jobs.mockRestore();
+});
+
+it('does not show a guest the address in the name of who invited them', async () => {
+  const fixture = await setup();
+  const { tag, workspace, users, accounts } = fixture;
+  const { owner, stranger, admin } = accounts;
+  // Someone whose name was never set to anything but the address.
+  await database
+    .updateTable('accounts')
+    .set({ name: owner.email })
+    .where('id', '=', owner.id)
+    .execute();
+  const own = await ownPage(fixture, users.owner.id);
+  const jobs = vi.spyOn(jobService, 'addJob').mockResolvedValue(undefined);
+  const invited = await inviteTo(
+    workspace.id,
+    await headersFor(owner),
+    'page',
+    own.pageId,
+    { email: stranger.email }
+  );
+  expect(invited.status).toBe(200);
+  jobs.mockRestore();
+  const guest = await membership(workspace.id, stranger);
+
+  const sync = async (account: SelectAccount) =>
+    app.inject({
+      method: 'POST',
+      url: '/client/v1/accounts/sync',
+      headers: await headersFor(account),
+    });
+  const synced = await sync(stranger);
+  expect(synced.json().workspaces[0].user.invitedBy).toBe(`owner.${tag}`);
+  expect(synced.body).not.toContain(owner.email);
+
+  const sent = vi.spyOn(emailService, 'sendEmail').mockResolvedValue(undefined);
+  const { email, web } = config;
+  config.email = { enabled: true } as typeof email;
+  config.web = { protocol: 'https', domain: 'app.example.com' } as typeof web;
+  try {
+    await sendWorkspaceInvitationEmail(guest!.id);
+    expect(sent.mock.calls[0]![0]).toMatchObject({ to: stranger.email });
+    expect(JSON.stringify(sent.mock.calls)).toContain(`owner.${tag} invited`);
+    expect(JSON.stringify(sent.mock.calls)).not.toContain(owner.email);
+  } finally {
+    config.email = email;
+    config.web = web;
+    sent.mockRestore();
+  }
+
+  // Someone who sees addresses in the Workspace sees the name as it is.
+  await database
+    .updateTable('users')
+    .set({ created_by: owner.id })
+    .where('id', '=', users.admin.id)
+    .execute();
+  expect((await sync(admin)).json().workspaces[0].user.invitedBy).toBe(
+    owner.email
+  );
+});
+
+it('gives a guest who manages a page no addresses when inviting', async () => {
+  const fixture = await setup();
+  const { tag, workspace, users, accounts } = fixture;
+  const own = await ownPage(fixture, users.guest.id);
+  const headers = await headersFor(accounts.guest);
+  for (const target of [
+    { type: 'page', id: own.pageId },
+    { type: 'space', id: own.spaceId },
+    { type: 'workspace' },
+  ] as const) {
+    const found = await search(workspace.id, headers, tag, target);
+    expect(found).toMatchObject({ status: 404, people: undefined });
+  }
+  const shared = await inviteTo(workspace.id, headers, 'page', own.pageId, {
+    email: accounts.member.email,
+    direct: false,
+  });
+  expect(shared.body).toEqual({ type: 'shared' });
+  for (const direct of [true, false]) {
+    const refused = await inviteTo(workspace.id, headers, 'page', own.pageId, {
+      email: accounts.stranger.email,
+      direct,
+    });
+    expect(refused.status).toBe(403);
+    expect(JSON.stringify(refused.body)).not.toContain('@');
+  }
+  const list = await app.inject({
+    method: 'GET',
+    url: `/client/v1/workspaces/${workspace.id}/page-shares/${own.pageId}/viewers`,
+    headers,
+  });
+  expect(list.statusCode).toBe(200);
+  expect(list.json().viewers).toHaveLength(1);
+  expect(list.body).not.toContain('@');
 });

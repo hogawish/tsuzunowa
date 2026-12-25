@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 
 import {
   AccountStatus,
+  canSeeEmailAddresses,
   extractNodeRole,
   hasWorkspaceRole,
   type InviteeSearchInput,
@@ -50,7 +51,8 @@ export const searchInvitees = async (
   { query: input, target }: InviteeSearchInput
 ): Promise<InviteeSearchResult | null> => {
   const { id: workspaceId, user } = workspace;
-  if (!hasWorkspaceRole(user.role, 'collaborator')) return null;
+  // The result contains email addresses.
+  if (!canSeeEmailAddresses(user.role)) return null;
 
   let tree: Node[] = [];
   if (target.type === 'workspace') {

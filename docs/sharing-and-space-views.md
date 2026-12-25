@@ -61,6 +61,11 @@ The server decides who can be found:
   unavailable in personal Workspaces, in Workspaces created before the server
   recorded their kind, and while `workspace.creation` is `all`, because then
   anyone could create a team Workspace and look through the server's accounts.
+- Suspended accounts are not suggested and cannot be added to a page, a Space
+  or the Workspace. A link sent to one works only after the account is resumed,
+  and only until the link expires.
+- Guests do not see email addresses. A guest who administers a page chooses
+  people in the Workspace by name in **Share page** instead.
 - Accounts awaiting approval or verification, and people removed from the
   Workspace, are not suggested. Invite them by their full email address where
   that is possible.
