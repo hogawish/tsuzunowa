@@ -126,7 +126,7 @@ export const SidebarMenuHeader = () => {
           className="gap-2 p-2 text-muted-foreground hover:text-foreground cursor-pointer"
           onClick={() => {
             if (hasServer) navigate({ to: '/create' });
-            else void window.colanode.leaveLibrary?.();
+            else void window.colanode.library?.leave();
           }}
         >
           {hasServer ? (

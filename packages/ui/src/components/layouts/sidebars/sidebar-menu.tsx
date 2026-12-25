@@ -5,6 +5,7 @@ import { SidebarMenuType, UploadStatus } from '@colanode/client/types';
 import { SidebarMenuFooter } from '@colanode/ui/components/layouts/sidebars/sidebar-menu-footer';
 import { SidebarMenuHeader } from '@colanode/ui/components/layouts/sidebars/sidebar-menu-header';
 import { SidebarMenuIcon } from '@colanode/ui/components/layouts/sidebars/sidebar-menu-icon';
+import { LibraryExportReminder } from '@colanode/ui/components/libraries/library-export';
 import { useRadar } from '@colanode/ui/contexts/radar';
 import { useChatEnabled, useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -95,7 +96,7 @@ export const SidebarMenu = ({ value, onChange }: SidebarMenuProps) => {
           }}
         />
       </div>
-      {hasServer && <SidebarMenuFooter />}
+      {hasServer ? <SidebarMenuFooter /> : <LibraryExportReminder />}
     </div>
   );
 };

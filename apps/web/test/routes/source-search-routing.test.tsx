@@ -22,6 +22,7 @@ vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ ...state, accountId: 'a' }),
 }));
 vi.mock('@colanode/ui/contexts/server', () => ({
+  useHasServer: () => true,
   useServer: () => ({ attributes: { bodySearch: true } }),
 }));
 vi.mock('@colanode/ui/contexts/app', () => ({

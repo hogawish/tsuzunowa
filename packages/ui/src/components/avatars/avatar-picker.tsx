@@ -10,6 +10,8 @@ import {
   TabsList,
   TabsTrigger,
 } from '@colanode/ui/components/ui/tabs';
+import { useHasServer } from '@colanode/ui/contexts/server';
+import { cn } from '@colanode/ui/lib/utils';
 
 interface AvatarPickerProps {
   onPick: (avatar: string) => void;
@@ -18,13 +20,20 @@ interface AvatarPickerProps {
 }
 
 export const AvatarPicker = ({ onPick, onRemove }: AvatarPickerProps) => {
+  const hasServer = useHasServer();
   return (
     <Tabs defaultValue="emojis" className="p-1">
       <div className="flex items-center gap-1">
-        <TabsList className="grid flex-1 grid-cols-3">
+        <TabsList
+          className={cn(
+            'grid flex-1',
+            hasServer ? 'grid-cols-3' : 'grid-cols-2'
+          )}
+        >
           <TabsTrigger value="emojis">Emojis</TabsTrigger>
           <TabsTrigger value="icons">Icons</TabsTrigger>
-          <TabsTrigger value="custom">Custom</TabsTrigger>
+          {/* Own pictures are kept by the server. */}
+          {hasServer && <TabsTrigger value="custom">Custom</TabsTrigger>}
         </TabsList>
         {onRemove && (
           <Button type="button" variant="ghost" size="sm" onClick={onRemove}>

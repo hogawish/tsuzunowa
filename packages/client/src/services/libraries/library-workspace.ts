@@ -1,5 +1,9 @@
 import { Kysely } from 'kysely';
 
+import type {
+  NodeMoveMutationInput,
+  NodeMoveMutationOutput,
+} from '@colanode/client/mutations';
 import { AppService } from '@colanode/client/services/app-service';
 import { createLibraryAccount } from '@colanode/client/services/libraries/library-account';
 import {
@@ -11,6 +15,7 @@ import {
   migrateLibrary,
 } from '@colanode/client/services/libraries/library-database';
 import { LibraryFileService } from '@colanode/client/services/libraries/library-file-service';
+import { moveInLibrary } from '@colanode/client/services/libraries/library-move';
 import { LibraryTrash } from '@colanode/client/services/libraries/library-trash';
 import { LibraryManifest } from '@colanode/client/services/libraries/library-types';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
@@ -21,6 +26,12 @@ import {
 import { WorkspaceStatus } from '@colanode/core';
 
 class LibraryNodeService extends NodeService {
+  public override moveHere(
+    input: NodeMoveMutationInput
+  ): Promise<NodeMoveMutationOutput> {
+    return moveInLibrary(this.workspace, input);
+  }
+
   /** A deletion takes everything below the node, and can be taken back. */
   public override async deleteNode(
     nodeId: string

@@ -14,6 +14,10 @@ export class FileDownloadRequestGetQueryHandler
     input: FileDownloadRequestGetQueryInput
   ): Promise<FileDownloadRequestGetQueryOutput | null> {
     const workspace = this.getWorkspace(input.userId);
+    if (workspace.holdsEverything) {
+      const file = await workspace.files.getLocalFile(input.id, false);
+      return file?.url ? { url: file.url, headers: {} } : null;
+    }
     const baseUrl = workspace.account.server.httpBaseUrl;
 
     const url = `${baseUrl}/v1/workspaces/${workspace.workspaceId}/files/${input.id}`;

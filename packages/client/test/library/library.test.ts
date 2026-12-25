@@ -584,3 +584,187 @@ it('is listed to the screens like any other workspace, while it is open', async 
   await device.libraries.close(workspaceId);
   expect(await list()).toEqual([[], [], []]);
 });
+
+it('moves a page with everything below it, and only where it may go', async () => {
+  const library = await device.libraries.create('Notes');
+  const { userId } = library;
+  const home = await homeOf(library);
+  const plan = await addPage(library, home, 'Plan');
+  const detail = await addPage(library, plan, 'Detail');
+  const archive = await addPage(library, home, 'Archive');
+  const other = generateId(IdType.Space);
+  await library.nodes.createNode({
+    id: other,
+    parentId: null,
+    attributes: {
+      type: 'space',
+      name: 'Other',
+      visibility: 'private',
+      collaborators: { [userId]: 'admin' },
+    },
+  });
+  const ask = (
+    action: 'preview' | 'apply',
+    nodeId: string,
+    originalParentId: string,
+    parentId: string
+  ) => {
+    const candidate = {
+      kind: 'parent' as const,
+      nodeId,
+      originalParentId,
+      parentId,
+    };
+    return library.nodes.moveHere(
+      action === 'preview'
+        ? { type: 'node.move', userId, action, candidate }
+        : { type: 'node.move', userId, action, candidate, approval: 'library' }
+    );
+  };
+  const parentOf = async (id: string) =>
+    (
+      await library.database
+        .selectFrom('nodes')
+        .select('parent_id')
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow()
+    ).parent_id;
+
+  expect(
+    await library.nodes.moveHere({
+      type: 'node.move',
+      userId,
+      action: 'list',
+      nodeId: plan,
+      parentId: home,
+    })
+  ).toEqual({
+    action: 'list',
+    list: {
+      items: [{ id: archive, kind: 'page', name: 'Archive' }],
+      nextCursor: null,
+    },
+  });
+  for (const [from, to, reason] of [
+    [home, detail, 'cycle'],
+    [home, plan, 'cycle'],
+    [home, other, 'different-space'],
+    [detail, archive, 'parent-changed'],
+  ] as const) {
+    expect(await ask('apply', plan, from, to)).toMatchObject({
+      result: { status: 'blocked', details: { reason } },
+    });
+    expect(await parentOf(plan)).toBe(home);
+  }
+
+  expect(await ask('preview', plan, home, archive)).toMatchObject({
+    result: { status: 'ready', details: { subtreeCount: 2 } },
+  });
+  expect(await parentOf(plan)).toBe(home);
+  expect(await ask('apply', plan, home, archive)).toMatchObject({
+    result: { status: 'applied' },
+  });
+  expect(await ask('apply', plan, home, archive)).toMatchObject({
+    result: { status: 'already-applied' },
+  });
+
+  // It is still so after a restart, for the row and for what it is made from.
+  await library.mutations.sync();
+  await device.stop();
+  device = await startDevice(root);
+  const again = await device.libraries.open(library.workspaceId);
+  const moved = await again.nodes.updateNode(plan, (attributes) => ({
+    ...attributes,
+    name: 'Moved plan',
+  }));
+  expect(moved).toBe('success');
+  expect(
+    await again.database
+      .selectFrom('nodes')
+      .select(['id', 'parent_id'])
+      .where('id', 'in', [plan, detail])
+      .orderBy('id')
+      .execute()
+  ).toEqual(
+    [
+      { id: plan, parent_id: archive },
+      { id: detail, parent_id: plan },
+    ].sort((a, b) => (a.id < b.id ? -1 : 1))
+  );
+});
+
+it('does not let an ordinary change move a page', async () => {
+  const library = await device.libraries.create('Notes');
+  const home = await homeOf(library);
+  const page = await addPage(library, home, 'Plan');
+  const parentId = await addPage(library, home, 'Archive');
+  expect(
+    await library.nodes.updateNode(page, (attributes) => ({
+      ...attributes,
+      parentId,
+    }))
+  ).toBe('unauthorized');
+});
+
+it('goes by its new name at once and after a restart', async () => {
+  const library = await device.libraries.create('Notes');
+  const { workspaceId } = library;
+  await device.libraries.rename(workspaceId, '  Diary ');
+  const names = async () => [
+    (await device.app.mediator.executeQuery({ type: 'workspace.list' }))[0]!
+      .name,
+    (await device.libraries.list())[0]!.name,
+  ];
+  expect(await names()).toEqual(['Diary', 'Diary']);
+  await expect(device.libraries.rename(workspaceId, ' ')).rejects.toThrow();
+
+  await device.stop();
+  device = await startDevice(root);
+  await device.libraries.open(workspaceId);
+  expect(await names()).toEqual(['Diary', 'Diary']);
+});
+
+it('can come back after going back to an earlier copy', async () => {
+  const library = await device.libraries.create('Notes');
+  const { workspaceId } = library;
+  await device.libraries.close(workspaceId);
+  const opened = await device.libraries.open(workspaceId);
+  const [first] = await device.libraries.listBackups(workspaceId);
+  const page = await addPage(opened, await homeOf(opened), 'Later');
+
+  const earlier = await device.libraries.restoreBackup(
+    workspaceId,
+    first!.name
+  );
+  expect(await countRows(earlier, 'nodes')).toBe(1);
+  const [before] = await device.libraries.listBackups(workspaceId);
+  expect(before!.name).not.toBe(first!.name);
+
+  const back = await device.libraries.restoreBackup(workspaceId, before!.name);
+  expect(
+    await back.database
+      .selectFrom('nodes')
+      .select('id')
+      .where('id', '=', page)
+      .executeTakeFirst()
+  ).toEqual({ id: page });
+});
+
+it('hands out an attachment from the disk, and no address of a server', async () => {
+  const library = await device.libraries.create('Notes');
+  const { userId } = library;
+  const page = await addPage(library, await homeOf(library), 'Plan');
+  const file = await addFile(device, library, page, 'hello');
+  const ask = (id: string) =>
+    device.app.mediator.executeQuery({
+      type: 'file.download.request.get',
+      id,
+      userId,
+    });
+  expect(await ask(file.id)).toEqual({
+    url: `local://${file.path}`,
+    headers: {},
+  });
+  fs.rmSync(file.path);
+  expect(await ask(file.id)).toBeNull();
+});

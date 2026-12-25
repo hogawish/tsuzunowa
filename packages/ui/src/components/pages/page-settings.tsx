@@ -36,6 +36,7 @@ import {
   DropdownMenuTrigger,
 } from '@colanode/ui/components/ui/dropdown-menu';
 import { useApp } from '@colanode/ui/contexts/app';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useDuplicateNode } from '@colanode/ui/hooks/use-duplicate-node';
 import { createNotionPageTransferApi } from '@colanode/ui/lib/notion-page-transfer';
@@ -64,7 +65,7 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
   if (shareScope !== null && !showShareDialog) setShareScope(null);
 
   const canEdit = hasNodeRole(role, 'editor');
-  const canCompare = canEdit && !page.publicationId;
+  const canCompare = useHasServer() && canEdit && !page.publicationId;
   const canDelete = hasNodeRole(role, 'editor');
   const canDuplicate = canEdit && !page.publicationId;
   const duplicate = useDuplicateNode();

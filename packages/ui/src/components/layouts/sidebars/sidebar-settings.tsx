@@ -6,6 +6,7 @@ import {
   Palette,
   Plug,
   Settings,
+  Trash2,
   Upload,
   Users,
   UsersRound,
@@ -17,11 +18,13 @@ import { SidebarSettingsItem } from '@colanode/ui/components/layouts/sidebars/si
 import { Link } from '@colanode/ui/components/ui/link';
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { useApp } from '@colanode/ui/contexts/app';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useQuery } from '@colanode/ui/hooks/use-query';
 
 export const SidebarSettings = () => {
   const app = useApp();
+  const hasServer = useHasServer();
   const workspace = useWorkspace();
   const serverCapability = useQuery(
     {
@@ -30,7 +33,7 @@ export const SidebarSettings = () => {
       accountId: workspace.accountId,
       workspaceId: workspace.workspaceId,
     },
-    { retry: false }
+    { enabled: hasServer, retry: false }
   );
   const isServerOperator =
     serverCapability.data?.operation === 'management-capability' &&
@@ -76,7 +79,7 @@ export const SidebarSettings = () => {
   return (
     <div className="flex flex-col gap-4 h-full px-2 group/sidebar">
       <div className="flex w-full min-w-0 flex-col gap-1">
-        <SidebarHeader title="Workspace settings" />
+        <SidebarHeader title={hasServer ? 'Workspace settings' : 'Library'} />
         <Link from="/workspace/$userId" to="settings">
           {({ isActive }) => (
             <SidebarSettingsItem
@@ -87,65 +90,82 @@ export const SidebarSettings = () => {
           )}
         </Link>
 
-        <Link from="/workspace/$userId" to="users">
-          {({ isActive }) => (
-            <SidebarSettingsItem
-              title="Users"
-              icon={Users}
-              isActive={isActive}
-            />
-          )}
-        </Link>
-        {(workspace.role === 'owner' || workspace.role === 'admin') && (
-          <Link from="/workspace/$userId" to="groups">
+        {!hasServer && (
+          <Link from="/workspace/$userId" to="trash">
             {({ isActive }) => (
               <SidebarSettingsItem
-                title="Groups"
-                icon={UsersRound}
+                title="Trash"
+                icon={Trash2}
                 isActive={isActive}
               />
             )}
           </Link>
         )}
-        <Link from="/workspace/$userId" to="uploads">
-          {({ isActive }) => (
-            <SidebarSettingsItem
-              title="Uploads"
-              icon={Upload}
-              isActive={isActive}
-              unreadBadge={{
-                count: pendingUploads,
-                unread: pendingUploads > 0,
-                maxCount: 20,
-                className: 'bg-blue-500',
-              }}
-            />
-          )}
-        </Link>
-        {app.type === 'desktop' && (
-          <Link from="/workspace/$userId" to="downloads">
+        {hasServer && (
+          <>
+            <Link from="/workspace/$userId" to="users">
+              {({ isActive }) => (
+                <SidebarSettingsItem
+                  title="Users"
+                  icon={Users}
+                  isActive={isActive}
+                />
+              )}
+            </Link>
+            {(workspace.role === 'owner' || workspace.role === 'admin') && (
+              <Link from="/workspace/$userId" to="groups">
+                {({ isActive }) => (
+                  <SidebarSettingsItem
+                    title="Groups"
+                    icon={UsersRound}
+                    isActive={isActive}
+                  />
+                )}
+              </Link>
+            )}
+            <Link from="/workspace/$userId" to="uploads">
+              {({ isActive }) => (
+                <SidebarSettingsItem
+                  title="Uploads"
+                  icon={Upload}
+                  isActive={isActive}
+                  unreadBadge={{
+                    count: pendingUploads,
+                    unread: pendingUploads > 0,
+                    maxCount: 20,
+                    className: 'bg-blue-500',
+                  }}
+                />
+              )}
+            </Link>
+            {app.type === 'desktop' && (
+              <Link from="/workspace/$userId" to="downloads">
+                {({ isActive }) => (
+                  <SidebarSettingsItem
+                    title="Downloads"
+                    icon={Download}
+                    isActive={isActive}
+                  />
+                )}
+              </Link>
+            )}
+          </>
+        )}
+      </div>
+      {hasServer && (
+        <div className="flex w-full min-w-0 flex-col gap-1">
+          <SidebarHeader title="Account settings" />
+          <Link from="/workspace/$userId" to="account">
             {({ isActive }) => (
               <SidebarSettingsItem
-                title="Downloads"
-                icon={Download}
+                title="General"
+                icon={Settings}
                 isActive={isActive}
               />
             )}
           </Link>
-        )}
-      </div>
-      <div className="flex w-full min-w-0 flex-col gap-1">
-        <SidebarHeader title="Account settings" />
-        <Link from="/workspace/$userId" to="account">
-          {({ isActive }) => (
-            <SidebarSettingsItem
-              title="General"
-              icon={Settings}
-              isActive={isActive}
-            />
-          )}
-        </Link>
-      </div>
+        </div>
+      )}
       {isServerOperator && (
         <div className="flex w-full min-w-0 flex-col gap-1">
           <SidebarHeader title="Server administration" />
@@ -168,15 +188,17 @@ export const SidebarSettings = () => {
       )}
       <div className="flex w-full min-w-0 flex-col gap-1">
         <SidebarHeader title="App settings" />
-        <Link from="/workspace/$userId" to="integrations">
-          {({ isActive }) => (
-            <SidebarSettingsItem
-              title="Integrations"
-              icon={Plug}
-              isActive={isActive}
-            />
-          )}
-        </Link>
+        {hasServer && (
+          <Link from="/workspace/$userId" to="integrations">
+            {({ isActive }) => (
+              <SidebarSettingsItem
+                title="Integrations"
+                icon={Plug}
+                isActive={isActive}
+              />
+            )}
+          </Link>
+        )}
         <Link from="/workspace/$userId" to="appearance">
           {({ isActive }) => (
             <SidebarSettingsItem
@@ -192,18 +214,20 @@ export const SidebarSettings = () => {
           )}
         </Link>
       </div>
-      <div className="flex w-full min-w-0 flex-col gap-1">
-        <Separator className="my-2" />
-        <Link from="/workspace/$userId" to="logout">
-          {({ isActive }) => (
-            <SidebarSettingsItem
-              title="Logout"
-              icon={LogOut}
-              isActive={isActive}
-            />
-          )}
-        </Link>
-      </div>
+      {hasServer && (
+        <div className="flex w-full min-w-0 flex-col gap-1">
+          <Separator className="my-2" />
+          <Link from="/workspace/$userId" to="logout">
+            {({ isActive }) => (
+              <SidebarSettingsItem
+                title="Logout"
+                icon={LogOut}
+                isActive={isActive}
+              />
+            )}
+          </Link>
+        </div>
+      )}
     </div>
   );
 };

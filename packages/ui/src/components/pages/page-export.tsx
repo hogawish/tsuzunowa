@@ -26,6 +26,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '@colanode/ui/components/ui/dropdown-menu';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { buildNotionMediaPageZip } from '@colanode/ui/lib/notion-media-export';
 import { downloadNotionZip } from '@colanode/ui/lib/notion-page-export';
@@ -88,6 +89,8 @@ export const PageExport = ({
   nodeId?: string;
 }) => {
   const { userId, accountId, workspaceId } = useWorkspace();
+  // The server reads everything below a page, for the exports that include it.
+  const hasServer = useHasServer();
   const body = useRef<HTMLDivElement>(null);
   const preview = useRef<HTMLIFrameElement>(null);
   const controller = useContext(ExportContext);
@@ -99,7 +102,7 @@ export const PageExport = ({
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<number | null>(null);
-  const [includeChildren, setIncludeChildren] = useState(true);
+  const [includeChildren, setIncludeChildren] = useState(hasServer);
   const [waiting, setWaiting] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const running = useRef<AbortController | null>(null);
@@ -201,8 +204,10 @@ export const PageExport = ({
               HTML / PDF include this page and its images. Import the Notion ZIP
               via Notion’s Import → ZIP. Database views, relations, permissions
               and history are not preserved in ZIP. ZIP includes original body
-              attachments. Notion may import video, audio and PDFs as links; use
-              direct transfer for native media blocks.
+              attachments.{' '}
+              {hasServer
+                ? 'Notion may import video, audio and PDFs as links; use direct transfer for native media blocks.'
+                : 'Pages inside this one are not included. To keep the whole library, export it in the settings.'}
             </DialogDescription>
           </DialogHeader>
           <div className="flex flex-wrap gap-2">
@@ -237,7 +242,7 @@ export const PageExport = ({
               </Button>
             )}
           </div>
-          {nodeId && (
+          {hasServer && nodeId && (
             <div className="space-y-2 text-sm">
               <label className="flex items-center gap-2">
                 <input
@@ -272,15 +277,18 @@ export const PageExport = ({
             </Button>
           )}
           {error && <p role="alert">{error}</p>}
-          {nodeId && open && getIdType(nodeId) !== IdType.Record && (
-            <TsuzunowaExport
-              nodeId={nodeId}
-              title={title}
-              disabled={busy}
-              onBusy={setBusy}
-            />
-          )}
-          {nodeId && open && (
+          {hasServer &&
+            nodeId &&
+            open &&
+            getIdType(nodeId) !== IdType.Record && (
+              <TsuzunowaExport
+                nodeId={nodeId}
+                title={title}
+                disabled={busy}
+                onBusy={setBusy}
+              />
+            )}
+          {hasServer && nodeId && open && (
             <NotionTransfer nodeId={nodeId} disabled={busy} onBusy={setBusy} />
           )}
           {html && (

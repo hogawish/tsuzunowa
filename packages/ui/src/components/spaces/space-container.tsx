@@ -11,6 +11,7 @@ import {
 import { SpaceInvitationDialog } from '@colanode/ui/components/spaces/space-invitation-dialog';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Separator } from '@colanode/ui/components/ui/separator';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { parseSpaceTags } from '@colanode/ui/lib/spaces';
 
@@ -21,6 +22,7 @@ interface SpaceContainerProps {
 
 export const SpaceContainer = ({ space, role }: SpaceContainerProps) => {
   const workspace = useWorkspace();
+  const hasServer = useHasServer();
   const [showInvitations, setShowInvitations] = useState(false);
 
   const canEdit = hasNodeRole(role, 'admin');
@@ -71,26 +73,28 @@ export const SpaceContainer = ({ space, role }: SpaceContainerProps) => {
         />
       </div>
 
-      <div className="space-y-6">
-        <div>
-          <h2 className="text-2xl font-semibold tracking-tight">
-            Collaborators
-          </h2>
-          <Separator className="mt-3" />
+      {hasServer && (
+        <div className="space-y-6">
+          <div>
+            <h2 className="text-2xl font-semibold tracking-tight">
+              Collaborators
+            </h2>
+            <Separator className="mt-3" />
+          </div>
+          {canInvite && (
+            <Button variant="outline" onClick={() => setShowInvitations(true)}>
+              Invite to Space
+            </Button>
+          )}
+          {showInvitations && canInvite && (
+            <SpaceInvitationDialog
+              spaceId={space.id}
+              onClose={() => setShowInvitations(false)}
+            />
+          )}
+          <NodeCollaborators node={space} nodes={[space]} role={role} />
         </div>
-        {canInvite && (
-          <Button variant="outline" onClick={() => setShowInvitations(true)}>
-            Invite to Space
-          </Button>
-        )}
-        {showInvitations && canInvite && (
-          <SpaceInvitationDialog
-            spaceId={space.id}
-            onClose={() => setShowInvitations(false)}
-          />
-        )}
-        <NodeCollaborators node={space} nodes={[space]} role={role} />
-      </div>
+      )}
 
       {canDelete && (
         <div className="space-y-6">

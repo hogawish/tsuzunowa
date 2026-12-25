@@ -30,6 +30,10 @@ import {
   readDocumentContent,
 } from '@colanode/client/lib/undone-changes';
 import { deleteNodeRelations, fetchNodeTree } from '@colanode/client/lib/utils';
+import type {
+  NodeMoveMutationInput,
+  NodeMoveMutationOutput,
+} from '@colanode/client/mutations';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import { DownloadStatus, LocalNode } from '@colanode/client/types';
 import {
@@ -91,6 +95,11 @@ export type PreparedNode = {
   createdAt: string;
   text: NodeText | null;
   references: CreateNodeReference[];
+};
+
+export type UpdateNodeOptions = {
+  /** The parent may change. The caller has checked where the node goes. */
+  moves?: boolean;
 };
 
 export type UpdateNodeResult =
@@ -599,10 +608,11 @@ export class NodeService {
 
   public async updateNode<T extends NodeAttributes>(
     nodeId: string,
-    updater: (attributes: T) => T
+    updater: (attributes: T) => T,
+    options: UpdateNodeOptions = {}
   ): Promise<UpdateNodeResult> {
     for (let count = 0; count < UPDATE_RETRIES_LIMIT; count++) {
-      const result = await this.tryUpdateNode(nodeId, updater);
+      const result = await this.tryUpdateNode(nodeId, updater, options);
       if (result) {
         return result;
       }
@@ -613,7 +623,8 @@ export class NodeService {
 
   private async tryUpdateNode<T extends NodeAttributes>(
     nodeId: string,
-    updater: (attributes: T) => T
+    updater: (attributes: T) => T,
+    { moves = false }: UpdateNodeOptions
   ): Promise<UpdateNodeResult | null> {
     debug(`Updating node ${nodeId}`);
 
@@ -661,8 +672,9 @@ export class NodeService {
     const currentAttributes = ydoc.getObject<NodeAttributes>();
     const updatedAttributes = updater(currentAttributes as T);
     if (
+      !moves &&
       ('parentId' in currentAttributes ? currentAttributes.parentId : null) !==
-      ('parentId' in updatedAttributes ? updatedAttributes.parentId : null)
+        ('parentId' in updatedAttributes ? updatedAttributes.parentId : null)
     )
       return 'unauthorized';
 
@@ -835,6 +847,13 @@ export class NodeService {
       return 'success';
     }
 
+    return null;
+  }
+
+  /** Moves a node where no server decides about it. Null: ask the server. */
+  public moveHere(
+    _input: NodeMoveMutationInput
+  ): Promise<NodeMoveMutationOutput> | null {
     return null;
   }
 

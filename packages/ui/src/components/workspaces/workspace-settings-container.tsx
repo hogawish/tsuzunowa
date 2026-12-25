@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { collections } from '@colanode/ui/collections';
 import { WorkspaceAgentKeys } from '@colanode/ui/components/accounts/agent-keys';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
+import { LibrarySettings } from '@colanode/ui/components/libraries/library-settings';
 import { Link } from '@colanode/ui/components/ui/link';
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { WorkspaceCloud } from '@colanode/ui/components/workspaces/workspace-cloud';
@@ -14,10 +15,14 @@ import { WorkspaceNotionConnections } from '@colanode/ui/components/workspaces/w
 import { WorkspaceNotionSyncSettings } from '@colanode/ui/components/workspaces/workspace-notion-sync-settings';
 import { WorkspaceSettingsBreadcrumb } from '@colanode/ui/components/workspaces/workspace-settings-breadcrumb';
 import { WorkspaceSpaceCreationPolicy } from '@colanode/ui/components/workspaces/workspace-space-creation-policy';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
 
-export const WorkspaceSettingsContainer = () => {
+export const WorkspaceSettingsContainer = () =>
+  useHasServer() ? <SharedWorkspaceSettings /> : <LibrarySettings />;
+
+const SharedWorkspaceSettings = () => {
   const workspace = useWorkspace();
   const { mutate, isPending } = useMutation();
 

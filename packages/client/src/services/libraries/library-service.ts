@@ -1,6 +1,8 @@
 import { Kysely } from 'kysely';
 import ms from 'ms';
 
+import { eventBus } from '@colanode/client/lib/event-bus';
+import { mapUser } from '@colanode/client/lib/mappers';
 import { AppService } from '@colanode/client/services/app-service';
 import {
   asLibraryError,
@@ -26,6 +28,8 @@ const DAILY = 'daily-';
 const UPGRADE = 'upgrade-';
 const DAILY_KEPT = 7;
 const UPGRADES_KEPT = 2;
+const BEFORE = 'before-';
+const BEFORE_KEPT = 3;
 export const EXPORT_REMINDER_AFTER = ms('7 days');
 
 export type LibraryBackup = { name: string; createdAt: string };
@@ -136,12 +140,50 @@ export class LibraryService {
     for (const id of [...this.opened.keys()]) await this.close(id);
   }
 
+  /** Changes the name, which the library itself and its owner go by. */
+  public rename(id: string, name: string): Promise<void> {
+    return this.inTurn(async () => {
+      const library = this.opened.get(id);
+      if (!library)
+        throw new LibraryError('not_found', 'This library is not open.');
+      const renamed = name.trim();
+      if (!renamed) throw new Error('A library needs a name.');
+      await this.storage.writeManifest({
+        ...(await this.readManifest(id)),
+        name: renamed,
+      });
+      const user = await library.database
+        .updateTable('users')
+        .set({ name: renamed, updated_at: new Date().toISOString() })
+        .where('id', '=', library.userId)
+        .returningAll()
+        .executeTakeFirst();
+      library.workspace.name = renamed;
+
+      eventBus.publish({
+        type: 'workspace.updated',
+        workspace: { ...library.workspace },
+      });
+      if (user) {
+        eventBus.publish({
+          type: 'user.updated',
+          workspace: {
+            workspaceId: library.workspaceId,
+            userId: library.userId,
+            accountId: library.accountId,
+          },
+          user: mapUser(user),
+        });
+      }
+    });
+  }
+
   public async listBackups(id: string): Promise<LibraryBackup[]> {
     const { backups } = this.storage.paths(id);
     if (!(await this.app.fs.exists(backups))) return [];
     return (await this.app.fs.listFiles(backups))
       .flatMap((name) => {
-        const at = /^(?:daily|upgrade)-(\d+)\.db$/.exec(name)?.[1];
+        const at = /^(?:daily|upgrade|before)-(\d+)\.db$/.exec(name)?.[1];
         return at
           ? [{ name, createdAt: new Date(Number(at)).toISOString() }]
           : [];
@@ -152,18 +194,22 @@ export class LibraryService {
   /**
    * Goes back to a copy of the database. The one in use is set aside and not
    * removed, because it may hold more than the copy even when it is damaged.
+   * When it is not, it becomes a copy itself, so there is a way back.
    */
   public restoreBackup(id: string, name: string): Promise<LibraryWorkspace> {
     return this.inTurn(async () => {
       const manifest = await this.readManifest(id);
       if (!(await this.listBackups(id)).some((backup) => backup.name === name))
         throw new LibraryError('not_found', 'This backup does not exist.');
-      const library = this.opened.get(id);
-      if (library) await this.stop(library);
-
       await this.checkFile(
         this.storage.join(this.storage.paths(id).backups, name)
       );
+      const library = this.opened.get(id);
+      if (library) {
+        await library.mutations.sync();
+        await this.backUp(library, BEFORE, BEFORE_KEPT, name);
+        await this.stop(library);
+      }
       await this.replaceDatabase(id, name);
       return this.start(manifest);
     });
@@ -336,7 +382,8 @@ export class LibraryService {
   private async backUp(
     library: LibraryWorkspace,
     prefix: string,
-    keep: number
+    keep: number,
+    needed?: string
   ): Promise<string> {
     const id = library.workspaceId;
     const { backups } = this.storage.paths(id);
@@ -353,7 +400,8 @@ export class LibraryService {
     }
     const old = (await this.listBackups(id))
       .filter((backup) => backup.name.startsWith(prefix))
-      .slice(keep);
+      .slice(keep)
+      .filter((backup) => backup.name !== needed);
     for (const backup of old)
       await this.app.fs.delete(this.storage.join(backups, backup.name));
     return name;

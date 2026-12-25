@@ -5,6 +5,7 @@ import { InfoContainer } from '@colanode/ui/components/app/info-container';
 import { AppContext } from '@colanode/ui/contexts/app';
 
 vi.mock('@colanode/ui/contexts/server', () => ({
+  useHasServer: () => true,
   useServer: () => ({
     name: 'Example',
     domain: 'example.invalid',

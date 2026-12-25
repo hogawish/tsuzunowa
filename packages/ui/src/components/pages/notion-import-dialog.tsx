@@ -9,6 +9,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
   importNotionPlan,
@@ -27,6 +28,7 @@ export const NotionImportDialog = ({
   onClose: () => void;
 }) => {
   const { userId, workspaceId } = useWorkspace();
+  const hasServer = useHasServer();
   const [plan, setPlan] = useState<NotionImportPlan | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -287,7 +289,10 @@ export const NotionImportDialog = ({
                   ? 'Open imported pages'
                   : 'Open partially imported pages'}
             </a>
-            {complete && ' · Saved locally; syncing to server.'}
+            {complete &&
+              (hasServer
+                ? ' · Saved locally; syncing to server.'
+                : ' · Saved.')}
           </p>
         )}
         {root && mappings.length > 0 && (

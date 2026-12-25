@@ -7,6 +7,7 @@ import { LocalFileNode } from '@colanode/client/types';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Spinner } from '@colanode/ui/components/ui/spinner';
 import { useApp } from '@colanode/ui/contexts/app';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
 
@@ -21,6 +22,7 @@ export const FileSaveButton = ({
 }: FileSaveButtonProps) => {
   const app = useApp();
   const workspace = useWorkspace();
+  const hasServer = useHasServer();
   const mutation = useMutation();
   const navigate = useNavigate({ from: '/workspace/$userId' });
   const [isSaving, setIsSaving] = useState(false);
@@ -42,6 +44,10 @@ export const FileSaveButton = ({
         path,
       },
       onSuccess: () => {
+        if (!hasServer) {
+          toast.success('File saved');
+          return;
+        }
         navigate({
           to: 'downloads',
         });

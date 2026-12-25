@@ -27,6 +27,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@colanode/ui/components/ui/dropdown-menu';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 interface DatabaseSettingsProps {
@@ -42,6 +43,7 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
   const [showMove, setShowMove] = useState(false);
   const [showImport, setShowImport] = useState(false);
 
+  const hasServer = useHasServer();
   const canEdit = hasNodeRole(role, 'editor');
   const canDelete = hasNodeRole(role, 'admin');
   const isLocked = database.locked ?? false;
@@ -77,12 +79,14 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
         <DropdownMenuContent side="bottom" className="mr-2 w-80">
           <DropdownMenuLabel>{database.name}</DropdownMenuLabel>
           <PageExportMenuItem />
-          <DropdownMenuItem
-            disabled={!canEdit || isLocked}
-            onClick={() => setShowNotion(true)}
-          >
-            Supplement from Notion / migration records
-          </DropdownMenuItem>
+          {hasServer && (
+            <DropdownMenuItem
+              disabled={!canEdit || isLocked}
+              onClick={() => setShowNotion(true)}
+            >
+              Supplement from Notion / migration records
+            </DropdownMenuItem>
+          )}
           <DropdownMenuSeparator />
           {canEdit && !database.publicationId && (
             <DropdownMenuItem onSelect={() => setShowImport(true)}>

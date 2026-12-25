@@ -67,6 +67,10 @@ import {
   sharedPageRoute,
 } from '@colanode/ui/routes/workspace/shared-page';
 import {
+  libraryTrashMaskRoute,
+  libraryTrashRoute,
+} from '@colanode/ui/routes/workspace/trash';
+import {
   workspaceUploadsMaskRoute,
   workspaceUploadsRoute,
 } from '@colanode/ui/routes/workspace/uploads';
@@ -96,6 +100,7 @@ export const routeTree = rootRoute.addChildren([
     serverAdministrationRoute,
     logoutRoute,
     infoRoute,
+    libraryTrashRoute,
     integrationsRoute,
     appAppearanceRoute,
   ]),
@@ -114,6 +119,7 @@ export const routeTree = rootRoute.addChildren([
     serverAdministrationMaskRoute,
     logoutMaskRoute,
     infoMaskRoute,
+    libraryTrashMaskRoute,
     integrationsMaskRoute,
     appAppearanceMaskRoute,
   ]),

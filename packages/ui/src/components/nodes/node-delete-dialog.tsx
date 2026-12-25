@@ -10,6 +10,7 @@ import {
   AlertDialogTitle,
 } from '@colanode/ui/components/ui/alert-dialog';
 import { Button } from '@colanode/ui/components/ui/button';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { leaveNode } from '@colanode/ui/lib/leave-node';
 
@@ -29,6 +30,7 @@ export const NodeDeleteDialog = ({
   onOpenChange,
 }: NodeDeleteDialogProps) => {
   const workspace = useWorkspace();
+  const hasServer = useHasServer();
   const router = useRouter();
 
   const handleDelete = () => {
@@ -42,7 +44,11 @@ export const NodeDeleteDialog = ({
       <AlertDialogContent>
         <AlertDialogHeader>
           <AlertDialogTitle>{title}</AlertDialogTitle>
-          <AlertDialogDescription>{description}</AlertDialogDescription>
+          <AlertDialogDescription>
+            {hasServer
+              ? description
+              : 'It goes to the trash with everything in it, and can be put back from there for 30 days.'}
+          </AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel>Cancel</AlertDialogCancel>

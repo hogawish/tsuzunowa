@@ -1,6 +1,11 @@
 import { EventBus } from '@colanode/client/lib';
 import { MutationInput, MutationResult } from '@colanode/client/mutations';
 import { QueryInput, QueryMap } from '@colanode/client/queries';
+import type {
+  LibraryBackup,
+  LibraryTrashItem,
+  RestoreTrashResult,
+} from '@colanode/client/services';
 import { AppInitOutput, TempFile } from '@colanode/client/types';
 
 interface SaveDialogOptions {
@@ -14,6 +19,29 @@ export type DocumentReadOutcome =
   | 'miss'
   | 'pending'
   | 'error';
+
+export type LibraryExportState = {
+  exportedAt: string | null;
+  /** Something new has not been written to a file for a while. */
+  isDue: boolean;
+};
+
+/** What can be done with the open library as a whole. */
+export interface LibraryControls {
+  /** Goes back to the list of libraries. */
+  leave: () => Promise<void>;
+  rename: (name: string) => Promise<void>;
+  getExportState: () => Promise<LibraryExportState>;
+  /** Asks where to, and answers null when the person changed their mind. */
+  export: () => Promise<{ missing: number } | null>;
+  listBackups: () => Promise<LibraryBackup[]>;
+  /** The page is loaded anew afterwards. */
+  restoreBackup: (name: string) => Promise<void>;
+  listTrash: () => Promise<LibraryTrashItem[]>;
+  restoreFromTrash: (id: string) => Promise<RestoreTrashResult>;
+  deleteFromTrash: (id: string) => Promise<void>;
+  emptyTrash: () => Promise<void>;
+}
 
 export interface ColanodeWindowApi {
   recordNodeVisit?: (visit: NodeVisit) => void;
@@ -33,8 +61,8 @@ export interface ColanodeWindowApi {
   init: () => Promise<AppInitOutput>;
   reset: () => Promise<void>;
   restart?: () => Promise<void>;
-  /** Goes back to the list of libraries, in an app that has them. */
-  leaveLibrary?: () => Promise<void>;
+  /** Only while a library is open, in an app that has them. */
+  library?: LibraryControls;
   executeMutation: <T extends MutationInput>(
     input: T
   ) => Promise<MutationResult<T>>;

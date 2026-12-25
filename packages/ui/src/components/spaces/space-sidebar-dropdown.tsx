@@ -36,7 +36,7 @@ import {
   DropdownMenuTrigger,
 } from '@colanode/ui/components/ui/dropdown-menu';
 import { useApp } from '@colanode/ui/contexts/app';
-import { useChatEnabled } from '@colanode/ui/contexts/server';
+import { useChatEnabled, useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 interface SpaceSidebarDropdownProps {
@@ -58,6 +58,7 @@ export const SpaceSidebarDropdown = ({
   const app = useApp();
   const chatEnabled = useChatEnabled();
   const { userId, groupRoles } = useWorkspace();
+  const hasServer = useHasServer();
   const effectiveRole = extractNodeRole(space, userId, groupRoles);
 
   const [openCreatePage, setOpenCreatePage] = useState(false);
@@ -172,19 +173,21 @@ export const SpaceSidebarDropdown = ({
             <Settings className="size-4" />
             <span>Settings</span>
           </DropdownMenuItem>
-          <DropdownMenuItem
-            disabled={effectiveRole !== 'admin'}
-            onClick={() =>
-              navigate({
-                to: '$nodeId',
-                params: { nodeId: space.id },
-              })
-            }
-            className="flex flex-row items-center gap-2 cursor-pointer"
-          >
-            <Plus className="size-4" />
-            <span>Add collaborators</span>
-          </DropdownMenuItem>
+          {hasServer && (
+            <DropdownMenuItem
+              disabled={effectiveRole !== 'admin'}
+              onClick={() =>
+                navigate({
+                  to: '$nodeId',
+                  params: { nodeId: space.id },
+                })
+              }
+              className="flex flex-row items-center gap-2 cursor-pointer"
+            >
+              <Plus className="size-4" />
+              <span>Add collaborators</span>
+            </DropdownMenuItem>
+          )}
         </DropdownMenuContent>
       </DropdownMenu>
       {openReferences && (

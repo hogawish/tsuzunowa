@@ -20,6 +20,7 @@ import { ContentReviewDialog } from '@colanode/ui/components/reviews/content-rev
 import { SpaceContainer } from '@colanode/ui/components/spaces/space-container';
 import { ContainerType } from '@colanode/ui/contexts/container';
 import { useNode } from '@colanode/ui/contexts/node';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useNodeRadar } from '@colanode/ui/hooks/use-node-radar';
 
@@ -36,6 +37,7 @@ interface NodeContentProps {
 const NodeContent = ({ type, onFullscreen }: NodeContentProps) => {
   const data = useNode();
   const { userId } = useWorkspace();
+  const hasServer = useHasServer();
   const { id, rootId, type: nodeType } = data.node;
   useEffect(() => {
     window.colanode?.recordNodeVisit?.({
@@ -52,12 +54,14 @@ const NodeContent = ({ type, onFullscreen }: NodeContentProps) => {
       breadcrumb={<NodeBreadcrumb nodes={data.breadcrumb} />}
       actions={
         <div className="flex items-center gap-2">
-          {(data.node.type === 'page' || data.node.type === 'record') &&
+          {hasServer &&
+            (data.node.type === 'page' || data.node.type === 'record') &&
             !data.node.publicationId &&
             hasNodeRole(data.role, 'editor') && (
               <ContentReviewDialog nodeId={id} rootId={rootId} />
             )}
-          {(data.node.type === 'page' || data.node.type === 'record') &&
+          {hasServer &&
+            (data.node.type === 'page' || data.node.type === 'record') &&
             !data.node.publicationId &&
             (hasNodeRole(data.role, 'editor') ||
               (data.node.type === 'record' &&

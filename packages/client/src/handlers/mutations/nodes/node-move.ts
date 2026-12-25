@@ -18,6 +18,8 @@ export class NodeMoveMutationHandler
     input: NodeMoveMutationInput
   ): Promise<NodeMoveMutationOutput> {
     const workspace = this.getWorkspace(input.userId);
+    const moved = workspace.nodes.moveHere(input);
+    if (moved) return moved;
     const client = workspace.account.client;
     const base = `v1/workspaces/${workspace.workspaceId}`;
     try {

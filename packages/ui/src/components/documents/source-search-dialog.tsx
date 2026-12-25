@@ -13,6 +13,7 @@ import {
 } from '@colanode/ui/components/ui/dialog';
 import { Input } from '@colanode/ui/components/ui/input';
 import { Link } from '@colanode/ui/components/ui/link';
+import { useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 const SourceSearchContents = () => {
   const { userId, workspaceId, accountId } = useWorkspace();
@@ -217,5 +218,6 @@ const SourceResultLink = ({
 
 export const SourceSearchDialog = () => {
   const { userId } = useWorkspace();
+  if (!useHasServer()) return null;
   return <SourceSearchContents key={userId} />;
 };
