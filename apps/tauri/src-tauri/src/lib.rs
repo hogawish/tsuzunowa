@@ -1,0 +1,203 @@
+mod archive;
+mod database;
+mod failure;
+mod files;
+mod places;
+
+use std::path::PathBuf;
+
+use serde_json::Value as Json;
+use tauri::ipc::{InvokeBody, Request, Response};
+use tauri::webview::PageLoadEvent;
+use tauri::{Manager, State};
+
+use database::{Answer, Databases, Param};
+use failure::{Failure, Outcome};
+use places::Places;
+
+#[tauri::command]
+fn data_folder(places: State<Places>) -> String {
+    places.root().to_string_lossy().into_owned()
+}
+
+#[tauri::command(async)]
+fn database_open(
+    places: State<Places>,
+    databases: State<Databases>,
+    path: String,
+    readonly: bool,
+) -> Outcome<u32> {
+    if path == ":memory:" {
+        return databases.open(None, false);
+    }
+    databases.open(Some(&places.inside(&path)?), readonly)
+}
+
+#[tauri::command(async)]
+fn database_query(
+    databases: State<Databases>,
+    id: u32,
+    sql: String,
+    params: Vec<Param>,
+) -> Outcome<Answer> {
+    databases.query(id, &sql, params)
+}
+
+#[tauri::command(async)]
+fn database_close(databases: State<Databases>, id: u32) {
+    databases.close(id);
+}
+
+#[tauri::command(async)]
+fn file_exists(places: State<Places>, path: String) -> Outcome<bool> {
+    Ok(places.inside(&path)?.exists())
+}
+
+#[tauri::command(async)]
+fn file_list(places: State<Places>, path: String) -> Outcome<Vec<String>> {
+    files::list(&places.inside(&path)?)
+}
+
+#[tauri::command(async)]
+fn file_make_folder(places: State<Places>, path: String) -> Outcome<()> {
+    Ok(std::fs::create_dir_all(places.inside(&path)?)?)
+}
+
+#[tauri::command(async)]
+fn file_delete(places: State<Places>, path: String) -> Outcome<()> {
+    files::delete(&places.inside(&path)?)
+}
+
+#[tauri::command(async)]
+fn file_copy(places: State<Places>, from: String, to: String) -> Outcome<()> {
+    // Saving an attachment goes to a place a person chose.
+    let to = places.inside(&to).or_else(|_| places.chosen(&to))?;
+    files::copy(&places.inside(&from)?, &to)
+}
+
+#[tauri::command(async)]
+fn file_rename(places: State<Places>, from: String, to: String) -> Outcome<()> {
+    Ok(std::fs::rename(places.inside(&from)?, places.inside(&to)?)?)
+}
+
+#[tauri::command(async)]
+fn file_read(places: State<Places>, path: String) -> Outcome<Response> {
+    Ok(Response::new(std::fs::read(places.inside(&path)?)?))
+}
+
+/// The bytes are the body of the request and the rest is in its headers, so
+/// that a large file does not have to be written out as text.
+#[tauri::command(async)]
+fn file_write(places: State<Places>, request: Request) -> Outcome<()> {
+    let header = |name: &str| {
+        let value = request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok());
+        value.ok_or_else(|| Failure::new("refused", format!("{name} is missing.")))
+    };
+    let InvokeBody::Raw(bytes) = request.body() else {
+        return Err(Failure::new("refused", "Expected bytes."));
+    };
+    let path = places.inside(&decode(header("x-path")?)?)?;
+    match header("x-mode")? {
+        "append" => files::write(&path, bytes, true),
+        "replace" => files::replace(&path, bytes),
+        _ => files::write(&path, bytes, false),
+    }
+}
+
+/// Paths are not always ASCII, which is all that a header can carry.
+fn decode(path: &str) -> Outcome<String> {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD
+        .decode(path)
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .ok_or_else(|| Failure::new("refused", "This is not a path."))
+}
+
+#[tauri::command(async)]
+fn library_export(
+    places: State<Places>,
+    database: String,
+    files: String,
+    library: Json,
+    target: String,
+) -> Outcome<Vec<String>> {
+    archive::write(
+        &places.inside(&database)?,
+        &places.inside(&files)?,
+        library,
+        &places.chosen(&target)?,
+    )
+}
+
+#[tauri::command(async)]
+fn library_restore(places: State<Places>, source: String, replace: bool) -> Outcome<Json> {
+    archive::restore(&places.chosen(&source)?, &places.libraries(), replace)
+}
+
+/// Lets a test choose files without a dialog. A release build has no such way.
+#[cfg(debug_assertions)]
+#[tauri::command]
+fn test_choose(places: State<Places>, path: String) {
+    places.choose(path.into());
+}
+
+#[cfg(debug_assertions)]
+#[tauri::command]
+fn test_done(report: String) {
+    println!("{report}");
+    std::process::exit(0);
+}
+
+/// Not in the folder Windows removes together with the app: the libraries in
+/// it are the only copy.
+fn find_data_folder(app: &tauri::App) -> tauri::Result<PathBuf> {
+    #[cfg(debug_assertions)]
+    if let Some(folder) = std::env::var_os("TSUZUNOWA_TEST_DATA") {
+        return Ok(folder.into());
+    }
+    Ok(app.path().config_dir()?.join("Tsuzunowa"))
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let places = Places::new(find_data_folder(app)?);
+            // Attachments are shown straight from the disk.
+            app.asset_protocol_scope()
+                .allow_directory(places.root(), true)?;
+            app.manage(places);
+            Ok(())
+        })
+        .manage(Databases::default())
+        .on_page_load(|webview, load| {
+            if load.event() == PageLoadEvent::Started {
+                webview.state::<Databases>().close_all();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            data_folder,
+            database_open,
+            database_query,
+            database_close,
+            file_exists,
+            file_list,
+            file_make_folder,
+            file_delete,
+            file_copy,
+            file_rename,
+            file_read,
+            file_write,
+            library_export,
+            library_restore,
+            #[cfg(debug_assertions)]
+            test_choose,
+            #[cfg(debug_assertions)]
+            test_done,
+        ])
+        .run(tauri::generate_context!())
+        .expect("the app could not start");
+}

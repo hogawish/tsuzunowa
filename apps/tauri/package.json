@@ -1,0 +1,16 @@
+{
+  "name": "@colanode/tauri",
+  "private": true,
+  "type": "module",
+  "version": "1.0.0",
+  "scripts": {
+    "build:test": "vite build --mode test",
+    "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml --locked"
+  },
+  "dependencies": {
+    "@colanode/client": "*"
+  },
+  "devDependencies": {
+    "vite": "^7.3.1"
+  }
+}
