@@ -169,8 +169,9 @@ export const TableViewFieldHeader = ({
   const divRef = useRef<HTMLDivElement>(null);
   const dragDropRef = dragRef(dropRef(divRef));
 
+  const canChange = database.canEdit && !database.isLocked;
   const canFilter = isFilterableField(viewField.field);
-  const canSort = isSortableField(viewField.field);
+  const canSort = canChange && isSortableField(viewField.field);
 
   return (
     <Fragment>
@@ -264,8 +265,8 @@ export const TableViewFieldHeader = ({
                 <span>Filter</span>
               </div>
             )}
-            <Separator />
-            {database.canEdit && (
+            {canChange && <Separator />}
+            {canChange && (
               <div
                 className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent rounded-sm"
                 onClick={hide}
@@ -274,7 +275,7 @@ export const TableViewFieldHeader = ({
                 <span>Hide in view</span>
               </div>
             )}
-            {database.canEdit && (
+            {canChange && (
               <div
                 className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent rounded-sm"
                 onClick={() => {

@@ -7,6 +7,7 @@ import {
   useState,
 } from 'react';
 
+import { DatabaseLockBadge } from '@colanode/ui/components/databases/database-lock-badge';
 import { ViewCreateButton } from '@colanode/ui/components/databases/view-create-button';
 import { ViewTab } from '@colanode/ui/components/databases/view-tab';
 import { ViewTabSortable } from '@colanode/ui/components/databases/view-tab-sortable';
@@ -59,6 +60,7 @@ export const ViewTabs = () => {
     // the row wider than the page, taking the settings and filter controls out
     // of reach, or it squeezes each tab until its name reads downwards.
     <>
+      <DatabaseLockBadge />
       <div
         ref={row}
         className="database-view-tabs flex min-w-0 grow basis-28 flex-row items-center gap-3 overflow-x-auto"
