@@ -346,6 +346,16 @@ export type Event =
       document?: { userId: string; documentId: string };
     }
   | { type: 'sync.blocked.cleared'; streamId: string }
+  /** A change was taken back and kept for the person to decide on. */
+  | { type: 'undone.changes.added'; userId: string }
+  /** Edits were taken out of a body. An open editor still holds them. */
+  | {
+      type: 'document.updates.undone';
+      userId: string;
+      documentId: string;
+      updateIds: string[];
+      mutationIds: string[];
+    }
   | UserCreatedEvent
   | UserUpdatedEvent
   | UserDeletedEvent

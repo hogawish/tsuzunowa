@@ -1,0 +1,524 @@
+import { createRequire } from 'node:module';
+import type { SQLInputValue } from 'node:sqlite';
+
+import { Kysely, Migrator, SqliteDialect } from 'kysely';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { workspaceDatabaseMigrations } from '@colanode/client/databases/workspace/migrations';
+import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace/schema';
+import { MutationsSyncJobHandler } from '@colanode/client/jobs/mutations-sync';
+import type { AppService } from '@colanode/client/services/app-service';
+import { DocumentService } from '@colanode/client/services/workspaces/document-service';
+import { MutationService } from '@colanode/client/services/workspaces/mutation-service';
+import { NodeReactionService } from '@colanode/client/services/workspaces/node-reaction-service';
+import { NodeService } from '@colanode/client/services/workspaces/node-service';
+import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
+import {
+  type DatabaseViewAttributes,
+  generateId,
+  getNodeModel,
+  IdType,
+  type Mutation,
+  MutationStatus,
+  type NodeAttributes,
+  type RichTextContent,
+  richTextContentSchema,
+  type SyncNodeUpdateData,
+} from '@colanode/core';
+import { encodeState, YDoc } from '@colanode/crdt';
+
+/** What the server holds, and how it answers, as its mutation route does. */
+const createServer = () => {
+  const nodes = new Set<string>();
+  const reactions = new Set<string>();
+  const received: Mutation[] = [];
+  let refuses: (mutation: Mutation) => MutationStatus | undefined = () =>
+    undefined;
+
+  const apply = (mutation: Mutation): MutationStatus => {
+    const refusal = refuses(mutation);
+    if (refusal) return refusal;
+    received.push(mutation);
+    if (mutation.type === 'node.create') {
+      if (nodes.has(mutation.data.nodeId)) return MutationStatus.OK;
+      nodes.add(mutation.data.nodeId);
+      return MutationStatus.CREATED;
+    }
+    if (mutation.type === 'node.delete') {
+      nodes.delete(mutation.data.nodeId);
+      return MutationStatus.OK;
+    }
+    const id =
+      mutation.type === 'document.update'
+        ? mutation.data.documentId
+        : mutation.data.nodeId;
+    if (!nodes.has(id)) return MutationStatus.NOT_FOUND;
+    if (mutation.type === 'node.reaction.create')
+      reactions.add(`${id} ${mutation.data.reaction}`);
+    if (mutation.type === 'node.reaction.delete')
+      reactions.delete(`${id} ${mutation.data.reaction}`);
+    return MutationStatus.OK;
+  };
+
+  return {
+    nodes,
+    reactions,
+    received,
+    refuse: (next: typeof refuses) => {
+      refuses = next;
+    },
+    sync: (mutations: Mutation[]) => ({
+      results: mutations.map((mutation) => ({
+        id: mutation.id,
+        status: apply(mutation),
+      })),
+    }),
+  };
+};
+
+const setup = async () => {
+  const { DatabaseSync } = createRequire(import.meta.url)(
+    'node:sqlite'
+  ) as typeof import('node:sqlite');
+  const sqlite = new DatabaseSync(':memory:');
+  const database = new Kysely<WorkspaceDatabaseSchema>({
+    dialect: new SqliteDialect({
+      database: {
+        prepare(sql) {
+          const statement = sqlite.prepare(sql);
+          return {
+            reader: statement.columns().length > 0,
+            run: (args) => statement.run(...(args as SQLInputValue[])),
+            all: (args) => statement.all(...(args as SQLInputValue[])),
+            iterate: (args) => statement.iterate(...(args as SQLInputValue[])),
+          };
+        },
+        close: () => sqlite.close(),
+      },
+    }),
+  });
+  const migration = await new Migrator({
+    db: database,
+    provider: { getMigrations: async () => workspaceDatabaseMigrations },
+  }).migrateToLatest();
+  expect(migration.error).toBeUndefined();
+
+  const server = createServer();
+  // Stands between the device and the server, for a test to get in the way.
+  let connection = async (mutations: Mutation[]) => server.sync(mutations);
+  const post = vi.fn(
+    (_: string, { json }: { json: { mutations: Mutation[] } }) => ({
+      json: async () => {
+        // Changes that are sent without end would never let a test finish.
+        if (post.mock.calls.length > 60) throw new Error('offline');
+        return connection(json.mutations);
+      },
+    })
+  );
+  const serverInfo = { isAvailable: true };
+  const workspace = {
+    database,
+    workspaceId: 'workspace',
+    userId: 'member',
+    accountId: 'account',
+    role: 'owner',
+    chatEnabled: true,
+    syncOpenDocuments: false,
+    fetchesNodeStates: false,
+    canReadCachedNode: async () => true,
+    account: {
+      id: 'account',
+      token: 'token',
+      server: serverInfo,
+      client: { post },
+      app: { jobs: { addJob: vi.fn() } },
+    },
+    collaborations: { getGroupRoles: () => ({}) },
+    nodeCounters: { checkCountersForCreatedNode: async () => {} },
+  } as unknown as WorkspaceService;
+  const nodes = new NodeService(workspace);
+  const documents = new DocumentService(workspace);
+  const reactions = new NodeReactionService(workspace);
+  const restart = () =>
+    Object.assign(workspace, { mutations: new MutationService(workspace) });
+  Object.assign(workspace, { nodes, documents, nodeReactions: reactions });
+  restart();
+
+  const job = new MutationsSyncJobHandler({
+    getWorkspace: () => workspace,
+    getAccount: () => workspace.account,
+  } as unknown as AppService);
+
+  const spaceId = generateId(IdType.Space);
+  let revision = 0;
+  /** Something that was here before the test, on the server and the device. */
+  const existing = async (type: IdType, attributes: NodeAttributes) => {
+    const id = type === IdType.Space ? spaceId : generateId(type);
+    server.nodes.add(id);
+    await nodes.syncServerNodeUpdate({
+      id: generateId(IdType.Update),
+      nodeId: id,
+      rootId: spaceId,
+      workspaceId: 'workspace',
+      createdBy: 'member',
+      createdAt: '2026-12-01T00:00:00.000Z',
+      revision: `${++revision}`,
+      data: encodeState(
+        new YDoc().update(
+          getNodeModel(attributes.type).attributesSchema,
+          attributes
+        )!
+      ),
+      mergedUpdates: null,
+    } as SyncNodeUpdateData);
+    return id;
+  };
+  await existing(IdType.Space, {
+    type: 'space',
+    name: 'Space',
+    collaborators: { member: 'admin' },
+    visibility: 'private',
+  } as NodeAttributes);
+  const pageAttributes: NodeAttributes = {
+    type: 'page',
+    name: 'Before',
+    parentId: spaceId,
+  };
+
+  return {
+    database,
+    server,
+    serverInfo,
+    nodes,
+    reactions,
+    post,
+    existing,
+    restart,
+    spaceId,
+    connect: (next: typeof connection) => {
+      connection = next;
+    },
+    sync: () => workspace.mutations.sync(),
+    runJob: () => job.handleJob({ type: 'mutations.sync', userId: 'member' }),
+    page: () => existing(IdType.Page, pageAttributes),
+    message: async () => {
+      const channel = await existing(IdType.Channel, {
+        type: 'channel',
+        name: 'Channel',
+        parentId: spaceId,
+      });
+      return existing(IdType.Message, {
+        type: 'message',
+        subtype: 'standard',
+        parentId: channel,
+      });
+    },
+    newPage: async () => {
+      const id = generateId(IdType.Page);
+      await nodes.insertNode(id, pageAttributes);
+      // Its attributes can only be edited with a state to edit.
+      await database
+        .insertInto('node_states')
+        .values({ id, revision: '0', state: new YDoc().getState() })
+        .execute();
+      return id;
+    },
+    rename: async (id: string, name: string) =>
+      expect(
+        await nodes.updateNode(id, (attributes) => ({ ...attributes, name }))
+      ).toBe('success'),
+    write: async (id: string, text: string) => {
+      const content = {
+        type: 'rich_text',
+        blocks: {
+          one: {
+            id: 'one',
+            type: 'paragraph',
+            parentId: id,
+            index: 'a0',
+            content: [{ type: 'text', text }],
+          },
+        },
+      } as RichTextContent;
+      await documents.updateDocument(
+        id,
+        new YDoc().update(richTextContentSchema, content)!
+      );
+    },
+    types: () => server.received.map(({ type }) => type),
+    queued: async () =>
+      (
+        await database
+          .selectFrom('mutations')
+          .select('type')
+          .orderBy('id')
+          .execute()
+      ).map(({ type }) => type),
+  };
+};
+
+let device: Awaited<ReturnType<typeof setup>>;
+beforeEach(async () => {
+  device = await setup();
+});
+afterEach(async () => {
+  await device.database.destroy();
+});
+
+describe('something the server has, deleted before its edits were sent', () => {
+  it('is deleted there after one edit', async () => {
+    const id = await device.page();
+    await device.rename(id, 'After');
+    await device.nodes.deleteNode(id);
+
+    expect(await device.sync()).toBe(true);
+    expect(device.server.nodes).not.toContain(id);
+    // The edit is of no use to anyone any more.
+    expect(device.types()).toEqual(['node.delete']);
+    expect(await device.queued()).toEqual([]);
+  });
+
+  it('is deleted there after several edits, its body included', async () => {
+    const id = await device.page();
+    const other = await device.page();
+    await device.rename(id, 'One');
+    await device.write(id, 'Written');
+    await device.rename(other, 'Kept');
+    await device.rename(id, 'Two');
+    await device.nodes.deleteNode(id);
+
+    expect(await device.sync()).toBe(true);
+    expect(device.server.nodes).not.toContain(id);
+    expect(device.server.nodes).toContain(other);
+    expect(device.types()).toEqual(['node.update', 'node.delete']);
+    expect(await device.queued()).toEqual([]);
+  });
+
+  it('is deleted there after an edit of its body alone', async () => {
+    const id = await device.page();
+    await device.write(id, 'Written');
+    await device.nodes.deleteNode(id);
+
+    expect(await device.sync()).toBe(true);
+    expect(device.server.nodes).not.toContain(id);
+    expect(await device.queued()).toEqual([]);
+  });
+
+  it('is deleted there when it is a row or a view', async () => {
+    const database = await device.existing(IdType.Database, {
+      type: 'database',
+      name: 'Tasks',
+      parentId: device.spaceId,
+      fields: {},
+    } as NodeAttributes);
+    const row = await device.existing(IdType.Record, {
+      type: 'record',
+      name: 'Row',
+      parentId: database,
+      databaseId: database,
+      fields: {},
+    } as NodeAttributes);
+    const view = await device.existing(IdType.DatabaseView, {
+      type: 'database_view',
+      name: 'View',
+      parentId: database,
+      layout: 'table',
+      index: 'a0',
+    } as DatabaseViewAttributes);
+    for (const id of [row, view]) {
+      await device.rename(id, 'After');
+      await device.nodes.deleteNode(id);
+    }
+
+    expect(await device.sync()).toBe(true);
+    expect(device.server.nodes).toContain(database);
+    expect(device.server.nodes).not.toContain(row);
+    expect(device.server.nodes).not.toContain(view);
+  });
+
+  it('is deleted there once the connection is back', async () => {
+    const id = await device.page();
+    device.serverInfo.isAvailable = false;
+    await device.rename(id, 'After');
+    expect(await device.sync()).toBe(false);
+    await device.nodes.deleteNode(id);
+    expect(await device.sync()).toBe(false);
+    device.restart();
+    expect(await device.sync()).toBe(false);
+    expect(device.server.nodes).toContain(id);
+
+    device.serverInfo.isAvailable = true;
+    expect(await device.sync()).toBe(true);
+    expect(device.server.nodes).not.toContain(id);
+    expect(await device.queued()).toEqual([]);
+  });
+
+  it('is deleted there without another edit when the request failed', async () => {
+    const id = await device.page();
+    await device.rename(id, 'After');
+    await device.nodes.deleteNode(id);
+    device.connect(async () => {
+      throw new Error('connection lost');
+    });
+    // The job runs again by itself, whatever happens on this device.
+    expect(await device.runJob()).toMatchObject({ type: 'retry' });
+
+    device.connect(async (mutations) => device.server.sync(mutations));
+    expect(await device.runJob()).toEqual({ type: 'success' });
+    expect(device.server.nodes).not.toContain(id);
+  });
+
+  it.each([true, false])(
+    'is deleted there when that happens while an edit is on its way (answered: %s)',
+    async (isAnswered) => {
+      const id = await device.page();
+      await device.rename(id, 'After');
+      device.connect(async (mutations) => {
+        const answer = device.server.sync(mutations);
+        device.connect(async (next) => device.server.sync(next));
+        await device.nodes.deleteNode(id);
+        if (!isAnswered) throw new Error('connection lost');
+        return answer;
+      });
+
+      expect(await device.sync()).toBe(isAnswered);
+      expect(await device.sync()).toBe(true);
+      expect(device.server.nodes).not.toContain(id);
+      expect(await device.queued()).toEqual([]);
+    }
+  );
+
+  it('keeps the edits until the server has taken the deletion', async () => {
+    const id = await device.page();
+    await device.rename(id, 'After');
+    await device.nodes.deleteNode(id);
+    device.connect(async () => {
+      throw new Error('connection lost');
+    });
+
+    expect(await device.sync()).toBe(false);
+    expect(await device.queued()).toEqual(['node.update', 'node.delete']);
+  });
+});
+
+describe('something the server may not have, deleted before it was sent', () => {
+  it('leaves nothing there', async () => {
+    const id = await device.newPage();
+    await device.rename(id, 'After');
+    await device.write(id, 'Written');
+    await device.nodes.deleteNode(id);
+
+    expect(await device.sync()).toBe(true);
+    expect(device.post).not.toHaveBeenCalled();
+    expect(device.server.nodes).not.toContain(id);
+    expect(await device.queued()).toEqual([]);
+  });
+
+  it('leaves nothing there when the app was restarted in between', async () => {
+    const id = await device.newPage();
+    await device.write(id, 'Written');
+    await device.nodes.deleteNode(id);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    device.restart();
+
+    expect(await device.sync()).toBe(true);
+    expect(device.server.nodes).not.toContain(id);
+    expect(await device.queued()).toEqual([]);
+  });
+
+  it.each([false, true])(
+    'is deleted there when the answer to its creation was lost (restarted: %s)',
+    async (isRestarted) => {
+      const id = await device.newPage();
+      device.connect(async (mutations) => {
+        device.server.sync(mutations);
+        throw new Error('connection lost');
+      });
+      expect(await device.sync()).toBe(false);
+      expect(device.server.nodes).toContain(id);
+      await device.rename(id, 'After');
+      await device.nodes.deleteNode(id);
+      if (isRestarted) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        device.restart();
+      }
+
+      device.connect(async (mutations) => device.server.sync(mutations));
+      expect(await device.sync()).toBe(true);
+      expect(device.server.nodes).not.toContain(id);
+      expect(await device.queued()).toEqual([]);
+    }
+  );
+
+  it('does not come into being there after its deletion', async () => {
+    const id = await device.newPage();
+    device.server.refuse(({ type }) =>
+      type === 'node.create' ? MutationStatus.INTERNAL_SERVER_ERROR : undefined
+    );
+    device.connect(async (mutations) => {
+      const answer = device.server.sync(mutations);
+      device.connect(async (next) => device.server.sync(next));
+      await device.nodes.deleteNode(id);
+      return answer;
+    });
+    await device.sync();
+    device.server.refuse(() => undefined);
+    await device.sync();
+
+    expect(device.server.nodes).not.toContain(id);
+    expect(await device.queued()).toEqual([]);
+  });
+});
+
+describe('a reaction taken back before it was sent', () => {
+  it('is gone from the server when it had been there', async () => {
+    const id = await device.message();
+    await device.reactions.createNodeReaction(id, 'like');
+    await device.sync();
+    expect(device.server.reactions.size).toBe(1);
+
+    await device.reactions.deleteNodeReaction(id, 'like');
+    await device.reactions.createNodeReaction(id, 'like');
+    await device.reactions.deleteNodeReaction(id, 'like');
+    expect(await device.sync()).toBe(true);
+    expect(device.server.reactions.size).toBe(0);
+    expect(await device.queued()).toEqual([]);
+  });
+
+  it('is gone from the server when the answer to it was lost', async () => {
+    const id = await device.message();
+    await device.reactions.createNodeReaction(id, 'like');
+    device.connect(async (mutations) => {
+      device.server.sync(mutations);
+      device.connect(async (next) => device.server.sync(next));
+      throw new Error('connection lost');
+    });
+    await device.sync();
+    expect(device.server.reactions.size).toBe(1);
+
+    await device.reactions.deleteNodeReaction(id, 'like');
+    expect(await device.sync()).toBe(true);
+    expect(device.server.reactions.size).toBe(0);
+  });
+
+  it('is not sent at all when it never left the device', async () => {
+    const id = await device.message();
+    for (let count = 0; count < 2; count++) {
+      await device.reactions.createNodeReaction(id, 'like');
+      await device.reactions.deleteNodeReaction(id, 'like');
+    }
+    expect(await device.sync()).toBe(true);
+    expect(device.post).not.toHaveBeenCalled();
+    expect(await device.queued()).toEqual([]);
+  });
+
+  it('stays when it was put back', async () => {
+    const id = await device.message();
+    await device.reactions.createNodeReaction(id, 'like');
+    await device.sync();
+    await device.reactions.deleteNodeReaction(id, 'like');
+    await device.reactions.createNodeReaction(id, 'like');
+    expect(await device.sync()).toBe(true);
+    expect(device.server.reactions.size).toBe(1);
+  });
+});

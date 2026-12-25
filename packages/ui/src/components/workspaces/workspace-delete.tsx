@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { toast } from 'sonner';
 
 import {
@@ -11,15 +11,23 @@ import {
   AlertDialogTitle,
 } from '@colanode/ui/components/ui/alert-dialog';
 import { Button } from '@colanode/ui/components/ui/button';
+import { Input } from '@colanode/ui/components/ui/input';
 import { Spinner } from '@colanode/ui/components/ui/spinner';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
 
-export const WorkspaceDelete = () => {
+interface WorkspaceDeleteProps {
+  name: string;
+}
+
+export const WorkspaceDelete = ({ name }: WorkspaceDeleteProps) => {
   const workspace = useWorkspace();
   const { mutate, isPending } = useMutation();
 
+  const inputId = useId();
   const [showDeleteModal, setShowDeleteModal] = useState(false);
+  const [typedName, setTypedName] = useState('');
+  const isConfirmed = typedName.trim() === name.trim();
 
   return (
     <>
@@ -35,6 +43,7 @@ export const WorkspaceDelete = () => {
           <Button
             variant="destructive"
             onClick={() => {
+              setTypedName('');
               setShowDeleteModal(true);
             }}
             className="w-20"
@@ -54,11 +63,27 @@ export const WorkspaceDelete = () => {
               accessible by you or other users that are part of it.
             </AlertDialogDescription>
           </AlertDialogHeader>
+          <div className="space-y-2">
+            <label htmlFor={inputId} className="block text-sm">
+              Type{' '}
+              <strong className="font-semibold whitespace-pre-wrap [overflow-wrap:anywhere]">
+                {name.trim()}
+              </strong>{' '}
+              to confirm.
+            </label>
+            <Input
+              id={inputId}
+              value={typedName}
+              onChange={(event) => setTypedName(event.target.value)}
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </div>
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <Button
               variant="destructive"
-              disabled={isPending}
+              disabled={isPending || !isConfirmed}
               onClick={() => {
                 mutate({
                   input: {

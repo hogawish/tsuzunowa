@@ -5,6 +5,7 @@ import {
   type FileSubtype,
   getBlockIndent,
   getToggleHeadingLevel,
+  resolveColumnWidths,
 } from '@colanode/core';
 
 import { readImportedImageLayout } from './image-layout';
@@ -784,6 +785,31 @@ const withBackground = (block: JSONContent, color: string): JSONContent => {
   }
 };
 /** Notion's exports write a Callout as an aside, older ones as a figure. */
+// Notion writes percentages, rounded so that equal columns can differ a little.
+const EQUAL_WIDTHS_TOLERANCE = 0.01;
+
+/** The widths an export gives its columns, or null for equal ones. */
+const readColumnWidths = (columns: Element[]) => {
+  const written = columns.map(
+    (column) => (column as HTMLElement).style?.width ?? ''
+  );
+  if (new Set(written).size === 1) return null;
+  const sizes = written.map((width) => width.match(/^([\d.]+)(%|px)$/));
+  const unit = sizes.find((size) => size)?.[2];
+  if (written.some((width, index) => width && sizes[index]?.[2] !== unit))
+    return 'unknown';
+  const given = sizes.map((size) => (size ? Number(size[1]) : null));
+  // Columns without a width share what the others leave of the row.
+  const missing = given.filter((size) => size === null).length;
+  const rest =
+    (100 - given.reduce<number>((sum, size) => sum + (size ?? 0), 0)) / missing;
+  if (missing > 0 && (unit !== '%' || rest <= 0)) return 'unknown';
+  const widths = resolveColumnWidths(given.map((size) => size ?? rest));
+  return widths?.some((width) => Math.abs(width - 1) > EQUAL_WIDTHS_TOLERANCE)
+    ? widths
+    : null;
+};
+
 const notionCallout = 'figure.callout,aside.callout';
 const containerSource = notionCallout + ',blockquote[data-type="container"]';
 
@@ -1369,20 +1395,21 @@ export function readNotionBlocks({
             (child) => child.nodeType !== 3 || !child.textContent?.trim()
           )
         ) {
-          const widths = columns
-            .map((column) => (column as HTMLElement).style?.width)
-            .filter(Boolean);
-          if (new Set(widths).size > 1)
+          const widths = readColumnWidths(columns);
+          if (widths === 'unknown')
             warnings.add(
               'Custom column widths were converted to equal widths.'
             );
           return [
             {
               type: 'columnList',
-              content: columns.map((column) => {
+              content: columns.map((column, position) => {
                 const content = blocks(column.childNodes, base, depth + 2);
                 return {
                   type: 'column',
+                  ...(Array.isArray(widths) && {
+                    attrs: { width: widths[position] },
+                  }),
                   content: content.length ? content : [{ type: 'paragraph' }],
                 };
               }),

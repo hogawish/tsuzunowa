@@ -10,6 +10,7 @@ export * from './servers';
 export * from './types';
 export * from './utils';
 export * from './features';
+export * from './file-url';
 export * from './record-activity';
 export * from './view-record-order';
 

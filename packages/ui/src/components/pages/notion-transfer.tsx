@@ -1,5 +1,6 @@
 import { useState } from 'react';
 
+import { isValidUrl } from '@colanode/core';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Input } from '@colanode/ui/components/ui/input';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -101,7 +102,7 @@ export const NotionTransfer = ({
             {result.complete ? 'Transfer complete' : 'Transfer stopped'} ·{' '}
             {result.pages} pages / databases created
           </p>
-          {result.url && (
+          {result.url && isValidUrl(result.url) && (
             <a
               className="underline"
               href={result.url}

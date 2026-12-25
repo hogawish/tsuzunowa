@@ -1,12 +1,16 @@
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+
 import { sql } from 'kysely';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { ApiErrorCode, FileStatus } from '@colanode/core';
+import { ApiErrorCode, FileStatus, generateId, IdType } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
 import { config } from '@colanode/server/lib/config';
 import { workspaceConfigSchema } from '@colanode/server/lib/config/workspace';
 import { updateNode } from '@colanode/server/lib/nodes';
+
 import { buildTestApp } from '../helpers/app';
 import {
   buildAuthHeader,
@@ -122,6 +126,183 @@ describe('file uploads', () => {
     expect(node).not.toBeNull();
     const attributes = node?.attributes as { status?: number } | null;
     expect(attributes?.status).toBe(FileStatus.Ready);
+  });
+});
+
+describe('file storage paths', () => {
+  const setup = async () => {
+    const account = await createAccount();
+    const workspace = await createWorkspace({ createdBy: account.id });
+    const user = await createUser({
+      workspaceId: workspace.id,
+      account,
+      role: 'owner',
+    });
+    const { token } = await createDevice({ accountId: account.id });
+    const rootId = await createSpaceNode({
+      workspaceId: workspace.id,
+      userId: user.id,
+    });
+    const createFile = async (
+      size: number,
+      parts: { version?: string; extension?: string }
+    ) => {
+      const fileId = await createFileNode({
+        workspaceId: workspace.id,
+        userId: user.id,
+        parentId: rootId,
+        rootId,
+        size,
+        extension: parts.extension,
+      });
+      const { version } = parts;
+      if (version !== undefined)
+        await updateNode({
+          nodeId: fileId,
+          userId: user.id,
+          workspaceId: workspace.id,
+          updater: (attributes) =>
+            attributes.type === 'file' ? { ...attributes, version } : null,
+        });
+      return fileId;
+    };
+    const url = (fileId: string) =>
+      `/client/v1/workspaces/${workspace.id}/files/${fileId}`;
+    const start = (fileId: string, size: number) =>
+      app.inject({
+        method: 'POST',
+        url: `${url(fileId)}/tus`,
+        headers: {
+          ...buildAuthHeader(token),
+          'Tus-Resumable': '1.0.0',
+          'Upload-Length': String(size),
+        },
+      });
+    return {
+      createFile,
+      start,
+      token,
+      url,
+      userId: user.id,
+      workspaceId: workspace.id,
+    };
+  };
+
+  it.each([
+    { extension: '/name.txt' },
+    { extension: '/../name.txt' },
+    { extension: '\\name.txt' },
+    { extension: '.t\u0001xt' },
+    { version: '1/../2' },
+    { version: '1\\2' },
+  ])('refuses an upload whose attributes are not a name: %j', async (parts) => {
+    const { createFile, start, token, url } = await setup();
+    const fileId = await createFile(5, parts);
+
+    const created = await start(fileId, 5);
+    expect(created.statusCode).toBe(400);
+    expect(created.json()).toMatchObject({
+      code: ApiErrorCode.ValidationError,
+    });
+
+    const continued = await app.inject({
+      method: 'PATCH',
+      url: `${url(fileId)}/tus`,
+      headers: {
+        ...buildAuthHeader(token),
+        'Tus-Resumable': '1.0.0',
+        'Upload-Offset': '0',
+        'Content-Type': 'application/offset+octet-stream',
+      },
+      payload: Buffer.from('hello'),
+    });
+    expect(continued.statusCode).toBe(400);
+
+    const upload = await database
+      .selectFrom('uploads')
+      .select('file_id')
+      .where('file_id', '=', fileId)
+      .executeTakeFirst();
+    expect(upload).toBeUndefined();
+  });
+
+  it.each(['.txt', '', '.TXT', '.資料', '.tar.gz', '..', '.版 2', '.a:b'])(
+    'stores and returns a file with the extension %j',
+    async (extension) => {
+      const { createFile, start, token, url, workspaceId } = await setup();
+      const payload = Buffer.from(`content of ${extension}`);
+      const fileId = await createFile(payload.length, { extension });
+
+      expect((await start(fileId, payload.length)).statusCode).toBe(201);
+      const patched = await app.inject({
+        method: 'PATCH',
+        url: `${url(fileId)}/tus`,
+        headers: {
+          ...buildAuthHeader(token),
+          'Tus-Resumable': '1.0.0',
+          'Upload-Offset': '0',
+          'Content-Type': 'application/offset+octet-stream',
+        },
+        payload,
+      });
+      expect([200, 204]).toContain(patched.statusCode);
+
+      const upload = await database
+        .selectFrom('uploads')
+        .select('path')
+        .where('file_id', '=', fileId)
+        .executeTakeFirstOrThrow();
+      expect(upload.path).toBe(`files/${workspaceId}/${fileId}_1${extension}`);
+
+      const downloaded = await app.inject({
+        method: 'GET',
+        url: url(fileId),
+        headers: buildAuthHeader(token),
+      });
+      expect(downloaded.statusCode).toBe(200);
+      expect(downloaded.rawPayload).toEqual(payload);
+    }
+  );
+
+  it('only reads stored files from the storage directory', async () => {
+    const { createFile, token, url, userId, workspaceId } = await setup();
+    const fileId = await createFile(5, {});
+    const { provider } = config.storage;
+    if (provider.type !== 'file') throw new Error('Expected file storage.');
+    await mkdir(join(provider.directory, 'files'), { recursive: true });
+    await writeFile(join(provider.directory, 'files', fileId), 'hello');
+    await updateNode({
+      nodeId: fileId,
+      userId,
+      workspaceId,
+      updater: (attributes) =>
+        attributes.type === 'file'
+          ? { ...attributes, status: FileStatus.Ready }
+          : null,
+    });
+    await database
+      .insertInto('uploads')
+      .values({
+        file_id: fileId,
+        upload_id: generateId(IdType.Upload),
+        workspace_id: workspaceId,
+        root_id: fileId,
+        mime_type: 'text/plain',
+        size: 5,
+        path: `files/${workspaceId}/../${fileId}`,
+        version_id: '1',
+        created_at: new Date(),
+        created_by: fileId,
+        uploaded_at: new Date(),
+      })
+      .execute();
+
+    const response = await app.inject({
+      method: 'GET',
+      url: url(fileId),
+      headers: buildAuthHeader(token),
+    });
+    expect(response.statusCode).toBe(404);
   });
 });
 

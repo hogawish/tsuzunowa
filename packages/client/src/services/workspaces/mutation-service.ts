@@ -18,6 +18,8 @@ const BATCH_SIZE = 50;
 // The server refuses a request over 10 MiB. A refused batch is sent again as
 // it is, so one that is too large would hold up everything queued behind it.
 const BATCH_BYTES = 8 * 1024 * 1024;
+// A change that the server refused this often is not sent again.
+const REFUSALS_LIMIT = 10;
 
 type MutationBatchResult = 'more' | 'complete' | 'retry';
 
@@ -25,6 +27,9 @@ const debug = createDebugger('desktop:service:mutation');
 
 export class MutationService {
   private readonly workspace: WorkspaceService;
+  private readonly startedAt = new Date().toISOString();
+  // What was sent and is still queued, and whether the server may have it.
+  private readonly sentMutations = new Map<string, boolean>();
 
   constructor(workspaceService: WorkspaceService) {
     this.workspace = workspaceService;
@@ -80,6 +85,9 @@ export class MutationService {
     const pendingMutations = await this.workspace.database
       .selectFrom('mutations')
       .selectAll()
+      // Without this the refused ones would be sent for as long as the server
+      // answers, and never be taken back.
+      .where('retries', '<', REFUSALS_LIMIT)
       .orderBy('id', 'asc')
       .limit(READ_SIZE)
       .execute();
@@ -89,7 +97,7 @@ export class MutationService {
     }
 
     const allMutations: Mutation[] = pendingMutations.map(mapMutation);
-    const { validMutations, deletedMutationIds } =
+    const { validMutations, deletedMutationIds, superseded } =
       this.consolidateMutations(allMutations);
 
     if (deletedMutationIds.size > 0) {
@@ -104,6 +112,7 @@ export class MutationService {
     );
 
     let currentBatch = 1;
+    let hasServerErrors = false;
 
     try {
       while (validMutations.length > 0) {
@@ -124,6 +133,7 @@ export class MutationService {
         const body: SyncMutationsInput = {
           mutations: batch,
         };
+        for (const { id } of batch) this.sentMutations.set(id, true);
 
         const response = await this.workspace.account.client
           .post(`v1/workspaces/${this.workspace.workspaceId}/mutations`, {
@@ -139,9 +149,14 @@ export class MutationService {
         const syncedMutationIds: string[] = [];
         const unsyncedMutationIds: string[] = [];
         const failedIds = new Set<string>();
-        let retryDocumentUpdates = false;
 
         for (const result of response.results) {
+          // An error of the server's can come after it stored the change.
+          this.sentMutations.set(
+            result.id,
+            result.status < MutationStatus.BAD_REQUEST ||
+              result.status === MutationStatus.INTERNAL_SERVER_ERROR
+          );
           if (
             result.status === MutationStatus.OK ||
             result.status === MutationStatus.CREATED
@@ -150,18 +165,20 @@ export class MutationService {
             continue;
           }
           failedIds.add(result.id);
-          if (
-            this.workspace.syncOpenDocuments &&
-            result.status === MutationStatus.INTERNAL_SERVER_ERROR &&
-            batch.some(
-              (mutation) =>
-                mutation.id === result.id && mutation.type === 'document.update'
-            )
-          ) {
-            retryDocumentUpdates = true;
+          // The server could not take it now, which says nothing about whether
+          // it would. It waits here, however long that lasts.
+          if (result.status === MutationStatus.INTERNAL_SERVER_ERROR) {
+            hasServerErrors = true;
           } else {
             unsyncedMutationIds.push(result.id);
           }
+        }
+
+        const supersededIds = syncedMutationIds.flatMap(
+          (id) => superseded.get(id) ?? []
+        );
+        if (supersededIds.length > 0) {
+          await this.deleteMutations(supersededIds, 'consolidated');
         }
 
         if (syncedMutationIds.length > 0) {
@@ -176,7 +193,6 @@ export class MutationService {
         if (unsyncedMutationIds.length > 0) {
           await this.markMutationsAsFailed(unsyncedMutationIds);
         }
-        if (retryDocumentUpdates) return 'retry';
       }
     } catch (error) {
       debug(
@@ -186,7 +202,7 @@ export class MutationService {
       return 'retry';
     }
 
-    return 'more';
+    return hasServerErrors ? 'retry' : 'more';
   }
 
   private reportDocumentFailures(mutations: Mutation[]): void {
@@ -208,7 +224,8 @@ export class MutationService {
     const invalidMutations = await this.workspace.database
       .selectFrom('mutations')
       .selectAll()
-      .where('retries', '>=', 10)
+      .where('retries', '>=', REFUSALS_LIMIT)
+      .orderBy('id', 'asc')
       .execute();
 
     if (invalidMutations.length === 0) {
@@ -219,30 +236,46 @@ export class MutationService {
       `Reverting ${invalidMutations.length} invalid mutations for user ${this.workspace.userId}`
     );
 
+    const revertedIds: string[] = [];
     for (const mutationRow of invalidMutations) {
       const mutation = mapMutation(mutationRow);
-
-      if (mutation.type === 'node.create') {
-        await this.workspace.nodes.revertNodeCreate(mutation.data);
-      } else if (mutation.type === 'node.update') {
-        await this.workspace.nodes.revertNodeUpdate(mutation.data);
-      } else if (mutation.type === 'node.delete') {
-        await this.workspace.nodes.revertNodeDelete(mutation.data);
-      } else if (mutation.type === 'node.reaction.create') {
-        await this.workspace.nodeReactions.revertNodeReactionCreate(
-          mutation.data
-        );
-      } else if (mutation.type === 'node.reaction.delete') {
-        await this.workspace.nodeReactions.revertNodeReactionDelete(
-          mutation.data
-        );
-      } else if (mutation.type === 'document.update') {
-        await this.workspace.documents.revertDocumentUpdate(mutation.data);
+      try {
+        await this.revertMutation(mutation);
+        revertedIds.push(mutation.id);
+      } catch (error) {
+        // It stays queued, and is taken back by a later sync. The others do
+        // not have to wait for it.
+        debug(`Could not revert mutation ${mutation.id}: ${error}`);
       }
     }
 
-    const mutationIds = invalidMutations.map((m) => m.id);
-    await this.deleteMutations(mutationIds, 'invalid');
+    if (revertedIds.length > 0) {
+      await this.deleteMutations(revertedIds, 'invalid');
+      eventBus.publish({
+        type: 'undone.changes.added',
+        userId: this.workspace.userId,
+      });
+    }
+  }
+
+  private async revertMutation(mutation: Mutation): Promise<void> {
+    if (mutation.type === 'node.create') {
+      await this.workspace.nodes.revertNodeCreate(mutation.data);
+    } else if (mutation.type === 'node.update') {
+      await this.workspace.nodes.revertNodeUpdate(mutation.data);
+    } else if (mutation.type === 'node.delete') {
+      await this.workspace.nodes.revertNodeDelete(mutation.data);
+    } else if (mutation.type === 'node.reaction.create') {
+      await this.workspace.nodeReactions.revertNodeReactionCreate(
+        mutation.data
+      );
+    } else if (mutation.type === 'node.reaction.delete') {
+      await this.workspace.nodeReactions.revertNodeReactionDelete(
+        mutation.data
+      );
+    } else if (mutation.type === 'document.update') {
+      await this.workspace.documents.revertDocumentUpdate(mutation.data);
+    }
   }
 
   private async deleteMutations(
@@ -252,6 +285,8 @@ export class MutationService {
     debug(
       `Deleting ${mutationIds.length} local mutations for user ${this.workspace.userId}. Reason: ${reason}`
     );
+
+    for (const id of mutationIds) this.sentMutations.delete(id);
 
     const deleted = await this.workspace.database
       .deleteFrom('mutations')
@@ -295,6 +330,9 @@ export class MutationService {
   private consolidateMutations(mutations: Mutation[]) {
     const validMutations: Mutation[] = [];
     const deletedMutationIds: Set<string> = new Set();
+    const supersededMutationIds: Set<string> = new Set();
+    // For each deletion of a node, everything queued for that node before it.
+    const superseded: Map<string, string[]> = new Map();
 
     for (let i = mutations.length - 1; i >= 0; i--) {
       const mutation = mutations[i];
@@ -306,78 +344,54 @@ export class MutationService {
         continue;
       }
 
-      if (mutation.type === 'node.delete') {
-        for (let j = i - 1; j >= 0; j--) {
-          const previousMutation = mutations[j];
-          if (!previousMutation) {
-            continue;
-          }
+      if (supersededMutationIds.has(mutation.id)) {
+        continue;
+      }
 
-          if (
-            previousMutation.type === 'node.create' &&
-            previousMutation.data.nodeId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(mutation.id);
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'node.update' &&
-            previousMutation.data.nodeId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(mutation.id);
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'node.delete' &&
-            previousMutation.data.nodeId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'document.update' &&
-            previousMutation.data.documentId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'node.interaction.seen' &&
-            previousMutation.data.nodeId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'node.interaction.opened' &&
-            previousMutation.data.nodeId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'node.reaction.create' &&
-            previousMutation.data.nodeId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'node.reaction.delete' &&
-            previousMutation.data.nodeId === mutation.data.nodeId
-          ) {
-            deletedMutationIds.add(previousMutation.id);
-          }
+      if (mutation.type === 'node.delete') {
+        const { nodeId } = mutation.data;
+        const earlier = mutations
+          .slice(0, i)
+          .filter(({ data }) =>
+            'documentId' in data
+              ? data.documentId === nodeId
+              : data.nodeId === nodeId
+          );
+        const create = earlier.find(({ type }) => type === 'node.create');
+
+        if (create && !this.mayBeOnServer(create)) {
+          deletedMutationIds.add(mutation.id);
+          for (const { id } of earlier) deletedMutationIds.add(id);
+        } else {
+          // They are not sent, but stay queued until the server has taken the
+          // deletion: if it refuses, the node comes back with its edits.
+          for (const { id } of earlier) supersededMutationIds.add(id);
+          superseded.set(
+            mutation.id,
+            earlier.map(({ id }) => id)
+          );
+          // Sent again, the creation tells the server what is being deleted.
+          if (create) supersededMutationIds.delete(create.id);
         }
       } else if (mutation.type === 'node.reaction.delete') {
-        for (let j = i - 1; j >= 0; j--) {
-          const previousMutation = mutations[j];
-          if (!previousMutation) {
-            continue;
-          }
+        const { nodeId, reaction } = mutation.data;
+        const earlier = mutations
+          .slice(0, i)
+          .filter(
+            ({ type, data }) =>
+              (type === 'node.reaction.create' ||
+                type === 'node.reaction.delete') &&
+              data.nodeId === nodeId &&
+              data.reaction === reaction
+          );
 
-          if (
-            previousMutation.type === 'node.reaction.create' &&
-            previousMutation.data.nodeId === mutation.data.nodeId &&
-            previousMutation.data.reaction === mutation.data.reaction
-          ) {
-            deletedMutationIds.add(mutation.id);
-            deletedMutationIds.add(previousMutation.id);
-          } else if (
-            previousMutation.type === 'node.reaction.delete' &&
-            previousMutation.data.nodeId === mutation.data.nodeId &&
-            previousMutation.data.reaction === mutation.data.reaction
-          ) {
-            deletedMutationIds.add(previousMutation.id);
-          }
+        for (const { id } of earlier) deletedMutationIds.add(id);
+        // When the first of them is a deletion, the server has the reaction.
+        if (
+          earlier[0]?.type === 'node.reaction.create' &&
+          !earlier.some((previous) => this.mayBeOnServer(previous))
+        ) {
+          deletedMutationIds.add(mutation.id);
         }
       } else if (mutation.type === 'node.interaction.seen') {
         for (let j = i - 1; j >= 0; j--) {
@@ -417,6 +431,18 @@ export class MutationService {
     return {
       validMutations: validMutations.reverse(),
       deletedMutationIds,
+      superseded,
     };
+  }
+
+  /**
+   * Whether the server may have taken a creation that is still queued here. A
+   * request can reach it and its answer get lost, and one from before the last
+   * start may have been under way when that ended.
+   */
+  private mayBeOnServer(mutation: Mutation): boolean {
+    return (
+      this.sentMutations.get(mutation.id) ?? mutation.createdAt < this.startedAt
+    );
   }
 }

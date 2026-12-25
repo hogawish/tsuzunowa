@@ -2,6 +2,7 @@ export * from './lib/constants';
 export * from './lib/files';
 export * from './lib/id';
 export * from './lib/utils';
+export * from './lib/urls';
 export * from './registry/block';
 export * from './registry/nodes/channel';
 export * from './registry/nodes/chat';
@@ -52,6 +53,7 @@ export * from './types/notion-sync';
 export * from './types/node-catch-up';
 export * from './types/database-ahead';
 export * from './lib/agent-input';
+export * from './lib/column-widths';
 export * from './lib/agent-blocks';
 export * from './lib/agent-database';
 

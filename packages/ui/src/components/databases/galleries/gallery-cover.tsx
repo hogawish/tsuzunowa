@@ -1,6 +1,7 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
 import { useEffect, useState } from 'react';
 
+import { createFileUrl } from '@colanode/client/lib';
 import type { LocalFileNode, LocalRecordNode } from '@colanode/client/types';
 import { FileStatus, compareString } from '@colanode/core';
 import { useRecord } from '@colanode/ui/contexts/record';
@@ -133,8 +134,13 @@ const GalleryCoverImage = ({
       const blob = await response.blob();
       if (controller.signal.aborted) return;
       if (blob.type && !blob.type.startsWith('image/')) return;
-      objectUrl = URL.createObjectURL(blob);
-      setUrl(objectUrl);
+      const created = await createFileUrl(blob);
+      if (controller.signal.aborted) {
+        URL.revokeObjectURL(created);
+        return;
+      }
+      objectUrl = created;
+      setUrl(created);
     };
     void load().catch(() => {});
     return () => {

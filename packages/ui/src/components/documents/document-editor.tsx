@@ -76,6 +76,7 @@ import {
   DividerNode,
   DocumentNode,
   DropcursorExtension,
+  EmbeddedDatabaseExtension,
   FileNode,
   FolderNode,
   Heading1Node,
@@ -103,6 +104,7 @@ import {
   ToggleNode,
   ColumnListNode,
   ColumnNode,
+  ColumnResizeExtension,
   TrailingNode,
   UnderlineMark,
   DatabaseNode,
@@ -111,6 +113,7 @@ import {
   ParserExtension,
   Markdown,
 } from '@colanode/ui/editor/extensions';
+import { COLUMNS_RESIZED } from '@colanode/ui/editor/extensions/column-resize';
 import { PageClipboardExtension } from '@colanode/ui/editor/extensions/page-clipboard';
 import { ToolbarMenu, ActionMenu } from '@colanode/ui/editor/menus';
 import {
@@ -238,6 +241,10 @@ export const DocumentEditor = ({
   const hasPendingChanges = useRef(false);
   const unconfirmedLocalSave = useRef(false);
   const localWrites = useRef(0);
+  // Edits that were taken out of the body again. The document here still has
+  // them, and what is typed on top of them would be lost with them.
+  const undoneUpdates = useRef(new Set<string>());
+  const [undoneCount, setUndoneCount] = useState(0);
   const editingAllowed = useRef(canEdit);
   editingAllowed.current = canEdit;
   const ydocRef = useRef<YDoc>(buildYDoc(state, updates));
@@ -249,6 +256,7 @@ export const DocumentEditor = ({
         async (content: JSONContent) => {
           if (
             !editingAllowed.current ||
+            undoneUpdates.current.size > 0 ||
             (isWeb && editorRef.current?.view.composing)
           )
             return;
@@ -359,12 +367,14 @@ export const DocumentEditor = ({
         ToggleNode,
         ColumnListNode,
         ColumnNode,
+        ColumnResizeExtension,
         TrailingNode,
         LinkMark,
         BlockSelectionExtension,
         DeleteControlExtension,
         DropcursorExtension,
         DatabaseNode,
+        EmbeddedDatabaseExtension,
         AutoJoiner,
         CommanderExtension.configure({
           commands: [
@@ -505,9 +515,12 @@ export const DocumentEditor = ({
             });
             return;
           }
-          if (transaction.getMeta(BLOCKS_REMOVED)) {
-            // Undo works on what was saved. Save the removal by itself, so
-            // that one undo brings back the blocks and nothing else.
+          if (
+            transaction.getMeta(BLOCKS_REMOVED) ||
+            transaction.getMeta(COLUMNS_RESIZED)
+          ) {
+            // Undo works on what was saved. Save this edit by itself, so that
+            // one undo takes it back and nothing else.
             debouncedSave.flush();
             ydocRef.current.closeUndoStep();
             hasPendingChanges.current = true;
@@ -564,7 +577,45 @@ export const DocumentEditor = ({
   }, [editor]);
 
   useEffect(() => {
+    const subscription = window.eventBus?.subscribe((event) => {
+      if (
+        event.type !== 'document.updates.undone' ||
+        event.userId !== workspace.userId ||
+        event.documentId !== node.id
+      )
+        return;
+      for (const id of event.updateIds) undoneUpdates.current.add(id);
+      setUndoneCount((count) => count + 1);
+    });
+    return () => {
+      if (subscription) window.eventBus.unsubscribe(subscription);
+    };
+  }, [workspace.userId, node.id]);
+
+  useEffect(() => {
     if (!editor) {
+      return;
+    }
+
+    if (undoneUpdates.current.size > 0) {
+      // Until they have left the list, the body cannot be built without them.
+      if (updates.some(({ id }) => undoneUpdates.current.has(id))) return;
+      undoneUpdates.current.clear();
+      ydocRef.current = buildYDoc(state, updates);
+      if (hasPendingChanges.current && editingAllowed.current) {
+        // Someone is typing. What is on screen is saved as one new edit.
+        debouncedSave(editor.getJSON());
+        return;
+      }
+      const selection = getRelativeSelection(editor);
+      editor.commands.setContent(
+        buildEditorContent(
+          node.id,
+          ydocRef.current.getObject<RichTextContent>()
+        ),
+        { emitUpdate: false }
+      );
+      if (selection != null) restoreRelativeSelection(editor, selection);
       return;
     }
 
@@ -593,7 +644,7 @@ export const DocumentEditor = ({
     if (relativeSelection != null) {
       restoreRelativeSelection(editor, relativeSelection);
     }
-  }, [state, updates, editor, isWeb]);
+  }, [state, updates, editor, isWeb, undoneCount, debouncedSave, node.id]);
 
   // Keep editorRef updated so handleKeyDown can access the current editor
   editorRef.current = editor;

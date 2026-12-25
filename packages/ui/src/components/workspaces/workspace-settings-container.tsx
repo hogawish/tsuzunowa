@@ -99,15 +99,17 @@ export const WorkspaceSettingsContainer = () => {
           <WorkspaceNotionConnections key={workspace.userId} />
         )}
 
-        <div className="space-y-6">
-          <div>
-            <h2 className="text-2xl font-semibold tracking-tight">
-              Danger Zone
-            </h2>
-            <Separator className="mt-3" />
+        {workspace.role === 'owner' && (
+          <div className="space-y-6">
+            <div>
+              <h2 className="text-2xl font-semibold tracking-tight">
+                Danger Zone
+              </h2>
+              <Separator className="mt-3" />
+            </div>
+            <WorkspaceDelete name={currentWorkspace.name} />
           </div>
-          <WorkspaceDelete />
-        </div>
+        )}
       </div>
     </Container>
   );

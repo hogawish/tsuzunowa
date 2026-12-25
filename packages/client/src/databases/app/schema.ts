@@ -1,7 +1,12 @@
 import { ColumnType, Insertable, Selectable, Updateable } from 'kysely';
 
 import { JobScheduleStatus, JobStatus } from '@colanode/client/jobs';
-import { FileSubtype, WorkspaceRole, WorkspaceStatus } from '@colanode/core';
+import {
+  FileSubtype,
+  WorkspaceKind,
+  WorkspaceRole,
+  WorkspaceStatus,
+} from '@colanode/core';
 
 interface ServerTable {
   domain: ColumnType<string, string, never>;
@@ -123,6 +128,11 @@ interface WorkspacesTable {
   created_at: ColumnType<string, string, string>;
   updated_at: ColumnType<string | null, string | null, string | null>;
   status: ColumnType<WorkspaceStatus, WorkspaceStatus, WorkspaceStatus>;
+  kind: ColumnType<
+    WorkspaceKind | null,
+    WorkspaceKind | null | undefined,
+    WorkspaceKind | null | undefined
+  >;
 }
 
 export type SelectWorkspace = Selectable<WorkspacesTable>;

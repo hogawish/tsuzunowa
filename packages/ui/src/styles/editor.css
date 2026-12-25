@@ -1,4 +1,6 @@
 [data-type='columnList'] {
+  /* Not the one of a layout around this one. */
+  --column-tracks: none;
   container-type: inline-size;
   margin-block: 0.5rem;
 }
@@ -7,6 +9,7 @@
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
+  grid-template-columns: var(--column-tracks);
   gap: 1rem;
 }
 
@@ -21,9 +24,35 @@
   padding-inline-start: 0.5rem;
 }
 
+[data-column-grid]:has(> [data-column-edge]),
+[data-column-resizing] * {
+  cursor: col-resize !important;
+}
+
+[data-column-resizing] * {
+  user-select: none !important;
+}
+
+[data-column-edge] {
+  position: relative;
+}
+
+/* In the middle of the gap, measured from inside the border of the column. */
+[data-column-edge]::before {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  left: calc(-0.5rem - 2px);
+  width: 2px;
+  border-radius: 1px;
+  background: var(--muted-foreground);
+  pointer-events: none;
+}
+
 @container (max-width: 480px) {
   [data-column-grid] {
     grid-auto-flow: row;
+    grid-template-columns: none;
     grid-auto-columns: minmax(0, 1fr);
   }
 }
@@ -104,6 +133,33 @@ ul[data-type='taskList'] li[data-checked='true'] > div > p {
   text-decoration: line-through;
   text-decoration-thickness: 2px;
 }
+
+/* While a block is selected, ProseMirror hides the browser highlight inside it
+   by clearing the background alone. Text whose highlight has its own color,
+   like the white of an input, could not be read without that background. */
+.ProseMirror-hideselection *::selection {
+  color: currentcolor;
+}
+
+/* An input being edited in that block keeps its caret and the highlight its
+   own styles give it. */
+.ProseMirror-hideselection :is(input, textarea):focus {
+  caret-color: auto;
+
+  &::selection {
+    color: revert-layer;
+    background: revert-layer;
+  }
+}
+
+/* The body of a closed toggle. The browser skips its content except to find
+   text in it. Its boxes keep their padding, so take them out of the page. */
+.tiptap [hidden='until-found'] {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .tiptap .ProseMirror-selectednode {
   background-color: rgba(59, 130, 246, 0.16);
   outline: 1px solid rgba(59, 130, 246, 0.25);

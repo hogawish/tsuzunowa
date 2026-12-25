@@ -57,6 +57,7 @@ export class WorkspaceCreateMutationHandler implements MutationHandler<Workspace
           max_file_size: response.maxFileSize,
           created_at: new Date().toISOString(),
           status: response.status,
+          kind: response.kind,
         })
         .onConflict((cb) => cb.doNothing())
         .executeTakeFirst();

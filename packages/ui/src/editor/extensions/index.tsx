@@ -14,12 +14,14 @@ import { BulletListNode } from '@colanode/ui/editor/extensions/bullet-list';
 import { CodeMark } from '@colanode/ui/editor/extensions/code';
 import { CodeBlockNode } from '@colanode/ui/editor/extensions/code-block';
 import { ColorMark } from '@colanode/ui/editor/extensions/color';
+import { ColumnResizeExtension } from '@colanode/ui/editor/extensions/column-resize';
 import { ColumnListNode, ColumnNode } from '@colanode/ui/editor/extensions/columns';
 import { CommanderExtension } from '@colanode/ui/editor/extensions/commander';
 import { DatabaseNode } from '@colanode/ui/editor/extensions/database';
 import { DeleteControlExtension } from '@colanode/ui/editor/extensions/delete-control';
 import { DividerNode } from '@colanode/ui/editor/extensions/divider';
 import { DropcursorExtension } from '@colanode/ui/editor/extensions/dropcursor';
+import { EmbeddedDatabaseExtension } from '@colanode/ui/editor/extensions/embedded-database';
 import { FileNode } from '@colanode/ui/editor/extensions/file';
 import { FolderNode } from '@colanode/ui/editor/extensions/folder';
 import { HardBreakNode } from '@colanode/ui/editor/extensions/hard-break';
@@ -62,11 +64,13 @@ export {
   ColorMark,
   ColumnListNode,
   ColumnNode,
+  ColumnResizeExtension,
   CommanderExtension,
   DeleteControlExtension,
   DividerNode,
   DocumentNode,
   DropcursorExtension,
+  EmbeddedDatabaseExtension,
   FileNode,
   TempFileNode,
   FolderNode,

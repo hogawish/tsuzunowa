@@ -18,6 +18,7 @@ import { cn } from '@colanode/ui/lib/utils';
 interface FileBlockProps {
   id: string;
   imageLayout?: ImageBlockLayout;
+  /** Shows a field over the image to change its alignment. */
   onImageAlignChange?: (alignment: ImageAlignment) => void;
   onLinkDragStart?: DragEventHandler<HTMLElement>;
 }
@@ -54,9 +55,13 @@ export const FileBlock = ({
         <div
           contentEditable={false}
           data-export-exclude
-          className="flex items-center gap-2 text-xs text-muted-foreground"
+          className={cn(
+            'pointer-events-none absolute inset-x-1 top-1 z-10 flex text-xs text-popover-foreground',
+            imageLayout.imageAlign === 'center' && 'justify-center',
+            imageLayout.imageAlign === 'right' && 'justify-end'
+          )}
         >
-          <label>
+          <label className="pointer-events-auto rounded-md border bg-popover px-2 py-1 shadow-sm">
             Image alignment
             <select
               aria-label="Image alignment"
