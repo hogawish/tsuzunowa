@@ -25,6 +25,7 @@ import {
   extractFileSubtype,
   generateId,
   IdType,
+  readOpenableUrl,
 } from '@colanode/core';
 import { AppBadge } from '@colanode/desktop/main/app-badge';
 import { BootstrapService } from '@colanode/desktop/main/bootstrap';
@@ -51,6 +52,11 @@ let app: AppService | null = null;
 let appBadge: AppBadge | null = null;
 
 const debug = createDebugger('desktop:main');
+
+const openExternalUrl = (address: string) => {
+  const url = readOpenableUrl(address);
+  if (url) void shell.openExternal(url);
+};
 
 electronApp.setName('Tsuzunowa');
 electronApp.setAppUserModelId('com.colanode.desktop');
@@ -152,7 +158,7 @@ const createWindow = async () => {
   }
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url);
+    openExternalUrl(details.url);
     return { action: 'deny' }; // Prevent default new-window behavior
   });
 
@@ -351,7 +357,7 @@ ipcMain.handle(
 );
 
 ipcMain.handle('open-external-url', (_, url: string) => {
-  shell.openExternal(url);
+  openExternalUrl(url);
 });
 
 ipcMain.handle('show-item-in-folder', (_, path: string) => {

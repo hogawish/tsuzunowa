@@ -70,6 +70,13 @@ html.font-introduction :where(h1, h2, h3, .font-heading) {
 }
 
 @layer base {
+  /* Scrollbars, date pickers and other parts that the browser draws. */
+  :root {
+    color-scheme: light;
+  }
+  :root.dark {
+    color-scheme: dark;
+  }
   * {
     @apply border-border outline-ring/50;
   }

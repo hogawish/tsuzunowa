@@ -7,6 +7,8 @@ import {
 } from '@colanode/client/types';
 import { IdType, generateId, generateFractionalIndex } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
+import { removeUnsavedBlock } from '@colanode/ui/editor/unsaved-block';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 export const DatabaseCommand: EditorCommand = {
   key: 'database',
@@ -64,7 +66,9 @@ export const DatabaseCommand: EditorCommand = {
       serverRevision: '0',
     };
 
-    nodes.insert([database, view]);
+    const { isPersisted } = nodes.insert([database, view], {
+      metadata: callerReportsUnsaved,
+    });
 
     editor
       .chain()
@@ -77,5 +81,6 @@ export const DatabaseCommand: EditorCommand = {
         },
       })
       .run();
+    removeUnsavedBlock(editor, database.id, isPersisted.promise);
   },
 };

@@ -1,6 +1,8 @@
 // This identity decision is shared by streaming and browser adapters. Adapters
 // supply fingerprints of parsed content/references, never titles as identity.
-export function unifyNotionSources(candidates) {
+// `prefer` names exports, best first, for copies whose content differs. It never
+// settles who owns a page or where it belongs.
+export function unifyNotionSources(candidates, { prefer = [] } = {}) {
   const groups = new Map();
   const paths = new Set();
   const identities = new Map();
@@ -113,7 +115,35 @@ export function unifyNotionSources(candidates) {
           ? 'reference-conflict'
           : null;
     // ZIP entry timestamps describe archive packaging, not Notion revisions.
-    // A content/reference conflict always needs explicit resolution.
+    // A content/reference conflict needs a preferred export, or is held.
+    if (!reason && difference) {
+      const rank = (entry) => {
+        const index = prefer.indexOf(entry.source);
+        return index < 0 ? prefer.length : index;
+      };
+      const best = Math.min(...entries.map(rank));
+      const chosen = entries.filter((entry) => rank(entry) === best);
+      const agree = chosen.every(
+        (entry) =>
+          entry.content === chosen[0].content &&
+          entry.references === chosen[0].references
+      );
+      if (best < prefer.length && agree) {
+        first = chosen[0];
+        representatives.push(first.path);
+        for (const entry of entries)
+          if (entry !== first) aliases.set(entry.path, first.path);
+        versions.push({
+          id: first.id,
+          format: first.format,
+          path: first.path,
+          unused: entries
+            .filter((entry) => !chosen.includes(entry))
+            .map(({ path }) => path),
+        });
+        continue;
+      }
+    }
     if (reason ?? difference) {
       entries.forEach(({ path }) => held.add(path));
       conflicts.push({

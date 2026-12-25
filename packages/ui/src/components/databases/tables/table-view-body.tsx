@@ -1,4 +1,5 @@
 // Modified in the Tsuzunowa fork.
+import { inArray, useLiveQuery } from '@tanstack/react-db';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 
@@ -188,6 +189,12 @@ const ManualTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
     anchorId: string,
     side: 'before' | 'after'
   ) => {
+    // A new row can be on show before its place in the order is read.
+    const read = new Set(records.map((record) => record.id));
+    if (![...recordIds, anchorId].every((id) => read.has(id))) {
+      toast.error('Read to the end of the table before moving this row.');
+      return;
+    }
     try {
       const result = await window.colanode.executeMutation({
         type: 'table.order.update',
@@ -218,6 +225,26 @@ const ManualTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
   );
 };
 
+/** New rows that the rows on show leave out, in the order they were added. */
+const useNewRowsLeftOut = (records: LocalRecordNode[]) => {
+  const workspace = useWorkspace();
+  const { newRowIds = [] } = useDatabaseView();
+  const added = useLiveQuery(
+    (q) =>
+      newRowIds.length
+        ? q
+            .from({ nodes: workspace.collections.nodes })
+            .where(({ nodes }) => inArray(nodes.id, [...newRowIds]))
+        : undefined,
+    [workspace.userId, newRowIds.join()]
+  ).data as LocalRecordNode[] | undefined;
+  if (!added?.length) return [];
+  const shown = new Set(records.map((record) => record.id));
+  return added
+    .filter((record) => !shown.has(record.id))
+    .sort((a, b) => newRowIds.indexOf(a.id) - newRowIds.indexOf(b.id));
+};
+
 const SelectableTableBody = ({
   query,
   savedOrder,
@@ -241,7 +268,8 @@ const SelectableTableBody = ({
     isReady,
     isError,
   } = query;
-  const records = data;
+  const newRowsLeftOut = useNewRowsLeftOut(data);
+  const records = [...data, ...newRowsLeftOut];
   const view = useDatabaseView();
   const rowsPerPage = useRowsPerPage();
   const { inline } = useDatabaseViews();
@@ -374,7 +402,7 @@ const SelectableTableBody = ({
       {!isError && (hasNextPage || readingAll || syncing) && (
         <TableReadingBar
           edge="top"
-          loaded={records.length}
+          loaded={data.length}
           savedOrder={savedOrder}
           lookedThrough={lookedThrough}
           hasNextPage={hasNextPage}
@@ -389,7 +417,7 @@ const SelectableTableBody = ({
       )}
       <div
         ref={visibleTable}
-        className="database-table-scroll mt-2 w-full min-w-full max-w-full overflow-auto pr-5"
+        className="database-table-scroll mt-2 w-full min-w-full max-w-full overflow-auto pr-5 has-[[data-opens]:focus]:pb-44"
       >
         {/* The columns decide how wide the table is. Inside the frame the
             rows have to keep that width rather than be squeezed into it: a
@@ -461,6 +489,19 @@ const SelectableTableBody = ({
               />
             ))}
           </div>
+          {newRowsLeftOut.length > 0 && (
+            <p
+              role="status"
+              data-export-exclude
+              className="sticky left-0 w-fit px-2 py-1 text-sm text-muted-foreground"
+            >
+              {newRowsLeftOut.length === 1
+                ? 'The last row is new and is kept here for now.'
+                : `The last ${newRowsLeftOut.length} rows are new and are kept here for now.`}{' '}
+              A filter, the search, the sort or the number of rows read leaves
+              such rows out.
+            </p>
+          )}
           <TableViewRecordCreateRow />
         </div>
       </div>
@@ -473,7 +514,7 @@ const SelectableTableBody = ({
           syncing) && (
           <TableReadingBar
             edge="bottom"
-            loaded={records.length}
+            loaded={data.length}
             savedOrder={savedOrder}
             lookedThrough={lookedThrough}
             hasNextPage={hasNextPage}

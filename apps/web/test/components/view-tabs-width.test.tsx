@@ -27,7 +27,7 @@ vi.mock('@colanode/ui/contexts/database-views', () => ({
 it('keeps every tab name on one line and sends the overflow through the row', () => {
   const { container } = render(<ViewTabs />);
 
-  const row = container.firstElementChild as HTMLElement;
+  const row = container.querySelector<HTMLElement>('.database-view-tabs')!;
   expect(row.className).toContain('min-w-0');
   expect(row.className).toContain('overflow-x-auto');
 

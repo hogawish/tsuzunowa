@@ -5,6 +5,7 @@ import { eventBus } from '@colanode/client/lib';
 import { MutationInput, MutationResult } from '@colanode/client/mutations';
 import { QueryInput, QueryMap } from '@colanode/client/queries';
 import { generateId, IdType } from '@colanode/core/lib/id';
+import { readOpenableUrl } from '@colanode/core/lib/urls';
 import {
   InitMessage,
   Message,
@@ -127,7 +128,8 @@ window.colanode = {
     return Promise.resolve();
   },
   openExternalUrl: async (url) => {
-    window.open(url, '_blank');
+    const address = readOpenableUrl(url);
+    if (address) window.open(address, '_blank');
   },
   showItemInFolder: async () => {
     // No-op on web

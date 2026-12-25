@@ -100,6 +100,7 @@ export const SpaceForm = ({
           avatarDisplay
         ) : (
           <AvatarPopover
+            avatar={avatar}
             onPick={(newAvatar) => form.setFieldValue('avatar', newAvatar)}
           >
             {avatarDisplay}

@@ -1,6 +1,11 @@
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
-import { generateId, IdType, type RichTextContent } from '@colanode/core';
+import {
+  type Block,
+  generateId,
+  IdType,
+  type RichTextContent,
+} from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { createDocument } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
@@ -75,7 +80,11 @@ it('adds many kinds of blocks at once and tells the apps', async () => {
       ],
     },
     { type: 'toggle', text: 'more', children: paragraphs('inside') },
-    { type: 'columnList', columns: [paragraphs('left'), paragraphs('right')] },
+    {
+      type: 'columnList',
+      columns: [paragraphs('left'), paragraphs('right')],
+      widths: [1, 3],
+    },
     { type: 'container', icon: '💡', background: 'blue', text: 'note' },
   ]);
   expect(response.statusCode, response.body).toBe(200);
@@ -120,6 +129,12 @@ it('adds many kinds of blocks at once and tells the apps', async () => {
   publish.mockRestore();
 
   const read = (await agent.read('GET', `${page}/body`)).json();
+  expect(
+    (Object.values(read.content.blocks) as Block[])
+      .filter(({ type }) => type === 'column')
+      .sort((a, b) => (a.index < b.index ? -1 : 1))
+      .map(({ attrs }) => attrs)
+  ).toEqual([{ width: 0.5 }, { width: 1.5 }]);
   expect(Object.keys(read.content.blocks).sort()).toEqual(
     Object.keys((await stored())!.content.blocks).sort()
   );

@@ -25,7 +25,7 @@ export const ViewAvatarInput = ({
 }: ViewAvatarInputProps) => {
   const workspace = useWorkspace();
 
-  const mutate = usePacedMutations<string, LocalNode>({
+  const mutate = usePacedMutations<string | null, LocalNode>({
     onMutate: (value) => {
       workspace.collections.nodes.update(id, (draft) => {
         if (draft.type !== 'database_view') {
@@ -57,6 +57,7 @@ export const ViewAvatarInput = ({
 
   return (
     <AvatarPopover
+      avatar={avatar}
       onPick={(value) => {
         mutate(value);
       }}

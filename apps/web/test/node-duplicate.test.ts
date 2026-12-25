@@ -394,6 +394,26 @@ it('copies a page beside the original without what belongs to the original', asy
   expect(mention.attrs!.id).not.toBe('mention-1');
 });
 
+it('copies the widths of columns', async () => {
+  const env = await setup();
+  const page = await addPage(env);
+  const list = block(page, 'a0', { type: 'columnList' });
+  const left = block(list.id, 'a0', { type: 'column', attrs: { width: 0.5 } });
+  const right = block(list.id, 'a1', { type: 'column', attrs: { width: 1.5 } });
+  env.saveBody(
+    page,
+    content(list, left, block(left.id, 'a0'), right, block(right.id, 'a0'))
+  );
+
+  const report = await env.duplicate(page);
+
+  expect(
+    ordered(await env.body(report.nodeId))
+      .filter(({ type }) => type === 'column')
+      .map(({ attrs }) => attrs?.width)
+  ).toEqual([0.5, 1.5]);
+});
+
 it('queues the page before its files and its body', async () => {
   const env = await setup();
   const page = await addPage(env);

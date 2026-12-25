@@ -107,7 +107,8 @@ async function planned(
     parent: (node: PlannedNode) => PlannedNode | undefined;
     text: (node: PlannedNode) => string;
     cells: (node: PlannedNode) => Record<string, unknown>;
-  }) => void
+  }) => void,
+  prefer: number[] = []
 ) {
   const root = await mkdtemp(join(tmpdir(), 'source-versions-'));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -138,7 +139,11 @@ async function planned(
           undefined,
           false,
           undefined,
-          await buildSourceUnion(archive)
+          await buildSourceUnion(
+            archive,
+            undefined,
+            prefer.map((index) => sources[index]!.sha256)
+          )
         );
         const nodes = db
           .prepare('SELECT * FROM nodes')
@@ -196,7 +201,7 @@ async function planned(
   );
 }
 
-test('identical visible and technical CSV sets retain the single-source selection and replay without writes', async (t) => {
+test('identical visible and technical CSV sets give the same rows as one source and replay without writes', async (t) => {
   const files: Files = {
     ['Tasks ' + TASKS + '.csv']: 'Name\nB\nA\n',
     ['Tasks ' + TASKS + '_all.csv']: 'Name,Extra\nA,1\nB,2\nC,3\n',
@@ -207,13 +212,13 @@ test('identical visible and technical CSV sets retain the single-source selectio
     nodes,
   }: Parameters<Parameters<typeof planned>[2]>[0]) => {
     assert.deepEqual(summary.sourceConflicts, []);
-    assert.equal(summary.records, 2);
+    assert.equal(summary.records, 3);
     const records = nodes
       .map((node) => attributes(node))
       .filter((node) => node.type === 'record')
       .map((node) => ({ name: node.name, fields: node.fields }));
     const names = records.map((row) => row.name);
-    assert.deepEqual(names, ['B', 'A']);
+    assert.deepEqual(names, ['B', 'A', 'C']);
     const projected = JSON.stringify(
       records.map((row) => ({
         name: row.name,
@@ -801,5 +806,124 @@ test('attachments cannot be transplanted across archive contexts', () => {
       ),
     ]).undecided,
     true
+  );
+});
+
+test('a preferred export supplies the differing copies and reports what it lacks', async (t) => {
+  const exports = [
+    { files: whole, time: OLD },
+    {
+      files: alone({
+        [`Note ${NOTE}.html`]: page('Note', '<p>Rewritten note</p>'),
+        [`Home/Tasks ${TASKS}.csv`]:
+          'Name,Owner,Estimate\nSecond,Robin,6\nFirst,Alex,4\n',
+      }),
+      time: NEW,
+    },
+  ];
+  await planned(t, exports, ({ summary }) =>
+    assert.ok(summary.sourceConflicts?.some((c) => c.id === NOTE))
+  );
+  for (const [prefer, note, rows, estimate] of [
+    [0, 'Note body', 3, 3],
+    [1, 'Rewritten note', 2, 4],
+  ] as const)
+    await planned(
+      t,
+      exports,
+      ({ summary, codes, at, nodes, parent, text, cells }) => {
+        assert.deepEqual(summary.sourceConflicts, []);
+        assert.ok(codes.get('source-preferred-used'));
+        assert.match(text(at(NOTE)), new RegExp(note));
+        // The page exported alone still goes under the page it is in.
+        assert.equal(parent(at(NOTE))?.id, at(HOME).id);
+        const records = nodes.filter(
+          (node) => attributes(node).type === 'record'
+        );
+        assert.equal(records.length, rows);
+        const first = records.find((node) => attributes(node).name === 'First');
+        assert.equal(Number(cells(first!).Estimate), estimate);
+        // One view's table does not say which page is its row, with either
+        // export. The page is kept beside the table then.
+        const body = nodes.filter((node) => text(node).includes('First body'));
+        assert.equal(body.length, 1);
+        assert.equal(body[0] === first, prefer === 0);
+        const table = planDifferences(summary).find(
+          (item) =>
+            item.code === 'source-preferred-used' &&
+            item.source?.path.endsWith('.csv')
+        );
+        // Only the whole export lists the third row.
+        assert.equal(table?.count, prefer === 1 ? 1 : undefined);
+        const third = nodes.filter(({ path }) => path.includes(THIRD));
+        assert.equal(third.length, 1);
+        assert.match(text(third[0]!), /Third body/);
+      },
+      [prefer]
+    );
+});
+
+test('rows and columns left out are reported, with repeated and hidden rows', async (t) => {
+  const table = (rows: string[]) => 'Name,Estimate\n' + rows.join('\n') + '\n';
+  const file = `Tasks ${TASKS}`;
+  await planned(
+    t,
+    [
+      {
+        files: {
+          [file + '.csv']: table(['Same,1']),
+          [file + '_all.csv']: table(['Same,1', 'Hidden,2']),
+        },
+        time: OLD,
+      },
+      {
+        files: {
+          [file + '.csv']:
+            'Name,Estimate,Stage\nSame,3,Draft\nSame,4,\n,5,\n,6,\n',
+        },
+        time: NEW,
+      },
+    ],
+    ({ summary }) => {
+      assert.deepEqual(summary.sourceConflicts, []);
+      // One more "Same" and two without a title. The hidden row is used.
+      assert.equal(summary.sourceVersions?.[0]?.unusedRows, 3);
+      assert.equal(summary.records, 2);
+      assert.deepEqual(summary.sourceVersions?.[0]?.unusedColumns, ['Stage']);
+      const { message } = planDifferences(summary).find(
+        (item) => item.code === 'source-preferred-used'
+      )!;
+      assert.match(message, /columns only in the others .*: Stage/);
+    },
+    [0]
+  );
+});
+
+test('a page moved into its former child does not make a cycle', async (t) => {
+  await planned(
+    t,
+    [
+      {
+        files: {
+          [`Note ${NOTE}.html`]: page('Note', '<p>Old note</p>'),
+          [`Note/Home ${HOME}.html`]: page('Home', '<p>Old home</p>'),
+        },
+        time: OLD,
+      },
+      {
+        files: {
+          [`Home ${HOME}.html`]: page('Home', '<p>New home</p>'),
+          [`Home/Note ${NOTE}.html`]: page('Note', '<p>New note</p>'),
+        },
+        time: NEW,
+      },
+    ],
+    ({ summary, at, parent, text }) => {
+      assert.deepEqual(summary.sourceConflicts, []);
+      assert.equal(parent(at(NOTE))?.id, at(HOME).id);
+      assert.notEqual(parent(at(HOME))?.id, at(NOTE).id);
+      assert.match(text(at(HOME)), /New home/);
+    },
+    [1]
   );
 });

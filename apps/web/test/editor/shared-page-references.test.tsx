@@ -172,8 +172,7 @@ const open = async () => {
     act(() => {
       fireEvent.keyPress(view.dom, { key: text, charCode: text.charCodeAt(0) });
     });
-  /** Whether the block can be dragged by its handle. */
-  const drag = async (id: string) => {
+  const handleOf = (id: string) => {
     const pos = at(id);
     vi.spyOn(view, 'posAtCoords').mockReturnValue({
       pos: editor.state.doc.nodeAt(pos)!.isLeaf ? pos : pos + 1,
@@ -183,7 +182,11 @@ const open = async () => {
       clientX: 120,
       clientY: 50,
     });
-    const handle = await screen.findByRole('button', { name: 'Block actions' });
+    return screen.findByRole('button', { name: 'Block actions' });
+  };
+  /** Whether the block can be dragged by its handle. */
+  const drag = async (id: string) => {
+    const handle = await handleOf(id);
     const event = createEvent.dragStart(handle);
     Object.assign(event, {
       dataTransfer: { clearData() {}, setData() {}, setDragImage() {} },
@@ -212,6 +215,7 @@ const open = async () => {
     press,
     type,
     drag,
+    handleOf,
     refused,
   };
 };
@@ -246,6 +250,14 @@ describe('embedded items on a shared page', () => {
       refused();
     }
   );
+
+  it('refuses to delete one while its menu is open', async () => {
+    const { handleOf, refused } = await open();
+    fireEvent.click(await handleOf('page'));
+    const menu = await screen.findByRole('menu', { name: 'Block actions' });
+    fireEvent.keyDown(menu, { key: 'Delete' });
+    refused();
+  });
 
   it('refuses to type or paste over a range around one', async () => {
     const { range, type, clipboard, refused } = await open();

@@ -110,6 +110,12 @@ export class SyncService {
     if (this.workspace.readOnDemand) return;
     if (
       event.type === 'account.connection.opened' &&
+      event.accountId === this.workspace.accountId
+    ) {
+      void this.workspace.nodes.restoreMissedDeletions();
+    }
+    if (
+      event.type === 'account.connection.opened' &&
       event.accountId === this.workspace.accountId &&
       this.workspace.syncOpenDocuments
     ) {
@@ -173,6 +179,8 @@ export class SyncService {
         await this.initRootSynchronizers(collaboration.node_id);
     }
     await this.clearRevokedPendingRoots();
+    if (this.workspace.account.socket.isConnected())
+      void this.workspace.nodes.restoreMissedDeletions();
     if (this.workspace.syncOpenDocuments)
       await this.workspace.mutations.schedulePending();
   }

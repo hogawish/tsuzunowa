@@ -7,6 +7,7 @@ import {
 import type { DragEvent } from 'react';
 
 import { SharedDatabaseBlock } from '@colanode/ui/components/pages/shared-database';
+import { embeddedDatabaseProps } from '@colanode/ui/editor/extensions/embedded-database';
 import { FileRenderer } from '@colanode/ui/editor/renderers/file';
 import { SharedPageLink } from '@colanode/ui/editor/renderers/shared-page-link';
 
@@ -18,7 +19,14 @@ const ReferenceView = ({ node, editor }: NodeViewProps) => {
     if (editor.isEditable) event.preventDefault();
   };
   return (
-    <NodeViewWrapper data-id={id} contentEditable={false}>
+    <NodeViewWrapper
+      {...(node.type.name === 'database' &&
+        (inline || linked) &&
+        embeddedDatabaseProps)}
+      data-id={id}
+      className="outline-none"
+      contentEditable={false}
+    >
       {node.type.name === 'page' && (
         <div onDragStart={keepInPlace}>
           <SharedPageLink id={id} />

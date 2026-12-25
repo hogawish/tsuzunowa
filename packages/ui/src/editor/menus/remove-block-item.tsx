@@ -12,6 +12,7 @@ import {
   isReference,
   keepsReferences,
   REFERENCES_KEPT,
+  showReferencesKept,
 } from '@colanode/ui/lib/block-selection';
 
 const FILES = ['file', 'tempFile'];
@@ -52,6 +53,23 @@ const countHidden = (
         hidden.add(inner.pos);
   }
   return hidden.size;
+};
+
+/** Remove the block of a menu. Returns false when it has to stay. */
+export const removeBlock = (editor: Editor, blockId: string | null) => {
+  // The block may have moved while the menu was open.
+  const pos = blockId ? findNodePosById(editor.state.doc, blockId) : null;
+  if (!editor.isEditable || pos == null) return false;
+  if (
+    keepsReferences(editor) &&
+    blocksTakenWith(editor.state.doc, pos).some(({ node }) => isReference(node))
+  ) {
+    showReferencesKept();
+    return false;
+  }
+  const tr = deleteBlock(editor.state, pos);
+  if (tr) editor.view.dispatch(tr);
+  return !!tr;
 };
 
 export const RemoveBlockItem = ({
@@ -110,12 +128,7 @@ export const RemoveBlockItem = ({
         aria-describedby={notes.length > 0 ? notesId : undefined}
         className="flex w-full cursor-pointer items-center gap-2 rounded-sm px-2 py-1.5 text-sm text-destructive hover:bg-accent focus:bg-accent disabled:opacity-50"
         onClick={() => {
-          // The block may have moved while the menu was open.
-          const at = blockId
-            ? findNodePosById(editor.state.doc, blockId)
-            : null;
-          const tr = at == null ? null : deleteBlock(editor.state, at);
-          if (tr && editor.isEditable) editor.view.dispatch(tr);
+          removeBlock(editor, blockId);
           onDone();
         }}
       >

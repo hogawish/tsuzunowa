@@ -19,6 +19,8 @@ import { cn } from '@colanode/ui/lib/utils';
 
 const getUrlFromString = (str: string): string | null => {
   if (isValidUrl(str)) return str;
+  // An address of another kind is not a website that lacks its scheme.
+  if (/^\s*[a-z][a-z0-9+.-]*:/i.test(str)) return null;
   try {
     if (str.includes('.') && !str.includes(' ')) {
       return new URL(`https://${str}`).toString();

@@ -17,11 +17,8 @@ import { Separator } from '@colanode/ui/components/ui/separator';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import {
-  generateViewFieldIndex,
-  isFilterableField,
-  isSortableField,
-} from '@colanode/ui/lib/databases';
+import { useMoveViewField } from '@colanode/ui/hooks/use-move-view-field';
+import { isFilterableField, isSortableField } from '@colanode/ui/lib/databases';
 import { applyNodeTransaction } from '@colanode/ui/lib/nodes';
 import { cn } from '@colanode/ui/lib/utils';
 
@@ -99,46 +96,7 @@ export const TableViewFieldHeader = ({
     });
   }, [view.id]);
 
-  const move = useCallback(
-    (after: string) => {
-      workspace.collections.nodes.update(view.id, (draft) => {
-        if (draft.type !== 'database_view') {
-          return;
-        }
-
-        const newIndex = generateViewFieldIndex(
-          database.fields,
-          Object.values(draft.fields ?? {}),
-          viewField.field.id,
-          after
-        );
-
-        if (newIndex === null) {
-          return;
-        }
-
-        const fieldId = viewField.field.id;
-        const draftField = draft.fields?.[fieldId];
-        if (draftField && draftField.index === newIndex) {
-          return;
-        }
-
-        if (draftField) {
-          draftField.index = newIndex;
-          return;
-        }
-
-        draft.fields = {
-          ...draft.fields,
-          [fieldId]: {
-            id: fieldId,
-            index: newIndex,
-          },
-        };
-      });
-    },
-    [view.id]
-  );
+  const move = useMoveViewField();
 
   const [, dragRef] = useDrag<ViewField>({
     type: 'table-field-header',
@@ -148,7 +106,7 @@ export const TableViewFieldHeader = ({
       const dropResult = monitor.getDropResult<{ after: string }>();
       if (!dropResult?.after) return;
 
-      move(dropResult.after);
+      move(viewField.field.id, dropResult.after);
     },
     collect: (monitor) => ({
       isDragging: monitor.isDragging(),
@@ -169,8 +127,9 @@ export const TableViewFieldHeader = ({
   const divRef = useRef<HTMLDivElement>(null);
   const dragDropRef = dragRef(dropRef(divRef));
 
+  const canChange = database.canEdit && !database.isLocked;
   const canFilter = isFilterableField(viewField.field);
-  const canSort = isSortableField(viewField.field);
+  const canSort = canChange && isSortableField(viewField.field);
 
   return (
     <Fragment>
@@ -264,8 +223,8 @@ export const TableViewFieldHeader = ({
                 <span>Filter</span>
               </div>
             )}
-            <Separator />
-            {database.canEdit && (
+            {canChange && <Separator />}
+            {canChange && (
               <div
                 className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent rounded-sm"
                 onClick={hide}
@@ -274,7 +233,7 @@ export const TableViewFieldHeader = ({
                 <span>Hide in view</span>
               </div>
             )}
-            {database.canEdit && (
+            {canChange && (
               <div
                 className="flex cursor-pointer flex-row items-center gap-2 p-1 hover:bg-accent rounded-sm"
                 onClick={() => {

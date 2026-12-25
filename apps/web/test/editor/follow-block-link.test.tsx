@@ -149,7 +149,11 @@ describe('in-tab block navigation', () => {
       editor.view.someProp('handleClick', (handler) =>
         handler(editor.view, 1, event)
       );
-      expect(open).toHaveBeenCalledWith(link.href, '_blank');
+      expect(open).toHaveBeenCalledWith(
+        link.href,
+        '_blank',
+        'noopener,noreferrer'
+      );
     } finally {
       open.mockRestore();
       editor.destroy();

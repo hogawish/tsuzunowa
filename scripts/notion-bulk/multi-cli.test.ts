@@ -10,7 +10,7 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
@@ -28,41 +28,28 @@ const parentId = '1'.repeat(32),
 const page = (body: string) =>
   '<div class="page-body"><p>' + body + '</p></div>';
 
-test(
-  'multi-ZIP CLI persists every source, resumes harvest, rejects conflicts and changed input before writes',
-  { timeout: 120000 },
-  async (t) => {
-    const root = await mkdtemp(join(tmpdir(), 'multi-zip-cli-'));
-    t.after(() => rm(root, { recursive: true, force: true }));
-    const paths = [join(root, 'parent.zip'), join(root, 'child.zip')];
-    const writeZip = (path: string, files: Record<string, string>) => {
-      const zip = new Zip();
-      for (const [name, body] of Object.entries(files))
-        zip.addFile(name, Buffer.from(body));
-      // Of one time, so that no version counts as the later one.
-      for (const entry of zip.getEntries())
-        entry.header.time = new Date(2026, 0, 1);
-      zip.writeZip(path);
-    };
-    writeZip(paths[0]!, {
-      ['Parent ' + parentId + '.html']: page('Parent sentinel'),
-      'Notes.html': page('Unidentified A'),
-      'Tasks.csv': 'Name\nSeparate A',
-    });
-    writeZip(paths[1]!, {
-      ['Child ' + childId + '.html']: page('Child sentinel'),
-      ['Parent ' + parentId + '.html']: page('Parent sentinel'),
-      'Notes.html': page('Unidentified B'),
-      'Tasks.csv': 'Name\nSeparate B',
-    });
-    const log = join(root, 'requests.jsonl');
-    const target = {
-      apiUrl: 'http://127.0.0.1:1',
-      workspaceId: 'ws',
-      userId: 'user',
-      parentId: 'parent',
-    };
-    const mock = `import { appendFileSync } from 'node:fs';
+const writeZip = (path: string, files: Record<string, string>) => {
+  const zip = new Zip();
+  for (const [name, body] of Object.entries(files))
+    zip.addFile(name, Buffer.from(body));
+  // Of one time, so that no version counts as the later one.
+  for (const entry of zip.getEntries())
+    entry.header.time = new Date(2026, 0, 1);
+  zip.writeZip(path);
+};
+
+/** A directory of its own, and a CLI whose requests are answered and logged. */
+async function fixture(t: TestContext) {
+  const root = await mkdtemp(join(tmpdir(), 'multi-zip-cli-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const log = join(root, 'requests.jsonl');
+  const target = {
+    apiUrl: 'http://127.0.0.1:1',
+    workspaceId: 'ws',
+    userId: 'user',
+    parentId: 'parent',
+  };
+  const mock = `import { appendFileSync } from 'node:fs';
 globalThis.fetch = async (input, options = {}) => {
   const url = new URL(String(input));
   appendFileSync(process.env.FIXTURE_LOG, JSON.stringify({host:url.hostname,path:url.pathname,method:options.method ?? 'GET'})+'\\n');
@@ -80,37 +67,57 @@ globalThis.fetch = async (input, options = {}) => {
   if (url.pathname.endsWith('/mutations/')) return json({results:JSON.parse(String(options.body)).mutations.map(({id})=>({id,status:200}))});
   throw new Error('Unexpected destination operation: '+url.pathname);
 };`;
-    const preload = 'data:text/javascript,' + encodeURIComponent(mock);
-    const cli = async (
-      action: string,
-      config: string,
-      flags: string[] = [],
-      revoked = false
-    ) => {
-      const { stdout } = await promisify(execFile)(
-        process.execPath,
-        [
-          '--import',
-          preload,
-          '--import',
-          'tsx',
-          fileURLToPath(new URL('./cli.ts', import.meta.url)),
-          action,
-          config,
-          ...flags,
-        ],
-        {
-          env: {
-            ...process.env,
-            FIXTURE_LOG: log,
-            FIXTURE_REVOKED: revoked ? '1' : '0',
-            NOTION_TOKEN: 'synthetic',
-            TSUZUNOWA_MIGRATION_TOKEN: 'synthetic',
-          },
-        }
-      );
-      return JSON.parse(stdout);
-    };
+  const preload = 'data:text/javascript,' + encodeURIComponent(mock);
+  const cli = async (
+    action: string,
+    config: string,
+    flags: string[] = [],
+    revoked = false
+  ) => {
+    const { stdout } = await promisify(execFile)(
+      process.execPath,
+      [
+        '--import',
+        preload,
+        '--import',
+        'tsx',
+        fileURLToPath(new URL('./cli.ts', import.meta.url)),
+        action,
+        config,
+        ...flags,
+      ],
+      {
+        env: {
+          ...process.env,
+          FIXTURE_LOG: log,
+          FIXTURE_REVOKED: revoked ? '1' : '0',
+          NOTION_TOKEN: 'synthetic',
+          TSUZUNOWA_MIGRATION_TOKEN: 'synthetic',
+        },
+      }
+    );
+    return JSON.parse(stdout);
+  };
+  return { root, log, target, cli };
+}
+
+test(
+  'multi-ZIP CLI persists every source, resumes harvest, rejects conflicts and changed input before writes',
+  { timeout: 120000 },
+  async (t) => {
+    const { root, log, target, cli } = await fixture(t);
+    const paths = [join(root, 'parent.zip'), join(root, 'child.zip')];
+    writeZip(paths[0]!, {
+      ['Parent ' + parentId + '.html']: page('Parent sentinel'),
+      'Notes.html': page('Unidentified A'),
+      'Tasks.csv': 'Name\nSeparate A',
+    });
+    writeZip(paths[1]!, {
+      ['Child ' + childId + '.html']: page('Child sentinel'),
+      ['Parent ' + parentId + '.html']: page('Parent sentinel'),
+      'Notes.html': page('Unidentified B'),
+      'Tasks.csv': 'Name\nSeparate B',
+    });
     const output = join(root, 'run'),
       config = join(root, 'run.json');
     const configure = (zips = paths, destination = output, file = config) =>
@@ -243,3 +250,40 @@ globalThis.fetch = async (input, options = {}) => {
     );
   }
 );
+
+test('preferZips settles differing copies and cannot change after the plan', async (t) => {
+  const { root, log, target, cli } = await fixture(t);
+  const paths = [join(root, 'old.zip'), join(root, 'new.zip')];
+  for (const [index, path] of paths.entries())
+    writeZip(path, {
+      ['Parent ' + parentId + '.html']: page('Version ' + index),
+    });
+  const configure = async (name: string, preferZips: string[]) => {
+    const file = join(root, name + '.json');
+    await writeFile(
+      file,
+      JSON.stringify({
+        zips: paths,
+        preferZips,
+        output: join(root, name),
+        target,
+      })
+    );
+    return file;
+  };
+  const unlisted = await configure('unlisted', [join(root, 'other.zip')]);
+  const config = await configure('chosen', [paths[1]!]);
+  const [chosen] = await Promise.all([
+    cli('plan', config),
+    assert.rejects(
+      cli('plan', unlisted),
+      /preferZips may only name files listed in zips/
+    ),
+  ]);
+  assert.deepEqual(chosen.sourceConflicts, []);
+  assert.equal(chosen.sourceVersions.length, 1);
+  await configure('chosen', [paths[0]!]);
+  await assert.rejects(cli('apply', config), /ZIP selection changed/);
+  const requests = await readFile(log, 'utf8').catch(() => '');
+  assert.doesNotMatch(requests, /"method":"(?!GET)/);
+});

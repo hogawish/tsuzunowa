@@ -5,6 +5,7 @@ import {
   type FileSubtype,
   getBlockIndent,
   getToggleHeadingLevel,
+  resolveColumnWidths,
 } from '@colanode/core';
 
 import { readImportedImageLayout } from './image-layout';
@@ -148,6 +149,18 @@ export const localPath = (base: string, href: string): string | null => {
     return null;
   }
 };
+/** The name a file is shown by. Some exports leave its address encoding on. */
+const fileName = (name: string) => {
+  let decoded = name;
+  // Only encoded characters outside ASCII are proof; "50%25.png" is a name.
+  if (/%[c-f][\da-f]%[89ab][\da-f]/i.test(name))
+    try {
+      decoded = decodeURIComponent(name);
+    } catch {
+      // A name cut in the middle of a character stays as it is.
+    }
+  return decoded.replace(/[/\\]/g, '_').normalize('NFC');
+};
 const safeLink = (value: string) =>
   /^(https?:|mailto:|tel:)/i.test(value) ? value : null;
 
@@ -170,8 +183,8 @@ export const isNotionDecoration = (node: Element) => {
     return false;
   return node.matches(decoration);
 };
-const media = 'img,video,audio,object,embed';
-const mediaSources = 'img,video,audio,source,object,embed';
+const media = 'img,video,audio,object,embed,iframe';
+const mediaSources = 'img,video,audio,source,object,embed,iframe';
 /** Media that stands for itself, with Notion's own chrome left out. */
 const contentMedia = (node: Element | DocumentFragment, selector = media) =>
   Array.from(node.querySelectorAll(selector)).filter(
@@ -223,7 +236,7 @@ export function scanNotionAttachments(
   const template = notionTemplate(document, path, text);
   return contentMedia(
     template.content,
-    mediaSources + ',a[download],figure.file a[href]'
+    mediaSources + ',a[download],figure.file a[href],.source > a[href]'
   ).flatMap((node) => {
     const target = localPath(
       path,
@@ -232,6 +245,15 @@ export function scanNotionAttachments(
         node.getAttribute('href') ??
         ''
     );
+    // An uploaded or embedded HTML, Markdown or CSV file is a file. Only a
+    // name with a Notion ID can be a page of the export.
+    if (
+      target &&
+      node.matches('iframe,.source > a') &&
+      /\.(?:html?|md|csv)$/i.test(target) &&
+      notionId(stem(target).replace(/_all$/i, ''))
+    )
+      return [];
     return target ? [target] : [];
   });
 }
@@ -376,7 +398,7 @@ export function parseNotionDocument(
     'nav.table_of_contents'
   );
   template.content
-    .querySelectorAll('script,style,iframe,link,meta,nav')
+    .querySelectorAll('script,style,link,meta,nav')
     .forEach((node) => node.remove());
   const title =
     template.content
@@ -750,9 +772,17 @@ const blockColor = (node: Element, pattern: RegExp) => {
   return null;
 };
 
+/** Exports draw an underline with a border, and have no element for it. */
+const isUnderlined = (node: Element) =>
+  node.matches('u,ins') ||
+  (node.tagName === 'SPAN' &&
+    /(?:^|;)\s*(?:border-bottom\s*:[^;]*\bsolid|text-decoration(?:-line)?\s*:[^;]*\bunderline)\b/i.test(
+      node.getAttribute('style') ?? ''
+    ));
+
 /** What a line of text cannot hold; a mark around these is read as blocks. */
 const blockElements =
-  'p,div,ul,ol,table,figure,pre,blockquote,details,aside,h1,h2,h3,h4,hr';
+  'p,div,ul,ol,table,figure,pre,blockquote,details,aside,h1,h2,h3,h4,h5,h6,hr';
 
 const withBackground = (block: JSONContent, color: string): JSONContent => {
   switch (block.type) {
@@ -766,6 +796,12 @@ const withBackground = (block: JSONContent, color: string): JSONContent => {
           ...item,
           attrs: { blockBackground: color, ...item.attrs },
         })),
+      };
+    case 'tableRow':
+      // The editor colors cells. One with a color of its own keeps it.
+      return {
+        ...block,
+        content: block.content?.map((cell) => withBackground(cell, color)),
       };
     case 'tableCell':
     case 'tableHeader':
@@ -783,7 +819,59 @@ const withBackground = (block: JSONContent, color: string): JSONContent => {
       return block;
   }
 };
+/** A bookmark card: older exports write it as a div around two links. */
+const bookmarkCard = 'a.bookmark,div.bookmark.source';
+
+/** The width of its column, which Notion writes on every cell. */
+const cellWidth = (cell: Element) => {
+  const width = /(?:^|;)\s*width\s*:\s*([\d.]+)px/i.exec(
+    cell.getAttribute('style') ?? ''
+  )?.[1];
+  const pixels = Math.round(Number(width));
+  return pixels > 0 && cell.getAttribute('colspan') === null ? pixels : null;
+};
+
+/** Elements without a block of their own, whose content is read instead. */
+const wrappers =
+  'div,figure,figcaption,section,article,main,header,footer,nav,address,center,' +
+  'summary,thead,tbody,tfoot,colgroup,col,caption,dl,dt,dd,label,font,mark,' +
+  'span,a,strong,b,em,i,u,ins,s,del,code,time,small,sub,sup,kbd,abbr,cite,q,callout';
+
+/** Whether blocks show nothing: no text, and nothing that stands for itself. */
+const isBlank = (blocks: JSONContent[]): boolean =>
+  blocks.every(
+    (block) =>
+      block.type === 'hardBreak' ||
+      (block.type === 'text' && !block.text?.trim()) ||
+      (block.type === 'paragraph' && isBlank(block.content ?? []))
+  );
+
 /** Notion's exports write a Callout as an aside, older ones as a figure. */
+// Notion writes percentages, rounded so that equal columns can differ a little.
+const EQUAL_WIDTHS_TOLERANCE = 0.01;
+
+/** The widths an export gives its columns, or null for equal ones. */
+const readColumnWidths = (columns: Element[]) => {
+  const written = columns.map(
+    (column) => (column as HTMLElement).style?.width ?? ''
+  );
+  if (new Set(written).size === 1) return null;
+  const sizes = written.map((width) => width.match(/^([\d.]+)(%|px)$/));
+  const unit = sizes.find((size) => size)?.[2];
+  if (written.some((width, index) => width && sizes[index]?.[2] !== unit))
+    return 'unknown';
+  const given = sizes.map((size) => (size ? Number(size[1]) : null));
+  // Columns without a width share what the others leave of the row.
+  const missing = given.filter((size) => size === null).length;
+  const rest =
+    (100 - given.reduce<number>((sum, size) => sum + (size ?? 0), 0)) / missing;
+  if (missing > 0 && (unit !== '%' || rest <= 0)) return 'unknown';
+  const widths = resolveColumnWidths(given.map((size) => size ?? rest));
+  return widths?.some((width) => Math.abs(width - 1) > EQUAL_WIDTHS_TOLERANCE)
+    ? widths
+    : null;
+};
+
 const notionCallout = 'figure.callout,aside.callout';
 const containerSource = notionCallout + ',blockquote[data-type="container"]';
 
@@ -914,11 +1002,13 @@ export function readNotionBlocks({
   };
   const fileBlock = (path: string, node: Element): JSONContent[] => {
     const figure = node.closest('figure');
-    const name =
+    const name = fileName(
       figure?.getAttribute('data-attachment-name') ||
-      node.getAttribute('download') ||
-      node.getAttribute('title') ||
-      path.split('/').at(-1)!;
+        node.getAttribute('data-notion-file-alias') ||
+        node.getAttribute('download') ||
+        node.getAttribute('title') ||
+        path.split('/').at(-1)!
+    );
     const declared = figure?.getAttribute('data-attachment-mime') || '';
     const mimeType = /^[a-z\d.+-]+\/[a-z\d.+-]+$/i.test(declared)
       ? declared
@@ -991,7 +1081,6 @@ export function readNotionBlocks({
         B: 'bold',
         EM: 'italic',
         I: 'italic',
-        U: 'underline',
         S: 'strike',
         DEL: 'strike',
         CODE: 'code',
@@ -1010,6 +1099,8 @@ export function readNotionBlocks({
         next = marks.filter((mark) => !isColor(mark));
       }
       if (tags[node.tagName]) next = [...next, { type: tags[node.tagName]! }];
+      if (isUnderlined(node) && !next.some((mark) => mark.type === 'underline'))
+        next = [...next, { type: 'underline' }];
       next = readColorMarks(node, next, base);
 
       if (node.tagName === 'A') {
@@ -1042,6 +1133,37 @@ export function readNotionBlocks({
       }
       return inline(node.childNodes, base, next);
     });
+  /** A card becomes its linked title, with the description under it. */
+  const readBookmark = (node: Element, base: string): JSONContent[] => {
+    const line = (element: Element | null) =>
+      element?.textContent?.replace(/\s+/g, ' ').trim() ?? '';
+    const whole = node.tagName === 'A';
+    const target = whole ? node : node.querySelector('a[href]');
+    const address = target?.getAttribute('href') ?? '';
+    const card = document.createElement('p');
+    const link = document.createElement('a');
+    link.setAttribute('href', address);
+    link.textContent =
+      line(whole ? node.querySelector('.bookmark-title') : target) ||
+      line(node.querySelector('.bookmark-href')) ||
+      address;
+    card.append(link);
+    const description = line(node.querySelector('.bookmark-description'));
+    if (description) card.append(document.createElement('br'), description);
+    const content = inline(card.childNodes, base);
+    // The preview picture belongs to the linked site. One the export carries
+    // is kept; an address of another is not worth a line of its own.
+    const pictures = Array.from(
+      node.querySelectorAll('img.bookmark-image')
+    ).flatMap((picture) => {
+      const path = localPath(base, picture.getAttribute('src') ?? '');
+      return path && hasFile(path) ? fileBlock(path, picture) : [];
+    });
+    return [
+      ...(content.length ? [{ type: 'paragraph', content }] : []),
+      ...pictures,
+    ];
+  };
   const blocks = (
     nodes: NodeListOf<ChildNode> | ChildNode[],
     base: string,
@@ -1072,19 +1194,56 @@ export function readNotionBlocks({
       }
     }
     const grouped: ChildNode[] = [];
+    const isPageLink = (node: ChildNode) =>
+      isElement(node) &&
+      node.tagName === 'A' &&
+      byPath.has(localPath(base, node.getAttribute('href') ?? '') ?? '');
+    const isUnplacedChild = (link: ChildNode) => {
+      const item = resolvePage(
+        base,
+        (link as Element).getAttribute('href') ?? ''
+      );
+      return item?.parent === base && !placements.get(base)?.has(item.path);
+    };
     let run: ChildNode[] = [];
     const flush = () => {
-      if (
-        run.some(
-          (node) =>
-            node.textContent?.trim() ||
-            (isElement(node) && node.tagName === 'BR')
-        )
-      ) {
+      const holdsText = (node: ChildNode) => !!node.textContent?.trim();
+      const isBreak = (node: ChildNode) =>
+        isElement(node) && node.tagName === 'BR';
+      const write = (nodes: ChildNode[]) => {
+        if (!nodes.some((node) => holdsText(node) || isBreak(node))) return;
         const p = document.createElement('p');
-        p.append(...run.map((node) => node.cloneNode(true)));
+        p.append(...nodes.map((node) => node.cloneNode(true)));
         grouped.push(p);
-      }
+      };
+      // A line that is nothing but links to pages can place a page here. The
+      // same link within a sentence belongs to the sentence.
+      const lines: ChildNode[][] = [[]];
+      for (const node of run)
+        if (isBreak(node)) lines.push([]);
+        else lines.at(-1)!.push(node);
+      let text: ChildNode[] = [];
+      let afterPlaced = false;
+      lines.forEach((line, index) => {
+        const filled = line.filter(
+          (node) => holdsText(node) || isPageLink(node)
+        );
+        if (
+          filled.length > 0 &&
+          filled.every(isPageLink) &&
+          (filled.some(isUnplacedChild) || run.length === 1)
+        ) {
+          write(text);
+          text = [];
+          grouped.push(...filled);
+          afterPlaced = true;
+          return;
+        }
+        if (index > 0 && !afterPlaced) text.push(document.createElement('br'));
+        text.push(...line);
+        afterPlaced = false;
+      });
+      write(text);
       run = [];
     };
     for (const node of Array.from(nodes)) {
@@ -1096,15 +1255,13 @@ export function readNotionBlocks({
           ).some((link) => {
             const target =
               localPath(base, link.getAttribute('href') ?? '') ?? '';
-            return (
-              (node.tagName === 'A' && byPath.has(target)) ||
-              (!byPath.has(target) && hasFile(target))
-            );
+            return !byPath.has(target) && hasFile(target);
           }));
       if (
         node.nodeType === 3 ||
         (isElement(node) &&
-          (node.matches('strong,b,em,i,u,s,del,code,span,a,br') ||
+          !node.matches(bookmarkCard) &&
+          (node.matches('strong,b,em,i,u,ins,s,del,code,span,a,br,time') ||
             (node.tagName === 'MARK' && !node.querySelector(blockElements))) &&
           !isReference)
       )
@@ -1126,7 +1283,7 @@ export function readNotionBlocks({
             ]
           : [];
       if (!isElement(node)) return [];
-      if (node.matches('script,style,iframe,link,meta')) return [];
+      if (node.matches('script,style,link,meta')) return [];
       if (isLeftoverParagraph(node)) return [];
       if (isNestedUnderParagraph(node))
         return blocks(node.childNodes, base, depth + 1).map((block) => ({
@@ -1268,6 +1425,15 @@ export function readNotionBlocks({
       }
       if (node.tagName === 'CALLOUT' || node.matches('.callout'))
         calloutIssue(base, 'callout-structure');
+      if (node.matches(bookmarkCard)) return readBookmark(node, base);
+      // An embed the export could not name is its bare address.
+      const address = node.matches('.source') ? node.textContent!.trim() : '';
+      if (!node.children.length && /^https?:\/\/\S+$/i.test(address)) {
+        const link = document.createElement('a');
+        link.setAttribute('href', address);
+        link.textContent = address;
+        return [{ type: 'paragraph', content: inline([link], base) }];
+      }
       if (node.matches('figure') && contentMedia(node).length > 0) {
         const sources = new Set(
           contentMedia(node, mediaSources)
@@ -1318,9 +1484,11 @@ export function readNotionBlocks({
         const path = localPath(base, source);
         if (path && hasFile(path)) return fileBlock(path, node);
         warnings.add(
-          'An external or missing media file was kept as a text link; it was not downloaded.'
+          node.tagName === 'IFRAME'
+            ? 'Embedded content was kept as a link to its address.'
+            : 'An external or missing media file was kept as a text link; it was not downloaded.'
         );
-        const href = safeLink(source);
+        const href = safeLink(source.replace(/^\/\//, 'https://'));
         return [
           {
             type: 'paragraph',
@@ -1369,23 +1537,38 @@ export function readNotionBlocks({
             (child) => child.nodeType !== 3 || !child.textContent?.trim()
           )
         ) {
-          const widths = columns
-            .map((column) => (column as HTMLElement).style?.width)
-            .filter(Boolean);
-          if (new Set(widths).size > 1)
+          const contents = columns.map((column) =>
+            blocks(column.childNodes, base, depth + 2)
+          );
+          const filled = contents.filter((content) => !isBlank(content));
+          if (
+            columns.some(
+              (column, index) =>
+                isBlank(contents[index]!) &&
+                (column.textContent?.trim() ||
+                  column.querySelector(':not(p,br,div,span)'))
+            )
+          )
+            warnings.add(
+              'A column is empty because its content could not be imported.'
+            );
+          // A lone column would keep its content at a part of the page's width.
+          if (filled.length < 2) return filled[0] ?? [];
+          const widths = readColumnWidths(columns);
+          if (widths === 'unknown')
             warnings.add(
               'Custom column widths were converted to equal widths.'
             );
           return [
             {
               type: 'columnList',
-              content: columns.map((column) => {
-                const content = blocks(column.childNodes, base, depth + 2);
-                return {
-                  type: 'column',
-                  content: content.length ? content : [{ type: 'paragraph' }],
-                };
-              }),
+              content: contents.map((content, position) => ({
+                type: 'column',
+                ...(Array.isArray(widths) && {
+                  attrs: { width: widths[position] },
+                }),
+                content: content.length ? content : [{ type: 'paragraph' }],
+              })),
             },
           ];
         }
@@ -1427,7 +1610,10 @@ export function readNotionBlocks({
           },
         ];
       }
-      if (node.matches('h1,h2,h3,p,pre,hr')) {
+      if (node.matches('h1,h2,h3,h4,h5,h6,p,pre,hr')) {
+        // The title of an embedded database is Notion's own, not a heading.
+        if (node.matches('h4,h5,h6') && !node.matches('.collection-title'))
+          warnings.add('Headings below level 3 were converted to level 3.');
         // Image-only paragraphs must remain image blocks.
         if (
           contentMedia(node).length > 0 ||
@@ -1455,6 +1641,9 @@ export function readNotionBlocks({
               H1: 'heading1',
               H2: 'heading2',
               H3: 'heading3',
+              H4: 'heading3',
+              H5: 'heading3',
+              H6: 'heading3',
               PRE: 'codeBlock',
               HR: 'horizontalRule',
             } as Record<string, string>
@@ -1505,13 +1694,29 @@ export function readNotionBlocks({
           !content.length
         )
           content = [{ type: 'paragraph' }];
-        return [{ type: container, content }];
+        const width = node.matches('td,th') ? cellWidth(node) : null;
+        return [
+          {
+            type: container,
+            ...(width && { attrs: { colwidth: [width] } }),
+            content,
+          },
+        ];
       }
       if (node.tagName === 'INPUT') {
         warnings.add('Checkbox inputs are imported as text/list content.');
         return [];
       }
-      return blocks(node.childNodes, base, depth + 1);
+      if (!node.matches(wrappers))
+        warnings.add(
+          `Unrecognized content (${node.tagName.toLowerCase()}) was imported as the text it holds.`
+        );
+      const content = blocks(node.childNodes, base, depth + 1);
+      if (node.tagName === 'FIGURE' && !content.length)
+        warnings.add(
+          'An embed or file without an address in the export was left out.'
+        );
+      return content;
     };
     const result = grouped.flatMap((node): JSONContent[] => {
       if (!isElement(node)) return readBlock(node);

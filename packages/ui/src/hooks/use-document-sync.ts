@@ -47,6 +47,16 @@ export const useDocumentSync = (userId: string, documentId: string) => {
             : new Set(remaining);
         });
       } else if (
+        event.type === 'document.updates.undone' &&
+        event.userId === userId &&
+        event.documentId === documentId
+      ) {
+        // They are not waiting any more, and have a notice of their own.
+        const undone = new Set(event.mutationIds);
+        setFailedEdits(
+          (current) => new Set([...current].filter((id) => !undone.has(id)))
+        );
+      } else if (
         event.type === 'sync.blocked' &&
         event.document?.userId === userId &&
         event.document.documentId === documentId

@@ -14,6 +14,8 @@ interface DatabaseViewContext {
   avatar: string | null | undefined;
   layout: DatabaseViewLayout;
   fields: ViewField[];
+  /** The fields that are hidden too, in the order of the view. */
+  allFields: ViewField[];
   filters: DatabaseViewFilterAttributes[];
   keyword?: string;
   setKeyword?: (value: string) => void;
@@ -44,7 +46,20 @@ interface DatabaseViewContext {
   closeSorts: () => void;
   openFieldFilter: (fieldId: string) => void;
   closeFieldFilter: (fieldId: string) => void;
-  createRecord: (filters?: DatabaseViewFilterAttributes[]) => void;
+  /**
+   * Adds a record that fits the filters, and opens it. A table can leave it
+   * closed: the name is then typed in the row.
+   */
+  createRecord: (
+    filters?: DatabaseViewFilterAttributes[],
+    options?: { open?: boolean }
+  ) => void;
+  /** Rows added to the table since its filters, search or sort last changed. */
+  newRowIds?: readonly string[];
+  addNewRow?: (recordId: string) => void;
+  /** The new row whose name is typed in place. */
+  namingRowId?: string | null;
+  endNaming?: () => void;
 }
 
 export const DatabaseViewContext = createContext<DatabaseViewContext>(

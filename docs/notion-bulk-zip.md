@@ -79,7 +79,9 @@ If Notion identifies a named ancestor omitted from the ZIP and its parent
 chain can be placed, the next plan creates a placeholder page containing
 the original Notion link. The report counts these in
 `notionStandInParents`. Original page contents still require migration
-from the source. Inspect `unresolvedParents`, `notionApiHiddenParents`
+from the source. An item Notion places inside a database row stays in that
+row. If the row's text does not show it, it is added at the end and counted
+in `rowChildrenShown`. Inspect `unresolvedParents`, `notionApiHiddenParents`
 and the harvest files for any remaining differences.
 
 The API row ID
@@ -177,9 +179,10 @@ from different exports cannot replace one another. Duplicate document bodies
 are compared after parsing, including properties and referenced media hashes;
 CSV snapshots must have equivalent parsed values. This is conservative:
 different formatting, row order or unresolved references can require review.
-Within each ZIP, a visible-view `X.csv` takes precedence over its `X_all.csv`
-sibling as in a single-ZIP run; only that selected representation is compared
-with other sources. A duplicate document's attachments retain their file
+Within each ZIP, `X.csv` holds the rows its first view showed and its
+`X_all.csv` sibling holds every row and column. They become one database, as in
+a single-ZIP run: the view gives the order, and the rows and columns only
+`X_all.csv` has follow. A duplicate document's attachments retain their file
 classification even when that document is an excluded alias. The canonical
 copy prefers confirmed parent/row-owner evidence over a standalone copy, so
 folder relationships do not depend on which ZIP hash sorts first.
@@ -221,8 +224,7 @@ tables remain deduplicated without inventing row identities. `source-rows-joined
 reports safe scalar supplements; unresolved rows cause a source conflict.
 If each source contains an identical visible CSV plus its technical `_all`
 sibling, their table names, visible/technical roles, complete parsed cells and row positions are compared as
-one source set. Equal sets keep the existing single-ZIP visible selection and
-order; `_all` is not treated as a newer revision. A changed technical sibling,
+one source set. Equal sets are joined as in a single-ZIP run; `_all` is not treated as a newer revision. A changed technical sibling,
 ambiguous source set or unexplained attachment context remains held. Outer
 folder names do not establish table identity. Relative attachment references
 must resolve to equal bytes in each source namespace, or be missing in every
@@ -236,6 +238,27 @@ with their source paths.
 **Any source conflict blocks the entire apply**, including apparently safe
 items. Select a consistent set or obtain a new export and plan in a new output
 directory. Conflicting inputs are not silently resolved by ZIP order.
+
+To take differing copies from one export, name it in `run.json`:
+
+```json
+{
+  "zips": ["/exports/workspace.zip", "/exports/page.zip"],
+  "preferZips": ["/exports/page.zip"]
+}
+```
+
+List several to try them in order. Naming any bundle of a split export means the
+whole export. Only differing content and references are settled this way; a page
+with two parents, owners or kinds is still held, and so is a page of which no
+preferred export has a copy. Each choice is reported as
+`source-preferred-used` with the copies not used. For a table, it also counts
+the rows only the other copies, or the `_all` table beside them, list: they are
+left out of the table. Columns only the other copies have are named too,
+unless the pages of the rows supply them. A page exported alone may hold only
+the rows one view showed, and a workspace export may leave columns out, so
+review both before apply. `preferZips` belongs to the plan and cannot change
+afterwards.
 
 The report's `source.archives` and checkpoint binding list each source path,
 SHA-256 and size. `sourceSetSha256` identifies the content set; `zipSha256` in
@@ -909,7 +932,13 @@ identities and any write that could not be confirmed. The original ZIP
 `verify` checks the pre-enrichment shape, so perform that verification before
 adding fields or views. Enrichment has its own read-back report.
 
-Check the plan warnings for CSV rows without paired body pages. A body can be
+A file property keeps the names of its files as text. The files themselves are
+attached at the end of the row's text, under the name of the property, unless
+the text already shows them. `rowPropertyFiles` counts them.
+
+Check the plan warnings for CSV rows without paired body pages. If the export
+has no page for a row, `row-body-not-exported` in the report lists the row by
+name under its database. Its values are imported, but its text is not. A body can be
 paired through the database's export folder, a body reference in the row, or a
 matching link in the database's companion HTML table. If the same row appears
 in multiple HTML tables, the planner collects every occurrence first. An exact
@@ -924,6 +953,9 @@ selection preserves the rows in the ZIP and does not reconstruct the original
 Notion filter. If a view cannot be reconstructed safely, its rows are kept as
 a separate table and matched rows link to the original records. The plan
 report identifies known fallback reasons against the embedded table paths.
+An embedded database that showed no rows becomes a view only if its own ID
+proves which database it is. Otherwise its headings are kept, and
+`emptyDatabaseViews` names it and the databases it may have shown.
 
 An export of a whole workspace does not write the rows of an embedded database
 into the page. It writes the name, a link to the database's file, and the

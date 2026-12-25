@@ -16,6 +16,7 @@ import {
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 interface FolderCreateDialogProps {
   spaceId: string;
@@ -30,7 +31,7 @@ export const FolderCreateDialog = ({
 }: FolderCreateDialogProps) => {
   const workspace = useWorkspace();
   const navigate = useNavigate({ from: '/workspace/$userId' });
-  const { mutate } = useMutation({
+  const { mutate, isPending } = useMutation({
     mutationFn: async (values: FolderFormValues) => {
       const folderId = generateId(IdType.Folder);
       const nodes = workspace.collections.nodes;
@@ -50,7 +51,9 @@ export const FolderCreateDialog = ({
         serverRevision: '0',
       };
 
-      nodes.insert(folder);
+      // Until it is saved the dialog stays, with what was typed into it.
+      await nodes.insert(folder, { metadata: callerReportsUnsaved }).isPersisted
+        .promise;
       return folder;
     },
     onSuccess: (folder) => {
@@ -86,7 +89,7 @@ export const FolderCreateDialog = ({
             onOpenChange(false);
           }}
           onSubmit={(values) => {
-            mutate(values);
+            if (!isPending) mutate(values);
           }}
         />
       </DialogContent>

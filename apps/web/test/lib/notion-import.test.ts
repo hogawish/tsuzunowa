@@ -845,6 +845,56 @@ it('saves imported columns with the original order, image placement and rewritte
   ).toEqual(['One', undefined, 'Three']);
 });
 
+it.each([
+  ['25%', '75%', [0.5, 1.5], false],
+  ['62.5%', '37.5%', [1.25, 0.75], false],
+  ['300px', '100px', [1.5, 0.5], false],
+  ['25%', '', [0.5, 1.5], false],
+  ['50%', '50%', [undefined, undefined], false],
+  ['49.99%', '50.01%', [undefined, undefined], false],
+  ['', '', [undefined, undefined], false],
+  ['25%', '300px', [undefined, undefined], true],
+  ['calc(10% + 1px)', '75%', [undefined, undefined], true],
+  ['100%', '', [undefined, undefined], true],
+])(
+  'imports columns of %s and %s as wide as they were',
+  async (left, right, widths, warned) => {
+    const column = (width: string, name: string) =>
+      `<div${width && ` style="width:${width}"`} class="column"><p>${name}</p></div>`;
+    const plan = previewNotionZip(
+      archive({
+        'Page.html': `<div class="column-list">${column(left, 'Left')}${column(right, 'Right')}</div>`,
+      })
+    );
+    const inputs: Record<string, unknown>[] = [];
+    Object.defineProperty(window, 'colanode', {
+      configurable: true,
+      value: {
+        executeMutation: vi.fn(async (input: Record<string, unknown>) => {
+          inputs.push(input);
+          return { success: true, output: {} };
+        }),
+      },
+    });
+    const report = await importNotionPlan(plan, {
+      parentId: 'existing',
+      workspaceId: 'ws',
+      userId: 'user',
+    });
+    const document = inputs.find((input) => input.type === 'document.update')!;
+    const { blocks } = richTextContentSchema.parse(
+      new YDoc(document.update as string).getObject()
+    );
+    const columns = Object.values(blocks)
+      .filter(({ type }) => type === 'column')
+      .sort((a, b) => (a.index < b.index ? -1 : 1));
+    expect(columns.map(({ attrs }) => attrs?.width)).toEqual(widths);
+    expect(
+      JSON.stringify([plan, report]).includes('Custom column widths')
+    ).toBe(warned);
+  }
+);
+
 it('retains an inspectable partial root on failure and does not automatically delete or overwrite anything', async () => {
   const plan = previewNotionZip(archive({ 'Page.html': '<p>Body</p>' }));
   const onRoot = vi.fn();
@@ -990,6 +1040,30 @@ it('keeps both candidate bodies when the _all and ID-bearing folders conflict', 
         JSON.stringify(item.body).includes('Original body')
     )
   ).toHaveLength(2);
+});
+
+it('keeps the rows and columns a view hid, after those it showed', () => {
+  const stem = 'Tasks aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const { items } = previewNotionZip(
+    archive({
+      [stem + '.csv']: 'Name,Size\nSecond,2\nFirst,1\n',
+      [stem + '_all.csv']:
+        'Name,Extra,Size\nFirst,a,1\nHidden,b,3\nSecond,c,2\n',
+    })
+  );
+  expect(items.filter(({ kind }) => kind === 'database')).toHaveLength(1);
+  expect(items.find(({ kind }) => kind === 'database')!.columns).toEqual([
+    'Name',
+    'Size',
+    'Extra',
+  ]);
+  expect(
+    items.filter(({ kind }) => kind === 'record').map(({ values }) => values)
+  ).toEqual([
+    ['Second', '2', 'c'],
+    ['First', '1', 'a'],
+    ['Hidden', '3', 'b'],
+  ]);
 });
 
 it('uses a database HTML companion and _all CSV as one database', () => {

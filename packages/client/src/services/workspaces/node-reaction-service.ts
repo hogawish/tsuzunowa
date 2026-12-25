@@ -1,6 +1,7 @@
 import { SelectNodeReaction } from '@colanode/client/databases/workspace';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapNodeReaction } from '@colanode/client/lib/mappers';
+import { keepUndoneChange } from '@colanode/client/lib/undone-changes';
 import { fetchNodeTree } from '@colanode/client/lib/utils';
 import { MutationErrorCode, MutationError } from '@colanode/client/mutations';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -362,6 +363,8 @@ export class NodeReactionService {
       return;
     }
 
+    await keepUndoneChange(this.workspace.database, { type: 'node.reaction' });
+
     eventBus.publish({
       type: 'node.reaction.deleted',
       workspace: {
@@ -412,6 +415,8 @@ export class NodeReactionService {
     if (!createdNodeReaction) {
       return;
     }
+
+    await keepUndoneChange(this.workspace.database, { type: 'node.reaction' });
 
     eventBus.publish({
       type: 'node.reaction.created',

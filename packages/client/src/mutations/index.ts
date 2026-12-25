@@ -17,6 +17,7 @@ export * from './auth/google-login';
 export * from './apps/metadata-delete';
 export * from './apps/metadata-update';
 export * from './avatars/avatar-upload';
+export * from './changes/undone-changes-clear';
 export * from './chats/chat-create';
 export * from './documents/document-update';
 export * from './files/file-create';

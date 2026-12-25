@@ -35,6 +35,7 @@ import {
 import {
   linkedNotionId,
   readCollections,
+  wholeNotionTable,
 } from '../../packages/ui/src/lib/notion-import-rows';
 
 const hash = (value: unknown) =>
@@ -76,10 +77,23 @@ export function sameArchiveSource(
  * their source context instead of being guessed equivalent. Embedded structure and every property remain part of the comparison; absent data is not proof of equality. */
 export async function buildSourceUnion(
   archive: ReadonlyMap<string, ArchiveFile>,
-  parents?: ReadonlyMap<string, NotionParent>
+  parents?: ReadonlyMap<string, NotionParent>,
+  /** SHA-256 of the ZIPs to take a page from when its copies differ. */
+  preferred: readonly string[] = []
 ): Promise<SourceUnion> {
   const dom = new JSDOM('');
   const document = dom.window.document;
+  // Any part of a split export stands for the whole of it.
+  const ranks = new Map<string, number>();
+  for (const { origin } of preferred.length ? archive.values() : []) {
+    const rank = origin ? preferred.indexOf(origin.source) : -1;
+    if (rank < 0) continue;
+    const source = archiveNamespace(origin!);
+    ranks.set(source, Math.min(rank, ranks.get(source) ?? rank));
+  }
+  const prefer = [...ranks]
+    .sort(([, a], [, b]) => a - b)
+    .map(([source]) => source);
   try {
     const attachments = new Set<string>();
     const metadata = new Map<
@@ -110,7 +124,8 @@ export async function buildSourceUnion(
     }
     const groups = new Map<string, string[]>();
     // Match the legacy selection inside each source before comparing sources.
-    // A local visible-view CSV wins over its technical _all sibling.
+    // A local visible-view CSV stands for its _all sibling, whose further rows
+    // are added to it.
     const shadowed = new Map<string, string>();
     for (const [path] of archive) {
       if (!/_all\.csv$/i.test(path) || attachments.has(path)) continue;
@@ -199,6 +214,10 @@ export async function buildSourceUnion(
       return result;
     };
     const tables: SourceUnion['tables'] = new Map();
+    const wholeOf = new Map([...shadowed].map(([all, main]) => [main, all]));
+    // Row titles and columns of the tables that could not be joined.
+    const rowTitles = new Map<string, string[]>();
+    const headings = new Map<string, string[]>();
     const properties = new Map<string, Map<string, NotionRowProperty | null>>();
     const candidates: SourceCandidate[] = [];
     const verifiedEmbedCsv = new Map<string, Promise<string[][]>>();
@@ -208,7 +227,7 @@ export async function buildSourceUnion(
     const declaredOwners = new Map<string, Set<string>>();
     for (const [path, entry] of archive) {
       const owner =
-        /\.csv$/i.test(path) && !attachments.has(path) && !shadowed.has(path)
+        /\.csv$/i.test(path) && !attachments.has(path)
           ? sourceId(path)
           : undefined;
       if (!owner) continue;
@@ -269,6 +288,10 @@ export async function buildSourceUnion(
             }),
           });
         }
+        const rowsOf = (path?: string) =>
+          versions.find((version) => version.path === path)?.rows;
+        const wholeRows = (path: string) =>
+          wholeNotionTable(rowsOf(path)!, rowsOf(wholeOf.get(path)));
         table = mergeTables(versions, (from, to) =>
           renamed(
             sourceOf((from as (typeof versions)[number]).path),
@@ -377,9 +400,7 @@ export async function buildSourceUnion(
             new Set(signatures).size === 1
           ) {
             table = {
-              rows: versions
-                .find((version) => paths.includes(version.path))!
-                .rows.map((row) => [...row]),
+              rows: wholeRows(paths[0]!).map((row) => [...row]),
               undecided: false,
               columns: [],
               changed: 0,
@@ -396,6 +417,18 @@ export async function buildSourceUnion(
         const name = cleanName(named.replace(/_all(?=\.csv$)/i, ''));
         if (!table.undecided)
           for (const path of paths) tables.set(path, { ...table, name });
+        else if (prefer.length)
+          for (const path of paths) {
+            const rows = wholeRows(path);
+            rowTitles.set(
+              path,
+              rows.slice(1).map((row) => comparableCell(row[0]))
+            );
+            headings.set(
+              path,
+              (rows[0] ?? []).map((name) => name.trim().normalize('NFC'))
+            );
+          }
       }
       const documents = new Map<
         string,
@@ -412,7 +445,13 @@ export async function buildSourceUnion(
             )
           );
       const listed = new Map<string, NotionRowProperty | null>();
-      for (const { properties } of documents.values())
+      const rank = (path: string) => {
+        const index = prefer.indexOf(sourceOf(path) ?? '');
+        return index < 0 ? prefer.length : index;
+      };
+      for (const [, { properties }] of [...documents].sort(
+        ([a], [b]) => rank(a) - rank(b)
+      ))
         for (const [name, property] of properties)
           if (!listed.has(name)) listed.set(name, property);
       if (listed.size) for (const path of paths) properties.set(path, listed);
@@ -563,7 +602,33 @@ export async function buildSourceUnion(
         }
       }
     }
-    const decision = unifyNotionSources(candidates);
+    const decision = unifyNotionSources(candidates, { prefer });
+    for (const version of decision.versions) {
+      const used = rowTitles.get(version.path);
+      if (!used) continue;
+      const count = (titles: readonly string[]) => {
+        const counts = new Map<string, number>();
+        for (const title of titles)
+          counts.set(title, (counts.get(title) ?? 0) + 1);
+        return counts;
+      };
+      // The most rows any one copy has under a title.
+      const most = new Map<string, number>();
+      const columns = new Set<string>();
+      for (const path of version.unused) {
+        for (const [title, rows] of count(rowTitles.get(path) ?? []))
+          most.set(title, Math.max(rows, most.get(title) ?? 0));
+        for (const name of headings.get(path) ?? [])
+          if (name && !headings.get(version.path)!.includes(name))
+            columns.add(name);
+      }
+      if (columns.size) version.unusedColumns = [...columns];
+      const known = count(used);
+      let missing = 0;
+      for (const [title, rows] of most)
+        missing += Math.max(0, rows - (known.get(title) ?? 0));
+      if (missing) version.unusedRows = missing;
+    }
     for (const [path, main] of shadowed) {
       if (decision.held.has(main)) decision.held.add(path);
       else decision.aliases.set(path, decision.aliases.get(main) ?? main);

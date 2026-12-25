@@ -56,7 +56,7 @@ export const isInBlockHandleCorridor = (
 
 const boxOf = (view: EditorView, pos: number) => {
   const dom = view.nodeDOM(pos);
-  if (!(dom instanceof HTMLElement)) return null;
+  if (!(dom instanceof HTMLElement) || dom.hidden) return null;
   const { left, right, top, bottom, width, height } =
     dom.getBoundingClientRect();
   // Not drawn, like the inside of a closed toggle.

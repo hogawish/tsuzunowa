@@ -29,7 +29,7 @@ import {
   changeDatabaseViewType,
   databaseViewTypes,
 } from '@colanode/ui/lib/database-view-types';
-import { reportUnsaved } from '@colanode/ui/lib/nodes';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 interface ViewTabMenuProps {
   view: LocalDatabaseViewNode;
@@ -47,7 +47,7 @@ export const ViewTabMenu = ({ view, open, onOpenChange }: ViewTabMenuProps) => {
 
   const changeType = (type: DatabaseViewLayout) => {
     workspace.collections.nodes
-      .update(view.id, { metadata: reportUnsaved }, (draft) => {
+      .update(view.id, { metadata: callerReportsUnsaved }, (draft) => {
         if (draft.type !== 'database_view') return;
         changeDatabaseViewType(draft, type, database.fields);
       })
@@ -77,10 +77,12 @@ export const ViewTabMenu = ({ view, open, onOpenChange }: ViewTabMenuProps) => {
       localRevision: '0',
       serverRevision: '0',
     };
-    nodes.insert(copy, { metadata: reportUnsaved }).isPersisted.promise.then(
-      () => databaseViews.onActiveViewChange(copy.id),
-      () => toast.error('Could not duplicate the view.')
-    );
+    nodes
+      .insert(copy, { metadata: callerReportsUnsaved })
+      .isPersisted.promise.then(
+        () => databaseViews.onActiveViewChange(copy.id),
+        () => toast.error('Could not duplicate the view.')
+      );
   };
 
   return (

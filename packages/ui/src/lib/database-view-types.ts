@@ -45,7 +45,7 @@ const typeName = (layout: DatabaseViewLayout) =>
 
 type ViewTypeDraft = Pick<
   LocalDatabaseViewNode,
-  'name' | 'layout' | 'timeline' | 'groupBy'
+  'name' | 'layout' | 'timeline' | 'groupBy' | 'sorts' | 'manualSort'
 >;
 
 /**
@@ -94,6 +94,15 @@ export const changeDatabaseViewType = (
       view.groupBy = start?.id ?? first(calendarGroupFields);
     }
   }
+
+  // Only a table can set its sorts aside for the saved order. The rows were
+  // shown sorted until now, so they stay that way.
+  if (
+    type === 'table' &&
+    view.manualSort &&
+    Object.keys(view.sorts ?? {}).length > 0
+  )
+    view.manualSort = false;
 
   // A timeline is stored on a table; the attribute's comment says why.
   view.layout = type === 'timeline' ? 'table' : type;

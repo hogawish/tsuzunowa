@@ -2,10 +2,21 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { expect, it, vi } from 'vitest';
 
+import type { WorkspaceKind, WorkspaceRole } from '@colanode/core';
 import { WorkspaceUserRoleDropdown } from '@colanode/ui/components/workspaces/workspace-user-role-dropdown';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
 
-const show = () => {
+const show = ({
+  actor = 'owner',
+  target = 'collaborator',
+  userId = 'member',
+  kind,
+}: {
+  actor?: WorkspaceRole;
+  target?: WorkspaceRole;
+  userId?: string;
+  kind?: WorkspaceKind;
+} = {}) => {
   const executeMutation = vi
     .fn()
     .mockResolvedValue({ success: true, output: { success: true } });
@@ -17,17 +28,14 @@ const show = () => {
           workspaceId: 'workspace',
           userId: 'actor',
           accountId: 'account',
-          role: 'owner',
+          role: actor,
+          kind,
           collections: {
             users: new Map([['member', { name: 'Aki' }]]),
           } as never,
         }}
       >
-        <WorkspaceUserRoleDropdown
-          userId="member"
-          value="collaborator"
-          canEdit
-        />
+        <WorkspaceUserRoleDropdown userId={userId} value={target} canEdit />
       </WorkspaceContext.Provider>
     </QueryClientProvider>
   );
@@ -73,3 +81,79 @@ it('removes access only after it is confirmed', async () => {
     })
   );
 });
+
+it('makes an owner only after it is confirmed', async () => {
+  const executeMutation = show();
+  const choose = async () => {
+    fireEvent.keyDown(screen.getByText('Collaborator'), { key: 'Enter' });
+    fireEvent.click(await screen.findByText('Owner'));
+    await screen.findByText('Make Aki an owner of the workspace?');
+    expect(screen.getByRole('alertdialog').textContent).toContain(
+      'delete the workspace'
+    );
+  };
+
+  await choose();
+  fireEvent.click(screen.getByText('Cancel'));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+  expect(executeMutation).not.toHaveBeenCalled();
+
+  await choose();
+  fireEvent.click(screen.getByText('Make owner'));
+  await waitFor(() =>
+    expect(executeMutation).toHaveBeenCalledExactlyOnceWith({
+      type: 'user.role.update',
+      userId: 'actor',
+      targetUserId: 'member',
+      role: 'owner',
+    })
+  );
+});
+
+const names = {
+  owner: 'Owner',
+  admin: 'Admin',
+  collaborator: 'Collaborator',
+  guest: 'Guest',
+  none: 'No access',
+};
+const everyone = Object.values(names);
+const belowAdmin = ['Collaborator', 'Guest', 'No access'];
+
+it.each<[WorkspaceRole, WorkspaceRole, WorkspaceKind | undefined, string[]]>([
+  ['owner', 'collaborator', undefined, everyone],
+  ['owner', 'owner', 'team', everyone],
+  ['owner', 'none', 'team', everyone],
+  ['owner', 'guest', 'personal', ['Admin', ...belowAdmin]],
+  ['admin', 'collaborator', 'team', belowAdmin],
+  ['admin', 'none', 'team', belowAdmin],
+])(
+  'offers an %s the roles the server accepts for an %s (%s)',
+  async (actor, target, kind, expected) => {
+    show({ actor, target, kind });
+    fireEvent.keyDown(screen.getByText(names[target]), { key: 'Enter' });
+    const items = await screen.findAllByRole('menuitem');
+    expect(items.map((item) => item.querySelector('p')?.textContent)).toEqual(
+      expected
+    );
+  }
+);
+
+it.each<[WorkspaceRole, WorkspaceRole, string]>([
+  ['owner', 'owner', 'actor'],
+  ['admin', 'admin', 'actor'],
+  ['admin', 'admin', 'member'],
+  ['admin', 'owner', 'member'],
+  ['collaborator', 'guest', 'member'],
+])(
+  'only shows the role when an %s cannot change the %s %s',
+  (actor, target, userId) => {
+    show({ actor, target, userId });
+    fireEvent.keyDown(screen.getByText(names[target]), { key: 'Enter' });
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(screen.queryByRole('button')).toBeNull();
+    expect(
+      screen.getByText(names[target]).getAttribute('aria-haspopup')
+    ).toBeNull();
+  }
+);

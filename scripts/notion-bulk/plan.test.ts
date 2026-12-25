@@ -18,7 +18,12 @@ import {
 } from './checkpoint';
 import { plannedHref } from './destination';
 import type { RowsFile } from './notion-rows';
-import { buildPlan, type DatabaseColumnTypes, type NotionParent } from './plan';
+import {
+  buildPlan,
+  planDifferences,
+  type DatabaseColumnTypes,
+  type NotionParent,
+} from './plan';
 import { creation } from './transfer';
 import {
   buildNotionRecordFields,
@@ -873,6 +878,83 @@ test('treats a link to another branch of the archive as a reference', async () =
       assert(summary.unresolvedParents.includes(scene.path));
       // A link below the page's own folder still restores the parent.
       assert.equal(topic.parent_id, agenda.id);
+    }
+  );
+});
+
+test('files of a file property are attached to the text of their row', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const tasks = csvFile('Tasks', id('a'));
+  const paint = 'Tasks/' + rowFile('Paint', id('1'));
+  await planZipRows(
+    {
+      [tasks]:
+        'Name,Files,Note\n' +
+        'Paint,"Tasks/Paint/plan%20a.png, Tasks/Paint/list.txt",see x/y.png\n' +
+        'Gone,"Tasks/Gone/old.txt, https://example.com/a.png",Tasks/none.txt',
+      [paint]:
+        propertyRows([
+          [
+            'file',
+            'Files',
+            '<span><a href="Paint/plan%20a.png"><img src="Paint/plan%20a.png"/></a></span>' +
+              '<span><a href="Paint/list.txt">list.txt</a></span>' +
+              '<span><a href="Paint/empty.txt">empty.txt</a></span>',
+          ],
+          ['text', 'Note', 'see x/y.png'],
+        ]) + page('<p>text</p><p><a href="Paint/list.txt">list.txt</a></p>'),
+      'Tasks/Paint/plan a.png': 'image',
+      'Tasks/Paint/list.txt': 'list',
+      'Tasks/Paint/empty.txt': '',
+      'Tasks/Gone/old.txt': 'old',
+    },
+    (summary, fetch, body) => {
+      // The text shows the list already, so only the image is added.
+      const row = fetch(paint)!;
+      assert.equal(attributes(row).type, 'record');
+      assert.deepEqual(blockTexts(body(row)).slice(-1), ['Files']);
+      assert.equal(summary.attachments, 3);
+      assert.equal(summary.rowPropertyFiles, 2);
+      // The hidden row has no page. Its file is known from the CSV alone.
+      const gone = fetch(tasks + '#row-1')!;
+      assert.deepEqual(blockTexts(body(gone)), ['Files']);
+      // The names stay where they were, and no file field is made.
+      const database = attributes(fetch(tasks)!);
+      assert(database.type === 'database');
+      assert(
+        Object.values(database.fields).every(({ type }) => type === 'text')
+      );
+      assert(JSON.stringify(attributes(row)).includes('list.txt'));
+    }
+  );
+});
+
+test('names the rows whose page is not in the export, by database', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const tasks = csvFile('Tasks', id('a'));
+  const parts = csvFile('Parts', id('b'));
+  await planZipRows(
+    {
+      [tasks]:
+        'Name,Status\nHere,Open\nGone,Done\n,Open\nTwice,Open\nTwice,Open',
+      ['Tasks/' + rowFile('Here', id('1'))]: page('<p>text</p>'),
+      // One of two equal rows. It is in the export, and which row is unknown.
+      ['Tasks/' + rowFile('Twice', id('2'))]: page('<p>text</p>'),
+      // Two rows without a title. Either may be the one page there is.
+      [parts]: 'Name,Size\nBrush,1\n,2\n,3',
+      ['Parts/' + rowFile('Untitled', id('4'))]: page('<p>text</p>'),
+      ['Parts/' + rowFile('Brush', id('3'))]: page('<p>text</p>'),
+    },
+    (summary) => {
+      assert.deepEqual(summary.rowsWithoutBody, [
+        { path: tasks, name: 'Tasks', rows: ['Gone', 'Untitled (row 3)'] },
+      ]);
+      const listed = planDifferences(summary).filter(
+        ({ code }) => code === 'row-body-not-exported'
+      );
+      assert.equal(listed.length, 1);
+      assert.equal(listed[0]!.setting, 'Tasks');
+      assert.deepEqual(listed[0]!.rows, ['Gone', 'Untitled (row 3)']);
     }
   );
 });
@@ -2107,6 +2189,65 @@ test('a page Notion puts in a database lands where it can be seen', async () => 
   );
 });
 
+test('what Notion puts inside a row stays in that row and in its text', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const top = `Top ${id('1')}.html`;
+  const jobs = `Top/Jobs ${id('2')}.csv`;
+  const row = `Top/Jobs/Paint ${id('3')}.html`;
+  // No folder here names an item, so the archive only leads up to Top.
+  const parts = `Top/Unknown/Parts ${id('4')}.csv`;
+  const flat = `Flat ${id('5')}.csv`;
+  const linked = `Linked ${id('6')}.csv`;
+  const note = `Note ${id('7')}.html`;
+  // Its own block is on Top, whatever Notion answers later.
+  const home = `Top/Home ${id('8')}.csv`;
+  const homeBlock = id('8').replace(
+    /^(.{8})(.{4})(.{4})(.{4})(.{12})$/,
+    '$1-$2-$3-$4-$5'
+  );
+  await planZipRows(
+    {
+      [top]: page(
+        `<div id="${homeBlock}" class="collection-content"><h4 class="collection-title">Home</h4><a href="${encodeURI(home)}"><code>Home</code></a></div>`
+      ),
+      [jobs]: 'Name,Status\nPaint,Open',
+      [row]: page(
+        `<h1>Paint</h1><p>Text</p><a href="${encodeURI('../../' + linked)}">Linked</a>`
+      ),
+      [parts]: 'Name,Size\nBrush,2',
+      [flat]: 'Name,Size\nTin,3',
+      [linked]: 'Name,Size\nRag,1',
+      [note]: page('<p>note</p>'),
+      [home]: 'Name,Size\nShelf,1',
+    },
+    (summary, fetch, body) => {
+      const owner = fetch(row)!;
+      assert.equal(attributes(owner).type, 'record');
+      for (const path of [parts, flat, linked, note]) {
+        const child = fetch(path)!;
+        assert.equal(child.parent_id, owner.id, path);
+        // A record shows its text and nothing else.
+        assert(body(owner).includes(child.id));
+      }
+      assert.equal(fetch(home)!.parent_id, fetch(top)!.id);
+      assert(!body(owner).includes(fetch(home)!.id));
+      assert.equal(summary.rowChildrenShown, 3);
+      assert.equal(summary.notionApiHiddenParents, 0);
+      assert.deepEqual(summary.unresolvedParents, []);
+    },
+    false,
+    new Map<string, NotionParent>([
+      [id('1'), { parent: null, kind: 'page' }],
+      [id('2'), { parent: id('1'), kind: 'page' }],
+      [id('3'), { parent: id('2'), kind: 'database' }],
+      ...['4', '5', '6', '7', '8'].map((digit): [string, NotionParent] => [
+        id(digit),
+        { parent: id('3'), kind: 'page' },
+      ]),
+    ])
+  );
+});
+
 test('folded CSV databases keep a named missing workspace-level ancestor', async () => {
   const id = (digit: string) => digit.repeat(32);
   const database = `Missing ${id('1')}_Jobs ${id('2')}_all.csv`;
@@ -2332,6 +2473,37 @@ test('keeps three columns in source order', async () => {
         columns.map((column) => children(column.id)[0]?.content?.[0]?.text),
         ['First', 'Second', 'Third']
       );
+    }
+  );
+});
+
+test('keeps the widths of columns', async () => {
+  await planZipRows(
+    {
+      'Page.html': page(
+        '<div class="column-list">' +
+          '<div style="width:25%" class="column"><p>Narrow</p></div>' +
+          '<div style="width:75%" class="column"><p>Wide</p></div>' +
+          '</div>' +
+          '<div class="column-list">' +
+          '<div style="width:50%" class="column"><p>One</p></div>' +
+          '<div style="width:50%" class="column"><p>Two</p></div>' +
+          '</div>'
+      ),
+    },
+    (summary, fetch, body) => {
+      const source = fetch('Page.html')!;
+      const children = checkpointChildren(body(source));
+      assert.deepEqual(
+        children(source.id).map((layout) =>
+          children(layout.id).map((column) => column.attrs?.width)
+        ),
+        [
+          [0.5, 1.5],
+          [undefined, undefined],
+        ]
+      );
+      assert.doesNotMatch(JSON.stringify(summary), /Custom column widths/);
     }
   );
 });
@@ -3285,6 +3457,64 @@ test('a table with a possible existing source and no ownership evidence stays a 
       }
     );
   }
+});
+
+test('an embedded database without rows is a view only of a database its ID proves', async () => {
+  const books = 'a'.repeat(32);
+  const files = (block: string) => ({
+    [csvFile('Books', books)]: 'Name,Year\nDune,1965',
+    [csvFile('Films', 'c'.repeat(32))]: 'Name,Year,Studio\nMetropolis,1927,Ufa',
+    'Shelf.html': page(
+      '<p>Shelf</p>' + exportedTable(block, 'Unread', ['Name', 'Year'], [])
+    ),
+  });
+  // The same columns only suggest a source, so both are named.
+  await planZipRows(files('d'.repeat(32)), (summary, fetch) => {
+    assert.equal(summary.databases, 2);
+    assert.equal(summary.linkedDatabaseViews, 0);
+    assert.deepEqual(summary.emptyDatabaseViews, [
+      {
+        path: 'Shelf.html',
+        page: 'Shelf',
+        name: 'Unread',
+        candidates: [
+          { path: csvFile('Books', books), name: 'Books' },
+          { path: csvFile('Films', 'c'.repeat(32)), name: 'Films' },
+        ],
+      },
+    ]);
+    assert.equal(fetch('Shelf.html#inline-db-0'), undefined);
+    const listed = planDifferences(summary).find(
+      ({ code }) => code === 'linked-db-empty-unresolved'
+    )!;
+    assert.equal(listed.setting, 'Unread');
+    assert(
+      listed.message!.includes('Books (') && listed.message!.includes('Films (')
+    );
+  });
+  await planZipRows(files(books), (summary, fetch, body) => {
+    assert.equal(summary.databases, 2);
+    assert.equal(summary.linkedDatabaseViews, 1);
+    assert.equal(summary.emptyDatabaseViews, undefined);
+    assert(
+      body(fetch('Shelf.html')!).includes(fetch(csvFile('Books', books))!.id)
+    );
+  });
+  // Notion has a database with the block's own ID: it is that one, and empty.
+  await planZipRows(
+    files('d'.repeat(32)),
+    (summary, fetch, body) => {
+      assert.equal(summary.databases, 3);
+      assert.equal(summary.emptyDatabaseViews, undefined);
+      const empty = fetch('Shelf.html#inline-db-0')!;
+      assert.equal(attributes(empty).type, 'database');
+      assert(body(fetch('Shelf.html')!).includes(empty.id));
+    },
+    false,
+    new Map<string, NotionParent>([
+      ['d'.repeat(32), { parent: null, kind: 'page', objectKind: 'database' }],
+    ])
+  );
 });
 
 test('a known missing source is restored even when an unrelated CSV has identical columns', async () => {
@@ -4628,5 +4858,73 @@ test('a relation holds nothing back only when a cell of Notion was matched', () 
   assert.deepEqual(
     withheld.map(({ target, reason }) => [target, reason]),
     [['Missing', 'not-found']]
+  );
+});
+
+test('a page keeps its sentences, cards, tables, columns and files', async () => {
+  const page1 = 'Page ' + '1'.repeat(32);
+  const other = 'Other ' + '2'.repeat(32) + '.html';
+  const child = page1 + '/Child ' + '3'.repeat(32) + '.html';
+  const url = 'https://example.com/guide';
+  const href = (path: string) => encodeURI(path);
+  const report = '<p>Chart</p><script>draw()</script>';
+  await planZipRows(
+    {
+      [page1 + '.html']: page(
+        `<ul><li>See <a href="${href(other)}">Other</a> and <a href="${href(child)}">Child</a> by <time datetime="2030-02-03">@February 3</time>, please</li></ul>` +
+          `<figure id="b"><a href="${url}" class="bookmark source"><div class="bookmark-info"><div class="bookmark-text"><div class="bookmark-title">A guide</div><div class="bookmark-description">How to start</div></div><div class="bookmark-href"><img src="https://example.com/favicon.ico" class="icon bookmark-icon"/>${url}</div></div></a></figure>` +
+          '<div class="column-list"><div class="column" style="width:50%"><table class="simple-table"><tbody><tr class="block-color-blue_background"><td style="width:240px">Cell</td></tr></tbody></table></div><div class="column" style="width:50%"></div></div>' +
+          '<h4>Small <span style="border-bottom:0.05em solid">print</span></h4>' +
+          `<iframe src="${url}"></iframe>` +
+          '<figure id="f"><div class="source"><a href="files/_A_.html" data-notion-file-alias="【A】.html">_A_.html</a></div></figure>'
+      ),
+      [other]: page('<p>Other body</p>'),
+      [child]: page('<p>Child body</p>'),
+      'files/_A_.html': report,
+    },
+    (summary, fetch, body) => {
+      const planned = fetch(page1 + '.html')!;
+      const blocks = Object.values(
+        (
+          JSON.parse(body(planned)) as {
+            blocks: Record<
+              string,
+              {
+                type: string;
+                attrs?: Record<string, unknown>;
+                content?: {
+                  type: string;
+                  text?: string;
+                  marks?: { type: string; attrs?: { href?: string } }[];
+                }[];
+              }
+            >;
+          }
+        ).blocks
+      );
+      assert.deepEqual(blockTexts(body(planned)), [
+        'See Other and Child by @February 3, please',
+        'A guideHow to start',
+        'Cell',
+        'Small print',
+        url,
+      ]);
+      const texts = blocks.flatMap((block) => block.content ?? []);
+      const markOf = (text: string) =>
+        texts.find((leaf) => leaf.text === text)?.marks?.[0];
+      assert(markOf('Child')!.attrs!.href!.endsWith(fetch(child)!.id));
+      assert.equal(markOf('A guide')!.attrs!.href, url);
+      assert.equal(markOf('print')!.type, 'underline');
+      assert.equal(markOf(url)!.attrs!.href, url);
+      assert(!blocks.some((block) => block.type === 'columnList'));
+      assert.deepEqual(
+        blocks.find((block) => block.type === 'tableCell')!.attrs,
+        { colwidth: [240], backgroundColor: 'blue' }
+      );
+      assert(blocks.some((block) => block.type === 'heading3'));
+      assert(blocks.some((block) => block.type === 'file'));
+      assert.equal(summary.attachments, 1);
+      assert.equal(fetch('files/_A_.html'), undefined);
+    }
   );
 });

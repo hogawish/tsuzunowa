@@ -22,13 +22,12 @@ vi.mock('@tanstack/react-db', () => ({
       };
     if (id === 'private')
       return { data: { id, type: 'space', collaborators: {} } };
+    if (id === 'shared')
+      return {
+        data: { id, type: 'space', collaborators: { user: 'viewer' } },
+      };
     return {
-      data: {
-        id,
-        type: 'database',
-        name: 'Visible',
-        collaborators: { user: 'viewer' },
-      },
+      data: { id, type: 'database', name: 'Visible', parentId: 'shared' },
     };
   },
 }));

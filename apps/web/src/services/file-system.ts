@@ -1,6 +1,7 @@
 // Modified in the Tsuzunowa fork.
 /// <reference lib="webworker" />
 
+import { createFileUrl } from '@colanode/client/lib/file-url';
 import { FileReadStream, FileSystem } from '@colanode/client/services';
 
 export class WebFileSystem implements FileSystem {
@@ -231,7 +232,7 @@ export class WebFileSystem implements FileSystem {
       }
 
       const file = await fileHandle.getFile();
-      return URL.createObjectURL(file);
+      return await createFileUrl(file);
     } catch {
       return null;
     }

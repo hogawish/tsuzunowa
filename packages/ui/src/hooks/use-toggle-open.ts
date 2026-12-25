@@ -7,13 +7,13 @@ export const useToggleOpen = (id: unknown) => {
   const { userId } = useWorkspace();
   const key = typeof id === 'string' && id ? `toggle-open.${id}` : undefined;
   const [savedOpen, setSavedOpen] = useMetadata<boolean>(userId, key);
-  const [temporaryOpen, setTemporaryOpen] = useState(true);
+  const [temporaryOpen, setTemporaryOpen] = useState(false);
 
   const setOpen = useCallback(
     (open: boolean) => {
       if (userId && key) {
-        // Open is the default. Only collapsed toggles need a metadata entry.
-        setSavedOpen(open ? undefined : false);
+        // Closed is the default. Only opened toggles need a metadata entry.
+        setSavedOpen(open || undefined);
       } else {
         setTemporaryOpen(open);
       }

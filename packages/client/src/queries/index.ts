@@ -8,6 +8,7 @@ export * from './accounts/agent-keys';
 export * from './accounts/creation-capabilities';
 export * from './accounts/workspace-creation-grants';
 export * from './apps/metadata-list';
+export * from './changes/undone-changes-list';
 export * from './documents/document-get';
 export * from './documents/body-search';
 export * from './documents/source-search';

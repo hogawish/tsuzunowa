@@ -34,7 +34,10 @@ export class UserListQueryHandler
       event.type === 'user.created' &&
       event.workspace.userId === input.userId
     ) {
-      const newResult = [...output, event.user];
+      // The list may have been read after this user was stored.
+      const newResult = output.some((user) => user.id === event.user.id)
+        ? output.map((user) => (user.id === event.user.id ? event.user : user))
+        : [...output, event.user];
       return {
         hasChanges: true,
         result: newResult,

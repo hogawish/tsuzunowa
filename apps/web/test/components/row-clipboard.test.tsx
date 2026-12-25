@@ -149,11 +149,13 @@ it('copies every selected row into the same table without offering an unconditio
 });
 
 it('pastes into the table that was clicked last and names what did not fit', async () => {
-  const update = vi.fn((_id: string, change: (draft: object) => void) => {
-    const draft = { type: 'database_view', recordIds: ['old'] };
-    change(draft);
-    return { draft, isPersisted: { promise: Promise.resolve() } };
-  });
+  const update = vi.fn(
+    (_id: string, _options: object, change: (draft: object) => void) => {
+      const draft = { type: 'database_view', recordIds: ['old'] };
+      change(draft);
+      return { draft, isPersisted: { promise: Promise.resolve() } };
+    }
+  );
   const view = render(
     <>
       {element('shots', { selected: [rows[0]!], inline: true })}

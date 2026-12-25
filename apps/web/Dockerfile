@@ -70,6 +70,9 @@ server {
 
     location = /index.html {
         add_header Cache-Control "no-store" always;
+        # Scripts come from the app itself, and from Google for its sign-in.
+        # The local database needs WebAssembly.
+        add_header Content-Security-Policy "script-src 'self' 'wasm-unsafe-eval' https://accounts.google.com/gsi/client; object-src 'none'; base-uri 'self'" always;
     }
     location = /service.js {
         add_header Cache-Control "no-cache" always;

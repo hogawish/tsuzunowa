@@ -14,10 +14,14 @@ import {
 } from '@colanode/ui/components/ui/popover';
 import { copyBlock } from '@colanode/ui/editor/copy-block';
 import { editorViewport, startBlockDrag } from '@colanode/ui/editor/drag-block';
+import { columnsKey } from '@colanode/ui/editor/extensions/columns';
 import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
 import { blockHandleOwners } from '@colanode/ui/editor/menus/block-handle-owners';
 import { MergeColumnsItem } from '@colanode/ui/editor/menus/merge-columns-item';
-import { RemoveBlockItem } from '@colanode/ui/editor/menus/remove-block-item';
+import {
+  removeBlock,
+  RemoveBlockItem,
+} from '@colanode/ui/editor/menus/remove-block-item';
 import { useCopyBlockLink } from '@colanode/ui/hooks/use-copy-block-link';
 import {
   findBlockBeside,
@@ -38,6 +42,8 @@ interface ActionMenuProps {
 }
 
 const LEFT_MARGIN = 45;
+
+const TEXT_FIELDS = 'input, textarea, [contenteditable="true"]';
 
 // Blocks that are handled as one unit (the handle never goes inside them).
 const ATOMIC_UNITS = ['table', 'blockquote'];
@@ -219,6 +225,11 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
         )
       )
         return;
+      // The handle would cover the boundary between two columns.
+      if (columnsKey.getState(view.current.state)?.edge) {
+        hide();
+        return;
+      }
 
       const target = findTarget(event);
       const nodeDOM = target && view.current.nodeDOM(target.pos);
@@ -448,6 +459,19 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
             role="menu"
             aria-label="Block actions"
             onCloseAutoFocus={(event) => event.preventDefault()}
+            onKeyDown={(event) => {
+              // The menu has the focus, but the block still looks selected.
+              if (
+                (event.key !== 'Delete' && event.key !== 'Backspace') ||
+                event.nativeEvent.isComposing ||
+                (event.target instanceof Element &&
+                  event.target.closest(TEXT_FIELDS))
+              )
+                return;
+              event.preventDefault();
+              if (!event.repeat && removeBlock(editor, selectedBlockId))
+                closeMenu();
+            }}
           >
             <BlockFormatControls
               editor={editor}
