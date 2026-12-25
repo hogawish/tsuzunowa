@@ -84,6 +84,7 @@ import {
   notionCsvFolderStem,
   readCollections,
   selectRowBodies,
+  wholeNotionTable,
   type Collection,
   type CollectionRow,
   type CsvTable,
@@ -795,9 +796,15 @@ async function planWithDocument(
     database.kind = 'database';
     items.set(database.path, database);
     aliases.set(path, database);
+    const all = path.replace(/\.csv$/i, '_all.csv');
     const rows = (
       sourceUnion?.tables.get(path)?.rows ??
-      parseNotionCsv(await documentText(entry))
+      wholeNotionTable(
+        parseNotionCsv(await documentText(entry)),
+        archive.has(all) && !explicitAttachments.has(all)
+          ? parseNotionCsv(await documentText(archive.get(all)!))
+          : undefined
+      )
     ).map((values) => ({ values }));
     csvTables.push({ path, database, rows });
   }

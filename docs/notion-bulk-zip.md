@@ -177,9 +177,10 @@ from different exports cannot replace one another. Duplicate document bodies
 are compared after parsing, including properties and referenced media hashes;
 CSV snapshots must have equivalent parsed values. This is conservative:
 different formatting, row order or unresolved references can require review.
-Within each ZIP, a visible-view `X.csv` takes precedence over its `X_all.csv`
-sibling as in a single-ZIP run; only that selected representation is compared
-with other sources. A duplicate document's attachments retain their file
+Within each ZIP, `X.csv` holds the rows its first view showed and its
+`X_all.csv` sibling holds every row and column. They become one database, as in
+a single-ZIP run: the view gives the order, and the rows and columns only
+`X_all.csv` has follow. A duplicate document's attachments retain their file
 classification even when that document is an excluded alias. The canonical
 copy prefers confirmed parent/row-owner evidence over a standalone copy, so
 folder relationships do not depend on which ZIP hash sorts first.
@@ -221,8 +222,7 @@ tables remain deduplicated without inventing row identities. `source-rows-joined
 reports safe scalar supplements; unresolved rows cause a source conflict.
 If each source contains an identical visible CSV plus its technical `_all`
 sibling, their table names, visible/technical roles, complete parsed cells and row positions are compared as
-one source set. Equal sets keep the existing single-ZIP visible selection and
-order; `_all` is not treated as a newer revision. A changed technical sibling,
+one source set. Equal sets are joined as in a single-ZIP run; `_all` is not treated as a newer revision. A changed technical sibling,
 ambiguous source set or unexplained attachment context remains held. Outer
 folder names do not establish table identity. Relative attachment references
 must resolve to equal bytes in each source namespace, or be missing in every
@@ -251,8 +251,8 @@ whole export. Only differing content and references are settled this way; a page
 with two parents, owners or kinds is still held, and so is a page of which no
 preferred export has a copy. Each choice is reported as
 `source-preferred-used` with the copies not used. For a table, it also counts
-the rows only the other copies, or an `_all` table beside any copy, list: they
-are left out of the table. Columns only the other copies have are named too,
+the rows only the other copies, or the `_all` table beside them, list: they are
+left out of the table. Columns only the other copies have are named too,
 unless the pages of the rows supply them. A page exported alone may hold only
 the rows one view showed, and a workspace export may leave columns out, so
 review both before apply. `preferZips` belongs to the plan and cannot change
