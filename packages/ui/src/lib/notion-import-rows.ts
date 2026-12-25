@@ -496,7 +496,7 @@ export function folderIndex<T extends Item>(
   }
   return { exact, shortened, folded };
 }
-function shortStem(path: string) {
+export function shortStem(path: string) {
   const base = stem(path);
   return /\.csv$/i.test(path)
     ? base.replace(/ [a-f\d]{32}(?:_all)?$/i, '')
@@ -512,7 +512,7 @@ function shortStem(path: string) {
  * that folder, so without unfolding it the rows sit in a folder no
  * database owns and are kept as loose pages.
  */
-function inlineFolderStem(path: string) {
+export function inlineFolderStem(path: string) {
   if (!/\.csv$/i.test(path)) return undefined;
   const base = stem(path).replace(/_all$/i, '');
   if (!notionId(base)) return undefined;

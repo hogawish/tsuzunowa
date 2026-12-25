@@ -911,7 +911,10 @@ the text already shows them. `rowPropertyFiles` counts them.
 
 Check the plan warnings for CSV rows without paired body pages. If the export
 has no page for a row, `row-body-not-exported` in the report lists the row by
-name under its database. Its values are imported, but its text is not. A body can be
+name under its database. Its values are imported, but its text is not.
+`row-body-undecided` lists the rows whose page may be one of the pages the
+export has, where nothing in the export says which. Its message gives the
+number of those pages. They are kept apart from the rows. A body can be
 paired through the database's export folder, a body reference in the row, or a
 matching link in the database's companion HTML table. If the same row appears
 in multiple HTML tables, the planner collects every occurrence first. An exact

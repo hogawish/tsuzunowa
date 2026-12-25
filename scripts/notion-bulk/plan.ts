@@ -26,6 +26,11 @@ import {
   type NotionDatabase,
   type RowsFile,
 } from './notion-rows';
+import {
+  rowsWithoutBody,
+  type RowsWithoutBody,
+  type UndecidedRows,
+} from './rows-without-body';
 import type { MergedTable } from './source-tables';
 import {
   archiveNamespace,
@@ -361,11 +366,13 @@ export type PlanSummary = {
   warnings: string[];
   fieldFallbacks: { path: string; name: string }[];
   rowBodyDifferences: RowBodyDifference[];
+  /** Rows, by database, that have values but whose page is not in the export. */
+  rowsWithoutBody?: RowsWithoutBody[];
   /**
-   * Rows, by database, that have values but whose page is not in the export.
-   * A row whose page is there and was not matched is a rowBodyDifference.
+   * Rows, by database, whose page may be one of the pages the export has but
+   * does not say which. Those pages are kept apart.
    */
-  rowsWithoutBody?: { path: string; name: string; rows: string[] }[];
+  rowsWithUndecidedBody?: UndecidedRows[];
   ambiguousFolderParents: string[];
   unresolvedParents: string[];
   /** Nodes that carry a reservation the plan could not settle. */
@@ -526,6 +533,20 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
       message:
         'The export has no page for these rows. Their values are imported and their text is not.',
     })),
+    ...(plan.rowsWithUndecidedBody ?? []).map(
+      ({ path, name, rows, pages }) => ({
+        code: 'row-body-undecided',
+        count: rows.length,
+        source: { path },
+        setting: name,
+        rows,
+        message:
+          `Pages in the export that may be the text of these rows: ${pages}. The export does not say which is which, so none was joined and the pages were kept apart.` +
+          (rows.length > pages
+            ? ` At least ${rows.length - pages} of the rows have no page.`
+            : ''),
+      })
+    ),
     ...plan.fieldFallbacks.map(({ path, name }) => ({
       code: 'zip-field-kept-as-text',
       source: { path },
@@ -1073,37 +1094,15 @@ async function planWithDocument(
     warnings.add(
       `Kept ${unpairedCsvRows} CSV ${unpairedCsvRows === 1 ? 'row' : 'rows'} without paired body pages. These rows lacked a matching body or unambiguous ownership evidence.`
     );
-  // A page that was held back is in the export, and may be that of any row of
-  // its name. Where its database is not known either, that is any database.
-  const heldNames = new Set<string>();
-  const heldKey = (database: string, name: string) =>
-    // A page without a title is exported as Untitled, its row as an empty cell.
-    database + '\0' + (name.trim() || 'Untitled');
-  for (const { path, databasePath } of differences)
-    heldNames.add(heldKey(databasePath ?? '', items.get(path)?.name ?? ''));
-  for (const { kind, html, path, name } of items.values()) {
-    if (kind !== 'page' || !html) continue;
-    const folder = dir(path).slice(0, -1);
-    const owner = folders.exact.get(folder) ?? folders.shortened.get(folder);
-    if (owner?.kind === 'database') heldNames.add(heldKey(owner.path, name));
-  }
-  for (const { database, rows } of csvTables) {
-    const missing = rows.slice(1).flatMap((row, index) => {
-      const name = row.values[0] ?? '';
-      return bodies.has(row) ||
-        references.has(row) ||
-        heldNames.has(heldKey(database.path, name)) ||
-        heldNames.has(heldKey('', name))
-        ? []
-        : [name.trim() || `Untitled (row ${index + 1})`];
-    });
-    if (missing.length)
-      (totals.rowsWithoutBody ??= []).push({
-        path: database.path,
-        name: database.name,
-        rows: missing,
-      });
-  }
+  const { missing, undecided } = rowsWithoutBody(
+    csvTables,
+    items,
+    aliases,
+    new Map(differences.map(({ path, databasePath }) => [path, databasePath])),
+    (row) => bodies.has(row) || references.has(row)
+  );
+  if (missing.length) totals.rowsWithoutBody = missing;
+  if (undecided.length) totals.rowsWithUndecidedBody = undecided;
 
   // Notion exports a linked view of a database as another table of its own
   // rows. Every row of such a table is a page that already belongs to that

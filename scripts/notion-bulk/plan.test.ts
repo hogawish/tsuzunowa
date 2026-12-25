@@ -957,6 +957,78 @@ test('names the rows whose page is not in the export, by database', async () => 
   );
 });
 
+test('tells rows without a page from rows whose page is not known', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const row = (columns: string[]) =>
+    propertyRows(columns.map((name) => ['text', name, 'x']));
+  const links = csvFile('Links', id('a'));
+  const times = csvFile('Times', id('b'));
+  const first = csvFile('Same', '1111' + 'c'.repeat(24) + '2222');
+  const second = csvFile('Same', '3333' + 'd'.repeat(24) + '4444');
+  const nameless = csvFile(
+    'Untitled Database',
+    '5555' + 'f'.repeat(24) + '6666'
+  );
+  const other = csvFile('Other', id('e'));
+  await planZipRows(
+    {
+      // A title that is a link is a URL in the CSV and a text on the page.
+      [links]:
+        'Name,Step\nhttps://example.com/1,x\nhttps://example.com/2,x\nhttps://example.com/3,x',
+      ['Links/' + rowFile('Shot 1', id('1'))]: row(['Step']),
+      ['Links/' + rowFile('Shot 2', id('2'))]: row(['Step']),
+      // Rows without a title, each with a page.
+      [times]: 'Name,Start\n,1\n,2',
+      ['Times/' + rowFile('Untitled', id('3'))]: row(['Start']),
+      ['Times/' + rowFile('Untitled', id('4'))]: row(['Start']),
+      // Two databases of one name. The folder has digits of the second ID.
+      [first]: 'Name,Size\nBrush,1\nBrush,2',
+      [second]: 'Name,Size\nBrush,1\nBrush,2',
+      ['Same 3333-4444/' + rowFile('Brush', id('5'))]: row(['Size']),
+      // A database without a name keeps its rows in "Untitled". The date in
+      // the title is worded differently in the CSV.
+      [nameless]: 'Name,Size\n"July 1, 2026",1',
+      ['Untitled 5555-6666/' + rowFile('@2026-07-01', id('7'))]: row(['Size']),
+      // The database of this page is not in the export.
+      ['Elsewhere/' + rowFile('Lone', id('6'))]: row(['Size', 'Maker']),
+      [other]: 'Name,Size\nLone,1',
+    },
+    (summary) => {
+      assert.deepEqual(summary.rowsWithoutBody, [
+        { path: other, name: 'Other', rows: ['Lone'] },
+        { path: first, name: 'Same', rows: ['Brush', 'Brush'] },
+      ]);
+      assert.deepEqual(summary.rowsWithUndecidedBody, [
+        {
+          path: links,
+          name: 'Links',
+          rows: [1, 2, 3].map((n) => 'https://example.com/' + n),
+          pages: 2,
+        },
+        { path: second, name: 'Same', rows: ['Brush', 'Brush'], pages: 1 },
+        {
+          path: times,
+          name: 'Times',
+          rows: ['Untitled (row 1)', 'Untitled (row 2)'],
+          pages: 2,
+        },
+        {
+          path: nameless,
+          name: 'Untitled Database',
+          rows: ['July 1, 2026'],
+          pages: 1,
+        },
+      ]);
+      const listed = planDifferences(summary).filter(
+        ({ code }) => code === 'row-body-undecided'
+      );
+      assert.equal(listed.length, 4);
+      assert.match(listed[0]!.message!, /At least 1 of the rows/);
+      assert.doesNotMatch(listed[2]!.message!, /At least/);
+    }
+  );
+});
+
 test('leaves ambiguous names and competing CSV claims unpaired', async () => {
   const first = 'Shared aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.html';
   const second = 'Shared bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html';
