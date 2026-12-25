@@ -4,12 +4,16 @@ import {
   SyncNodeTombstoneData,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
-import { SelectNodeTombstone } from '@colanode/server/data/schema';
+import { canSyncRoot } from '@colanode/server/lib/groups';
 import { createLogger } from '@colanode/server/lib/logger';
 import { BaseSynchronizer } from '@colanode/server/synchronizers/base';
 import { Event } from '@colanode/server/types/events';
 
 const logger = createLogger('node-tombstone-synchronizer');
+
+type Tombstone = Awaited<
+  ReturnType<NodeTombstoneSynchronizer['readNodeTombstones']>
+>[number];
 
 export class NodeTombstoneSynchronizer extends BaseSynchronizer<SyncNodeTombstonesInput> {
   public async fetchData(): Promise<SynchronizerOutputMessage<SyncNodeTombstonesInput> | null> {
@@ -44,16 +48,7 @@ export class NodeTombstoneSynchronizer extends BaseSynchronizer<SyncNodeTombston
     this.status = 'fetching';
 
     try {
-      const nodeTombstones = await database
-        .selectFrom('node_tombstones')
-        .selectAll()
-        .where('root_id', '=', this.input.rootId)
-        .where('revision', '>', this.cursor)
-        .orderBy('revision', 'asc')
-        .limit(100)
-        .execute();
-
-      return nodeTombstones;
+      return await this.readNodeTombstones();
     } catch (error) {
       logger.error(
         {
@@ -72,17 +67,53 @@ export class NodeTombstoneSynchronizer extends BaseSynchronizer<SyncNodeTombston
     return [];
   }
 
+  public async readNodeTombstones() {
+    const rows = await database
+      .selectFrom('node_tombstones')
+      .leftJoin('nodes', 'nodes.id', 'node_tombstones.id')
+      .selectAll('node_tombstones')
+      .select('nodes.root_id as current_root_id')
+      .where('node_tombstones.root_id', '=', this.input.rootId)
+      .where('node_tombstones.revision', '>', this.cursor)
+      .orderBy('node_tombstones.revision', 'asc')
+      .limit(100)
+      .execute();
+
+    // A node that is still there has moved. Only those who may read the
+    // Space it is in now are told so; for the others it is gone.
+    const readable = new Set<string>();
+    for (const rootId of new Set(rows.map((row) => row.current_root_id))) {
+      if (
+        rootId &&
+        (await canSyncRoot(this.user.workspaceId, this.user.userId, rootId))
+      )
+        readable.add(rootId);
+    }
+    return rows.map(({ current_root_id: rootId, ...row }) => ({
+      ...row,
+      movedToRootId: rootId && readable.has(rootId) ? rootId : undefined,
+    }));
+  }
+
   private buildMessage(
-    unsyncedNodeTombstones: SelectNodeTombstone[]
+    unsyncedNodeTombstones: Tombstone[]
   ): SynchronizerOutputMessage<SyncNodeTombstonesInput> {
     const items: SyncNodeTombstoneData[] = unsyncedNodeTombstones.map(
       (nodeTombstone) => ({
-        id: nodeTombstone.id,
+        // An earlier client would delete what this user can still read, and
+        // may have received from the other Space already. It is given an id
+        // that matches nothing, so that only its cursor goes on.
+        id:
+          nodeTombstone.movedToRootId && !this.input.moves
+            ? ''
+            : nodeTombstone.id,
         rootId: nodeTombstone.root_id,
         workspaceId: nodeTombstone.workspace_id,
         deletedAt: nodeTombstone.deleted_at.toISOString(),
         deletedBy: nodeTombstone.deleted_by,
         revision: nodeTombstone.revision.toString(),
+        nodeRevision: nodeTombstone.node_revision,
+        movedToRootId: nodeTombstone.movedToRootId,
       })
     );
 
@@ -99,6 +130,13 @@ export class NodeTombstoneSynchronizer extends BaseSynchronizer<SyncNodeTombston
 
   public acceptsEvent(event: Event) {
     if (event.type === 'node.deleted' && event.rootId === this.input.rootId) {
+      return true;
+    }
+
+    if (
+      event.type === 'node.moved' &&
+      event.previousRootId === this.input.rootId
+    ) {
       return true;
     }
 
