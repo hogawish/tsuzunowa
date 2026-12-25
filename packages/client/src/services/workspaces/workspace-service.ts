@@ -165,6 +165,7 @@ export class WorkspaceService {
     }
     await this.collaborations.init();
     await this.synchronizer.init();
+    void this.collaborations.finishRevocations();
     await this.radar.init();
     await this.files.init();
 

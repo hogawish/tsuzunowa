@@ -35,6 +35,7 @@ showing its copy. Collect or wipe company devices as usual.
 
 When someone is removed from one workspace instead, each device deletes its copy
 of that workspace the next time it connects, including edits that were not sent.
+A space that is no longer shared with someone leaves their devices the same way.
 
 ## Resume
 
