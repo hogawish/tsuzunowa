@@ -6,7 +6,7 @@ import { SidebarMenuFooter } from '@colanode/ui/components/layouts/sidebars/side
 import { SidebarMenuHeader } from '@colanode/ui/components/layouts/sidebars/sidebar-menu-header';
 import { SidebarMenuIcon } from '@colanode/ui/components/layouts/sidebars/sidebar-menu-icon';
 import { useRadar } from '@colanode/ui/contexts/radar';
-import { useChatEnabled } from '@colanode/ui/contexts/server';
+import { useChatEnabled, useHasServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
 interface SidebarMenuProps {
@@ -18,6 +18,7 @@ export const SidebarMenu = ({ value, onChange }: SidebarMenuProps) => {
   const workspace = useWorkspace();
   const radar = useRadar();
   const chatEnabled = useChatEnabled();
+  const hasServer = useHasServer();
 
   const chatsState = radar.getChatsState(workspace.userId);
   const channelsState = radar.getChannelsState(workspace.userId);
@@ -94,7 +95,7 @@ export const SidebarMenu = ({ value, onChange }: SidebarMenuProps) => {
           }}
         />
       </div>
-      <SidebarMenuFooter />
+      {hasServer && <SidebarMenuFooter />}
     </div>
   );
 };

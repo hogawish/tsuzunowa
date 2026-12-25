@@ -56,6 +56,7 @@ const buildApp = (
   const workspaces = new Map();
   writable.accounts = accounts;
   writable.workspaces = workspaces;
+  writable.adopted = new Set();
   writable.initAccount = async (entry: { id: string }) => {
     await start(entry);
     accounts.set(entry.id, entry);

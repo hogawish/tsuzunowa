@@ -159,6 +159,7 @@ async function fixture() {
     accountSessions: new AccountSessions(),
     accounts,
     workspaces,
+    adopted: new Set(),
     servers: new Map([
       [primary.domain, primary],
       [other.domain, other],

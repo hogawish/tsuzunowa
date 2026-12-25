@@ -18,6 +18,7 @@ import {
   startDevice,
 } from './device';
 import { libraryDatabaseMigrations } from '../../src/services/libraries/library-database';
+import { LIBRARY_DOMAIN } from '../../src/types/servers';
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -548,4 +549,38 @@ it('goes back to an export while the library is open', async () => {
   const restored = await device.libraries.open(id);
   expect(await countRows(restored, 'nodes')).toBe(2);
   expect((await device.libraries.list()).map(({ id }) => id)).toEqual([id]);
+});
+
+it('is listed to the screens like any other workspace, while it is open', async () => {
+  const { mediator } = device.app;
+  const list = () =>
+    Promise.all([
+      mediator.executeQuery({ type: 'workspace.list' }),
+      mediator.executeQuery({ type: 'account.list' }),
+      mediator.executeQuery({ type: 'server.list' }),
+    ]);
+  const { workspaceId, userId, accountId } =
+    await device.libraries.create('Notes');
+
+  const [workspaces, accounts, servers] = await list();
+  expect(workspaces).toMatchObject([
+    { userId, accountId, name: 'Notes', role: 'owner', localAvailable: true },
+  ]);
+  expect(accounts).toMatchObject([
+    { id: accountId, server: LIBRARY_DOMAIN, localAvailable: true },
+  ]);
+  expect(accounts[0]!.token).not.toBe('');
+  expect(servers).toMatchObject([
+    { domain: LIBRARY_DOMAIN, attributes: { chatEnabled: false } },
+  ]);
+  expect(
+    await mediator.executeQuery({
+      type: 'creation.capability',
+      accountId,
+      userId,
+    })
+  ).toBe(true);
+
+  await device.libraries.close(workspaceId);
+  expect(await list()).toEqual([[], [], []]);
 });

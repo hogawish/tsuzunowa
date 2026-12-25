@@ -3,6 +3,7 @@ import ky from 'ky';
 import { WorkspaceAccount } from '@colanode/client/services/accounts/workspace-account';
 import { AppService } from '@colanode/client/services/app-service';
 import { LibraryManifest } from '@colanode/client/services/libraries/library-types';
+import { LIBRARY_DOMAIN } from '@colanode/client/types/servers';
 
 /**
  * The account of a workspace that has no server. Every request fails before
@@ -13,7 +14,7 @@ export const createLibraryAccount = (
   app: AppService,
   manifest: LibraryManifest
 ): WorkspaceAccount => {
-  const domain = 'library.invalid';
+  const domain = LIBRARY_DOMAIN;
   return {
     id: manifest.accountId,
     app,
@@ -23,7 +24,8 @@ export const createLibraryAccount = (
       name: manifest.name,
       email: '',
       avatar: null,
-      token: '',
+      // An empty one means signed out, and the screens would ask to sign in.
+      token: 'none',
       deviceId: '',
       server: domain,
       createdAt: manifest.createdAt,
@@ -44,7 +46,7 @@ export const createLibraryAccount = (
         domain,
         name: manifest.name,
         avatar: '',
-        attributes: {},
+        attributes: { chatEnabled: false },
         version: '',
         createdAt: new Date(manifest.createdAt),
         syncedAt: null,

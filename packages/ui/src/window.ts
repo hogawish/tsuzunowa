@@ -33,6 +33,8 @@ export interface ColanodeWindowApi {
   init: () => Promise<AppInitOutput>;
   reset: () => Promise<void>;
   restart?: () => Promise<void>;
+  /** Goes back to the list of libraries, in an app that has them. */
+  leaveLibrary?: () => Promise<void>;
   executeMutation: <T extends MutationInput>(
     input: T
   ) => Promise<MutationResult<T>>;

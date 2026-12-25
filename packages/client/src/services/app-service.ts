@@ -75,6 +75,7 @@ export class AppService {
     string,
     Promise<WorkspaceService>
   >();
+  private readonly adopted = new Set<WorkspaceService>();
   private readonly eventSubscriptionId: string;
 
   public readonly accountSessions = new AccountSessions();
@@ -162,11 +163,18 @@ export class AppService {
     if (this.workspaces.has(service.userId))
       throw new Error('This workspace is already open.');
     this.workspaces.set(service.userId, service);
+    this.adopted.add(service);
   }
 
   /** Stop returning a disposed workspace while its durable row awaits cleanup. */
   public retireWorkspace(userId: string, service: WorkspaceService): void {
     if (this.workspaces.get(userId) === service) this.workspaces.delete(userId);
+    this.adopted.delete(service);
+  }
+
+  /** Those the tables of the app do not know, with an account of their own. */
+  public getAdoptedWorkspaces(): WorkspaceService[] {
+    return Array.from(this.adopted);
   }
 
   public getAccounts(): AccountService[] {

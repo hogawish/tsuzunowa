@@ -15,10 +15,17 @@ export class WorkspaceListQueryHandler implements QueryHandler<WorkspaceListQuer
 
   public async handleQuery(): Promise<Workspace[]> {
     const rows = await this.fetchWorkspaces();
-    return rows.map((row) => ({
-      ...mapWorkspace(row),
-      localAvailable: this.app.getWorkspace(row.user_id) !== null,
-    }));
+    const adopted = this.app
+      .getAdoptedWorkspaces()
+      .map(({ workspace }) => ({ ...workspace, localAvailable: true }));
+    return rows
+      .map(
+        (row): Workspace => ({
+          ...mapWorkspace(row),
+          localAvailable: this.app.getWorkspace(row.user_id) !== null,
+        })
+      )
+      .concat(adopted);
   }
 
   public async checkForChanges(

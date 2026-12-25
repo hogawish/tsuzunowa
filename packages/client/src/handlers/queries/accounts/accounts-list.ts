@@ -15,10 +15,17 @@ export class AccountListQueryHandler implements QueryHandler<AccountListQueryInp
 
   public async handleQuery(_: AccountListQueryInput): Promise<Account[]> {
     const rows = await this.fetchAccounts();
-    return rows.map((row) => ({
-      ...mapAccount(row),
-      localAvailable: this.app.getAccount(row.id) !== null,
-    }));
+    const adopted = this.app
+      .getAdoptedWorkspaces()
+      .map(({ account }) => ({ ...account.account, localAvailable: true }));
+    return rows
+      .map(
+        (row): Account => ({
+          ...mapAccount(row),
+          localAvailable: this.app.getAccount(row.id) !== null,
+        })
+      )
+      .concat(adopted);
   }
 
   public async checkForChanges(

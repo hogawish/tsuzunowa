@@ -27,6 +27,8 @@ export class CreationCapabilityQueryHandler
     management,
     detail,
   }: CreationCapabilityQueryInput) {
+    // Nobody else decides what may be made in a workspace on this device only.
+    if (userId && this.app.getWorkspace(userId)?.holdsEverything) return true;
     const account = this.app.getAccount(accountId);
     if (!account) return false;
     try {

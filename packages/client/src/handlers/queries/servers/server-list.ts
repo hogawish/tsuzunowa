@@ -4,9 +4,7 @@ import { AppService } from '@colanode/client/services/app-service';
 import { Server } from '@colanode/client/types';
 import { Event } from '@colanode/client/types/events';
 
-export class ServerListQueryHandler
-  implements QueryHandler<ServerListQueryInput>
-{
+export class ServerListQueryHandler implements QueryHandler<ServerListQueryInput> {
   private readonly app: AppService;
 
   constructor(app: AppService) {
@@ -50,6 +48,9 @@ export class ServerListQueryHandler
   }
 
   private getServers(): Server[] {
-    return this.app.getServers().map((server) => server.server);
+    return [
+      ...this.app.getServers(),
+      ...this.app.getAdoptedWorkspaces().map(({ account }) => account.server),
+    ].map((server) => server.server);
   }
 }

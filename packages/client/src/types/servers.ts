@@ -41,3 +41,6 @@ export type Server = {
   isOutdated: boolean;
   configUrl: string;
 };
+
+/** Stands where the domain of a server goes in a library, which has none. */
+export const LIBRARY_DOMAIN = 'library.invalid';
