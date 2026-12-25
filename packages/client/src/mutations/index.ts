@@ -37,6 +37,7 @@ export * from './servers/server-create';
 export * from './servers/server-delete';
 export * from './spaces/space-child-archive';
 export * from './spaces/space-invitation';
+export * from './users/invitee-search';
 export * from './spaces/space-child-reorder';
 export * from './workspaces/workspace-create';
 export * from './workspaces/space-creation-policy';

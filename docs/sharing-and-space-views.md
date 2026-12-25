@@ -6,8 +6,8 @@ access to that original, including its current child pages and owned databases.
 ## Invite to a Space
 
 Workspace owners and administrators who also administer the Space can open
-**Space settings → Collaborators → Invite to Space**. Enter the email address and
-choose **Can view** or **Can edit**.
+**Space settings → Collaborators → Invite to Space**. [Find the people](#find-people-to-invite)
+and choose **Can view** or **Can edit**.
 
 Existing Workspace members receive Space access immediately. For someone new,
 copy the invitation link and send it to them. They must sign in on the same
@@ -20,7 +20,7 @@ manage accepted access in the Space's Collaborators list.
 ## Invite from a page
 
 Open the page menu and choose **Share page**. Select **Can view** or **Can edit**,
-then enter an email address.
+then [find the people](#find-people-to-invite).
 
 - An active member of the Workspace receives access immediately.
 - A new recipient receives an invitation link to copy and deliver yourself.
@@ -38,6 +38,43 @@ the shared page body. Creating child pages, changing file/database references,
 editing shared database records, and administering access continue to use their
 existing Space permissions. Shared body edits save back to the same document.
 A conflicting document revision asks the editor to retain changes and reload.
+
+## Find people to invite
+
+Sharing a page, inviting to a Space and inviting to the Workspace use the same
+field. Type a part of a name or email address and pick a suggestion, or type a
+full email address and press Enter. Add several people before choosing
+**Invite**. If one of them cannot be invited, the others still are, and that
+person stays in the field with the reason.
+
+The server decides who can be found:
+
+| You are                                            | You can find                                  |
+| -------------------------------------------------- | --------------------------------------------- |
+| Someone who administers the page or Space          | People in the same Workspace                  |
+| Also an owner or administrator of a team Workspace | Everyone with an active account on the server |
+| A guest, or without permission to share            | No one                                        |
+
+- Finding people outside the Workspace takes at least two characters. It is
+  unavailable in personal Workspaces, in Workspaces created before the server
+  recorded their kind, and while `workspace.creation` is `all`, because then
+  anyone could create a team Workspace and look through the server's accounts.
+- Accounts awaiting approval or verification, and people removed from the
+  Workspace, are not suggested. Invite them by their full email address where
+  that is possible.
+- An email address matches by the part before `@`. A shared domain does not
+  list everyone who uses it.
+- A search returns up to ten people, without a total or a next page. Each
+  account may search 60 times a minute and 600 times a day. Change this with
+  `rateLimits.inviteeSearch` and `rateLimits.inviteeSearchDaily`. Inviting by
+  full email address keeps working after the limit.
+- Suggestions show the name, picture, email address and current access. People
+  who already have the chosen access or more cannot be picked again. Someone
+  who can view can be picked while **Can edit** is selected. To lower access
+  given on a page, remove it and invite the person again.
+- For someone outside the Workspace, the field says that they will join as a
+  guest. They join after accepting the invitation link, as described above.
+- Agent keys cannot use this search.
 
 ## Understand inherited access
 
