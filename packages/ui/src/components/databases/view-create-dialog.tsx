@@ -1,22 +1,11 @@
 import { useForm } from '@tanstack/react-form';
 import { useMutation } from '@tanstack/react-query';
-import {
-  Calendar,
-  ChartGantt,
-  Columns,
-  Table,
-  Network,
-  Images,
-  List,
-} from 'lucide-react';
-import { FC } from 'react';
 import { toast } from 'sonner';
 import { z } from 'zod/v4';
 
 import { LocalDatabaseViewNode } from '@colanode/client/types';
 import {
   compareString,
-  type DatabaseViewLayout,
   generateFractionalIndex,
   generateId,
   IdType,
@@ -40,6 +29,8 @@ import { Input } from '@colanode/ui/components/ui/input';
 import { Spinner } from '@colanode/ui/components/ui/spinner';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { databaseViewTypes } from '@colanode/ui/lib/database-view-types';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 import { cn } from '@colanode/ui/lib/utils';
 
 const formSchema = z.object({
@@ -61,34 +52,6 @@ const defaultValues: ViewCreateFormValues = {
   name: '',
   type: 'table',
 };
-
-interface ViewTypeOption {
-  name: string;
-  icon: FC;
-  type: DatabaseViewLayout;
-}
-
-const viewTypes: ViewTypeOption[] = [
-  { name: 'Canvas', icon: Network, type: 'canvas' },
-  { name: 'Gallery', icon: Images, type: 'gallery' },
-  { name: 'List', icon: List, type: 'list' },
-  {
-    name: 'Table',
-    icon: Table,
-    type: 'table',
-  },
-  {
-    name: 'Board',
-    icon: Columns,
-    type: 'board',
-  },
-  {
-    name: 'Calendar',
-    icon: Calendar,
-    type: 'calendar',
-  },
-  { name: 'Timeline', icon: ChartGantt, type: 'timeline' },
-];
 
 interface ViewCreateDialogProps {
   open: boolean;
@@ -114,7 +77,9 @@ export const ViewCreateDialog = ({
 
   const { mutate, isPending } = useMutation({
     mutationFn: async (values: ViewCreateFormValues) => {
-      const type = viewTypes.find((viewType) => viewType.type === values.type);
+      const type = databaseViewTypes.find(
+        (viewType) => viewType.type === values.type
+      );
       if (!type) {
         return;
       }
@@ -168,7 +133,8 @@ export const ViewCreateDialog = ({
         localRevision: '0',
         serverRevision: '0',
       };
-      nodes.insert(view);
+      await nodes.insert(view, { metadata: callerReportsUnsaved }).isPersisted
+        .promise;
       return viewId;
     },
     onSuccess: () => {
@@ -235,7 +201,7 @@ export const ViewCreateDialog = ({
                 name="type"
                 children={(field) => (
                   <div className="grid grid-cols-2 gap-4">
-                    {viewTypes.map((viewType) => (
+                    {databaseViewTypes.map((viewType) => (
                       <div
                         role="presentation"
                         key={viewType.name}

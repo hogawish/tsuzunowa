@@ -18,11 +18,14 @@ import { RecordUrlValue } from '@colanode/ui/components/records/values/record-ur
 interface RecordFieldValueProps {
   field: FieldAttributes;
   readOnly?: boolean;
+  /** Show a text field in full, on as many lines as it takes. */
+  multiline?: boolean;
 }
 
 export const RecordFieldValue = ({
   field,
   readOnly,
+  multiline,
 }: RecordFieldValueProps) => {
   switch (field.type) {
     case 'boolean':
@@ -48,7 +51,13 @@ export const RecordFieldValue = ({
     case 'relation':
       return <RecordRelationValue field={field} readOnly={readOnly} />;
     case 'text':
-      return <RecordTextValue field={field} readOnly={readOnly} />;
+      return (
+        <RecordTextValue
+          field={field}
+          readOnly={readOnly}
+          multiline={multiline}
+        />
+      );
     case 'url':
       return <RecordUrlValue field={field} readOnly={readOnly} />;
     case 'updated_at':

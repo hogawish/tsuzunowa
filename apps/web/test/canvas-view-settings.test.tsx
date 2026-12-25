@@ -94,6 +94,7 @@ beforeEach(() => {
   queryClient = new QueryClient();
   state.insertNode.mockReset().mockImplementation((view) => {
     state.views.push(view);
+    return { isPersisted: { promise: Promise.resolve() } };
   });
   state.views = [
     { id: 'canvas-1', name: 'Canvas view', layout: 'canvas' },
@@ -200,7 +201,8 @@ it('keeps view creation available after deleting the last Canvas view', async ()
         parentId: 'database-1',
         layout: 'table',
         name: 'Replacement table',
-      })
+      }),
+      expect.anything()
     )
   );
   rendered.rerender(content());

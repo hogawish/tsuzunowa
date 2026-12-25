@@ -21,7 +21,14 @@ export const useDuplicateNode = () => {
   return useCallback(
     async (
       node: LocalPageNode | LocalRecordNode,
-      onCreated?: (nodeId: string) => void
+      {
+        onCreated,
+        stay = false,
+      }: {
+        onCreated?: (nodeId: string) => void;
+        /** Leave the copy to be opened from the notice. */
+        stay?: boolean;
+      } = {}
     ) => {
       const key = `${userId}:${node.id}`;
       if (running.has(key)) return;
@@ -56,18 +63,18 @@ export const useDuplicateNode = () => {
         onCreated?.(report.nodeId);
         const notes = describeCopies([report]);
         // Someone who went on to another page meanwhile is not pulled away.
-        const stayed = router.state.location.pathname === startedAt;
+        const opens = !stay && router.state.location.pathname === startedAt;
         const show =
           report.missingFiles.length > 0 ? toast.warning : toast.success;
         show('Duplicated', {
           id: toastId,
           description: notes.length > 0 ? notes.join(' ') : undefined,
-          duration: notes.length > 0 || !stayed ? 15_000 : undefined,
-          action: stayed
+          duration: notes.length > 0 || !opens ? 15_000 : undefined,
+          action: opens
             ? undefined
             : { label: 'Open', onClick: () => void open(report.nodeId) },
         });
-        if (stayed) await open(report.nodeId);
+        if (opens) await open(report.nodeId);
       } catch (error) {
         toast.error('Could not duplicate', {
           id: toastId,

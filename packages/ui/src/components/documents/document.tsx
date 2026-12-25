@@ -1,6 +1,7 @@
 import { FocusPosition } from '@tiptap/core';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { isNodeSynced } from '@colanode/client/lib';
 import type { DocumentPresence } from '@colanode/client/queries';
 import { LocalNode } from '@colanode/client/types';
 import { DocumentEditor } from '@colanode/ui/components/documents/document-editor';
@@ -137,7 +138,7 @@ const OpenDocument = ({
   const hasLocal = !!state || updates.length > 0;
   const waiting =
     documentStateQuery.isPending || documentUpdatesQuery.isPending;
-  const localNew = node.serverRevision === '0' && !node.hasDocument;
+  const localNew = !isNodeSynced(node) && !node.hasDocument;
   const check = usePagePresence(
     connection,
     userId,

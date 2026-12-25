@@ -479,11 +479,11 @@ export const CanvasSurface = ({
                   >
                     ⠿
                   </button>
-                  <div className="min-w-0 p-3">
+                  <div className="min-w-0 px-3 py-2">
                     <div className="truncate font-medium">
                       {renderLink(record)}
                     </div>
-                    <div className="mt-2 line-clamp-2 text-xs text-muted-foreground">
+                    <div className="mt-1 text-xs text-muted-foreground">
                       {record.details}
                     </div>
                   </div>

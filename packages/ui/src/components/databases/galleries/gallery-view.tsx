@@ -10,8 +10,9 @@ import { ViewFilterButton } from '@colanode/ui/components/databases/search/view-
 import { ViewSearchBar } from '@colanode/ui/components/databases/search/view-search-bar';
 import { ViewSortButton } from '@colanode/ui/components/databases/search/view-sort-button';
 import { ViewFullscreenButton } from '@colanode/ui/components/databases/view-fullscreen-button';
+import { ViewNewRecordButton } from '@colanode/ui/components/databases/view-new-record-button';
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
-import { RecordFieldValue } from '@colanode/ui/components/records/record-field-value';
+import { RecordCardField } from '@colanode/ui/components/records/record-card-field';
 import { RecordProvider } from '@colanode/ui/components/records/record-provider';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
@@ -43,6 +44,7 @@ export const GalleryView = ({
           <GallerySettings view={viewNode} />
           <ViewSortButton />
           <ViewFilterButton />
+          <ViewNewRecordButton />
         </div>
       </div>
       <ViewSearchBar />
@@ -70,14 +72,12 @@ export const GalleryView = ({
                 <div
                   className={
                     viewNode.galleryCardLayout === 'compact'
-                      ? 'mt-2 flex flex-wrap gap-2 text-sm'
-                      : 'mt-2 flex flex-col gap-1 text-sm'
+                      ? 'mt-2 flex flex-wrap gap-2 text-sm empty:hidden'
+                      : 'mt-2 flex flex-col gap-1 text-sm empty:hidden'
                   }
                 >
                   {view.fields.map(({ field }) => (
-                    <div key={field.id}>
-                      <RecordFieldValue field={field} readOnly />
-                    </div>
+                    <RecordCardField key={field.id} field={field} />
                   ))}
                 </div>
               )}

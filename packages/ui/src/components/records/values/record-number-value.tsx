@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 import { NumberFieldValue, type NumberFieldAttributes } from '@colanode/core';
-import { Input } from '@colanode/ui/components/ui/input';
+import { RecordValueInput } from '@colanode/ui/components/records/values/record-value-input';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useRecordField } from '@colanode/ui/hooks/use-record-field';
 
@@ -53,15 +53,11 @@ export const RecordNumberValue = ({
   };
 
   return (
-    <Input
+    <RecordValueInput
       value={localValue}
-      readOnly={!record.canEdit || readOnly}
-      onChange={(e) => {
-        if (!record.canEdit || readOnly) return;
-        setLocalValue(e.target.value);
-      }}
+      readOnly={!record.canEdit || !!readOnly}
+      onChange={setLocalValue}
       onBlur={handleBlur}
-      className="flex h-full w-full cursor-pointer flex-row items-center gap-1 border-none p-0 text-sm focus-visible:cursor-text shadow-none"
     />
   );
 };

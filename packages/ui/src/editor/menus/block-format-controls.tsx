@@ -57,37 +57,25 @@ export const BlockFormatControls = ({
             {container ? 'Unwrap container' : 'Wrap in container'}
           </button>
           {container && (
-            <>
-              <label className="flex items-center justify-between text-xs font-medium">
-                Container icon
-                <select
-                  className="rounded border bg-popover p-1 text-sm"
-                  value={icon ?? ''}
-                  onChange={(event) =>
-                    apply(() =>
-                      editContainer(editor, blockId, 'icon', event.target.value)
-                    )
-                  }
-                >
-                  <option value="">None</option>
-                  {icons.map((value) => (
-                    <option key={value} value={value}>
-                      {value}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              <button
-                type="button"
-                role="menuitem"
-                className="block w-full rounded px-1 py-1 text-left text-sm text-destructive hover:bg-accent"
-                onClick={() =>
-                  apply(() => editContainer(editor, blockId, 'delete'))
+            <label className="flex items-center justify-between text-xs font-medium">
+              Container icon
+              <select
+                className="rounded border bg-popover p-1 text-sm"
+                value={icon ?? ''}
+                onChange={(event) =>
+                  apply(() =>
+                    editContainer(editor, blockId, 'icon', event.target.value)
+                  )
                 }
               >
-                Delete container and contents
-              </button>
-            </>
+                <option value="">None</option>
+                {icons.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+              </select>
+            </label>
           )}
         </>
       )}

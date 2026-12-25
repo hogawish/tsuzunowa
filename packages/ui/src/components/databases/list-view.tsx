@@ -7,9 +7,10 @@ import { ViewSearchBar } from '@colanode/ui/components/databases/search/view-sea
 import { ViewSortButton } from '@colanode/ui/components/databases/search/view-sort-button';
 import { ViewFieldSettings } from '@colanode/ui/components/databases/view-field-settings';
 import { ViewFullscreenButton } from '@colanode/ui/components/databases/view-fullscreen-button';
+import { ViewNewRecordButton } from '@colanode/ui/components/databases/view-new-record-button';
 import { ViewSettings } from '@colanode/ui/components/databases/view-settings';
 import { ViewTabs } from '@colanode/ui/components/databases/view-tabs';
-import { RecordFieldValue } from '@colanode/ui/components/records/record-field-value';
+import { RecordCardField } from '@colanode/ui/components/records/record-card-field';
 import { RecordProvider } from '@colanode/ui/components/records/record-provider';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useDatabase } from '@colanode/ui/contexts/database';
@@ -34,6 +35,7 @@ export const ListView = () => {
           </ViewSettings>
           <ViewSortButton />
           <ViewFilterButton />
+          <ViewNewRecordButton />
         </div>
       </div>
       <ViewSearchBar />
@@ -69,13 +71,11 @@ export const ListView = () => {
                 {view.fields.length > 0 && (
                   <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
                     {view.fields.map(({ field }) => (
-                      <div
+                      <RecordCardField
                         key={field.id}
-                        className="min-w-0"
-                        title={field.name}
-                      >
-                        <RecordFieldValue field={field} readOnly />
-                      </div>
+                        field={field}
+                        className="max-w-sm"
+                      />
                     ))}
                   </div>
                 )}

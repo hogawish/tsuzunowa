@@ -29,6 +29,7 @@ export const FileCommand: EditorCommand = {
         });
 
         if (!output.success) {
+          toast.error(output.error.message);
           return;
         }
 

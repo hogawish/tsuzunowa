@@ -1,6 +1,10 @@
+import { useState } from 'react';
+
 import { LocalDatabaseViewNode } from '@colanode/client/types';
 import { getDatabaseViewLayout } from '@colanode/core';
 import { ViewIcon } from '@colanode/ui/components/databases/view-icon';
+import { ViewTabMenu } from '@colanode/ui/components/databases/view-tab-menu';
+import { useDatabase } from '@colanode/ui/contexts/database';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface ViewTabProps {
@@ -10,6 +14,10 @@ interface ViewTabProps {
 }
 
 export const ViewTab = ({ view, isActive, onClick }: ViewTabProps) => {
+  const database = useDatabase();
+  const [openMenu, setOpenMenu] = useState(false);
+  const hasMenu = isActive && database.canEdit && !database.isLocked;
+
   return (
     <div
       role="presentation"
@@ -21,6 +29,11 @@ export const ViewTab = ({ view, isActive, onClick }: ViewTabProps) => {
       )}
       onClick={() => onClick()}
       onKeyDown={() => onClick()}
+      onContextMenu={(event) => {
+        if (!hasMenu) return;
+        event.preventDefault();
+        setOpenMenu(true);
+      }}
     >
       <ViewIcon
         id={view.id}
@@ -30,6 +43,9 @@ export const ViewTab = ({ view, isActive, onClick }: ViewTabProps) => {
         className="size-4"
       />
       {view.name}
+      {hasMenu && (
+        <ViewTabMenu view={view} open={openMenu} onOpenChange={setOpenMenu} />
+      )}
     </div>
   );
 };

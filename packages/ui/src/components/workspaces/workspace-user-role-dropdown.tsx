@@ -1,7 +1,18 @@
 import { Check, ChevronDown } from 'lucide-react';
+import { useState } from 'react';
 import { toast } from 'sonner';
 
 import { WorkspaceRole } from '@colanode/core';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@colanode/ui/components/ui/alert-dialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -19,7 +30,7 @@ interface WorkspaceRoleItem {
   enabled: boolean;
 }
 
-const roles: WorkspaceRoleItem[] = [
+export const workspaceRoles: WorkspaceRoleItem[] = [
   {
     name: 'Owner',
     value: 'owner',
@@ -63,15 +74,30 @@ export const WorkspaceUserRoleDropdown = ({
   value,
   canEdit,
 }: WorkspaceUserRoleDropdownProps) => {
+  const [confirmRemoval, setConfirmRemoval] = useState(false);
   const workspace = useWorkspace();
   const { mutate, isPending } = useMutation();
-  const currentRole = roles.find((role) => role.value === value);
+  const currentRole = workspaceRoles.find((role) => role.value === value);
 
   if (!canEdit) {
     return (
       <p className="p-1 text-sm text-muted-foreground">{currentRole?.name}</p>
     );
   }
+
+  const updateRole = (role: WorkspaceRole) => {
+    mutate({
+      input: {
+        type: 'user.role.update',
+        userId: workspace.userId,
+        targetUserId: userId,
+        role,
+      },
+      onError(error) {
+        toast.error(error.message);
+      },
+    });
+  };
 
   return (
     <DropdownMenu>
@@ -86,7 +112,7 @@ export const WorkspaceUserRoleDropdown = ({
         </p>
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-56">
-        {roles
+        {workspaceRoles
           .filter((role) => role.enabled)
           .map((role) => (
             <DropdownMenuItem
@@ -100,17 +126,12 @@ export const WorkspaceUserRoleDropdown = ({
                   return;
                 }
 
-                mutate({
-                  input: {
-                    type: 'user.role.update',
-                    userId: workspace.userId,
-                    targetUserId: userId,
-                    role: role.value,
-                  },
-                  onError(error) {
-                    toast.error(error.message);
-                  },
-                });
+                if (role.value === 'none') {
+                  setConfirmRemoval(true);
+                  return;
+                }
+
+                updateRole(role.value);
               }}
             >
               <div className="flex w-full flex-row items-center justify-between">
@@ -127,6 +148,29 @@ export const WorkspaceUserRoleDropdown = ({
             </DropdownMenuItem>
           ))}
       </DropdownMenuContent>
+      {confirmRemoval && (
+        <AlertDialog open onOpenChange={setConfirmRemoval}>
+          <AlertDialogContent>
+            <AlertDialogHeader>
+              <AlertDialogTitle>
+                Remove{' '}
+                {workspace.collections.users.get(userId)?.name ?? 'this user'}{' '}
+                from the workspace?
+              </AlertDialogTitle>
+              <AlertDialogDescription>
+                They lose access to this workspace right away. To let them back
+                in, choose another role for them here.
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            <AlertDialogFooter>
+              <AlertDialogCancel>Cancel</AlertDialogCancel>
+              <AlertDialogAction onClick={() => updateRole('none')}>
+                Remove access
+              </AlertDialogAction>
+            </AlertDialogFooter>
+          </AlertDialogContent>
+        </AlertDialog>
+      )}
     </DropdownMenu>
   );
 };

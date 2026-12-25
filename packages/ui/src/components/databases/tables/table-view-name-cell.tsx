@@ -1,29 +1,40 @@
 import isHotkey from 'is-hotkey';
 import { SquareArrowOutUpRight } from 'lucide-react';
-import React, { Fragment } from 'react';
+import React from 'react';
 
 import { RecordNode } from '@colanode/core';
 import { SharedRecordDialog } from '@colanode/ui/components/databases/shared-record-dialog';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useDatabase } from '@colanode/ui/contexts/database';
+import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { isInputMethodKey } from '@colanode/ui/lib/ime';
+import { cn } from '@colanode/ui/lib/utils';
 
 interface NameEditorProps {
+  inputRef: React.RefObject<HTMLInputElement | null>;
   initialValue: string;
   onSave: (value: string) => void;
   onCancel: () => void;
 }
 
-const NameEditor = ({ initialValue, onSave, onCancel }: NameEditorProps) => {
+const NameEditor = ({
+  inputRef,
+  initialValue,
+  onSave,
+  onCancel,
+}: NameEditorProps) => {
   const [value, setValue] = React.useState(initialValue ?? '');
-  const inputRef = React.useRef<HTMLInputElement>(null);
 
   React.useEffect(() => {
     inputRef.current?.focus();
-  }, []);
+  }, [inputRef]);
 
-  const handleBlur = () => {
+  const handleBlur = (event: React.FocusEvent<HTMLInputElement>) => {
+    // Text still being converted is written to the box just before it is left,
+    // too late for the state.
+    const value = event.currentTarget.value;
     if (value === initialValue) {
       onCancel();
     } else {
@@ -31,11 +42,11 @@ const NameEditor = ({ initialValue, onSave, onCancel }: NameEditorProps) => {
     }
   };
 
+  // Enter leaves the box, which saves the name. The row takes care of it.
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (isHotkey('enter', e)) {
-      e.preventDefault();
-      onSave(value);
-    } else if (isHotkey('esc', e)) {
+    if (isInputMethodKey(e.nativeEvent)) return;
+
+    if (isHotkey('esc', e)) {
       e.preventDefault();
       onCancel();
     }
@@ -48,7 +59,7 @@ const NameEditor = ({ initialValue, onSave, onCancel }: NameEditorProps) => {
       onChange={(e) => setValue(e.target.value)}
       onBlur={handleBlur}
       onKeyDown={handleKeyDown}
-      className="flex h-full w-full cursor-text flex-row items-center gap-1 p-1 text-sm"
+      className="flex h-full w-full cursor-text flex-row items-center gap-1 p-1 pr-20 text-sm"
     />
   );
 };
@@ -59,13 +70,20 @@ interface TableViewNameCellProps {
 
 export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
   const workspace = useWorkspace();
-  const [isEditing, setIsEditing] = React.useState(false);
+  const { namingRowId, endNaming } = useDatabaseView();
+  const input = React.useRef<HTMLInputElement>(null);
+  const [isEditing, setIsEditing] = React.useState(namingRowId === record.id);
+  const stopEditing = () => {
+    setIsEditing(false);
+    if (namingRowId === record.id) endNaming?.();
+  };
 
   const shared = !!useDatabase().shared;
   const canEdit = useRecord().canEdit;
   const hasName = record.name && record.name.length > 0;
 
   const handleSave = (newName: string) => {
+    stopEditing();
     if (newName === record.name) return;
 
     const nodes = workspace.collections.nodes;
@@ -75,8 +93,6 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
       }
       draft.name = newName;
     });
-
-    setIsEditing(false);
   };
 
   if (shared)
@@ -100,34 +116,40 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
     <div className="group relative flex h-full w-full items-center">
       {isEditing ? (
         <NameEditor
+          inputRef={input}
           initialValue={record.name ?? ''}
           onSave={handleSave}
-          onCancel={() => setIsEditing(false)}
+          onCancel={stopEditing}
         />
       ) : (
-        <Fragment>
-          <div
-            onClick={() => canEdit && setIsEditing(true)}
-            className="flex h-full w-full cursor-pointer flex-row items-center gap-1 p-1 text-sm"
-          >
-            {hasName ? (
-              <span className="database-table-name-label truncate">
-                {record.name}
-              </span>
-            ) : (
-              <span className="text-muted-foreground">Unnamed</span>
-            )}
-          </div>
-          <Link
-            from="/workspace/$userId/$nodeId"
-            to="modal/$modalNodeId"
-            params={{ modalNodeId: record.id }}
-            className="database-table-open absolute right-2 flex h-6 cursor-pointer flex-row items-center gap-1 rounded-md border p-1 text-sm text-muted-foreground opacity-0 hover:bg-accent group-hover:opacity-100"
-          >
-            <SquareArrowOutUpRight className="mr-1 size-4" /> <p>Open</p>
-          </Link>
-        </Fragment>
+        <div
+          data-edit-name
+          onClick={() => canEdit && setIsEditing(true)}
+          className="flex h-full w-full cursor-pointer flex-row items-center gap-1 p-1 text-sm"
+        >
+          {hasName ? (
+            <span className="database-table-name-label truncate">
+              {record.name}
+            </span>
+          ) : (
+            <span className="text-muted-foreground">Unnamed</span>
+          )}
+        </div>
       )}
+      <Link
+        from="/workspace/$userId/$nodeId"
+        to="modal/$modalNodeId"
+        params={{ modalNodeId: record.id }}
+        // Keep typing until the click, which saves the name and then opens.
+        onMouseDown={(event) => isEditing && event.preventDefault()}
+        onClick={() => input.current?.blur()}
+        className={cn(
+          'database-table-open absolute right-2 flex h-6 cursor-pointer flex-row items-center gap-1 rounded-md border bg-background p-1 text-sm text-muted-foreground hover:bg-accent group-hover:opacity-100',
+          !isEditing && 'opacity-0'
+        )}
+      >
+        <SquareArrowOutUpRight className="mr-1 size-4" /> <p>Open</p>
+      </Link>
     </div>
   );
 };

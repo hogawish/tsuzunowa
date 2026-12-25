@@ -1,4 +1,4 @@
-import { useNavigate } from '@tanstack/react-router';
+import { useNavigate, useRouter } from '@tanstack/react-router';
 import { useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { match } from 'ts-pattern';
@@ -35,6 +35,8 @@ import {
   getDefaultViewFieldDisplay,
   nameFieldFilterOperators,
 } from '@colanode/ui/lib/databases';
+import { leaveNode } from '@colanode/ui/lib/leave-node';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 interface ViewProps {
   view: LocalDatabaseViewNode;
@@ -44,9 +46,10 @@ export const View = ({ view }: ViewProps) => {
   const workspace = useWorkspace();
   const database = useDatabase();
   const navigate = useNavigate();
+  const router = useRouter();
   const layout = getDatabaseViewLayout(view);
 
-  const fields: ViewField[] = database.fields
+  const allFields: ViewField[] = database.fields
     .map((field) => {
       const viewField = view.fields?.[field.id];
 
@@ -57,8 +60,8 @@ export const View = ({ view }: ViewProps) => {
         width: viewField?.width ?? getDefaultFieldWidth(field.type),
       };
     })
-    .filter((field) => field.display)
     .sort((a, b) => compareString(a.index, b.index));
+  const fields = allFields.filter((field) => field.display);
 
   const filters = useMemo(
     () => Object.values(view.filters ?? {}),
@@ -73,6 +76,17 @@ export const View = ({ view }: ViewProps) => {
   const [isSortsOpened, setIsSortsOpened] = useState(false);
   const [isChosenRowsOpened, setChosenRowsOpened] = useState(false);
   const [openedFieldFilters, setOpenedFieldFilters] = useState<string[]>([]);
+  // A new row stays in sight even if the view would leave it out, until the
+  // person asks for other rows.
+  const scope = JSON.stringify([keyword, filters, sorts, !!view.manualSort]);
+  const [newRows, setNewRows] = useState({ scope, ids: [] as string[] });
+  const newRowIds = newRows.scope === scope ? newRows.ids : [];
+  const [namingRowId, setNamingRowId] = useState<string | null>(null);
+  const addNewRow = (recordId: string) =>
+    setNewRows((current) => ({
+      scope,
+      ids: [...(current.scope === scope ? current.ids : []), recordId],
+    }));
 
   return (
     <DatabaseViewContext.Provider
@@ -82,6 +96,7 @@ export const View = ({ view }: ViewProps) => {
         avatar: view.avatar,
         layout,
         fields,
+        allFields,
         filters,
         keyword,
         setKeyword,
@@ -226,7 +241,14 @@ export const View = ({ view }: ViewProps) => {
         closeFieldFilter: (fieldId: string) => {
           setOpenedFieldFilters((prev) => prev.filter((id) => id !== fieldId));
         },
-        createRecord: async (filters?: DatabaseViewFilterAttributes[]) => {
+        newRowIds,
+        addNewRow,
+        namingRowId,
+        endNaming: () => setNamingRowId(null),
+        createRecord: async (
+          filters?: DatabaseViewFilterAttributes[],
+          { open = true }: { open?: boolean } = {}
+        ) => {
           if (database.shared) return;
           const viewFilters = Object.values(view.filters ?? {}) ?? [];
           const extraFilters = filters ?? [];
@@ -256,18 +278,51 @@ export const View = ({ view }: ViewProps) => {
           };
 
           const nodes = workspace.collections.nodes;
-          nodes.insert(record);
-          // While the selection is off the new row is visible anyway, and
-          // turning it on again must bring back the rows that were chosen.
-          if (view.recordIds && chosenRowsEnabled) {
-            const transaction = nodes.update(view.id, (draft) => {
-              if (draft.type === 'database_view' && draft.recordIds)
-                draft.recordIds = [...draft.recordIds, recordId];
-            });
-            void transaction.isPersisted.promise.catch(() => {
+          const showInView = () => {
+            // While the selection is off the new row is visible anyway, and
+            // turning it on again must bring back the rows that were chosen.
+            if (!view.recordIds || !chosenRowsEnabled) return;
+            const transaction = nodes.update(
+              view.id,
+              { metadata: callerReportsUnsaved },
+              (draft) => {
+                if (draft.type === 'database_view' && draft.recordIds)
+                  draft.recordIds = [...draft.recordIds, recordId];
+              }
+            );
+            transaction.isPersisted.promise.catch(() => {
               toast.error('Could not add the new record to the chosen rows.');
             });
+          };
+          const persisted = nodes.insert(record).isPersisted.promise;
+          if (!open) {
+            // The name is typed in the row, so nothing is opened over it.
+            const nameInRow = () => {
+              addNewRow(recordId);
+              setNamingRowId(recordId);
+            };
+            if (view.recordIds && chosenRowsEnabled) {
+              // The table starts over when its chosen rows change. Wait for
+              // that, or what has been typed by then is lost.
+              persisted.then(
+                () => {
+                  showInView();
+                  nameInRow();
+                },
+                () => {}
+              );
+            } else {
+              nameInRow();
+              persisted.catch(() => {});
+            }
+            return;
           }
+
+          addNewRow(recordId);
+          // A row that is not saved does not leave its empty window open.
+          persisted.then(showInView, () =>
+            leaveNode(router, workspace.userId, recordId)
+          );
 
           navigate({
             from: '/workspace/$userId/$nodeId',

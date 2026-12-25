@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { z } from 'zod/v4';
 
 import { MutationError, MutationErrorCode } from '@colanode/client/mutations';
+import type { LocalNode } from '@colanode/client/types';
 import {
   compareString,
   FieldAttributes,
@@ -31,6 +32,7 @@ import {
 import { Spinner } from '@colanode/ui/components/ui/spinner';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 const formSchema = z.object({
   name: z.string().min(1, { message: 'Name is required' }),
@@ -121,7 +123,7 @@ export const FieldCreatePopover = ({
       }
 
       const fieldId = generateId(IdType.Field);
-      nodes.update(database.id, (draft) => {
+      const change = (draft: LocalNode) => {
         if (draft.type !== 'database') {
           return;
         }
@@ -144,7 +146,13 @@ export const FieldCreatePopover = ({
         }
 
         draft.fields[fieldId] = newField;
-      });
+      };
+      // The callers use the new field at once, so it has to be there.
+      await nodes.update(
+        database.id,
+        { metadata: callerReportsUnsaved },
+        change
+      ).isPersisted.promise;
 
       return fieldId;
     },

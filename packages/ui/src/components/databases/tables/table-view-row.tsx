@@ -1,5 +1,5 @@
 // Modified in the Tsuzunowa fork.
-import { useRef } from 'react';
+import { type KeyboardEvent, useRef } from 'react';
 import { toast } from 'sonner';
 
 import { LocalRecordNode } from '@colanode/client/types';
@@ -20,6 +20,8 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useDuplicateNode } from '@colanode/ui/hooks/use-duplicate-node';
+import { isInputMethodKey } from '@colanode/ui/lib/ime';
+import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 interface TableViewRowProps {
   index: number;
@@ -31,6 +33,52 @@ interface TableViewRowProps {
     side: 'before' | 'after'
   ) => void;
 }
+
+const nameColumn = 'name';
+
+/**
+ * Enter ends typing in a cell and goes on in the same column of the next row.
+ * On the last row it only ends typing. Shift+Enter is left to the box, where it
+ * starts a new line in a text.
+ */
+const goToNextRow = (event: KeyboardEvent<HTMLDivElement>) => {
+  const cell = event.currentTarget;
+  const input = event.target;
+  if (
+    event.key !== 'Enter' ||
+    event.shiftKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    isInputMethodKey(event.nativeEvent) ||
+    !(
+      input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement
+    ) ||
+    // A list opened from the cell is not in it, but its keys arrive here too.
+    !cell.contains(input)
+  )
+    return;
+  event.preventDefault();
+
+  // Leaving the box can save the value and sort the rows anew, so the next
+  // row is the one that was below while typing.
+  const column = cell.dataset.column!;
+  const next = cell
+    .closest('.database-table-row')
+    ?.nextElementSibling?.querySelector<HTMLElement>(
+      `[data-column="${CSS.escape(column)}"]`
+    );
+  input.blur();
+  if (column === nameColumn) {
+    next?.querySelector<HTMLElement>('[data-edit-name]')?.click();
+    return;
+  }
+  const nextInput = next?.querySelector<HTMLInputElement | HTMLTextAreaElement>(
+    'input, textarea'
+  );
+  nextInput?.focus();
+  nextInput?.setSelectionRange(nextInput.value.length, nextInput.value.length);
+};
 
 export const TableViewRow = ({
   index,
@@ -52,10 +100,14 @@ export const TableViewRow = ({
   // A view that shows chosen rows only would leave the new row out.
   const showInView = (recordId: string) => {
     if (!view.recordIds) return;
-    const transaction = workspace.collections.nodes.update(view.id, (draft) => {
-      if (draft.type === 'database_view' && draft.recordIds)
-        draft.recordIds = [...draft.recordIds, recordId];
-    });
+    const transaction = workspace.collections.nodes.update(
+      view.id,
+      { metadata: callerReportsUnsaved },
+      (draft) => {
+        if (draft.type === 'database_view' && draft.recordIds)
+          draft.recordIds = [...draft.recordIds, recordId];
+      }
+    );
     void transaction.isPersisted.promise.catch(() => {
       toast.error('Could not add the new record to the chosen rows.');
     });
@@ -68,7 +120,7 @@ export const TableViewRow = ({
           <div
             ref={row}
             data-selected={selection.selected.has(record.id)}
-            className="database-table-row relative animate-fade-in flex flex-row items-center gap-0.5 border-b data-[selected=true]:bg-accent/50"
+            className="database-table-row relative has-[textarea:focus]:z-20 animate-fade-in flex flex-row items-center gap-0.5 border-b data-[selected=true]:bg-accent/50"
           >
             {onReorder && (
               <TableRowDragHandle
@@ -95,6 +147,8 @@ export const TableViewRow = ({
             <div
               className="database-table-cell database-table-name-cell h-8 border-r overflow-hidden"
               style={{ width: `${view.nameWidth}px`, minWidth: '300px' }}
+              data-column={nameColumn}
+              onKeyDown={goToNextRow}
             >
               <TableViewNameCell record={record} />
             </div>
@@ -102,8 +156,10 @@ export const TableViewRow = ({
               return (
                 <div
                   key={`row-${record.id}-${field.field.id}`}
-                  className="database-table-cell h-8 border-r p-1 overflow-hidden"
+                  className="database-table-cell h-8 border-r p-1 overflow-hidden has-[textarea:focus]:z-20 has-[textarea:focus]:overflow-visible"
                   style={{ width: `${field.width}px` }}
+                  data-column={field.field.id}
+                  onKeyDown={goToNextRow}
                 >
                   <RecordFieldValue field={field.field} />
                 </div>
@@ -122,7 +178,15 @@ export const TableViewRow = ({
             </ContextMenuItem>
             <ContextMenuItem
               disabled={!canDuplicate}
-              onSelect={() => void duplicate(record, showInView)}
+              onSelect={() =>
+                void duplicate(record, {
+                  stay: true,
+                  onCreated: (recordId) => {
+                    showInView(recordId);
+                    view.addNewRow?.(recordId);
+                  },
+                })
+              }
             >
               Duplicate this row
             </ContextMenuItem>

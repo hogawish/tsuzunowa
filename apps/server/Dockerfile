@@ -31,7 +31,8 @@ RUN node scripts/stamp-build.mjs && \
     npm run build -w @colanode/core && \
     npm run build -w @colanode/crdt && \
     npm run build -w @colanode/server && \
-    npm prune --omit=dev --ignore-scripts
+    npm prune --omit=dev --ignore-scripts && \
+    node scripts/licenses/installed.mjs THIRD-PARTY-LICENSES.txt "the Tsuzunowa API container"
 
 FROM node:26.15.0-alpine3.25@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS runtime
 
@@ -42,7 +43,8 @@ RUN apk add --no-cache --upgrade \
 
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
-COPY --from=build /app/package.json /app/package-lock.json ./
+COPY --from=build /app/package.json /app/package-lock.json /app/THIRD-PARTY-LICENSES.txt ./
+COPY LICENSE THIRD-PARTY-NOTICES ./
 COPY --from=build /app/apps/server/package.json ./apps/server/package.json
 COPY --from=build /app/apps/server/dist ./apps/server/dist
 COPY --from=build /app/packages/core ./packages/core

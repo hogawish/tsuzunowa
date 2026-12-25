@@ -91,7 +91,8 @@ describe('shared database', () => {
     expect(await screen.findByText('Example row')).toBeVisible();
     expect(screen.getByText('Default')).toBeVisible();
     expect(screen.getByText('Comment')).toBeVisible();
-    expect(screen.getByDisplayValue('Example note')).toHaveAttribute('readonly');
+    expect(screen.getByText('Example note')).toBeVisible();
+    expect(screen.queryByDisplayValue('Example note')).toBeNull();
     expect(screen.queryByText('Add record')).toBeNull();
   });
 });
