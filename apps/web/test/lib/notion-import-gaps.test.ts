@@ -478,3 +478,26 @@ it('leads a link to a page outside the export to Notion', () => {
     ])
   );
 });
+
+it.each([
+  ['Books', []],
+  ['To read', [{ heading3: ['To read'] }]],
+])('shows the name of an embedded database once under %s', (title, heading) => {
+  const [database, dune] = [id('a'), id('b')];
+  const table = `<table class="collection-content"><thead><tr><th>Name</th><th>Year</th></tr></thead><tbody><tr id="${dune}"><td><a href="Dune%20${dune}.html">Dune</a></td><td>1965</td></tr></tbody></table>`;
+  const { body } = read(
+    `<p>Shelf</p><div id="${id('d')}" class="collection-content"><h4 class="collection-title">${title}</h4><div class="collection-content-wrapper">` +
+      table +
+      '</div></div>',
+    {
+      [`Books ${database}.csv`]: 'Name,Year\nDune,1965',
+      [`Books ${database}.html`]: `<div id="${database}">${table}</div>`,
+      [`Dune ${dune}.html`]: '<p>Spice</p>',
+    }
+  );
+  expect(body.map(outline)).toEqual([
+    { paragraph: ['Shelf'] },
+    ...heading,
+    { database: `Books ${database}.html` },
+  ]);
+});

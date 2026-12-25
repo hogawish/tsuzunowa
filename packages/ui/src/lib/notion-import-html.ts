@@ -501,6 +501,7 @@ export const tableOfContentsWarning =
 
 type NotionPageReference = {
   path: string;
+  name?: string;
   kind: 'page' | 'database' | 'record';
   parent?: string;
   row?: boolean;
@@ -1705,6 +1706,25 @@ export function readNotionBlocks({
             ],
           },
         ];
+      }
+      // A view of a database elsewhere shows that database's name by itself,
+      // so the title above an exported table would repeat it.
+      if (node.matches('h4.collection-title')) {
+        const views = node.parentElement!.querySelectorAll(
+          ':scope > .collection-content-wrapper > [data-notion-import-database-view]'
+        );
+        const shown =
+          views.length === 1
+            ? byPath.get(views[0]!.getAttribute('data-notion-import-database')!)
+            : undefined;
+        const plain = (text?: string | null) =>
+          text?.normalize('NFKC').replace(/\s+/g, ' ').trim();
+        if (
+          shown?.kind === 'database' &&
+          shown.name &&
+          plain(shown.name) === plain(node.textContent)
+        )
+          return [];
       }
       if (node.matches('h1,h2,h3,h4,h5,h6,p,pre,hr')) {
         // The title of an embedded database is Notion's own, not a heading.

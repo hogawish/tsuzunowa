@@ -4953,3 +4953,38 @@ test('a link to a page outside the export leads to Notion', async () => {
     }
   );
 });
+
+test('an embedded database shows its name once', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const databasePath = 'Books ' + owner + '.html';
+  const rows = [
+    { id: dune, cells: [rowLink(rowFile('Dune', dune), 'Dune'), '1965'] },
+  ];
+  const table = (block: string) =>
+    exportedTable(block, 'Books', ['Name', 'Year'], rows);
+  const embed = (title: string, block: string) =>
+    `<div id="${block}" class="collection-content"><h4 class="collection-title">${title}</h4><div class="collection-content-wrapper">` +
+    /<table[^]*<\/table>/.exec(table(block))![0] +
+    '</div></div>';
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]: 'Name,Year\nDune,1965',
+      [databasePath]: page(table(owner)),
+      'Shelf.html': page(
+        '<p>Shelf</p>' +
+          embed('Books', 'd'.repeat(32)) +
+          embed('To read', 'e'.repeat(32))
+      ),
+      [rowFile('Dune', dune)]: page('<p>Spice</p>'),
+    },
+    (summary, fetch, body) => {
+      assert.equal(summary.linkedDatabaseViews, 2);
+      // A title of the view's own says something the name does not.
+      assert.deepEqual(blockTexts(body(fetch('Shelf.html')!)), [
+        'Shelf',
+        'To read',
+      ]);
+    }
+  );
+});
