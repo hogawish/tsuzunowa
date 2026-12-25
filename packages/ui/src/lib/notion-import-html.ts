@@ -773,7 +773,7 @@ const isUnderlined = (node: Element) =>
 
 /** What a line of text cannot hold; a mark around these is read as blocks. */
 const blockElements =
-  'p,div,ul,ol,table,figure,pre,blockquote,details,aside,h1,h2,h3,h4,hr';
+  'p,div,ul,ol,table,figure,pre,blockquote,details,aside,h1,h2,h3,h4,h5,h6,hr';
 
 const withBackground = (block: JSONContent, color: string): JSONContent => {
   switch (block.type) {
@@ -1585,7 +1585,10 @@ export function readNotionBlocks({
           },
         ];
       }
-      if (node.matches('h1,h2,h3,p,pre,hr')) {
+      if (node.matches('h1,h2,h3,h4,h5,h6,p,pre,hr')) {
+        // The title of an embedded database is Notion's own, not a heading.
+        if (node.matches('h4,h5,h6') && !node.matches('.collection-title'))
+          warnings.add('Headings below level 3 were converted to level 3.');
         // Image-only paragraphs must remain image blocks.
         if (
           contentMedia(node).length > 0 ||
@@ -1613,6 +1616,9 @@ export function readNotionBlocks({
               H1: 'heading1',
               H2: 'heading2',
               H3: 'heading3',
+              H4: 'heading3',
+              H5: 'heading3',
+              H6: 'heading3',
               PRE: 'codeBlock',
               HR: 'horizontalRule',
             } as Record<string, string>

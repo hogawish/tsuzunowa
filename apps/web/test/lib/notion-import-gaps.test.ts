@@ -277,3 +277,18 @@ it('keeps each column at its own width beside a blank one', () => {
   expect(width(blank) / width(first)).toBeCloseTo(2.5, 1);
   expect(width(last) / width(first)).toBeCloseTo(1.5, 1);
 });
+
+it('imports a level 4 heading as a level 3 heading', () => {
+  const { body, warnings } = read(
+    '<h3>Three</h3><h4 class="block-color-blue_background">Four <strong>bold</strong></h4><p>Text</p>'
+  );
+  expect(body.map(outline)).toEqual([
+    { heading3: ['Three'] },
+    { heading3: ['Four ', ['bold', 'bold']] },
+    { paragraph: ['Text'] },
+  ]);
+  expect(body[1]!.attrs).toEqual({ blockBackground: 'blue' });
+  expect(warnings).toContain(
+    'Headings below level 3 were converted to level 3.'
+  );
+});
