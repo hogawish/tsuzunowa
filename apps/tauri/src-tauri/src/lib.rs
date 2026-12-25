@@ -3,13 +3,14 @@ mod database;
 mod failure;
 mod files;
 mod places;
+mod shell;
 
 use std::path::PathBuf;
 
 use serde_json::Value as Json;
 use tauri::ipc::{InvokeBody, Request, Response};
-use tauri::webview::PageLoadEvent;
-use tauri::{Manager, State};
+use tauri::webview::{NewWindowResponse, PageLoadEvent, WebviewWindowBuilder};
+use tauri::{Manager, State, Url};
 
 use database::{Answer, Databases, Param};
 use failure::{Failure, Outcome};
@@ -138,6 +139,15 @@ fn library_restore(places: State<Places>, source: String, replace: bool) -> Outc
     archive::restore(&places.chosen(&source)?, &places.libraries(), replace)
 }
 
+/// Hands an address to the browser of the person.
+#[tauri::command]
+fn open_url(url: Url) -> Outcome<()> {
+    if !matches!(url.scheme(), "http" | "https" | "mailto") {
+        return Err(Failure::new("refused", "This address is not opened."));
+    }
+    shell::open(url.as_str())
+}
+
 /// Lets a test choose files without a dialog. A release build has no such way.
 #[cfg(debug_assertions)]
 #[tauri::command]
@@ -162,6 +172,40 @@ fn find_data_folder(app: &tauri::App) -> tauri::Result<PathBuf> {
     Ok(app.path().config_dir()?.join("Tsuzunowa"))
 }
 
+/// Keeps the page in its window, and other pages out of it.
+fn open_window(app: &tauri::App) -> tauri::Result<()> {
+    let config = &app.config().app.windows[0];
+    WebviewWindowBuilder::from_config(app, config)?
+        .additional_browser_args(&browser_args())
+        .on_navigation(|url| url.host_str() == Some("tauri.localhost"))
+        .on_new_window(|_, _| NewWindowResponse::Deny)
+        .build()?;
+    Ok(())
+}
+
+/// WebView2 asks Microsoft for settings and updates of its own accord. An app
+/// that keeps everything on this device has no use for that, so it is told not
+/// to, and no name outside the app can be looked up either.
+/// These are not settings Microsoft promises to keep. `test/network.mjs` shows
+/// whether they still work.
+const BROWSER_ARGS: &str = concat!(
+    // What Tauri passes when nothing else is given.
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+    " --disable-background-networking",
+    " --disable-component-update",
+    " --disable-domain-reliability",
+    " --no-proxy-server",
+    " --host-resolver-rules=\"MAP * ~NOTFOUND, EXCLUDE *.localhost\"",
+);
+
+fn browser_args() -> String {
+    #[cfg(debug_assertions)]
+    if let Ok(more) = std::env::var("TSUZUNOWA_TEST_ARGS") {
+        return format!("{BROWSER_ARGS} {more}");
+    }
+    BROWSER_ARGS.to_string()
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -170,6 +214,7 @@ pub fn run() {
             app.asset_protocol_scope()
                 .allow_directory(places.root(), true)?;
             app.manage(places);
+            open_window(app)?;
             Ok(())
         })
         .manage(Databases::default())
@@ -193,6 +238,7 @@ pub fn run() {
             file_write,
             library_export,
             library_restore,
+            open_url,
             #[cfg(debug_assertions)]
             test_choose,
             #[cfg(debug_assertions)]

@@ -4,7 +4,7 @@
   "version": "0.0.1",
   "identifier": "io.github.hogawish.tsuzunowa",
   "build": {
-    "frontendDist": "../web"
+    "frontendDist": "../dist"
   },
   "app": {
     "withGlobalTauri": true,
@@ -12,7 +12,8 @@
       {
         "title": "Tsuzunowa",
         "width": 1200,
-        "height": 800
+        "height": 800,
+        "create": false
       }
     ],
     "security": {

@@ -2,7 +2,10 @@ import { PathService } from '@colanode/client/services';
 
 /** Everything lies in one folder, whose place the Rust side decides. */
 export class TauriPathService implements PathService {
-  constructor(private readonly root: string) {}
+  constructor(
+    private readonly root: string,
+    private readonly databases = { emojis: 'emojis.db', icons: 'icons.db' }
+  ) {}
 
   public join = (...parts: string[]) =>
     parts.join(this.root.includes('\\') ? '\\' : '/');
@@ -37,11 +40,11 @@ export class TauriPathService implements PathService {
   }
 
   public get emojisDatabase() {
-    return this.join(this.assets, 'emojis.db');
+    return this.join(this.assets, this.databases.emojis);
   }
 
   public get iconsDatabase() {
-    return this.join(this.assets, 'icons.db');
+    return this.join(this.assets, this.databases.icons);
   }
 
   public tempFile = (name: string) => this.join(this.temp, name);

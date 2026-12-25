@@ -6,8 +6,15 @@
     "target": "ES2022",
     "module": "ESNext",
     "moduleResolution": "bundler",
-    "lib": ["ES2022", "DOM", "DOM.Iterable", "DOM.AsyncIterable"],
-    "types": ["vite/client"],
+    "lib": [
+      "ES2022",
+      "DOM",
+      "DOM.Iterable",
+      "DOM.AsyncIterable"
+    ],
+    "types": [
+      "vite/client"
+    ],
     "noEmit": true,
     "skipLibCheck": true,
     "strict": true,
@@ -16,16 +23,41 @@
     "rootDir": ".",
     "baseUrl": ".",
     "paths": {
-      "@colanode/tauri/*": ["./src/*"],
-      "@colanode/core/*": ["../../packages/core/src/*"],
-      "@colanode/crdt/*": ["../../packages/crdt/src/*"],
-      "@colanode/client/*": ["../../packages/client/src/*"]
-    }
+      "@colanode/tauri/*": [
+        "./src/*"
+      ],
+      "@colanode/core/*": [
+        "../../packages/core/src/*"
+      ],
+      "@colanode/crdt/*": [
+        "../../packages/crdt/src/*"
+      ],
+      "@colanode/client/*": [
+        "../../packages/client/src/*"
+      ],
+      "@colanode/ui/*": [
+        "../../packages/ui/src/*"
+      ]
+    },
+    "jsx": "react-jsx"
   },
   "references": [
-    { "path": "../../packages/core/tsconfig.json" },
-    { "path": "../../packages/crdt/tsconfig.json" },
-    { "path": "../../packages/client/tsconfig.json" }
+    {
+      "path": "../../packages/core/tsconfig.json"
+    },
+    {
+      "path": "../../packages/crdt/tsconfig.json"
+    },
+    {
+      "path": "../../packages/client/tsconfig.json"
+    },
+    {
+      "path": "../../packages/ui/tsconfig.json"
+    }
   ],
-  "include": ["src/**/*.ts", "test/**/*.ts", "vite.config.ts"]
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "test/**/*.ts"
+  ]
 }

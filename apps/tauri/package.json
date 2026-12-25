@@ -4,13 +4,18 @@
   "type": "module",
   "version": "1.0.0",
   "scripts": {
+    "build": "vite build && tsc",
     "build:test": "vite build --mode test",
     "test:rust": "cargo test --manifest-path src-tauri/Cargo.toml --locked"
   },
   "dependencies": {
-    "@colanode/client": "*"
+    "@colanode/client": "*",
+    "@colanode/ui": "*"
   },
   "devDependencies": {
+    "@tailwindcss/postcss": "^4.2.2",
+    "@vitejs/plugin-react": "^5.2.0",
+    "tailwindcss": "^4.2.2",
     "vite": "^7.3.1"
   }
 }
