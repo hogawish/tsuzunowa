@@ -1,6 +1,7 @@
 import { BasicIndex, createCollection } from '@tanstack/react-db';
 
 import { Download } from '@colanode/client/types';
+import { initialListSync } from '@colanode/ui/collections/initial-load';
 
 export const createDownloadsCollection = (userId: string) => {
   return createCollection<Download, string>({
@@ -10,45 +11,26 @@ export const createDownloadsCollection = (userId: string) => {
     defaultIndexType: BasicIndex,
     autoIndex: 'eager',
     sync: {
-      sync({ begin, write, commit, markReady }) {
-        window.colanode
-          .executeQuery({
-            type: 'download.list',
-            userId,
-          })
-          .then((downloads) => {
-            begin();
-
-            for (const download of downloads) {
-              write({ type: 'insert', value: download });
-            }
-
-            commit();
-            markReady();
-          });
-
-        const subscriptionId = window.eventBus.subscribe((event) => {
-          if (event.type === 'download.created') {
-            begin();
-            write({ type: 'insert', value: event.download });
-            commit();
-          } else if (event.type === 'download.updated') {
-            begin();
-            write({ type: 'update', value: event.download });
-            commit();
-          } else if (event.type === 'download.deleted') {
-            begin();
-            write({ type: 'delete', value: event.download });
-            commit();
+      sync: initialListSync<Download>({
+        subject: 'your downloads',
+        critical: false,
+        read: () =>
+          window.colanode.executeQuery({ type: 'download.list', userId }),
+        key: (item) => item.id,
+        event: (event) => {
+          if (
+            (event.type === 'download.created' ||
+              event.type === 'download.updated' ||
+              event.type === 'download.deleted') &&
+            event.workspace.userId === userId
+          ) {
+            return {
+              item: event.download,
+              deleted: event.type === 'download.deleted',
+            };
           }
-        });
-
-        return {
-          cleanup: () => {
-            window.eventBus.unsubscribe(subscriptionId);
-          },
-        };
-      },
+        },
+      }),
     },
   });
 };
