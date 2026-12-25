@@ -822,6 +822,15 @@ const cellWidth = (cell: Element) => {
   return pixels > 0 && cell.getAttribute('colspan') === null ? pixels : null;
 };
 
+/** Whether blocks show nothing: no text, and nothing that stands for itself. */
+const isBlank = (blocks: JSONContent[]): boolean =>
+  blocks.every(
+    (block) =>
+      block.type === 'hardBreak' ||
+      (block.type === 'text' && !block.text?.trim()) ||
+      (block.type === 'paragraph' && isBlank(block.content ?? []))
+  );
+
 /** Notion's exports write a Callout as an aside, older ones as a figure. */
 // Notion writes percentages, rounded so that equal columns can differ a little.
 const EQUAL_WIDTHS_TOLERANCE = 0.01;
@@ -1503,6 +1512,23 @@ export function readNotionBlocks({
             (child) => child.nodeType !== 3 || !child.textContent?.trim()
           )
         ) {
+          const contents = columns.map((column) =>
+            blocks(column.childNodes, base, depth + 2)
+          );
+          const filled = contents.filter((content) => !isBlank(content));
+          if (
+            columns.some(
+              (column, index) =>
+                isBlank(contents[index]!) &&
+                (column.textContent?.trim() ||
+                  column.querySelector(':not(p,br,div,span)'))
+            )
+          )
+            warnings.add(
+              'A column is empty because its content could not be imported.'
+            );
+          // A lone column would keep its content at a part of the page's width.
+          if (filled.length < 2) return filled[0] ?? [];
           const widths = readColumnWidths(columns);
           if (widths === 'unknown')
             warnings.add(
@@ -1511,16 +1537,13 @@ export function readNotionBlocks({
           return [
             {
               type: 'columnList',
-              content: columns.map((column, position) => {
-                const content = blocks(column.childNodes, base, depth + 2);
-                return {
-                  type: 'column',
-                  ...(Array.isArray(widths) && {
-                    attrs: { width: widths[position] },
-                  }),
-                  content: content.length ? content : [{ type: 'paragraph' }],
-                };
-              }),
+              content: contents.map((content, position) => ({
+                type: 'column',
+                ...(Array.isArray(widths) && {
+                  attrs: { width: widths[position] },
+                }),
+                content: content.length ? content : [{ type: 'paragraph' }],
+              })),
             },
           ];
         }

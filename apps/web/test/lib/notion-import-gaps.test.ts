@@ -212,3 +212,68 @@ it('names attachments as people wrote them', () => {
   ]);
   expect(body.map((block) => block.type)).toEqual(Array(4).fill('file'));
 });
+
+const columns = (...contents: string[]) =>
+  `<div class="column-list">${contents
+    .map((content) => `<div style="width:50%" class="column">${content}</div>`)
+    .join('')}</div>`;
+const lost = 'A column is empty because its content could not be imported.';
+
+it('drops a column layout that has nothing to lay out', () => {
+  const blank = '<p> </p>';
+  const table = '<table><tbody><tr><td>Cell</td></tr></tbody></table>';
+  const { body, warnings } = read(
+    columns('', blank) +
+      columns(table, blank) +
+      columns('<p><br/></p>', '<p>Only</p><p>Two</p>') +
+      columns('<p>A</p>', '<p>B</p>', '')
+  );
+  expect(body.map(outline)).toEqual([
+    { table: [{ tableRow: [{ tableCell: [{ paragraph: ['Cell'] }] }] }] },
+    { paragraph: ['Only'] },
+    { paragraph: ['Two'] },
+    {
+      columnList: [
+        { column: [{ paragraph: ['A'] }] },
+        { column: [{ paragraph: ['B'] }] },
+        { column: [{ paragraph: [] }] },
+      ],
+    },
+  ]);
+  expect(warnings).not.toContain(lost);
+});
+
+it('reports a column whose content was lost', () => {
+  const { body, warnings } = read(
+    columns(
+      '<p>Kept</p>',
+      '<figure id="e"><div class="source"><a href=""></a></div></figure>'
+    )
+  );
+  expect(body.map(outline)).toEqual([{ paragraph: ['Kept'] }]);
+  expect(warnings).toContain(lost);
+});
+
+it('keeps each column at its own width beside a blank one', () => {
+  const sized = (...list: [string, string][]) =>
+    `<div class="column-list">${list
+      .map(
+        ([width, content]) =>
+          `<div class="column" style="width:${width}">${content}</div>`
+      )
+      .join('')}</div>`;
+  const { body } = read(
+    sized(['20%', '<p>A</p>'], ['50%', ''], ['30%', '<p>C</p>']) +
+      sized(['75%', ''], ['25%', '<p>Only</p>'])
+  );
+  expect(body.map((block) => block.type)).toEqual(['columnList', 'paragraph']);
+  const [first, blank, last] = body[0]!.content!;
+  expect([first, blank, last].map((column) => outline(column!))).toEqual([
+    { column: [{ paragraph: ['A'] }] },
+    { column: [{ paragraph: [] }] },
+    { column: [{ paragraph: ['C'] }] },
+  ]);
+  const width = (column?: JSONContent) => column!.attrs!.width as number;
+  expect(width(blank) / width(first)).toBeCloseTo(2.5, 1);
+  expect(width(last) / width(first)).toBeCloseTo(1.5, 1);
+});
