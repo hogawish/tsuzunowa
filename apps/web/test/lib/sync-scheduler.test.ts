@@ -137,6 +137,7 @@ it.each(['document.updates', 'node.updates'] as const)(
         syncServerNodeUpdate: applyUpdate,
         syncServerNodeDelete: noop,
         trySyncServerNodeCreateBatch: async () => 0,
+        restoreMissedDeletions: noop,
       },
       nodeInteractions: { syncServerNodeInteraction: noop },
       nodeReactions: { syncServerNodeReaction: noop },
