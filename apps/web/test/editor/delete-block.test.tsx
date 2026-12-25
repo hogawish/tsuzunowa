@@ -13,7 +13,8 @@ import type { Editor } from '@tiptap/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const { closed, nodes } = vi.hoisted(() => ({
+const { closed, nodes, info } = vi.hoisted(() => ({
+  info: vi.fn(),
   closed: new Set<unknown>(),
   nodes: new Map<string, unknown>(),
 }));
@@ -24,6 +25,10 @@ vi.mock(import('@tanstack/react-db'), async (importOriginal) => ({
     data: nodes.get(id),
   })) as never,
 }));
+vi.mock(import('sonner'), async (importOriginal) => {
+  const { toast, ...rest } = await importOriginal();
+  return { ...rest, toast: Object.assign(toast, { info }) };
+});
 vi.mock('@colanode/ui/components/documents/document-block-menu', () => ({
   DocumentBlockMenu: ({ children }: { children: ReactNode }) => children,
 }));
@@ -41,6 +46,8 @@ import { YDoc } from '@colanode/crdt';
 import { DocumentEditor } from '@colanode/ui/components/documents/document-editor';
 import { AppContext } from '@colanode/ui/contexts/app';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
+
+import { fireClipboard, TestClipboard } from '../helpers/clipboard';
 
 const text = (id: string, indent = 0): JSONContent => ({
   type: 'paragraph',
@@ -85,6 +92,7 @@ beforeEach(() => {
   Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
   Range.prototype.getBoundingClientRect = () => new DOMRect();
   executeMutation.mockReset().mockResolvedValue({ success: true });
+  info.mockReset();
   closed.clear();
   nodes.clear();
   nodes.set('space', { id: 'space', type: 'space', parentId: null });
@@ -538,6 +546,51 @@ describe('a selected block', () => {
     select('a');
     paste(editor);
     expect(read()).toBe('a b new z');
+  });
+
+  it.each(['file', 'folder'])(
+    'stays when it is a %s, which cannot be pasted',
+    async (id) => {
+      const { editor, read, select } = await open([
+        text('a'),
+        node(id, id),
+        text('z'),
+      ]);
+      const clipboard = new TestClipboard();
+      select(id);
+      act(() => {
+        fireClipboard(editor.view.dom, 'copy', clipboard);
+        fireClipboard(editor.view.dom, 'paste', clipboard);
+      });
+      expect(clipboard.getData('text/html')).toContain(id);
+      expect(read()).toBe(`a ${id} z`);
+      expect(info).toHaveBeenCalledOnce();
+    }
+  );
+
+  it('and selected text stay when there is nothing to paste', async () => {
+    const { editor, read, select } = await open([text('a'), text('z')]);
+    const clipboard = new TestClipboard();
+    clipboard.setData(
+      'text/html',
+      '<page id="exampledb" inline="true" data-pm-slice="0 0 []"></page>'
+    );
+    select('a');
+    act(() => {
+      fireClipboard(editor.view.dom, 'paste', clipboard);
+    });
+    act(() => {
+      editor.view.dispatch(
+        editor.state.tr.setSelection(
+          TextSelection.create(editor.state.doc, 1, 2)
+        )
+      );
+    });
+    act(() => {
+      fireClipboard(editor.view.dom, 'paste', clipboard);
+    });
+    expect(read()).toBe('a z');
+    expect(info).toHaveBeenCalledTimes(2);
   });
 
   it('takes a paste as one step when a save is due', async () => {
