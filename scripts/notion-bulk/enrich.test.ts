@@ -315,6 +315,16 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
           },
         ],
       };
+      checkpoint
+        .prepare(
+          'INSERT INTO nodes(id,path,parent_id,attrs,created) VALUES (?,?,?,?,1)'
+        )
+        .run(
+          'initial-table',
+          'Tasks.csv#view',
+          databaseRow.id,
+          JSON.stringify(destination.views[0]!.attributes)
+        );
       checkpoint.prepare('UPDATE nodes SET attrs=? WHERE id=?').run(
         JSON.stringify({
           ...db,
@@ -620,6 +630,15 @@ test('typed ZIP and API enrichment preserve the row body and hierarchy and conve
           index: 'a0',
         },
       });
+      // The database had views of its own in Notion, so it opens on the
+      // first of those, in Notion's order, and the table the import made to
+      // hold the rows comes last.
+      assert.deepEqual(
+        [...destination.views]
+          .sort((a, b) => (a.attributes.index < b.attributes.index ? -1 : 1))
+          .map(({ attributes }) => attributes.name),
+        ['table', 'Local edited board', 'gallery', 'Imported table']
+      );
       const stage = destination.fields[typedId]!;
       assert.equal(stage.type, 'select');
       assert.equal(stage.name, emptyColumn.name);

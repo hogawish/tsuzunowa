@@ -528,11 +528,33 @@ export async function enrichDatabase(
     }
 
     let listed = 0;
-    let lastIndex =
+    // The views the import itself made, by the checkpoint that made them.
+    const importedViews = new Set(
+      (
+        db
+          .prepare(
+            "SELECT id FROM nodes WHERE parent_id=? AND created=1 AND json_extract(attrs,'$.type')='database_view'"
+          )
+          .all(databaseId) as { id: string }[]
+      ).map(({ id }) => id)
+    );
+    // Notion's own views go in front of it. A database that had views of its
+    // own in Notion should open on the first of those, named and arranged as
+    // the people using it arranged them, not on the plain table the import
+    // made to hold the rows. Where the import's table is the only view, it
+    // stays first by being the only one.
+    const importedIndex =
       views
+        .filter(({ id }) => importedViews.has(id))
         .map(({ attributes }) => attributes.index)
-        .sort()
-        .at(-1) ?? null;
+        .sort()[0] ?? null;
+    // Where the import's own table is gone, they follow the last view there.
+    let lastIndex: string | null = importedIndex
+      ? null
+      : (views
+          .map(({ attributes }) => attributes.index)
+          .sort()
+          .at(-1) ?? null);
     try {
       for await (const ref of notion.paginate('/views', {
         params: { database_id: sourceId },
@@ -618,7 +640,7 @@ export async function enrichDatabase(
           name: view.name,
           index:
             existing?.attributes.index ??
-            generateFractionalIndex(lastIndex, null),
+            generateFractionalIndex(lastIndex, importedIndex),
         };
         if (existing) {
           if (isDeepStrictEqual(next, existing.attributes)) counts.unchanged++;
