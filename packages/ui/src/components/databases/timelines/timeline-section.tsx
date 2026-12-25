@@ -12,10 +12,9 @@ import {
 import { TimelineRow } from '@colanode/ui/components/databases/timelines/timeline-row';
 import { RecordProvider } from '@colanode/ui/components/records/record-provider';
 import { useDatabase } from '@colanode/ui/contexts/database';
-import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
+import { useViewRecordsQuery } from '@colanode/ui/hooks/use-view-records-query';
 
 // Rows kept ready above and below the ones in sight.
 const OVERSCAN = 8;
@@ -40,7 +39,6 @@ export const TimelineSection = ({
 }: TimelineSectionProps) => {
   const workspace = useWorkspace();
   const database = useDatabase();
-  const view = useDatabaseView();
   const { viewport } = useTimeline();
   const rowsPerPage = useRowsPerPage();
   const element = useRef<HTMLDivElement>(null);
@@ -56,14 +54,7 @@ export const TimelineSection = ({
       setReached(true);
   });
 
-  const query = useRecordsQuery(
-    filters,
-    view.sorts,
-    undefined,
-    undefined,
-    undefined,
-    reached
-  );
+  const query = useViewRecordsQuery(filters, reached);
   const records = query.data;
 
   // Nothing is measured before the first layout, or where there is none.

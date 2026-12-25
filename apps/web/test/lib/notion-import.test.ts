@@ -1042,6 +1042,30 @@ it('keeps both candidate bodies when the _all and ID-bearing folders conflict', 
   ).toHaveLength(2);
 });
 
+it('keeps the rows and columns a view hid, after those it showed', () => {
+  const stem = 'Tasks aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const { items } = previewNotionZip(
+    archive({
+      [stem + '.csv']: 'Name,Size\nSecond,2\nFirst,1\n',
+      [stem + '_all.csv']:
+        'Name,Extra,Size\nFirst,a,1\nHidden,b,3\nSecond,c,2\n',
+    })
+  );
+  expect(items.filter(({ kind }) => kind === 'database')).toHaveLength(1);
+  expect(items.find(({ kind }) => kind === 'database')!.columns).toEqual([
+    'Name',
+    'Size',
+    'Extra',
+  ]);
+  expect(
+    items.filter(({ kind }) => kind === 'record').map(({ values }) => values)
+  ).toEqual([
+    ['Second', '2', 'c'],
+    ['First', '1', 'a'],
+    ['Hidden', '3', 'b'],
+  ]);
+});
+
 it('uses a database HTML companion and _all CSV as one database', () => {
   const database = 'Tasks aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
   const row = database + '/Alpha bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.html';
