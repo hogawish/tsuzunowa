@@ -41,10 +41,12 @@ import {
   emailVerifyTemplate,
   workspaceInvitationTemplate,
 } from '@colanode/server/templates';
+import { AccountAttributes } from '@colanode/server/types/accounts';
 import { ClientContext } from '@colanode/server/types/api';
 import { DeviceType } from '@colanode/server/types/devices';
 import {
   Otp,
+  AccountRegistration,
   AccountVerifyOtpAttributes,
   AccountPasswordResetOtpAttributes,
 } from '@colanode/server/types/otps';
@@ -237,8 +239,51 @@ export async function buildLoginSuccessOutput(
   };
 }
 
-export const buildLoginVerifyOutput = async (
+/** Account attributes recording that its address has been confirmed. */
+export const withVerifiedEmail = (account: SelectAccount): string => {
+  const attributes: AccountAttributes = {
+    ...account.attributes,
+    emailVerified: true,
+  };
+  return JSON.stringify(attributes);
+};
+
+/**
+ * Whether the account's password belongs to its owner: they entered an emailed
+ * code, or a server operator approved the registration.
+ */
+export const isPasswordConfirmed = async (
+  tx: Transaction<DatabaseSchema>,
   account: SelectAccount
+): Promise<boolean> => {
+  if (account.attributes?.emailVerified) return true;
+  const approval = await tx
+    .selectFrom('account_approval_audit')
+    .select('sequence')
+    .where('target_account_id', '=', account.id)
+    .limit(1)
+    .executeTakeFirst();
+  return approval !== undefined;
+};
+
+/** Close the connections of devices removed with a credential change. */
+export const publishDevicesSignedOut = (
+  accountId: string,
+  devices: readonly { id: string }[]
+) => {
+  for (const device of devices) {
+    eventBus.publish({
+      type: 'device.deleted',
+      accountId,
+      deviceId: device.id,
+      reason: 'password-change',
+    });
+  }
+};
+
+export const buildLoginVerifyOutput = async (
+  account: SelectAccount,
+  registration?: AccountRegistration
 ): Promise<LoginVerifyOutput> => {
   const id = generateId(IdType.OtpCode);
   const expiresAt = new Date(
@@ -255,6 +300,7 @@ export const buildLoginVerifyOutput = async (
     otp: generateOtpCode(),
     attributes: {
       accountId: account.id,
+      registration,
     },
   };
 
@@ -270,7 +316,7 @@ export const buildLoginVerifyOutput = async (
 export const verifyOtpCode = async (
   id: string,
   otpCode: string
-): Promise<string | null> => {
+): Promise<AccountVerifyOtpAttributes | null> => {
   const otp = await fetchOtp<AccountVerifyOtpAttributes>(id);
   if (!otp) {
     return null;
@@ -289,7 +335,7 @@ export const verifyOtpCode = async (
   // Only the request that removes the code may use it.
   if (!(await deleteOtp(id))) return null;
   await clearAccountCodeAttempts(accountId);
-  return accountId;
+  return otp.attributes;
 };
 
 export const sendEmailVerifyEmail = async (otpId: string): Promise<void> => {

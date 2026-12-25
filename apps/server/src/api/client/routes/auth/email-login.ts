@@ -11,6 +11,7 @@ import { database } from '@colanode/server/data/database';
 import {
   buildLoginSuccessOutput,
   buildLoginVerifyOutput,
+  generatePasswordHash,
   verifyPassword,
 } from '@colanode/server/lib/accounts';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
@@ -70,7 +71,11 @@ export const emailLoginRoute: FastifyPluginCallbackZod = (
         (mode === 'manual' && account.status !== AccountStatus.Active)
       ) {
         if (mode === 'email') {
-          const output = await buildLoginVerifyOutput(account);
+          // Whoever receives the code confirms the password entered here, not
+          // one entered earlier by somebody else.
+          const output = await buildLoginVerifyOutput(account, {
+            password: await generatePasswordHash(input.password),
+          });
           return output;
         }
 

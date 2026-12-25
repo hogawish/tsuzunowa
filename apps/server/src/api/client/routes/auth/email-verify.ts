@@ -11,6 +11,7 @@ import { database } from '@colanode/server/data/database';
 import {
   buildLoginSuccessOutput,
   verifyOtpCode,
+  withVerifiedEmail,
 } from '@colanode/server/lib/accounts';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 
@@ -39,9 +40,9 @@ export const emailVerifyRoute: FastifyPluginCallbackZod = (
         });
       }
       const input = request.body;
-      const accountId = await verifyOtpCode(input.id, input.otp);
+      const verified = await verifyOtpCode(input.id, input.otp);
 
-      if (!accountId) {
+      if (!verified) {
         return reply.code(400).send({
           code: ApiErrorCode.AccountOtpInvalid,
           message:
@@ -52,11 +53,26 @@ export const emailVerifyRoute: FastifyPluginCallbackZod = (
       const result = await database.transaction().execute(async (tx) => {
         if ((await readAccountVerificationMode(tx)) === 'manual')
           return { manual: true } as const;
+        const current = await tx
+          .selectFrom('accounts')
+          .selectAll()
+          .where('id', '=', verified.accountId)
+          .forUpdate()
+          .executeTakeFirst();
+        // The code confirms what was entered when it was requested. An account
+        // that is already active keeps its password and name.
+        if (!current || current.status === AccountStatus.Active)
+          return { manual: false, account: current } as const;
         const account = await tx
           .updateTable('accounts')
           .returningAll()
-          .set({ status: AccountStatus.Active })
-          .where('id', '=', accountId)
+          .set({
+            ...verified.registration,
+            status: AccountStatus.Active,
+            attributes: withVerifiedEmail(current),
+            updated_at: new Date(),
+          })
+          .where('id', '=', current.id)
           .executeTakeFirst();
         return { manual: false, account } as const;
       });

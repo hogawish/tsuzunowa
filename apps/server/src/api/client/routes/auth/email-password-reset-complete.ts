@@ -12,9 +12,10 @@ import { database } from '@colanode/server/data/database';
 import { readAccountVerificationMode } from '@colanode/server/lib/account-verification';
 import {
   generatePasswordHash,
+  publishDevicesSignedOut,
   verifyOtpCode,
+  withVerifiedEmail,
 } from '@colanode/server/lib/accounts';
-import { eventBus } from '@colanode/server/lib/event-bus';
 
 export const emailPasswordResetCompleteRoute: FastifyPluginCallbackZod = (
   instance,
@@ -35,32 +36,39 @@ export const emailPasswordResetCompleteRoute: FastifyPluginCallbackZod = (
     },
     handler: async (request, reply) => {
       const input = request.body;
-      const accountId = await verifyOtpCode(input.id, input.otp);
+      const verified = await verifyOtpCode(input.id, input.otp);
 
-      if (!accountId) {
+      if (!verified) {
         return reply.code(400).send({
           code: ApiErrorCode.AccountOtpInvalid,
           message: 'Invalid or expired code. Please request a new code.',
         });
       }
 
+      const { accountId } = verified;
       const password = await generatePasswordHash(input.password);
       const removedDevices = await database
         .transaction()
         .execute(async (tx) => {
           const manual = (await readAccountVerificationMode(tx)) === 'manual';
-          const updated = await tx
+          const account = await tx
+            .selectFrom('accounts')
+            .selectAll()
+            .where('id', '=', accountId)
+            .$if(manual, (q) => q.where('status', '!=', AccountStatus.Pending))
+            .forUpdate()
+            .executeTakeFirst();
+          if (!account) return null;
+          await tx
             .updateTable('accounts')
-            .returning('id')
             .set({
               password,
+              attributes: withVerifiedEmail(account),
               ...(manual ? {} : { status: AccountStatus.Active }),
               updated_at: new Date(),
             })
             .where('id', '=', accountId)
-            .$if(manual, (q) => q.where('status', '!=', AccountStatus.Pending))
-            .executeTakeFirst();
-          if (!updated) return null;
+            .execute();
 
           // Sign out every device together with the password change.
           return tx
@@ -77,14 +85,7 @@ export const emailPasswordResetCompleteRoute: FastifyPluginCallbackZod = (
         });
       }
 
-      for (const device of removedDevices) {
-        eventBus.publish({
-          type: 'device.deleted',
-          accountId,
-          deviceId: device.id,
-          reason: 'password-change',
-        });
-      }
+      publishDevicesSignedOut(accountId, removedDevices);
 
       const output: EmailPasswordResetCompleteOutput = {
         success: true,
