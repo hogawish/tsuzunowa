@@ -22,9 +22,8 @@ import { createUploadsTable } from './00019-create-uploads-table';
 import { createDownloadsTable } from './00020-create-downloads-table';
 import { addCollaborationGroupRole } from './00021-add-collaboration-group-role';
 import { addNodeHasDocument } from './00022-add-node-has-document';
-
 import { indexNodesByType } from './00024-index-nodes-by-type';
-
+import { createUndoneChangesTable } from './00025-create-undone-changes-table';
 import { addDocumentCacheAccess } from './add-document-cache-access';
 
 export const workspaceDatabaseMigrations: Record<string, Migration> = {
@@ -52,4 +51,5 @@ export const workspaceDatabaseMigrations: Record<string, Migration> = {
   '00022-add-node-has-document': addNodeHasDocument,
   '00023-add-document-cache-access': addDocumentCacheAccess,
   '00024-index-nodes-by-type': indexNodesByType,
+  '00025-create-undone-changes-table': createUndoneChangesTable,
 };

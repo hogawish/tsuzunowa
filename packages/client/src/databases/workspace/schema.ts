@@ -308,6 +308,12 @@ export type SelectDownload = Selectable<DownloadTable>;
 export type CreateDownload = Insertable<DownloadTable>;
 export type UpdateDownload = Updateable<DownloadTable>;
 
+interface UndoneChangeTable {
+  id: ColumnType<string, string, never>;
+  data: ColumnType<string, string, never>;
+  created_at: ColumnType<string, string, never>;
+}
+
 export interface WorkspaceDatabaseSchema {
   browse_cache: {
     id: string;
@@ -338,5 +344,6 @@ export interface WorkspaceDatabaseSchema {
   downloads: DownloadTable;
   mutations: MutationTable;
   tombstones: TombstoneTable;
+  undone_changes: UndoneChangeTable;
   cursors: CursorTable;
 }

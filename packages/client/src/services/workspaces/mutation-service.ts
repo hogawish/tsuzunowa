@@ -18,6 +18,8 @@ const BATCH_SIZE = 50;
 // The server refuses a request over 10 MiB. A refused batch is sent again as
 // it is, so one that is too large would hold up everything queued behind it.
 const BATCH_BYTES = 8 * 1024 * 1024;
+// A change that the server refused this often is not sent again.
+const REFUSALS_LIMIT = 10;
 
 type MutationBatchResult = 'more' | 'complete' | 'retry';
 
@@ -80,6 +82,9 @@ export class MutationService {
     const pendingMutations = await this.workspace.database
       .selectFrom('mutations')
       .selectAll()
+      // Without this the refused ones would be sent for as long as the server
+      // answers, and never be taken back.
+      .where('retries', '<', REFUSALS_LIMIT)
       .orderBy('id', 'asc')
       .limit(READ_SIZE)
       .execute();
@@ -104,6 +109,7 @@ export class MutationService {
     );
 
     let currentBatch = 1;
+    let hasServerErrors = false;
 
     try {
       while (validMutations.length > 0) {
@@ -139,7 +145,6 @@ export class MutationService {
         const syncedMutationIds: string[] = [];
         const unsyncedMutationIds: string[] = [];
         const failedIds = new Set<string>();
-        let retryDocumentUpdates = false;
 
         for (const result of response.results) {
           if (
@@ -150,15 +155,10 @@ export class MutationService {
             continue;
           }
           failedIds.add(result.id);
-          if (
-            this.workspace.syncOpenDocuments &&
-            result.status === MutationStatus.INTERNAL_SERVER_ERROR &&
-            batch.some(
-              (mutation) =>
-                mutation.id === result.id && mutation.type === 'document.update'
-            )
-          ) {
-            retryDocumentUpdates = true;
+          // The server could not take it now, which says nothing about whether
+          // it would. It waits here, however long that lasts.
+          if (result.status === MutationStatus.INTERNAL_SERVER_ERROR) {
+            hasServerErrors = true;
           } else {
             unsyncedMutationIds.push(result.id);
           }
@@ -176,7 +176,6 @@ export class MutationService {
         if (unsyncedMutationIds.length > 0) {
           await this.markMutationsAsFailed(unsyncedMutationIds);
         }
-        if (retryDocumentUpdates) return 'retry';
       }
     } catch (error) {
       debug(
@@ -186,7 +185,7 @@ export class MutationService {
       return 'retry';
     }
 
-    return 'more';
+    return hasServerErrors ? 'retry' : 'more';
   }
 
   private reportDocumentFailures(mutations: Mutation[]): void {
@@ -208,7 +207,8 @@ export class MutationService {
     const invalidMutations = await this.workspace.database
       .selectFrom('mutations')
       .selectAll()
-      .where('retries', '>=', 10)
+      .where('retries', '>=', REFUSALS_LIMIT)
+      .orderBy('id', 'asc')
       .execute();
 
     if (invalidMutations.length === 0) {
@@ -219,30 +219,46 @@ export class MutationService {
       `Reverting ${invalidMutations.length} invalid mutations for user ${this.workspace.userId}`
     );
 
+    const revertedIds: string[] = [];
     for (const mutationRow of invalidMutations) {
       const mutation = mapMutation(mutationRow);
-
-      if (mutation.type === 'node.create') {
-        await this.workspace.nodes.revertNodeCreate(mutation.data);
-      } else if (mutation.type === 'node.update') {
-        await this.workspace.nodes.revertNodeUpdate(mutation.data);
-      } else if (mutation.type === 'node.delete') {
-        await this.workspace.nodes.revertNodeDelete(mutation.data);
-      } else if (mutation.type === 'node.reaction.create') {
-        await this.workspace.nodeReactions.revertNodeReactionCreate(
-          mutation.data
-        );
-      } else if (mutation.type === 'node.reaction.delete') {
-        await this.workspace.nodeReactions.revertNodeReactionDelete(
-          mutation.data
-        );
-      } else if (mutation.type === 'document.update') {
-        await this.workspace.documents.revertDocumentUpdate(mutation.data);
+      try {
+        await this.revertMutation(mutation);
+        revertedIds.push(mutation.id);
+      } catch (error) {
+        // It stays queued, and is taken back by a later sync. The others do
+        // not have to wait for it.
+        debug(`Could not revert mutation ${mutation.id}: ${error}`);
       }
     }
 
-    const mutationIds = invalidMutations.map((m) => m.id);
-    await this.deleteMutations(mutationIds, 'invalid');
+    if (revertedIds.length > 0) {
+      await this.deleteMutations(revertedIds, 'invalid');
+      eventBus.publish({
+        type: 'undone.changes.added',
+        userId: this.workspace.userId,
+      });
+    }
+  }
+
+  private async revertMutation(mutation: Mutation): Promise<void> {
+    if (mutation.type === 'node.create') {
+      await this.workspace.nodes.revertNodeCreate(mutation.data);
+    } else if (mutation.type === 'node.update') {
+      await this.workspace.nodes.revertNodeUpdate(mutation.data);
+    } else if (mutation.type === 'node.delete') {
+      await this.workspace.nodes.revertNodeDelete(mutation.data);
+    } else if (mutation.type === 'node.reaction.create') {
+      await this.workspace.nodeReactions.revertNodeReactionCreate(
+        mutation.data
+      );
+    } else if (mutation.type === 'node.reaction.delete') {
+      await this.workspace.nodeReactions.revertNodeReactionDelete(
+        mutation.data
+      );
+    } else if (mutation.type === 'document.update') {
+      await this.workspace.documents.revertDocumentUpdate(mutation.data);
+    }
   }
 
   private async deleteMutations(
