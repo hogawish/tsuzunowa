@@ -57,6 +57,7 @@ export const emailPasswordResetCompleteRoute: FastifyPluginCallbackZod = (
               updated_at: new Date(),
             })
             .where('id', '=', accountId)
+            .where('status', '!=', AccountStatus.Suspended)
             .$if(manual, (q) => q.where('status', '!=', AccountStatus.Pending))
             .executeTakeFirst();
         });

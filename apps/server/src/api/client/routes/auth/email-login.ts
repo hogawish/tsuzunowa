@@ -9,6 +9,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import {
+  accountSuspendedError,
   buildLoginSuccessOutput,
   buildLoginVerifyOutput,
   verifyPassword,
@@ -60,8 +61,9 @@ export const emailLoginRoute: FastifyPluginCallbackZod = (
 
       const mode = await readAccountVerificationMode();
       if (
-        account.status === AccountStatus.Unverified ||
-        (mode === 'manual' && account.status !== AccountStatus.Active)
+        account.status !== AccountStatus.Suspended &&
+        (account.status === AccountStatus.Unverified ||
+          (mode === 'manual' && account.status !== AccountStatus.Active))
       ) {
         if (mode === 'email') {
           const output = await buildLoginVerifyOutput(account);
@@ -85,6 +87,10 @@ export const emailLoginRoute: FastifyPluginCallbackZod = (
           code: ApiErrorCode.EmailOrPasswordIncorrect,
           message: 'Invalid email or password.',
         });
+      }
+
+      if (account.status === AccountStatus.Suspended) {
+        return reply.code(400).send(accountSuspendedError);
       }
 
       const output = await buildLoginSuccessOutput(

@@ -54,7 +54,7 @@ it.each([
         rowQuery(table === 'accounts' ? account : workspace),
       insertInto: () => rowQuery(workspace),
       selectFrom: () => ({
-        select: vi.fn().mockReturnThis(),
+        selectAll: vi.fn().mockReturnThis(),
         where: vi.fn().mockReturnThis(),
         execute: vi.fn().mockResolvedValue(stored ? [workspace] : []),
       }),
@@ -162,6 +162,108 @@ it.each([
 
       expect(app.initWorkspace).toHaveBeenCalledWith(workspace);
       expect(order).toEqual(['initialize', eventType]);
+    } finally {
+      publish.mockRestore();
+    }
+  }
+);
+
+it.each([true, false])(
+  'removes the local data of a workspace the person has left (open: %s)',
+  async (open) => {
+    const account = {
+      id: 'member-account',
+      name: 'Member',
+      email: 'member@example.test',
+      avatar: null,
+      device_id: 'device',
+      token: 'test',
+      server: 'server.example.test',
+      created_at: '2026-01-01T00:00:00.000Z',
+      synced_at: null,
+      updated_at: null,
+    };
+    const left = {
+      account_id: account.id,
+      workspace_id: 'left-workspace',
+      user_id: 'left-user',
+      name: 'Left workspace',
+      role: 'collaborator',
+      status: 1,
+    };
+    let rows = [left];
+    const query = (result: () => unknown[]) => {
+      const builder: Record<string, unknown> = {
+        execute: async () => result(),
+        executeTakeFirst: async () => result()[0],
+      };
+      for (const step of ['set', 'where', 'returningAll', 'selectAll'])
+        builder[step] = () => builder;
+      return builder;
+    };
+    const dropRow = () => {
+      rows = [];
+      return [];
+    };
+    const db = {
+      updateTable: () => query(() => [account]),
+      selectFrom: () => query(() => rows),
+      deleteFrom: (table: string) =>
+        query(table === 'workspaces' ? dropRow : () => []),
+    };
+    const deleteFiles = vi.fn(async () => undefined);
+    // The first attempt fails, as when another tab still holds the file.
+    const deleteDatabase = vi
+      .fn(async () => undefined)
+      .mockRejectedValueOnce(new Error('in use'));
+    const removed = async () => {
+      await deleteDatabase();
+      await deleteFiles();
+      dropRow();
+    };
+    const openWorkspace = { userId: left.user_id, delete: vi.fn(removed) };
+    let service: AccountService;
+    const app = {
+      accountSessions: new AccountSessions(),
+      client: {
+        extend: () => ({
+          post: () => ({ json: async () => ({ account, workspaces: [] }) }),
+        }),
+      },
+      getAccount: () => service,
+      getWorkspace: () => (open ? openWorkspace : null),
+      database: {
+        ...db,
+        transaction: () => ({
+          execute: (run: (tx: typeof db) => unknown) => run(db),
+        }),
+      },
+      kysely: { delete: deleteDatabase },
+      fs: { delete: deleteFiles },
+      path: { workspaceDatabase: () => 'db', workspace: () => 'files' },
+      jobs: { removeJobSchedule: vi.fn(async () => undefined) },
+    } as unknown as AppService;
+    const publish = vi
+      .spyOn(eventBus, 'publish')
+      .mockImplementation(() => undefined);
+
+    try {
+      service = new AccountService(
+        mapAccount(account),
+        { domain: account.server, isAvailable: true } as ServerService,
+        app
+      );
+      await service.sync();
+      expect(rows).toEqual([left]);
+      expect(publish).toHaveBeenCalledWith(
+        expect.objectContaining({ type: 'workspace.deleted' })
+      );
+
+      await service.sync();
+      expect(rows).toEqual([]);
+      expect(deleteDatabase).toHaveBeenCalledTimes(2);
+      expect(deleteFiles).toHaveBeenCalledTimes(1);
+      if (open) expect(openWorkspace.delete).toHaveBeenCalledWith(true);
     } finally {
       publish.mockRestore();
     }
