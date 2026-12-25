@@ -149,6 +149,18 @@ export const localPath = (base: string, href: string): string | null => {
     return null;
   }
 };
+/** The name a file is shown by. Some exports leave its address encoding on. */
+const fileName = (name: string) => {
+  let decoded = name;
+  // Only encoded characters outside ASCII are proof; "50%25.png" is a name.
+  if (/%[c-f][\da-f]%[89ab][\da-f]/i.test(name))
+    try {
+      decoded = decodeURIComponent(name);
+    } catch {
+      // A name cut in the middle of a character stays as it is.
+    }
+  return decoded.replace(/[/\\]/g, '_').normalize('NFC');
+};
 const safeLink = (value: string) =>
   /^(https?:|mailto:|tel:)/i.test(value) ? value : null;
 
@@ -966,11 +978,13 @@ export function readNotionBlocks({
   };
   const fileBlock = (path: string, node: Element): JSONContent[] => {
     const figure = node.closest('figure');
-    const name =
+    const name = fileName(
       figure?.getAttribute('data-attachment-name') ||
-      node.getAttribute('download') ||
-      node.getAttribute('title') ||
-      path.split('/').at(-1)!;
+        node.getAttribute('data-notion-file-alias') ||
+        node.getAttribute('download') ||
+        node.getAttribute('title') ||
+        path.split('/').at(-1)!
+    );
     const declared = figure?.getAttribute('data-attachment-mime') || '';
     const mimeType = /^[a-z\d.+-]+\/[a-z\d.+-]+$/i.test(declared)
       ? declared

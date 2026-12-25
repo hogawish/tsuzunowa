@@ -184,3 +184,31 @@ it('keeps an underline however the export writes it', () => {
     },
   ]);
 });
+
+it('names attachments as people wrote them', () => {
+  const encoded = encodeURIComponent('資料.pdf');
+  const file = (path: string, rest = '') =>
+    `<figure id="f"><div class="source"><a href="${path
+      .split('/')
+      .map(encodeURIComponent)
+      .join('/')}"${rest}>${path}</a></div></figure>`;
+  const { attachments, body } = read(
+    file(`files/${encoded}`) +
+      file('files/_A_ plan.pdf', ' data-notion-file-alias="【A】 plan.pdf"') +
+      file('files/50%25.pdf') +
+      file('files/%E8%B3.pdf'),
+    {
+      [`files/${encoded}`]: 'a',
+      'files/_A_ plan.pdf': 'b',
+      'files/50%25.pdf': 'c',
+      'files/%E8%B3.pdf': 'd',
+    }
+  );
+  expect(attachments.map((item) => item.name)).toEqual([
+    '資料.pdf',
+    '【A】 plan.pdf',
+    '50%25.pdf',
+    '%E8%B3.pdf',
+  ]);
+  expect(body.map((block) => block.type)).toEqual(Array(4).fill('file'));
+});
