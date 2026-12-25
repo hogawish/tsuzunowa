@@ -880,6 +880,53 @@ test('treats a link to another branch of the archive as a reference', async () =
   );
 });
 
+test('files of a file property are attached to the text of their row', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const tasks = csvFile('Tasks', id('a'));
+  const paint = 'Tasks/' + rowFile('Paint', id('1'));
+  await planZipRows(
+    {
+      [tasks]:
+        'Name,Files,Note\n' +
+        'Paint,"Tasks/Paint/plan%20a.png, Tasks/Paint/list.txt",see x/y.png\n' +
+        'Gone,"Tasks/Gone/old.txt, https://example.com/a.png",Tasks/none.txt',
+      [paint]:
+        propertyRows([
+          [
+            'file',
+            'Files',
+            '<span><a href="Paint/plan%20a.png"><img src="Paint/plan%20a.png"/></a></span>' +
+              '<span><a href="Paint/list.txt">list.txt</a></span>' +
+              '<span><a href="Paint/empty.txt">empty.txt</a></span>',
+          ],
+          ['text', 'Note', 'see x/y.png'],
+        ]) + page('<p>text</p><p><a href="Paint/list.txt">list.txt</a></p>'),
+      'Tasks/Paint/plan a.png': 'image',
+      'Tasks/Paint/list.txt': 'list',
+      'Tasks/Paint/empty.txt': '',
+      'Tasks/Gone/old.txt': 'old',
+    },
+    (summary, fetch, body) => {
+      // The text shows the list already, so only the image is added.
+      const row = fetch(paint)!;
+      assert.equal(attributes(row).type, 'record');
+      assert.deepEqual(blockTexts(body(row)).slice(-1), ['Files']);
+      assert.equal(summary.attachments, 3);
+      assert.equal(summary.rowPropertyFiles, 2);
+      // The hidden row has no page. Its file is known from the CSV alone.
+      const gone = fetch(tasks + '#row-1')!;
+      assert.deepEqual(blockTexts(body(gone)), ['Files']);
+      // The names stay where they were, and no file field is made.
+      const database = attributes(fetch(tasks)!);
+      assert(database.type === 'database');
+      assert(
+        Object.values(database.fields).every(({ type }) => type === 'text')
+      );
+      assert(JSON.stringify(attributes(row)).includes('list.txt'));
+    }
+  );
+});
+
 test('names the rows whose page is not in the export, by database', async () => {
   const id = (digit: string) => digit.repeat(32);
   const tasks = csvFile('Tasks', id('a'));

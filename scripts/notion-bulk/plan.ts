@@ -378,6 +378,8 @@ export type PlanSummary = {
   notionApiHiddenParents: number;
   /** Items under a row that were added to the end of its text. */
   rowChildrenShown: number;
+  /** Files of a file property that were attached to the text of their row. */
+  rowPropertyFiles: number;
   /** Pages made for ancestors Notion names that the export left out. */
   notionStandInParents: number;
   /** Pages the archive marks as rows that no database claimed. */
@@ -689,6 +691,7 @@ async function planWithDocument(
     notionApiDatabaseParents: 0,
     notionApiHiddenParents: 0,
     rowChildrenShown: 0,
+    rowPropertyFiles: 0,
     notionStandInParents: 0,
     unclaimedRowPages: 0,
     rowValuePages: 0,
@@ -1972,16 +1975,23 @@ async function planWithDocument(
         (sourceUnion ? parentNodes : notionPages).get(
           referenceId(base, href) ?? ''
         );
+      // A row without a page of its own comes from the file of its database.
+      const source =
+        item.kind === 'record' && parent && !item.html
+          ? parent.path
+          : item.path;
       const reader = readNotionBlocks({
         document,
         byPath,
         hasFile: (path) =>
-          sameArchiveSource(archive, item.html ?? item.path, path) &&
+          sameArchiveSource(archive, item.html ?? source, path) &&
           archive.has(path),
         warnings,
         resolvePage,
       });
       let content: ReturnType<typeof reader.blocks> = [];
+      // A field holds the names of a row's files and not the files.
+      let propertyFiles: { name: string; links: Element[] }[] = [];
       if (item.html) {
         try {
           if (!nestingFailures.has(item.html)) {
@@ -2010,6 +2020,18 @@ async function planWithDocument(
                 embed.setAttribute('data-notion-import-database-view', '');
             }
             content = reader.blocks(fragment.childNodes, item.html);
+            if (item.kind === 'record')
+              propertyFiles = Array.from(
+                propertyTable?.querySelectorAll<HTMLTableRowElement>(
+                  'tr.property-row-file'
+                ) ?? [],
+                (row) => ({
+                  name: row.cells[0]?.textContent?.trim() ?? '',
+                  links: Array.from(
+                    row.cells[1]?.querySelectorAll('a[href],img[src]') ?? []
+                  ),
+                })
+              );
             // The text is read first, so a page it places stays there.
             const values =
               item.kind === 'page' && item.row
@@ -2084,6 +2106,19 @@ async function planWithDocument(
           content = [
             { type: 'paragraph', content: [{ type: 'text', text: value }] },
           ];
+        // A CSV gives a file as its encoded path. Text that only looks like
+        // one is no file of the export.
+        propertyFiles = (parent?.columns ?? []).map((name, index) => ({
+          name,
+          links: (item.values?.[index] ?? '')
+            .split(/,\s*/)
+            .filter((value) => value.includes('/'))
+            .map((value) => {
+              const link = document.createElement('a');
+              link.setAttribute('href', value.trim());
+              return link;
+            }),
+        }));
         if (item.linkedBody)
           content.push({
             type: 'paragraph',
@@ -2100,6 +2135,55 @@ async function planWithDocument(
               },
             ],
           });
+      }
+      if (propertyFiles.length) {
+        const attached = new Set<string>();
+        const look = (blocks: typeof content): void => {
+          for (const { attrs, content: inner } of blocks) {
+            if (attrs?.importAttachmentPath)
+              attached.add(attrs.importAttachmentPath as string);
+            if (inner) look(inner);
+          }
+        };
+        look(content);
+        const base = item.html ?? source;
+        for (const { name, links } of propertyFiles) {
+          const files = links.flatMap((link) => {
+            const path = localPath(
+              base,
+              link.getAttribute('href') ?? link.getAttribute('src') ?? ''
+            );
+            // An empty file cannot be uploaded. Its name stays in the field.
+            if (
+              !path ||
+              attached.has(path) ||
+              byPath.has(path) ||
+              /\.(csv|html?|md)$/i.test(path) ||
+              !archive.get(path)?.size
+            )
+              return [];
+            const blocks = reader
+              .blocks([link], base)
+              .filter(({ attrs }) => attrs?.importAttachmentPath === path);
+            if (blocks.length) attached.add(path);
+            return blocks;
+          });
+          if (!files.length) continue;
+          content.push(
+            {
+              type: 'paragraph',
+              content: [
+                {
+                  type: 'text',
+                  text: name || 'Files',
+                  marks: [{ type: 'bold' }],
+                },
+              ],
+            },
+            ...files
+          );
+          totals.rowPropertyFiles += files.length;
+        }
       }
       const children = rowChildren.get(item) ?? [];
       if (children.length) {

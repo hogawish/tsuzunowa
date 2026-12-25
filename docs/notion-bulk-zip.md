@@ -905,6 +905,10 @@ identities and any write that could not be confirmed. The original ZIP
 `verify` checks the pre-enrichment shape, so perform that verification before
 adding fields or views. Enrichment has its own read-back report.
 
+A file property keeps the names of its files as text. The files themselves are
+attached at the end of the row's text, under the name of the property, unless
+the text already shows them. `rowPropertyFiles` counts them.
+
 Check the plan warnings for CSV rows without paired body pages. If the export
 has no page for a row, `row-body-not-exported` in the report lists the row by
 name under its database. Its values are imported, but its text is not. A body can be
