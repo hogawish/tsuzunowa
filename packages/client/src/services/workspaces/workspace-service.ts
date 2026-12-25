@@ -176,8 +176,9 @@ export class WorkspaceService {
       return;
     }
     await this.collaborations.init();
+    // Before changes arrive: a space that is shared again has to stay.
+    await this.collaborations.finishRevocations();
     await this.synchronizer.init();
-    void this.collaborations.finishRevocations();
     await this.radar.init();
     await this.files.init();
 

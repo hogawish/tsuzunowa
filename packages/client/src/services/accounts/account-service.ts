@@ -161,17 +161,24 @@ export class AccountService {
    * Signs back in after the session was invalidated. The signed-out state is
    * required here, so a stale response cannot replace a live session.
    */
-  public async restoreSession(login: LoginSuccessOutput): Promise<void> {
-    await this.applyLogin(login, true);
+  public async restoreSession(
+    login: LoginSuccessOutput,
+    revision: number
+  ): Promise<void> {
+    await this.applyLogin(login, revision, true);
   }
 
   /** Replaces an existing session while the caller holds its account lock. */
-  public async replaceSession(login: LoginSuccessOutput): Promise<void> {
-    await this.applyLogin(login, false);
+  public async replaceSession(
+    login: LoginSuccessOutput,
+    revision: number
+  ): Promise<void> {
+    await this.applyLogin(login, revision, false);
   }
 
   private async applyLogin(
     login: LoginSuccessOutput,
+    revision: number,
     requireSignedOut: boolean
   ): Promise<void> {
     const refusal =
@@ -189,7 +196,7 @@ export class AccountService {
       );
     }
 
-    const applied = await this.applySnapshot(login, this.token, {
+    const applied = await this.applySnapshot(login, this.token, revision, {
       token: login.token,
       deviceId: login.deviceId,
     });
@@ -337,7 +344,7 @@ export class AccountService {
           !this.app.accountSessions.isCurrent(this.id, revision)
         )
           return;
-        if (await this.applySnapshot(response, token))
+        if (await this.applySnapshot(response, token, revision))
           this.socket.checkConnection();
       });
     } catch (error) {
@@ -364,13 +371,19 @@ export class AccountService {
 
   /**
    * Returns false when the session changed while the write was in flight, so
-   * callers do not treat a sign-in that lost the race as a success.
+   * callers do not treat a sign-in that lost the race as a success. The
+   * revision is the one captured before the answer was requested.
    */
   private async applySnapshot(
     response: AccountSyncOutput,
     expectedToken: string,
+    revision: number,
     session?: { token: string; deviceId: string }
   ): Promise<boolean> {
+    const sessions = this.app.accountSessions;
+    for (const workspace of response.workspaces)
+      sessions.confirmWorkspace(workspace.user.id, revision);
+
     const hasChanges =
       response.account.name !== this.account.name ||
       response.account.avatar !== this.account.avatar;
@@ -464,7 +477,9 @@ export class AccountService {
           response.workspaces.map((w) => w.user.id)
         );
         const deletedWorkspaces = currentWorkspaces.filter(
-          (workspace) => !serverUserIds.has(workspace.user_id)
+          (workspace) =>
+            !serverUserIds.has(workspace.user_id) &&
+            sessions.canRemoveWorkspace(workspace.user_id, revision)
         );
 
         return {
