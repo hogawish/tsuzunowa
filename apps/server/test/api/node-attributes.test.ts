@@ -55,6 +55,7 @@ const setup = async () => {
     const { token } = await createDevice({ accountId: account.id });
     return { id: user.id, headers: buildAuthHeader(token) };
   };
+  const outsider = await join();
   const members = {
     admin: await join(),
     editor: await join(),
@@ -156,6 +157,7 @@ const setup = async () => {
   return {
     create,
     members,
+    outsider,
     read,
     roleOn,
     spaceId,
@@ -261,6 +263,70 @@ describe('collaborators', () => {
     ).toBe(MutationStatus.OK);
     expect(await read(pageId)).not.toHaveProperty('collaborators');
   });
+});
+
+it('opens nothing for a collaboration that is stored on a page', async () => {
+  const { members, outsider, spaceId, storePage, workspaceId } = await setup();
+  const pageId = await storePage({ collaborators: { [outsider.id]: 'admin' } });
+  await database
+    .insertInto('collaborations')
+    .values({
+      collaborator_id: outsider.id,
+      node_id: pageId,
+      workspace_id: workspaceId,
+      role: 'admin',
+      created_at: new Date(),
+      created_by: members.admin.id,
+    })
+    .execute();
+
+  const base = `/client/v1/workspaces/${workspaceId}`;
+  const readAs = async ({ headers }: typeof outsider) => {
+    const states = await app.inject({
+      method: 'POST',
+      url: `${base}/node-states`,
+      headers,
+      payload: { ids: [pageId] },
+    });
+    const missed = await app.inject({
+      method: 'POST',
+      url: `${base}/node-catch-up`,
+      headers,
+      payload: { nodes: [{ id: pageId, after: '0' }] },
+    });
+    const browsed = await app.inject({
+      url: `${base}/browse/${pageId}`,
+      headers,
+    });
+    const roots = await app.inject({ url: `${base}/root-headers`, headers });
+    return {
+      states: states.body.includes(pageId),
+      missed: missed.body.includes(pageId),
+      browsed: browsed.statusCode,
+      roots: [spaceId, pageId].filter((id) => roots.body.includes(id)),
+    };
+  };
+
+  expect(await readAs(members.viewer)).toEqual({
+    states: true,
+    missed: true,
+    browsed: 200,
+    roots: [spaceId],
+  });
+  expect(await readAs(outsider)).toEqual({
+    states: false,
+    missed: false,
+    browsed: 404,
+    roots: [],
+  });
+
+  // A stream may be asked for under the page, but updates belong to the space.
+  const updates = await database
+    .selectFrom('node_updates')
+    .select('root_id')
+    .where('node_id', '=', pageId)
+    .execute();
+  expect(updates).toEqual([{ root_id: spaceId }]);
 });
 
 it('keeps the type a node was created with', async () => {
