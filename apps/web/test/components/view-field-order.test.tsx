@@ -65,6 +65,7 @@ const columns = () =>
       .querySelectorAll<HTMLElement>('[data-column]'),
   ].map((cell) => cell.dataset.column);
 
+/** Drags a field as a browser does, and tells whether it could be picked up. */
 const drag = async (from: string, to: string, y: number) => {
   const row = (id: string) => rows().find((r) => r.dataset.viewField === id)!;
   const [source, target] = [row(from), row(to)];
@@ -83,13 +84,15 @@ const drag = async (from: string, to: string, y: number) => {
     });
     return event;
   };
-  fireEvent.dragStart(source, { dataTransfer });
+  // A browser sends nothing more, no drop either, once the start is refused.
+  if (!fireEvent.dragStart(source, { dataTransfer })) return false;
   await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
   fireEvent(target, at(createEvent.dragEnter(target, { dataTransfer })));
   fireEvent(target, at(createEvent.dragOver(target, { dataTransfer })));
   await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
   fireEvent(target, at(createEvent.drop(target, { dataTransfer })));
   fireEvent.dragEnd(source, { dataTransfer });
+  return true;
 };
 
 it('lists the fields in the order of the view, hidden ones too', async () => {
@@ -104,7 +107,7 @@ it.each([
   ['down', 'staff', 'frames', 101, ['cut', 'staff', 'frames', 'memo']],
 ])('moves a field %s, in the table as well', async (_, from, to, y, order) => {
   await show();
-  await drag(from, to, y);
+  expect(await drag(from, to, y)).toBe(true);
   await waitFor(() => expect(listed()).toEqual(order));
   expect(columns()).toEqual([
     'name',
@@ -116,7 +119,7 @@ it.each([{ locked: true }, { role: 'viewer' as const }])(
   'does not move a field for %o',
   async (options) => {
     const { mutate } = await show(options);
-    await drag('memo', 'staff', 101);
+    expect(await drag('memo', 'staff', 101)).toBe(false);
     expect(listed()).toEqual(['staff', 'cut', 'frames', 'memo']);
     expect(mutate).not.toHaveBeenCalled();
   }
