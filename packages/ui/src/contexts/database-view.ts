@@ -14,6 +14,8 @@ interface DatabaseViewContext {
   avatar: string | null | undefined;
   layout: DatabaseViewLayout;
   fields: ViewField[];
+  /** The fields that are hidden too, in the order of the view. */
+  allFields: ViewField[];
   filters: DatabaseViewFilterAttributes[];
   keyword?: string;
   setKeyword?: (value: string) => void;

@@ -49,7 +49,7 @@ export const View = ({ view }: ViewProps) => {
   const router = useRouter();
   const layout = getDatabaseViewLayout(view);
 
-  const fields: ViewField[] = database.fields
+  const allFields: ViewField[] = database.fields
     .map((field) => {
       const viewField = view.fields?.[field.id];
 
@@ -60,8 +60,8 @@ export const View = ({ view }: ViewProps) => {
         width: viewField?.width ?? getDefaultFieldWidth(field.type),
       };
     })
-    .filter((field) => field.display)
     .sort((a, b) => compareString(a.index, b.index));
+  const fields = allFields.filter((field) => field.display);
 
   const filters = useMemo(
     () => Object.values(view.filters ?? {}),
@@ -96,6 +96,7 @@ export const View = ({ view }: ViewProps) => {
         avatar: view.avatar,
         layout,
         fields,
+        allFields,
         filters,
         keyword,
         setKeyword,
