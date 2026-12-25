@@ -180,6 +180,7 @@ const everything: AgentBlock[] = [
       [{ type: 'database', databaseId }],
       [],
     ],
+    widths: [1, 2, 3],
   },
 ];
 
@@ -234,6 +235,27 @@ describe('bodies written by an agent', () => {
           if (mark.type === 'link') mark.attrs = { href: mark.attrs!.href };
     }
     expect(saved).toEqual(stored);
+  });
+
+  it('set how wide the columns are, and leave equal ones alone', () => {
+    const widths = (given?: unknown[]) =>
+      Object.values(
+        write([
+          {
+            type: 'columnList',
+            columns: [[], []],
+            ...(given && { widths: given }),
+          },
+        ]).content.blocks
+      )
+        .filter(({ type }) => type === 'column')
+        .map(({ attrs }) => attrs?.width);
+    expect(widths([30, 90])).toEqual([0.5, 1.5]);
+    expect(widths([50, 50])).toEqual([undefined, undefined]);
+    expect(widths()).toEqual([undefined, undefined]);
+    expect(() => widths([1])).toThrow('Has 1 widths for 2 columns');
+    expect(() => widths([1, 0])).toThrow();
+    expect(() => widths([1, 'wide'])).toThrow();
   });
 
   it('finds the databases in nested blocks', () => {

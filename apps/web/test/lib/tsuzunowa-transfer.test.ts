@@ -345,8 +345,8 @@ const buildSource = () => {
       block('tableRow', [cell('tableCell', 'B', { align: 'right' })]),
     ]),
     block('columnList', [
-      block('column', [paragraph('Left')]),
-      block('column', [paragraph('Right')]),
+      block('column', [paragraph('Left')], { width: 0.5 }),
+      block('column', [paragraph('Right')], { width: 1.5 }),
     ]),
     block('horizontalRule'),
     { type: 'page', attrs: { id: child } },

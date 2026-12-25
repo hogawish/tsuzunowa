@@ -2334,6 +2334,37 @@ test('keeps three columns in source order', async () => {
   );
 });
 
+test('keeps the widths of columns', async () => {
+  await planZipRows(
+    {
+      'Page.html': page(
+        '<div class="column-list">' +
+          '<div style="width:25%" class="column"><p>Narrow</p></div>' +
+          '<div style="width:75%" class="column"><p>Wide</p></div>' +
+          '</div>' +
+          '<div class="column-list">' +
+          '<div style="width:50%" class="column"><p>One</p></div>' +
+          '<div style="width:50%" class="column"><p>Two</p></div>' +
+          '</div>'
+      ),
+    },
+    (summary, fetch, body) => {
+      const source = fetch('Page.html')!;
+      const children = checkpointChildren(body(source));
+      assert.deepEqual(
+        children(source.id).map((layout) =>
+          children(layout.id).map((column) => column.attrs?.width)
+        ),
+        [
+          [0.5, 1.5],
+          [undefined, undefined],
+        ]
+      );
+      assert.doesNotMatch(JSON.stringify(summary), /Custom column widths/);
+    }
+  );
+});
+
 test('an inline database keeps the ID the archive marks it with', async () => {
   const owner = '0d782403-3bcd-4f9a-9771-57a0dcd70205';
   await planZipRows(

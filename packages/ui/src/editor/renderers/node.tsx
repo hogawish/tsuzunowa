@@ -30,6 +30,7 @@ import { TaskListRenderer } from '@colanode/ui/editor/renderers/task-list';
 import { TextRenderer } from '@colanode/ui/editor/renderers/text';
 import { ToggleRenderer } from '@colanode/ui/editor/renderers/toggle';
 import { blockIndentStyle } from '@colanode/ui/lib/block-indent';
+import { columnTracksStyle } from '@colanode/ui/lib/column-widths';
 
 interface NodeRendererProps {
   node: JSONContent;
@@ -103,7 +104,13 @@ const BlockRenderer = ({
           <ToggleRenderer node={node} keyPrefix={keyPrefix} />
         ))
         .with('columnList', () => (
-          <div data-type="columnList" data-document-block={node.attrs?.id}>
+          <div
+            data-type="columnList"
+            data-document-block={node.attrs?.id}
+            style={columnTracksStyle(
+              node.content?.map((column) => column.attrs?.width) ?? []
+            )}
+          >
             <div data-column-grid="">
               <NodeChildrenRenderer node={node} keyPrefix={keyPrefix} />
             </div>

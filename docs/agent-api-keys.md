@@ -201,7 +201,7 @@ person with the same role can.
 | `horizontalRule` | |
 | `codeBlock` | `code`, `language` |
 | `table` | `rows` of cells, each text or `{text, background}`; `headerRow`, `headerColumn` |
-| `columnList` | `columns`, each a list of blocks |
+| `columnList` | `columns`, each a list of blocks; `widths`, one number for each column, such as `[1, 2]` for a second column twice as wide (equal without it) |
 | `database` | `databaseId` of a database that the key can read, `viewId` |
 
 Text is a string, or a list of strings and objects with `text` and any of
