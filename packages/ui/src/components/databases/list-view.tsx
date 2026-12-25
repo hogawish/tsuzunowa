@@ -15,13 +15,13 @@ import { Button } from '@colanode/ui/components/ui/button';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { useRecordsQuery } from '@colanode/ui/hooks/use-records-query';
+import { useViewRecordsQuery } from '@colanode/ui/hooks/use-view-records-query';
 
 export const ListView = () => {
   const database = useDatabase();
   const view = useDatabaseView();
   const workspace = useWorkspace();
-  const query = useRecordsQuery(view.filters, view.sorts);
+  const query = useViewRecordsQuery(view.filters);
 
   return (
     <>
