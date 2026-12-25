@@ -20,7 +20,10 @@ const copyTemplates = async () => {
 };
 
 export default defineConfig({
-  entry: ['src/index.ts'],
+  entry: {
+    index: 'src/index.ts',
+    'account-suspensions': 'src/commands/account-suspensions.ts',
+  },
   format: ['esm'],
   target: 'es2022',
   sourcemap: true,

@@ -11,6 +11,7 @@ import {
 } from '@colanode/client/lib/mappers';
 import { describeReauthenticationRefusal } from '@colanode/client/lib/reauthentication-refusal';
 import { syncMetrics } from '@colanode/client/lib/sync-metrics';
+import { removeWorkspaceFromDevice } from '@colanode/client/services/accounts/account-removal';
 import { AccountSocket } from '@colanode/client/services/accounts/account-socket';
 import { AppService } from '@colanode/client/services/app-service';
 import { ServerService } from '@colanode/client/services/server-service';
@@ -401,11 +402,10 @@ export class AccountService {
 
         const createdWorkspaces: SelectWorkspace[] = [];
         const updatedWorkspaces: SelectWorkspace[] = [];
-        const deletedWorkspaces: SelectWorkspace[] = [];
 
         const currentWorkspaces = await trx
           .selectFrom('workspaces')
-          .select('user_id')
+          .selectAll()
           .where('account_id', '=', this.account.id)
           .execute();
 
@@ -460,22 +460,9 @@ export class AccountService {
         const serverUserIds = new Set(
           response.workspaces.map((w) => w.user.id)
         );
-        const usersToDelete = currentWorkspaces
-          .filter((workspace) => !serverUserIds.has(workspace.user_id))
-          .map((workspace) => workspace.user_id);
-
-        if (usersToDelete.length > 0) {
-          const deleted = await trx
-            .deleteFrom('workspaces')
-            .returningAll()
-            .where('user_id', 'in', usersToDelete)
-            .where('account_id', '=', this.account.id)
-            .execute();
-
-          for (const deletedWorkspace of deleted) {
-            deletedWorkspaces.push(deletedWorkspace);
-          }
-        }
+        const deletedWorkspaces = currentWorkspaces.filter(
+          (workspace) => !serverUserIds.has(workspace.user_id)
+        );
 
         return {
           updatedAccount,
@@ -487,11 +474,18 @@ export class AccountService {
 
     if (!result || this.token !== expectedToken) return false;
     const account = mapAccount(result.updatedAccount);
+    // This person is no longer in these workspaces, so their data leaves the
+    // device too. What could not be removed is tried again on the next sync.
     for (const deletedWorkspace of result.deletedWorkspaces) {
-      eventBus.publish({
-        type: 'workspace.deleted',
-        workspace: mapWorkspace(deletedWorkspace),
-      });
+      try {
+        await removeWorkspaceFromDevice(this.app, deletedWorkspace);
+      } catch (error) {
+        debug('Workspace removal will retry on the next sync', error);
+        eventBus.publish({
+          type: 'workspace.deleted',
+          workspace: mapWorkspace(deletedWorkspace),
+        });
+      }
     }
 
     for (const row of result.updatedWorkspaces) {

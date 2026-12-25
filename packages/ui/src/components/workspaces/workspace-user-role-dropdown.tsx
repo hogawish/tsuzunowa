@@ -20,6 +20,7 @@ import {
   DropdownMenuTrigger,
 } from '@colanode/ui/components/ui/dropdown-menu';
 import { Spinner } from '@colanode/ui/components/ui/spinner';
+import { WorkspaceUserReturnDialog } from '@colanode/ui/components/workspaces/workspace-user-return-dialog';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
 
@@ -69,6 +70,7 @@ export const WorkspaceUserRoleDropdown = ({
   canEdit,
 }: WorkspaceUserRoleDropdownProps) => {
   const [confirming, setConfirming] = useState<'owner' | 'none' | null>(null);
+  const [returning, setReturning] = useState<WorkspaceRole | null>(null);
   const workspace = useWorkspace();
   const { mutate, isPending } = useMutation();
   const currentRole = workspaceRoles.find((role) => role.value === value);
@@ -90,17 +92,19 @@ export const WorkspaceUserRoleDropdown = ({
     );
   }
 
-  const name = confirming
-    ? (workspace.collections.users.get(userId)?.name ?? 'this user')
-    : '';
+  const name =
+    confirming || returning
+      ? (workspace.collections.users.get(userId)?.name ?? 'this user')
+      : '';
 
-  const updateRole = (role: WorkspaceRole) => {
+  const updateRole = (role: WorkspaceRole, restoreAccess = false) => {
     mutate({
       input: {
         type: 'user.role.update',
         userId: workspace.userId,
         targetUserId: userId,
         role,
+        ...(restoreAccess ? { restoreAccess } : {}),
       },
       onError(error) {
         toast.error(error.message);
@@ -135,6 +139,11 @@ export const WorkspaceUserRoleDropdown = ({
                   return;
                 }
 
+                if (value === 'none') {
+                  setReturning(role.value);
+                  return;
+                }
+
                 if (role.value === 'owner' || role.value === 'none') {
                   setConfirming(role.value);
                   return;
@@ -157,6 +166,18 @@ export const WorkspaceUserRoleDropdown = ({
             </DropdownMenuItem>
           ))}
       </DropdownMenuContent>
+      {returning && (
+        <WorkspaceUserReturnDialog
+          userId={workspace.userId}
+          targetUserId={userId}
+          name={name}
+          roleName={
+            workspaceRoles.find((role) => role.value === returning)?.name ?? ''
+          }
+          onCancel={() => setReturning(null)}
+          onConfirm={(restoreAccess) => updateRole(returning, restoreAccess)}
+        />
+      )}
       {confirming && (
         <AlertDialog open onOpenChange={() => setConfirming(null)}>
           <AlertDialogContent>

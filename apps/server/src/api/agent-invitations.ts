@@ -10,6 +10,10 @@ import { agentId, recordAgentEvent } from '@colanode/server/lib/agent-keys';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
 import { getOrCreateInvitationAccount } from '@colanode/server/lib/workspace-invitations';
 import { eventBus } from '@colanode/server/lib/event-bus';
+import {
+  clearMemberAccessAsManager,
+  publishClearedAccess,
+} from '@colanode/server/lib/member-access';
 import { jobService } from '@colanode/server/services/job-service';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
 
@@ -136,7 +140,12 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             existing.status === UserStatus.Active &&
             existing.role !== 'none'
           )
-            return { member: existing, created: false, changed: false };
+            return {
+              member: existing,
+              created: false,
+              changed: false,
+              cleared: [],
+            };
           if (
             existing &&
             !(await canReactivateMembership(
@@ -147,6 +156,13 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             ))
           )
             return null;
+          const cleared = existing
+            ? await clearMemberAccessAsManager(
+                tx,
+                { workspaceId, userId: existing.id },
+                manager.account_id
+              )
+            : [];
           const saved = existing
             ? await tx
                 .updateTable('users')
@@ -184,12 +200,13 @@ export const agentInvitationRoutes: FastifyPluginCallbackZod = (
             manager.account_id,
             existing ? 'invite.restore' : 'invite.create'
           );
-          return { member: saved, created: !existing, changed: true };
+          return { member: saved, created: !existing, changed: true, cleared };
         },
         'membership'
       );
       if (!result) return reply.code(403).send(denied);
       const user = result.member;
+      publishClearedAccess(result.cleared);
       if (result.changed) {
         const event = {
           userId: user.id,

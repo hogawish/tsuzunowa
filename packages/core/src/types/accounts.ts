@@ -4,6 +4,7 @@ export enum AccountStatus {
   Pending = 0,
   Active = 1,
   Unverified = 2,
+  Suspended = 3,
 }
 
 export const accountOutputSchema = z.object({
