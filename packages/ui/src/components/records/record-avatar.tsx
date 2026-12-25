@@ -23,6 +23,7 @@ export const RecordAvatar = () => {
 
   return (
     <AvatarPopover
+      avatar={record.avatar}
       onPick={(avatar) => {
         if (avatar === record.avatar) return;
 
