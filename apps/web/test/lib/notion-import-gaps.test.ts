@@ -367,10 +367,17 @@ const uuid = (digit: string) =>
 const save = async (plan: ReturnType<typeof previewNotionZip>) => {
   const nodes = new Map<string, Record<string, unknown>>();
   const documents = new Map<string, RichTextContent>();
+  const uploads: string[] = [];
+  const missingIcons: string[] = [];
   Object.defineProperty(window, 'colanode', {
     configurable: true,
     value: {
-      saveTempFile: async (file: File) => ({ id: file.name }),
+      saveTempFile: async (file: File) => ({
+        id: await file.text(),
+        type: file.type,
+      }),
+      executeQuery: async (input: { type: string; unified: string }) =>
+        input.unified === '1f600' ? { id: 'grin', unified: '1f600' } : null,
       executeMutation: async (input: Record<string, unknown>) => {
         if (input.type === 'node.create')
           nodes.set(
@@ -384,19 +391,30 @@ const save = async (plan: ReturnType<typeof previewNotionZip>) => {
             doc.getObject() as RichTextContent
           );
         }
+        if (input.type === 'avatar.upload') {
+          const file = input.file as { id: string; type: string };
+          uploads.push(`${input.accountId} ${file.type} ${file.id}`);
+          if (file.id === 'broken')
+            return { success: false, error: { message: 'Unreadable' } };
+          return { success: true, output: { id: 'avatar-' + file.id } };
+        }
         return { success: true, output: { id: 'saved' } };
       },
     },
   });
   await importNotionPlan(plan, {
     userId: 'user',
+    accountId: 'account',
     workspaceId: 'workspace',
     parentId: 'parent',
+    onMissingIcons: (names) => missingIcons.push(...names),
   });
   const named = (name: string) =>
     [...nodes].find(([, node]) => node.name === name)!;
   return {
     named,
+    uploads,
+    missingIcons,
     blocks: (name: string) =>
       Object.values(documents.get(named(name)[0])?.blocks ?? {}),
   };
@@ -500,4 +518,59 @@ it.each([
     ...heading,
     { database: `Books ${database}.html` },
   ]);
+});
+
+it('gives pages, rows and databases their icons', async () => {
+  const [database, dune] = [id('a'), id('b')];
+  const headed = (title: string, icon: string, body = '') =>
+    `<article class="page"><header><div class="page-header-icon undefined">${icon}</div><h1 class="page-title">${title}</h1></header>` +
+    `<div class="page-body">${body}</div></article>`;
+  const emoji = (value: string) =>
+    `<span class="icon" data-emoji="${value}"></span>`;
+  const image = (src: string) => `<img class="icon" src="${src}"/>`;
+  const plan = read(headed('Page', emoji('😀'), '<p>Text</p>'), {
+    [`Books ${database}.csv`]: 'Name,Year\nDune,1965',
+    [`Books ${database}.html`]: headed(
+      'Books',
+      emoji('😀'),
+      `<div id="${database}"><table class="collection-content"><tr><th>Name</th><th>Year</th></tr><tr id="${dune}"><td><a href="Dune%20${dune}.html">Dune</a></td><td>1965</td></tr></table></div>`
+    ),
+    [`Dune ${dune}.html`]: headed('Dune', image('Dune/worm%201.png')),
+    'Dune/worm 1.png': 'worm',
+    'Same.html': headed('Same', image('Dune/worm%201.png')),
+    'Broken.html': headed('Broken', image('broken.jpg')),
+    'broken.jpg': 'broken',
+    'Unknown.html': headed('Unknown', emoji('🫥')),
+    'Away.html': headed('Away', image('https://example.com/icons/book.svg')),
+    'Vector.html': headed('Vector', image('vector.svg')),
+    'vector.svg': '<svg></svg>',
+  });
+  expect(plan.warnings.join()).toContain('Some page icons were left out');
+  const saved = await save(plan);
+  const names = [
+    ...['Page', 'Books', 'Dune', 'Same', 'Broken', 'Unknown', 'Away'],
+    'Vector',
+  ];
+  expect(
+    Object.fromEntries(
+      names.map((name) => {
+        const { type, avatar } = saved.named(name)[1];
+        return [name, [type, avatar]];
+      })
+    )
+  ).toEqual({
+    Page: ['page', 'grin'],
+    Books: ['database', 'grin'],
+    Dune: ['record', 'avatar-worm'],
+    Same: ['page', 'avatar-worm'],
+    Broken: ['page', undefined],
+    Unknown: ['page', undefined],
+    Away: ['page', undefined],
+    Vector: ['page', undefined],
+  });
+  expect(saved.uploads.toSorted()).toEqual([
+    'account image/jpeg broken',
+    'account image/png worm',
+  ]);
+  expect(saved.missingIcons.toSorted()).toEqual(['Broken', 'Unknown']);
 });

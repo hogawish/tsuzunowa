@@ -433,6 +433,37 @@ export function rowValuesTable(
   return table.rows.length ? table : null;
 }
 
+/** An emoji by its code points, or an image by its path in the archive. */
+export type NotionPageIcon = { emoji: string } | { image: string };
+
+export const missingIconsWarning =
+  'Some page icons were left out: they are not in the ZIP, or are not JPEG, PNG or WebP images of up to 10 MB.';
+
+/** The type a page icon is uploaded as, when the app accepts it. */
+export const iconMimeType = (path: string, size: number) =>
+  size > 0 && size <= 10 * 1024 * 1024
+    ? {
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+        png: 'image/png',
+        webp: 'image/webp',
+      }[path.split('.').at(-1)!.toLowerCase()]
+    : undefined;
+
+function readPageIcon(root: ParentNode, path: string) {
+  const icon = root.querySelector('.page-header-icon .icon');
+  if (!icon) return;
+  if (icon.tagName === 'IMG')
+    return { image: localPath(path, icon.getAttribute('src') ?? '') ?? '' };
+  const emoji = icon.getAttribute('data-emoji') || icon.textContent?.trim();
+  if (!emoji) return;
+  return {
+    emoji: Array.from(emoji, (character) =>
+      character.codePointAt(0)!.toString(16).padStart(4, '0')
+    ).join('-'),
+  };
+}
+
 export function parseNotionDocument(
   document: Document,
   path: string,
@@ -456,6 +487,7 @@ export function parseNotionDocument(
   // marks the page as a row even when the archive loses the owning table.
   const propertyTable = template.content.querySelector('table.properties');
   const row = !!propertyTable;
+  const icon: NotionPageIcon | undefined = readPageIcon(template.content, path);
   const { properties, ambiguousPropertyTypes } = readRowProperties(
     template.content
   );
@@ -487,6 +519,7 @@ export function parseNotionDocument(
   fragment.append(...Array.from(body.childNodes));
   return {
     title,
+    icon,
     fragment,
     row,
     propertyTable,

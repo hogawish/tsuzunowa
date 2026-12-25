@@ -36,6 +36,7 @@ import {
   cleanName,
   dir,
   findLinkedBlocks,
+  iconMimeType,
   linkedBlockId,
   localPath,
   readBlockLinks,
@@ -52,6 +53,8 @@ import {
   unresolvedNotionParentPage,
   unresolvedNotionParents,
   notionId,
+  missingIconsWarning,
+  type NotionPageIcon,
 } from './notion-import-html';
 import {
   folderIndex,
@@ -72,6 +75,7 @@ export type NotionImportItem = NotionImportRow & {
   name: string;
   kind: 'page' | 'database' | 'record';
   parent?: string;
+  icon?: NotionPageIcon;
   body: JSONContent[];
   columns?: string[];
   rowIndex?: number;
@@ -215,9 +219,22 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     if (!/\.(html?|md)$/i.test(path)) continue;
     for (const href of readBlockLinks(strFromU8(value)))
       linkedBlocks.add(linkedBlockId(href)!);
-    const { title, fragment, row, properties, propertyTable, tableOfContents } =
-      parseNotionDocument(document, path, strFromU8(value));
+    const {
+      title,
+      icon,
+      fragment,
+      row,
+      properties,
+      propertyTable,
+      tableOfContents,
+    } = parseNotionDocument(document, path, strFromU8(value));
     if (tableOfContents) warnings.add(tableOfContentsWarning);
+    const importable =
+      icon &&
+      ('emoji' in icon ||
+        (Object.hasOwn(normalized, icon.image) &&
+          iconMimeType(icon.image, normalized[icon.image]!.length)));
+    if (icon && !importable) warnings.add(missingIconsWarning);
     bodies.set(path, fragment);
     if (propertyTable) propertyTables.set(path, propertyTable);
     items.push({
@@ -226,6 +243,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       kind: 'page',
       body: [],
       row,
+      ...(importable && { icon }),
       ...(properties.size && { properties }),
       collections: readCollections(fragment, path),
       embeds: readDatabaseEmbeds(fragment, path),
@@ -661,12 +679,15 @@ export const importNotionPlan = async (
   options: {
     parentId: string;
     userId: string;
+    accountId: string;
     workspaceId: string;
     createWrapper?: boolean;
     onProgress?: (done: number, total: number) => void;
     onRoot?: (id: string) => void;
     onMappings?: (mappings: NotionImportMapping[]) => void;
     onLogsQueued?: () => void;
+    /** Pages whose icon the app does not have or could not save. */
+    onMissingIcons?: (names: string[]) => void;
   }
 ) => {
   const { userId } = options;
@@ -743,6 +764,41 @@ export const importNotionPlan = async (
     order.push(ids.get(item.path)!);
     rowOrder.set(item.parent, order);
   }
+  const icons = new Map<string, Promise<string | null>>();
+  const saveIcon = async (icon: NotionPageIcon) => {
+    if ('emoji' in icon) {
+      const skin = await window.colanode.executeQuery({
+        type: 'emoji.get.by.unified',
+        unified: icon.emoji,
+      });
+      return skin?.id ?? null;
+    }
+    const bytes = plan.files[icon.image]! as Uint8Array<ArrayBuffer>;
+    const type = iconMimeType(icon.image, bytes.length)!;
+    const uploaded = await window.colanode.executeMutation({
+      type: 'avatar.upload',
+      accountId: options.accountId,
+      file: await window.colanode.saveTempFile(
+        new File([bytes], 'icon.' + type.slice(6), { type })
+      ),
+    });
+    return uploaded.success ? uploaded.output.id : null;
+  };
+  const missingIcons: string[] = [];
+  const avatarOf = async ({ icon, name }: NotionImportItem) => {
+    if (!icon) return {};
+    const key = 'emoji' in icon ? icon.emoji : icon.image;
+    // An icon must not stop the pages from being imported.
+    if (!icons.has(key))
+      icons.set(
+        key,
+        saveIcon(icon).catch(() => null)
+      );
+    const avatar = await icons.get(key)!;
+    if (avatar) return { avatar };
+    missingIcons.push(name);
+    return {};
+  };
   const pending = [...plan.items];
   const created = new Set<string>();
   while (pending.length) {
@@ -754,6 +810,7 @@ export const importNotionPlan = async (
     const item = pending.splice(index, 1)[0]!;
     const nodeId = ids.get(item.path)!;
     const parentId = ids.get(item.parent ?? '') ?? rootId;
+    const avatar = await avatarOf(item);
     const sourceId = sourceIdFor(item);
     const metadata = sourceId
       ? {
@@ -767,6 +824,7 @@ export const importNotionPlan = async (
       await create(nodeId, {
         type: 'database',
         name: item.name,
+        ...avatar,
         ...(metadata ? { metadata } : {}),
         parentId,
         nameField: { name: item.columns?.[0] || 'Name' },
@@ -808,6 +866,7 @@ export const importNotionPlan = async (
       await create(nodeId, {
         type: 'record',
         name: item.name,
+        ...avatar,
         ...(metadata ? { metadata } : {}),
         parentId,
         databaseId: parentId,
@@ -817,11 +876,13 @@ export const importNotionPlan = async (
       await create(nodeId, {
         type: 'page',
         name: item.name,
+        ...avatar,
         parentId,
         ...(metadata ? { metadata } : {}),
       });
     created.add(item.path);
   }
+  if (missingIcons.length) options.onMissingIcons?.(missingIcons);
   for (const databaseId of new Set(mappings.map((item) => item.databaseId))) {
     const runId = generateId(IdType.Job);
     const entries = mappings

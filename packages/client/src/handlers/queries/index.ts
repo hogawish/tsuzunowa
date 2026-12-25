@@ -33,6 +33,7 @@ import { SourceSearchHandler } from './documents/source-search';
 import { EmojiCategoryListQueryHandler } from './emojis/emoji-category-list';
 import { EmojiGetQueryHandler } from './emojis/emoji-get';
 import { EmojiGetBySkinIdQueryHandler } from './emojis/emoji-get-by-skin-id';
+import { EmojiGetByUnifiedQueryHandler } from './emojis/emoji-get-by-unified';
 import { EmojiListQueryHandler } from './emojis/emoji-list';
 import { EmojiSearchQueryHandler } from './emojis/emoji-search';
 import { EmojiSvgGetQueryHandler } from './emojis/emoji-svg-get';
@@ -99,6 +100,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'emoji.list': new EmojiListQueryHandler(app),
     'emoji.get': new EmojiGetQueryHandler(app),
     'emoji.get.by.skin.id': new EmojiGetBySkinIdQueryHandler(app),
+    'emoji.get.by.unified': new EmojiGetByUnifiedQueryHandler(app),
     'emoji.category.list': new EmojiCategoryListQueryHandler(app),
     'emoji.search': new EmojiSearchQueryHandler(app),
     'icon.list': new IconListQueryHandler(app),

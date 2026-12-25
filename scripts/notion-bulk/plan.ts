@@ -1,4 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
 import { JSDOM } from 'jsdom';
 
@@ -61,8 +62,10 @@ import {
   cleanName,
   dir,
   findLinkedBlocks,
+  iconMimeType,
   linkedBlockId,
   localPath,
+  missingIconsWarning,
   notionId,
   notionNestingError,
   parseNotionCsv,
@@ -76,6 +79,7 @@ import {
   scanNotionAttachments,
   stem,
   tableOfContentsWarning,
+  type NotionPageIcon,
   unresolvedNotionParentPage,
   unresolvedNotionParents,
 } from '../../packages/ui/src/lib/notion-import-html';
@@ -107,6 +111,7 @@ type Item = NotionImportRow & {
   kind: 'page' | 'database' | 'record';
   parent?: string;
   html?: string;
+  icon?: NotionPageIcon;
   collections?: Collection[];
   inline?: Map<number, string>;
   inlineViews?: Set<number>;
@@ -346,6 +351,8 @@ export type PlanSummary = {
   /** Export-folder uploads with no supported imported attachment reference. */
   unassignedExportAttachments?: number;
   attachmentBytes: number;
+  /** Icons that are not in the archive or that the app cannot show. */
+  missingIcons?: number;
   rewrittenLinks: number;
   largeDocuments: {
     path: string;
@@ -684,6 +691,35 @@ export async function buildPlan(
   }
 }
 
+/** The app's emoji by their code points, read once from its own list. */
+const emojiSkins = (() => {
+  let skins: Map<string, string> | undefined;
+  return () => {
+    if (skins) return skins;
+    const db = new DatabaseSync(
+      fileURLToPath(
+        new URL('../../assets/emojis/emojis.min.db', import.meta.url)
+      ),
+      { readOnly: true }
+    );
+    try {
+      skins = new Map(
+        db
+          .prepare('SELECT skins FROM emojis')
+          .all()
+          .flatMap(
+            (row) =>
+              JSON.parse(String(row.skins)) as { id: string; unified: string }[]
+          )
+          .map(({ id, unified }) => [unified, id])
+      );
+    } finally {
+      db.close();
+    }
+    return skins;
+  };
+})();
+
 async function planWithDocument(
   db: DatabaseSync,
   document: Document,
@@ -801,6 +837,7 @@ async function planWithDocument(
           explicitAttachments.add(target);
       const {
         title,
+        icon,
         fragment,
         row,
         properties,
@@ -824,6 +861,7 @@ async function planWithDocument(
         kind: 'page',
         html: path,
         row,
+        ...(icon && { icon }),
         ...(properties.size && { properties }),
         ...(ambiguousPropertyTypes.size && { ambiguousPropertyTypes }),
         collections: readCollections(fragment, path),
@@ -1975,6 +2013,31 @@ async function planWithDocument(
     'INSERT INTO files(id, owner, path, size) VALUES (?, ?, ?, ?)'
   );
 
+  const insertIcon = db.prepare(
+    'INSERT INTO icons(node_id, path) VALUES (?, ?)'
+  );
+  // An emoji becomes the app's own. An image gets its ID from the server
+  // when it is uploaded, so the node only notes which file it is.
+  const avatarOf = (item: Item) => {
+    if (!item.icon) return {};
+    if ('emoji' in item.icon) {
+      const avatar = emojiSkins().get(item.icon.emoji);
+      if (avatar) return { avatar };
+    } else {
+      const file = archive.get(item.icon.image);
+      if (
+        file &&
+        sameArchiveSource(archive, item.html!, item.icon.image) &&
+        iconMimeType(item.icon.image, file.size)
+      ) {
+        insertIcon.run(item.id, item.icon.image);
+        return {};
+      }
+    }
+    totals.missingIcons = (totals.missingIcons ?? 0) + 1;
+    warnings.add(missingIconsWarning);
+    return {};
+  };
   const insertBody = db.prepare(
     'INSERT INTO body_updates(node_id, position, payload) VALUES (?, ?, ?)'
   );
@@ -2051,6 +2114,7 @@ async function planWithDocument(
           type: 'database',
           parentId,
           name: item.name,
+          ...avatarOf(item),
           nameField: { name: item.columns?.[0] || 'Name' },
           fields: Object.fromEntries(
             columns.map(({ field }) => [field.id, field])
@@ -2118,16 +2182,18 @@ async function planWithDocument(
       }
     } else {
       const columns = parent ? (databaseFields.get(parent.path) ?? []) : [];
+      const avatar = avatarOf(item);
       const attrs: NodeAttributes =
         item.kind === 'record'
           ? {
               type: 'record',
               name: item.name,
+              ...avatar,
               parentId,
               databaseId: parentId,
               fields: buildNotionRecordFields(columns, item),
             }
-          : { type: 'page', name: item.name, parentId };
+          : { type: 'page', name: item.name, ...avatar, parentId };
       // A row without a page of its own comes from the file of its database.
       const source =
         item.kind === 'record' && parent && !item.html
@@ -2560,7 +2626,7 @@ async function planWithDocument(
     for (const item of items.values()) await visit(item);
     const assignedFiles = new Set(
       db
-        .prepare('SELECT DISTINCT path FROM files')
+        .prepare('SELECT path FROM files UNION SELECT path FROM icons')
         .all()
         .map((row) => String(row.path))
     );
