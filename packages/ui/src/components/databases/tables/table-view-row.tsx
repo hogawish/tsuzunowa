@@ -1,5 +1,5 @@
 // Modified in the Tsuzunowa fork.
-import { useRef } from 'react';
+import { type KeyboardEvent, useRef } from 'react';
 import { toast } from 'sonner';
 
 import { LocalRecordNode } from '@colanode/client/types';
@@ -20,6 +20,7 @@ import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useDuplicateNode } from '@colanode/ui/hooks/use-duplicate-node';
+import { isInputMethodKey } from '@colanode/ui/lib/ime';
 import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 interface TableViewRowProps {
@@ -32,6 +33,47 @@ interface TableViewRowProps {
     side: 'before' | 'after'
   ) => void;
 }
+
+const nameColumn = 'name';
+
+/**
+ * Enter ends typing in a cell and goes on in the same column of the next row.
+ * On the last row it only ends typing.
+ */
+const goToNextRow = (event: KeyboardEvent<HTMLDivElement>) => {
+  const cell = event.currentTarget;
+  const input = event.target;
+  if (
+    event.key !== 'Enter' ||
+    event.shiftKey ||
+    event.ctrlKey ||
+    event.metaKey ||
+    event.altKey ||
+    isInputMethodKey(event.nativeEvent) ||
+    !(input instanceof HTMLInputElement) ||
+    // A list opened from the cell is not in it, but its keys arrive here too.
+    !cell.contains(input)
+  )
+    return;
+  event.preventDefault();
+
+  // Leaving the box can save the value and sort the rows anew, so the next
+  // row is the one that was below while typing.
+  const column = cell.dataset.column!;
+  const next = cell
+    .closest('.database-table-row')
+    ?.nextElementSibling?.querySelector<HTMLElement>(
+      `[data-column="${CSS.escape(column)}"]`
+    );
+  input.blur();
+  if (column === nameColumn) {
+    next?.querySelector<HTMLElement>('[data-edit-name]')?.click();
+    return;
+  }
+  const nextInput = next?.querySelector('input');
+  nextInput?.focus();
+  nextInput?.setSelectionRange(nextInput.value.length, nextInput.value.length);
+};
 
 export const TableViewRow = ({
   index,
@@ -100,6 +142,8 @@ export const TableViewRow = ({
             <div
               className="database-table-cell database-table-name-cell h-8 border-r overflow-hidden"
               style={{ width: `${view.nameWidth}px`, minWidth: '300px' }}
+              data-column={nameColumn}
+              onKeyDown={goToNextRow}
             >
               <TableViewNameCell record={record} />
             </div>
@@ -109,6 +153,8 @@ export const TableViewRow = ({
                   key={`row-${record.id}-${field.field.id}`}
                   className="database-table-cell h-8 border-r p-1 overflow-hidden"
                   style={{ width: `${field.width}px` }}
+                  data-column={field.field.id}
+                  onKeyDown={goToNextRow}
                 >
                   <RecordFieldValue field={field.field} />
                 </div>

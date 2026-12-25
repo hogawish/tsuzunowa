@@ -8,6 +8,7 @@ import { Link } from '@colanode/ui/components/ui/link';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { isInputMethodKey } from '@colanode/ui/lib/ime';
 
 interface NameEditorProps {
   initialValue: string;
@@ -31,11 +32,11 @@ const NameEditor = ({ initialValue, onSave, onCancel }: NameEditorProps) => {
     }
   };
 
+  // Enter leaves the box, which saves the name. The row takes care of it.
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (isHotkey('enter', e)) {
-      e.preventDefault();
-      onSave(value);
-    } else if (isHotkey('esc', e)) {
+    if (isInputMethodKey(e.nativeEvent)) return;
+
+    if (isHotkey('esc', e)) {
       e.preventDefault();
       onCancel();
     }
@@ -107,6 +108,7 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
       ) : (
         <Fragment>
           <div
+            data-edit-name
             onClick={() => canEdit && setIsEditing(true)}
             className="flex h-full w-full cursor-pointer flex-row items-center gap-1 p-1 text-sm"
           >
