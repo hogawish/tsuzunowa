@@ -14,6 +14,7 @@ import { BulletListNode } from '@colanode/ui/editor/extensions/bullet-list';
 import { CodeMark } from '@colanode/ui/editor/extensions/code';
 import { CodeBlockNode } from '@colanode/ui/editor/extensions/code-block';
 import { ColorMark } from '@colanode/ui/editor/extensions/color';
+import { ColumnResizeExtension } from '@colanode/ui/editor/extensions/column-resize';
 import { ColumnListNode, ColumnNode } from '@colanode/ui/editor/extensions/columns';
 import { CommanderExtension } from '@colanode/ui/editor/extensions/commander';
 import { DatabaseNode } from '@colanode/ui/editor/extensions/database';
@@ -62,6 +63,7 @@ export {
   ColorMark,
   ColumnListNode,
   ColumnNode,
+  ColumnResizeExtension,
   CommanderExtension,
   DeleteControlExtension,
   DividerNode,

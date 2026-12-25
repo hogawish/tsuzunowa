@@ -14,6 +14,7 @@ import {
 } from '@colanode/ui/components/ui/popover';
 import { copyBlock } from '@colanode/ui/editor/copy-block';
 import { editorViewport, startBlockDrag } from '@colanode/ui/editor/drag-block';
+import { columnsKey } from '@colanode/ui/editor/extensions/columns';
 import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
 import { blockHandleOwners } from '@colanode/ui/editor/menus/block-handle-owners';
 import { MergeColumnsItem } from '@colanode/ui/editor/menus/merge-columns-item';
@@ -219,6 +220,11 @@ export const ActionMenu = ({ editor, documentId }: ActionMenuProps) => {
         )
       )
         return;
+      // The handle would cover the boundary between two columns.
+      if (columnsKey.getState(view.current.state)?.edge) {
+        hide();
+        return;
+      }
 
       const target = findTarget(event);
       const nodeDOM = target && view.current.nodeDOM(target.pos);

@@ -103,6 +103,7 @@ import {
   ToggleNode,
   ColumnListNode,
   ColumnNode,
+  ColumnResizeExtension,
   TrailingNode,
   UnderlineMark,
   DatabaseNode,
@@ -111,6 +112,7 @@ import {
   ParserExtension,
   Markdown,
 } from '@colanode/ui/editor/extensions';
+import { COLUMNS_RESIZED } from '@colanode/ui/editor/extensions/column-resize';
 import { PageClipboardExtension } from '@colanode/ui/editor/extensions/page-clipboard';
 import { ToolbarMenu, ActionMenu } from '@colanode/ui/editor/menus';
 import {
@@ -364,6 +366,7 @@ export const DocumentEditor = ({
         ToggleNode,
         ColumnListNode,
         ColumnNode,
+        ColumnResizeExtension,
         TrailingNode,
         LinkMark,
         BlockSelectionExtension,
@@ -510,9 +513,12 @@ export const DocumentEditor = ({
             });
             return;
           }
-          if (transaction.getMeta(BLOCKS_REMOVED)) {
-            // Undo works on what was saved. Save the removal by itself, so
-            // that one undo brings back the blocks and nothing else.
+          if (
+            transaction.getMeta(BLOCKS_REMOVED) ||
+            transaction.getMeta(COLUMNS_RESIZED)
+          ) {
+            // Undo works on what was saved. Save this edit by itself, so that
+            // one undo takes it back and nothing else.
             debouncedSave.flush();
             ydocRef.current.closeUndoStep();
             hasPendingChanges.current = true;

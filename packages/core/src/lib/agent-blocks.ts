@@ -4,6 +4,7 @@ import {
   AgentInputError,
   parseAgentInput,
 } from '@colanode/core/lib/agent-input';
+import { resolveColumnWidths } from '@colanode/core/lib/column-widths';
 import { EditorNodeTypes } from '@colanode/core/lib/constants';
 import { generateId, IdType } from '@colanode/core/lib/id';
 import { generateFractionalIndex } from '@colanode/core/lib/nodes';
@@ -138,7 +139,7 @@ export type AgentBlock =
       background?: string;
       children?: AgentBlock[];
     }
-  | { type: 'columnList'; columns: AgentBlock[][] }
+  | { type: 'columnList'; columns: AgentBlock[][]; widths?: number[] }
   | { type: 'database'; databaseId: string; viewId?: string };
 
 const nodeIdSchema = z
@@ -222,6 +223,7 @@ const blockTypes = [
       .array(z.lazy(() => z.array(agentBlockSchema)))
       .min(2)
       .max(AGENT_BLOCK_LIMITS.columns),
+    widths: z.array(z.number().positive().max(10_000)).optional(),
   }),
   z.strictObject({
     type: z.literal('database'),
@@ -503,17 +505,25 @@ const compileBlock = (
           ...nested(block.children, `${path}.children`),
         ],
       });
-    case 'columnList':
+    case 'columnList': {
+      if (block.widths && block.widths.length !== block.columns.length)
+        throw new AgentInputError(
+          `${path}.widths`,
+          `Has ${block.widths.length} widths for ${block.columns.length} columns`
+        );
+      const widths = resolveColumnWidths(block.widths ?? []);
       return draft(state, path, block.type, {
         children: block.columns.map((column, position) => {
           const at = `${path}.columns[${position}]`;
           return draft(state, at, EditorNodeTypes.Column, {
+            attrs: { width: widths?.[position] },
             // An empty column still needs a line to write on.
             children:
               column.length > 0 ? nested(column, at) : [paragraph('', at)],
           });
         }),
       });
+    }
     case 'database':
       return draft(
         state,

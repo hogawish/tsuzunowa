@@ -304,8 +304,14 @@ it('reads the saved column tree back from an approved copy', async () => {
     type: 'rich_text',
     blocks: {
       layout: { id: 'layout', type: 'columnList', parentId: f.nodeId, index: 'a0' },
-      left: { id: 'left', type: 'column', parentId: 'layout', index: 'a0' },
-      right: { id: 'right', type: 'column', parentId: 'layout', index: 'a1' },
+      left: {
+        id: 'left', type: 'column', parentId: 'layout', index: 'a0',
+        attrs: { width: 0.5 },
+      },
+      right: {
+        id: 'right', type: 'column', parentId: 'layout', index: 'a1',
+        attrs: { width: 1.5 },
+      },
       intro: {
         id: 'intro', type: 'heading2', parentId: 'left', index: 'a0',
         content: [{ type: 'text', text: 'Left heading' }],
