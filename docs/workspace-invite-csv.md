@@ -63,6 +63,8 @@ run that failed halfway can simply be repeated.
 Set `TSUZUNOWA_API_URL` to an HTTP(S) origin to reach a server that is not `http://localhost:3000`. A trailing `/` is normalized. Credentials, paths, queries and fragments in this URL are rejected before any request. Non-loopback servers require HTTPS by default. For an intentionally trusted legacy HTTP deployment, explicitly add `--allow-insecure-http`; this sends credentials without TLS and never relaxes the other URL checks. There is no automatic HTTP fallback. Loopback HTTP (`localhost`, `127.0.0.0/8`, `::1`) is allowed by default.
 
 The account running this has to be an `owner` or an `admin` of the workspace.
+Only an `owner` can invite somebody as `owner` or `admin`; for anybody else those
+rows are reported as errors and the rest are invited.
 
 ## Being in a workspace is not seeing its content
 

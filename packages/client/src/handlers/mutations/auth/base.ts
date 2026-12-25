@@ -188,6 +188,7 @@ export abstract class AuthMutationHandlerBase {
                 description: workspace.description,
                 created_at: new Date().toISOString(),
                 status: workspace.status,
+                kind: workspace.kind,
               })
               .executeTakeFirst();
 

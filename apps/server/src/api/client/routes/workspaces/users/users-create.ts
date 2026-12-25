@@ -4,6 +4,7 @@ import { z } from 'zod/v4';
 import {
   ApiErrorCode,
   apiErrorOutputSchema,
+  findWorkspaceRoleGrantDenial,
   generateId,
   IdType,
   usersCreateInputSchema,
@@ -77,6 +78,22 @@ export const usersCreateRoute: FastifyPluginCallbackZod = (
       };
 
       for (const user of input.users) {
+        const denial = findWorkspaceRoleGrantDenial(
+          workspace.user.role,
+          user.role,
+          workspace.kind
+        );
+        if (denial) {
+          output.errors.push({
+            email: user.email,
+            error:
+              denial === 'personal-workspace'
+                ? 'A personal workspace can only have one owner.'
+                : 'Only an owner can invite someone as an owner or admin.',
+          });
+          continue;
+        }
+
         const account = await getOrCreateInvitationAccount(
           user.email.toLowerCase()
         );

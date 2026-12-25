@@ -1,6 +1,6 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
 
-import { WorkspaceRole } from '@colanode/core';
+import { WorkspaceKind, WorkspaceRole } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { ReauthenticateAccount } from '@colanode/ui/components/auth/reauthenticate-account';
 import { ServerProvider } from '@colanode/ui/components/servers/server-provider';
@@ -32,6 +32,7 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
           userId: workspaces.userId,
           workspaceId: workspaces.workspaceId,
           role: workspaces.role,
+          kind: workspaces.kind,
           localAvailable: workspaces.localAvailable,
           accountId: workspaces.accountId,
         }))
@@ -88,6 +89,7 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
       workspaceId={workspaceId}
       accountId={accountId}
       role={role}
+      kind={workspaceQuery.data?.kind}
       server={account.server}
     />
   );
@@ -98,12 +100,14 @@ const SignedInWorkspace = ({
   workspaceId,
   accountId,
   role,
+  kind,
   server,
 }: {
   userId: string;
   workspaceId: string;
   accountId: string;
   role: WorkspaceRole;
+  kind?: WorkspaceKind | null;
   server: string;
 }) => {
   const isWeb = useApp().type === 'web';
@@ -128,6 +132,7 @@ const SignedInWorkspace = ({
           workspaceId: workspaceId,
           userId,
           role,
+          kind,
           readOnDemand,
           groupRoles,
           collections: collections.workspace(userId),

@@ -2,7 +2,7 @@ import { Check, ChevronDown } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 
-import { WorkspaceRole } from '@colanode/core';
+import { findWorkspaceRoleChangeDenial, WorkspaceRole } from '@colanode/core';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -27,7 +27,6 @@ interface WorkspaceRoleItem {
   name: string;
   value: WorkspaceRole;
   description: string;
-  enabled: boolean;
 }
 
 export const workspaceRoles: WorkspaceRoleItem[] = [
@@ -35,31 +34,26 @@ export const workspaceRoles: WorkspaceRoleItem[] = [
     name: 'Owner',
     value: 'owner',
     description: 'Full access',
-    enabled: true,
   },
   {
     name: 'Admin',
     value: 'admin',
     description: 'Administration access',
-    enabled: true,
   },
   {
     name: 'Collaborator',
     value: 'collaborator',
     description: 'Can contribute in content',
-    enabled: true,
   },
   {
     name: 'Guest',
     value: 'guest',
     description: 'Can view content',
-    enabled: true,
   },
   {
     name: 'No access',
     value: 'none',
     description: 'No access to workspace',
-    enabled: true,
   },
 ];
 
@@ -74,16 +68,31 @@ export const WorkspaceUserRoleDropdown = ({
   value,
   canEdit,
 }: WorkspaceUserRoleDropdownProps) => {
-  const [confirmRemoval, setConfirmRemoval] = useState(false);
+  const [confirming, setConfirming] = useState<'owner' | 'none' | null>(null);
   const workspace = useWorkspace();
   const { mutate, isPending } = useMutation();
   const currentRole = workspaceRoles.find((role) => role.value === value);
 
-  if (!canEdit) {
+  const choices = workspaceRoles.filter(
+    (role) =>
+      role.value !== value &&
+      !findWorkspaceRoleChangeDenial({
+        actor: { userId: workspace.userId, role: workspace.role },
+        target: { userId, role: value },
+        role: role.value,
+        kind: workspace.kind,
+      })
+  );
+
+  if (!canEdit || choices.length === 0) {
     return (
       <p className="p-1 text-sm text-muted-foreground">{currentRole?.name}</p>
     );
   }
+
+  const name = confirming
+    ? (workspace.collections.users.get(userId)?.name ?? 'this user')
+    : '';
 
   const updateRole = (role: WorkspaceRole) => {
     mutate({
@@ -113,7 +122,7 @@ export const WorkspaceUserRoleDropdown = ({
       </DropdownMenuTrigger>
       <DropdownMenuContent className="w-56">
         {workspaceRoles
-          .filter((role) => role.enabled)
+          .filter((role) => role.value === value || choices.includes(role))
           .map((role) => (
             <DropdownMenuItem
               key={role.value}
@@ -126,8 +135,8 @@ export const WorkspaceUserRoleDropdown = ({
                   return;
                 }
 
-                if (role.value === 'none') {
-                  setConfirmRemoval(true);
+                if (role.value === 'owner' || role.value === 'none') {
+                  setConfirming(role.value);
                   return;
                 }
 
@@ -148,24 +157,25 @@ export const WorkspaceUserRoleDropdown = ({
             </DropdownMenuItem>
           ))}
       </DropdownMenuContent>
-      {confirmRemoval && (
-        <AlertDialog open onOpenChange={setConfirmRemoval}>
+      {confirming && (
+        <AlertDialog open onOpenChange={() => setConfirming(null)}>
           <AlertDialogContent>
             <AlertDialogHeader>
               <AlertDialogTitle>
-                Remove{' '}
-                {workspace.collections.users.get(userId)?.name ?? 'this user'}{' '}
-                from the workspace?
+                {confirming === 'owner'
+                  ? `Make ${name} an owner of the workspace?`
+                  : `Remove ${name} from the workspace?`}
               </AlertDialogTitle>
               <AlertDialogDescription>
-                They lose access to this workspace right away. To let them back
-                in, choose another role for them here.
+                {confirming === 'owner'
+                  ? 'They will be able to change the workspace settings, choose owners and admins, change your role, and delete the workspace. You stay an owner.'
+                  : 'They lose access to this workspace right away. To let them back in, choose another role for them here.'}
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>
               <AlertDialogCancel>Cancel</AlertDialogCancel>
-              <AlertDialogAction onClick={() => updateRole('none')}>
-                Remove access
+              <AlertDialogAction onClick={() => updateRole(confirming)}>
+                {confirming === 'owner' ? 'Make owner' : 'Remove access'}
               </AlertDialogAction>
             </AlertDialogFooter>
           </AlertDialogContent>

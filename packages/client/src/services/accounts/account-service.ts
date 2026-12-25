@@ -422,6 +422,7 @@ export class AccountService {
                 description: workspace.description,
                 avatar: workspace.avatar,
                 role: workspace.user.role,
+                kind: workspace.kind,
               })
               .where('user_id', '=', workspace.user.id)
               .where('account_id', '=', this.account.id)
@@ -446,6 +447,7 @@ export class AccountService {
                 max_file_size: workspace.maxFileSize ?? undefined,
                 created_at: new Date().toISOString(),
                 status: workspace.status,
+                kind: workspace.kind,
               })
               .executeTakeFirst();
 
