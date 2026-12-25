@@ -527,3 +527,68 @@ test('binding split documents changes only identified import marks; legacy bodie
     await rm(temporary, { recursive: true, force: true });
   }
 });
+
+test('links to blocks lead to them after the plan is bound', async () => {
+  const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-destination-'));
+  const uuid = (digit: string) =>
+    [8, 4, 4, 4, 12].map((length) => digit.repeat(length)).join('-');
+  try {
+    const zip = new Zip();
+    const a = 'A ' + '1'.repeat(32) + '.html';
+    const b = 'B ' + '2'.repeat(32) + '.html';
+    zip.addFile(
+      a,
+      Buffer.from(
+        page(
+          `<h2 id="${uuid('a')}">Here</h2><p><a href="#${'a'.repeat(32)}">same</a></p>` +
+            `<p><a href="https://www.notion.so/B-${'2'.repeat(32)}?pvs=4#${'b'.repeat(32)}">later</a></p>` +
+            `<p><a href="${encodeURI(b)}#${uuid('c')}">gone</a></p>`
+        )
+      )
+    );
+    zip.addFile(
+      b,
+      Buffer.from(
+        page(
+          `<ul id="${uuid('d')}"><li>One</li></ul><ul id="${uuid('b')}"><li>Two</li></ul>` +
+            `<p><a href="${encodeURI(a)}#${'a'.repeat(32)}">earlier</a></p>`
+        )
+      )
+    );
+    const path = join(temporary, 'export.zip');
+    zip.writeZip(path);
+    await withCheckpoint(temporary, async (db) => {
+      await withArchive(path, temporary, limits, (archive) =>
+        buildPlan(db, archive, 'Migration')
+      );
+      bindDestination(db, targetA);
+      const id = (path: string) =>
+        String(db.prepare('SELECT id FROM nodes WHERE path=?').get(path)!.id);
+      const bodies = [a, b].map((path) =>
+        Object.values(readBody(db, id(path)).blocks)
+      );
+      const links = Object.fromEntries(
+        bodies
+          .flat()
+          .flatMap((block) => block.content ?? [])
+          .flatMap((leaf) =>
+            (leaf.marks ?? []).map((mark) => [leaf.text, mark.attrs?.href])
+          )
+      );
+      const heading = bodies[0]!.find((block) => block.type === 'heading2')!;
+      const text = bodies[1]!.find(
+        (block) => block.content?.[0]?.text === 'Two'
+      )!;
+      const base = '/' + targetA.workspaceId + '/';
+      assert.deepEqual(links, {
+        same: `${base}${id(a)}#block=${heading.id}`,
+        later: `${base}${id(b)}#block=${text.parentId}`,
+        gone: base + id(b),
+        earlier: `${base}${id(a)}#block=${heading.id}`,
+      });
+      assert(!JSON.stringify(bodies).includes('importBlockId'));
+    });
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});

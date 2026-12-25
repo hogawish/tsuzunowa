@@ -60,11 +60,14 @@ import {
 import {
   cleanName,
   dir,
+  findLinkedBlocks,
+  linkedBlockId,
   localPath,
   notionId,
   notionNestingError,
   parseNotionCsv,
   parseNotionDocument,
+  readBlockLinks,
   readNotionBlocks,
   readNotionChildPaths,
   restoreNotionChildParents,
@@ -764,6 +767,7 @@ async function planWithDocument(
   };
   const childPaths = new Map<string, string[]>();
   const explicitAttachments = new Set<string>(sourceUnion?.attachments);
+  const blockLinks: { path: string; href: string }[] = [];
   const oversizedPaths = new Set<string>();
 
   const nestingFailures = new Map<
@@ -790,6 +794,7 @@ async function planWithDocument(
     )
       continue;
     const text = await documentText(entry);
+    for (const href of readBlockLinks(text)) blockLinks.push({ path, href });
     try {
       for (const target of scanNotionAttachments(document, path, text))
         if (sameArchiveSource(archive, path, target))
@@ -1914,6 +1919,53 @@ async function planWithDocument(
     children.push(item);
     rowChildren.set(parent, children);
   }
+  const resolvePage = (base: string, href: string) =>
+    (sameArchiveSource(archive, base, localPath(base, href) ?? '')
+      ? byPath.get(localPath(base, href) ?? '')
+      : undefined) ??
+    (sourceUnion ? parentNodes : notionPages).get(
+      referenceId(base, href) ?? ''
+    );
+  // A page can be saved before the one its link leads into, so the blocks
+  // that links point at get their IDs first. Only those few pages are read
+  // twice; a block the reader does not keep is not in the list.
+  const linkedBlocks = new Map<string, { item: Item; id: string }>();
+  const linkTargets = new Map<Item, Set<string>>();
+  for (const { path, href } of blockLinks) {
+    if (explicitAttachments.has(path)) continue;
+    const item = href.startsWith('#')
+      ? byPath.get(path)
+      : resolvePage(path, href);
+    if (!item?.html || item.kind === 'database') continue;
+    const wanted = linkTargets.get(item) ?? new Set<string>();
+    wanted.add(linkedBlockId(href)!);
+    linkTargets.set(item, wanted);
+  }
+  for (const [item, wanted] of linkTargets) {
+    if (nestingFailures.has(item.html!)) continue;
+    const { fragment } = parseNotionDocument(
+      document,
+      item.html!,
+      await documentText(archive.get(item.html!)!)
+    );
+    try {
+      const { blocks } = readNotionBlocks({
+        document,
+        byPath,
+        hasFile: (path) =>
+          sameArchiveSource(archive, item.html!, path) && archive.has(path),
+        warnings: new Set(),
+        resolvePage,
+        linkedBlocks: wanted,
+      });
+      for (const id of findLinkedBlocks(
+        blocks(fragment.childNodes, item.html!)
+      ))
+        linkedBlocks.set(id, { item, id: generateId(IdType.Block) });
+    } catch (error) {
+      recordNestingFailure(error, item.html!);
+    }
+  }
   const visited = new Set<string>();
   const visiting = new Set<string>();
   const insert = db.prepare(
@@ -2076,13 +2128,6 @@ async function planWithDocument(
               fields: buildNotionRecordFields(columns, item),
             }
           : { type: 'page', name: item.name, parentId };
-      const resolvePage = (base: string, href: string) =>
-        (sameArchiveSource(archive, base, localPath(base, href) ?? '')
-          ? byPath.get(localPath(base, href) ?? '')
-          : undefined) ??
-        (sourceUnion ? parentNodes : notionPages).get(
-          referenceId(base, href) ?? ''
-        );
       // A row without a page of its own comes from the file of its database.
       const source =
         item.kind === 'record' && parent && !item.html
@@ -2096,6 +2141,7 @@ async function planWithDocument(
           archive.has(path),
         warnings,
         resolvePage,
+        linkedBlocks,
       });
       let content: ReturnType<typeof reader.blocks> = [];
       // A field holds the names of a row's files and not the files.
@@ -2389,15 +2435,26 @@ async function planWithDocument(
               : { id, inline: block.attrs?.inline };
             totals.rewrittenLinks++;
           } else if (block.type !== 'text' && block.type !== 'hardBreak') {
-            block.attrs = { ...block.attrs, id: generateId(IdType.Block) };
+            const { importBlockId, ...attrs } = block.attrs ?? {};
+            const linked = linkedBlocks.get(importBlockId);
+            block.attrs = {
+              ...attrs,
+              id: linked?.item === item ? linked.id : generateId(IdType.Block),
+            };
           }
           for (const mark of block.marks ?? []) {
             const href = String(mark.attrs?.href ?? '');
             if (mark.type !== 'link' || !href.startsWith('import:')) continue;
-            const id = byPath.get(href.slice(7))?.id;
+            const page = byPath.get(href.slice(7));
+            const id = page?.id;
             if (!id) throw new Error('Missing target: ' + href);
+            const linked = linkedBlocks.get(mark.attrs?.importBlockId);
             mark.attrs = {
-              href: plannedHref(id),
+              // A block that was not imported leaves a link to its page.
+              href: plannedHref(
+                id,
+                linked?.item === page ? linked.id : undefined
+              ),
               [DESTINATION_LINK_ATTRIBUTE]: id,
             };
             totals.rewrittenLinks++;

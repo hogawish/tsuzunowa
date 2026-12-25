@@ -149,6 +149,34 @@ export const localPath = (base: string, href: string): string | null => {
     return null;
   }
 };
+const blockId = '[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+const plainId = (id: string) => id.replaceAll('-', '').toLowerCase();
+
+/** The block a link points at, which Notion names after the last #. */
+export const linkedBlockId = (href: string) => {
+  const id = new RegExp(`#(${blockId})$`, 'i').exec(href)?.[1];
+  return id ? plainId(id) : undefined;
+};
+
+/** The links to blocks in a page's source, as a cheap look ahead. */
+export const readBlockLinks = (text: string) =>
+  Array.from(
+    text.matchAll(
+      new RegExp(
+        `(?<!table_of_contents-link" )(?:href="|\\]\\()([^"()\\s]*#(?:${blockId}))[")]`,
+        'gi'
+      )
+    ),
+    (match) => match[1]!.replaceAll('&amp;', '&')
+  );
+
+/** The blocks that links point at, among those a page was read into. */
+export const findLinkedBlocks = (blocks: JSONContent[]): string[] =>
+  blocks.flatMap((block) => [
+    ...(block.attrs?.importBlockId ? [String(block.attrs.importBlockId)] : []),
+    ...findLinkedBlocks(block.content ?? []),
+  ]);
+
 /** The name a file is shown by. Some exports leave its address encoding on. */
 const fileName = (name: string) => {
   let decoded = name;
@@ -881,12 +909,15 @@ export function readNotionBlocks({
   hasFile,
   warnings,
   resolvePage = (base, href) => byPath.get(localPath(base, href) ?? ''),
+  linkedBlocks,
 }: {
   document: Document;
   byPath: ReadonlyMap<string, NotionPageReference>;
   hasFile: (path: string) => boolean;
   warnings: Set<string>;
   resolvePage?: (base: string, href: string) => NotionPageReference | undefined;
+  /** Notion IDs of blocks to mark, because a link points at them. */
+  linkedBlocks?: Pick<ReadonlySet<string>, 'has'>;
 }) {
   const isElement = (node: Node): node is Element => node.nodeType === 1;
   const nesting = { deepest: 0 };
@@ -900,6 +931,25 @@ export function readNotionBlocks({
   const calloutIssue = (path: string, code: string) => {
     calloutDifferences.push({ path, code });
     warnings.add('Notion Callout: ' + code + '; content was preserved.');
+  };
+  // Mark the block that a link to this element should lead to.
+  const markLinked = (node: Element, content: JSONContent[]) => {
+    const heading = node.matches('details')
+      ? node.querySelector(':scope > summary > [id]')
+      : null;
+    const id = [node, heading]
+      .map((element) => plainId(element?.id ?? ''))
+      .find((id) => id && linkedBlocks?.has(id));
+    let block = id ? content[0] : undefined;
+    // Neighboring lists can become one, so the item stands for the list.
+    if (block && /List$/.test(block.type!) && block.type !== 'columnList')
+      block = block.content?.[0];
+    if (
+      block &&
+      !/^(?:page|database|file|folder|text)$/.test(block.type!) &&
+      !block.attrs?.importBlockId
+    )
+      block.attrs = { ...block.attrs, importBlockId: id };
   };
   // What the enclosing blocks give to the text now being read.
   let inherited: Marks = [];
@@ -980,7 +1030,10 @@ export function readNotionBlocks({
           block.marks = block.marks!.filter(
             (mark) => mark.type !== 'code' && mark.type !== 'link'
           );
-          block.marks.push({ type: 'link', attrs: { href: safe } });
+          block.marks.push({
+            type: 'link',
+            attrs: { ...reference.attrs, href: safe },
+          });
         } else {
           if (reference) calloutIssue(base, 'unusable-link');
           block.marks = [code];
@@ -1061,7 +1114,7 @@ export function readNotionBlocks({
                 ...marks.filter(
                   (mark) => mark.type !== 'code' && mark.type !== 'link'
                 ),
-                { type: 'link', attrs: { href: safe } },
+                { type: 'link', attrs: { ...reference.attrs, href: safe } },
               ]
             : [{ type: 'code' }];
         }
@@ -1105,11 +1158,23 @@ export function readNotionBlocks({
 
       if (node.tagName === 'A') {
         const href = node.getAttribute('href') ?? '';
-        const item = resolvePage(base, href);
+        const linked = linkedBlockId(href);
+        const item = resolvePage(
+          base,
+          linked && href.startsWith('#')
+            ? encodeURIComponent(base.split('/').at(-1)!)
+            : href
+        );
         if (item)
           next = [
             ...next,
-            { type: 'link', attrs: { href: `import:${item.path}` } },
+            {
+              type: 'link',
+              attrs: {
+                href: `import:${item.path}`,
+                ...(linked && { importBlockId: linked }),
+              },
+            },
           ];
         else if (safeLink(href))
           next = [...next, { type: 'link', attrs: { href } }];
@@ -1199,11 +1264,13 @@ export function readNotionBlocks({
       node.tagName === 'A' &&
       byPath.has(localPath(base, node.getAttribute('href') ?? '') ?? '');
     const isUnplacedChild = (link: ChildNode) => {
-      const item = resolvePage(
-        base,
-        (link as Element).getAttribute('href') ?? ''
+      const href = (link as Element).getAttribute('href') ?? '';
+      const item = resolvePage(base, href);
+      return (
+        item?.parent === base &&
+        !linkedBlockId(href) &&
+        !placements.get(base)?.has(item.path)
       );
-      return item?.parent === base && !placements.get(base)?.has(item.path);
     };
     let run: ChildNode[] = [];
     const flush = () => {
@@ -1510,6 +1577,7 @@ export function readNotionBlocks({
         if (
           item &&
           item.parent === base &&
+          !linkedBlockId(href) &&
           !placements.get(base)?.has(item.path)
         ) {
           if (!placements.has(base)) placements.set(base, new Set());
@@ -1737,6 +1805,7 @@ export function readNotionBlocks({
       if (node.tagName === 'MARK')
         inherited = readColorMarks(node, inherited, base);
       const content = readBlock(node);
+      markLinked(node, content);
       inherited = outer;
       const background = blockColor(node, /^block-color-([a-z]+)_background$/);
       return background

@@ -35,7 +35,10 @@ import {
   archivePath,
   cleanName,
   dir,
+  findLinkedBlocks,
+  linkedBlockId,
   localPath,
+  readBlockLinks,
   stem,
   tableOfContentsWarning,
   parseNotionCsv,
@@ -186,6 +189,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   const propertyTables = new Map<string, Element>();
   const csvs = new Map<string, CsvTable<NotionImportItem>['rows']>();
   const explicitAttachments = new Set<string>();
+  const linkedBlocks = new Set<string>();
   // Download links and media sources disambiguate attachments named *.md or
   // *.csv from actual pages/databases. Merely being in the archive grants no
   // attachment placement; only references from document bodies are imported.
@@ -209,6 +213,8 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       continue;
     }
     if (!/\.(html?|md)$/i.test(path)) continue;
+    for (const href of readBlockLinks(strFromU8(value)))
+      linkedBlocks.add(linkedBlockId(href)!);
     const { title, fragment, row, properties, propertyTable, tableOfContents } =
       parseNotionDocument(document, path, strFromU8(value));
     if (tableOfContents) warnings.add(tableOfContentsWarning);
@@ -455,6 +461,14 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       byPath,
       hasFile: (path) => Object.hasOwn(normalized, path),
       warnings,
+      resolvePage: (base, href) => {
+        const local = byPath.get(localPath(base, href) ?? '');
+        if (local) return local;
+        const id = linkedNotionId(href) ?? '';
+        const item = byNotionId.get(id) ?? archiveDatabases.get(id);
+        return item && byPath.get(item.path) === item ? item : undefined;
+      },
+      linkedBlocks,
     });
   // Only the immediate, uniquely owned directory is stronger evidence than
   // the database's own block. A distant ancestor must not displace a row home.
@@ -687,6 +701,15 @@ export const importNotionPlan = async (
       ),
     ])
   );
+  // Known before any page is saved, as a link can lead to a later page.
+  const linkedBlocks = new Map(
+    plan.items.flatMap((item) =>
+      findLinkedBlocks(item.body).map((block) => [
+        block,
+        { path: item.path, id: generateId(IdType.Block) },
+      ])
+    )
+  );
   const viewIds = new Map<string, string>();
   for (const [path, { database }] of plan.embeddedViews) {
     ids.set(path, ids.get(database)!);
@@ -860,18 +883,31 @@ export const importNotionPlan = async (
                 ...(sourceViewId && { sourceViewId }),
               }
             : { id, inline: node.attrs.inline };
-        } else if (node.type !== 'text' && node.type !== 'hardBreak')
-          node.attrs = { ...node.attrs, id: generateId(IdType.Block) };
+        } else if (node.type !== 'text' && node.type !== 'hardBreak') {
+          const { importBlockId, ...attrs } = node.attrs ?? {};
+          const linked = linkedBlocks.get(importBlockId);
+          node.attrs = {
+            ...attrs,
+            id:
+              linked?.path === item.path ? linked.id : generateId(IdType.Block),
+          };
+        }
         node.marks = node.marks?.map((mark) => {
           if (
             mark.type !== 'link' ||
             !String(mark.attrs?.href).startsWith('import:')
           )
             return mark;
-          const target = ids.get(String(mark.attrs!.href).slice(7));
+          const path = String(mark.attrs!.href).slice(7);
+          const block = linkedBlocks.get(mark.attrs!.importBlockId);
           return {
             ...mark,
-            attrs: { href: `/${options.workspaceId}/${target}` },
+            attrs: {
+              href:
+                `/${options.workspaceId}/${ids.get(path)}` +
+                // A block that was not imported leaves a link to its page.
+                (block?.path === path ? `#block=${block.id}` : ''),
+            },
           };
         });
         if (node.content)

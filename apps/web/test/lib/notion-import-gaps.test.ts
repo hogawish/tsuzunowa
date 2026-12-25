@@ -2,7 +2,12 @@ import type { JSONContent } from '@tiptap/core';
 import { strToU8, zipSync } from 'fflate';
 import { expect, it } from 'vitest';
 
-import { previewNotionZip } from '@colanode/ui/lib/notion-import';
+import type { RichTextContent } from '@colanode/core';
+import { YDoc } from '@colanode/crdt';
+import {
+  importNotionPlan,
+  previewNotionZip,
+} from '@colanode/ui/lib/notion-import';
 
 // The class names and attributes of current Notion exports, around invented
 // text.
@@ -353,4 +358,89 @@ it('keeps an embedded HTML file as a file instead of a page of text', () => {
   expect(new TextDecoder().decode(plan.files['files/report.html'])).toBe(
     report
   );
+});
+
+const uuid = (digit: string) =>
+  `${digit.repeat(8)}-${digit.repeat(4)}-${digit.repeat(4)}-${digit.repeat(4)}-${digit.repeat(12)}`;
+
+/** Saves a plan and returns the documents and nodes that were written. */
+const save = async (plan: ReturnType<typeof previewNotionZip>) => {
+  const nodes = new Map<string, Record<string, unknown>>();
+  const documents = new Map<string, RichTextContent>();
+  Object.defineProperty(window, 'colanode', {
+    configurable: true,
+    value: {
+      saveTempFile: async (file: File) => ({ id: file.name }),
+      executeMutation: async (input: Record<string, unknown>) => {
+        if (input.type === 'node.create')
+          nodes.set(
+            String(input.nodeId),
+            input.attributes as Record<string, unknown>
+          );
+        if (input.type === 'document.update') {
+          const doc = new YDoc(input.update as string);
+          documents.set(
+            String(input.documentId),
+            doc.getObject() as RichTextContent
+          );
+        }
+        return { success: true, output: { id: 'saved' } };
+      },
+    },
+  });
+  await importNotionPlan(plan, {
+    userId: 'user',
+    workspaceId: 'workspace',
+    parentId: 'parent',
+  });
+  const named = (name: string) =>
+    [...nodes].find(([, node]) => node.name === name)!;
+  return {
+    named,
+    blocks: (name: string) =>
+      Object.values(documents.get(named(name)[0])?.blocks ?? {}),
+  };
+};
+
+it('leads a link to a heading or a block to that block', async () => {
+  const [heading, item, toggle, gone] = ['a', 'b', 'c', 'd'];
+  const plain = (digit: string) => digit.repeat(32);
+  const web = `https://www.notion.so/team/${encodeURIComponent(OTHER.replace(' ', '-'))}`;
+  const plan = read(
+    `<h2 id="${uuid(heading!)}">Here</h2>` +
+      `<p><a href="#${plain(heading!)}">same page</a></p>` +
+      `<p><a href="${encodeURIComponent(OTHER)}.html#${uuid(item!)}">item</a></p>` +
+      `<p><a href="${web}?pvs=4#${plain(toggle!)}">toggle</a></p>` +
+      `<p><a href="${web}?source=copy_link&amp;pvs=4#${plain(gone!)}">gone</a></p>`,
+    {
+      [`${OTHER}.html`]:
+        `<title>Other</title><ul id="${uuid('e')}"><li>One</li></ul><ul id="${uuid(item!)}"><li>Two</li></ul>` +
+        `<details><summary><h3 id="${uuid(toggle!)}">Three</h3></summary><p>Body</p></details>`,
+    }
+  );
+  const saved = await save(plan);
+  const textOf = (block: RichTextContent['blocks'][string]) =>
+    block.content?.map((leaf) => leaf.text).join('');
+  const links = Object.fromEntries(
+    saved
+      .blocks('Page')
+      .flatMap((block) => block.content ?? [])
+      .flatMap((leaf) =>
+        leaf.marks?.length ? [[leaf.text, leaf.marks[0]!.attrs!.href]] : []
+      )
+  );
+  const [page] = saved.named('Page');
+  const [other] = saved.named('Other');
+  const others = saved.blocks('Other');
+  const parentOf = (text: string) =>
+    others.find((block) => textOf(block) === text)!.parentId;
+  expect(links).toEqual({
+    'same page': `/workspace/${page}#block=${
+      saved.blocks('Page').find((block) => block.type === 'heading2')!.id
+    }`,
+    item: `/workspace/${other}#block=${parentOf('Two')}`,
+    toggle: `/workspace/${other}#block=${parentOf('Three')}`,
+    gone: `/workspace/${other}`,
+  });
+  expect(JSON.stringify(others)).not.toContain('importBlockId');
 });
