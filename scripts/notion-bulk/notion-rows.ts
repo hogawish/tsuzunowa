@@ -37,6 +37,12 @@ export const rowsFileSchema = z.strictObject({
       // database read before marks existed is read again rather than
       // trusted, since its rows would carry none and tell nothing apart.
       marked: z.boolean().optional(),
+      // True where only the columns were asked for and the rows never were.
+      // An empty list of rows then says nothing about how many rows Notion
+      // holds, and no reader may take it for none. An entry written before
+      // this existed carries no such claim, so it is read as rows, as it
+      // always was, and a run resumed from one reads on unchanged.
+      schemaOnly: z.boolean().optional(),
       rows: z.array(
         z.strictObject({
           id: z.string().regex(hex),
@@ -273,6 +279,7 @@ export type RowFetcher = (
 
 export async function harvestRows({
   databases,
+  schemas = [],
   token,
   fetcher = fetch,
   spacingMs = 350,
@@ -281,6 +288,8 @@ export async function harvestRows({
   save,
 }: {
   databases: readonly string[];
+  /** Databases to read the schema of, without reading their rows. */
+  schemas?: readonly string[];
   token: string;
   fetcher?: RowFetcher;
   spacingMs?: number;
@@ -320,6 +329,34 @@ export async function harvestRows({
       // every database read before it.
       [400, 403, 404]
     );
+  // The schema says what each column is, which a CSV never states. It is
+  // read even when this run only compares text, because the export keeps
+  // no record of it and Notion may not be reachable later. One call, and
+  // no page of rows, so a database whose rows nobody needs costs only this.
+  const describe = async (database: string) => {
+    const fields: NotionDatabase['fields'] = Object.create(null);
+    const described = await ask(
+      `https://api.notion.com/v1/databases/${dashed(database)}`
+    );
+    if (described.status < 200 || described.status >= 300) return null;
+    const body = described.body as {
+      properties?: Record<string, { type?: string; [key: string]: unknown }>;
+    };
+    for (const [name, property] of Object.entries(body.properties ?? {})) {
+      const type = property?.type;
+      if (typeof type !== 'string') continue;
+      const choices = (
+        property[type] as { options?: { name?: string }[] } | undefined
+      )?.options;
+      fields[name] = {
+        type,
+        ...(choices && {
+          options: choices.map(({ name: option }) => option ?? ''),
+        }),
+      };
+    }
+    return fields;
+  };
   let done = 0;
   for (const database of databases) {
     if (result.databases[database]?.marked) {
@@ -327,32 +364,10 @@ export async function harvestRows({
       continue;
     }
     const rows: NotionRow[] = [];
-    const fields: NotionDatabase['fields'] = Object.create(null);
-    let readable = true;
-    // The schema says what each column is, which a CSV never states. It is
-    // read even when this run only compares text, because the export keeps
-    // no record of it and Notion may not be reachable later.
-    const described = await ask(
-      `https://api.notion.com/v1/databases/${dashed(database)}`
-    );
-    if (described.status >= 200 && described.status < 300) {
-      const body = described.body as {
-        properties?: Record<string, { type?: string; [key: string]: unknown }>;
-      };
-      for (const [name, property] of Object.entries(body.properties ?? {})) {
-        const type = property?.type;
-        if (typeof type !== 'string') continue;
-        const choices = (
-          property[type] as { options?: { name?: string }[] } | undefined
-        )?.options;
-        fields[name] = {
-          type,
-          ...(choices && {
-            options: choices.map(({ name: option }) => option ?? ''),
-          }),
-        };
-      }
-    } else readable = false;
+    const described = await describe(database);
+    const fields =
+      described ?? (Object.create(null) as NotionDatabase['fields']);
+    let readable = described !== null;
     let cursor: string | undefined;
     const cursors = new Set<string>();
     while (readable) {
@@ -423,6 +438,19 @@ export async function harvestRows({
     result.fetchedAt = new Date().toISOString();
     if (save) await save(result);
     onProgress?.(++done, databases.length);
+  }
+  // Databases whose columns the import wants to build but whose rows it can
+  // join without asking. Already answered ones are left alone, whether the
+  // answer was their rows or their schema by itself.
+  for (const database of schemas) {
+    if (result.databases[database] || unreadable.has(database)) continue;
+    const fields = await describe(database);
+    if (!fields) {
+      unreadable.add(database);
+      result.missing = [...unreadable].sort();
+    } else result.databases[database] = { fields, rows: [], schemaOnly: true };
+    result.fetchedAt = new Date().toISOString();
+    if (save) await save(result);
   }
   return result;
 }

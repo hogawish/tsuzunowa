@@ -54,6 +54,8 @@ import {
   buildNotionRecordFields,
   planNotionFields,
   type NotionImportRow,
+  type RelationLookup,
+  type TypedFromApi,
 } from '../../packages/ui/src/lib/notion-import-fields';
 import {
   cleanName,
@@ -360,6 +362,31 @@ export type PlanSummary = {
   blockedDocuments: number;
   warnings: string[];
   fieldFallbacks: { path: string; name: string }[];
+  /** Columns the exported rows could not type, built from Notion's schema. */
+  fieldsTypedFromApi: ({ path: string } & TypedFromApi)[];
+  /**
+   * Rows a relation cell names that its column was not made to point at.
+   * None of this is written into the records, so the report that stays with
+   * the run is the only place it is kept, for whoever is running the import.
+   */
+  relationsWithheld: {
+    /** The database, and the row whose cell it is. */
+    database: string;
+    path: string;
+    /** The column, the cell as written, and the row it names. */
+    name: string;
+    value: string;
+    target: string;
+    reason: 'not-found' | 'other-database';
+  }[];
+  /** How many of them there are, which belongs in a summary read at a glance. */
+  relationsWithheldCount: number;
+  /**
+   * The clock a time of day was read on, and whether the run named it. Named
+   * nowhere, it is the machine's own, and the same export then imports
+   * differently on a machine set to another zone.
+   */
+  timeZone: { zone: string; fromRun: boolean };
   rowBodyDifferences: RowBodyDifference[];
   /**
    * Rows, by database, that have values but whose page is not in the export.
@@ -531,6 +558,22 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
       source: { path },
       setting: name,
     })),
+    ...plan.fieldsTypedFromApi.map(({ path, name, type, unreadableRows }) => ({
+      code: unreadableRows ? 'zip-field-typed-partly' : 'zip-field-typed',
+      source: { path },
+      setting: name,
+      reason:
+        'Notion calls this column ' +
+        type +
+        (unreadableRows
+          ? '; ' +
+            unreadableRows +
+            (type === 'relation'
+              ? ' cells name rows it could not be made to point at, which are' +
+                ' listed in relationsWithheld and are in no record'
+              : ' cells it cannot hold are kept as text beside it')
+          : ''),
+    })),
     ...plan.oversizedFiles.map(({ path }) => ({
       code: 'oversized-attachment',
       source: { path },
@@ -616,7 +659,8 @@ export async function buildPlan(
   notionParents?: ReadonlyMap<string, NotionParent>,
   pairRowsByTitle = false,
   notionRows?: RowsFile,
-  sourceUnion?: SourceUnion
+  sourceUnion?: SourceUnion,
+  timeZone?: string
 ): Promise<PlanSummary> {
   const dom = new JSDOM('');
   try {
@@ -629,7 +673,8 @@ export async function buildPlan(
       notionParents,
       pairRowsByTitle,
       notionRows,
-      sourceUnion
+      sourceUnion,
+      timeZone
     );
   } finally {
     dom.window.close();
@@ -645,7 +690,8 @@ async function planWithDocument(
   notionParents?: ReadonlyMap<string, NotionParent>,
   pairRowsByTitle = false,
   notionRows?: RowsFile,
-  sourceUnion?: SourceUnion
+  sourceUnion?: SourceUnion,
+  timeZone?: string
 ): Promise<PlanSummary> {
   const rootId = generateId(IdType.Page);
   const warnings = new Set([
@@ -684,6 +730,14 @@ async function planWithDocument(
     blockedDocuments: 0,
     warnings: [],
     fieldFallbacks: [],
+    fieldsTypedFromApi: [],
+    relationsWithheld: [],
+    relationsWithheldCount: 0,
+    timeZone: {
+      zone:
+        timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone ?? 'UTC',
+      fromRun: timeZone !== undefined,
+    },
     rowBodyDifferences: [],
     ambiguousFolderParents: [],
     unresolvedParents: [],
@@ -887,6 +941,8 @@ async function planWithDocument(
   }
   const harvestedOwners = new Map<string, string | null>();
   for (const [owner, source] of Object.entries(notionRows?.databases ?? {})) {
+    // Its columns were asked for, its rows never were: it owns nothing here.
+    if (source.schemaOnly) continue;
     for (const { id } of source.rows) {
       const existing = harvestedOwners.get(id);
       harvestedOwners.set(
@@ -945,7 +1001,9 @@ async function planWithDocument(
     if (!owner) return;
     const source = notionRows?.databases[owner];
     const table = csvById.get(owner);
-    if (!source) return;
+    // No answer rather than a refusal: the rows of this database were never
+    // asked for, so there is nothing here to disagree with the export.
+    if (!source || source.schemaOnly) return;
     if (
       !table ||
       (difference.databasePath &&
@@ -1707,24 +1765,74 @@ async function planWithDocument(
       .filter(({ kind }) => kind === 'record')
       .map((item) => [item.id, item])
   );
+  // Rows by the ID the export writes at the end of every file name, which
+  // is what a relation cell points at. Matching on that rather than on the
+  // path means a cell finds its row wherever the export put the file, and
+  // whatever the cell's path is relative to.
+  const recordsByArchiveId = new Map<string, Item>();
+  for (const record of recordsById.values()) {
+    const id = archiveSourceId(record.path);
+    if (id && !recordsByArchiveId.has(id)) recordsByArchiveId.set(id, record);
+  }
+  // Every row has its ID by now, so a relation can name the rows it points
+  // at instead of keeping their names as text.
+  const relationLookup: RelationLookup = (_row, href) => {
+    let target: Item | undefined;
+    try {
+      target = recordsByArchiveId.get(
+        archiveSourceId(decodeURIComponent(href)) ?? ''
+      );
+    } catch {
+      target = recordsByArchiveId.get(archiveSourceId(href) ?? '');
+    }
+    const database = target?.parent ? items.get(target.parent) : undefined;
+    return target && database
+      ? { recordId: target.id, databaseId: database.id }
+      : undefined;
+  };
   const databaseFields = new Map<string, ReturnType<typeof planNotionFields>>();
   const columnTypes: DatabaseColumnTypes[] = [];
   for (const item of items.values()) {
     if (item.kind !== 'database') continue;
     const rows = (item.records ?? []).map((id) => recordsById.get(id)!);
-    const columns = planNotionFields(
-      item.columns ?? [],
-      rows,
-      warnings,
-      item.name,
-      (name) => totals.fieldFallbacks.push({ path: item.path, name })
-    );
-    databaseFields.set(item.path, columns);
+    // The fields planner is told the row, not where it came from; this says
+    // which row each one was, for the report.
+    const rowPaths = new Map(rows.map((row) => [row, row.path] as const));
     const apiId = idsByPath.get(item.path) ?? archiveDatabaseId(item.path);
     const apiSource =
       apiId && csvById.get(apiId) !== null
         ? notionRows?.databases[apiId]
         : undefined;
+    const columns = planNotionFields(
+      item.columns ?? [],
+      rows,
+      warnings,
+      item.name,
+      (name) => totals.fieldFallbacks.push({ path: item.path, name }),
+      apiSource?.fields,
+      (typed) => totals.fieldsTypedFromApi.push({ path: item.path, ...typed }),
+      timeZone,
+      () =>
+        warnings.add(
+          'The export holds a time of day with no zone after it, and the run ' +
+            'named no time zone, so the clock of the machine running this ' +
+            "import was used. Set timeZone to the workspace's own zone to " +
+            'read it the same way wherever this runs.'
+        ),
+      relationLookup,
+      (withheld) => {
+        totals.relationsWithheld.push({
+          database: item.path,
+          path: rowPaths.get(withheld.row) ?? '',
+          name: withheld.name,
+          value: withheld.value,
+          target: withheld.target,
+          reason: withheld.reason,
+        });
+        totals.relationsWithheldCount++;
+      }
+    );
+    databaseFields.set(item.path, columns);
     columnTypes.push(
       describeColumns(
         item,
