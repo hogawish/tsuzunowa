@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { findNodePosById } from '@colanode/client/lib/editor';
 import type { LocalNode } from '@colanode/client/types';
 import { BlockIndentExtension } from '@colanode/ui/editor/extensions/block-indent';
+import { DatabaseNode } from '@colanode/ui/editor/extensions/database';
 import { IdExtension } from '@colanode/ui/editor/extensions/id';
 import { LinkMark } from '@colanode/ui/editor/extensions/link';
 import { PageNode } from '@colanode/ui/editor/extensions/page';
@@ -34,6 +35,9 @@ const pages: Record<string, { name: string; parentId: string }> = {
   bpg: { name: 'Budget', parentId: 'docpg' },
   farpg: { name: 'Elsewhere', parentId: 'thirdpg' },
 };
+const databases: Record<string, { name: string; parentId: string }> = {
+  adb: { name: 'Shots', parentId: 'docpg' },
+};
 const editors: Editor[] = [];
 const create = (
   content: JSONContent[],
@@ -52,13 +56,19 @@ const create = (
         workspaceId: 'examplewc',
         documentId,
         getNode: (id) =>
-          pages[id] &&
-          ({ id, type: 'page', ...pages[id] } as unknown as LocalNode),
+          (pages[id]
+            ? { id, type: 'page', ...pages[id] }
+            : databases[id] && {
+                id,
+                type: 'database',
+                ...databases[id],
+              }) as unknown as LocalNode,
       }),
       TiptapDocument,
       TiptapText,
       ParagraphNode.extend({ addNodeView: null }),
       PageNode.extend({ addNodeView: null }),
+      DatabaseNode.extend({ addNodeView: null }),
       LinkMark,
     ],
     content: { type: 'doc', content },
@@ -448,4 +458,221 @@ it('routes clipboard events from a focused block menu item only to its own edito
   expect(fireClipboard(item, 'cut', data).defaultPrevented).toBe(true);
   expect(outline(second)).toEqual(['B']);
   expect(outline(first)).toEqual(['A', 'apg']);
+});
+
+const database = (id: string, attrs = {}): JSONContent => ({
+  type: 'database',
+  attrs: { id, inline: true, ...attrs },
+});
+const shown = (editor: Editor) =>
+  (editor.getJSON().content ?? [])
+    .filter(({ type }) => type === 'database')
+    .map(({ attrs: { indent: _, ...attrs } = {} }) => attrs);
+const view = (sourceViewId: string | null = null) => ({
+  id: expect.stringMatching(/bl$/),
+  inline: true,
+  sourceDatabaseId: 'adb',
+  sourceViewId,
+});
+const original = {
+  id: 'adb',
+  inline: true,
+  sourceDatabaseId: null,
+  sourceViewId: null,
+};
+const answerMove = (result: object) =>
+  mocks.execute.mockImplementation(async (input) => ({
+    success: true,
+    output: {
+      action: input.action,
+      result:
+        input.action === 'preview'
+          ? result
+          : { status: 'applied', details: {} },
+    },
+  }));
+
+it.each(['editor', 'handle'])(
+  'pastes a copied database as a linked view of it, from the %s',
+  async (where) => {
+    const editor = create([p('one', 'Before'), database('adb')]);
+    const target = where === 'editor' ? editor.view.dom : document.body;
+    const clipboard = new TestClipboard();
+    select(editor, 'adb');
+    fireClipboard(target, 'copy', clipboard);
+    fireClipboard(target, 'paste', clipboard);
+    fireClipboard(target, 'paste', clipboard);
+    await idle();
+    expect(shown(editor)).toEqual([original, view(), view()]);
+    expect(new Set(shown(editor).map((attrs) => attrs!.id)).size).toBe(3);
+    expect(mocks.execute).not.toHaveBeenCalled();
+    expect(mocks.toast.loading).not.toHaveBeenCalled();
+  }
+);
+
+it('pastes a copied database in another page, and its name in other apps', async () => {
+  const editor = create([database('adb')]);
+  const target = create([p('x', '')], { documentId: 'otherpg' });
+  const clipboard = new TestClipboard();
+  select(editor, 'adb');
+  fireClipboard(editor.view.dom, 'copy', clipboard);
+  fireClipboard(target.view.dom, 'paste', clipboard);
+  await idle();
+  expect(shown(target)).toEqual([view()]);
+  expect(clipboard.getData('text/plain')).toBe(
+    `Shots ${window.location.origin}/examplewc/adb`
+  );
+});
+
+it('keeps what a linked view shows when it is copied or cut', async () => {
+  const linked = { sourceDatabaseId: 'adb', sourceViewId: 'boarddv' };
+  const editor = create([database('viewbl', linked), p('one', 'Text')]);
+  const clipboard = new TestClipboard();
+  select(editor, 'viewbl');
+  fireClipboard(editor.view.dom, 'copy', clipboard);
+  fireClipboard(editor.view.dom, 'paste', clipboard);
+  expect(shown(editor)).toEqual([
+    { id: 'viewbl', inline: true, ...linked },
+    view('boarddv'),
+  ]);
+  expect(shown(editor)[1]!.id).not.toBe('viewbl');
+
+  const target = create([p('x', '')], { documentId: 'otherpg' });
+  select(editor, 'viewbl');
+  fireClipboard(editor.view.dom, 'cut', clipboard);
+  fireClipboard(target.view.dom, 'paste', clipboard);
+  await idle();
+  expect(shown(editor)).toHaveLength(1);
+  expect(shown(target)).toEqual([{ id: 'viewbl', inline: true, ...linked }]);
+  expect(mocks.execute).not.toHaveBeenCalled();
+});
+
+it('puts a cut database back in its page, then adds linked views', async () => {
+  const editor = create([database('adb'), p('one', 'Text')]);
+  const clipboard = new TestClipboard();
+  select(editor, 'adb');
+  fireClipboard(editor.view.dom, 'cut', clipboard);
+  expect(shown(editor)).toEqual([]);
+  fireClipboard(editor.view.dom, 'paste', clipboard);
+  await idle();
+  expect(shown(editor)).toEqual([original]);
+  fireClipboard(editor.view.dom, 'paste', clipboard);
+  await idle();
+  expect(shown(editor)).toHaveLength(2);
+  expect(shown(editor)).toContainEqual(view());
+  expect(mocks.execute).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['moves', { status: 'ready', approval: 'yes', details: {} }, original],
+  ['links to', { status: 'blocked', details: {} }, view()],
+])(
+  '%s a database that was cut from another page',
+  async (_, result, expected) => {
+    answerMove(result);
+    const editor = create([database('adb'), p('one', 'Text')]);
+    const target = create([p('x', '')], { documentId: 'otherpg' });
+    const clipboard = new TestClipboard();
+    select(editor, 'adb');
+    fireClipboard(editor.view.dom, 'cut', clipboard);
+    fireClipboard(target.view.dom, 'paste', clipboard);
+    await idle();
+    expect(calls('node.move')[0]).toMatchObject({
+      candidate: {
+        nodeId: 'adb',
+        originalParentId: 'docpg',
+        parentId: 'otherpg',
+      },
+    });
+    expect(shown(target)).toEqual([expected]);
+    expect(mocks.toast.warning).toHaveBeenCalledTimes(
+      expected === original ? 0 : 1
+    );
+  }
+);
+
+it.each(['another page', 'its own page'])(
+  'does not take a database that has not loaded out of its place, pasted in %s',
+  async (where) => {
+    const loaded = databases.adb!;
+    delete databases.adb;
+    try {
+      const editor = create([database('adb'), p('one', 'Text')]);
+      const target =
+        where === 'its own page'
+          ? editor
+          : create([p('x', '')], { documentId: 'otherpg' });
+      const clipboard = new TestClipboard();
+      select(editor, 'adb');
+      fireClipboard(editor.view.dom, 'cut', clipboard);
+      fireClipboard(target.view.dom, 'paste', clipboard);
+      await idle();
+      expect(mocks.execute).not.toHaveBeenCalled();
+      expect(shown(target)).toEqual([target === editor ? original : view()]);
+      expect(mocks.toast.warning).toHaveBeenCalledTimes(
+        target === editor ? 0 : 1
+      );
+    } finally {
+      databases.adb = loaded;
+    }
+  }
+);
+
+it('shows a linked view until the database has moved', async () => {
+  let confirm = () => {};
+  mocks.execute.mockImplementation(async (input) => {
+    if (input.action === 'apply')
+      await new Promise<void>((resolve) => (confirm = resolve));
+    return {
+      success: true,
+      output: {
+        action: input.action,
+        result:
+          input.action === 'preview'
+            ? { status: 'ready', approval: 'yes', details: {} }
+            : { status: 'applied', details: {} },
+      },
+    };
+  });
+  const editor = create([database('adb'), p('one', 'Text')]);
+  const target = create([p('x', '')], { documentId: 'otherpg' });
+  const clipboard = new TestClipboard();
+  select(editor, 'adb');
+  fireClipboard(editor.view.dom, 'cut', clipboard);
+  fireClipboard(target.view.dom, 'paste', clipboard);
+  await waitFor(() => expect(calls('node.move')).toHaveLength(2));
+  expect(shown(target)).toEqual([view()]);
+  confirm();
+  await idle();
+  expect(shown(target)).toEqual([original]);
+});
+
+it('pastes a reference to a database that lives elsewhere as a linked view', async () => {
+  const editor = create([database('adb'), p('one', 'Text')], {
+    documentId: 'thirdpg',
+  });
+  const target = create([p('x', '')], { documentId: 'otherpg' });
+  const clipboard = new TestClipboard();
+  select(editor, 'adb');
+  fireClipboard(editor.view.dom, 'cut', clipboard);
+  fireClipboard(target.view.dom, 'paste', clipboard);
+  await idle();
+  expect(shown(target)).toEqual([view()]);
+  expect(mocks.execute).not.toHaveBeenCalled();
+  // Where it was cut, the block returns as it was.
+  fireClipboard(editor.view.dom, 'paste', clipboard);
+  await idle();
+  expect(shown(editor)).toEqual([original]);
+});
+
+it('pastes a link to a database copied by another account', async () => {
+  const editor = create([database('adb')], { userId: 'someone' });
+  const target = create([p('x', '')], { documentId: 'otherpg' });
+  const clipboard = new TestClipboard();
+  select(editor, 'adb');
+  fireClipboard(editor.view.dom, 'copy', clipboard);
+  fireClipboard(target.view.dom, 'paste', clipboard);
+  await idle();
+  expect(shown(target)).toEqual([]);
+  expect(target.getText()).toContain('Shots');
 });
