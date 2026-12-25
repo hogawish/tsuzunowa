@@ -478,6 +478,9 @@ export const createNodeFromMutation = async (
 
   if (attributes.type !== 'space' && attributes.type !== 'chat') {
     parentId = attributes.parentId;
+  } else if (readAttribute(attributes, 'parentId') !== null) {
+    // These are roots. One that names a parent would be listed under it.
+    return MutationStatus.FORBIDDEN;
   }
 
   const tree = parentId ? await fetchNodeTree(parentId) : [];

@@ -342,3 +342,32 @@ describe('a publication', () => {
     ).toBe(MutationStatus.FORBIDDEN);
   });
 });
+
+it('creates a space or a chat only as a root', async () => {
+  const { create, members, spaceId } = await setup();
+  const space = {
+    type: 'space',
+    name: 'Space',
+    visibility: 'private',
+    collaborators: { [members.editor.id]: 'admin' },
+  };
+  const chat = {
+    type: 'chat',
+    collaborators: {
+      [members.editor.id]: 'editor',
+      [members.admin.id]: 'editor',
+    },
+  };
+
+  for (const [idType, attributes] of [
+    [IdType.Space, space],
+    [IdType.Chat, chat],
+  ] as const) {
+    expect(
+      await create('editor', idType, { ...attributes, parentId: spaceId })
+    ).toBe(MutationStatus.FORBIDDEN);
+    expect(
+      await create('editor', idType, { ...attributes, parentId: null })
+    ).toBe(MutationStatus.CREATED);
+  }
+});
