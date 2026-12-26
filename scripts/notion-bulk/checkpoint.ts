@@ -204,6 +204,9 @@ async function runCheckpoint<T>(
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
         location TEXT, hash TEXT
       );
+      CREATE TABLE IF NOT EXISTS icons (
+        node_id TEXT PRIMARY KEY, path TEXT NOT NULL, avatar TEXT
+      );
       CREATE INDEX IF NOT EXISTS node_files ON files(owner);
       CREATE INDEX IF NOT EXISTS pending_files ON files(hash) WHERE hash IS NULL;
       CREATE TABLE IF NOT EXISTS zip_source_entries (
@@ -307,6 +310,7 @@ export function clearPlan(db: DatabaseSync) {
     db.exec('DELETE FROM destination_links');
     db.exec('DELETE FROM body_updates');
     db.exec('DELETE FROM files');
+    db.exec('DELETE FROM icons');
     db.exec('DELETE FROM nodes');
     db.exec('DELETE FROM zip_source_entries');
     db.exec(

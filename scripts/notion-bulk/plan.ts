@@ -1,4 +1,5 @@
-import type { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
 
 import { JSDOM } from 'jsdom';
 
@@ -68,19 +69,27 @@ import {
 import {
   cleanName,
   dir,
+  findLinkedBlocks,
+  iconMimeType,
+  linkedBlockId,
   localPath,
+  missingIconsWarning,
   notionId,
   notionNestingError,
   parseNotionCsv,
   parseNotionDocument,
+  readBlockLinks,
   readNotionBlocks,
   readNotionChildPaths,
+  relationDifferences,
+  relationsWithheldWarning,
   restoreNotionChildParents,
   rowValuesTable,
   rowValuesWarning,
   scanNotionAttachments,
   stem,
   tableOfContentsWarning,
+  type NotionPageIcon,
   unresolvedNotionParentPage,
   unresolvedNotionParents,
 } from '../../packages/ui/src/lib/notion-import-html';
@@ -112,6 +121,7 @@ type Item = NotionImportRow & {
   kind: 'page' | 'database' | 'record';
   parent?: string;
   html?: string;
+  icon?: NotionPageIcon;
   collections?: Collection[];
   inline?: Map<number, string>;
   inlineViews?: Set<number>;
@@ -353,6 +363,8 @@ export type PlanSummary = {
   /** Export-folder uploads with no supported imported attachment reference. */
   unassignedExportAttachments?: number;
   attachmentBytes: number;
+  /** Icons that are not in the archive or that the app cannot show. */
+  missingIcons?: number;
   rewrittenLinks: number;
   largeDocuments: {
     path: string;
@@ -380,8 +392,11 @@ export type PlanSummary = {
    * the run is the only place it is kept, for whoever is running the import.
    */
   relationsWithheld: {
-    /** The database, and the row whose cell it is. */
-    database: string;
+    /**
+     * The database, and the row whose cell it is. A row whose database is
+     * not settled is a page, and has none.
+     */
+    database?: string;
     path: string;
     /** The column, the cell as written, and the row it names. */
     name: string;
@@ -602,6 +617,9 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
               : ' cells it cannot hold are kept as text beside it')
           : ''),
     })),
+    ...relationDifferences(
+      plan.relationsWithheld.filter(({ database }) => !database)
+    ),
     ...plan.oversizedFiles.map(({ path }) => ({
       code: 'oversized-attachment',
       source: { path },
@@ -714,6 +732,35 @@ export async function buildPlan(
   }
 }
 
+/** The app's emoji by their code points, read once from its own list. */
+const emojiSkins = (() => {
+  let skins: Map<string, string> | undefined;
+  return () => {
+    if (skins) return skins;
+    const db = new DatabaseSync(
+      fileURLToPath(
+        new URL('../../assets/emojis/emojis.min.db', import.meta.url)
+      ),
+      { readOnly: true }
+    );
+    try {
+      skins = new Map(
+        db
+          .prepare('SELECT skins FROM emojis')
+          .all()
+          .flatMap(
+            (row) =>
+              JSON.parse(String(row.skins)) as { id: string; unified: string }[]
+          )
+          .map(({ id, unified }) => [unified, id])
+      );
+    } finally {
+      db.close();
+    }
+    return skins;
+  };
+})();
+
 async function planWithDocument(
   db: DatabaseSync,
   document: Document,
@@ -797,6 +844,7 @@ async function planWithDocument(
   };
   const childPaths = new Map<string, string[]>();
   const explicitAttachments = new Set<string>(sourceUnion?.attachments);
+  const blockLinks: { path: string; href: string }[] = [];
   const oversizedPaths = new Set<string>();
 
   const nestingFailures = new Map<
@@ -823,6 +871,7 @@ async function planWithDocument(
     )
       continue;
     const text = await documentText(entry);
+    for (const href of readBlockLinks(text)) blockLinks.push({ path, href });
     try {
       for (const target of scanNotionAttachments(document, path, text))
         if (sameArchiveSource(archive, path, target))
@@ -830,6 +879,7 @@ async function planWithDocument(
       const {
         title,
         titleLink,
+        icon,
         fragment,
         row,
         properties,
@@ -854,6 +904,7 @@ async function planWithDocument(
         html: path,
         row,
         ...(titleLink && { titleLink }),
+        ...(icon && { icon }),
         ...(properties.size && { properties }),
         ...(ambiguousPropertyTypes.size && { ambiguousPropertyTypes }),
         collections: readCollections(fragment, path),
@@ -1962,6 +2013,53 @@ async function planWithDocument(
     children.push(item);
     rowChildren.set(parent, children);
   }
+  const resolvePage = (base: string, href: string) =>
+    (sameArchiveSource(archive, base, localPath(base, href) ?? '')
+      ? byPath.get(localPath(base, href) ?? '')
+      : undefined) ??
+    (sourceUnion ? parentNodes : notionPages).get(
+      referenceId(base, href) ?? ''
+    );
+  // A page can be saved before the one its link leads into, so the blocks
+  // that links point at get their IDs first. Only those few pages are read
+  // twice; a block the reader does not keep is not in the list.
+  const linkedBlocks = new Map<string, { item: Item; id: string }>();
+  const linkTargets = new Map<Item, Set<string>>();
+  for (const { path, href } of blockLinks) {
+    if (explicitAttachments.has(path)) continue;
+    const item = href.startsWith('#')
+      ? byPath.get(path)
+      : resolvePage(path, href);
+    if (!item?.html || item.kind === 'database') continue;
+    const wanted = linkTargets.get(item) ?? new Set<string>();
+    wanted.add(linkedBlockId(href)!);
+    linkTargets.set(item, wanted);
+  }
+  for (const [item, wanted] of linkTargets) {
+    if (nestingFailures.has(item.html!)) continue;
+    const { fragment } = parseNotionDocument(
+      document,
+      item.html!,
+      await documentText(archive.get(item.html!)!)
+    );
+    try {
+      const { blocks } = readNotionBlocks({
+        document,
+        byPath,
+        hasFile: (path) =>
+          sameArchiveSource(archive, item.html!, path) && archive.has(path),
+        warnings: new Set(),
+        resolvePage,
+        linkedBlocks: wanted,
+      });
+      for (const id of findLinkedBlocks(
+        blocks(fragment.childNodes, item.html!)
+      ))
+        linkedBlocks.set(id, { item, id: generateId(IdType.Block) });
+    } catch (error) {
+      recordNestingFailure(error, item.html!);
+    }
+  }
   const visited = new Set<string>();
   const visiting = new Set<string>();
   const insert = db.prepare(
@@ -1971,6 +2069,31 @@ async function planWithDocument(
     'INSERT INTO files(id, owner, path, size) VALUES (?, ?, ?, ?)'
   );
 
+  const insertIcon = db.prepare(
+    'INSERT INTO icons(node_id, path) VALUES (?, ?)'
+  );
+  // An emoji becomes the app's own. An image gets its ID from the server
+  // when it is uploaded, so the node only notes which file it is.
+  const avatarOf = (item: Item) => {
+    if (!item.icon) return {};
+    if ('emoji' in item.icon) {
+      const avatar = emojiSkins().get(item.icon.emoji);
+      if (avatar) return { avatar };
+    } else {
+      const file = archive.get(item.icon.image);
+      if (
+        file &&
+        sameArchiveSource(archive, item.html!, item.icon.image) &&
+        iconMimeType(item.icon.image, file.size)
+      ) {
+        insertIcon.run(item.id, item.icon.image);
+        return {};
+      }
+    }
+    totals.missingIcons = (totals.missingIcons ?? 0) + 1;
+    warnings.add(missingIconsWarning);
+    return {};
+  };
   const insertBody = db.prepare(
     'INSERT INTO body_updates(node_id, position, payload) VALUES (?, ?, ?)'
   );
@@ -2047,6 +2170,7 @@ async function planWithDocument(
           type: 'database',
           parentId,
           name: item.name,
+          ...avatarOf(item),
           nameField: { name: item.columns?.[0] || 'Name' },
           fields: Object.fromEntries(
             columns.map(({ field }) => [field.id, field])
@@ -2114,23 +2238,18 @@ async function planWithDocument(
       }
     } else {
       const columns = parent ? (databaseFields.get(parent.path) ?? []) : [];
+      const avatar = avatarOf(item);
       const attrs: NodeAttributes =
         item.kind === 'record'
           ? {
               type: 'record',
               name: item.name,
+              ...avatar,
               parentId,
               databaseId: parentId,
               fields: buildNotionRecordFields(columns, item),
             }
-          : { type: 'page', name: item.name, parentId };
-      const resolvePage = (base: string, href: string) =>
-        (sameArchiveSource(archive, base, localPath(base, href) ?? '')
-          ? byPath.get(localPath(base, href) ?? '')
-          : undefined) ??
-        (sourceUnion ? parentNodes : notionPages).get(
-          referenceId(base, href) ?? ''
-        );
+          : { type: 'page', name: item.name, ...avatar, parentId };
       // A row without a page of its own comes from the file of its database.
       const source =
         item.kind === 'record' && parent && !item.html
@@ -2144,6 +2263,7 @@ async function planWithDocument(
           archive.has(path),
         warnings,
         resolvePage,
+        linkedBlocks,
       });
       let content: ReturnType<typeof reader.blocks> = [];
       // A field holds the names of a row's files and not the files.
@@ -2191,7 +2311,18 @@ async function planWithDocument(
             // The text is read first, so a page it places stays there.
             const values =
               item.kind === 'page' && item.row
-                ? rowValuesTable(document, propertyTable, item.properties)
+                ? rowValuesTable(document, propertyTable, {
+                    properties: item.properties,
+                    hasPage: (href) => !!resolvePage(item.html!, href),
+                    onRelationWithheld: (withheld) => {
+                      totals.relationsWithheld.push({
+                        path: item.path,
+                        ...withheld,
+                      });
+                      totals.relationsWithheldCount++;
+                      warnings.add(relationsWithheldWarning);
+                    },
+                  })
                 : null;
             if (values) {
               // An empty file cannot be uploaded. Its name is still a value.
@@ -2437,15 +2568,26 @@ async function planWithDocument(
               : { id, inline: block.attrs?.inline };
             totals.rewrittenLinks++;
           } else if (block.type !== 'text' && block.type !== 'hardBreak') {
-            block.attrs = { ...block.attrs, id: generateId(IdType.Block) };
+            const { importBlockId, ...attrs } = block.attrs ?? {};
+            const linked = linkedBlocks.get(importBlockId);
+            block.attrs = {
+              ...attrs,
+              id: linked?.item === item ? linked.id : generateId(IdType.Block),
+            };
           }
           for (const mark of block.marks ?? []) {
             const href = String(mark.attrs?.href ?? '');
             if (mark.type !== 'link' || !href.startsWith('import:')) continue;
-            const id = byPath.get(href.slice(7))?.id;
+            const page = byPath.get(href.slice(7));
+            const id = page?.id;
             if (!id) throw new Error('Missing target: ' + href);
+            const linked = linkedBlocks.get(mark.attrs?.importBlockId);
             mark.attrs = {
-              href: plannedHref(id),
+              // A block that was not imported leaves a link to its page.
+              href: plannedHref(
+                id,
+                linked?.item === page ? linked.id : undefined
+              ),
               [DESTINATION_LINK_ATTRIBUTE]: id,
             };
             totals.rewrittenLinks++;
@@ -2551,7 +2693,7 @@ async function planWithDocument(
     for (const item of items.values()) await visit(item);
     const assignedFiles = new Set(
       db
-        .prepare('SELECT DISTINCT path FROM files')
+        .prepare('SELECT path FROM files UNION SELECT path FROM icons')
         .all()
         .map((row) => String(row.path))
     );

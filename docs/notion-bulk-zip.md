@@ -787,7 +787,10 @@ it names. Those names are listed in `relationsWithheld` in the plan
 report, which stays with the run, and counted in
 `relationsWithheldCount`. Where no
 target of a column can be found at all, nothing says which database it points
-at; the column is still a relation and stands empty.
+at; the column is still a relation and stands empty. A row that becomes an
+ordinary page, because its database is not settled, follows the same rule in
+the table of values at its top: rows the import holds are links, and the
+others are only in `relationsWithheld`, there without a `database`.
 
 A time of day is read on the clock the run's `timeZone` names. Notion writes a
 time with no zone after it, so without that setting the machine running the
