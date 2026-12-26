@@ -48,26 +48,32 @@ const reachable = async (claim: typeof claimStorage): Promise<string[]> => {
 };
 
 /**
- * Whether the disk that receives uploads is running out: less than a tenth is
- * free, or less than twice the largest file.
+ * The disk that receives uploads, and what should stay free on it: a tenth, or
+ * twice the largest file. Null when there is no such disk.
  */
-export const isDiskLow = async (): Promise<boolean> => {
+export const readDiskRoom = async () => {
   const { provider } = config.storage;
-  if (provider.type !== 'file') return false;
+  if (provider.type !== 'file') return null;
   try {
     const disk = await statfs(provider.directory);
     const { rows } = await sql<{ size: string | null }>`
       SELECT max(size) AS size FROM uploads
     `.execute(database);
-    const floor = Math.max(
-      (disk.blocks * disk.bsize) / 10,
-      Number(rows[0]?.size ?? 0) * 2
-    );
-    return disk.bavail * disk.bsize < floor;
+    const totalBytes = disk.blocks * disk.bsize;
+    return {
+      totalBytes,
+      freeBytes: disk.bavail * disk.bsize,
+      floorBytes: Math.max(totalBytes / 10, Number(rows[0]?.size ?? 0) * 2),
+    };
   } catch {
     // The directory is created by the first upload.
-    return false;
+    return null;
   }
+};
+
+export const isDiskLow = async (): Promise<boolean> => {
+  const room = await readDiskRoom();
+  return !!room && room.freeBytes < room.floorBytes;
 };
 
 /** One round of work: apply the rules, move files, delete what is due. */

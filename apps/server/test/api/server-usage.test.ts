@@ -71,6 +71,7 @@ const sample = (workspaceId: string, spaceId: string, fileBytes: number) => ({
   documentBytes: '20',
   files: '2',
   fileBytes: String(fileBytes),
+  movedFileBytes: '0',
   historyBytes: '30',
 });
 

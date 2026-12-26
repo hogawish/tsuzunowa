@@ -51,7 +51,7 @@ const reachText = ({ usedPercent, reach }: UsageLimit) => {
     : `Full between ${day(reach.earliest)} and ${day(reach.latest)} at the recorded growth.`;
 };
 
-const Limit = ({ limit }: { limit: UsageLimit }) => {
+const Limit = ({ limit, split }: { limit: UsageLimit; split: boolean }) => {
   const over = limit.level !== 'ok';
   return (
     <div
@@ -85,20 +85,39 @@ const Limit = ({ limit }: { limit: UsageLimit }) => {
       <p className="text-muted-foreground">
         {reachText(limit)}
         {limit.id === 'disk' &&
-          ' This counts attachments and the database together. If the database is on another disk, it takes longer.'}
+          ` This counts ${split ? 'the attachments that stay on this server' : 'attachments'} and the database together. If the database is on another disk, it takes longer.`}
       </p>
     </div>
   );
 };
 
 const Now = ({ overview }: { overview: UsageOverview }) => {
-  const { current, database } = overview;
+  const { current, database, attachments } = overview;
   const tiles: [string, string, string?][] = [
-    [
-      'Attachments',
-      current ? size(current.fileBytes) : 'Not recorded',
-      current ? `${current.files.toLocaleString()} files` : undefined,
-    ],
+    ...((attachments
+      ? [
+          [
+            'Attachments on this server',
+            size(attachments.serverBytes),
+            `${attachments.serverFiles.toLocaleString()} files, measured now${
+              attachments.keptCopyBytes > 0
+                ? `. Copies of moved files that are still here take up ${size(attachments.keptCopyBytes)} more`
+                : ''
+            }`,
+          ],
+          [
+            'Attachments in external storage',
+            size(attachments.movedBytes),
+            `${attachments.movedFiles.toLocaleString()} files, measured now`,
+          ],
+        ]
+      : [
+          [
+            'Attachments',
+            current ? size(current.fileBytes) : 'Not recorded',
+            current ? `${current.files.toLocaleString()} files` : undefined,
+          ],
+        ]) as [string, string, string?][]),
     [
       'Text and fields',
       current
@@ -116,7 +135,9 @@ const Now = ({ overview }: { overview: UsageOverview }) => {
     ],
   ];
   return (
-    <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+    <dl
+      className={`grid gap-3 sm:grid-cols-2 ${attachments ? 'lg:grid-cols-3' : 'lg:grid-cols-4'}`}
+    >
       {tiles.map(([label, value, detail]) => (
         <div key={label} className="rounded-md border p-3">
           <dt className="text-sm text-muted-foreground">{label}</dt>
@@ -145,7 +166,12 @@ export const fillBuckets = (series: UsageSeries) => {
     const moved = traffic.get(key);
     attachments.push({
       at: key,
-      values: sample ? [sample.fileBytes] : null,
+      values: sample
+        ? [
+            Math.max(0, sample.fileBytes - sample.movedFileBytes),
+            sample.movedFileBytes,
+          ]
+        : null,
     });
     content.push({
       at: key,
@@ -191,6 +217,7 @@ const Trends = ({ accountId }: { accountId: string }) => {
   const series = query.data;
   const charts = series && fillBuckets(series);
   const hourly = series?.minutes === 60;
+  const moved = series?.capacity.some((row) => row.movedFileBytes > 0);
   const children = series?.children.toSorted((a, b) => {
     const stored = (child: typeof a) =>
       child.capacity
@@ -254,8 +281,19 @@ const Trends = ({ accountId }: { accountId: string }) => {
         >
           <UsageChart
             title="Attachments"
-            series={['Attachments']}
-            buckets={charts.attachments}
+            series={
+              moved
+                ? ['On this server', 'In external storage']
+                : ['Attachments']
+            }
+            buckets={
+              moved
+                ? charts.attachments
+                : charts.attachments.map(({ at, values }) => ({
+                    at,
+                    values: values && values.slice(0, 1),
+                  }))
+            }
             format={size}
             hourly={hourly}
           />
@@ -404,7 +442,11 @@ export const ServerUsage = ({ accountId }: { accountId: string }) => {
           {overview.limits.length > 0 && (
             <div className="space-y-3">
               {overview.limits.map((limit) => (
-                <Limit key={limit.id} limit={limit} />
+                <Limit
+                  key={limit.id}
+                  limit={limit}
+                  split={!!overview.attachments}
+                />
               ))}
             </div>
           )}

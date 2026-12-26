@@ -59,7 +59,7 @@ vi.mock('node:fs/promises', async (original) => {
   };
 });
 
-import { generateId, IdType } from '@colanode/core';
+import { generateId, IdType, type StorageRule } from '@colanode/core';
 import { database, migrate } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
 import { deleteNodeFromMutation } from '@colanode/server/lib/nodes';
@@ -81,7 +81,6 @@ import {
   decideStorage,
   readStorageSettings,
   saveStorageSettings,
-  type StorageRule,
 } from '@colanode/server/lib/storage/external/settings';
 import { S3Storage } from '@colanode/server/lib/storage/s3';
 import { readStoredFile } from '@colanode/server/lib/storage/stored-files';

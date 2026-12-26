@@ -1,30 +1,15 @@
 import { sql } from 'kysely';
-import { z } from 'zod/v4';
 
+import {
+  type StorageFileKind,
+  type StorageRule,
+  storageRulesSchema,
+} from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { SelectUpload } from '@colanode/server/data/schema';
 import { PRIMARY_STORAGE_ID } from '@colanode/server/lib/config/storage';
 
-export const fileKinds = ['image', 'video', 'audio', 'pdf', 'other'] as const;
-type FileKind = (typeof fileKinds)[number];
-
-/** Which files go where. The storage is always named, never worked out. */
-export const storageRuleSchema = z.strictObject({
-  workspaces: z.union([
-    z.literal('all'),
-    z.strictObject({ only: z.array(z.string()).min(1) }),
-    z.strictObject({ except: z.array(z.string()) }),
-  ]),
-  kinds: z.array(z.enum(fileKinds)).min(1).nullable(),
-  minBytes: z.number().int().nonnegative(),
-  /** An external storage, or `primary` to keep the file on the server. */
-  storageId: z.string().min(1),
-});
-export type StorageRule = z.infer<typeof storageRuleSchema>;
-
-const rulesSchema = z.array(storageRuleSchema);
-
-const kindOf = (mimeType: string): FileKind => {
+const kindOf = (mimeType: string): StorageFileKind => {
   const type = mimeType.toLowerCase();
   if (type.startsWith('application/pdf')) return 'pdf';
   const [family] = type.split('/');
@@ -34,15 +19,15 @@ const kindOf = (mimeType: string): FileKind => {
 };
 
 /**
- * The storage a finished upload belongs in: that of the first rule that fits,
- * or the server. A personal workspace has to be named by the rule.
+ * The place of the first rule that fits the file, or -1. A personal workspace
+ * has to be named by the rule.
  */
-export const decideStorage = (
+export const findRule = (
   rules: StorageRule[],
   file: Pick<SelectUpload, 'workspace_id' | 'mime_type' | 'size'>,
   personal: boolean
-): string => {
-  const rule = rules.find(({ workspaces, kinds, minBytes }) => {
+): number =>
+  rules.findIndex(({ workspaces, kinds, minBytes }) => {
     const named =
       typeof workspaces === 'object' &&
       'only' in workspaces &&
@@ -59,8 +44,10 @@ export const decideStorage = (
       (kinds === null || kinds.includes(kindOf(file.mime_type)))
     );
   });
-  return rule?.storageId ?? PRIMARY_STORAGE_ID;
-};
+
+/** The storage a finished upload belongs in. Without a rule, the server. */
+export const decideStorage = (...file: Parameters<typeof findRule>): string =>
+  file[0][findRule(...file)]?.storageId ?? PRIMARY_STORAGE_ID;
 
 export const readStorageSettings = async () => {
   const row = await database
@@ -70,7 +57,7 @@ export const readStorageSettings = async () => {
   return {
     enabled: row.enabled,
     enabledAt: row.enabled_at,
-    rules: rulesSchema.parse(row.rules),
+    rules: storageRulesSchema.parse(row.rules),
     version: row.version,
   };
 };
@@ -84,7 +71,7 @@ export const saveStorageSettings = async (
   input: { enabled: boolean; rules: StorageRule[]; version: number },
   accountId: string | null
 ): Promise<boolean> => {
-  const rules = rulesSchema.parse(input.rules);
+  const rules = storageRulesSchema.parse(input.rules);
   const saved = await database
     .updateTable('storage_settings')
     .set({

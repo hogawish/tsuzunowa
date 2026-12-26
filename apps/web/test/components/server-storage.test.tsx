@@ -1,0 +1,266 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+
+import type {
+  ServerStorage as Storage,
+  ServerStorageOverview,
+  StorageRule,
+} from '@colanode/core';
+import { ServerStorage } from '@colanode/ui/components/accounts/storage/server-storage';
+
+const mb = 1024 ** 2;
+const rule: StorageRule = {
+  workspaces: 'all',
+  kinds: null,
+  minBytes: 100 * mb,
+  storageId: 'archive',
+};
+const archive: Storage = {
+  id: 'archive',
+  type: 's3',
+  movable: true,
+  registered: true,
+  stopReason: null,
+  connection: 'ok',
+  onUploadDisk: false,
+  lastMovedAt: null,
+  stored: { files: 0, bytes: 0 },
+  waiting: { files: 0, bytes: 0 },
+  problems: [],
+};
+const base: ServerStorageOverview = {
+  enabled: false,
+  rules: [rule],
+  version: 3,
+  updatedAt: null,
+  updatedBy: null,
+  storages: [archive],
+  disk: {
+    totalBytes: 1000 * mb,
+    freeBytes: 500 * mb,
+    floorBytes: 100 * mb,
+    uploadsWait: false,
+    freeable: { files: 0, bytes: 0 },
+  },
+  workspaces: [
+    { id: 'w1', name: 'Films', personal: false },
+    { id: 'w2', name: 'Notes', personal: true },
+  ],
+};
+
+const executeQuery = vi.fn();
+const executeMutation = vi.fn();
+let overview: ServerStorageOverview;
+const show = (changes: Partial<ServerStorageOverview> = {}) => {
+  overview = { ...base, ...changes };
+  executeQuery.mockImplementation(
+    async (input: { type: string; rules: StorageRule[] }) =>
+      input.type === 'server.storage'
+        ? overview
+        : {
+            rules: input.rules.map((_, index) => ({
+              files: index + 1,
+              bytes: mb,
+            })),
+            unmatched: { files: 9, bytes: mb },
+          }
+  );
+  executeMutation.mockResolvedValue({
+    success: true,
+    output: { success: true },
+  });
+  window.colanode = { executeQuery, executeMutation } as never;
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ServerStorage accountId="account" />
+    </QueryClientProvider>
+  );
+};
+const button = (name: string) => screen.findByRole('button', { name });
+beforeEach(() => vi.clearAllMocks());
+
+it('explains how to begin when nothing is configured', async () => {
+  show({ storages: [], rules: [] });
+  expect(
+    await screen.findByText(/No external storage is set up/)
+  ).toBeVisible();
+  expect(screen.queryByText('Rules')).toBeNull();
+});
+
+it('warns about keys for test servers before it is turned on', async () => {
+  show();
+  fireEvent.click(await button('Turn on external storage'));
+  const dialog = await screen.findByRole('alertdialog');
+  expect(dialog).toHaveTextContent(
+    'Never give a test server the key or the address of this storage'
+  );
+  expect(executeMutation).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Turn on' }));
+  await waitFor(() =>
+    expect(executeMutation).toHaveBeenCalledWith({
+      type: 'server.storage.change',
+      accountId: 'account',
+      operation: 'save',
+      enabled: true,
+      rules: [rule],
+      expectedVersion: 3,
+    })
+  );
+});
+
+it('registers a storage only after a confirmation', async () => {
+  show({
+    storages: [{ ...archive, registered: false, connection: null }],
+    rules: [],
+  });
+  expect(await button('Turn on external storage')).toBeDisabled();
+  expect(await button('Add rule')).toBeDisabled();
+  fireEvent.click(await button('Register archive'));
+  const dialog = await screen.findByRole('alertdialog');
+  expect(dialog).toHaveTextContent('Never give a test server the key');
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Register' }));
+  await waitFor(() =>
+    expect(executeMutation).toHaveBeenCalledWith({
+      type: 'server.storage.change',
+      accountId: 'account',
+      operation: 'register',
+      storageId: 'archive',
+    })
+  );
+});
+
+it('tells a wait that ends by itself from one that does not', async () => {
+  const disk = { ...base.disk!, freeBytes: 50 * mb, uploadsWait: true };
+  show({
+    enabled: true,
+    disk: { ...disk, freeable: { files: 2, bytes: 70 * mb } },
+  });
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    /waiting for room.*50 MB is free.*once 50 MB more is free.*frees up to 70 MB/
+  );
+
+  document.body.innerHTML = '';
+  show({ enabled: true, disk });
+  const stuck = await screen.findByRole('alert');
+  expect(stuck).toHaveTextContent('stopped until someone makes room');
+  expect(stuck).toHaveTextContent('Delete pages or attachments');
+  expect(stuck).toHaveTextContent('Give this server a larger disk');
+  expect(stuck).toHaveTextContent('A new rule does not help');
+
+  // Moving everything it can would not end the wait either.
+  document.body.innerHTML = '';
+  show({
+    enabled: true,
+    disk: { ...disk, freeable: { files: 2, bytes: 20 * mb } },
+  });
+  const short = await screen.findByRole('alert');
+  expect(short).toHaveTextContent('stopped until someone makes room');
+  expect(short).toHaveTextContent('free 20 MB by itself, which is not enough');
+});
+
+it('says why a storage is stopped, gone or stuck', async () => {
+  show({
+    storages: [
+      { ...archive, id: 'one', stopReason: 'NUMBER_IS_BEHIND' },
+      { ...archive, id: 'two', connection: 'marker_missing' },
+      { ...archive, id: 'three', connection: 'unreachable' },
+      { ...archive, id: 'four', type: null, movable: false },
+      { ...archive, id: 'five', type: 'file', onUploadDisk: true },
+      {
+        ...archive,
+        id: 'six',
+        problems: [
+          { code: 'ENOSPC', files: 2, final: false },
+          { code: 'SomethingNew', files: 1, final: true },
+        ],
+      },
+    ],
+  });
+  await screen.findByText('one', { selector: 'span' });
+  const card = (id: string) =>
+    screen.getByText(id, { selector: 'span' }).closest('li')!;
+  expect(card('one')).toHaveTextContent('restored from a backup');
+  expect(card('one')).toHaveTextContent('Stopped');
+  expect(card('two')).toHaveTextContent('may not be mounted');
+  expect(card('three')).toHaveTextContent('does not answer');
+  expect(card('four')).toHaveTextContent('has no configuration');
+  expect(card('five')).toHaveTextContent('Moving files there frees no room');
+  expect(card('six')).toHaveTextContent('2 files: the storage is full.');
+  expect(card('six')).toHaveTextContent('1 file: SomethingNew. They stay');
+});
+
+it('edits rules, shows how far they reach and saves them in order', async () => {
+  show();
+  expect(
+    await screen.findByText(/1 file, 1 MB would fit this rule/)
+  ).toBeVisible();
+  const save = await button('Save rules');
+  expect(save).toBeDisabled();
+  fireEvent.click(await button('Add rule'));
+  const second = within(await screen.findByLabelText('Rule 2'));
+  fireEvent.change(second.getByLabelText('Workspaces'), {
+    target: { value: 'only' },
+  });
+  expect(second.getByRole('alert')).toHaveTextContent('at least one workspace');
+  expect(save).toBeDisabled();
+  // Personal workspaces can only be named.
+  fireEvent.click(second.getByLabelText('Notes (personal)'));
+  fireEvent.change(second.getByLabelText('Kinds of files'), {
+    target: { value: 'some' },
+  });
+  fireEvent.click(second.getByLabelText('Videos'));
+  fireEvent.change(second.getByLabelText('Size in MB, at least'), {
+    target: { value: '1.5' },
+  });
+  fireEvent.change(second.getByLabelText('Goes to'), {
+    target: { value: 'primary' },
+  });
+  expect(await button('Turn on external storage')).toBeDisabled();
+  expect(
+    await screen.findByText(/2 files, 1 MB would fit this rule/)
+  ).toBeVisible();
+  fireEvent.click(await button('Move rule 2 up'));
+  fireEvent.click(save);
+  await waitFor(() =>
+    expect(executeMutation).toHaveBeenCalledWith({
+      type: 'server.storage.change',
+      operation: 'save',
+      accountId: 'account',
+      enabled: false,
+      rules: [
+        {
+          workspaces: { only: ['w2'] },
+          kinds: ['video'],
+          minBytes: 1.5 * mb,
+          storageId: 'primary',
+        },
+        rule,
+      ],
+      expectedVersion: 3,
+    })
+  );
+});
+
+it('does not save over a change made elsewhere', async () => {
+  show();
+  fireEvent.click(await button('Remove rule 1'));
+  expect(await button('Save rules')).toBeEnabled();
+  overview = { ...base, version: 4, rules: [rule, rule] };
+  fireEvent.click(await button('Refresh'));
+  expect(await screen.findByText(/changed elsewhere/)).toBeVisible();
+  expect(await button('Save rules')).toBeDisabled();
+  fireEvent.click(await button('Discard changes'));
+  expect(await screen.findByLabelText('Rule 2')).toBeVisible();
+
+  // Without changes of its own, the list just follows.
+  overview = { ...base, version: 5, rules: [] };
+  fireEvent.click(await button('Refresh'));
+  expect(await screen.findByText(/There are no rules/)).toBeVisible();
+});

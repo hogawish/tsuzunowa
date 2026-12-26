@@ -8,6 +8,8 @@ const retryAfterSeconds = 60;
 // the service that moves files away ever sets it.
 let low = false;
 
+export const doUploadsWait = () => low;
+
 export const setDiskLow = (value: boolean) => {
   low = value;
 };

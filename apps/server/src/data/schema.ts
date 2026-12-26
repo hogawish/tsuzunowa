@@ -492,6 +492,7 @@ interface UsageCapacityTable extends UsageScope {
   document_bytes: string;
   files: string;
   file_bytes: string;
+  moved_file_bytes: string;
   history_bytes: string;
 }
 

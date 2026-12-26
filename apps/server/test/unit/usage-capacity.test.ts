@@ -11,6 +11,7 @@ const zeros = {
   documentBytes: '0',
   files: '0',
   fileBytes: '0',
+  movedFileBytes: '0',
   historyBytes: '0',
 };
 
@@ -106,6 +107,7 @@ it('rolls up payloads by current Space, Workspace, and server without fanout', a
       documentBytes: String(documentBytes + emptyBytes),
       files: '2',
       fileBytes: '9007199254741000',
+      movedFileBytes: '0',
       historyBytes: String(spaceAHistory + lostHistory),
     };
     const singleSpaceTotals = {
@@ -135,6 +137,7 @@ it('rolls up payloads by current Space, Workspace, and server without fanout', a
           documentBytes: String(documentBytes),
           files: '1',
           fileBytes: '9007199254740993',
+          movedFileBytes: '0',
           historyBytes: String(spaceAHistory),
         },
         { workspaceId: 'w1', spaceId: 'b', ...singleSpaceTotals },

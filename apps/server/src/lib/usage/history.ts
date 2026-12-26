@@ -30,18 +30,21 @@ export async function saveCapacity(db: Tx, rows: CapacityRow[], at: Date) {
     await sql`
       INSERT INTO usage_capacity
         (minutes,bucket,workspace_id,space_id,sampled_at,nodes,records,node_bytes,
-         document_bytes,files,file_bytes,history_bytes)
+         document_bytes,files,file_bytes,history_bytes,moved_file_bytes)
       SELECT width,to_timestamp(floor(${at.getTime()}::numeric / (60000 * width))*width*60),
         "workspaceId","spaceId",${at.toISOString()}::timestamptz,nodes,records,"nodeBytes",
-        "documentBytes",files,"fileBytes","historyBytes"
+        "documentBytes",files,"fileBytes","historyBytes","movedFileBytes"
       FROM jsonb_to_recordset(${JSON.stringify(rows.slice(i, i + 1000))}::jsonb)
         AS t("workspaceId" text,"spaceId" text,nodes bigint,records bigint,"nodeBytes" bigint,
-             "documentBytes" bigint,files bigint,"fileBytes" bigint,"historyBytes" bigint)
+             "documentBytes" bigint,files bigint,"fileBytes" bigint,"historyBytes" bigint,
+             "movedFileBytes" bigint)
       CROSS JOIN (VALUES (60),(1440)) AS intervals(width)
       ON CONFLICT (minutes,bucket,workspace_id,space_id) DO UPDATE
-      SET (sampled_at,nodes,records,node_bytes,document_bytes,files,file_bytes,history_bytes)=
+      SET (sampled_at,nodes,records,node_bytes,document_bytes,files,file_bytes,history_bytes,
+           moved_file_bytes)=
           (EXCLUDED.sampled_at,EXCLUDED.nodes,EXCLUDED.records,EXCLUDED.node_bytes,
-           EXCLUDED.document_bytes,EXCLUDED.files,EXCLUDED.file_bytes,EXCLUDED.history_bytes)
+           EXCLUDED.document_bytes,EXCLUDED.files,EXCLUDED.file_bytes,EXCLUDED.history_bytes,
+           EXCLUDED.moved_file_bytes)
       WHERE usage_capacity.sampled_at < EXCLUDED.sampled_at
     `.execute(db);
   }
