@@ -2,9 +2,9 @@
 // the program in TSUZUNOWA_PROGRAM. That one keeps its data where a person
 // would have it, so only do this on a machine without libraries.
 /* global WebSocket */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 
@@ -15,6 +15,14 @@ const program = process.env.TSUZUNOWA_PROGRAM;
 export const startApp = async (folder, { args = '', port = 9333 } = {}) => {
   const debug = join(home, 'src-tauri/target/debug/tsuzunowa.exe');
   const more = `--remote-debugging-port=${port} ${args}`;
+  // The runners of GitHub work as an administrator, and WebView2 then takes
+  // such arguments from a policy of the machine only.
+  if (program && process.env.GITHUB_ACTIONS === 'true') {
+    const key =
+      'HKLM\\Software\\Policies\\Microsoft\\Edge\\WebView2\\AdditionalBrowserArguments';
+    const value = ['/v', basename(program), '/t', 'REG_SZ', '/d', more];
+    execFileSync('reg', ['add', key, ...value, '/f']);
+  }
   const child = spawn(program ?? debug, [], {
     env: {
       ...process.env,
@@ -32,7 +40,8 @@ export const startApp = async (folder, { args = '', port = 9333 } = {}) => {
 
   let address;
   for (let tries = 0; !address; tries++) {
-    if (tries > 100) throw new Error('The page did not appear.');
+    // The first start on a new machine takes longer.
+    if (tries > 600) throw new Error('The page did not appear.');
     await sleep(100);
     const pages = await fetch(`http://127.0.0.1:${port}/json`).then(
       (response) => response.json(),
