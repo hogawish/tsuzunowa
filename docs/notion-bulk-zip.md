@@ -564,7 +564,9 @@ to the same pages, and page bodies are not written again. Use the account that
 made the import: the server accepts contents only from the account that created
 the file. Verify again afterwards, with `--destination-in-use` when people have
 been working in the pages. An attachment deleted since the import is named in
-`attachmentsNotFound`, and the others are still sent.
+`attachmentsNotFound`, and the others are still sent. The run then stays
+`paused`, and **verify** waits for it, because the server gives the same answer
+for an attachment the account can no longer read.
 
 This differs from `maxFileBytes`, which is part of the plan: it replaces the
 attachment with its name as text, and a later run cannot add it.
