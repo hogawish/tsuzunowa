@@ -12,6 +12,7 @@ import {
   notionRepairFollowupResultSchema,
   type NotionRepairFollowupInput,
   generateId,
+  getIdType,
   getNodeModel,
   IdType,
   serverConfigSchema,
@@ -36,6 +37,7 @@ import {
 import { bindDestination, bindParentId } from './destination';
 import { MUTATION_LIMIT } from './document-updates';
 import { NodePhaseTiming } from './node-timing';
+import { iconMimeType } from '../../packages/ui/src/lib/notion-import-html';
 
 export type Target = {
   apiUrl: string;
@@ -394,6 +396,30 @@ class Client {
       'Tsuzunowa rejected the enrichment write'
     );
     return true;
+  }
+
+  /** Saves an image to be a page's icon and returns the ID it is given. */
+  async uploadIcon(file: ArchiveFile, type: string) {
+    const chunks: Buffer[] = [];
+    for await (const chunk of await file.stream()) chunks.push(chunk as Buffer);
+    const response = await this.request('/client/v1/avatars', {
+      method: 'POST',
+      headers: { 'content-type': type },
+      body: Buffer.concat(chunks),
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new HttpError(
+        'Icon upload returned HTTP ' + response.status,
+        response.status
+      );
+    }
+    const { id } = (await response.json()) as { id?: unknown };
+    assert(
+      typeof id === 'string' && getIdType(id) === IdType.Avatar,
+      'Unexpected icon upload response'
+    );
+    return id;
   }
 
   async download(id: string) {
@@ -838,6 +864,48 @@ export async function applyPlan(
   };
   const shouldStop = () => stop() || operations >= maxOperations;
 
+  // The server names an icon when it receives it, and a page is written with
+  // that name. So the icons go first, and the plan keeps what they were given.
+  const nextIcon = db.prepare(
+    'SELECT path FROM icons WHERE avatar IS NULL ORDER BY rowid LIMIT 1'
+  );
+  const saveIcon = db.prepare('UPDATE icons SET avatar=? WHERE path=?');
+  const useIcon = db.prepare(
+    `UPDATE nodes SET attrs=json_set(attrs, '$.avatar', ?)
+     WHERE created=0 AND id IN (SELECT node_id FROM icons WHERE path=?)`
+  );
+  while (!shouldStop()) {
+    const path = nextIcon.get()?.path as string | undefined;
+    if (path === undefined) break;
+    const source = archive.get(path);
+    const type = source && iconMimeType(path, source.size);
+    assert(source && type, 'Page icon changed in ZIP: ' + path);
+    // The server answers an image it cannot read with an error. The page is
+    // worth more than its icon, so it goes on without one.
+    const avatar = await attempt(
+      'a page icon',
+      retryDelays.slice(0, 2),
+      () => client.uploadIcon(source, type),
+      stop
+    ).catch((error: unknown) => {
+      if (
+        !(error instanceof HttpError) ||
+        ![400, 413, 415, 500].includes(error.status) ||
+        stop()
+      )
+        throw error;
+      console.error(
+        'Left out a page icon: ' + path + ' (' + error.message + ')'
+      );
+      return '';
+    });
+    commit(db, () => {
+      saveIcon.run(avatar, path);
+      if (avatar) useIcon.run(avatar, path);
+    });
+    operations++;
+  }
+
   // The planner writes a parent before its children, and the server refuses a
   // node whose parent it does not hold yet: it reads the parent's tree to
   // decide whether the node may be created at all, and an absent parent reads
@@ -868,7 +936,7 @@ export async function applyPlan(
       : undefined;
   const initialWaits = client.rateLimitWaits;
   const takeNodes = () => {
-    if (shouldStop()) return undefined;
+    if (shouldStop() || nextIcon.get()) return undefined;
     const room = Math.min(
       batchSize,
       maxOperations - operations - claimedNodes.size

@@ -15,6 +15,7 @@ import {
   recordAgentEvent,
   readAgentCredential,
 } from '@colanode/server/lib/agent-keys';
+import { setTransactionActor } from '@colanode/server/lib/change-actor';
 import { config } from '@colanode/server/lib/config';
 
 type Tx = Transaction<DatabaseSchema>;
@@ -214,6 +215,11 @@ export async function withManagementKey<T>(
         .executeTakeFirst();
       if (!workspace) return null;
     }
+    await setTransactionActor(tx, {
+      type: 'management_key',
+      accountId: key.account_id,
+      keyId: key.id,
+    });
     const result = await work(tx, {
       ...key,
       managedSpaceIds: grant?.managed_space_ids ?? [],

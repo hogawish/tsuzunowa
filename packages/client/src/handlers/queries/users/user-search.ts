@@ -5,6 +5,7 @@ import { mapUser } from '@colanode/client/lib/mappers';
 import { UserSearchQueryInput } from '@colanode/client/queries/users/user-search';
 import { Event } from '@colanode/client/types/events';
 import { User } from '@colanode/client/types/users';
+import { UserStatus } from '@colanode/core';
 
 export class UserSearchQueryHandler
   extends WorkspaceQueryHandlerBase
@@ -78,10 +79,25 @@ export class UserSearchQueryHandler
     const workspace = this.getWorkspace(input.userId);
     const exclude = input.exclude ?? [];
 
+    const pattern = `%${input.searchQuery}%`;
     let queryBuilder = workspace.database
       .selectFrom('users')
       .selectAll()
-      .where('name', 'like', `%${input.searchQuery}%`);
+      .where((eb) =>
+        input.forInvitation
+          ? eb.or([
+              eb('name', 'like', pattern),
+              eb('custom_name', 'like', pattern),
+              eb('email', 'like', pattern),
+            ])
+          : eb('name', 'like', pattern)
+      );
+
+    if (input.forInvitation) {
+      queryBuilder = queryBuilder
+        .where('status', '=', UserStatus.Active)
+        .where('role', '!=', 'none');
+    }
 
     if (exclude.length > 0) {
       queryBuilder = queryBuilder.where('id', 'not in', exclude);
@@ -95,11 +111,18 @@ export class UserSearchQueryHandler
     const workspace = this.getWorkspace(input.userId);
 
     const exclude = input.exclude ?? [];
-    return workspace.database
+    let queryBuilder = workspace.database
       .selectFrom('users')
       .where('id', 'not in', exclude)
-      .selectAll()
-      .execute();
+      .selectAll();
+
+    if (input.forInvitation) {
+      queryBuilder = queryBuilder
+        .where('status', '=', UserStatus.Active)
+        .where('role', '!=', 'none');
+    }
+
+    return queryBuilder.execute();
   }
 
   private buildUserNodes = (rows: SelectUser[]): User[] => {

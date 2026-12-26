@@ -11,6 +11,8 @@ import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
 import {
+  addRegisteredGuest,
+  announceAddedGuest,
   createGuestInvitation,
   findInviteeMembership,
   hashInvitationToken,
@@ -41,8 +43,10 @@ export const inviteToPage = async (input: {
   canInviteNewMember: boolean;
   email: string;
   role: PageShareRole;
-}) =>
-  database.transaction().execute(async (trx) => {
+  /** Adds someone registered at once, or refuses. Never makes a link. */
+  direct?: boolean;
+}) => {
+  const result = await database.transaction().execute(async (trx) => {
     const email = input.email.trim().toLowerCase();
     const member = await findInviteeMembership(trx, input.workspaceId, email);
     if (
@@ -57,7 +61,19 @@ export const inviteToPage = async (input: {
         .where('email', '=', email)
         .execute();
       await setPageGrant(trx, input.pageId, member.id, input.role);
-      return { type: 'shared' as const };
+      return { type: 'shared' as const, added: undefined };
+    }
+    if (input.direct) {
+      if (member) return null;
+      const added = await addRegisteredGuest(trx, { ...input, email });
+      if (!added) return null;
+      await trx
+        .deleteFrom('page_invitations')
+        .where('page_id', '=', input.pageId)
+        .where('email', '=', email)
+        .execute();
+      await setPageGrant(trx, input.pageId, added.userId, input.role);
+      return { type: 'shared' as const, added };
     }
     if (!input.canInviteNewMember) return null;
 
@@ -74,6 +90,12 @@ export const inviteToPage = async (input: {
       .execute();
     return { type: 'invited' as const, token };
   });
+  if (result?.type === 'shared') {
+    if (result.added) await announceAddedGuest(input.workspaceId, result.added);
+    return { type: result.type };
+  }
+  return result;
+};
 
 export const acceptPageInvitation = async (
   accountId: string,

@@ -37,6 +37,8 @@ export const workspaceUserOutputSchema = z.object({
   id: z.string(),
   accountId: z.string(),
   role: workspaceRoleSchema,
+  /** Name of the person who invited this user, unless they created it. */
+  invitedBy: z.string().optional(),
 });
 
 export type WorkspaceUserOutput = z.infer<typeof workspaceUserOutputSchema>;

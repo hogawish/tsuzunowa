@@ -58,8 +58,9 @@ import { createServerAppearance } from './00055-create-server-appearance';
 import { indexSourceBindings } from './00056-index-source-bindings';
 import { indexRecordDatabaseMismatches } from './00057-index-record-database-mismatches';
 import { createNotionPageTransfers } from './00058-create-notion-page-transfers';
-import { createAccountSuspensions } from './00062-create-account-suspensions';
 import { pageShareFolderScope } from './00059-page-share-folder-scope';
+import { createAccountSuspensions } from './00062-create-account-suspensions';
+import { createAccessHistory } from './00063-create-access-history';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -127,4 +128,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00058_create_notion_page_transfers': createNotionPageTransfers,
   '00059_page_share_folder_scope': pageShareFolderScope,
   '00062_create_account_suspensions': createAccountSuspensions,
+  '00063_create_access_history': createAccessHistory,
 };

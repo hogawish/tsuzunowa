@@ -96,6 +96,10 @@ it.each(['owner', 'admin', 'collaborator'] as const)(
     setup(role, 'reader@example.test');
     expect(await screen.findByText('reader@example.test')).toBeInTheDocument();
     expect(screen.queryByText('Add collaborators')).toBeNull();
-    expect(screen.getByText(/^Invite by email\. Access/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Invitee email')).toBeNull();
+    expect(screen.getByLabelText('Name or email')).toBeInTheDocument();
+    expect(
+      screen.getByText(/^Search for people by name or email\. Access/)
+    ).toBeInTheDocument();
   }
 );
