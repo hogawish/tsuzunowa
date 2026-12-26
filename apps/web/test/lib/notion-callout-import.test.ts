@@ -142,7 +142,7 @@ it('colored Containers keep plain and Mermaid code editable through the real edi
     CodeMark,
   ]);
   expect(schema.nodes.codeBlock!.spec.marks).toBe('');
-  expect(schema.marks.code!.spec.excludes).toBe('_');
+  expect(schema.marks.code!.excludes(schema.marks.color!)).toBe(false);
   for (const source of ['figure', 'aside', 'markdown']) {
     const markdown = source === 'markdown';
     let body = markdown
@@ -225,7 +225,7 @@ it('retains mixed body text and media in a leading icon-class wrapper', () => {
   ).toBe(true);
 });
 
-it('retains explicit empty child paragraphs and reports unsupported foreground colors while keeping brown backgrounds', () => {
+it('retains explicit empty child paragraphs, brown text and brown backgrounds', () => {
   const plan = read(
     '<figure class="callout block-color-brown"><p></p><p></p><p>Brown text</p></figure><figure class="callout block-color-brown_background"><p>Brown background</p></figure><figure class="callout" style="color:rgb(80,50,30)"><p><span class="color-brown">Inline brown</span></p></figure>'
   );
@@ -236,13 +236,14 @@ it('retains explicit empty child paragraphs and reports unsupported foreground c
     'paragraph',
   ]);
   expect(kept[1]!.attrs?.blockBackground).toBe('brown');
-  expect(JSON.stringify(kept[0])).not.toContain('"color":"brown"');
+  expect(JSON.stringify(kept[0])).toContain('"color":"brown"');
   expect(JSON.stringify(kept[2])).toContain('Inline brown');
-  expect(JSON.stringify(kept[2])).not.toContain('"color":"brown"');
+  expect(JSON.stringify(kept[2])).toContain('"color":"brown"');
   expect(
     plan.calloutDifferences?.filter((entry) => entry.code === 'callout-color')
       .length
-  ).toBeGreaterThanOrEqual(3);
+    // The color given as a number, which has no name in the palette.
+  ).toBe(1);
   const markdown = previewNotionZip(
     archive({ 'Empty.md': '<callout>\n<p/>\n<p/>\n\nText\n</callout>' })
   );

@@ -505,11 +505,11 @@ test('a second plan on one checkpoint replaces the first, once it is cleared', a
     [csv]: 'Name,State\nTwin,Red\nTwin,Blue',
   };
   for (const [index, path] of paths.entries())
+    // The page words the value its own way, so only Notion can tell them apart.
     files[path] =
-      '<table class="properties"><tr class="property-row-status"><th>State</th><td>' +
-      '<span class="selected-value">' +
-      (index ? 'Blue' : 'Red') +
-      '</span></td></tr></table>' +
+      '<table class="properties"><tr class="property-row-person"><th>State</th><td>' +
+      (index ? 'Person B' : 'Person A') +
+      '</td></tr></table>' +
       page('<p>Unique body ' + index + '</p>');
   const answered: RowsFile = {
     format: 1,
@@ -630,7 +630,9 @@ test('harvested row IDs place every body and keep ZIP and API column types disti
       // The last two rows read the same on every comparable column, so
       // the export cannot say which body is which. Each still joins a row
       // of its own rather than being left beside the database as a page.
-      assert.equal(summary.notionBoundRows, 4);
+      // The first two differ in a value the pages show.
+      assert.equal(summary.valuePairedRows, 2);
+      assert.equal(summary.notionBoundRows, 2);
       assert.equal(summary.titlePairedRows, 0);
       assert.deepEqual(
         summary.rowBodyDifferences
@@ -955,6 +957,78 @@ test('names the rows whose page is not in the export, by database', async () => 
       assert.equal(listed.length, 1);
       assert.equal(listed[0]!.setting, 'Tasks');
       assert.deepEqual(listed[0]!.rows, ['Gone', 'Untitled (row 3)']);
+    }
+  );
+});
+
+test('tells rows without a page from rows whose page is not known', async () => {
+  const id = (digit: string) => digit.repeat(32);
+  const row = (columns: string[]) =>
+    propertyRows(columns.map((name) => ['text', name, 'x']));
+  const links = csvFile('Links', id('a'));
+  const times = csvFile('Times', id('b'));
+  const first = csvFile('Same', '1111' + 'c'.repeat(24) + '2222');
+  const second = csvFile('Same', '3333' + 'd'.repeat(24) + '4444');
+  const nameless = csvFile(
+    'Untitled Database',
+    '5555' + 'f'.repeat(24) + '6666'
+  );
+  const other = csvFile('Other', id('e'));
+  await planZipRows(
+    {
+      // A title that is a link is a URL in the CSV and a text on the page.
+      [links]:
+        'Name,Step\nhttps://example.com/1,x\nhttps://example.com/2,x\nhttps://example.com/3,x',
+      ['Links/' + rowFile('Shot 1', id('1'))]: row(['Step']),
+      ['Links/' + rowFile('Shot 2', id('2'))]: row(['Step']),
+      // Rows without a title, each with a page.
+      [times]: 'Name,Start\n,1\n,2',
+      ['Times/' + rowFile('Untitled', id('3'))]: row(['Start']),
+      ['Times/' + rowFile('Untitled', id('4'))]: row(['Start']),
+      // Two databases of one name. The folder has digits of the second ID.
+      [first]: 'Name,Size\nBrush,1\nBrush,2',
+      [second]: 'Name,Size\nBrush,1\nBrush,2',
+      ['Same 3333-4444/' + rowFile('Brush', id('5'))]: row(['Size']),
+      // A database without a name keeps its rows in "Untitled". The date in
+      // the title is worded differently in the CSV.
+      [nameless]: 'Name,Size\n"July 1, 2026",1',
+      ['Untitled 5555-6666/' + rowFile('@2026-07-01', id('7'))]: row(['Size']),
+      // The database of this page is not in the export.
+      ['Elsewhere/' + rowFile('Lone', id('6'))]: row(['Size', 'Maker']),
+      [other]: 'Name,Size\nLone,1',
+    },
+    (summary) => {
+      assert.deepEqual(summary.rowsWithoutBody, [
+        { path: other, name: 'Other', rows: ['Lone'] },
+        { path: first, name: 'Same', rows: ['Brush', 'Brush'] },
+      ]);
+      assert.deepEqual(summary.rowsWithUndecidedBody, [
+        {
+          path: links,
+          name: 'Links',
+          rows: [1, 2, 3].map((n) => 'https://example.com/' + n),
+          pages: 2,
+        },
+        { path: second, name: 'Same', rows: ['Brush', 'Brush'], pages: 1 },
+        {
+          path: times,
+          name: 'Times',
+          rows: ['Untitled (row 1)', 'Untitled (row 2)'],
+          pages: 2,
+        },
+        {
+          path: nameless,
+          name: 'Untitled Database',
+          rows: ['July 1, 2026'],
+          pages: 1,
+        },
+      ]);
+      const listed = planDifferences(summary).filter(
+        ({ code }) => code === 'row-body-undecided'
+      );
+      assert.equal(listed.length, 4);
+      assert.match(listed[0]!.message!, /At least 1 of the rows/);
+      assert.doesNotMatch(listed[2]!.message!, /At least/);
     }
   );
 });
@@ -5045,4 +5119,133 @@ test('a row page without a database keeps no name of a related row outside the i
       assert.doesNotMatch(JSON.stringify(notices), /Secret|Hidden/);
     }
   );
+});
+
+test('a rollup keeps no name of a related row outside the import', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'Books ' + owner + '/' + rowFile('Dune', 'b'.repeat(32));
+  const lost = 'Lost/' + rowFile('Stray', 'c'.repeat(32));
+  const series = rowFile('Solaris', 'd'.repeat(32));
+  const values = propertyRows([
+    [
+      'relation',
+      'Series',
+      `<a href="../${encodeURI(series)}">Solaris</a><a href="../Private/Secret%20${'f'.repeat(32)}.html">Secret</a>`,
+    ],
+    ['rollup', 'Titles', 'Solaris, Secret'],
+    ['rollup', 'Count', '2'],
+    ['rollup', 'States', 'Reading,Done'],
+  ]);
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]:
+        'Name,Titles,Count,States\nDune,"Solaris, Secret",2,"Reading,Done"',
+      [dune]: values + page('<p>Spice</p>'),
+      [lost]: values + page('<p>Ocean</p>'),
+      [series]: page('<p>Series</p>'),
+    },
+    (summary, fetch, body) => {
+      const record = attributes(fetch(dune)!);
+      assert(record.type === 'record');
+      assert.deepEqual(
+        Object.values(record.fields).map(({ value }) => value),
+        ['Solaris', '2', 'Reading,Done']
+      );
+      assert.equal(attributes(fetch(lost)!).type, 'page');
+      assert.deepEqual(blockTexts(body(fetch(lost)!)), [
+        'Series',
+        'Solaris',
+        'Titles',
+        'Solaris',
+        'Count',
+        '2',
+        'States',
+        'Reading,Done',
+        'Ocean',
+      ]);
+      assert.deepEqual(
+        summary.relationsWithheld
+          .filter(({ name }) => name === 'Titles')
+          .map(({ path, target, reason, rollup }) => [
+            path,
+            target,
+            reason,
+            rollup,
+          ]),
+        [
+          [dune, 'Secret', 'not-found', true],
+          [lost, 'Secret', 'not-found', undefined],
+        ]
+      );
+      const notices = planDifferences(summary).filter(
+        ({ code, setting }) =>
+          code === 'relation-withheld' && setting === 'Titles'
+      );
+      assert.equal(notices.length, 2);
+      assert.doesNotMatch(
+        JSON.stringify([notices, summary.warnings]),
+        /Secret/
+      );
+    }
+  );
+});
+
+test('a link to a database inside another page leads to that database', async () => {
+  const tasks = '2'.repeat(32);
+  const gone = '8'.repeat(32);
+  const home = rowFile('Home', '1'.repeat(32));
+  const note = rowFile('Note', '5'.repeat(32));
+  const hrefs = [
+    `Home/Tasks%20${tasks}.csv`,
+    `Home/Tasks%20${tasks}_all.csv`,
+    `Home/Tasks%20${tasks}`,
+    `/${tasks}?v=${'9'.repeat(32)}`,
+    `https://www.notion.so/${tasks}?v=${'9'.repeat(32)}&amp;pvs=21`,
+  ];
+  for (const endings of [['.csv'], ['_all.csv'], ['.csv', '_all.csv']])
+    await planZipRows(
+      {
+        [home]: page(
+          `<div id="${tasks}" class="collection-content"><h4 class="collection-title">Tasks</h4><a href="Home/Tasks%20${tasks}${endings.at(-1)}"><code>Tasks</code></a></div>`
+        ),
+        ...Object.fromEntries(
+          endings.map((ending) => [
+            `Home/Tasks ${tasks}${ending}`,
+            'Name,State\nFirst,Open',
+          ])
+        ),
+        [note]: page(
+          hrefs
+            .map((href, i) => `<p>See <a href="${href}">link ${i}</a> now</p>`)
+            .join('') + `<p>See <a href="Home/Gone%20${gone}">gone</a> now</p>`
+        ),
+      },
+      (summary, fetch, body) => {
+        assert.equal(summary.databases, 1);
+        assert.equal(summary.attachments, 0);
+        const database = fetch(`Home/Tasks ${tasks}${endings[0]}`)!;
+        const { blocks } = JSON.parse(body(fetch(note)!)) as {
+          blocks: Record<
+            string,
+            {
+              content?: {
+                text?: string;
+                marks?: { type: string; attrs?: { href?: string } }[];
+              }[];
+            }
+          >;
+        };
+        const links = new Map(
+          Object.values(blocks).flatMap(({ content }) =>
+            (content ?? []).flatMap(({ text, marks }) => {
+              const link = marks?.find(({ type }) => type === 'link');
+              return link ? [[text, String(link.attrs?.href)] as const] : [];
+            })
+          )
+        );
+        for (const [i, href] of hrefs.entries())
+          assert(links.get('link ' + i)?.includes(database.id), href);
+        assert.equal(links.get('gone'), 'https://www.notion.so/' + gone);
+      }
+    );
 });

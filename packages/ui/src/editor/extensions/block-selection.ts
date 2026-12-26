@@ -1,6 +1,7 @@
 // Added in the Tsuzunowa fork.
-import { Extension } from '@tiptap/core';
+import { type Editor, Extension } from '@tiptap/core';
 import {
+  AllSelection,
   NodeSelection,
   Plugin,
   PluginKey,
@@ -113,6 +114,26 @@ const lineBelow = (view: EditorView) => {
   );
 };
 
+/**
+ * Select all in two steps: the text of the block the caret is in, then the
+ * page. One key must not be enough to have the next letter replace a page.
+ */
+const selectMore = ({ state, view }: Editor) => {
+  const { doc, selection, tr } = state;
+  const { $from, $to, from, to } = selection;
+  const block = $from.parent;
+  const inOneBlock = $from.sameParent($to) && block.isTextblock;
+  const wholeBlock =
+    block.content.size > 0 && from === $from.start() && to === $from.end();
+  if (!inOneBlock || wholeBlock) tr.setSelection(new AllSelection(doc));
+  // Without text to select, the block itself shows what was selected.
+  else if (!block.content.size)
+    tr.setSelection(NodeSelection.create(doc, $from.before()));
+  else tr.setSelection(TextSelection.create(doc, $from.start(), $from.end()));
+  view.dispatch(tr);
+  return true;
+};
+
 const isErasing = (event: KeyboardEvent) =>
   event.key === 'Backspace' || event.key === 'Delete';
 
@@ -135,6 +156,10 @@ export const BlockSelectionExtension = Extension.create<{
 
   addStorage() {
     return { keepsReferences: this.options.keepsReferences };
+  },
+
+  addKeyboardShortcuts() {
+    return { 'Mod-a': ({ editor }) => selectMore(editor) };
   },
 
   addProseMirrorPlugins() {

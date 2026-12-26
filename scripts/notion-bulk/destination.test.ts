@@ -697,6 +697,81 @@ test('icons are uploaded before the pages that carry them', async () => {
         assert.match(String(skin), /^[a-z0-9]{26}es$/);
         assert.deepEqual(avatarOf('Broken.html'), ['page', undefined]);
         assert.deepEqual(avatarOf('Away.html'), ['page', undefined]);
+
+        const nodes = db
+          .prepare('SELECT * FROM nodes')
+          .all() as unknown as PlannedNode[];
+        const bodies = new Map(
+          nodes.map(({ id }) => {
+            const doc = new YDoc();
+            const updates = [...bodyMutations(db, id)];
+            for (const { data } of updates) doc.applyUpdate(data.data);
+            return [id, updates.length ? doc.getObject() : null];
+          })
+        );
+        let namesIcons = true;
+        const reader = {
+          ...client,
+          async snapshot(id: string) {
+            const node = created.get(id) as
+              | {
+                  type: string;
+                  name: string;
+                  fields?: object;
+                  nameField?: { name: string };
+                  avatar?: string;
+                }
+              | undefined;
+            return {
+              kind: node?.type ?? 'page',
+              name: node?.name ?? 'Destination',
+              children: [...created]
+                .filter(
+                  ([, { parentId, type }]) =>
+                    parentId === id && type !== 'database_view'
+                )
+                .map(([child]) => ({ id: child })),
+              content: bodies.get(id),
+              nextOffset: null,
+              files: [],
+              fields: node?.fields,
+              values: node?.fields,
+              nameField: node?.nameField?.name,
+              ...(namesIcons && { transfer: { avatar: node?.avatar } }),
+            } as unknown as PageExportSnapshot;
+          },
+        } as unknown as Parameters<typeof verifyPlan>[1];
+        const verify = (edited = false) =>
+          verifyPlan(db, reader, targetA, summary.rootId, edited);
+        const same = await verify();
+        assert.equal(same.icons, 4);
+        assert.equal(verificationReport(same).status, 'verified');
+
+        const emoji = nodes.find(({ path }) => path === 'Emoji.html')!;
+        const before = created.get(emoji.id)!;
+        // Changed, taken away, and put on a page that came without one.
+        for (const [node, now] of [
+          [emoji, avatar],
+          [emoji, undefined],
+          [nodes.find(({ path }) => path === 'Away.html')!, avatar],
+        ] as const) {
+          const original = created.get(node.id)!;
+          created.set(node.id, { ...original, avatar: now });
+          await assert.rejects(() => verify(), /Icon mismatch/);
+          const edited = await verify(true);
+          assert.deepEqual(edited.editedIcons, [node.path]);
+          const report = verificationReport(edited);
+          assert.equal(report.status, 'incomplete');
+          assert.equal(report.differences[0]!.code, 'icon-comparison-mismatch');
+          created.set(node.id, original);
+        }
+        assert.equal(created.get(emoji.id), before);
+
+        // An older server says nothing about icons, which is no agreement.
+        namesIcons = false;
+        const old = await verify();
+        assert.deepEqual([old.icons, old.uncheckedIcons], [0, 4]);
+        assert.equal(verificationReport(old).status, 'incomplete');
       })
     );
     assert.deepEqual(uploads.toSorted(), [

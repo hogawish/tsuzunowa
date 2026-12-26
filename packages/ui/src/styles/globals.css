@@ -9,12 +9,15 @@
  * Tailwind carries no brown, and a select option may be brown: Notion has
  * one, and so does the HTML this app writes when it exports a page, where
  * brown has long been Material brown 50 and 500 (notion-export-document.ts).
- * These steps are the same palette's 50, 200, 800 and 900, so the colour an
- * exported page shows and the colour an option shows come from one source.
+ * These steps are the same palette's, from its 50 to its 900, so the colour an
+ * exported page shows and the colour the app shows come from one source.
  */
 @theme {
   --color-brown-50: #efebe9;
   --color-brown-200: #d7ccc8;
+  --color-brown-300: #bcaaa4;
+  --color-brown-400: #a1887f;
+  --color-brown-600: #6d4c41;
   --color-brown-800: #4e342e;
   --color-brown-900: #3e2723;
 }
@@ -299,6 +302,10 @@ blockquote[data-type='container'][data-icon]::before {
   inset-inline-start: 0.85rem;
   top: 0.75rem;
   pointer-events: none;
+}
+/* The gray of inline code would cover the highlight it stands in. */
+[data-highlight]:not([data-highlight='default']) code {
+  background-color: transparent;
 }
 blockquote[data-type='container'][data-block-background='brown'] {
   background-color: #efebe9;

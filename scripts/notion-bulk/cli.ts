@@ -825,6 +825,7 @@ async function main() {
         rowBodyAssignments: {
           notionApi: plan.notionBoundRows ?? 0,
           title: plan.titlePairedRows ?? 0,
+          values: plan.valuePairedRows ?? 0,
         },
         differences: [
           ...splitExportDifferences(source.splitExports ?? []),

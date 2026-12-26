@@ -14,6 +14,9 @@ vi.mock('@tanstack/react-router', async (original) => ({
   ...(await original<object>()),
   useNavigate: () => vi.fn(),
 }));
+vi.mock('@colanode/ui/hooks/use-metadata', () => ({
+  useMetadata: () => [undefined, vi.fn()],
+}));
 const layout = vi.hoisted(() => ({ Shown: () => null as React.ReactNode }));
 vi.mock('@colanode/ui/components/databases/list-view', () => ({
   ListView: () => <layout.Shown />,

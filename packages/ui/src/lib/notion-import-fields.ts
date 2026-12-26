@@ -9,8 +9,14 @@ import {
 } from '@colanode/core';
 
 import type { NotionRowProperty } from './notion-import-html';
+import {
+  hasRelatedRows,
+  readRollup,
+  type RollupNames,
+} from './notion-import-rollups';
 
 export type NotionImportRow = {
+  path?: string;
   values?: string[];
   properties?: Map<string, NotionRowProperty | null>;
 };
@@ -84,7 +90,9 @@ export type WithheldRelation = {
   value: string;
   /** The row it names, as the export wrote that name. */
   target: string;
-  reason: 'not-found' | 'other-database';
+  reason: 'not-found' | 'other-database' | 'not-checked';
+  /** Set when the cell is a rollup and not the relation itself. */
+  rollup?: true;
 };
 
 /**
@@ -365,6 +373,8 @@ type PlannedColumn = {
    * of it finds them.
    */
   relation?: { databaseId?: string; lookup: RelationLookup };
+  /** Set on a rollup: the names its cells are held to. */
+  rollup?: RollupNames;
   /**
    * The clock the cells of this column were read on. It rides here so the
    * values built later cannot be read on a different one from the values
@@ -405,7 +415,9 @@ export function planNotionFields(
    * point at. Nothing of it reaches the record, so this is the only place
    * those names are kept, and it is read where the import runs.
    */
-  onRelationWithheld?: (withheld: WithheldRelation) => void
+  onRelationWithheld?: (withheld: WithheldRelation) => void,
+  /** The names a rollup is held to. Left out, a rollup stays as exported. */
+  rollupNames?: RollupNames
 ) {
   let index: string | null = null;
   const fallbackColumns: string[] = [];
@@ -737,6 +749,27 @@ export function planNotionFields(
       `${databaseName}: kept ${fallbackColumns.join(', ')} as text because the exported types or values were ambiguous or unsupported.`
     );
   }
+  if (rollupNames)
+    for (const planned of columns) {
+      const isRollup =
+        described.get(planned.name)?.type === 'rollup' ||
+        rows.some(
+          ({ properties }) => properties?.get(planned.name)?.type === 'rollup'
+        );
+      if (!isRollup || planned.field.type !== 'text') continue;
+      planned.rollup = rollupNames;
+      for (const row of rows) {
+        const value = rollupText(planned, row);
+        for (const withheld of readRollupCell(value, row, rollupNames).withheld)
+          onRelationWithheld?.({
+            row,
+            name: planned.field.name,
+            value,
+            ...withheld,
+            rollup: true,
+          });
+      }
+    }
   // After the others, so a column's place still follows its heading's.
   // Every column carries the clock its cells were read on, so that building
   // the values later cannot pick a different one.
@@ -744,6 +777,20 @@ export function planNotionFields(
     zone ? { ...planned, zone } : planned
   );
 }
+
+const rollupText = ({ column, name }: PlannedColumn, row: NotionImportRow) =>
+  row.values?.[column] || row.properties?.get(name)?.text || '';
+
+const readRollupCell = (
+  value: string,
+  row: NotionImportRow,
+  names: RollupNames
+) =>
+  readRollup(
+    value,
+    names,
+    hasRelatedRows({ path: row.path ?? '', ...row }, readRelationTargets)
+  );
 
 export function buildNotionRecordFields(
   columns: readonly PlannedColumn[],
@@ -758,9 +805,18 @@ export function buildNotionRecordFields(
     isRangeEnd,
     keepsTextFor,
     relation,
+    rollup,
     zone,
   } of columns) {
     const raw = row.values?.[column] ?? '';
+    if (rollup) {
+      const value = raw || row.properties?.get(name)?.text || '';
+      fields[field.id] = {
+        type: 'text',
+        value: readRollupCell(value, row, rollup).text,
+      };
+      continue;
+    }
     if (relation) {
       // A row this column was not made to point at is left out of the
       // record entirely, its name included. The record travels to everyone

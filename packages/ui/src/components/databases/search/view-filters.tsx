@@ -237,16 +237,9 @@ const ViewGroupFilter = ({
           );
         })}
       </ul>
-      {database.canEdit && !database.isLocked && !database.shared && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={removeFilter}
-        >
-          Remove {operator} filter group
-        </Button>
-      )}
+      <Button type="button" variant="outline" size="sm" onClick={removeFilter}>
+        Remove {operator} filter group
+      </Button>
     </details>
   );
 };

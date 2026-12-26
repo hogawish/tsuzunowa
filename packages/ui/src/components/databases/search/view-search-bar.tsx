@@ -2,6 +2,7 @@ import { Fragment } from 'react';
 
 import { ViewChosenRows } from '@colanode/ui/components/databases/search/view-chosen-rows';
 import { ViewFilters } from '@colanode/ui/components/databases/search/view-filters';
+import { ViewPersonalChanges } from '@colanode/ui/components/databases/search/view-personal-changes';
 import { ViewSorts } from '@colanode/ui/components/databases/search/view-sorts';
 import { Separator } from '@colanode/ui/components/ui/separator';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
@@ -10,8 +11,10 @@ export const ViewSearchBar = () => {
   const view = useDatabaseView();
 
   // Rows left out by a selection look like missing data, so the selection is
-  // shown even while the filters are folded away.
-  if (!view.isSearchBarOpened) {
+  // shown even while the filters are folded away. What someone changed for
+  // themselves is shown in full: it is why they see other rows than the rest.
+  const isPersonal = view.personal?.isChanged || view.personal?.isApplying;
+  if (!view.isSearchBarOpened && !isPersonal) {
     return view.chosenRows ? (
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <ViewChosenRows />
@@ -29,6 +32,7 @@ export const ViewSearchBar = () => {
       )}
       {view.chosenRows && <ViewChosenRows />}
       <ViewFilters />
+      <ViewPersonalChanges />
     </div>
   );
 };

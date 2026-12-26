@@ -160,7 +160,9 @@ ul[data-type='taskList'] li[data-checked='true'] > div > p {
   pointer-events: none;
 }
 
-.tiptap .ProseMirror-selectednode {
+/* A selected whole block is tinted as an area instead, and keeps its own
+   background, so that a color chosen for it shows at once. */
+.tiptap .ProseMirror-selectednode:not(.selected-whole-block) {
   background-color: rgba(59, 130, 246, 0.16);
   outline: 1px solid rgba(59, 130, 246, 0.25);
   border-radius: 4px;
@@ -179,11 +181,6 @@ ul[data-type='taskList'] li[data-checked='true'] > div > p {
   background-color: rgba(59, 130, 246, 0.16);
   outline: 1px solid rgba(59, 130, 246, 0.25);
   border-radius: 4px;
-}
-
-.tiptap .ProseMirror-selectednode.selected-whole-block {
-  background-color: transparent;
-  outline: none;
 }
 
 .theme-tsuzunowa [data-block-selection] {

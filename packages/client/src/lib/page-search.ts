@@ -4,7 +4,7 @@ export interface PageSearch {
   limit: number;
 }
 
-const escapeLike = (text: string) => text.replace(/[\\%_]/g, '\\$&');
+export const escapeLike = (text: string) => text.replace(/[\\%_]/g, '\\$&');
 
 // Substring matching, because names in Japanese have no word boundaries for
 // the full-text tables to split on.
