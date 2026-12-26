@@ -17,6 +17,7 @@ import { DatabaseUpdateDialog } from '@colanode/ui/components/databases/database
 import { NotionEnrichmentDialog } from '@colanode/ui/components/databases/notion-enrichment-dialog';
 import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
 import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
+import { NodeMoveLabel } from '@colanode/ui/components/nodes/node-move-label';
 import { PageExportMenuItem } from '@colanode/ui/components/pages/page-export';
 import { TsuzunowaImportDialog } from '@colanode/ui/components/pages/tsuzunowa-import-dialog';
 import {
@@ -90,8 +91,11 @@ export const DatabaseSettings = ({ database, role }: DatabaseSettingsProps) => {
             </DropdownMenuItem>
           )}
           {canEdit && !database.publicationId && (
-            <DropdownMenuItem onSelect={() => setShowMove(true)}>
-              Move to…
+            <DropdownMenuItem
+              disabled={!hasNodeRole(role, 'admin')}
+              onSelect={() => setShowMove(true)}
+            >
+              <NodeMoveLabel canMove={hasNodeRole(role, 'admin')} />
             </DropdownMenuItem>
           )}
           <DropdownMenuItem

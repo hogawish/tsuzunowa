@@ -15,6 +15,7 @@ import { PageNode } from '@colanode/ui/editor/extensions/page';
 import { PageClipboardExtension } from '@colanode/ui/editor/extensions/page-clipboard';
 import { ParagraphNode } from '@colanode/ui/editor/extensions/paragraph';
 import { blockHandleOwners } from '@colanode/ui/editor/menus/block-handle-owners';
+import { provideMoveReview } from '@colanode/ui/lib/move-node';
 
 import { fireClipboard, TestClipboard } from '../helpers/clipboard';
 
@@ -126,6 +127,14 @@ const settled = () =>
         mocks.toast.error.mock.calls.length
     ).toBeGreaterThan(0)
   );
+
+const ready = {
+  status: 'ready',
+  approval: 'yes',
+  isSameSpace: true,
+  invitedAbove: 0,
+  audience: { keep: { gains: [], loses: [], changes: [] } },
+};
 
 /** Lets everything a paste starts come to its end. */
 const idle = () => new Promise((resolve) => setTimeout(resolve, 20));
@@ -239,8 +248,8 @@ it('moves a cut page to the page it is pasted in', async () => {
       action: input.action,
       result:
         input.action === 'preview'
-          ? { status: 'ready', approval: 'yes', details: {} }
-          : { status: 'applied', details: {} },
+          ? ready
+          : { status: 'applied', itemCount: 1 },
     },
   }));
   const clipboard = new TestClipboard();
@@ -252,7 +261,6 @@ it('moves a cut page to the page it is pasted in', async () => {
     action: 'apply',
     approval: 'yes',
     candidate: {
-      kind: 'parent',
       nodeId: 'apg',
       originalParentId: 'docpg',
       parentId: 'otherpg',
@@ -260,6 +268,62 @@ it('moves a cut page to the page it is pasted in', async () => {
   });
   expect(outline(target)).toContain('apg');
   expect(calls('node.duplicate')).toEqual([]);
+});
+
+it.each([
+  [
+    'other people would see it',
+    { audience: { keep: { gains: [{}], loses: [], changes: [] } } },
+  ],
+  ['someone is invited there', { invitedAbove: 1 }],
+  ['it goes to another Space', { isSameSpace: false }],
+])('asks before moving a cut page when %s', async (_, change) => {
+  mocks.execute.mockImplementation(async (input) => ({
+    success: true,
+    output: { action: input.action, result: { ...ready, ...change } },
+  }));
+  const review = vi.fn(async () => 'cancelled' as const);
+  const stop = provideMoveReview(review);
+  try {
+    const editor = create([page('apg'), p('one', 'Text')]);
+    const target = create([p('x', '')], { documentId: 'otherpg' });
+    const clipboard = new TestClipboard();
+    select(editor, 'apg');
+    fireClipboard(editor.view.dom, 'cut', clipboard);
+    fireClipboard(target.view.dom, 'paste', clipboard);
+    await settled();
+    expect(review).toHaveBeenCalledWith({
+      node: expect.objectContaining({ id: 'apg' }),
+      parentId: 'otherpg',
+    });
+    // Nothing has moved, and what was pasted still leads to the page.
+    expect(calls('node.move').map(({ action }) => action)).toEqual(['preview']);
+    expect(outline(target)).toContain('apg');
+    expect(mocks.toast.warning).toHaveBeenCalledOnce();
+  } finally {
+    stop();
+  }
+});
+
+it('says why a cut page stays when they do not manage its Space', async () => {
+  mocks.execute.mockResolvedValue({
+    success: false,
+    error: { message: 'Only people who manage the Space can move this.' },
+  });
+  const editor = create([page('apg'), p('one', 'Text')]);
+  const target = create([p('x', '')], { documentId: 'otherpg' });
+  const clipboard = new TestClipboard();
+  select(editor, 'apg');
+  fireClipboard(editor.view.dom, 'cut', clipboard);
+  fireClipboard(target.view.dom, 'paste', clipboard);
+  await settled();
+  expect(outline(target)).toContain('apg');
+  expect(mocks.toast.warning).toHaveBeenCalledWith(
+    'The page was not moved, so a link to it was pasted.',
+    expect.objectContaining({
+      description: 'Only people who manage the Space can move this.',
+    })
+  );
 });
 
 it('pastes a link to a page that lives elsewhere as a link', async () => {
@@ -488,7 +552,7 @@ const answerMove = (result: object) =>
       result:
         input.action === 'preview'
           ? result
-          : { status: 'applied', details: {} },
+          : { status: 'applied', itemCount: 1 },
     },
   }));
 
@@ -564,8 +628,8 @@ it('puts a cut database back in its page, then adds linked views', async () => {
 });
 
 it.each([
-  ['moves', { status: 'ready', approval: 'yes', details: {} }, original],
-  ['links to', { status: 'blocked', details: {} }, view()],
+  ['moves', ready, original],
+  ['links to', { status: 'blocked', reason: 'cycle' }, view()],
 ])(
   '%s a database that was cut from another page',
   async (_, result, expected) => {
@@ -629,8 +693,8 @@ it('shows a linked view until the database has moved', async () => {
         action: input.action,
         result:
           input.action === 'preview'
-            ? { status: 'ready', approval: 'yes', details: {} }
-            : { status: 'applied', details: {} },
+            ? ready
+            : { status: 'applied', itemCount: 1 },
       },
     };
   });
