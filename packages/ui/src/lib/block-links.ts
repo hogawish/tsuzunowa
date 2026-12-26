@@ -34,6 +34,14 @@ export const readBlockHash = (hash: string): string | null => {
   }
 };
 
+// What an address without a block may name. Each opens at its own address.
+const linkedTypes = [
+  IdType.Page,
+  IdType.Database,
+  IdType.Record,
+  IdType.Folder,
+];
+
 export const readLocalDocumentLink = (href: string, base: string) => {
   try {
     const url = new URL(href, base);
@@ -47,7 +55,8 @@ export const readLocalDocumentLink = (href: string, base: string) => {
       !path ||
       (url.hash
         ? !readBlockHash(url.hash)
-        : path[2] !== 'shared' && !isIdOfType(path[3]!, IdType.Page))
+        : path[2] !== 'shared' &&
+          !linkedTypes.some((type) => isIdOfType(path[3]!, type)))
     )
       return null;
     return {

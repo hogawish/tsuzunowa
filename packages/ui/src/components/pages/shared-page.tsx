@@ -14,19 +14,26 @@ import { SharedPageEditor } from '@colanode/ui/components/pages/shared-page-edit
 import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useFollowBlockLink } from '@colanode/ui/hooks/use-follow-block-link';
+import { useReadingPosition } from '@colanode/ui/hooks/use-reading-position';
 
 export const SharedPageView = ({ pageId }: { pageId: string }) => {
   const followBlockLink = useFollowBlockLink();
   const { userId } = useWorkspace();
+  const viewportRef = useRef<HTMLDivElement>(null!);
+  const { scrollId } = useReadingPosition(viewportRef);
   return (
     <div
+      ref={viewportRef}
+      data-scroll-restoration-id={scrollId}
       className="h-full overflow-y-auto overscroll-contain"
       onClickCapture={followBlockLink}
     >
-      <SharedPageContent
-        key={JSON.stringify([userId, pageId])}
-        pageId={pageId}
-      />
+      <div>
+        <SharedPageContent
+          key={JSON.stringify([userId, pageId])}
+          pageId={pageId}
+        />
+      </div>
     </div>
   );
 };

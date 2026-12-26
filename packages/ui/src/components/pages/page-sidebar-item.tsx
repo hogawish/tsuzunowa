@@ -1,6 +1,6 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
 import { ChevronRight } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 
 import { LocalNode, LocalPageNode } from '@colanode/client/types';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
@@ -13,6 +13,10 @@ import {
 } from '@colanode/ui/components/ui/collapsible';
 import { Link } from '@colanode/ui/components/ui/link';
 import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
+import {
+  useActiveNodePath,
+  useBranchOpen,
+} from '@colanode/ui/contexts/active-node-path';
 import { ActivePageSyncIndicator } from '@colanode/ui/contexts/active-page-sync';
 import { useSidebarVisibility } from '@colanode/ui/contexts/sidebar-visibility';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -29,7 +33,8 @@ const isPageChild = (node: LocalNode) =>
 export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
   const workspace = useWorkspace();
   const visibility = useSidebarVisibility();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useBranchOpen(page.id, false);
+  const { currentId } = useActiveNodePath();
   const space = useSidebarSpace(page.rootId);
 
   const childrenQuery = useLiveQuery(
@@ -76,7 +81,7 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
           <div
             className={cn(
               'group/page-row sidebar-row text-sm flex h-7 min-w-0 items-center gap-2 rounded-md px-2 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground cursor-pointer',
-              isActive &&
+              (isActive || currentId === page.id) &&
                 'sidebar-current bg-sidebar-accent text-sidebar-accent-foreground font-medium'
             )}
           >

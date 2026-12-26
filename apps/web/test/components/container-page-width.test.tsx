@@ -6,6 +6,9 @@ import { Container } from '@colanode/ui/components/layouts/containers/container'
 vi.mock('@colanode/ui/contexts/app', () => ({
   useApp: () => ({ type: 'desktop' }),
 }));
+vi.mock('@colanode/ui/hooks/use-reading-position', () => ({
+  useReadingPosition: () => ({ scrollId: undefined, returning: false }),
+}));
 vi.mock('@colanode/ui/hooks/use-is-mobile', () => ({
   useIsMobile: () => false,
 }));
@@ -21,7 +24,9 @@ it('holds the page to the width of the viewport, not to its widest content', () 
     </Container>
   );
 
-  const viewport = container.querySelector('[data-slot="scroll-area-viewport"]');
+  const viewport = container.querySelector(
+    '[data-slot="scroll-area-viewport"]'
+  );
   expect(viewport).not.toBeNull();
 
   const grows = viewport!.firstElementChild as HTMLElement | null;
