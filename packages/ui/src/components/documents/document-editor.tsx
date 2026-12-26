@@ -140,6 +140,11 @@ const buildYDoc = (
   return ydoc;
 };
 
+const hasNoContent = (ydoc: YDoc) =>
+  Object.values(ydoc.getObject<RichTextContent>()?.blocks ?? {}).every(
+    (block) => block.type === 'paragraph' && !block.content?.length
+  );
+
 interface UndoRedoParams {
   editor: ReturnType<typeof useEditor>;
   ydoc: YDoc;
@@ -506,7 +511,9 @@ export const DocumentEditor = ({
       ),
       editable: canEdit,
       shouldRerenderOnTransaction: false,
-      autofocus: autoFocus,
+      // Only an empty body: with the caret in text the reader has not touched,
+      // the next key would change it.
+      autofocus: hasNoContent(ydocRef.current) && autoFocus,
       onUpdate: async ({ editor, transaction }) => {
         if (transaction.docChanged && editingAllowed.current) {
           hasPendingChanges.current = true;

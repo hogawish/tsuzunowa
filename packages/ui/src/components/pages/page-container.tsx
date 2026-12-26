@@ -8,6 +8,7 @@ import { Input } from '@colanode/ui/components/ui/input';
 import { useContainer } from '@colanode/ui/contexts/container';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useIsMobile } from '@colanode/ui/hooks/use-is-mobile';
+import { isNewOwnPage } from '@colanode/ui/lib/new-page';
 
 interface PageContainerProps {
   page: LocalPageNode;
@@ -58,6 +59,7 @@ const PageTitle = ({
 export const PageContainer = ({ page, role }: PageContainerProps) => {
   const canEdit = !page.publicationId && hasNodeRole(role, 'editor');
   const isMobile = useIsMobile();
+  const { userId } = useWorkspace();
   // Focus brings the first line into view.
   const { returning } = useContainer();
   return (
@@ -66,7 +68,11 @@ export const PageContainer = ({ page, role }: PageContainerProps) => {
       <Document
         node={page}
         canEdit={canEdit}
-        autoFocus={isMobile || returning ? false : 'start'}
+        autoFocus={
+          !isMobile && !returning && isNewOwnPage(page, userId)
+            ? 'start'
+            : false
+        }
       />
     </PageExport>
   );
