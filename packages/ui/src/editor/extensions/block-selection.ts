@@ -243,6 +243,18 @@ export const BlockSelectionExtension = Extension.create<{
             return !!tr;
           },
           handleDOMEvents: {
+            // Keys pressed while text is being composed never get to the
+            // shortcuts. The browser would select the whole page by itself.
+            keydown(view, event) {
+              if (
+                (view.composing || event.isComposing) &&
+                (event.ctrlKey || event.metaKey) &&
+                !event.altKey &&
+                event.key.toLowerCase() === 'a'
+              )
+                event.preventDefault();
+              return false;
+            },
             // Stopped here, the clipboard keeps what it had.
             cut(view, event) {
               if (
