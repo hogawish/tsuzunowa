@@ -142,14 +142,18 @@ class Client {
     assert.equal(url.origin, this.target.apiUrl, 'Unexpected API origin');
     const headers = new Headers(options.headers);
     if (this.token) headers.set('authorization', 'Bearer ' + this.token);
-    for (let attempt = 0; ; attempt++) {
+    for (let attempt = 0, full = false; ; attempt += full ? 0 : 1) {
       const response = await fetch(url, {
         ...options,
         headers,
         redirect: 'error',
         signal: AbortSignal.timeout(timeout),
       });
-      if (response.status !== 429 || attempt >= 3) return response;
+      if (response.status !== 429) return response;
+      // The server moves files away to make room, which can take as long as
+      // sending them did. That is no reason to end the run.
+      full = (await response.clone().text()).includes('"server_storage_low"');
+      if (!full && attempt >= 3) return response;
 
       // The API rejects explicit 429s before dispatch. Ambiguous writes
       // are resumed from the checkpoint by the caller, never replayed here.
@@ -165,7 +169,8 @@ class Client {
       const waitMs =
         Number.isFinite(delay) && delay >= 0 ? Math.max(1000, delay) : 60_000;
       console.error(
-        'Tsuzunowa rate limit. Retrying in ' +
+        (full ? 'Tsuzunowa is making room' : 'Tsuzunowa rate limit') +
+          '. Retrying in ' +
           Math.ceil(waitMs / 1000) +
           ' seconds.'
       );

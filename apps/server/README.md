@@ -53,6 +53,46 @@ normally provisioned on sign-in. Accounts outside the list can sign in, use
 their existing memberships, and accept invitations. A successful sign-in
 can return an empty Workspace list while the account has no memberships.
 
+### Move attachments to an external storage
+
+`storage.external` lists further storages, and new attachments can be moved to
+them in the background. This is off until it is turned on for a rule.
+
+```json
+{
+  "storage": {
+    "provider": { "type": "file", "directory": "/app/data" },
+    "external": [
+      {
+        "id": "file-server",
+        "provider": { "type": "file", "directory": "/mnt/attachments" }
+      }
+    ],
+    "transfer": { "identityDirectory": "/app/identity" }
+  }
+}
+```
+
+Only one server may change an external storage. It keeps the proof of that in
+`storage.transfer.identityDirectory`, outside the database and the attachments:
+
+- Give the directory a volume of its own that outlasts the container, as
+  `hosting/docker/release.yaml` does. Every API instance of the same server
+  needs it. Without the setting, no storage can be registered.
+- Do not back it up together with the database or the attachments, and never
+  copy it to another server.
+- A server without a valid proof opens files in the external storages, but
+  changes and deletes nothing there. That is how a test server on a copy of the
+  database behaves, whether or not the original is running.
+- After a move to another machine, or if the volume was lost, an administrator
+  has to confirm that this server is the one that writes. The previous server
+  can then only read. This is refused when the storage has changed since the
+  database was copied.
+
+Copying the volume does not carry the proof along, but a snapshot of the whole
+disk or virtual machine does. Do not start such a copy with the credentials of
+the external storages.
+
 ### Manage Workspace creation from the app
 
 For a server whose operators grant access as part of onboarding, set

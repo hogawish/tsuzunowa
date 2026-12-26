@@ -51,7 +51,7 @@ COPY --from=build /app/packages/core ./packages/core
 COPY --from=build /app/packages/crdt ./packages/crdt
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack /opt/yarn-* && \
     rm -f /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg && \
-    mkdir -p /app/data && chown node:node /app/data
+    mkdir -p /app/data /app/identity && chown node:node /app/data /app/identity
 
 ENV NODE_ENV=production
 USER node
