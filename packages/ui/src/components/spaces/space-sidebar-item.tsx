@@ -13,6 +13,7 @@ import {
   CollapsibleTrigger,
 } from '@colanode/ui/components/ui/collapsible';
 import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
+import { useBranchOpen } from '@colanode/ui/contexts/active-node-path';
 import { useApp } from '@colanode/ui/contexts/app';
 import {
   SidebarVisibilityContext,
@@ -41,6 +42,7 @@ export const SpaceSidebarItem = ({
   const workspace = useWorkspace();
   const app = useApp();
   const visibility = useSpaceSidebarVisibility(space);
+  const [open, setOpen] = useBranchOpen(space.id, true);
 
   const nodeChildrenGetQuery = useLiveQuery(
     (q) =>
@@ -62,7 +64,8 @@ export const SpaceSidebarItem = ({
     <SidebarVisibilityContext.Provider value={visibility}>
       <Collapsible
         key={space.id}
-        defaultOpen={true}
+        open={open}
+        onOpenChange={setOpen}
         className="group/sidebar-space"
       >
         <div className="sidebar-row group/space-row text-sm flex h-7 items-center gap-2 overflow-hidden rounded-md px-2 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground cursor-pointer">
