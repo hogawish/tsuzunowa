@@ -30,6 +30,9 @@ vi.mock('@colanode/ui/contexts/database-view', () => ({
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ userId: 'user', groupRoles: {} }),
 }));
+vi.mock('@colanode/ui/hooks/use-rows-per-page', () => ({
+  useRowsPerPage: () => 50,
+}));
 vi.mock('@colanode/ui/hooks/use-records-query', () => ({
   useRecordsQuery: state.query,
 }));
@@ -86,7 +89,10 @@ beforeEach(() => {
 
 it('uses existing filters and sort, displays the returned rows, and reads another page only on request', () => {
   const { container } = render(<ListView />);
-  expect(state.query).toHaveBeenCalledWith(state.filters, state.sorts);
+  expect(state.query.mock.calls[0]!.slice(0, 2)).toEqual([
+    state.filters,
+    state.sorts,
+  ]);
   expect(
     [...container.querySelectorAll('[data-record]')].map((row) =>
       row.getAttribute('data-record')

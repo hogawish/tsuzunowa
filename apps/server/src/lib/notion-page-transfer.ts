@@ -1689,6 +1689,47 @@ export async function reconcilePageOperation(
     .execute();
   await eraseApprovals(link.id);
 }
+/** Ends the transfers these members started and forgets their credentials. */
+export async function stopMemberPageOperations(
+  trx: Transaction<DatabaseSchema>,
+  userIds: string[]
+) {
+  const rows = await trx
+    .selectFrom('notion_page_operations')
+    .selectAll()
+    .where('actor_id', 'in', userIds)
+    .where('status', 'in', ['ready', 'waiting', 'running'])
+    .orderBy('id')
+    .forUpdate()
+    .execute();
+  for (const row of rows) {
+    const sent = row.data.steps.filter((step) =>
+      ['sending', 'acknowledged', 'uncertain'].includes(step.state)
+    );
+    for (const step of sent) step.state = 'uncertain';
+    const status = sent.length ? 'uncertain' : 'blocked';
+    row.data.message = sent.length
+      ? 'The account that started this was suspended after a request was sent. Inspect the external result; it will not be resent.'
+      : 'Stopped: the account that started this was suspended.';
+    minimizeIntent(row.data, status === 'blocked');
+    await trx
+      .updateTable('notion_page_operations')
+      .set({
+        status,
+        data: json(row.data),
+        generation: row.generation + 1,
+        lease_until: null,
+      })
+      .where('id', '=', row.id)
+      .execute();
+  }
+  await trx
+    .updateTable('notion_page_approvals')
+    .set({ secret: null })
+    .where('actor_id', 'in', userIds)
+    .where('secret', 'is not', null)
+    .execute();
+}
 export async function cleanExpiredPageCredentials() {
   await database
     .deleteFrom('notion_page_reviews')

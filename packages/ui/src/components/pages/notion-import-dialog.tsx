@@ -26,7 +26,7 @@ export const NotionImportDialog = ({
   parentId: string;
   onClose: () => void;
 }) => {
-  const { userId, workspaceId } = useWorkspace();
+  const { userId, accountId, workspaceId } = useWorkspace();
   const [plan, setPlan] = useState<NotionImportPlan | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -38,6 +38,7 @@ export const NotionImportDialog = ({
   const logIds = useRef(new Map<string, string>());
   const [logsSaved, setLogsSaved] = useState(false);
   const [logsQueued, setLogsQueued] = useState(false);
+  const [missingIcons, setMissingIcons] = useState<string[]>([]);
   const saveLogs = async (items: NotionImportMapping[]) => {
     for (const databaseId of new Set(items.map((item) => item.databaseId))) {
       const entries = items
@@ -241,12 +242,14 @@ export const NotionImportDialog = ({
                   try {
                     await importNotionPlan(plan, {
                       userId,
+                      accountId,
                       workspaceId,
                       parentId,
                       createWrapper,
                       onRoot: setRoot,
                       onMappings: setMappings,
                       onLogsQueued: () => setLogsQueued(true),
+                      onMissingIcons: setMissingIcons,
                       onProgress: (done, total) =>
                         setProgress(`${done} / ${total}`),
                     });
@@ -288,6 +291,15 @@ export const NotionImportDialog = ({
                   : 'Open partially imported pages'}
             </a>
             {complete && ' · Saved locally; syncing to server.'}
+          </p>
+        )}
+        {missingIcons.length > 0 && (
+          <p className="text-sm text-muted-foreground">
+            {missingIcons.length === 1
+              ? 'The icon of 1 page was not saved: '
+              : `The icons of ${missingIcons.length} pages were not saved: `}
+            {missingIcons.slice(0, 5).join(', ')}
+            {missingIcons.length > 5 && ', …'}
           </p>
         )}
         {root && mappings.length > 0 && (

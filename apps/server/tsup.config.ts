@@ -20,8 +20,13 @@ const copyTemplates = async () => {
 };
 
 export default defineConfig({
-  entry: ['src/index.ts'],
+  entry: {
+    index: 'src/index.ts',
+    'account-suspensions': 'src/commands/account-suspensions.ts',
+  },
   format: ['esm'],
+  // Each entry is one complete file. The version check reads dist/index.js.
+  splitting: false,
   target: 'es2022',
   sourcemap: true,
   /**

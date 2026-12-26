@@ -34,16 +34,21 @@ export const useOrderedRecordsQuery = (
   sorts: DatabaseViewSortAttributes[],
   order: readonly string[],
   shown: number,
-  fetchNextPage: () => void
+  fetchNextPage: () => void,
+  enabled: boolean = true
 ): ReturnType<typeof useRecordsQuery> => {
   const visibleOrder = useMemo(() => order.slice(0, shown), [order, shown]);
   const moreOrdered = visibleOrder.length < order.length;
   const tailCapacity = Math.max(0, shown - order.length);
 
-  const ranked = useRecordsQuery(filters, sorts, visibleOrder.length + 1, {
-    mode: 'include',
-    values: visibleOrder,
-  });
+  const ranked = useRecordsQuery(
+    filters,
+    sorts,
+    visibleOrder.length + 1,
+    { mode: 'include', values: visibleOrder },
+    undefined,
+    enabled
+  );
   // Avoid reading the unsaved tail until the saved prefix is exhausted.
   // At an exact boundary, read a single candidate to detect another page.
   //
@@ -59,7 +64,7 @@ export const useOrderedRecordsQuery = (
       ? { mode: 'include', values: NO_IDS }
       : { mode: 'exclude', values: order },
     undefined,
-    !moreOrdered
+    enabled && !moreOrdered
   );
   const byId = new Map(ranked.data.map((record) => [record.id, record]));
   const tail = unranked.data.slice(0, tailCapacity);

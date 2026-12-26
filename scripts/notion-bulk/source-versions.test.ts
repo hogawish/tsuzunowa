@@ -201,7 +201,7 @@ async function planned(
   );
 }
 
-test('identical visible and technical CSV sets retain the single-source selection and replay without writes', async (t) => {
+test('identical visible and technical CSV sets give the same rows as one source and replay without writes', async (t) => {
   const files: Files = {
     ['Tasks ' + TASKS + '.csv']: 'Name\nB\nA\n',
     ['Tasks ' + TASKS + '_all.csv']: 'Name,Extra\nA,1\nB,2\nC,3\n',
@@ -212,13 +212,13 @@ test('identical visible and technical CSV sets retain the single-source selectio
     nodes,
   }: Parameters<Parameters<typeof planned>[2]>[0]) => {
     assert.deepEqual(summary.sourceConflicts, []);
-    assert.equal(summary.records, 2);
+    assert.equal(summary.records, 3);
     const records = nodes
       .map((node) => attributes(node))
       .filter((node) => node.type === 'record')
       .map((node) => ({ name: node.name, fields: node.fields }));
     const names = records.map((row) => row.name);
-    assert.deepEqual(names, ['B', 'A']);
+    assert.deepEqual(names, ['B', 'A', 'C']);
     const projected = JSON.stringify(
       records.map((row) => ({
         name: row.name,
@@ -886,8 +886,9 @@ test('rows and columns left out are reported, with repeated and hidden rows', as
     ],
     ({ summary }) => {
       assert.deepEqual(summary.sourceConflicts, []);
-      // One more "Same", two without a title, and the hidden one.
-      assert.equal(summary.sourceVersions?.[0]?.unusedRows, 4);
+      // One more "Same" and two without a title. The hidden row is used.
+      assert.equal(summary.sourceVersions?.[0]?.unusedRows, 3);
+      assert.equal(summary.records, 2);
       assert.deepEqual(summary.sourceVersions?.[0]?.unusedColumns, ['Stage']);
       const { message } = planDifferences(summary).find(
         (item) => item.code === 'source-preferred-used'
@@ -924,5 +925,50 @@ test('a page moved into its former child does not make a cycle', async (t) => {
       assert.match(text(at(HOME)), /New home/);
     },
     [1]
+  );
+});
+
+test('a relation that only another export lists is held to the same rule', async (t) => {
+  const LOST = id('7'),
+    GONE = id('8');
+  const lost = (properties: string) =>
+    page('Lost', '<p>Lost body</p>', properties);
+  const shared = {
+    [`Note ${NOTE}.html`]: page('Note', '<p>Note body</p>'),
+  };
+  const related =
+    `<a href="Elsewhere/Note%20${NOTE}.html">Note</a>` +
+    `<a href="Private/Secret%20${GONE}.html">Secret</a>`;
+  await planned(
+    t,
+    [
+      {
+        files: {
+          ...shared,
+          [`Lost ${LOST}.html`]: lost(
+            props(['State', 'text', 'Open'], ['Related', 'relation', related])
+          ),
+        },
+        time: OLD,
+      },
+      {
+        files: {
+          ...shared,
+          [`Lost ${LOST}.html`]: lost(props(['State', 'text', 'Open'])),
+        },
+        time: NEW,
+      },
+    ],
+    ({ summary, at, text }) => {
+      const written = text(at(LOST));
+      assert.match(written, /Related/);
+      assert(written.includes(at(NOTE).id));
+      assert(!written.includes('Secret') && !written.includes(GONE));
+      assert.deepEqual(
+        summary.relationsWithheld.map(({ name, target }) => [name, target]),
+        [['Related', 'Secret']]
+      );
+    },
+    [1, 0]
   );
 });

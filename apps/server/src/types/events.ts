@@ -133,7 +133,7 @@ export type DeviceDeletedEvent = {
   type: 'device.deleted';
   accountId: string;
   deviceId: string;
-  reason?: 'password-change';
+  reason?: 'password-change' | 'account-suspended';
 };
 
 export type DocumentUpdatedEvent = {

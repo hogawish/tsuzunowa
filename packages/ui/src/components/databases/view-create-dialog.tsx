@@ -91,12 +91,20 @@ export const ViewCreateDialog = ({
 
       const nodes = workspace.collections.nodes;
       let maxIndex: string | null = null;
+      let ordered: LocalDatabaseViewNode | undefined;
       nodes.forEach((node) => {
         if (node.type === 'database_view' && node.parentId === database.id) {
           const index = node.index;
           if (maxIndex === null || compareString(index, maxIndex) > 0) {
             maxIndex = index;
           }
+          if (
+            !node.inline &&
+            node.manualSort &&
+            node.manualRowOrder?.length &&
+            (!ordered || compareString(index, ordered.index) < 0)
+          )
+            ordered = node;
         }
       });
 
@@ -111,6 +119,12 @@ export const ViewCreateDialog = ({
           ? { layout: 'table' as const, timeline: {} }
           : { layout: type.type }),
         index: generateFractionalIndex(maxIndex, null),
+        // It has no sort yet, so its rows start in the order the database
+        // already shows them in.
+        ...(ordered && {
+          manualSort: true,
+          manualRowOrder: ordered.manualRowOrder,
+        }),
         rootId: database.id,
         createdAt: new Date().toISOString(),
         createdBy: workspace.userId,

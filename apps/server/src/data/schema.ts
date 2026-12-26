@@ -8,7 +8,15 @@ import {
   Updateable,
 } from 'kysely';
 
-import type { ContentReviewStatus } from '@colanode/core';
+import type {
+  AccessAction,
+  AccessActorType,
+  AccessChangeKind,
+  AccessState,
+  AccessSubjectType,
+  AccessTargetType,
+  ContentReviewStatus,
+} from '@colanode/core';
 import {
   NodeAttributes,
   NodeRole,
@@ -421,6 +429,30 @@ interface WorkspaceCreationAuditTable {
   changed_at: ColumnType<Date, never, never>;
 }
 
+/** Written by triggers only. Rows are never updated. */
+interface AccessHistoryTable {
+  sequence: GeneratedAlways<string>;
+  occurred_at: GeneratedAlways<Date>;
+  workspace_id: ColumnType<string | null, string | null, never>;
+  actor_type: ColumnType<AccessActorType, AccessActorType, never>;
+  actor_account_id: ColumnType<string | null, string | null, never>;
+  actor_key_id: ColumnType<string | null, string | null, never>;
+  actor_source: ColumnType<string | null, string | null, never>;
+  kind: ColumnType<AccessChangeKind, AccessChangeKind, never>;
+  action: ColumnType<AccessAction, AccessAction, never>;
+  subject_type: ColumnType<
+    AccessSubjectType | null,
+    AccessSubjectType | null,
+    never
+  >;
+  subject_id: ColumnType<string | null, string | null, never>;
+  subject_account_id: ColumnType<string | null, string | null, never>;
+  target_type: ColumnType<AccessTargetType, AccessTargetType, never>;
+  target_id: ColumnType<string | null, string | null, never>;
+  before: ColumnType<AccessState | null, string | null, never>;
+  after: ColumnType<AccessState | null, string | null, never>;
+}
+
 interface UsageScope {
   bucket: Date;
   workspace_id: string;
@@ -446,6 +478,11 @@ interface UsageCapacityTable extends UsageScope {
 }
 
 export interface DatabaseSchema {
+  access_history: AccessHistoryTable;
+  access_history_state: {
+    key: 'started' | 'operators';
+    value: ColumnType<unknown, string, string>;
+  };
   notion_page_links: {
     id: string;
     workspace_id: string;
@@ -531,6 +568,16 @@ export interface DatabaseSchema {
     target_account_id: string;
     approved_by: string;
     approved_at: Date;
+  };
+  account_suspensions: {
+    sequence: GeneratedAlways<string>;
+    account_id: string;
+    previous_status: number;
+    /** Null when the suspension was applied from the server's command line. */
+    suspended_by: string | null;
+    suspended_at: Date;
+    resumed_by: string | null;
+    resumed_at: Date | null;
   };
   agent_keys: {
     id: string;

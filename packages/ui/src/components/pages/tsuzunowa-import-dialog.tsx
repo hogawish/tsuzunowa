@@ -435,7 +435,8 @@ export const TsuzunowaImportDialog = ({
                         </option>
                         {opened.users.map((user) => (
                           <option key={user.id} value={user.id}>
-                            {user.name} ({user.email})
+                            {user.name}
+                            {user.email && ` (${user.email})`}
                           </option>
                         ))}
                       </select>

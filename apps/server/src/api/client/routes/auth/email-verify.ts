@@ -9,6 +9,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import {
+  accountSuspendedError,
   buildLoginSuccessOutput,
   verifyOtpCode,
 } from '@colanode/server/lib/accounts';
@@ -57,14 +58,24 @@ export const emailVerifyRoute: FastifyPluginCallbackZod = (
           .returningAll()
           .set({ status: AccountStatus.Active })
           .where('id', '=', accountId)
+          .where('status', '!=', AccountStatus.Suspended)
           .executeTakeFirst();
-        return { manual: false, account } as const;
+        const suspended = account
+          ? undefined
+          : await tx
+              .selectFrom('accounts')
+              .select('id')
+              .where('id', '=', accountId)
+              .where('status', '=', AccountStatus.Suspended)
+              .executeTakeFirst();
+        return { manual: false, account, suspended } as const;
       });
       if (result.manual)
         return reply.code(400).send({
           code: ApiErrorCode.AccountPendingVerification,
           message: 'Manual account approval is required.',
         });
+      if (result.suspended) return reply.code(400).send(accountSuspendedError);
       const account = result.account;
       if (!account) {
         return reply.code(404).send({

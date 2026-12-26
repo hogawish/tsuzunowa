@@ -12,14 +12,16 @@ import { YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema, SelectNode } from '@colanode/server/data/schema';
 import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
+import { strongestRole } from '@colanode/server/lib/groups';
 import {
+  addRegisteredGuest,
+  announceAddedGuest,
   createGuestInvitation,
   findInviteeMembership,
   hashInvitationToken,
   joinWorkspaceAsGuest,
   publishGuestJoined,
 } from '@colanode/server/lib/guest-invitations';
-import { strongestRole } from '@colanode/server/lib/groups';
 import {
   fetchNodeUpdates,
   persistNodeUpdate,
@@ -150,7 +152,12 @@ export const cancelSpaceInvitation = (
   });
 
 export const inviteToSpace = async (
-  input: ManageSpaceInvitations & { email: string; role: InvitationRole }
+  input: ManageSpaceInvitations & {
+    email: string;
+    role: InvitationRole;
+    /** Adds someone registered at once, or refuses. Never makes a link. */
+    direct?: boolean;
+  }
 ) => {
   const result = await database.transaction().execute(async (trx) => {
     const target = await lockManagedSpace(
@@ -169,12 +176,20 @@ export const inviteToSpace = async (
     )
       return null;
 
-    if (member?.account_status === AccountStatus.Active) {
+    const added =
+      input.direct && !member
+        ? await addRegisteredGuest(trx, { ...input, email })
+        : null;
+    const memberId =
+      member?.account_status === AccountStatus.Active
+        ? member.id
+        : added?.userId;
+    if (memberId) {
       const update = await grantSpaceAccess(
         trx,
         target.space,
         input.inviterId,
-        member.id,
+        memberId,
         input.role
       );
       await trx
@@ -182,10 +197,11 @@ export const inviteToSpace = async (
         .where('space_id', '=', input.spaceId)
         .where('email', '=', email)
         .execute();
-      return { type: 'shared' as const, update };
+      return { type: 'shared' as const, update, added };
     }
 
-    if (!allowsWorkspaceInvitations(target.inviter.kind)) return null;
+    if (input.direct || !allowsWorkspaceInvitations(target.inviter.kind))
+      return null;
     const { token, invitation } = createGuestInvitation(
       input.inviterId,
       input.role
@@ -200,6 +216,7 @@ export const inviteToSpace = async (
     return { type: 'invited' as const, token };
   });
   if (result?.type === 'shared') {
+    if (result.added) await announceAddedGuest(input.workspaceId, result.added);
     if (result.update) publishNodeUpdate(result.update);
     return { type: result.type };
   }

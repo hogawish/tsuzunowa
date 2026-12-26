@@ -7,6 +7,7 @@ export type SyncUsersInput = {
 export type SyncUserData = {
   id: string;
   workspaceId: string;
+  /** Empty when the receiver may not see this person's address. */
   email: string;
   name: string;
   avatar: string | null;

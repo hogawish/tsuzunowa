@@ -10,7 +10,13 @@ export type SpaceInvitationInput = {
   spaceId: string;
 } & (
   | { action: 'list' }
-  | { action: 'invite'; email: string; role: SpaceInvitation['role'] }
+  | {
+      action: 'invite';
+      email: string;
+      role: SpaceInvitation['role'];
+      /** Adds a registered person as a guest at once, without a link. */
+      direct?: boolean;
+    }
   | { action: 'cancel'; email: string }
 );
 

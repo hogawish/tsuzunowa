@@ -127,7 +127,7 @@ it.each(['document.updates', 'node.updates'] as const)(
           }),
         }),
       },
-      users: { syncServerUser: noop },
+      users: { syncServerUser: noop, lacksContactDetails: async () => false },
       collaborations: {
         syncServerCollaboration: noop,
         getCollaboration: () => ({ node_id: 'root' }),

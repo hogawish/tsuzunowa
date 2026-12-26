@@ -102,28 +102,53 @@ test('attachments of excluded duplicate pages remain files, including CSV, HTML 
   );
 });
 
-test('source-local visible CSV wins over its _all sibling before ID union, with and without IDs', async (t) => {
+test('a visible CSV and its _all sibling are one database with the rows of both, with and without IDs', async (t) => {
   for (const stem of ['Tasks', 'Tasks ' + D])
     await t.test(stem, (t) =>
       planSources(
         t,
         [
           {
-            [stem + '.csv']: 'Name\nVisible',
-            [stem + '_all.csv']: 'Name,Extra\nHidden,Elsewhere',
+            [stem + '.csv']: 'Name,Size\nSecond,2\nFirst,1',
+            [stem + '_all.csv']:
+              'Name,Extra,Size\nFirst,a,1\nHidden,b,3\nSecond,c,2',
           },
           { ['Other ' + P + '.html']: page('<p>Unrelated</p>') },
         ],
         (nodes, summary) => {
           assert.deepEqual(summary.sourceConflicts, []);
           assert.equal(summary.databases, 1);
-          assert.equal(summary.records, 1);
-          const record = nodes.find(
-            (node) => attributes(node).type === 'record'
-          )!;
-          assert.equal(
-            (attributes(record) as { name: string }).name,
-            'Visible'
+          assert.equal(summary.records, 3);
+          const attrs = nodes.map((node) => attributes(node));
+          const database = attrs.find(({ type }) => type === 'database') as {
+            fields: Record<string, { name: string; id: string }>;
+          };
+          const column = (name: string) =>
+            Object.values(database.fields).find((field) => field.name === name)!
+              .id;
+          // The view's order and columns come first, then what it hid.
+          assert.deepEqual(
+            attrs.flatMap((node) =>
+              node.type === 'record'
+                ? [
+                    [node.name, 'Size', 'Extra'].map((name, index) =>
+                      index
+                        ? (node.fields[column(name)] as { value: unknown })
+                            .value
+                        : name
+                    ),
+                  ]
+                : []
+            ),
+            [
+              ['Second', '2', 'c'],
+              ['First', '1', 'a'],
+              ['Hidden', '3', 'b'],
+            ]
+          );
+          assert.deepEqual(
+            Object.values(database.fields).map(({ name }) => name),
+            ['Size', 'Extra']
           );
         }
       )

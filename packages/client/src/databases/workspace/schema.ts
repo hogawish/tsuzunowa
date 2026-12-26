@@ -12,7 +12,7 @@ import {
 
 interface UserTable {
   id: ColumnType<string, string, never>;
-  email: ColumnType<string, string, never>;
+  email: ColumnType<string, string, string>;
   name: ColumnType<string, string, string>;
   avatar: ColumnType<string | null, string | null, string | null>;
   custom_name: ColumnType<string | null, string | null, string | null>;

@@ -37,6 +37,8 @@ export const workspaceUserOutputSchema = z.object({
   id: z.string(),
   accountId: z.string(),
   role: workspaceRoleSchema,
+  /** Name of the person who invited this user, unless they created it. */
+  invitedBy: z.string().optional(),
 });
 
 export type WorkspaceUserOutput = z.infer<typeof workspaceUserOutputSchema>;
@@ -120,6 +122,11 @@ export type UsersCreateOutput = z.infer<typeof usersCreateOutputSchema>;
 
 export const userRoleUpdateInputSchema = z.object({
   role: workspaceRoleSchema,
+  /**
+   * Used when a removed member comes back. Unless it is true, they return
+   * without the Spaces, shared pages and groups they had before.
+   */
+  restoreAccess: z.boolean().optional(),
 });
 
 export type UserRoleUpdateInput = z.infer<typeof userRoleUpdateInputSchema>;

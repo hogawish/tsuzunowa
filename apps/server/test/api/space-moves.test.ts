@@ -675,6 +675,144 @@ describe('moving to another Space', () => {
   });
 });
 
+describe('the record of access changes', () => {
+  const recorded = async (s: Setup, after: string) =>
+    (
+      await database
+        .selectFrom('access_history')
+        .selectAll()
+        .where('workspace_id', '=', s.workspaceId)
+        .where('sequence', '>', after)
+        .orderBy('sequence')
+        .execute()
+    ).map((row) => ({
+      by: row.actor_account_id,
+      what: `${row.kind} ${row.action} ${row.target_id}`,
+      before: row.before,
+      after: row.after,
+    }));
+  const latest = async () =>
+    (
+      await database
+        .selectFrom('access_history')
+        .select((eb) => eb.fn.max('sequence').as('sequence'))
+        .executeTakeFirstOrThrow()
+    ).sequence;
+
+  /** One page shared with a person, a group and someone invited. */
+  const share = async (s: Setup) => {
+    const groupId = generateId(IdType.User);
+    await database
+      .insertInto('workspace_groups')
+      .values({
+        id: groupId,
+        workspace_id: s.workspaceId,
+        name: 'Group',
+        description: '',
+        updated_by: s.userId,
+        created_by: s.userId,
+      })
+      .execute();
+    await database
+      .insertInto('workspace_group_grants')
+      .values({
+        workspace_id: s.workspaceId,
+        group_id: groupId,
+        target_id: s.child,
+        role: 'viewer',
+        created_by: s.userId,
+      })
+      .execute();
+    await database
+      .insertInto('page_shares')
+      .values({ page_id: s.child, viewer_id: s.outsider.id, role: 'viewer' })
+      .execute();
+    await database
+      .insertInto('page_invitations')
+      .values({
+        page_id: s.child,
+        email: 'invited@example.com',
+        token_hash: generateId(IdType.Update),
+        role: 'viewer',
+        inviter_id: s.userId,
+        expires_at: new Date(Date.now() + 3_600_000),
+      })
+      .execute();
+  };
+
+  it('has the move once for each page, and the shares it ended', async () => {
+    const s = await setup();
+    await share(s);
+    const by = s.both.reader.accountId;
+    const moved = (id: string, was: object, is: object) => ({
+      by,
+      what: `location changed ${id}`,
+      before: was,
+      after: is,
+    });
+
+    let start = await latest();
+    await s.move();
+    const kept = await recorded(s, start);
+    expect(kept).toHaveLength(2);
+    expect(kept).toEqual(
+      expect.arrayContaining([
+        moved(
+          s.top,
+          { parentId: s.from, spaceId: s.from },
+          { parentId: s.to, spaceId: s.to }
+        ),
+        moved(
+          s.child,
+          { parentId: s.top, spaceId: s.from },
+          { parentId: s.top, spaceId: s.to }
+        ),
+      ])
+    );
+
+    start = await latest();
+    await s.move(s.candidate(s.top, s.to, s.from), 'remove');
+    const removed = await recorded(s, start);
+    expect(removed.every((row) => row.by === by)).toBe(true);
+    expect(removed.map((row) => row.what).sort()).toEqual(
+      [
+        `group_access removed ${s.child}`,
+        `location changed ${s.child}`,
+        `location changed ${s.top}`,
+        `page_invitation removed ${s.child}`,
+        `page_share removed ${s.child}`,
+      ].sort()
+    );
+  });
+
+  it('has nothing of a move that failed, and one of a move tried again', async () => {
+    const s = await setup();
+    await share(s);
+    const { approval } = (await s.preview()) as Ready;
+    const body = { candidate: s.candidate(), shares: 'remove', approval };
+    const start = await latest();
+    const write = nodeWrites.persistNodeUpdate;
+    const spy = vi.spyOn(nodeWrites, 'persistNodeUpdate');
+    // Everything is written each time before it fails.
+    const failWith = (error: Error) =>
+      spy.mockImplementationOnce(async (...input) => {
+        await write(...input);
+        throw error;
+      });
+    try {
+      failWith(new Error('disk full'));
+      expect((await s.send('apply', body)).statusCode).toBe(500);
+      expect(await recorded(s, start)).toEqual([]);
+
+      failWith(Object.assign(new Error('deadlock'), { code: '40P01' }));
+      expect((await s.send('apply', body)).statusCode).toBe(200);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(await recorded(s, start)).toHaveLength(5);
+  });
+});
+
 describe('changes that arrive after a move', () => {
   it('takes the ones of a person who can edit in the next Space, and no others', async () => {
     const s = await setup();
