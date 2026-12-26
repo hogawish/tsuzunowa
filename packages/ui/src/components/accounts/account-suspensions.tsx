@@ -19,6 +19,7 @@ import {
 } from '@colanode/ui/components/ui/alert-dialog';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Input } from '@colanode/ui/components/ui/input';
+import { SpaceAdminWarning } from '@colanode/ui/components/workspaces/space-admin-warning';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
 import { useQuery } from '@colanode/ui/hooks/use-query';
 
@@ -219,6 +220,10 @@ export const AccountSuspensions = ({ accountId }: { accountId: string }) => {
                       </ul>
                     </div>
                   )}
+                  <SpaceAdminWarning
+                    count={target.onlyAdminOfSpaces}
+                    until="you resume the account"
+                  />
                 </div>
               </AlertDialogDescription>
             </AlertDialogHeader>

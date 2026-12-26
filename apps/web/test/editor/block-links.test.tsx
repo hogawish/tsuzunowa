@@ -122,7 +122,9 @@ describe('stable block links', () => {
     const menu = await screen.findByRole('menu', { name: 'Block actions' });
     expect(dialog.contains(menu)).toBe(true);
     fireEvent.click(screen.getByText('Background color'));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Background: Blue' }));
+    fireEvent.click(
+      screen.getByRole('menuitemradio', { name: 'Background: Blue' })
+    );
     expect(
       (editor.state.selection as NodeSelection).node.attrs.blockBackground
     ).toBe('blue');

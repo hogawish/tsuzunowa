@@ -642,11 +642,78 @@ export const getFieldFilterOperators = (
       return selectFieldFilterOperators;
     case 'text':
       return textFieldFilterOperators;
+    case 'updated_at':
+      return updatedAtFieldFilterOperators;
+    case 'updated_by':
+      return updatedByFieldFilterOperators;
     case 'url':
       return urlFieldFilterOperators;
     default:
       return [];
   }
+};
+
+const filtersByList = (type: FieldType) =>
+  getFieldFilterOperators(type).some(({ value }) => value === 'is_in');
+
+/**
+ * What a filter compares with before anybody touches it. It waits for a value
+ * where it can, and leaves out no row until then.
+ */
+export const getInitialFilter = (
+  fieldId: string,
+  fields: FieldAttributes[]
+): Pick<DatabaseViewFieldFilterAttributes, 'operator' | 'value'> => {
+  const type = fields.find(({ id }) => id === fieldId)?.type;
+  if (!type) return { operator: nameFieldFilterOperators[0]!.value, value: '' };
+  if (filtersByList(type)) return { operator: 'is_in', value: [] };
+  return {
+    operator:
+      getFieldFilterOperators(type).find(
+        ({ value }) => value !== 'is_empty' && value !== 'is_not_empty'
+      )?.value ?? 'is_equal_to',
+    // Not a blank text: a row added now would be given that text.
+    value: null,
+  };
+};
+
+/**
+ * Filters used to be saved with the operator `equals`, which no field knows,
+ * and with a blank text where a list belongs. Reads them as a filter that is
+ * waiting for a value, or as one that uses the value it has. A yes or no
+ * filter is left as it is: it has no value to complete, so reading it would
+ * hide rows in a view nobody changed.
+ */
+export const readFilters = (
+  filters: Record<string, DatabaseViewFilterAttributes>,
+  fields: FieldAttributes[]
+): Record<string, DatabaseViewFilterAttributes> => {
+  const read = (filter: DatabaseViewFieldFilterAttributes) => {
+    const type = fields.find(({ id }) => id === filter.fieldId)?.type;
+    if (!type || type === 'boolean') return filter;
+
+    const initial = getInitialFilter(filter.fieldId, fields);
+    const known =
+      filter.operator === 'equals'
+        ? {
+            ...filter,
+            operator: initial.operator,
+            value: filter.value || initial.value,
+          }
+        : filter;
+    return filtersByList(type) && !isStringArray(known.value)
+      ? { ...known, value: [] }
+      : known;
+  };
+
+  return Object.fromEntries(
+    Object.entries(filters).map(([id, filter]) => [
+      id,
+      filter.type === 'group'
+        ? { ...filter, filters: filter.filters.map(read) }
+        : read(filter),
+    ])
+  );
 };
 
 export const filterRecords = (

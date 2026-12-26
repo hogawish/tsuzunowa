@@ -1,9 +1,9 @@
-import BoldMark from '@tiptap/extension-bold';
+import { Bold } from '@tiptap/extension-bold';
 import DocumentNode from '@tiptap/extension-document';
-import ItalicMark from '@tiptap/extension-italic';
-import StrikethroughMark from '@tiptap/extension-strike';
+import { Italic } from '@tiptap/extension-italic';
+import { Strike } from '@tiptap/extension-strike';
 import TextNode from '@tiptap/extension-text';
-import UnderlineMark from '@tiptap/extension-underline';
+import { Underline } from '@tiptap/extension-underline';
 
 import { AtMenuExtension } from '@colanode/ui/editor/extensions/at-menu';
 import { AutoJoiner } from '@colanode/ui/editor/extensions/auto-joiner';
@@ -11,7 +11,7 @@ import { BlockIndentExtension } from '@colanode/ui/editor/extensions/block-inden
 import { BlockSelectionExtension } from '@colanode/ui/editor/extensions/block-selection';
 import { BlockquoteNode } from '@colanode/ui/editor/extensions/blockquote';
 import { BulletListNode } from '@colanode/ui/editor/extensions/bullet-list';
-import { CodeMark } from '@colanode/ui/editor/extensions/code';
+import { CodeMark, notInCode } from '@colanode/ui/editor/extensions/code';
 import { CodeBlockNode } from '@colanode/ui/editor/extensions/code-block';
 import { ColorMark } from '@colanode/ui/editor/extensions/color';
 import { ColumnResizeExtension } from '@colanode/ui/editor/extensions/column-resize';
@@ -51,6 +51,11 @@ import { TaskListNode } from '@colanode/ui/editor/extensions/task-list';
 import { TempFileNode } from '@colanode/ui/editor/extensions/temp-file';
 import { ToggleNode } from '@colanode/ui/editor/extensions/toggle';
 import { TrailingNode } from '@colanode/ui/editor/extensions/trailing-node';
+
+const BoldMark = Bold.extend({ group: notInCode });
+const ItalicMark = Italic.extend({ group: notInCode });
+const StrikethroughMark = Strike.extend({ group: notInCode });
+const UnderlineMark = Underline.extend({ group: notInCode });
 
 export {
   AtMenuExtension,

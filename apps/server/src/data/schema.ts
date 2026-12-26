@@ -127,7 +127,7 @@ interface NodeTable {
   id: ColumnType<string, string, never>;
   type: ColumnType<NodeType, never, never>;
   parent_id: ColumnType<string | null, never, never>;
-  root_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, string>;
   workspace_id: ColumnType<string, string, never>;
   revision: ColumnType<string, string, string>;
   attributes: JSONColumnType<NodeAttributes, string | null, string | null>;
@@ -197,6 +197,7 @@ interface NodeTombstoneTable {
   root_id: ColumnType<string, string, never>;
   workspace_id: ColumnType<string, string, never>;
   revision: ColumnType<string, never, never>;
+  node_revision: ColumnType<string | null, string | null, never>;
   deleted_at: ColumnType<Date, Date, Date>;
   deleted_by: ColumnType<string, string, never>;
 }

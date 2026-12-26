@@ -9,6 +9,7 @@ import {
   resumeAccount,
   suspendAccount,
 } from '@colanode/server/lib/account-suspension';
+import { countSpacesOnlyManagedByAccounts } from '@colanode/server/lib/active-space-admins';
 import { canDelegateManagement } from '@colanode/server/lib/agent-management';
 import { config } from '@colanode/server/lib/config';
 import { accountIdSchema } from '@colanode/server/lib/config/administration';
@@ -83,10 +84,9 @@ export const accountSuspensionRoutes: FastifyPluginCallbackZod = (
           .limit(pageSize + 1)
           .execute();
         const page = rows.slice(0, pageSize);
-        const owned = await findOnlyOwnedWorkspaces(
-          tx,
-          page.map((row) => row.id)
-        );
+        const accountIds = page.map((row) => row.id);
+        const owned = await findOnlyOwnedWorkspaces(tx, accountIds);
+        const managed = await countSpacesOnlyManagedByAccounts(tx, accountIds);
         const total = await tx
           .selectFrom('accounts')
           .select(
@@ -109,6 +109,8 @@ export const accountSuspensionRoutes: FastifyPluginCallbackZod = (
               row.id
             ),
             onlyOwnerOf: owned.get(row.id) ?? [],
+            // Only the number: an operator may not see every Space.
+            onlyAdminOfSpaces: managed.get(row.id) ?? 0,
           })),
           suspendedCount: Number(total.suspended),
           nextCursor: rows.length > pageSize ? page.at(-1)!.id : null,

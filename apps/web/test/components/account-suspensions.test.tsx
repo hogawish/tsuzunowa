@@ -16,6 +16,7 @@ const account = {
   isSelf: false,
   isOperator: false,
   onlyOwnerOf: [] as { id: string; name: string }[],
+  onlyAdminOfSpaces: 0,
 };
 
 const show = (items: (typeof account | object)[]) => {
@@ -73,6 +74,27 @@ it('names the workspaces that would have no other owner', async () => {
       expect.objectContaining({ action: 'suspend', confirmOnlyOwner: true })
     )
   );
+});
+
+it('says how many spaces would have no other active admin and still suspends', async () => {
+  const executeMutation = show([
+    { onlyAdminOfSpaces: 2 },
+    { id: 'b', name: 'Mio' },
+  ]);
+  fireEvent.click(await screen.findByLabelText('Suspend Mio'));
+  await screen.findByText('Suspend Mio?');
+  expect(screen.queryByRole('alert')).toBeNull();
+  fireEvent.click(screen.getByText('Cancel'));
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+  fireEvent.click(screen.getByLabelText('Suspend Aki'));
+  await screen.findByText('Suspend Aki?');
+  expect(screen.getByRole('alert').textContent).toContain(
+    'No one else is an active admin of 2 spaces'
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Suspend' }));
+  await screen.findByText('Aki is suspended.');
+  expect(executeMutation).toHaveBeenCalledOnce();
 });
 
 it('resumes a suspended account and offers no button for your own', async () => {

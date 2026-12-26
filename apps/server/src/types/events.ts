@@ -12,6 +12,15 @@ export type NodeUpdatedEvent = {
   workspaceId: string;
 };
 
+/** A node, with all it holds, left `previousRootId` for `rootId`. */
+export type NodeMovedEvent = {
+  type: 'node.moved';
+  nodeId: string;
+  previousRootId: string;
+  rootId: string;
+  workspaceId: string;
+};
+
 export type NodeDeletedEvent = {
   type: 'node.deleted';
   nodeId: string;
@@ -143,6 +152,7 @@ export type DocumentUpdateCreatedEvent = {
 export type Event =
   | NodeCreatedEvent
   | NodeUpdatedEvent
+  | NodeMovedEvent
   | NodeDeletedEvent
   | CollaborationCreatedEvent
   | CollaborationUpdatedEvent

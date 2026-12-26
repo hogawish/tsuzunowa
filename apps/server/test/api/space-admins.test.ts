@@ -2,6 +2,7 @@ import { sql } from 'kysely';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 
 import {
+  type AccessAttention,
   type AccessHistoryPage,
   type AccessItemReport,
   AccountStatus,
@@ -596,4 +597,79 @@ it('refuses an owner whose account is suspended', async () => {
   expect(response.statusCode).toBeGreaterThanOrEqual(401);
   expect(response.statusCode).toBeLessThan(404);
   expect(await collaborators(f.space)).not.toHaveProperty(f.owner.userId);
+});
+
+it('clears the warning about a space without an admin, and allows moves', async () => {
+  const f = await setup();
+  const { headers, userId } = f.owner;
+  const elsewhere = await createSpaceNode({
+    workspaceId: f.workspaceId,
+    userId,
+    name: 'Handbook',
+  });
+  await request(
+    headers,
+    'PATCH',
+    `${f.base}/users/${f.collaborator.userId}/role`,
+    {
+      role: 'none',
+    }
+  );
+  const warnings = async () =>
+    (
+      (await request(headers, 'GET', `${f.base}/access/attention`)).json()
+        .spacesWithFewAdmins as AccessAttention['spacesWithFewAdmins']
+    ).find(({ space }) => space.id === f.space);
+  const move = (phase: 'preview' | 'apply', body: object, status?: number) =>
+    request(headers, 'POST', `${f.base}/space-moves/${phase}`, body, status);
+  const candidate = {
+    nodeId: f.page,
+    originalParentId: f.space,
+    parentId: elsewhere,
+  };
+
+  expect(await warnings()).toMatchObject({
+    space: { name: null, hidden: true },
+    admin: null,
+  });
+  // Being an owner is not enough to move pages out of it.
+  await move('preview', candidate, 403);
+
+  await request(headers, 'POST', f.url, { reason: why }, 204);
+  expect(await warnings()).toMatchObject({
+    space: { name: 'Private plans' },
+    admin: { userId },
+  });
+  const csv = (
+    await request(headers, 'GET', `${f.base}/access/export/attention`)
+  ).body;
+  expect(csv).toContain('Space with one active admin');
+  expect(csv).not.toContain('Space without an active admin');
+  expect(csv).not.toContain(why);
+  // Leaving now would bring the warning back, and is announced as such.
+  const other = await anotherOwner(f.workspaceId, 'Second owner');
+  const leaving = async () =>
+    (
+      await request(
+        other.headers,
+        'GET',
+        `${f.base}/users/${userId}/previous-access`
+      )
+    ).json().spacesWithoutOtherAdmin;
+  expect(await leaving()).toBe(2);
+  await request(other.headers, 'POST', f.url, { reason: why }, 204);
+  expect(await leaving()).toBe(1);
+  expect(await warnings()).toBeUndefined();
+
+  const { approval } = (await move('preview', candidate)).json();
+  await move('apply', { candidate, shares: 'keep', approval });
+  const { root_id: root } = await database
+    .selectFrom('nodes')
+    .select('root_id')
+    .where('id', '=', f.page)
+    .executeTakeFirstOrThrow();
+  expect(root).toBe(elsewhere);
+  expect(
+    (await request(headers, 'GET', `${f.base}/space-admins/${f.space}`)).body
+  ).toContain(why);
 });

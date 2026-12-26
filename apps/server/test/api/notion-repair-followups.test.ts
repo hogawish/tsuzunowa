@@ -622,7 +622,20 @@ describe('Notion ZIP follow-up repairs', () => {
     expect(original.json().items).toEqual([]);
     expect((await list(page)).statusCode).toBe(403);
     expect((await list(existingChild)).statusCode).toBe(403);
+    // Another Space is a destination only for someone who manages both.
     const otherRoot = await createSpaceNode(f);
+    const other = await list(otherRoot);
+    expect(other.statusCode, other.body).toBe(200);
+    expect(other.json().items).toEqual([]);
+    await updateNode({
+      nodeId: otherRoot,
+      workspaceId: f.workspaceId,
+      userId: f.userId,
+      updater: (space) => {
+        if (space.type === 'space') space.collaborators[f.userId] = 'editor';
+        return space;
+      },
+    });
     expect((await list(otherRoot)).statusCode).toBe(403);
 
     const first = await f.preview(candidate);
