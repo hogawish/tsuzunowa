@@ -10,6 +10,7 @@ public delegate bool Each(IntPtr window, IntPtr more);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int length);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr first, string second);
+[DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
 [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] public static extern IntPtr ReadText(IntPtr window, uint message, IntPtr length, System.Text.StringBuilder text);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
 public static string ClassOf(IntPtr window) {
@@ -57,7 +58,9 @@ foreach ($try in 1..40) {
   if ([Test.Win]::TextOf($box) -eq $Path) { $kept++ } else {
     $kept = 0
     "The dialog has: $([Test.Win]::TextOf($box))"
-    [Test.Win]::SendMessage($box, 0x000C, [IntPtr]::Zero, $Path) | Out-Null
+    # Selects what is there and types over it.
+    [Test.Win]::SendMessage($box, 0x00B1, [IntPtr]::Zero, [IntPtr](-1)) | Out-Null
+    [Test.Win]::SendMessage($box, 0x00C2, [IntPtr]1, $Path) | Out-Null
   }
   if ($kept -eq 5) { break }
   Start-Sleep -Milliseconds 400

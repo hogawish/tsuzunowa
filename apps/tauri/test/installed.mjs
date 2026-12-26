@@ -3,7 +3,13 @@
 // of whoever runs it, so it only runs on a build machine.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  statSync,
+} from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -85,7 +91,7 @@ const write = async () => {
   );
   assert.match(refused ?? 'It was allowed.', /not found/);
 
-  const file = join(folder, '控え.zip');
+  let file = join(folder, '控え.zip');
   await app.click('button', 'Show settings navigation');
   await app.click('a', 'General');
   // The button waits for this.
@@ -93,9 +99,17 @@ const write = async () => {
   await app.click('button', 'Export…');
   await answer(file);
   await says('The library was exported.');
-  if (!readdirSync(folder).includes('控え.zip'))
-    for (const place of [folder, join(homedir(), 'Documents'), homedir()])
-      console.log(place, readdirSync(place));
+  // Where Windows hides the endings of files, the dialog may keep to the place
+  // and the name it came up with.
+  if (!existsSync(file)) {
+    const documents = join(homedir(), 'Documents');
+    const name = readdirSync(documents).find((name) =>
+      /^試しの書庫 .*\.zip$/.test(name)
+    );
+    assert.ok(name, 'The exported file is nowhere.');
+    file = join(documents, name);
+  }
+  console.log('saved as', file);
   done(`exported ${statSync(file).size} bytes`);
 
   await app.click('button', 'Show Spaces navigation');
