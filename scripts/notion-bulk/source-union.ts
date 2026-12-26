@@ -562,9 +562,16 @@ export async function buildSourceUnion(
             container.append(fragment);
             content = hash({
               title: parsed.title,
-              properties: [...parsed.properties].sort(([a], [b]) =>
-                a < b ? -1 : a > b ? 1 : 0
-              ),
+              // The links of a relation carry the paths of their own export.
+              properties: [...parsed.properties]
+                .map(
+                  ([name, property]) =>
+                    [
+                      name,
+                      property && { ...property, relations: undefined },
+                    ] as const
+                )
+                .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
               body: container.innerHTML,
             });
             // Retain DOM/attribute traversal order: sorting hashes could hide

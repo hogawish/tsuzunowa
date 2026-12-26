@@ -4928,3 +4928,121 @@ test('a page keeps its sentences, cards, tables, columns and files', async () =>
     }
   );
 });
+
+test('a link to a page outside the export leads to Notion', async () => {
+  const from = 'From ' + '1'.repeat(32) + '.html';
+  const moved = 'Team/Moved ' + '2'.repeat(32) + '.html';
+  const gone = '3'.repeat(32);
+  await planZipRows(
+    {
+      [from]: page(
+        `<p><a href="Team/Gone%20${gone}.html">Gone</a></p>` +
+          `<p><a href="Old/Moved%20${'2'.repeat(32)}.html">Moved</a></p>`
+      ),
+      [moved]: page('<p>Here</p>'),
+    },
+    (summary, fetch, body) => {
+      const text = body(fetch(from)!);
+      assert(text.includes(`"https://www.notion.so/${gone}"`));
+      assert(text.includes(fetch(moved)!.id));
+      assert(
+        summary.warnings.includes(
+          'Links to pages outside the export lead to those pages in Notion.'
+        )
+      );
+    }
+  );
+});
+
+test('an embedded database shows its name once', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'b'.repeat(32);
+  const databasePath = 'Books ' + owner + '.html';
+  const rows = [
+    { id: dune, cells: [rowLink(rowFile('Dune', dune), 'Dune'), '1965'] },
+  ];
+  const table = (block: string) =>
+    exportedTable(block, 'Books', ['Name', 'Year'], rows);
+  const embed = (title: string, block: string) =>
+    `<div id="${block}" class="collection-content"><h4 class="collection-title">${title}</h4><div class="collection-content-wrapper">` +
+    /<table[^]*<\/table>/.exec(table(block))![0] +
+    '</div></div>';
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]: 'Name,Year\nDune,1965',
+      [databasePath]: page(table(owner)),
+      'Shelf.html': page(
+        '<p>Shelf</p>' +
+          embed('Books', 'd'.repeat(32)) +
+          embed('To read', 'e'.repeat(32))
+      ),
+      [rowFile('Dune', dune)]: page('<p>Spice</p>'),
+    },
+    (summary, fetch, body) => {
+      assert.equal(summary.linkedDatabaseViews, 2);
+      // A title of the view's own says something the name does not.
+      assert.deepEqual(blockTexts(body(fetch('Shelf.html')!)), [
+        'Shelf',
+        'To read',
+      ]);
+    }
+  );
+});
+
+test('a row page without a database keeps no name of a related row outside the import', async () => {
+  const lost = 'Lost/' + rowFile('Solaris', 'c'.repeat(32));
+  const author = rowFile('Author', 'd'.repeat(32));
+  const gone = 'f'.repeat(32);
+  await planZipRows(
+    {
+      [lost]:
+        propertyRows([
+          [
+            'relation',
+            'Written by',
+            `<a href="../${encodeURI(author)}">Author</a><a href="../Private/Secret%20${gone}.html"><span class="icon">📄</span>Secret</a>`,
+          ],
+          ['relation', 'Client', `<a href="Hidden%20${gone}.html">Hidden</a>`],
+        ]) + page('<p>Ocean</p>'),
+      [author]: page('<p>Author body</p>'),
+    },
+    (summary, fetch, body) => {
+      const kept = fetch(lost)!;
+      assert.equal(attributes(kept).type, 'page');
+      assert.deepEqual(blockTexts(body(kept)), [
+        'Written by',
+        'Author',
+        'Ocean',
+      ]);
+      assert(body(kept).includes(fetch(author)!.id));
+      assert.doesNotMatch(
+        body(kept) + JSON.stringify(attributes(kept)),
+        new RegExp('Secret|Hidden|Private|' + gone)
+      );
+      assert.deepEqual(
+        summary.relationsWithheld.map(({ database, path, name, target }) => [
+          database,
+          path,
+          name,
+          target,
+        ]),
+        [
+          [undefined, lost, 'Written by', 'Secret'],
+          [undefined, lost, 'Client', 'Hidden'],
+        ]
+      );
+      assert.equal(summary.relationsWithheldCount, 2);
+      const notices = planDifferences(summary).filter(
+        ({ code }) => code === 'relation-withheld'
+      );
+      assert.deepEqual(
+        notices.map(({ setting, count }) => [setting, count]),
+        [
+          ['Written by', 1],
+          ['Client', 1],
+        ]
+      );
+      assert.doesNotMatch(JSON.stringify(notices), /Secret|Hidden/);
+    }
+  );
+});

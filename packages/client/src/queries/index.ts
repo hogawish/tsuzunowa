@@ -21,6 +21,7 @@ export * from './documents/document-outbox-get';
 export * from './documents/document-updates-list';
 export * from './emojis/emoji-category-list';
 export * from './emojis/emoji-get-by-skin-id';
+export * from './emojis/emoji-get-by-unified';
 export * from './emojis/emoji-get';
 export * from './emojis/emoji-list';
 export * from './emojis/emoji-search';
