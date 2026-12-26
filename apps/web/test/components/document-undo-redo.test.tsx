@@ -52,16 +52,18 @@ const content = (mine: string, theirs: string): RichTextContent => ({
   ),
 });
 
-const open = async () => {
+const open = async ({ empty = false } = {}) => {
   const server = new YDoc();
-  server.update(richTextContentSchema, content('Mine', 'Theirs'));
-  const state = {
-    id: 'page',
-    revision: '1',
-    state: encodeState(server.getState()),
-  };
+  if (!empty) server.update(richTextContentSchema, content('Mine', 'Theirs'));
+  const state = empty
+    ? null
+    : { id: 'page', revision: '1', state: encodeState(server.getState()) };
   const updates: DocumentUpdate[] = [];
   const receive = (data: string) => {
+    // Like the client, which keeps no change that leaves an invalid document.
+    const next = new YDoc(server.getState());
+    next.applyUpdate(data);
+    if (!richTextContentSchema.safeParse(next.getObject()).success) return;
     server.applyUpdate(data);
     updates.push({
       id: `update${updates.length}`,
@@ -120,6 +122,16 @@ const open = async () => {
       const doc = new YDoc(server.getState());
       const now = doc.getObject<RichTextContent>();
       now.blocks.block1!.content = [{ type: 'text', text }];
+      receive(encodeState(doc.update(richTextContentSchema, now)!));
+      rendered.rerender(view());
+    },
+    /** Someone else writes a line below. */
+    otherLine: (text: string) => {
+      const doc = new YDoc(server.getState());
+      const now = doc.getObject<RichTextContent>();
+      Object.assign(now.blocks, {
+        block1: { ...content('', text).blocks.block1!, index: 'z1' },
+      });
       receive(encodeState(doc.update(richTextContentSchema, now)!));
       rendered.rerender(view());
     },
@@ -189,4 +201,50 @@ it('changes nothing on a page that was only opened', async () => {
   await wait(1000);
   expect(lines().slice(0, 2)).toEqual(['Mine', 'Theirs']);
   expect(saved()).toEqual(['Mine', 'Theirs']);
+});
+
+it('saves the undo and the redo of the first text on an empty page', async () => {
+  const { type, press, wait, arrive, lines, saved } = await open({
+    empty: true,
+  });
+  type('plain');
+  await wait(1500);
+  expect(saved()).toEqual(['plain']);
+  await press('z');
+  await wait(2000);
+  expect(lines()).toEqual(['']);
+  expect(saved()).toEqual([]);
+  arrive();
+  expect(lines()).toEqual(['']);
+  await press('y');
+  await wait(2000);
+  arrive();
+  expect(lines()[0]).toBe('plain');
+  expect(saved()).toEqual(['plain']);
+});
+
+it('saves the undo of first text that was not saved yet', async () => {
+  const { type, press, wait, lines, saved } = await open({ empty: true });
+  type('plain');
+  await wait(50);
+  await press('z');
+  await wait(2000);
+  expect(lines()).toEqual(['']);
+  expect(saved()).toEqual([]);
+  type('next');
+  await wait(1500);
+  expect(saved()).toEqual(['next']);
+});
+
+it('keeps what someone else added to a page that was empty', async () => {
+  const { type, press, wait, otherLine, lines, saved } = await open({
+    empty: true,
+  });
+  type('mine');
+  await wait(1500);
+  otherLine('theirs');
+  await press('z');
+  await wait(2000);
+  expect(lines()[0]).toBe('theirs');
+  expect(saved()).toEqual(['theirs']);
 });

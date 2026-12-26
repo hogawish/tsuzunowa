@@ -24,7 +24,7 @@ import {
   DocumentUpdate,
 } from '@colanode/client/types';
 import { RichTextContent, richTextContentSchema } from '@colanode/core';
-import { encodeState, YDoc } from '@colanode/crdt';
+import { encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
 import { DocumentBlockMenu } from '@colanode/ui/components/documents/document-block-menu';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -247,14 +247,23 @@ export const DocumentEditor = ({
             blocks: afterBlocks,
           };
 
-          const update = ydocRef.current.update(
-            richTextContentSchema,
-            afterContent
-          );
+          const changes = [
+            // The body that holds the blocks is made with the first edit. It is
+            // not part of that edit: undone with it, the document would not be
+            // valid, and what others wrote in the body would go too.
+            beforeBlocks
+              ? null
+              : ydocRef.current.update(
+                  richTextContentSchema,
+                  { type: 'rich_text', blocks: {} },
+                  { undoable: false }
+                ),
+            ydocRef.current.update(richTextContentSchema, afterContent),
+          ].filter((change) => change !== null);
 
           hasPendingChanges.current = false;
 
-          if (!update) {
+          if (changes.length === 0) {
             return;
           }
 
@@ -264,7 +273,7 @@ export const DocumentEditor = ({
               type: 'document.update',
               userId: workspace.userId,
               documentId: node.id,
-              update: encodeState(update),
+              update: encodeState(mergeUpdates(changes)),
             });
             if (!result.success) toast.error(result.error.message);
           } catch {
