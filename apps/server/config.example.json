@@ -38,7 +38,9 @@
     "authIp": { "limit": 100, "window": 600 },
     "authEmail": { "limit": 10, "window": 600 },
     "deviceApi": { "limit": 100, "window": 60 },
-    "deviceSocket": { "limit": 20, "window": 60 }
+    "deviceSocket": { "limit": 20, "window": 60 },
+    "inviteeSearch": { "limit": 60, "window": 60 },
+    "inviteeSearchDaily": { "limit": 600, "window": 86400 }
   },
   "storage": {
     "tus": {

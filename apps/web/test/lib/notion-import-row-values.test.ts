@@ -22,7 +22,10 @@ import {
   HighlightMark,
   IdExtension,
 } from '@colanode/ui/editor/extensions';
-import { previewNotionZip } from '@colanode/ui/lib/notion-import';
+import {
+  notionZipPreviewReport,
+  previewNotionZip,
+} from '@colanode/ui/lib/notion-import';
 
 const archive = (files: Record<string, string>) =>
   zipSync(
@@ -179,4 +182,68 @@ it('does not assign an independent page to a foreign row with the same title', (
       'Independent body sentinel'
     );
   }
+});
+
+it('keeps a relation of an unclaimed row only where the import holds the other row', () => {
+  const lost = 'Lost/Solaris ' + 'c'.repeat(32) + '.html';
+  const author = 'Author ' + 'd'.repeat(32) + '.html';
+  const moved = 'Moved ' + 'e'.repeat(32) + '.html';
+  const gone = 'f'.repeat(32);
+  const icon = '<span class="icon">📄</span>';
+  const relation = (name: string, value: string) =>
+    `<tr class="property-row property-row-relation"><th>${name}</th><td>${value}</td></tr>`;
+  const relatives =
+    `<a href="../${encodeURI(author)}">${icon}Author</a>` +
+    `<a href="../Private/Secret%20${gone}.html">${icon}Secret</a>` +
+    `<a href="../Private/${encodeURI(moved)}">Moved</a>`;
+  const plan = previewNotionZip(
+    archive({
+      [lost]:
+        '<article class="page"><header><h1 class="page-title">Solaris</h1><table class="properties"><tbody>' +
+        relation('Written by', relatives) +
+        relation('Client', `<a href="Hidden%20${gone}.html">Hidden</a>`) +
+        relation('Plain', 'Unlinked') +
+        relation('Web', `<a href="https://www.notion.so/${gone}">Remote</a>`) +
+        '</tbody></table></header><div class="page-body"><p>Ocean</p></div></article>',
+      [author]: '<p>Author body</p>',
+      [moved]: '<p>Moved body</p>',
+    })
+  );
+  const item = plan.items.find(({ path }) => path === lost)!;
+  expect(item.kind).toBe('page');
+  const body = JSON.stringify(item.body);
+  for (const hidden of [
+    'Secret',
+    'Private',
+    gone,
+    'Hidden',
+    'Unlinked',
+    'Remote',
+  ])
+    expect(body).not.toContain(hidden);
+  for (const property of ['Client', 'Plain', 'Web'])
+    expect(body).not.toContain(property);
+  expect(body).toContain('Written by');
+  expect(body).toContain('import:' + author);
+  expect(body).toContain('import:' + moved);
+  expect(body).toContain('Ocean');
+
+  expect(
+    plan.relationsWithheld.map(({ path, name, target }) => [path, name, target])
+  ).toEqual([
+    [lost, 'Written by', 'Secret'],
+    [lost, 'Client', 'Hidden'],
+    [lost, 'Plain', 'Unlinked'],
+    [lost, 'Web', 'Remote'],
+  ]);
+  const report = notionZipPreviewReport(plan, {
+    workspaceId: 'workspace',
+    parentId: 'parent',
+  });
+  expect(report.relationsWithheldCount).toBe(4);
+  expect(report.differenceCounts['relation-withheld']).toBe(4);
+  // The names are in the one list, not in what the pages or notices repeat.
+  expect(JSON.stringify([report.differences, plan.warnings])).not.toMatch(
+    /Secret|Hidden|Unlinked|Remote/
+  );
 });

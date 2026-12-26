@@ -21,8 +21,14 @@ export const PLACEHOLDER_PARENT_ID = 'importplaceholderparentpagepg';
 // It is removed before any body update can reach the server.
 export const DESTINATION_LINK_ATTRIBUTE = 'importDestinationNodeId';
 
-export function plannedHref(nodeId: string) {
-  return '/' + PLACEHOLDER_WORKSPACE_ID + '/' + nodeId;
+export function plannedHref(nodeId: string, blockId?: string) {
+  return (
+    '/' +
+    PLACEHOLDER_WORKSPACE_ID +
+    '/' +
+    nodeId +
+    (blockId ? '#block=' + blockId : '')
+  );
 }
 
 export function portablePlan(db: DatabaseSync) {
@@ -99,8 +105,11 @@ export function bindDestination(db: DatabaseSync, target: Target) {
             )
               continue;
             const { [DESTINATION_LINK_ATTRIBUTE]: id, ...attrs } = mark.attrs;
+            const [page, hash] = String(attrs.href).split(
+              /(?=#block=[a-z0-9]+$)/
+            );
             assert(
-              typeof id === 'string' && attrs.href === plannedHref(id),
+              typeof id === 'string' && page === plannedHref(id),
               'Invalid planned link.'
             );
             assert(
@@ -109,7 +118,7 @@ export function bindDestination(db: DatabaseSync, target: Target) {
             );
             mark.attrs = {
               ...attrs,
-              href: '/' + target.workspaceId + '/' + id,
+              href: '/' + target.workspaceId + '/' + id + (hash ?? ''),
             };
             found = true;
           }

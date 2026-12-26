@@ -2,7 +2,12 @@ import type { JSONContent } from '@tiptap/core';
 import { strToU8, zipSync } from 'fflate';
 import { expect, it } from 'vitest';
 
-import { previewNotionZip } from '@colanode/ui/lib/notion-import';
+import type { RichTextContent } from '@colanode/core';
+import { YDoc } from '@colanode/crdt';
+import {
+  importNotionPlan,
+  previewNotionZip,
+} from '@colanode/ui/lib/notion-import';
 
 // The class names and attributes of current Notion exports, around invented
 // text.
@@ -353,4 +358,219 @@ it('keeps an embedded HTML file as a file instead of a page of text', () => {
   expect(new TextDecoder().decode(plan.files['files/report.html'])).toBe(
     report
   );
+});
+
+const uuid = (digit: string) =>
+  `${digit.repeat(8)}-${digit.repeat(4)}-${digit.repeat(4)}-${digit.repeat(4)}-${digit.repeat(12)}`;
+
+/** Saves a plan and returns the documents and nodes that were written. */
+const save = async (plan: ReturnType<typeof previewNotionZip>) => {
+  const nodes = new Map<string, Record<string, unknown>>();
+  const documents = new Map<string, RichTextContent>();
+  const uploads: string[] = [];
+  const missingIcons: string[] = [];
+  Object.defineProperty(window, 'colanode', {
+    configurable: true,
+    value: {
+      saveTempFile: async (file: File) => ({
+        id: await file.text(),
+        type: file.type,
+      }),
+      executeQuery: async (input: { type: string; unified: string }) =>
+        input.unified === '1f600' ? { id: 'grin', unified: '1f600' } : null,
+      executeMutation: async (input: Record<string, unknown>) => {
+        if (input.type === 'node.create')
+          nodes.set(
+            String(input.nodeId),
+            input.attributes as Record<string, unknown>
+          );
+        if (input.type === 'document.update') {
+          const doc = new YDoc(input.update as string);
+          documents.set(
+            String(input.documentId),
+            doc.getObject() as RichTextContent
+          );
+        }
+        if (input.type === 'avatar.upload') {
+          const file = input.file as { id: string; type: string };
+          uploads.push(`${input.accountId} ${file.type} ${file.id}`);
+          if (file.id === 'broken')
+            return { success: false, error: { message: 'Unreadable' } };
+          return { success: true, output: { id: 'avatar-' + file.id } };
+        }
+        return { success: true, output: { id: 'saved' } };
+      },
+    },
+  });
+  await importNotionPlan(plan, {
+    userId: 'user',
+    accountId: 'account',
+    workspaceId: 'workspace',
+    parentId: 'parent',
+    onMissingIcons: (names) => missingIcons.push(...names),
+  });
+  const named = (name: string) =>
+    [...nodes].find(([, node]) => node.name === name)!;
+  return {
+    named,
+    uploads,
+    missingIcons,
+    blocks: (name: string) =>
+      Object.values(documents.get(named(name)[0])?.blocks ?? {}),
+  };
+};
+
+it('leads a link to a heading or a block to that block', async () => {
+  const [heading, item, toggle, gone] = ['a', 'b', 'c', 'd'];
+  const plain = (digit: string) => digit.repeat(32);
+  const web = `https://www.notion.so/team/${encodeURIComponent(OTHER.replace(' ', '-'))}`;
+  const plan = read(
+    `<h2 id="${uuid(heading!)}">Here</h2>` +
+      `<p><a href="#${plain(heading!)}">same page</a></p>` +
+      `<p><a href="${encodeURIComponent(OTHER)}.html#${uuid(item!)}">item</a></p>` +
+      `<p><a href="${web}?pvs=4#${plain(toggle!)}">toggle</a></p>` +
+      `<p><a href="${web}?source=copy_link&amp;pvs=4#${plain(gone!)}">gone</a></p>`,
+    {
+      [`${OTHER}.html`]:
+        `<title>Other</title><ul id="${uuid('e')}"><li>One</li></ul><ul id="${uuid(item!)}"><li>Two</li></ul>` +
+        `<details><summary><h3 id="${uuid(toggle!)}">Three</h3></summary><p>Body</p></details>`,
+    }
+  );
+  const saved = await save(plan);
+  const textOf = (block: RichTextContent['blocks'][string]) =>
+    block.content?.map((leaf) => leaf.text).join('');
+  const links = Object.fromEntries(
+    saved
+      .blocks('Page')
+      .flatMap((block) => block.content ?? [])
+      .flatMap((leaf) =>
+        leaf.marks?.length ? [[leaf.text, leaf.marks[0]!.attrs!.href]] : []
+      )
+  );
+  const [page] = saved.named('Page');
+  const [other] = saved.named('Other');
+  const others = saved.blocks('Other');
+  const parentOf = (text: string) =>
+    others.find((block) => textOf(block) === text)!.parentId;
+  expect(links).toEqual({
+    'same page': `/workspace/${page}#block=${
+      saved.blocks('Page').find((block) => block.type === 'heading2')!.id
+    }`,
+    item: `/workspace/${other}#block=${parentOf('Two')}`,
+    toggle: `/workspace/${other}#block=${parentOf('Three')}`,
+    gone: `/workspace/${other}`,
+  });
+  expect(JSON.stringify(others)).not.toContain('importBlockId');
+});
+
+it('leads a link to a page outside the export to Notion', () => {
+  const missing = '7'.repeat(32);
+  const named = `Tasks ${id('8')}`;
+  const { body, warnings } = read(
+    `<p>See <a href="../Team/Gone%20${missing}.html">Gone</a></p>` +
+      `<figure class="link-to-page"><a href="Rows%20${missing}_all.csv">Rows</a></figure>` +
+      `<p><a href="Gone%20${missing}.html#${'9'.repeat(32)}">Part</a></p>` +
+      `<p><a href="Short.html" data-notion-page-id="${uuid('6')}">Short</a></p>` +
+      `<p><a href="Elsewhere/${encodeURIComponent(OTHER)}.html">Moved</a></p>` +
+      `<p><a href="#1 Plans/${encodeURIComponent(named)}.html">Numbered</a></p>` +
+      '<p><a href="notes.html">Notes</a></p>',
+    {
+      [`${OTHER}.html`]: '<p>Other body</p>',
+      [`#1 Plans/${named}.html`]: '<p>Tasks</p>',
+    }
+  );
+  const notion = 'https://www.notion.so/';
+  expect(body.map(outline)).toEqual([
+    { paragraph: ['See ', ['Gone', notion + missing]] },
+    { paragraph: [['Rows', notion + missing]] },
+    { paragraph: [['Part', `${notion}${missing}#${'9'.repeat(32)}`]] },
+    { paragraph: [['Short', notion + '6'.repeat(32)]] },
+    { paragraph: [['Moved', `import:${OTHER}.html`]] },
+    { paragraph: [['Numbered', `import:#1 Plans/${named}.html`]] },
+    { paragraph: ['Notes'] },
+  ]);
+  expect(warnings).toEqual(
+    expect.arrayContaining([
+      'Links to pages outside the export lead to those pages in Notion.',
+      'Some local links are missing from the ZIP and were kept as text.',
+    ])
+  );
+});
+
+it.each([
+  ['Books', []],
+  ['To read', [{ heading3: ['To read'] }]],
+])('shows the name of an embedded database once under %s', (title, heading) => {
+  const [database, dune] = [id('a'), id('b')];
+  const table = `<table class="collection-content"><thead><tr><th>Name</th><th>Year</th></tr></thead><tbody><tr id="${dune}"><td><a href="Dune%20${dune}.html">Dune</a></td><td>1965</td></tr></tbody></table>`;
+  const { body } = read(
+    `<p>Shelf</p><div id="${id('d')}" class="collection-content"><h4 class="collection-title">${title}</h4><div class="collection-content-wrapper">` +
+      table +
+      '</div></div>',
+    {
+      [`Books ${database}.csv`]: 'Name,Year\nDune,1965',
+      [`Books ${database}.html`]: `<div id="${database}">${table}</div>`,
+      [`Dune ${dune}.html`]: '<p>Spice</p>',
+    }
+  );
+  expect(body.map(outline)).toEqual([
+    { paragraph: ['Shelf'] },
+    ...heading,
+    { database: `Books ${database}.html` },
+  ]);
+});
+
+it('gives pages, rows and databases their icons', async () => {
+  const [database, dune] = [id('a'), id('b')];
+  const headed = (title: string, icon: string, body = '') =>
+    `<article class="page"><header><div class="page-header-icon undefined">${icon}</div><h1 class="page-title">${title}</h1></header>` +
+    `<div class="page-body">${body}</div></article>`;
+  const emoji = (value: string) =>
+    `<span class="icon" data-emoji="${value}"></span>`;
+  const image = (src: string) => `<img class="icon" src="${src}"/>`;
+  const plan = read(headed('Page', emoji('😀'), '<p>Text</p>'), {
+    [`Books ${database}.csv`]: 'Name,Year\nDune,1965',
+    [`Books ${database}.html`]: headed(
+      'Books',
+      emoji('😀'),
+      `<div id="${database}"><table class="collection-content"><tr><th>Name</th><th>Year</th></tr><tr id="${dune}"><td><a href="Dune%20${dune}.html">Dune</a></td><td>1965</td></tr></table></div>`
+    ),
+    [`Dune ${dune}.html`]: headed('Dune', image('Dune/worm%201.png')),
+    'Dune/worm 1.png': 'worm',
+    'Same.html': headed('Same', image('Dune/worm%201.png')),
+    'Broken.html': headed('Broken', image('broken.jpg')),
+    'broken.jpg': 'broken',
+    'Unknown.html': headed('Unknown', emoji('🫥')),
+    'Away.html': headed('Away', image('https://example.com/icons/book.svg')),
+    'Vector.html': headed('Vector', image('vector.svg')),
+    'vector.svg': '<svg></svg>',
+  });
+  expect(plan.warnings.join()).toContain('Some page icons were left out');
+  const saved = await save(plan);
+  const names = [
+    ...['Page', 'Books', 'Dune', 'Same', 'Broken', 'Unknown', 'Away'],
+    'Vector',
+  ];
+  expect(
+    Object.fromEntries(
+      names.map((name) => {
+        const { type, avatar } = saved.named(name)[1];
+        return [name, [type, avatar]];
+      })
+    )
+  ).toEqual({
+    Page: ['page', 'grin'],
+    Books: ['database', 'grin'],
+    Dune: ['record', 'avatar-worm'],
+    Same: ['page', 'avatar-worm'],
+    Broken: ['page', undefined],
+    Unknown: ['page', undefined],
+    Away: ['page', undefined],
+    Vector: ['page', undefined],
+  });
+  expect(saved.uploads.toSorted()).toEqual([
+    'account image/jpeg broken',
+    'account image/png worm',
+  ]);
+  expect(saved.missingIcons.toSorted()).toEqual(['Broken', 'Unknown']);
 });

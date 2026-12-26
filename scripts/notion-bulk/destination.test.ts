@@ -31,7 +31,12 @@ import {
 } from './destination';
 import { planDocument } from './document-updates';
 import { buildPlan } from './plan';
-import { applyPlan, verifyPlan, verificationReport } from './transfer';
+import {
+  applyPlan,
+  HttpError,
+  verifyPlan,
+  verificationReport,
+} from './transfer';
 import { writeMigrationReport } from '../../.claude/skills/notion-to-tsuzunowa/migration-report.mjs';
 
 const limits = { maxEntries: 100, maxExpandedBytes: 1024 ** 2 };
@@ -523,6 +528,181 @@ test('binding split documents changes only identified import marks; legacy bodie
         assert.deepEqual([...bodyMutations(db, 'doc')], bound);
       });
     }
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test('links to blocks lead to them after the plan is bound', async () => {
+  const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-destination-'));
+  const uuid = (digit: string) =>
+    [8, 4, 4, 4, 12].map((length) => digit.repeat(length)).join('-');
+  try {
+    const zip = new Zip();
+    const a = 'A ' + '1'.repeat(32) + '.html';
+    const b = 'B ' + '2'.repeat(32) + '.html';
+    zip.addFile(
+      a,
+      Buffer.from(
+        page(
+          `<h2 id="${uuid('a')}">Here</h2><p><a href="#${'a'.repeat(32)}">same</a></p>` +
+            `<p><a href="https://www.notion.so/B-${'2'.repeat(32)}?pvs=4#${'b'.repeat(32)}">later</a></p>` +
+            `<p><a href="${encodeURI(b)}#${uuid('c')}">gone</a></p>`
+        )
+      )
+    );
+    zip.addFile(
+      b,
+      Buffer.from(
+        page(
+          `<ul id="${uuid('d')}"><li>One</li></ul><ul id="${uuid('b')}"><li>Two</li></ul>` +
+            `<p><a href="${encodeURI(a)}#${'a'.repeat(32)}">earlier</a></p>`
+        )
+      )
+    );
+    const path = join(temporary, 'export.zip');
+    zip.writeZip(path);
+    await withCheckpoint(temporary, async (db) => {
+      await withArchive(path, temporary, limits, (archive) =>
+        buildPlan(db, archive, 'Migration')
+      );
+      bindDestination(db, targetA);
+      const id = (path: string) =>
+        String(db.prepare('SELECT id FROM nodes WHERE path=?').get(path)!.id);
+      const bodies = [a, b].map((path) =>
+        Object.values(readBody(db, id(path)).blocks)
+      );
+      const links = Object.fromEntries(
+        bodies
+          .flat()
+          .flatMap((block) => block.content ?? [])
+          .flatMap((leaf) =>
+            (leaf.marks ?? []).map((mark) => [leaf.text, mark.attrs?.href])
+          )
+      );
+      const heading = bodies[0]!.find((block) => block.type === 'heading2')!;
+      const text = bodies[1]!.find(
+        (block) => block.content?.[0]?.text === 'Two'
+      )!;
+      const base = '/' + targetA.workspaceId + '/';
+      assert.deepEqual(links, {
+        same: `${base}${id(a)}#block=${heading.id}`,
+        later: `${base}${id(b)}#block=${text.parentId}`,
+        gone: base + id(b),
+        earlier: `${base}${id(a)}#block=${heading.id}`,
+      });
+      assert(!JSON.stringify(bodies).includes('importBlockId'));
+    });
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+});
+
+test('icons are uploaded before the pages that carry them', async () => {
+  const temporary = await mkdtemp(join(tmpdir(), 'tsuzunowa-destination-'));
+  const headed = (icon: string) =>
+    '<header><div class="page-header-icon undefined">' +
+    icon +
+    '</div></header>' +
+    page('<p>Text</p>');
+  const image = (src: string) => headed(`<img class="icon" src="${src}"/>`);
+  const dune = 'Dune ' + 'b'.repeat(32) + '.html';
+  try {
+    const zip = new Zip();
+    for (const [path, text] of Object.entries({
+      ['Books ' + 'a'.repeat(32) + '.csv']: 'Name,Year\nDune,1965',
+      ['Books ' + 'a'.repeat(32) + '.html']: headed(
+        '<span class="icon" data-emoji="👩🏽‍💻"></span>'
+      ).replace(
+        '<p>Text</p>',
+        `<div id="${'a'.repeat(32)}"><table class="collection-content"><tr><th>Name</th><th>Year</th></tr><tr id="${'b'.repeat(32)}"><td><a href="${encodeURI(dune)}">Dune</a></td><td>1965</td></tr></table></div>`
+      ),
+      [dune]: image('icons/worm.png'),
+      'Same.html': image('icons/worm.png'),
+      'Emoji.html': headed('<span class="icon" data-emoji="😀"></span>'),
+      'Broken.html': image('icons/broken.jpg'),
+      'Away.html': image('https://example.com/book.svg'),
+      'icons/worm.png': 'worm',
+      'icons/broken.jpg': 'broken',
+    }))
+      zip.addFile(path, Buffer.from(text));
+    const path = join(temporary, 'export.zip');
+    zip.writeZip(path);
+    const avatar = '01jhzbza2kpyfc2qerwxx8vm06av';
+    const uploads: string[] = [];
+    const created = new Map<string, Record<string, unknown>>();
+    const client = {
+      target: targetA,
+      rateLimitWaits: 0,
+      rateLimitWaitMs: 0,
+      async uploadIcon(
+        file: { stream(): Promise<AsyncIterable<Buffer>> },
+        type: string
+      ) {
+        let text = '';
+        for await (const chunk of await file.stream()) text += chunk;
+        assert.equal(created.size, 0);
+        uploads.push(type + ' ' + text);
+        if (text === 'broken') throw new HttpError('Unreadable', 500);
+        return avatar;
+      },
+      async mutate(mutations: Mutation[]) {
+        for (const mutation of mutations)
+          if (mutation.type === 'node.create')
+            created.set(
+              mutation.data.nodeId,
+              new YDoc(mutation.data.data).getObject()
+            );
+        return mutations.map(({ id }) => ({ id, status: 200 }));
+      },
+    } as unknown as Parameters<typeof applyPlan>[1];
+    await withCheckpoint(temporary, (db) =>
+      withArchive(path, temporary, limits, async (archive) => {
+        const summary = await buildPlan(db, archive, 'Migration');
+        assert.equal(summary.missingIcons, 1);
+        assert.equal(summary.unassignedExportAttachments, undefined);
+        const apply = (operations?: number) =>
+          applyPlan(
+            db,
+            client,
+            archive,
+            10,
+            () => false,
+            operations,
+            false,
+            1,
+            1,
+            undefined,
+            undefined,
+            undefined,
+            [0, 0]
+          );
+        // Stopped after the first icon, then resumed.
+        await apply(1);
+        assert.equal(new Set(uploads).size, 1);
+        await apply();
+        const avatarOf = (path: string) => {
+          const id = db.prepare('SELECT id FROM nodes WHERE path=?').get(path)!;
+          const { type, avatar } = created.get(String(id.id))!;
+          return [type, avatar];
+        };
+        assert.deepEqual(avatarOf(dune), ['record', avatar]);
+        assert.deepEqual(avatarOf('Same.html'), ['page', avatar]);
+        assert.deepEqual(avatarOf('Emoji.html'), [
+          'page',
+          '01jhzbza2kpyfc2qerwxx8vm06es',
+        ]);
+        const [type, skin] = avatarOf('Books ' + 'a'.repeat(32) + '.html');
+        assert.equal(type, 'database');
+        assert.match(String(skin), /^[a-z0-9]{26}es$/);
+        assert.deepEqual(avatarOf('Broken.html'), ['page', undefined]);
+        assert.deepEqual(avatarOf('Away.html'), ['page', undefined]);
+      })
+    );
+    assert.deepEqual(uploads.toSorted(), [
+      ...Array(3).fill('image/jpeg broken'),
+      'image/png worm',
+    ]);
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }

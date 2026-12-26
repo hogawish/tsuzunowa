@@ -4,6 +4,8 @@ import ms from 'ms';
 
 import {
   ApiErrorCode,
+  canSeeEmailAddresses,
+  hideEmailAddresses,
   IdType,
   AccountStatus,
   UserStatus,
@@ -403,15 +405,19 @@ export const sendWorkspaceInvitationEmail = async (
     return;
   }
 
+  const inviterName = canSeeEmailAddresses(user.role as WorkspaceRole)
+    ? inviterAccount.name
+    : hideEmailAddresses(inviterAccount.name);
+
   const html = workspaceInvitationTemplate({
     inviteeName: user.name,
-    inviterName: inviterAccount.name,
+    inviterName,
     workspaceName: workspace.name,
     invitationUrl: `${config.web.protocol}://${config.web.domain}`,
   });
 
   await emailService.sendEmail({
-    subject: `${inviterAccount.name} invited you to ${workspace.name} on Tsuzunowa`,
+    subject: `${inviterName} invited you to ${workspace.name} on Tsuzunowa`,
     to: user.email,
     html,
   });

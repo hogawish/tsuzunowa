@@ -1,0 +1,414 @@
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
+import { z } from 'zod/v4';
+
+import {
+  type AccessItem,
+  type AccessPersonReport,
+  type AccessReason,
+  accessChangeKinds,
+  ApiErrorCode,
+  hasWorkspaceRole,
+  WorkspaceStatus,
+} from '@colanode/core';
+import { database } from '@colanode/server/data/database';
+import {
+  type AccessReader,
+  createAccessReader,
+  mapWithLimit,
+} from '@colanode/server/lib/access-monitor/access';
+import {
+  readServerAttention,
+  readWorkspaceAttention,
+} from '@colanode/server/lib/access-monitor/attention';
+import { toCsv } from '@colanode/server/lib/access-monitor/csv';
+import { readAccessHistory } from '@colanode/server/lib/access-monitor/history';
+import { canDelegateManagement } from '@colanode/server/lib/agent-management';
+
+const pageSize = 50;
+const exportLimit = 10_000;
+
+const id = z.string().min(1).max(30);
+const historyFilter = z.object({
+  workspaceId: id.optional(),
+  kind: z.enum(accessChangeKinds).optional(),
+  subject: id.optional(),
+});
+
+const itemLabel = (item: AccessItem | null) =>
+  !item
+    ? ''
+    : (item.name ??
+      (item.hidden ? '(name hidden)' : item.deleted ? '(deleted)' : ''));
+
+const reasonLabel = (reason: AccessReason) => {
+  switch (reason.via) {
+    case 'direct':
+      return `Added directly (${reason.role})`;
+    case 'group':
+      return `Group ${reason.groupName} (${reason.role})`;
+    case 'share':
+      return [
+        `Page share ${reason.page.name ?? reason.page.id}`,
+        reason.groupName && `to group ${reason.groupName}`,
+        reason.includesFolders && 'including pages in folders',
+        `(${reason.role})`,
+      ]
+        .filter(Boolean)
+        .join(' ');
+    default:
+      return 'Other';
+  }
+};
+
+const accessRows = (reports: AccessPersonReport[]) =>
+  reports.flatMap(({ person, items }) =>
+    items.map(({ item, role, reasons }) => [
+      person.name,
+      person.email,
+      person.role,
+      item.type,
+      item.id,
+      itemLabel(item),
+      role,
+      reasons.map(reasonLabel).join('; '),
+    ])
+  );
+const accessHeader = [
+  'Person',
+  'Email',
+  'Workspace role',
+  'Item type',
+  'Item ID',
+  'Item name',
+  'Access',
+  'Reasons',
+];
+
+/**
+ * Registered twice. Inside a workspace it serves that workspace to its owner
+ * and administrators. Under server administration it serves every workspace,
+ * named by `workspaceId`, to server operators.
+ */
+export const accessMonitorRoutes: FastifyPluginCallbackZod<{
+  workspace?: boolean;
+}> = (instance, { workspace: inWorkspace }, done) => {
+  instance.addHook('preHandler', async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    const allowed = inWorkspace
+      ? hasWorkspaceRole(request.workspace.user.role, 'admin')
+      : await database
+          .transaction()
+          .execute((trx) =>
+            canDelegateManagement(trx, request.account.id, null)
+          );
+    if (!allowed)
+      return reply.code(403).send({
+        code: ApiErrorCode.Forbidden,
+        message: 'Only administrators can review access.',
+      });
+  });
+
+  /** The workspace asked about. Null is the whole server. */
+  const scopeOf = (request: FastifyRequest) =>
+    inWorkspace
+      ? request.workspace.id
+      : ((request.query as { workspaceId?: string }).workspaceId ?? null);
+
+  const readers = new WeakMap<
+    FastifyRequest,
+    Map<string, Promise<AccessReader>>
+  >();
+  const readerFor = (request: FastifyRequest) => (workspaceId: string) => {
+    let known = readers.get(request);
+    if (!known) readers.set(request, (known = new Map()));
+    let reader = known.get(workspaceId);
+    if (!reader) {
+      reader = (async () => {
+        if (inWorkspace)
+          return createAccessReader(workspaceId, request.workspace.user.id);
+        const member = await database
+          .selectFrom('users')
+          .select('id')
+          .where('workspace_id', '=', workspaceId)
+          .where('account_id', '=', request.account.id)
+          .executeTakeFirst();
+        return createAccessReader(workspaceId, member?.id ?? null);
+      })();
+      known.set(workspaceId, reader);
+    }
+    return reader;
+  };
+
+  const missing = (reply: FastifyReply) =>
+    reply
+      .code(404)
+      .send({ code: ApiErrorCode.NotFound, message: 'Not found.' });
+
+  const query = z.object({ workspaceId: id.optional() });
+
+  if (!inWorkspace)
+    instance.get('/workspaces', async () => ({
+      workspaces: await database
+        .selectFrom('workspaces')
+        .select(['id', 'name'])
+        .where('status', '=', WorkspaceStatus.Active)
+        .orderBy('name')
+        .orderBy('id')
+        .execute(),
+    }));
+
+  instance.get(
+    '/history',
+    {
+      schema: {
+        querystring: historyFilter.extend({
+          before: z
+            .string()
+            .regex(/^\d{1,18}$/)
+            .optional(),
+        }),
+      },
+    },
+    (request) =>
+      readAccessHistory(
+        scopeOf(request),
+        readerFor(request),
+        request.query,
+        pageSize
+      )
+  );
+
+  instance.get(
+    '/people',
+    { schema: { querystring: query } },
+    async (request, reply) => {
+      const scope = scopeOf(request);
+      if (!scope) return missing(reply);
+      return { people: await (await readerFor(request)(scope)).people() };
+    }
+  );
+
+  instance.get(
+    '/people/:userId',
+    { schema: { querystring: query, params: z.looseObject({ userId: id }) } },
+    async (request, reply) => {
+      const scope = scopeOf(request);
+      if (!scope) return missing(reply);
+      const reader = await readerFor(request)(scope);
+      const person = (await reader.people()).find(
+        ({ userId }) => userId === request.params.userId
+      );
+      return person ? reader.readPerson(person) : missing(reply);
+    }
+  );
+
+  instance.get(
+    '/items',
+    { schema: { querystring: query } },
+    async (request, reply) => {
+      const scope = scopeOf(request);
+      if (!scope) return missing(reply);
+      return { items: await (await readerFor(request)(scope)).items() };
+    }
+  );
+
+  instance.get(
+    '/items/:nodeId',
+    { schema: { querystring: query, params: z.looseObject({ nodeId: id }) } },
+    async (request, reply) => {
+      const scope = scopeOf(request);
+      if (!scope) return missing(reply);
+      const reader = await readerFor(request)(scope);
+      return (
+        (await reader.readItemPeople(request.params.nodeId)) ?? missing(reply)
+      );
+    }
+  );
+
+  const attention = async (request: FastifyRequest) => {
+    const scope = scopeOf(request);
+    return scope
+      ? readWorkspaceAttention(scope, await readerFor(request)(scope))
+      : readServerAttention(readerFor(request));
+  };
+  instance.get('/attention', { schema: { querystring: query } }, attention);
+
+  const sendCsv = (
+    request: FastifyRequest,
+    reply: FastifyReply,
+    name: string,
+    csv: string
+  ) => {
+    reply.header(
+      'Content-Disposition',
+      `attachment; filename="${name}-${new Date().toISOString().slice(0, 10)}.csv"`
+    );
+    return reply.type('text/csv; charset=utf-8').send(csv);
+  };
+
+  instance.get(
+    '/export/history',
+    { schema: { querystring: historyFilter } },
+    async (request, reply) => {
+      const page = await readAccessHistory(
+        scopeOf(request),
+        readerFor(request),
+        request.query,
+        exportLimit
+      );
+      const rows = page.entries.map((entry) => [
+        entry.occurredAt,
+        entry.workspace?.id,
+        entry.workspace?.name,
+        entry.actor.type,
+        entry.actor.name ?? entry.actor.accountId,
+        entry.actor.keyName ?? entry.actor.keyId,
+        entry.actor.source,
+        entry.kind,
+        entry.action,
+        entry.subject?.type,
+        entry.subject?.id,
+        entry.subject?.name,
+        entry.subject?.email,
+        entry.target?.type,
+        entry.target?.id,
+        itemLabel(entry.target),
+        entry.before && JSON.stringify(entry.before),
+        entry.after && JSON.stringify(entry.after),
+      ]);
+      if (page.nextBefore)
+        rows.push([`Only the latest ${exportLimit} changes are included.`]);
+      return sendCsv(
+        request,
+        reply,
+        'access-history',
+        toCsv(
+          [
+            'Time (UTC)',
+            'Workspace ID',
+            'Workspace',
+            'Changed by (type)',
+            'Changed by',
+            'Key',
+            'Source',
+            'Kind',
+            'Action',
+            'About (type)',
+            'About (ID)',
+            'About (name)',
+            'About (email)',
+            'Item type',
+            'Item ID',
+            'Item name',
+            'Before',
+            'After',
+          ],
+          rows
+        )
+      );
+    }
+  );
+
+  instance.get(
+    '/export/access',
+    { schema: { querystring: query } },
+    async (request, reply) => {
+      const scope = scopeOf(request);
+      if (!scope) return missing(reply);
+      const reader = await readerFor(request)(scope);
+      const reports = await mapWithLimit(
+        await reader.people(),
+        reader.readPerson
+      );
+      return sendCsv(
+        request,
+        reply,
+        'current-access',
+        toCsv(accessHeader, accessRows(reports))
+      );
+    }
+  );
+
+  instance.get(
+    '/export/attention',
+    { schema: { querystring: query } },
+    async (request, reply) => {
+      const report = await attention(request);
+      const rows = [
+        ...report.guests.flatMap(({ person, items }) =>
+          items.map((grant) => [
+            'Visible to a guest',
+            person.name,
+            person.email,
+            grant.item.type,
+            grant.item.id,
+            itemLabel(grant.item),
+            grant.role,
+            grant.reasons.map(reasonLabel).join('; '),
+          ])
+        ),
+        ...report.admins.map((admin) => [
+          'Administrator',
+          admin.name,
+          admin.email,
+          '',
+          '',
+          '',
+          admin.role,
+          `Last active: ${admin.lastActiveAt ?? 'no signed-in device'}${admin.unused ? ` (not in ${report.unusedDays} days)` : ''}`,
+        ]),
+        ...report.keys.map((key) => [
+          key.type === 'agent_key' ? 'Agent key' : 'Management key',
+          key.accountName,
+          '',
+          'key',
+          key.id,
+          key.name,
+          '',
+          `Last used: ${key.lastUsedAt ?? 'never'}${key.unused ? ` (not in ${report.unusedDays} days)` : ''}; expires ${key.expiresAt}`,
+        ]),
+        ...report.openShares.map((share) => [
+          'Page share without an end date',
+          share.subject.name,
+          '',
+          share.page.type,
+          share.page.id,
+          itemLabel(share.page),
+          share.role,
+          share.includesFolders ? 'Including pages in folders' : '',
+        ]),
+        ...report.recentStrong.map((entry) => [
+          'Recently given strong access',
+          entry.subject?.name,
+          entry.subject?.email,
+          entry.target?.type ?? 'server',
+          entry.target?.id,
+          itemLabel(entry.target),
+          String(entry.after?.role ?? entry.kind),
+          `${entry.occurredAt} by ${entry.actor.name ?? entry.actor.type}`,
+        ]),
+      ];
+      return sendCsv(
+        request,
+        reply,
+        'access-to-review',
+        toCsv(
+          [
+            'List',
+            'Who',
+            'Email',
+            'Item type',
+            'Item ID',
+            'Item name',
+            'Access',
+            'Details',
+          ],
+          rows
+        )
+      );
+    }
+  );
+
+  done();
+};

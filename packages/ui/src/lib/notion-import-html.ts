@@ -125,8 +125,14 @@ export const archivePath = (path: string) => {
   return parts.join('/');
 };
 export const localPath = (base: string, href: string): string | null => {
-  if (/^[a-z][a-z\d+.-]*:|^\/\//i.test(href) || href.startsWith('#'))
-    return null;
+  if (/^[a-z][a-z\d+.-]*:|^\/\//i.test(href)) return null;
+  // Notion leaves a # in a page's name as it is. One that is still followed
+  // by a file name belongs to the path, unless it comes after a document.
+  href = href.replace(
+    /(?<!\.(?:html?|md|csv))#(?=.*\.[a-z\d]{2,5}(?:[?#]|$))/gi,
+    '%23'
+  );
+  if (href.startsWith('#')) return null;
   try {
     const value = decodeURIComponent(href.split(/[?#]/)[0]!).replaceAll(
       '\\',
@@ -149,6 +155,47 @@ export const localPath = (base: string, href: string): string | null => {
     return null;
   }
 };
+const blockId = '[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+const plainId = (id: string) => id.replaceAll('-', '').toLowerCase();
+
+/** The block a link points at, which Notion names after the last #. */
+export const linkedBlockId = (href: string) => {
+  const id = new RegExp(`#(${blockId})$`, 'i').exec(href)?.[1];
+  return id ? plainId(id) : undefined;
+};
+
+/** The address in Notion of a page that a link names but the export lacks. */
+const missingPageLink = (link: Element) => {
+  const href = link.getAttribute('href') ?? '';
+  // Only the name matters here, and the folder can be above the export.
+  const target = localPath('', href.replace(/^(?:\.\.?\/)+/, ''));
+  if (!target || !/\.(?:html?|md|csv)$/i.test(target)) return null;
+  const id =
+    notionId(stem(target).replace(/_all$/i, '')) ??
+    notionId(link.getAttribute('data-notion-page-id') ?? '');
+  const block = linkedBlockId(href);
+  return id && `https://www.notion.so/${id}${block ? `#${block}` : ''}`;
+};
+
+/** The links to blocks in a page's source, as a cheap look ahead. */
+export const readBlockLinks = (text: string) =>
+  Array.from(
+    text.matchAll(
+      new RegExp(
+        `(?<!table_of_contents-link" )(?:href="|\\]\\()([^"()\\s]*#(?:${blockId}))[")]`,
+        'gi'
+      )
+    ),
+    (match) => match[1]!.replaceAll('&amp;', '&')
+  );
+
+/** The blocks that links point at, among those a page was read into. */
+export const findLinkedBlocks = (blocks: JSONContent[]): string[] =>
+  blocks.flatMap((block) => [
+    ...(block.attrs?.importBlockId ? [String(block.attrs.importBlockId)] : []),
+    ...findLinkedBlocks(block.content ?? []),
+  ]);
+
 /** The name a file is shown by. Some exports leave its address encoding on. */
 const fileName = (name: string) => {
   let decoded = name;
@@ -265,7 +312,24 @@ export type NotionRowProperty = {
   date?: string;
   dateEnd?: string;
   checked?: boolean;
+  /** The rows a relation names. */
+  relations?: { target: string; link?: Element }[];
 };
+
+/** The rows a relation cell names, each with its link when it has one. */
+function readRelations(cell: Element) {
+  const rest = cell.cloneNode(true) as Element;
+  rest.querySelectorAll('a[href],.icon').forEach((node) => node.remove());
+  const unlinked = rest.textContent?.replace(/^[\s,]+|[\s,]+$/g, '');
+  return [
+    ...Array.from(cell.querySelectorAll('a[href]'), (link) => {
+      const name = link.cloneNode(true) as Element;
+      name.querySelectorAll('.icon').forEach((icon) => icon.remove());
+      return { target: name.textContent?.trim() ?? '', link };
+    }),
+    ...(unlinked ? [{ target: unlinked }] : []),
+  ];
+}
 
 function readRowProperties(fragment: DocumentFragment) {
   const properties = new Map<string, NotionRowProperty | null>();
@@ -312,6 +376,7 @@ function readRowProperties(fragment: DocumentFragment) {
         cell.querySelectorAll('time[datetime]')[1]?.getAttribute('datetime') ??
         undefined,
       checked: on === off ? undefined : on,
+      ...(type === 'relation' && { relations: readRelations(cell) }),
     });
   }
   return { properties, ambiguousPropertyTypes };
@@ -320,16 +385,87 @@ function readRowProperties(fragment: DocumentFragment) {
 export const rowValuesWarning = (pages: number) =>
   `Kept the property values of ${pages} database ${pages === 1 ? 'row' : 'rows'} as a table at the top of the page, because the owning database could not be confirmed.`;
 
+export const relationsWithheldWarning =
+  'Some row pages name related rows that are not in this import. The names were left out of the pages and are listed in the report.';
+
+/** A related row that a page's values name and this import does not hold. */
+export type WithheldRowRelation = {
+  /** The property, as the export headed it. */
+  name: string;
+  /** The cell as the export wrote it. */
+  value: string;
+  /** The row it names, as the export wrote that name. */
+  target: string;
+  reason: 'not-found';
+};
+
+/** One entry for each property that lost names, without the names. */
+export const relationDifferences = (
+  withheld: readonly { path: string; name: string }[]
+) => {
+  const seen = new Map<string, { path: string; name: string; count: number }>();
+  for (const { path, name } of withheld) {
+    const key = path + '\0' + name;
+    const entry = seen.get(key) ?? { path, name, count: 0 };
+    entry.count++;
+    seen.set(key, entry);
+  }
+  return Array.from(seen.values(), ({ path, name, count }) => ({
+    code: 'relation-withheld',
+    source: { path },
+    setting: name,
+    count,
+    message:
+      'Related rows that are not in this import were left out of the page. Their names are listed in relationsWithheld.',
+  }));
+};
+
 /**
  * The values of a row belong in the fields of its database. A row that stays
  * an ordinary page has no fields, so its values are written above its text
  * instead of being lost. Returns nothing when no property holds a value.
+ *
+ * A related row stays as a link when this import holds it. The name of any
+ * other is told to `onRelationWithheld` and is not written: whoever reads
+ * this page may have no sight of what it names.
  */
 export function rowValuesTable(
   document: Document,
   source: Element | null,
-  properties?: ReadonlyMap<string, NotionRowProperty | null>
+  {
+    properties,
+    hasPage,
+    onRelationWithheld,
+  }: {
+    properties?: ReadonlyMap<string, NotionRowProperty | null>;
+    hasPage: (href: string) => boolean;
+    onRelationWithheld: (withheld: WithheldRowRelation) => void;
+  }
 ) {
+  const relationLinks = (
+    name: string,
+    value: string,
+    relations: { target: string; link?: Element }[],
+    own: boolean
+  ) => {
+    const links = document.createDocumentFragment();
+    for (const { target, link } of relations) {
+      const href = link?.getAttribute('href') ?? '';
+      const address = link && missingPageLink(link);
+      // A path is only good from the page it was written on.
+      const found = [own || /^https?:/i.test(href) ? href : '', address].find(
+        (href) => href && hasPage(href)
+      );
+      if (!link || !found) {
+        onRelationWithheld({ name, value, target, reason: 'not-found' });
+        continue;
+      }
+      const kept = link.cloneNode(true) as Element;
+      kept.setAttribute('href', found);
+      links.append(...(links.childNodes.length ? [', '] : []), kept);
+    }
+    return links;
+  };
   const table = document.createElement('table');
   const seen = new Set<string>();
   const add = (name: string, value: Node) => {
@@ -347,6 +483,15 @@ export function rowValuesTable(
     const cell = row.cells[1]?.cloneNode(true) as Element | undefined;
     if (!cell) continue;
     seen.add(name.normalize('NFC'));
+    if (row.matches('.property-row-relation'))
+      cell.replaceChildren(
+        relationLinks(
+          name,
+          cell.textContent?.trim() ?? '',
+          readRelations(cell),
+          true
+        )
+      );
     cell
       .querySelectorAll('.user-icon,.status-dot')
       .forEach((icon) => icon.remove());
@@ -356,13 +501,9 @@ export function rowValuesTable(
         box.replaceWith(box.matches('.checkbox-on') ? '☑' : '☐')
       );
     const files = row.matches('.property-row-file');
-    // The export separates several labels, people or relations by style only.
+    // The export separates several labels or people by style only.
     cell
-      .querySelectorAll(
-        row.matches('.property-row-relation')
-          ? 'a[href]'
-          : '.selected-value,.user'
-      )
+      .querySelectorAll('.selected-value,.user')
       .forEach((value, index) => index && value.before(', '));
     if (!cell.textContent?.trim() && !cell.querySelector('img,a[href]'))
       continue;
@@ -380,10 +521,58 @@ export function rowValuesTable(
     add(name, value);
   }
   // Another export of the same row may list properties this one left out.
-  for (const [name, property] of properties ?? [])
-    if (!seen.has(name) && property?.text)
+  for (const [name, property] of properties ?? []) {
+    if (seen.has(name) || !property?.text) continue;
+    if (property.type !== 'relation') {
       add(name, document.createTextNode(property.text));
+      continue;
+    }
+    const links = relationLinks(
+      name,
+      property.text,
+      property.relations ?? [{ target: property.text }],
+      false
+    );
+    if (!links.childNodes.length) continue;
+    // The span keeps a lone page link a link.
+    const paragraph = document.createElement('p');
+    const span = document.createElement('span');
+    span.append(links);
+    paragraph.append(span);
+    add(name, paragraph);
+  }
   return table.rows.length ? table : null;
+}
+
+/** An emoji by its code points, or an image by its path in the archive. */
+export type NotionPageIcon = { emoji: string } | { image: string };
+
+export const missingIconsWarning =
+  'Some page icons were left out: they are not in the ZIP, or are not JPEG, PNG or WebP images of up to 10 MB.';
+
+/** The type a page icon is uploaded as, when the app accepts it. */
+export const iconMimeType = (path: string, size: number) =>
+  size > 0 && size <= 10 * 1024 * 1024
+    ? {
+        jpg: 'image/jpeg',
+        jpeg: 'image/jpeg',
+        png: 'image/png',
+        webp: 'image/webp',
+      }[path.split('.').at(-1)!.toLowerCase()]
+    : undefined;
+
+function readPageIcon(root: ParentNode, path: string) {
+  const icon = root.querySelector('.page-header-icon .icon');
+  if (!icon) return;
+  if (icon.tagName === 'IMG')
+    return { image: localPath(path, icon.getAttribute('src') ?? '') ?? '' };
+  const emoji = icon.getAttribute('data-emoji') || icon.textContent?.trim();
+  if (!emoji) return;
+  return {
+    emoji: Array.from(emoji, (character) =>
+      character.codePointAt(0)!.toString(16).padStart(4, '0')
+    ).join('-'),
+  };
 }
 
 export function parseNotionDocument(
@@ -409,6 +598,7 @@ export function parseNotionDocument(
   // marks the page as a row even when the archive loses the owning table.
   const propertyTable = template.content.querySelector('table.properties');
   const row = !!propertyTable;
+  const icon: NotionPageIcon | undefined = readPageIcon(template.content, path);
   const { properties, ambiguousPropertyTypes } = readRowProperties(
     template.content
   );
@@ -440,6 +630,7 @@ export function parseNotionDocument(
   fragment.append(...Array.from(body.childNodes));
   return {
     title,
+    icon,
     fragment,
     row,
     propertyTable,
@@ -454,6 +645,7 @@ export const tableOfContentsWarning =
 
 type NotionPageReference = {
   path: string;
+  name?: string;
   kind: 'page' | 'database' | 'record';
   parent?: string;
   row?: boolean;
@@ -881,12 +1073,15 @@ export function readNotionBlocks({
   hasFile,
   warnings,
   resolvePage = (base, href) => byPath.get(localPath(base, href) ?? ''),
+  linkedBlocks,
 }: {
   document: Document;
   byPath: ReadonlyMap<string, NotionPageReference>;
   hasFile: (path: string) => boolean;
   warnings: Set<string>;
   resolvePage?: (base: string, href: string) => NotionPageReference | undefined;
+  /** Notion IDs of blocks to mark, because a link points at them. */
+  linkedBlocks?: Pick<ReadonlySet<string>, 'has'>;
 }) {
   const isElement = (node: Node): node is Element => node.nodeType === 1;
   const nesting = { deepest: 0 };
@@ -900,6 +1095,25 @@ export function readNotionBlocks({
   const calloutIssue = (path: string, code: string) => {
     calloutDifferences.push({ path, code });
     warnings.add('Notion Callout: ' + code + '; content was preserved.');
+  };
+  // Mark the block that a link to this element should lead to.
+  const markLinked = (node: Element, content: JSONContent[]) => {
+    const heading = node.matches('details')
+      ? node.querySelector(':scope > summary > [id]')
+      : null;
+    const id = [node, heading]
+      .map((element) => plainId(element?.id ?? ''))
+      .find((id) => id && linkedBlocks?.has(id));
+    let block = id ? content[0] : undefined;
+    // Neighboring lists can become one, so the item stands for the list.
+    if (block && /List$/.test(block.type!) && block.type !== 'columnList')
+      block = block.content?.[0];
+    if (
+      block &&
+      !/^(?:page|database|file|folder|text)$/.test(block.type!) &&
+      !block.attrs?.importBlockId
+    )
+      block.attrs = { ...block.attrs, importBlockId: id };
   };
   // What the enclosing blocks give to the text now being read.
   let inherited: Marks = [];
@@ -980,7 +1194,10 @@ export function readNotionBlocks({
           block.marks = block.marks!.filter(
             (mark) => mark.type !== 'code' && mark.type !== 'link'
           );
-          block.marks.push({ type: 'link', attrs: { href: safe } });
+          block.marks.push({
+            type: 'link',
+            attrs: { ...reference.attrs, href: safe },
+          });
         } else {
           if (reference) calloutIssue(base, 'unusable-link');
           block.marks = [code];
@@ -1061,7 +1278,7 @@ export function readNotionBlocks({
                 ...marks.filter(
                   (mark) => mark.type !== 'code' && mark.type !== 'link'
                 ),
-                { type: 'link', attrs: { href: safe } },
+                { type: 'link', attrs: { ...reference.attrs, href: safe } },
               ]
             : [{ type: 'code' }];
         }
@@ -1105,15 +1322,36 @@ export function readNotionBlocks({
 
       if (node.tagName === 'A') {
         const href = node.getAttribute('href') ?? '';
-        const item = resolvePage(base, href);
+        const linked = linkedBlockId(href);
+        const address = missingPageLink(node);
+        const item =
+          resolvePage(
+            base,
+            linked && href.startsWith('#')
+              ? encodeURIComponent(base.split('/').at(-1)!)
+              : href
+          ) ??
+          // The page can be in the archive at another place.
+          (address ? resolvePage(base, address) : undefined);
         if (item)
           next = [
             ...next,
-            { type: 'link', attrs: { href: `import:${item.path}` } },
+            {
+              type: 'link',
+              attrs: {
+                href: `import:${item.path}`,
+                ...(linked && { importBlockId: linked }),
+              },
+            },
           ];
         else if (safeLink(href))
           next = [...next, { type: 'link', attrs: { href } }];
-        else if (href && !href.startsWith('#'))
+        else if (address) {
+          next = [...next, { type: 'link', attrs: { href: address } }];
+          warnings.add(
+            'Links to pages outside the export lead to those pages in Notion.'
+          );
+        } else if (href && !href.startsWith('#'))
           warnings.add(
             'Some local links are missing from the ZIP and were kept as text.'
           );
@@ -1199,11 +1437,13 @@ export function readNotionBlocks({
       node.tagName === 'A' &&
       byPath.has(localPath(base, node.getAttribute('href') ?? '') ?? '');
     const isUnplacedChild = (link: ChildNode) => {
-      const item = resolvePage(
-        base,
-        (link as Element).getAttribute('href') ?? ''
+      const href = (link as Element).getAttribute('href') ?? '';
+      const item = resolvePage(base, href);
+      return (
+        item?.parent === base &&
+        !linkedBlockId(href) &&
+        !placements.get(base)?.has(item.path)
       );
-      return item?.parent === base && !placements.get(base)?.has(item.path);
     };
     let run: ChildNode[] = [];
     const flush = () => {
@@ -1510,6 +1750,7 @@ export function readNotionBlocks({
         if (
           item &&
           item.parent === base &&
+          !linkedBlockId(href) &&
           !placements.get(base)?.has(item.path)
         ) {
           if (!placements.has(base)) placements.set(base, new Set());
@@ -1609,6 +1850,25 @@ export function readNotionBlocks({
             ],
           },
         ];
+      }
+      // A view of a database elsewhere shows that database's name by itself,
+      // so the title above an exported table would repeat it.
+      if (node.matches('h4.collection-title')) {
+        const views = node.parentElement!.querySelectorAll(
+          ':scope > .collection-content-wrapper > [data-notion-import-database-view]'
+        );
+        const shown =
+          views.length === 1
+            ? byPath.get(views[0]!.getAttribute('data-notion-import-database')!)
+            : undefined;
+        const plain = (text?: string | null) =>
+          text?.normalize('NFKC').replace(/\s+/g, ' ').trim();
+        if (
+          shown?.kind === 'database' &&
+          shown.name &&
+          plain(shown.name) === plain(node.textContent)
+        )
+          return [];
       }
       if (node.matches('h1,h2,h3,h4,h5,h6,p,pre,hr')) {
         // The title of an embedded database is Notion's own, not a heading.
@@ -1737,6 +1997,7 @@ export function readNotionBlocks({
       if (node.tagName === 'MARK')
         inherited = readColorMarks(node, inherited, base);
       const content = readBlock(node);
+      markLinked(node, content);
       inherited = outer;
       const background = blockColor(node, /^block-color-([a-z]+)_background$/);
       return background

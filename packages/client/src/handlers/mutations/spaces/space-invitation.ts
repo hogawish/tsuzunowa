@@ -31,7 +31,11 @@ export class SpaceInvitationHandler
         case 'invite': {
           const { token } = await client
             .post(path, {
-              json: { email: input.email, role: input.role },
+              json: {
+                email: input.email,
+                role: input.role,
+                direct: input.direct,
+              },
             })
             .json<{ token?: string }>();
           return { action: 'invite', token };
