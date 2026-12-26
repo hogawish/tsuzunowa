@@ -26,6 +26,7 @@ import {
   isNotionDecoration,
   localPath,
   notionId,
+  notionTemplate,
   parseNotionCsv,
   parseNotionDocument,
   scanNotionAttachments,
@@ -108,9 +109,10 @@ export async function buildSourceUnion(
       }
       if (/\.csv$/i.test(path)) continue;
       const text = await documentText(entry);
-      for (const target of scanNotionAttachments(document, path, text))
+      const source = notionTemplate(document, path, text);
+      for (const target of scanNotionAttachments(document, path, source))
         if (sameArchiveSource(archive, path, target)) attachments.add(target);
-      const parsed = parseNotionDocument(document, path, text);
+      const parsed = parseNotionDocument(document, path, source);
       metadata.set(path, {
         title: parsed.title,
         row: parsed.row,
@@ -562,9 +564,16 @@ export async function buildSourceUnion(
             container.append(fragment);
             content = hash({
               title: parsed.title,
-              properties: [...parsed.properties].sort(([a], [b]) =>
-                a < b ? -1 : a > b ? 1 : 0
-              ),
+              // The links of a relation carry the paths of their own export.
+              properties: [...parsed.properties]
+                .map(
+                  ([name, property]) =>
+                    [
+                      name,
+                      property && { ...property, relations: undefined },
+                    ] as const
+                )
+                .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
               body: container.innerHTML,
             });
             // Retain DOM/attribute traversal order: sorting hashes could hide

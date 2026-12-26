@@ -8,7 +8,15 @@ import {
   Updateable,
 } from 'kysely';
 
-import type { ContentReviewStatus } from '@colanode/core';
+import type {
+  AccessAction,
+  AccessActorType,
+  AccessChangeKind,
+  AccessState,
+  AccessSubjectType,
+  AccessTargetType,
+  ContentReviewStatus,
+} from '@colanode/core';
 import {
   NodeAttributes,
   NodeRole,
@@ -68,6 +76,8 @@ interface WorkspaceTable {
   agent_access_enabled: ColumnType<boolean, boolean | undefined, boolean>;
   id: ColumnType<string, string, never>;
   space_creation_admins_only: ColumnType<boolean, boolean | undefined, boolean>;
+  /** With `space_creation_admins_only`: chosen people may create them too. */
+  space_creation_selected: ColumnType<boolean, boolean | undefined, boolean>;
   kind: ColumnType<
     WorkspaceKind | null,
     WorkspaceKind | null | undefined,
@@ -117,7 +127,7 @@ interface NodeTable {
   id: ColumnType<string, string, never>;
   type: ColumnType<NodeType, never, never>;
   parent_id: ColumnType<string | null, never, never>;
-  root_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, string>;
   workspace_id: ColumnType<string, string, never>;
   revision: ColumnType<string, string, string>;
   attributes: JSONColumnType<NodeAttributes, string | null, string | null>;
@@ -187,6 +197,7 @@ interface NodeTombstoneTable {
   root_id: ColumnType<string, string, never>;
   workspace_id: ColumnType<string, string, never>;
   revision: ColumnType<string, never, never>;
+  node_revision: ColumnType<string | null, string | null, never>;
   deleted_at: ColumnType<Date, Date, Date>;
   deleted_by: ColumnType<string, string, never>;
 }
@@ -420,6 +431,39 @@ interface WorkspaceCreationAuditTable {
   changed_at: ColumnType<Date, never, never>;
 }
 
+interface WorkspaceSpaceCreatorTable {
+  user_id: ColumnType<string, string, never>;
+  workspace_id: ColumnType<string, string, never>;
+  added_by: ColumnType<string, string, never>;
+  added_at: ColumnType<Date, never, never>;
+}
+
+/** Written by triggers only. Rows are never updated. */
+interface AccessHistoryTable {
+  sequence: GeneratedAlways<string>;
+  occurred_at: GeneratedAlways<Date>;
+  workspace_id: ColumnType<string | null, string | null, never>;
+  actor_type: ColumnType<AccessActorType, AccessActorType, never>;
+  actor_account_id: ColumnType<string | null, string | null, never>;
+  actor_key_id: ColumnType<string | null, string | null, never>;
+  actor_source: ColumnType<string | null, string | null, never>;
+  kind: ColumnType<AccessChangeKind, AccessChangeKind, never>;
+  action: ColumnType<AccessAction, AccessAction, never>;
+  subject_type: ColumnType<
+    AccessSubjectType | null,
+    AccessSubjectType | null,
+    never
+  >;
+  subject_id: ColumnType<string | null, string | null, never>;
+  subject_account_id: ColumnType<string | null, string | null, never>;
+  target_type: ColumnType<AccessTargetType, AccessTargetType, never>;
+  target_id: ColumnType<string | null, string | null, never>;
+  before: ColumnType<AccessState | null, string | null, never>;
+  after: ColumnType<AccessState | null, string | null, never>;
+  /** Only the space's administrators and workspace owners may read it. */
+  reason: ColumnType<string | null, never, never>;
+}
+
 interface UsageScope {
   bucket: Date;
   workspace_id: string;
@@ -445,6 +489,11 @@ interface UsageCapacityTable extends UsageScope {
 }
 
 export interface DatabaseSchema {
+  access_history: AccessHistoryTable;
+  access_history_state: {
+    key: 'started' | 'operators';
+    value: ColumnType<unknown, string, string>;
+  };
   notion_page_links: {
     id: string;
     workspace_id: string;
@@ -696,6 +745,7 @@ export interface DatabaseSchema {
   workspace_group_grants: WorkspaceGroupGrantTable;
   content_reviews: ContentReviewTable;
   workspace_creation_audit: WorkspaceCreationAuditTable;
+  workspace_space_creators: WorkspaceSpaceCreatorTable;
   accounts: AccountTable;
   devices: DeviceTable;
   workspaces: WorkspaceTable;

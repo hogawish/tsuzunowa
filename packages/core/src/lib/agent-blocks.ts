@@ -25,6 +25,7 @@ export const AGENT_BLOCK_LIMITS = {
 /** The highlight and block background colors of the editor. */
 export const agentBackgroundColors = [
   'gray',
+  'brown',
   'orange',
   'yellow',
   'green',
@@ -38,10 +39,7 @@ export const agentTextColors = [
   'navy',
   ...agentBackgroundColors,
 ] as const;
-export const agentContainerColors = [
-  'brown',
-  ...agentBackgroundColors,
-] as const;
+export const agentContainerColors = agentBackgroundColors;
 
 const linkSchema = z
   .string()

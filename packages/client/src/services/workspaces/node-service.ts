@@ -1,9 +1,10 @@
 // Modified in the Tsuzunowa fork.
-import { type Transaction } from 'kysely';
+import { sql, type Transaction } from 'kysely';
 import { isEqual } from 'lodash-es';
 
 import {
   CreateNodeReference,
+  SelectCollaboration,
   SelectNode,
   SelectNodeReference,
   SelectNodeState,
@@ -75,6 +76,13 @@ type CreatedServerNode = {
   createdNodeReferences: SelectNodeReference[];
 };
 
+type ServerNodeDeletion = {
+  deletedNode: SelectNode;
+  deletedCollaborations: SelectCollaboration[];
+  // Something written here and not sent was put aside for the user.
+  isKept: boolean;
+};
+
 export type CreateNodeInput = {
   id: string;
   attributes: NodeAttributes;
@@ -127,6 +135,9 @@ class IncompleteNodeError extends Error {}
 export class NodeService {
   private readonly workspace: WorkspaceService;
   private missedDeletions: 'unchecked' | 'checking' | 'checked' = 'unchecked';
+  // The last revision of what has left a root while this was running. An
+  // update read before that can still be on its way, and would bring it back.
+  private readonly leftRoots = new Map<string, bigint>();
 
   constructor(workspaceService: WorkspaceService) {
     this.workspace = workspaceService;
@@ -1124,7 +1135,17 @@ export class NodeService {
     }
   }
 
+  private hasLeftRoot(update: {
+    nodeId: string;
+    rootId: string;
+    revision: string;
+  }): boolean {
+    const last = this.leftRoots.get(`${update.nodeId}.${update.rootId}`);
+    return last !== undefined && BigInt(update.revision) <= last;
+  }
+
   public async syncServerNodeUpdate(update: SyncNodeUpdateData) {
+    if (this.hasLeftRoot(update)) return;
     let lastError: unknown;
     for (let count = 0; count < UPDATE_RETRIES_LIMIT; count++) {
       try {
@@ -1387,6 +1408,7 @@ export class NodeService {
       candidates.push(update);
     }
     if (candidates.length < 2 || !canContinue()) return 0;
+    if (candidates.some((update) => this.hasLeftRoot(update))) return 0;
 
     let created: CreatedServerNode[];
     try {
@@ -1668,6 +1690,7 @@ export class NodeService {
             updated_by: update.createdBy,
             local_revision: localRevision.toString(),
             server_revision: update.revision,
+            root_id: update.rootId,
             has_document:
               update.hasDocument == null
                 ? existingNode.has_document
@@ -1774,51 +1797,189 @@ export class NodeService {
       });
     }
 
+    if (updatedNode.root_id !== existingNode.root_id)
+      await this.workspace.synchronizer.moveOpenDocument(updatedNode.id);
+
     return true;
   }
 
-  public async syncServerNodeDelete(tombstone: SyncNodeTombstoneData) {
+  /**
+   * Gives nodes the root they were moved to, for a user who may read that
+   * root too. What was written here and not sent stays with them. A node that
+   * has the next root already came from there first.
+   */
+  private async moveServerNodes(
+    ids: string[],
+    rootId: string,
+    nextRootId: string
+  ): Promise<void> {
+    const moved = await this.workspace.database
+      .transaction()
+      .execute(async (trx) => {
+        // One deleted here keeps its row in case the server refuses that.
+        await trx
+          .updateTable('tombstones')
+          .set({
+            data: sql<string>`json_set(data, '$.root_id', ${nextRootId})`,
+          })
+          .where('id', 'in', ids)
+          .execute();
+        for (const table of ['node_interactions', 'node_reactions'] as const)
+          await trx
+            .updateTable(table)
+            .set({ root_id: nextRootId })
+            .where('node_id', 'in', ids)
+            .execute();
+        return trx
+          .updateTable('nodes')
+          .set({
+            root_id: nextRootId,
+            local_revision: sql<string>`local_revision + 1`,
+          })
+          .where('id', 'in', ids)
+          .where('root_id', '=', rootId)
+          .returningAll()
+          .execute();
+      });
+
+    for (const node of moved) {
+      eventBus.publish({
+        type: 'node.updated',
+        workspace: {
+          workspaceId: this.workspace.workspaceId,
+          userId: this.workspace.userId,
+          accountId: this.workspace.accountId,
+        },
+        node: mapNode(node),
+      });
+      await this.workspace.synchronizer.moveOpenDocument(node.id);
+    }
+  }
+
+  private noteServerNodeDelete(tombstone: SyncNodeTombstoneData): void {
     // A reply taken before this delete must not resurrect an absent row.
     this.workspace.databaseAhead?.stop(tombstone.rootId, tombstone.id);
+    if (tombstone.nodeRevision)
+      this.leftRoots.set(
+        `${tombstone.id}.${tombstone.rootId}`,
+        BigInt(tombstone.nodeRevision)
+      );
+  }
+
+  /**
+   * Applies tombstones in one transaction, as a moved database can bring
+   * thousands. Returns how many it applied, or zero to have them applied one
+   * at a time.
+   */
+  public async trySyncServerNodeDeleteBatch(
+    tombstones: SyncNodeTombstoneData[],
+    canContinue: () => boolean
+  ): Promise<number> {
+    const { rootId, movedToRootId } = tombstones[0]!;
+    const end = tombstones.findIndex(
+      (tombstone) => tombstone.movedToRootId !== movedToRootId
+    );
+    const batch = end === -1 ? tombstones : tombstones.slice(0, end);
+    if (batch.length < 2 || !canContinue()) return 0;
+
+    batch.forEach((tombstone) => this.noteServerNodeDelete(tombstone));
+    if (movedToRootId) {
+      await this.moveServerNodes(
+        batch.map((tombstone) => tombstone.id),
+        rootId,
+        movedToRootId
+      );
+      return batch.length;
+    }
+
+    let deletions: ServerNodeDeletion[];
+    try {
+      deletions = await this.workspace.database
+        .transaction()
+        .execute(async (trx) => {
+          const result: ServerNodeDeletion[] = [];
+          for (const tombstone of batch) {
+            const deletion = await this.writeServerNodeDeletion(trx, tombstone);
+            if (deletion) result.push(deletion);
+          }
+          return result;
+        });
+    } catch (error) {
+      debug(`Batch deletion failed; using ordinary deletion: ${error}`);
+      return 0;
+    }
+    for (const deletion of deletions)
+      await this.finishServerNodeDeletion(deletion);
+    return batch.length;
+  }
+
+  public async syncServerNodeDelete(tombstone: SyncNodeTombstoneData) {
+    this.noteServerNodeDelete(tombstone);
+    if (tombstone.movedToRootId) {
+      await this.moveServerNodes(
+        [tombstone.id],
+        tombstone.rootId,
+        tombstone.movedToRootId
+      );
+      return;
+    }
+
     debug(
       `Applying server delete transaction ${tombstone.id} for node ${tombstone.id}`
     );
 
-    const { deletedNode, deletedCollaborations, isKept } =
-      await this.workspace.database.transaction().execute(async (trx) => {
-        const deletedNode = await trx
-          .deleteFrom('nodes')
-          .returningAll()
-          .where('id', '=', tombstone.id)
-          .executeTakeFirst();
+    const deletion = await this.workspace.database
+      .transaction()
+      .execute((trx) => this.writeServerNodeDeletion(trx, tombstone));
+    if (deletion) await this.finishServerNodeDeletion(deletion);
+  }
 
-        // What was written here and not sent yet goes away with the node, and
-        // the server would only refuse it.
-        const isKept =
-          !!deletedNode && (await dropQueuedChanges(trx, tombstone.id));
-        if (isKept) {
-          await keepUndoneChange(trx, {
-            type: 'node.gone',
-            node: mapNode(deletedNode),
-            content: await readDocumentContent(trx, tombstone.id),
-          });
-        }
+  private async writeServerNodeDeletion(
+    trx: Transaction<WorkspaceDatabaseSchema>,
+    tombstone: SyncNodeTombstoneData
+  ): Promise<ServerNodeDeletion | null> {
+    const existing = await trx
+      .selectFrom('nodes')
+      .select('root_id')
+      .where('id', '=', tombstone.id)
+      .executeTakeFirst();
+    // It is gone from a root it has left, and here from the one it is in.
+    if (existing && existing.root_id !== tombstone.rootId) return null;
 
-        const deletedCollaborations = await trx
-          .deleteFrom('collaborations')
-          .where('node_id', '=', tombstone.id)
-          .returningAll()
-          .execute();
+    const deletedNode = await trx
+      .deleteFrom('nodes')
+      .returningAll()
+      .where('id', '=', tombstone.id)
+      .executeTakeFirst();
 
-        await deleteNodeRelations(trx, tombstone.id);
-
-        return { deletedNode, deletedCollaborations, isKept };
+    // What was written here and not sent yet goes away with the node, and
+    // the server would only refuse it.
+    const isKept =
+      !!deletedNode && (await dropQueuedChanges(trx, tombstone.id));
+    if (isKept) {
+      await keepUndoneChange(trx, {
+        type: 'node.gone',
+        node: mapNode(deletedNode),
+        content: await readDocumentContent(trx, tombstone.id),
       });
-
-    if (!deletedNode) {
-      return;
     }
 
+    const deletedCollaborations = await trx
+      .deleteFrom('collaborations')
+      .where('node_id', '=', tombstone.id)
+      .returningAll()
+      .execute();
+
+    await deleteNodeRelations(trx, tombstone.id);
+
+    return deletedNode ? { deletedNode, deletedCollaborations, isKept } : null;
+  }
+
+  private async finishServerNodeDeletion({
+    deletedNode,
+    deletedCollaborations,
+    isKept,
+  }: ServerNodeDeletion): Promise<void> {
     if (isKept) {
       eventBus.publish({
         type: 'undone.changes.added',

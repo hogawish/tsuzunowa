@@ -393,9 +393,9 @@ export class SyncService {
         `${rootId}.node.reactions`,
         this.syncHandlers.nodeReactions
       ),
-      nodeTombstones: new Synchronizer(
+      nodeTombstones: new Synchronizer<SyncNodeTombstonesInput>(
         this.workspace,
-        { type: 'node.tombstones', rootId },
+        { type: 'node.tombstones', rootId, moves: true },
         `${rootId}.node.tombstones`,
         this.syncHandlers.nodeTombstones
       ),
@@ -406,6 +406,9 @@ export class SyncService {
         ? this.createRecordActivityStream(rootId)
         : undefined,
     };
+
+    rootSynchronizers.nodeTombstones.onApplyBatch = (items, canContinue) =>
+      this.workspace.nodes.trySyncServerNodeDeleteBatch(items, canContinue);
 
     // An update applies to a state the node may no longer keep here. Ask
     // for the whole batch's states in one request rather than one each.
@@ -598,6 +601,15 @@ export class SyncService {
     } finally {
       lease.opening = false;
     }
+  }
+
+  /** Reads an open document on from the space its node is in now. */
+  public async moveOpenDocument(documentId: string): Promise<void> {
+    const lease = this.openDocuments.get(documentId);
+    if (!lease?.stream || lease.closing) return;
+    lease.stream.destroy();
+    lease.stream = undefined;
+    await this.startDocumentStream(documentId, lease);
   }
 
   public async closeDocument(documentId: string): Promise<void> {

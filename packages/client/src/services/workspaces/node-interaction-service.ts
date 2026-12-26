@@ -51,6 +51,7 @@ export class NodeInteractionService {
         b
           .columns(['node_id', 'collaborator_id'])
           .doUpdateSet({
+            root_id: nodeInteraction.rootId,
             last_seen_at: nodeInteraction.lastSeenAt,
             first_seen_at: nodeInteraction.firstSeenAt,
             last_opened_at: nodeInteraction.lastOpenedAt,

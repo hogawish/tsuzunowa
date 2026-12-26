@@ -22,11 +22,10 @@ these differences without copying an icon URL or credential into the message.
 Ordinary quotes remain ordinary quotes. A list item that starts with a Callout
 gets an empty first line, because the editor needs one there.
 
-Explicit empty child paragraphs retain their positions. Brown Container
-backgrounds are supported; brown text and inline highlights use
-`callout-color` because the current inline palette cannot display them.
+Explicit empty child paragraphs retain their positions.
 Code blocks preserve their plain source without inline marks, and inline code
-does not inherit a text color. Incompatible explicit inline-code decoration is
+does not inherit a text color. From a ZIP it keeps the color and highlight put
+on it. Incompatible explicit inline-code decoration is
 reported as `callout-format` (ZIP) or `inline-format` (connected routes).
 When inline code is linked, the safe external link or resolved native reference
 takes precedence; only the incompatible code decoration is omitted and reported.

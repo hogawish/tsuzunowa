@@ -2,6 +2,7 @@ import { FastifyPluginCallback } from 'fastify';
 
 import { accountAuthenticator } from '@colanode/server/api/client/plugins/account-auth';
 import { authIpRateLimiter } from '@colanode/server/api/client/plugins/auth-ip-rate-limit';
+import { runAsActor } from '@colanode/server/lib/change-actor';
 
 import { emailLoginRoute } from './email-login';
 import { emailPasswordResetCompleteRoute } from './email-password-reset-complete';
@@ -14,6 +15,11 @@ import { logoutRoute } from './logout';
 export const authRoutes: FastifyPluginCallback = (instance, _, done) => {
   instance.register((subInstance) => {
     subInstance.register(authIpRateLimiter);
+    // Nobody is signed in yet. Registration and sign-in still create accounts
+    // and personal workspaces.
+    subInstance.addHook('preHandler', (_request, _reply, next) => {
+      runAsActor({ type: 'server', source: 'sign-in' }, next);
+    });
 
     subInstance.register(emailLoginRoute);
     subInstance.register(emailRegisterRoute);

@@ -3,6 +3,8 @@ import type { Kysely, Transaction } from 'kysely';
 import {
   AccountStatus,
   hasWorkspaceRole,
+  type SpaceCreationMode,
+  type SpaceCreationOutput,
   UserStatus,
   type WorkspaceKind,
   type WorkspaceRole,
@@ -76,6 +78,23 @@ export const readPersonalWorkspaceAllowance = async (
 export const allowsWorkspaceInvitations = (kind?: WorkspaceKind | null) =>
   kind !== 'personal' || config.workspace.personal?.invitations !== false;
 
+/**
+ * Whether a Workspace member may look up accounts outside the Workspace and
+ * add them as guests. A server that lets everyone create a team Workspace
+ * would otherwise open its accounts to anyone who creates one.
+ */
+export const canReachServerAccounts = (
+  kind: WorkspaceKind | null | undefined,
+  role: WorkspaceRole
+) =>
+  kind === 'team' &&
+  hasWorkspaceRole(role, 'admin') &&
+  allowsWorkspaceInvitations(kind) &&
+  config.workspace.creation !== 'all';
+
+export const directGuestUnavailable =
+  'This person cannot be added directly. Enter their full email address to send an invitation link.';
+
 export const setWorkspaceCreationGrant = (
   actorAccountId: string,
   targetAccountId: string,
@@ -125,6 +144,7 @@ const readSpacePolicyMember = (
     .innerJoin('users', 'users.workspace_id', 'workspaces.id')
     .select([
       'workspaces.space_creation_admins_only as adminsOnly',
+      'workspaces.space_creation_selected as selected',
       'users.role',
     ])
     .where('workspaces.id', '=', id)
@@ -137,6 +157,45 @@ const readSpacePolicyMember = (
   return member.executeTakeFirst();
 };
 
+const modeOf = (workspace: {
+  adminsOnly: boolean;
+  selected: boolean;
+}): SpaceCreationMode =>
+  !workspace.adminsOnly
+    ? 'members'
+    : workspace.selected
+      ? 'selected'
+      : 'admins';
+
+const serverAllowsSpaceCreation = (userId: string, admin: boolean) => {
+  const { spaceCreation, allowedSpaceCreatorUserIds } = config.workspace;
+  switch (spaceCreation) {
+    case 'members':
+      return true;
+    case 'admins':
+      return admin;
+    case 'allowlist':
+      return allowedSpaceCreatorUserIds.includes(userId);
+  }
+};
+
+/** The one rule for who may create a space, given what is stored about them. */
+export const allowsSpaceCreation = (member: {
+  userId: string;
+  role: WorkspaceRole;
+  adminsOnly: boolean;
+  selected: boolean;
+  chosen: boolean;
+}) => {
+  if (!hasWorkspaceRole(member.role, 'collaborator')) return false;
+  const admin = hasWorkspaceRole(member.role, 'admin');
+  const mode = modeOf(member);
+  return (
+    (admin || mode === 'members' || (mode === 'selected' && member.chosen)) &&
+    serverAllowsSpaceCreation(member.userId, admin)
+  );
+};
+
 export const canCreateSpace = async (
   workspace: WorkspaceContext,
   trx?: Transaction<DatabaseSchema>
@@ -147,15 +206,21 @@ export const canCreateSpace = async (
     trx ? 'creation' : undefined
   );
   if (!member) return false;
-  const role = member.role as WorkspaceRole;
-  if (!hasWorkspaceRole(role, 'collaborator')) return false;
-  const { spaceCreation, allowedSpaceCreatorUserIds } = config.workspace;
-  const admin = hasWorkspaceRole(role, 'admin');
-  if ((member.adminsOnly || spaceCreation === 'admins') && !admin) return false;
-  return (
-    spaceCreation !== 'allowlist' ||
-    allowedSpaceCreatorUserIds.includes(workspace.user.id)
-  );
+  // A statement of its own: after waiting for the lock above, it sees who was
+  // removed in the meantime.
+  const chosen = await (trx ?? database)
+    .selectFrom('workspace_space_creators')
+    .select('user_id')
+    .where('user_id', '=', workspace.user.id)
+    .where('workspace_id', '=', workspace.id)
+    .executeTakeFirst();
+  return allowsSpaceCreation({
+    userId: workspace.user.id,
+    role: member.role as WorkspaceRole,
+    adminsOnly: member.adminsOnly,
+    selected: member.selected,
+    chosen: !!chosen,
+  });
 };
 
 export const readSpaceCreationPolicy = async (workspace: WorkspaceContext) => {
@@ -169,9 +234,27 @@ export const readSpaceCreationPolicy = async (workspace: WorkspaceContext) => {
   };
 };
 
-export const setSpaceCreationPolicy = (
+/** Older apps know two of the three modes. */
+export const setSpaceCreationPolicy = async (
   workspace: WorkspaceContext,
   adminsOnly: boolean
+) => {
+  const result = await setSpaceCreationMode(
+    workspace,
+    adminsOnly ? 'admins' : 'members'
+  );
+  return (
+    result && {
+      adminsOnly,
+      serverPolicy: config.workspace.spaceCreation,
+      changed: result.changed,
+    }
+  );
+};
+
+export const setSpaceCreationMode = (
+  workspace: WorkspaceContext,
+  mode: SpaceCreationMode
 ) =>
   database.transaction().execute(async (trx) => {
     // Space creation locks these same rows until it commits.
@@ -179,20 +262,126 @@ export const setSpaceCreationPolicy = (
     if (!member || !hasWorkspaceRole(member.role as WorkspaceRole, 'admin')) {
       return null;
     }
-    if (member.adminsOnly !== adminsOnly) {
+    const changed = modeOf(member) !== mode;
+    if (changed) {
       await trx
         .updateTable('workspaces')
         .set({
-          space_creation_admins_only: adminsOnly,
+          space_creation_admins_only: mode !== 'members',
+          space_creation_selected: mode === 'selected',
           updated_at: new Date(),
           updated_by: workspace.user.accountId,
         })
         .where('id', '=', workspace.id)
         .execute();
     }
-    return {
-      adminsOnly,
-      serverPolicy: config.workspace.spaceCreation,
-      changed: member.adminsOnly !== adminsOnly,
-    };
+    return { changed };
+  });
+
+/** Null when the reader does not administer the workspace. */
+export const readSpaceCreation = async (
+  workspace: WorkspaceContext
+): Promise<SpaceCreationOutput | null> => {
+  const member = await readSpacePolicyMember(workspace, database);
+  if (!member || !hasWorkspaceRole(member.role as WorkspaceRole, 'admin')) {
+    return null;
+  }
+  const rows = await database
+    .selectFrom('users')
+    .innerJoin('accounts', 'accounts.id', 'users.account_id')
+    .leftJoin(
+      'workspace_space_creators as creator',
+      'creator.user_id',
+      'users.id'
+    )
+    .select([
+      'users.id',
+      'users.name',
+      'users.custom_name',
+      'users.email',
+      'accounts.status as account_status',
+      'creator.user_id as chosen',
+    ])
+    .where('users.workspace_id', '=', workspace.id)
+    .where('users.role', '=', 'collaborator')
+    .where('users.status', '=', UserStatus.Active)
+    .orderBy('users.name')
+    .orderBy('users.id')
+    .execute();
+  const people = rows.map((row) => ({
+    chosen: row.chosen !== null,
+    suspended: row.account_status === AccountStatus.Suspended,
+    person: {
+      userId: row.id,
+      name: row.custom_name || row.name,
+      email: row.email,
+    },
+  }));
+  return {
+    mode: modeOf(member),
+    serverPolicy: config.workspace.spaceCreation,
+    people: people
+      .filter(({ chosen }) => chosen)
+      .map(({ person, suspended }) => ({
+        ...person,
+        suspended,
+        blockedByServer: !serverAllowsSpaceCreation(person.userId, false),
+      })),
+    candidates: people
+      .filter(({ chosen, suspended }) => !chosen && !suspended)
+      .map(({ person }) => person),
+  };
+};
+
+/** Lets one collaborator create spaces, or ends that. */
+export const setSpaceCreator = (
+  workspace: WorkspaceContext,
+  userId: string,
+  allowed: boolean
+): Promise<
+  | 'changed'
+  | 'unchanged'
+  | 'forbidden'
+  | 'missing'
+  | 'not-collaborator'
+  | 'suspended'
+> =>
+  database.transaction().execute(async (trx) => {
+    // Space creation locks these same rows until it commits.
+    const member = await readSpacePolicyMember(workspace, trx, 'policy');
+    if (!member || !hasWorkspaceRole(member.role as WorkspaceRole, 'admin')) {
+      return 'forbidden';
+    }
+    if (!allowed) {
+      const removed = await trx
+        .deleteFrom('workspace_space_creators')
+        .where('user_id', '=', userId)
+        .where('workspace_id', '=', workspace.id)
+        .returning('user_id')
+        .executeTakeFirst();
+      return removed ? 'changed' : 'unchanged';
+    }
+    // Hold their role and account, so that neither ends unnoticed meanwhile.
+    const target = await trx
+      .selectFrom('users')
+      .innerJoin('accounts', 'accounts.id', 'users.account_id')
+      .select(['users.role', 'users.status', 'accounts.status as account'])
+      .where('users.id', '=', userId)
+      .where('users.workspace_id', '=', workspace.id)
+      .forShare()
+      .executeTakeFirst();
+    if (!target || target.status !== UserStatus.Active) return 'missing';
+    if (target.role !== 'collaborator') return 'not-collaborator';
+    if (target.account === AccountStatus.Suspended) return 'suspended';
+    const added = await trx
+      .insertInto('workspace_space_creators')
+      .values({
+        user_id: userId,
+        workspace_id: workspace.id,
+        added_by: workspace.user.accountId,
+      })
+      .onConflict((conflict) => conflict.column('user_id').doNothing())
+      .returning('user_id')
+      .executeTakeFirst();
+    return added ? 'changed' : 'unchanged';
   });

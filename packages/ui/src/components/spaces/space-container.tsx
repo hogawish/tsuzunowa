@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { LocalSpaceNode } from '@colanode/client/types';
 import { NodeRole, hasNodeRole, hasWorkspaceRole } from '@colanode/core';
 import { NodeCollaborators } from '@colanode/ui/components/collaborators/node-collaborators';
+import { SpaceAdminRecords } from '@colanode/ui/components/spaces/space-admin-records';
 import { SpaceDelete } from '@colanode/ui/components/spaces/space-delete';
 import {
   SpaceForm,
@@ -90,6 +91,7 @@ export const SpaceContainer = ({ space, role }: SpaceContainerProps) => {
           />
         )}
         <NodeCollaborators node={space} nodes={[space]} role={role} />
+        {canEdit && <SpaceAdminRecords spaceId={space.id} />}
       </div>
 
       {canDelete && (

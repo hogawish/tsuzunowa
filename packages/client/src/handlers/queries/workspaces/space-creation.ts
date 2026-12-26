@@ -2,23 +2,23 @@ import { HTTPError } from 'ky';
 
 import { WorkspaceQueryHandlerBase } from '@colanode/client/handlers/queries/workspace-query-handler-base';
 import type { QueryHandler } from '@colanode/client/lib/types';
-import type { SpaceCreationPolicyQueryInput } from '@colanode/client/queries';
-import { spaceCreationPolicyOutputSchema } from '@colanode/core';
+import type { SpaceCreationQueryInput } from '@colanode/client/queries';
+import { spaceCreationOutputSchema } from '@colanode/core';
 
-export class SpaceCreationPolicyQueryHandler
+export class SpaceCreationQueryHandler
   extends WorkspaceQueryHandlerBase
-  implements QueryHandler<SpaceCreationPolicyQueryInput>
+  implements QueryHandler<SpaceCreationQueryInput>
 {
-  public async handleQuery({ userId }: SpaceCreationPolicyQueryInput) {
+  public async handleQuery({ userId }: SpaceCreationQueryInput) {
     const workspace = this.getWorkspace(userId);
     try {
       const response = await workspace.account.client
-        .get(`v1/workspaces/${workspace.workspaceId}/space-creation-policy`, {
+        .get(`v1/workspaces/${workspace.workspaceId}/space-creation`, {
           retry: 0,
           timeout: 5000,
         })
         .json();
-      return spaceCreationPolicyOutputSchema.parse(response);
+      return spaceCreationOutputSchema.parse(response);
     } catch (error) {
       if (
         error instanceof HTTPError &&

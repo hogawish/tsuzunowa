@@ -6,6 +6,7 @@ import { AccountStatus } from '@colanode/core';
 import { database, migrate } from '@colanode/server/data/database';
 import { initRedis, redis } from '@colanode/server/data/redis';
 import { suspendAccount } from '@colanode/server/lib/account-suspension';
+import { runAsActor } from '@colanode/server/lib/change-actor';
 import { config } from '@colanode/server/lib/config';
 
 const USAGE = `Usage:
@@ -62,12 +63,16 @@ const applyList = async (path: string) => {
       print(`not found: ${email}`);
     }
     for (const account of accounts) {
-      const result = await suspendAccount({
-        accountId: account.id,
-        actorId: null,
-        // Whoever suspended them first has already been told.
-        confirmOnlyOwner: true,
-      });
+      const result = await runAsActor(
+        { type: 'server', source: 'account-suspensions' },
+        () =>
+          suspendAccount({
+            accountId: account.id,
+            actorId: null,
+            // Whoever suspended them first has already been told.
+            confirmOnlyOwner: true,
+          })
+      );
       if (result.type === 'success') {
         print(
           `${result.alreadySuspended ? 'already suspended' : 'suspended'}: ${email}`

@@ -80,7 +80,11 @@ type PageShareAction =
       previewToken?: string;
     }
   | { action: 'preview-folder-descendants'; subject: PageShareSubject }
-  | ({ action: 'invite' } & PageShareInvitation)
+  | ({
+      action: 'invite';
+      /** Adds a registered person as a guest at once, without a link. */
+      direct?: boolean;
+    } & PageShareInvitation)
   | { action: 'cancel-invitation'; email: string }
   | { action: 'edit'; revision: string | null; content: RichTextContent };
 

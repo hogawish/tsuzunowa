@@ -181,6 +181,9 @@ const BoardColumnCards = ({
             <BoardViewRecordCard
               onReorder={
                 !view.keyword &&
+                // The card order is the same for everyone, so it is not taken
+                // from what this person filtered or sorted for themselves.
+                !view.personal?.isChanged &&
                 database.canEdit &&
                 !database.isLocked &&
                 query.isReady &&
