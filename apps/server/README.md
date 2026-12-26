@@ -88,8 +88,10 @@ Only one server may change an external storage. It keeps the proof of that in
   database behaves, whether or not the original is running.
 - After a move to another machine, or if the volume was lost, an administrator
   has to confirm this server under **External storage**. The previous server
-  can then only read. This is refused when the storage has changed since the
-  database was copied.
+  can then only read. When the storage has changed since the database was
+  copied, it has to be checked first.
+- After a restore from a backup, the server only reads until an administrator
+  has checked the storage and let the server write again. See `hosting/backup/README.md`.
 
 Copying the volume does not carry the proof along, but a snapshot of the whole
 disk or virtual machine does. Do not start such a copy with the credentials of

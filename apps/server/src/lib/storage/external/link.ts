@@ -274,6 +274,136 @@ export const confirmStorageWriter = async (storageId: string) => {
   readOnly.delete(storageId);
 };
 
+/** Whether this server is the one that changes the storage, and may. */
+export const isWriter = async (storageId: string) => {
+  const link = await database
+    .selectFrom('storage_links')
+    .select(['writer', 'stop_reason'])
+    .where('storage_id', '=', storageId)
+    .executeTakeFirst();
+  return (
+    !!link && !link.stop_reason && link.writer === (await readStorageWriter())
+  );
+};
+
+/** Whose storage it is, as the mark in it says. Null when there is no mark. */
+export const readMark = async (storageId: string): Promise<string | null> => {
+  const text = await getExternal(storageId).readText(linkMarkerKey);
+  if (text === null) return null;
+  let linkId: unknown;
+  try {
+    linkId = (JSON.parse(text) as { linkId?: unknown } | null)?.linkId;
+  } catch {
+    // Not written by this version.
+  }
+  if (typeof linkId !== 'string' || text !== marker(linkId))
+    throw storageError('UNEXPECTED_CONTENT', 'The mark cannot be read.');
+  return linkId;
+};
+
+/**
+ * The link that the storage names. The database may not know of one yet, if it
+ * was restored from before the storage was registered.
+ */
+export const readLinkId = async (storageId: string): Promise<string> => {
+  const found = await readMark(storageId);
+  if (found === null) throw notConnected();
+  const known = await database
+    .selectFrom('storage_links')
+    .select('link_id')
+    .where('storage_id', '=', storageId)
+    .executeTakeFirst();
+  if (known && known.link_id !== found)
+    throw storageError(
+      'LINKED_TO_ANOTHER_SERVER',
+      'The storage belongs to another server.'
+    );
+  return found;
+};
+
+const listNumbers = async (external: ExternalStorage, linkId: string) => {
+  const numbers: bigint[] = [];
+  for await (const { key } of external.list(`tsuzunowa-link/${linkId}/`)) {
+    const number = /\/(\d+)\.json$/.exec(key)?.[1];
+    if (number) numbers.push(BigInt(number));
+  }
+  return numbers;
+};
+
+export const latestNumber = async (
+  external: ExternalStorage,
+  linkId: string
+): Promise<bigint | null> =>
+  (await listNumbers(external, linkId)).reduce<bigint | null>(
+    (highest, number) =>
+      highest === null || number > highest ? number : highest,
+    null
+  );
+
+/**
+ * Lets this server change a storage again after it was stopped, or although
+ * its database is older than the storage. Only an administrator can say that,
+ * after looking at what a check has found.
+ *
+ * `number` is the one that the check has seen. If it is no longer the latest,
+ * another server is at work, and this one must not take the storage from it.
+ */
+export const resumeStorage = async (
+  storageId: string,
+  checked: { linkId: string; number: string | null }
+) => {
+  await withLinkLock(storageId, async () => {
+    if (await isWriter(storageId)) return;
+    const external = getExternal(storageId);
+    const linkId = await readLinkId(storageId);
+    const numbers = await listNumbers(external, linkId);
+    const latest = await latestNumber(external, linkId);
+    if (
+      linkId !== checked.linkId ||
+      (latest === null ? null : String(latest)) !== checked.number
+    )
+      throw storageError(
+        'CHANGED_SINCE_CHECK',
+        'The storage was changed after it was checked.'
+      );
+    const writer = await createStorageWriter();
+    const token = randomUUID();
+    const next = (latest ?? -1n) + 1n;
+    if (
+      !(await external.create(
+        numberKey(linkId, next),
+        claimText(token, writer)
+      ))
+    )
+      throw storageError(
+        'NUMBER_IS_TAKEN',
+        'Another server is changing the storage at the same time.'
+      );
+    const values = {
+      link_id: linkId,
+      number: String(next),
+      token,
+      writer,
+      next_token: null,
+      stop_reason: null,
+      stopped_at: null,
+      checked_at: new Date(),
+    };
+    await database
+      .insertInto('storage_links')
+      .values({ storage_id: storageId, ...values })
+      .onConflict((conflict) =>
+        conflict.column('storage_id').doUpdateSet(values)
+      )
+      .execute();
+    // Whoever still counts on one of these finds that it is gone, and stops.
+    for (const number of numbers)
+      await external.remove(numberKey(linkId, number));
+  });
+  claimed.delete(storageId);
+  readOnly.delete(storageId);
+};
+
 const running = new Map<string, Promise<string | null>>();
 
 /**

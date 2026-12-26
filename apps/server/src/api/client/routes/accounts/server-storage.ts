@@ -12,6 +12,11 @@ import { canDelegateManagement } from '@colanode/server/lib/agent-management';
 import { createLogger } from '@colanode/server/lib/logger';
 import { externalStorages } from '@colanode/server/lib/storage/external';
 import {
+  resumeCheckedStorage,
+  startStorageCheck,
+  startStorageRepair,
+} from '@colanode/server/lib/storage/external/check';
+import {
   confirmStorageWriter,
   linkExternalStorage,
 } from '@colanode/server/lib/storage/external/link';
@@ -37,12 +42,27 @@ const linkProblems: Record<string, string> = {
   STORAGE_NOT_CONNECTED:
     'The mark of this server is not there. If it is a file server, it may not be mounted.',
   NUMBER_IS_BEHIND:
-    'Another server has changed this storage since the database of this one was copied. This server does not know everything that is in it, so it can only read.',
+    'Another server has changed this storage since the database of this one was copied. This server does not know everything that is in it, so it can only read. Check the storage to see what is in it.',
   NUMBER_IS_TAKEN:
     'Another server is changing this storage right now. Stop that server first.',
+  NOT_CHECKED: 'Check the storage first.',
+  CHECK_IS_RUNNING: 'A check of this storage is running. Wait for its result.',
+  NOT_REPAIRED: 'Reconnect the files that were found first.',
+  CHANGED_SINCE_CHECK:
+    'The storage was changed after the check, perhaps by another server that is running. Stop that server, then check again.',
   NO_EXCLUSIVE_CREATE:
     'This storage replaces files that it is told to keep, so two servers could not be told apart. It cannot be used.',
 };
+
+/** Starts work that goes on after the answer. */
+const inBackground =
+  (start: (storageId: string) => Promise<boolean>) =>
+  async (storageId: string) => {
+    if (!(await start(storageId)))
+      throw Object.assign(new Error('It runs already.'), {
+        code: 'CHECK_IS_RUNNING',
+      });
+  };
 
 const refuse = (
   reply: FastifyReply,
@@ -119,11 +139,15 @@ export const serverStorageRoutes: FastifyPluginCallbackZod = (
     }
   );
 
-  // Registering an empty storage, and saying that this server is the one that
-  // changes it, which takes that right from the server that had it.
+  // `confirm` and `resume` say that this server is the one that changes the
+  // storage, which takes that right from the server that had it. The second one
+  // is for a database that is older than the storage.
   for (const [action, work] of [
     ['register', linkExternalStorage],
     ['confirm', confirmStorageWriter],
+    ['check', inBackground(startStorageCheck)],
+    ['repair', inBackground(startStorageRepair)],
+    ['resume', resumeCheckedStorage],
   ] as const)
     instance.post(
       `/storages/:storageId/${action}`,
@@ -139,13 +163,13 @@ export const serverStorageRoutes: FastifyPluginCallbackZod = (
         const details = { storageId, action, accountId: request.account.id };
         try {
           await work(storageId);
-          logger.info(details, 'An external storage was set up');
+          logger.info(details, 'An operator worked on an external storage');
           return { success: true };
         } catch (error) {
           const code = failureName(error);
           logger.warn(
             { ...details, storageError: code },
-            'An external storage could not be set up'
+            'Work on an external storage was refused'
           );
           return refuse(
             reply,

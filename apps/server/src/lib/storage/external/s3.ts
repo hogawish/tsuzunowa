@@ -4,13 +4,19 @@ import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
 
 import type { S3StorageProviderConfig } from '@colanode/server/lib/config/storage';
 
-import { type ExternalStorage, readSmallText, storageError } from './core';
+import {
+  type ExternalStorage,
+  readSmallText,
+  storageError,
+  type StoredObject,
+} from './core';
 
 /** The largest object that S3 takes in one request. */
 const maxPutBytes = 5 * 1024 ** 3;
@@ -124,6 +130,23 @@ export class ExternalS3Storage implements ExternalStorage {
     } catch (error) {
       if (isMissing(error)) return null;
       throw error;
+    }
+  }
+
+  async *list(prefix: string): AsyncIterable<StoredObject> {
+    for (let next: string | undefined; ; ) {
+      const page = await this.client.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucket,
+          Prefix: prefix,
+          ContinuationToken: next,
+        }),
+        { abortSignal: AbortSignal.timeout(smallRequestMs) }
+      );
+      for (const { Key, Size } of page.Contents ?? [])
+        if (Key !== undefined) yield { key: Key, size: Size ?? 0 };
+      next = page.NextContinuationToken;
+      if (!page.IsTruncated || !next) return;
     }
   }
 }

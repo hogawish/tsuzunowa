@@ -7,6 +7,10 @@ import {
   type ServerStorageOverview,
 } from '@colanode/core';
 import {
+  StorageCheck,
+  type StorageWork,
+} from '@colanode/ui/components/accounts/storage/storage-check';
+import {
   amountText,
   StorageRules,
 } from '@colanode/ui/components/accounts/storage/storage-rules';
@@ -33,10 +37,12 @@ const typeLabels: Record<NonNullable<Storage['type']>, string> = {
 };
 
 const readOnly =
-  'This server moves nothing there and deletes nothing there, so that no file is lost. Files in it can still be opened, and new uploads stay on this server. It cannot be started again from this page yet.';
+  'This server moves nothing there and deletes nothing there, so that no file is lost. Files in it can still be opened, and new uploads stay on this server.';
+const checkFirst =
+  'If this is the server that people use, check the storage. Then this server can write to it again.';
 const stopReasons: Record<string, string> = {
-  NUMBER_IS_BEHIND: `Another server has used this storage since, or the database of this server was restored from a backup. ${readOnly}`,
-  NUMBER_IS_TAKEN: `Another server is using this storage at the same time, perhaps one that runs on a copy of this database. ${readOnly}`,
+  NUMBER_IS_BEHIND: `Another server has used this storage since, or the database of this server was restored from a backup. ${readOnly} ${checkFirst}`,
+  NUMBER_IS_TAKEN: `Another server is using this storage at the same time, perhaps one that runs on a copy of this database. ${readOnly} ${checkFirst}`,
   LINKED_TO_ANOTHER_SERVER: `This storage now belongs to another server. ${readOnly}`,
 };
 
@@ -128,7 +134,7 @@ const StorageCard = ({
   storage: Storage;
   busy: boolean;
   hasIdentityDirectory: boolean;
-  onSetUp: (type: 'register' | 'confirm') => void;
+  onSetUp: (type: 'register' | 'confirm' | StorageWork) => void;
 }) => {
   const { id, type, movable, registered, stopReason, connection } = storage;
   const unconfirmed = movable && registered && !storage.confirmed;
@@ -137,7 +143,9 @@ const StorageCard = ({
     : !movable
       ? 'Read only'
       : !registered
-        ? 'Not registered'
+        ? storage.taken
+          ? 'Read only'
+          : 'Not registered'
         : stopReason
           ? 'Stopped'
           : connection !== 'ok'
@@ -190,6 +198,15 @@ const StorageCard = ({
             If this is the server that people use, it was probably moved to
             another machine, or its identity directory was lost.
             {hasIdentityDirectory && ' Then confirm it here.'}
+          </p>
+        </Warning>
+      )}
+      {storage.taken && (
+        <Warning title="This storage already belongs to a server">
+          <p>
+            If it is another server, use an empty place for this one. If this
+            database was restored from before the storage was registered, check
+            the storage. Then this server can write to it again.
           </p>
         </Warning>
       )}
@@ -251,7 +268,10 @@ const StorageCard = ({
           </ul>
         </div>
       )}
-      {movable && !registered && (
+      {movable && (registered || storage.taken) && (
+        <StorageCheck storage={storage} busy={busy} onWork={onSetUp} />
+      )}
+      {movable && !registered && !storage.taken && (
         <Button
           variant="outline"
           size="sm"
@@ -262,24 +282,28 @@ const StorageCard = ({
           Register
         </Button>
       )}
-      {unconfirmed && !stopReason && hasIdentityDirectory && (
-        <Button
-          variant="outline"
-          size="sm"
-          disabled={busy || connection !== 'ok'}
-          onClick={() => onSetUp('confirm')}
-          aria-label={`Let this server write to ${id}`}
-        >
-          Let this server write
-        </Button>
-      )}
+      {unconfirmed &&
+        !stopReason &&
+        hasIdentityDirectory &&
+        !storage.canResume && (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={busy || connection !== 'ok'}
+            onClick={() => onSetUp('confirm')}
+            aria-label={`Let this server write to ${id}`}
+          >
+            Let this server write
+          </Button>
+        )}
     </li>
   );
 };
 
 type Confirm =
   | { type: 'on' | 'off' }
-  | { type: 'register' | 'confirm'; storage: Storage };
+  | { type: 'register' | 'confirm' | 'resume'; storage: Storage };
+type Work = Confirm | { type: 'check' | 'repair'; storage: Storage };
 
 const keyWarning = (
   <p className="font-medium text-foreground">
@@ -292,7 +316,13 @@ const keyWarning = (
 export const ServerStorage = ({ accountId }: { accountId: string }) => {
   const query = useQuery(
     { type: 'server.storage', accountId },
-    { retry: false, refetchInterval: 60_000 }
+    {
+      retry: false,
+      refetchInterval: ({ state }) =>
+        state.data?.storages.some(({ check }) => check?.state === 'running')
+          ? 5000
+          : 60_000,
+    }
   );
   const { mutate, isPending } = useMutation();
   const [confirm, setConfirm] = useState<Confirm>();
@@ -300,15 +330,19 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
   const [dirty, setDirty] = useState(false);
   const overview = query.data;
 
-  const run = (confirm: Confirm) => {
+  const run = (confirm: Work) => {
     if (!overview) return;
     const [input, text] =
       'storage' in confirm
         ? ([
             { operation: confirm.type, storageId: confirm.storage.id },
-            confirm.type === 'register'
-              ? `${confirm.storage.id} is registered.`
-              : `This server now writes to ${confirm.storage.id}.`,
+            {
+              register: `${confirm.storage.id} is registered.`,
+              confirm: `This server now writes to ${confirm.storage.id}.`,
+              resume: `This server now writes to ${confirm.storage.id}.`,
+              check: undefined,
+              repair: undefined,
+            }[confirm.type],
           ] as const)
         : ([
             {
@@ -323,7 +357,7 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
     void mutate({
       input: { type: 'server.storage.change', accountId, ...input },
       onSuccess: () => {
-        setNotice({ text });
+        setNotice(text ? { text } : undefined);
         void query.refetch();
       },
       onError: ({ message }) => {
@@ -380,7 +414,12 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
                       storage={storage}
                       busy={isPending}
                       hasIdentityDirectory={overview.hasIdentityDirectory}
-                      onSetUp={(type) => setConfirm({ type, storage })}
+                      onSetUp={(type) =>
+                        // These two change nothing in the storage.
+                        type === 'check' || type === 'repair'
+                          ? run({ type, storage })
+                          : setConfirm({ type, storage })
+                      }
                     />
                   ))}
                 </ul>
@@ -442,7 +481,7 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
             <AlertDialogTitle>
               {confirm?.type === 'register'
                 ? `Register ${confirm.storage.id}?`
-                : confirm?.type === 'confirm'
+                : confirm?.type === 'confirm' || confirm?.type === 'resume'
                   ? `Let this server write to ${confirm.storage.id}?`
                   : `Turn ${confirm?.type} external storage?`}
             </AlertDialogTitle>
@@ -463,7 +502,8 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
                     {keyWarning}
                   </>
                 )}
-                {confirm?.type === 'confirm' && (
+                {(confirm?.type === 'confirm' ||
+                  confirm?.type === 'resume') && (
                   <>
                     <p className="font-medium text-foreground">
                       Never do this on a test server or another copy. It would
@@ -472,9 +512,16 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
                     <p>
                       Only one server can write to this storage. The server that
                       did until now can then only read, even if it is still
-                      running. Do this if this is the server that people use,
-                      and it was moved here or lost its identity directory.
+                      running. Do this only if this is the server that people
+                      use.
                     </p>
+                    {confirm.type === 'resume' && (
+                      <p>
+                        This server then goes on moving files, and deletes files
+                        that people deleted once their time has come. Files that
+                        it does not know stay in the storage.
+                      </p>
+                    )}
                   </>
                 )}
                 {confirm?.type === 'on' && (
@@ -507,7 +554,7 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
             >
               {confirm?.type === 'register'
                 ? 'Register'
-                : confirm?.type === 'confirm'
+                : confirm?.type === 'confirm' || confirm?.type === 'resume'
                   ? 'Let it write'
                   : `Turn ${confirm?.type}`}
             </Button>

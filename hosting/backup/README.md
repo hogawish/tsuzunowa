@@ -13,6 +13,8 @@ rename support, `sh` and Docker. Run as an account able to read all source files
 (often root). The helper image is `python:3.13-alpine`; it needs no network at
 runtime. S3/GCS/Azure storage and external/bind-mounted attachment stores require
 their own coordinated snapshot procedure and are outside this script's scope.
+Attachments that Tsuzunowa has moved to an external storage are not included
+either: see [Attachments in external storages](#attachments-in-external-storages).
 
 ## Take a paired backup
 
@@ -40,16 +42,16 @@ are inspected before mounting, so a typo cannot create an empty successful copy.
 These checks supplement the operator's quiescence assertion; Docker cannot
 prove that no external DB connection or host process will write later.
 
-| Setting | Default | Meaning |
-| --- | --- | --- |
-| `BACKUP_MODE` | required: `quiesced` | Operator confirms the stopped-write window |
-| `BACKUP_DIR` | `/var/backups/tsuzunowa` | Private backup root |
-| `BACKUP_KEEP` | `7` | Positive number of complete DB/attachment pairs to retain |
-| `BACKUP_PROJECT` | `tsuzunowa` | Expected Compose project label |
-| `BACKUP_POSTGRES` | `tsuzunowa-postgres-1` | Identified source container |
-| `BACKUP_WRITERS` | `tsuzunowa-server-1` | All application/worker container names, space separated |
-| `BACKUP_VOLUMES` | `tsuzunowa_uploads` | Existing named attachment volumes, space separated; empty is DB-only |
-| `BACKUP_HELPER_IMAGE` | `python:3.13-alpine` | Python 3.11+ helper, may be pinned to a local image digest |
+| Setting               | Default                  | Meaning                                                              |
+| --------------------- | ------------------------ | -------------------------------------------------------------------- |
+| `BACKUP_MODE`         | required: `quiesced`     | Operator confirms the stopped-write window                           |
+| `BACKUP_DIR`          | `/var/backups/tsuzunowa` | Private backup root                                                  |
+| `BACKUP_KEEP`         | `7`                      | Positive number of complete DB/attachment pairs to retain            |
+| `BACKUP_PROJECT`      | `tsuzunowa`              | Expected Compose project label                                       |
+| `BACKUP_POSTGRES`     | `tsuzunowa-postgres-1`   | Identified source container                                          |
+| `BACKUP_WRITERS`      | `tsuzunowa-server-1`     | All application/worker container names, space separated              |
+| `BACKUP_VOLUMES`      | `tsuzunowa_uploads`      | Existing named attachment volumes, space separated; empty is DB-only |
+| `BACKUP_HELPER_IMAGE` | `python:3.13-alpine`     | Python 3.11+ helper, may be pinned to a local image digest           |
 
 `generations/GENERATION/` holds `database.pgc`, frozen table counts, source
 container ID, immutable image ID and original image reference, role/database names, volume names, attachment trees and a
@@ -75,6 +77,41 @@ For scheduling, put the explicit maintenance window in a reviewed wrapper with
 failure handling and a resume trap. Monitor the exit status and the age of the
 `LAST_SUCCESS` generation. Copy complete pairs to independent storage as well;
 encrypt sensitive backups before uploading them.
+
+## Attachments in external storages
+
+A backup does not contain the attachments that were moved to an external
+storage. Each generation lists them in `external-files.tsv` (storage, size, name
+in the storage), and the script says how many there are. Back that storage up on
+its own, for example with snapshots of the file server or versions in the bucket.
+
+Never add the volume of `storage.transfer.identityDirectory` to
+`BACKUP_VOLUMES`. It says which server may change the storage, and must not
+travel with a copy.
+
+A deleted attachment stays in the storage for
+`storage.transfer.keepDeletedDays` (30 days). Set it to at least the age of the
+oldest generation that you keep, or files that a restored database still names
+may be gone.
+
+After a restore, the database is older than the storage. The server notices, and
+only reads from the storage: attachments open, new ones stay on the server, and
+nothing is deleted outside. To go on:
+
+1. Make sure that no other server uses the storage any more.
+2. Open **External storage** in Server administration and choose **Check
+   storage**. It compares the storage with the database, and also watches for
+   some minutes whether another server is still writing there.
+3. If it offers **Reconnect files**, choose that. These were moved after the
+   backup and are no longer on this server.
+4. Files that are missing have to come from a backup of the storage. Put them
+   back under the name they have in `external-files.tsv`, then check again.
+5. Choose **Let this server write**. Files in the storage that the database does
+   not know, such as those added after the backup, stay there.
+
+On a test server that runs on a restored backup, stop before the first step. It
+can open the attachments, and must not be allowed to write. If it need not open
+them, leave the storage out of its configuration.
 
 ## Verify a fixed generation
 

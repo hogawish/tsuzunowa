@@ -1,7 +1,7 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-/** An S3 that lives in memory: PUT, GET, HEAD, DELETE and `If-None-Match`. */
+/** An S3 that lives in memory. It lists two objects at a time. */
 export const startFakeS3 = async () => {
   const objects = new Map<string, Buffer>();
   const faults = { status: 0, ignoreIfNoneMatch: false };
@@ -35,6 +35,33 @@ export const startFakeS3 = async () => {
     if (request.method === 'DELETE') {
       objects.delete(key);
       return response.writeHead(204).end();
+    }
+    const query = new URL(request.url!, 'http://localhost').searchParams;
+    if (query.has('list-type')) {
+      const bucket = key.replace(/\/?$/, '/');
+      const all = [...objects]
+        .map(
+          ([name, body]) => [name.slice(bucket.length), body.length] as const
+        )
+        .filter(([name]) => name.startsWith(query.get('prefix') ?? ''))
+        .filter(([name]) => name > (query.get('continuation-token') ?? ''))
+        .sort(([a], [b]) => (a < b ? -1 : 1));
+      const page = all.slice(0, 2);
+      const more = all.length > page.length;
+      return response
+        .writeHead(200, { 'content-type': 'application/xml' })
+        .end(
+          `<?xml version="1.0"?><ListBucketResult><IsTruncated>${more}</IsTruncated>${
+            more
+              ? `<NextContinuationToken>${page.at(-1)![0]}</NextContinuationToken>`
+              : ''
+          }${page
+            .map(
+              ([name, size]) =>
+                `<Contents><Key>${name}</Key><Size>${size}</Size></Contents>`
+            )
+            .join('')}</ListBucketResult>`
+        );
     }
     if (!found) return fail(404, 'NoSuchKey');
     response.writeHead(200, { 'content-length': found.length });
