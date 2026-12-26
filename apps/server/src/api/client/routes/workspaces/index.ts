@@ -34,6 +34,7 @@ import { workspaceCreateRoute } from './workspace-create';
 import { workspaceDeleteRoute } from './workspace-delete';
 import { workspaceGetRoute } from './workspace-get';
 import { workspaceUpdateRoute } from './workspace-update';
+import { accessMonitorRoutes } from '../accounts/access-monitor';
 import { workspaceAgentKeyRoutes } from '../accounts/agent-keys';
 import { adminManagementRoutes } from '../accounts/agent-management';
 
@@ -54,6 +55,10 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       });
       subInstance.register(adminManagementRoutes, {
         prefix: '/management-keys',
+        workspace: true,
+      });
+      subInstance.register(accessMonitorRoutes, {
+        prefix: '/access',
         workspace: true,
       });
       subInstance.register(workspaceAgentKeyRoutes, { prefix: '/agent-keys' });

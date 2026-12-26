@@ -30,10 +30,10 @@ import { eventBus } from '@colanode/server/lib/event-bus';
 import { getUserGroupGrants } from '@colanode/server/lib/groups';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { transferToNotion } from '@colanode/server/lib/notion-transfer';
+import { getPageTree, readPageAccess } from '@colanode/server/lib/page-access';
 import { readPageExport } from '@colanode/server/lib/page-export';
 import { inviteToPage } from '@colanode/server/lib/page-invitations';
 import {
-  getFolderSharedPageGrants,
   readFolderScopePages,
   previewPageFolderScope,
   setPageFolderScope,
@@ -41,34 +41,15 @@ import {
 } from '@colanode/server/lib/page-share-folder-scope';
 import {
   getPageAncestors,
-  getSharedPageGrants,
   getSharedPageRole,
   isInSharedPageBody,
   isSharedFileBlock,
   mergeSharedPageBody,
-  resolveSharedPageRole,
   sharedPageBody,
 } from '@colanode/server/lib/page-shares';
 import { storage } from '@colanode/server/lib/storage';
 
 const params = z.object({ workspaceId: z.string(), pageId: z.string() });
-
-const getPageTree = async (workspaceId: string, pageId: string) => {
-  if (!(await canReadChatNode(workspaceId, pageId))) return [];
-  const rows = await fetchNodeTree(pageId);
-  const page = rows.at(-1);
-  if (
-    page?.id !== pageId ||
-    page.workspace_id !== workspaceId ||
-    page.type !== 'page' ||
-    rows.some(
-      (row) => row.workspace_id !== workspaceId || row.root_id !== page.root_id
-    )
-  ) {
-    return [];
-  }
-  return rows.map(mapNode);
-};
 
 const getPageLocation = (
   tree: Node[],
@@ -321,11 +302,9 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     const { id: workspaceId, user } = request.workspace;
     const tree = await getPageTree(workspaceId, pageId);
     const page = tree.at(-1);
-    const role = extractNodeRole(tree, user.id, user.groupRoles);
-    const directShares = await getSharedPageGrants(tree, user.id);
-    const folderShares = await getFolderSharedPageGrants(tree, user.id);
+    const { role, directShares, folderShares, shareRole } =
+      await readPageAccess(tree, user.id, user.groupRoles);
     const shares = [...directShares, ...folderShares];
-    const shareRole = resolveSharedPageRole(shares);
     const folderOnly = !role && !directShares.length && folderShares.length > 0;
     if (page?.type !== 'page' || (!role && !shareRole)) {
       return reply
@@ -858,12 +837,16 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         }
         if (pageRole) {
           const updated = await database
-            .updateTable('page_shares')
-            .set({ role: pageRole })
-            .where('page_id', '=', pageId)
-            .where('viewer_id', '=', viewer.id)
-            .returning('viewer_id')
-            .executeTakeFirst();
+            .transaction()
+            .execute((trx) =>
+              trx
+                .updateTable('page_shares')
+                .set({ role: pageRole })
+                .where('page_id', '=', pageId)
+                .where('viewer_id', '=', viewer.id)
+                .returning('viewer_id')
+                .executeTakeFirst()
+            );
           if (!updated) {
             return reply.code(404).send({
               code: ApiErrorCode.NotFound,
@@ -871,20 +854,26 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
             });
           }
         } else {
-          await database
-            .insertInto('page_shares')
-            .values({ page_id: pageId, viewer_id: viewer.id })
-            .onConflict((conflict) =>
-              conflict.columns(['page_id', 'viewer_id']).doNothing()
-            )
-            .execute();
+          await database.transaction().execute((trx) =>
+            trx
+              .insertInto('page_shares')
+              .values({ page_id: pageId, viewer_id: viewer.id })
+              .onConflict((conflict) =>
+                conflict.columns(['page_id', 'viewer_id']).doNothing()
+              )
+              .execute()
+          );
         }
       } else {
         await database
-          .deleteFrom('page_shares')
-          .where('page_id', '=', pageId)
-          .where('viewer_id', '=', viewerId)
-          .execute();
+          .transaction()
+          .execute((trx) =>
+            trx
+              .deleteFrom('page_shares')
+              .where('page_id', '=', pageId)
+              .where('viewer_id', '=', viewerId)
+              .execute()
+          );
       }
       eventBus.publish({ type: 'workspace.updated', workspaceId });
       return {};
@@ -983,10 +972,14 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           message: 'Page sharing is unavailable.',
         });
       await database
-        .deleteFrom('page_invitations')
-        .where('page_id', '=', pageId)
-        .where('email', '=', request.body.email.toLowerCase())
-        .execute();
+        .transaction()
+        .execute((trx) =>
+          trx
+            .deleteFrom('page_invitations')
+            .where('page_id', '=', pageId)
+            .where('email', '=', request.body.email.toLowerCase())
+            .execute()
+        );
       return {};
     }
   );

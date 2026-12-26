@@ -95,9 +95,11 @@ export const usersCreateRoute: FastifyPluginCallbackZod = (
           continue;
         }
 
-        const account = await getOrCreateInvitationAccount(
-          user.email.toLowerCase()
-        );
+        const account = await database
+          .transaction()
+          .execute((tx) =>
+            getOrCreateInvitationAccount(user.email.toLowerCase(), tx)
+          );
         if (!account) {
           output.errors.push({
             email: user.email,

@@ -18,6 +18,7 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema, SelectNode } from '@colanode/server/data/schema';
+import { setTransactionActor } from '@colanode/server/lib/change-actor';
 import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import { mapNode } from '@colanode/server/lib/nodes';
 import type { WorkspaceContext } from '@colanode/server/types/api';
@@ -362,6 +363,11 @@ export async function lockAgentKey(
     )
   )
     return null;
+  await setTransactionActor(tx, {
+    type: 'agent_key',
+    accountId: key.account_id,
+    keyId: key.id,
+  });
   return key;
 }
 

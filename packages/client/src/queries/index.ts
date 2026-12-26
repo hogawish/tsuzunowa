@@ -2,6 +2,7 @@ import { sha256 } from 'js-sha256';
 
 export * from './accounts/account-list';
 export * from './accounts/account-unsent-changes';
+export * from './accounts/access-monitor';
 export * from './accounts/account-approvals';
 export * from './accounts/account-suspensions';
 export * from './users/user-previous-access';
