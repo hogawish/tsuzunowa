@@ -153,6 +153,29 @@ const waitForFiles = (source: HTMLElement) =>
     check();
   });
 
+// The images that every current browser draws. Others count as images too, such
+// as Photoshop files, but there is nothing to show of them.
+const drawnTypes = new Set([
+  'image/png',
+  'image/apng',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'image/svg+xml',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+]);
+
+const isDrawn = (node: HTMLElement) => {
+  const type = node.dataset.exportAttachmentMime?.split(';')[0]!.trim();
+  if (!type || drawnTypes.has(type.toLowerCase())) return true;
+  // This browser may draw more, or the file may be another type than it says.
+  return !!node.querySelector('img')?.naturalWidth;
+};
+
 export const buildPageExport = async (
   source: HTMLElement,
   title: string,
@@ -220,6 +243,13 @@ export const buildPageExport = async (
         if (node.dataset[key]) element.dataset[key] = node.dataset[key];
       element.textContent = node.dataset.exportAttachmentName || 'Attachment';
       return element;
+    }
+    if (imageId && !isDrawn(node)) {
+      // Like any other attachment, its name stands for it.
+      const note = output.createElement('p');
+      note.id = `block-${imageId}`;
+      note.textContent = node.dataset.exportImageName ?? 'Attachment';
+      return note;
     }
     if (imageId) {
       const key = `file:${imageId}`;
