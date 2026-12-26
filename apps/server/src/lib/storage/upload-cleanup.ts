@@ -2,6 +2,7 @@ import { database, withUploadFileLock } from '@colanode/server/data/database';
 import type { SelectUpload } from '@colanode/server/data/schema';
 import { isMissingUpload } from '@colanode/server/lib/personal-uploads';
 import { storage } from '@colanode/server/lib/storage';
+import { deleteStoredFile } from '@colanode/server/lib/storage/stored-files';
 
 export const removeUploadWhileLocked = async (upload: SelectUpload) => {
   if (!upload.uploaded_at && storage.tusStore.hasExtension('termination')) {
@@ -14,7 +15,7 @@ export const removeUploadWhileLocked = async (upload: SelectUpload) => {
   // Some providers report missing TUS metadata even though the object exists.
   // Free its reservation only after the provider has removed the object.
   try {
-    await storage.delete(upload.path);
+    await deleteStoredFile(upload);
   } catch (error) {
     if (!isMissingUpload(error)) throw error;
   }

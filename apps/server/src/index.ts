@@ -5,6 +5,7 @@ import { migrate } from '@colanode/server/data/database';
 import { initRedis } from '@colanode/server/data/redis';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { createLogger } from '@colanode/server/lib/logger';
+import { warnAboutUnreadableFiles } from '@colanode/server/lib/storage/stored-files';
 import { emailService } from '@colanode/server/services/email-service';
 import { jobService } from '@colanode/server/services/job-service';
 
@@ -14,6 +15,7 @@ dotenv.config({
 
 const init = async () => {
   await migrate();
+  await warnAboutUnreadableFiles();
   await initRedis();
 
   initApp();

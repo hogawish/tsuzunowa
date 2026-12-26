@@ -17,8 +17,8 @@ import {
   readPageSharingTree,
 } from '@colanode/server/lib/page-share-folder-scope';
 import { isSharedFileBlock } from '@colanode/server/lib/page-shares';
-import { storage } from '@colanode/server/lib/storage';
 import { sendReadFailure } from '@colanode/server/lib/storage/read-failure';
+import { readStoredFile } from '@colanode/server/lib/storage/stored-files';
 import {
   getFileTrafficSpace,
   setHttpTrafficTarget,
@@ -146,7 +146,7 @@ export const fileDownloadRoute: FastifyPluginCallbackZod = (
       }
 
       try {
-        const { stream, contentType } = await storage.download(upload.path);
+        const { stream, contentType } = await readStoredFile(upload);
         if (request.usageTraffic) {
           setHttpTrafficTarget(request, getFileTrafficSpace(tree, fileId));
         }

@@ -47,7 +47,7 @@ import {
   mergeSharedPageBody,
   sharedPageBody,
 } from '@colanode/server/lib/page-shares';
-import { storage } from '@colanode/server/lib/storage';
+import { readStoredFile } from '@colanode/server/lib/storage/stored-files';
 
 const params = z.object({ workspaceId: z.string(), pageId: z.string() });
 
@@ -528,7 +528,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
               .executeTakeFirst();
             if (!upload?.uploaded_at)
               throw new Error('A body attachment is not ready.');
-            const { stream, contentType } = await storage.download(upload.path);
+            const { stream, contentType } = await readStoredFile(upload);
             const chunks: Buffer[] = [];
             let size = 0;
             try {

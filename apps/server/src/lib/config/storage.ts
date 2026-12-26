@@ -54,16 +54,43 @@ const azureStorageProviderConfigSchema = z.object({
     .transform(resolveConfigReference),
 });
 
-export const storageProviderConfigSchema = z
-  .discriminatedUnion('type', [
-    s3StorageProviderConfigSchema,
-    fileStorageProviderConfigSchema,
-    gcsStorageProviderConfigSchema,
-    azureStorageProviderConfigSchema,
-  ])
-  .prefault({
-    type: 'file',
-  });
+const providerConfigSchema = z.discriminatedUnion('type', [
+  s3StorageProviderConfigSchema,
+  fileStorageProviderConfigSchema,
+  gcsStorageProviderConfigSchema,
+  azureStorageProviderConfigSchema,
+]);
+
+export const storageProviderConfigSchema = providerConfigSchema.prefault({
+  type: 'file',
+});
+
+/** The name of the storage in `provider` on the rows of uploaded files. */
+export const PRIMARY_STORAGE_ID = 'primary';
+
+/**
+ * Further storages that uploaded files can be read from. Rows of files refer to
+ * the id, so it must stay the same for as long as files are in that storage.
+ */
+const externalStoragesConfigSchema = z
+  .array(
+    z.object({
+      id: z
+        .string()
+        .regex(
+          /^[a-z0-9][a-z0-9-]{0,39}$/,
+          'A storage id has up to 40 lowercase letters, digits and hyphens'
+        ),
+      provider: providerConfigSchema,
+    })
+  )
+  .default([])
+  .refine(
+    (storages) =>
+      new Set([PRIMARY_STORAGE_ID, ...storages.map(({ id }) => id)]).size ===
+      storages.length + 1,
+    'Every external storage needs an id of its own, other than "primary"'
+  );
 
 export const tusLockerSchema = z
   .discriminatedUnion('type', [
@@ -108,6 +135,7 @@ export const storageConfigSchema = z
   .object({
     tus: tusConfigSchema,
     provider: storageProviderConfigSchema,
+    external: externalStoragesConfigSchema,
   })
   .prefault({});
 
