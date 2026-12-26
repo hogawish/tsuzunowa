@@ -129,6 +129,24 @@ export const fetchNode = async (nodeId: string): Promise<SelectNode | null> => {
   return result ?? null;
 };
 
+/**
+ * Waits for a move into or out of a Space, and holds off the next one until
+ * the transaction ends. A tombstone written without this could get its
+ * revision ahead of those of the move, and devices would skip the others.
+ */
+export const waitForSpaceMoves = async (
+  trx: Transaction<DatabaseSchema>,
+  rootId: string
+) => {
+  await trx
+    .selectFrom('node_paths')
+    .select('level')
+    .where('ancestor_id', '=', rootId)
+    .where('descendant_id', '=', rootId)
+    .forShare()
+    .execute();
+};
+
 export const fetchNodeUpdates = async (
   nodeId: string,
   db = database
@@ -400,6 +418,7 @@ export const persistNodeUpdate = async (
     .updateTable('nodes')
     .set({
       attributes: JSON.stringify(attributes),
+      root_id: node.root_id,
       updated_at: date,
       updated_by: userId,
       revision: revision.revision,
@@ -814,6 +833,18 @@ export const deleteNodeFromMutation = async (
   workspace: WorkspaceContext,
   mutation: DeleteNodeMutationData
 ): Promise<MutationStatus> => {
+  for (let count = 0; count < UPDATE_RETRIES_LIMIT; count++) {
+    const status = await tryDeleteNodeFromMutation(workspace, mutation);
+    if (status !== null) return status;
+  }
+  return MutationStatus.INTERNAL_SERVER_ERROR;
+};
+
+/** Null means the node went to another Space, where access may differ. */
+const tryDeleteNodeFromMutation = async (
+  workspace: WorkspaceContext,
+  mutation: DeleteNodeMutationData
+): Promise<MutationStatus | null> => {
   const tree = await fetchNodeTree(mutation.nodeId);
   if (tree.length === 0) {
     return MutationStatus.OK;
@@ -841,15 +872,17 @@ export const deleteNodeFromMutation = async (
     return MutationStatus.FORBIDDEN;
   }
 
-  const { deletedNode } = await database.transaction().execute(async (trx) => {
+  const deletedNode = await database.transaction().execute(async (trx) => {
+    await waitForSpaceMoves(trx, node.root_id);
     const deletedNode = await trx
       .deleteFrom('nodes')
       .returningAll()
       .where('id', '=', mutation.nodeId)
+      .where('root_id', '=', node.root_id)
       .executeTakeFirst();
 
     if (!deletedNode) {
-      throw new Error('Failed to delete node');
+      return null;
     }
 
     const createdTombstone = await trx
@@ -859,6 +892,7 @@ export const deleteNodeFromMutation = async (
         id: node.id,
         root_id: node.root_id,
         workspace_id: node.workspace_id,
+        node_revision: deletedNode.revision,
         deleted_at: new Date(mutation.deletedAt),
         deleted_by: workspace.user.id,
       })
@@ -868,10 +902,10 @@ export const deleteNodeFromMutation = async (
       throw new Error('Failed to create tombstone');
     }
 
-    return {
-      deletedNode,
-    };
+    return deletedNode;
   });
+
+  if (!deletedNode) return null;
 
   if (deletedNode.type === 'file') {
     const upload = await database

@@ -5,6 +5,7 @@ import { JobHandler } from '@colanode/server/jobs';
 import { updateDocument } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { createLogger } from '@colanode/server/lib/logger';
+import { waitForSpaceMoves } from '@colanode/server/lib/nodes';
 import { cleanUpload } from '@colanode/server/lib/storage/upload-cleanup';
 
 const BATCH_SIZE = 100;
@@ -75,7 +76,7 @@ const cleanDescendants = async (nodeId: string, userId: string) => {
     const nodeIds = descendants.map((d) => d.descendant_id);
     const nodes = await database
       .selectFrom('nodes')
-      .select(['id', 'root_id', 'workspace_id'])
+      .select(['id', 'root_id', 'workspace_id', 'revision'])
       .where('id', 'in', nodeIds)
       .execute();
 
@@ -83,6 +84,7 @@ const cleanDescendants = async (nodeId: string, userId: string) => {
       id: node.id,
       root_id: node.root_id,
       workspace_id: node.workspace_id,
+      node_revision: node.revision,
       deleted_at: new Date(),
       deleted_by: userId,
     }));
@@ -91,10 +93,12 @@ const cleanDescendants = async (nodeId: string, userId: string) => {
     await cleanNodeFiles(nodeIds);
 
     await database.transaction().execute(async (trx) => {
+      for (const rootId of new Set(nodes.map((node) => node.root_id)))
+        await waitForSpaceMoves(trx, rootId);
       await trx
         .insertInto('node_tombstones')
         .values(nodeTombstonesToCreate)
-        .onConflict((b) => b.columns(['id']).doNothing())
+        .onConflict((b) => b.columns(['id', 'root_id']).doNothing())
         .execute();
 
       await trx.deleteFrom('nodes').where('id', 'in', nodeIds).execute();

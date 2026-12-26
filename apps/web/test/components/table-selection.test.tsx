@@ -32,6 +32,9 @@ vi.mock('@colanode/ui/contexts/database-view', () => ({
     id: 'view',
     layout: 'table',
     manualSort: state.manualSort,
+    changeManualSort: (manual: boolean) => {
+      state.manualSort = manual;
+    },
     manualRowOrder: state.order,
     filters: state.filters,
     sorts: [],
@@ -111,7 +114,6 @@ const dragRow = async (grip: HTMLElement, anchor: HTMLElement) => {
 
 it('only enables row drag in Manual order and restores the saved order after switching back', async () => {
   state.execute.mockImplementation(async (input) => {
-    if (input.action === 'set-mode') state.manualSort = input.manual;
     if (input.action === 'reorder') state.order = ['2', '0', '1'];
     return { success: true, output: { success: true } };
   });

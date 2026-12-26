@@ -60,9 +60,6 @@ export function calloutAppearance(icon, color) {
       );
     if (!match) differences.push('callout-color');
     else if (match[2]) background = match[1];
-    // The current inline text/highlight palette has no brown entry.
-    // Container backgrounds have their own brown presentation.
-    else if (match[1] === 'brown') differences.push('callout-color');
     else textColor = match[1];
   }
   return {

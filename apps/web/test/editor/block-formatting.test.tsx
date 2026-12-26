@@ -73,7 +73,9 @@ describe('block actions', () => {
       <BlockFormatControls editor={editor} blockId="a" onApplied={done} />
     );
     fireEvent.click(screen.getByText('Background color'));
-    fireEvent.click(screen.getByRole('menuitem', { name: 'Background: Blue' }));
+    fireEvent.click(
+      screen.getByRole('menuitemradio', { name: 'Background: Blue' })
+    );
     expect(findFormattingBlock(editor, 'a')!.node.attrs.blockBackground).toBe(
       'blue'
     );

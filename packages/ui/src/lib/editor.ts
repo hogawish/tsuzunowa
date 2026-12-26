@@ -23,6 +23,13 @@ export const editorColors: EditorColorOption[] = [
     bgHoverClass: 'hover:bg-gray-200 dark:hover:bg-gray-700',
   },
   {
+    name: 'Brown',
+    color: 'brown',
+    textClass: 'text-brown-600 dark:text-brown-400',
+    bgClass: 'bg-brown-200 dark:bg-brown-900',
+    bgHoverClass: 'hover:bg-brown-300 dark:hover:bg-brown-800',
+  },
+  {
     name: 'Orange',
     color: 'orange',
     textClass: 'text-orange-600 dark:text-orange-400',

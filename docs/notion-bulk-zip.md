@@ -91,6 +91,14 @@ the comparable columns identify a unique match in both directions. Check
 `pairRowsByTitle: true` only when you have checked that the export needs
 title-based row matching. Review `titlePairedRows` before applying that plan.
 
+Before Notion's answer is used, a body is paired with the one CSV row that its
+title and the values shown on its page fit. At least one value has to agree,
+none may differ, and no other page may fit that row. `rowBodyAssignments.values`
+counts these. Where two rows or two pages fit, nothing is chosen.
+
+A database with several tables is read table by table, with the Notion API
+version that knows them. The rows file lists each table under its own ID.
+
 The CLI is a preview for self-hosted Tsuzunowa. Start with a private test
 destination and an account that can edit its saved parent page. Confirm who
 can read that destination before applying. The CLI uses normal Tsuzunowa
@@ -784,6 +792,13 @@ ordinary page, because its database is not settled, follows the same rule in
 the table of values at its top: rows the import holds are links, and the
 others are only in `relationsWithheld`, there without a `database`.
 
+A rollup is plain text in the export, whether it shows the names of related
+rows or something else of theirs. The names it holds are compared with the rows
+that relations in the export point at. The name of one the import does not hold
+is taken out and listed in `relationsWithheld`. Counts, sums, shares and dates
+always stay. Other text in a row whose relations are all empty cannot be
+checked, so it is left out and listed with the reason `not-checked`.
+
 A time of day is read on the clock the run's `timeZone` names. Notion writes a
 time with no zone after it, so without that setting the machine running the
 import decides, and the plan warns once that it did. When the row was made and
@@ -829,7 +844,15 @@ Existing `--allow-edited-bodies` runs keep strict hierarchy verification.
 This explicitly does not prove that changed bodies
 retain all source text. Missing or invalid bodies still fail, even with the
 flag; a valid empty body is a reportable edit. Imported nodes found under
-the wrong parent also fail. Use a
+the wrong parent also fail.
+
+`verify` also compares the icon of every page, row and database. A strict run
+stops at one that differs. With either flag it is listed in `editedIcons` and as
+`icon-comparison-mismatch`. A server from before icons were part of its export
+cannot be compared: the number of icons is then in `uncheckedIcons`, and the
+status is `incomplete`. The bytes of an icon image are not compared.
+
+Use a
 Tsuzunowa API built from this branch, an
 account that can edit the imported database, and a read-only
 Notion integration connected to the original database. Use the same ZIP run
@@ -941,7 +964,10 @@ the text already shows them. `rowPropertyFiles` counts them.
 
 Check the plan warnings for CSV rows without paired body pages. If the export
 has no page for a row, `row-body-not-exported` in the report lists the row by
-name under its database. Its values are imported, but its text is not. A body can be
+name under its database. Its values are imported, but its text is not.
+`row-body-undecided` lists the rows whose page may be one of the pages the
+export has, where nothing in the export says which. Its message gives the
+number of those pages. They are kept apart from the rows. A body can be
 paired through the database's export folder, a body reference in the row, or a
 matching link in the database's companion HTML table. If the same row appears
 in multiple HTML tables, the planner collects every occurrence first. An exact

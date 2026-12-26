@@ -7,6 +7,7 @@ import { PageExport } from '@colanode/ui/components/pages/page-export';
 import { Input } from '@colanode/ui/components/ui/input';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useIsMobile } from '@colanode/ui/hooks/use-is-mobile';
+import { isNewOwnPage } from '@colanode/ui/lib/new-page';
 
 interface PageContainerProps {
   page: LocalPageNode;
@@ -57,13 +58,14 @@ const PageTitle = ({
 export const PageContainer = ({ page, role }: PageContainerProps) => {
   const canEdit = !page.publicationId && hasNodeRole(role, 'editor');
   const isMobile = useIsMobile();
+  const { userId } = useWorkspace();
   return (
     <PageExport title={page.name} nodeId={page.id}>
       <PageTitle key={page.id} page={page} canEdit={canEdit} />
       <Document
         node={page}
         canEdit={canEdit}
-        autoFocus={isMobile ? false : 'start'}
+        autoFocus={!isMobile && isNewOwnPage(page, userId) ? 'start' : false}
       />
     </PageExport>
   );

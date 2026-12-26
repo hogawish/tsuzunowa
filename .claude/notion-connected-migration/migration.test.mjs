@@ -310,7 +310,7 @@ test('only unfinished pre-Callout caches are refreshed; complete old plans and r
   }
 });
 
-test('Callout explicit empty paragraphs retain order and unsupported brown ink/highlight is reported', async (t) => {
+test('Callout explicit empty paragraphs retain order and brown ink/highlight is kept', async (t) => {
   const containerId = 'a'.repeat(32);
   const api = createNotionReader('fixture', { request: async input => {
     const path = new URL(input).pathname;
@@ -330,14 +330,14 @@ test('Callout explicit empty paragraphs retain order and unsupported brown ink/h
     const output = await fixtureDirectory(t), mock = bridgeFixture();
     const args = { output, root, target, mode, readPage, bridge: mock.bridge };
     const plan = await planMigration(args);
-    assert.equal(plan.differences['callout-color'], 1);
+    assert.equal(plan.differences['callout-color'], undefined);
     const source = await readJson(join(output, 'pages', root + '.json'));
     const outer = source.body[0].block;
     assert.equal(outer.attrs.blockBackground, 'brown');
     assert.deepEqual(outer.body.slice(0, 2), [{ runs: [] }, { runs: [] }]);
     assert.deepEqual(outer.body.at(-1), { runs: [] });
-    assert(!JSON.stringify(source.body).includes('"color":"brown"'));
-    assert(!JSON.stringify(source.body).includes('"highlight":"brown"'));
+    assert(JSON.stringify(source.body).includes('"color":"brown"'));
+    assert.equal(JSON.stringify(source.body).includes('"highlight":"brown"'), mode === 'api');
     await transfer({ ...args, apply: true, allowDifferences: true });
     assert.equal((await transfer(args)).verified, 1);
     const blocks = [...mock.pages.values()][0].document.content.blocks;

@@ -8,7 +8,11 @@ import {
   type NodeMoveMutationOutput,
 } from '@colanode/client/mutations';
 import { browseListSchema } from '@colanode/client/queries/workspaces/workspace-browse';
-import { notionRepairFollowupResultSchema } from '@colanode/core';
+import {
+  notionRepairFollowupResultSchema,
+  spaceMovePreviewSchema,
+  spaceMoveResultSchema,
+} from '@colanode/core';
 
 export class NodeMoveMutationHandler
   extends WorkspaceMutationHandlerBase
@@ -33,6 +37,36 @@ export class NodeMoveMutationHandler
           })
           .json();
         return { action: 'list', list: browseListSchema.parse(response) };
+      }
+      if (input.action === 'preview-space') {
+        const response = await client
+          .post(base + '/space-moves/preview', {
+            retry: 0,
+            json: input.candidate,
+          })
+          .json();
+        return {
+          action: input.action,
+          result: spaceMovePreviewSchema.parse(response),
+        };
+      }
+      if (input.action === 'apply-space') {
+        const response = await client
+          .post(base + '/space-moves/apply', {
+            retry: 0,
+            // A Space can hold thousands of rows, all moved in one go.
+            timeout: 120_000,
+            json: {
+              candidate: input.candidate,
+              shares: input.shares,
+              approval: input.approval,
+            },
+          })
+          .json();
+        return {
+          action: input.action,
+          result: spaceMoveResultSchema.parse(response),
+        };
       }
       // Parent repairs already validate the destination, access, ancestry
       // and revision, then rebuild the entire moved subtree atomically.

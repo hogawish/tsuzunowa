@@ -574,3 +574,44 @@ it('gives pages, rows and databases their icons', async () => {
   ]);
   expect(saved.missingIcons.toSorted()).toEqual(['Broken', 'Unknown']);
 });
+
+it('leads a link to the database inside another page, whichever CSV it names', () => {
+  const tasks = '2'.repeat(32);
+  const note = 'Note ' + '5'.repeat(32) + '.html';
+  const table = `Home/Tasks ${tasks}`;
+  const hrefs = [
+    `Home/Tasks%20${tasks}.csv`,
+    `Home/Tasks%20${tasks}_all.csv`,
+    `Home/Tasks%20${tasks}`,
+    `/${tasks}?v=${'9'.repeat(32)}`,
+  ];
+  const plan = previewNotionZip(
+    zipSync(
+      Object.fromEntries(
+        Object.entries({
+          ['Home ' + '1'.repeat(32) + '.html']:
+            `<div class="page-body"><div id="${tasks}" class="collection-content"><h4 class="collection-title">Tasks</h4><a href="Home/Tasks%20${tasks}_all.csv"><code>Tasks</code></a></div></div>`,
+          [table + '.csv']: 'Name,State\nFirst,Open',
+          [table + '_all.csv']: 'Name,State\nFirst,Open',
+          [note]:
+            '<div class="page-body">' +
+            hrefs
+              .map(
+                (href, i) => `<p>See <a href="${href}">link ${i}</a> now</p>`
+              )
+              .join('') +
+            '</div>',
+        }).map(([path, text]) => [path, strToU8(text)])
+      )
+    )
+  );
+  const database = plan.items.find(({ kind }) => kind === 'database')!;
+  expect(plan.attachments).toEqual([]);
+  const body = plan.items.find(({ path }) => path === note)!.body;
+  expect(
+    body.map(
+      ({ content }) =>
+        content?.find(({ marks }) => marks?.length)?.marks?.[0]?.attrs?.href
+    )
+  ).toEqual(hrefs.map(() => 'import:' + database.path));
+});

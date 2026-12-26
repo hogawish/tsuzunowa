@@ -5,6 +5,8 @@ import {
   blockTypes,
   canConvertBlock,
   convertBlock,
+  currentBackground,
+  currentTextColor,
   findFormattingBlock,
   formatBlockText,
   setBlockBackground,
@@ -40,6 +42,10 @@ export const BlockFormatControls = ({
   const icons = ['💡', '📌', '✅', '⚠️', '💬', '📝'];
   if (icon && !icons.includes(icon)) icons.push(icon);
   const hasText = target.node.textContent.length > 0;
+  const current = {
+    color: currentTextColor(target.node),
+    background: currentBackground(target.node),
+  };
   return (
     <div className="space-y-2 border-b px-2 py-2 mb-1">
       {editor.schema.nodes.blockquote?.spec.attrs?.container && (
@@ -134,42 +140,57 @@ export const BlockFormatControls = ({
           </button>
         ))}
       </div>
-      {(['color', 'background'] as const).map((mode) => (
-        <details key={mode}>
-          <summary className="cursor-pointer py-1 text-sm">
-            {mode === 'color' ? 'Text color' : 'Background color'}
-          </summary>
-          <div className="flex flex-wrap gap-1 py-1">
-            {(mode === 'color' ? editorTextColors : editorColors).map((color) => (
-              <button
-                type="button"
-                role="menuitem"
-                key={color.color}
-                aria-label={`${mode === 'color' ? 'Text' : 'Background'}: ${color.name}`}
-                title={color.name}
-                disabled={mode === 'color' && !hasText}
-                className={cn(
-                  'size-7 rounded border text-sm hover:outline hover:outline-1',
-                  mode === 'color' ? color.textClass : color.bgClass,
-                  mode === 'color' &&
-                    color.color === 'default' &&
-                    'document-default-ink',
-                  color.fixed && 'dark:bg-white'
-                )}
-                onClick={() =>
-                  apply(() =>
-                    mode === 'color'
-                      ? formatBlockText(editor, blockId, 'color', color.color)
-                      : setBlockBackground(editor, blockId, color.color)
-                  )
-                }
-              >
-                {color.color === 'default' ? '×' : 'A'}
-              </button>
-            ))}
-          </div>
-        </details>
-      ))}
+      {(['color', 'background'] as const).map((mode) => {
+        const label = mode === 'color' ? 'Text color' : 'Background color';
+        const colors = mode === 'color' ? editorTextColors : editorColors;
+        const chosen = colors.find(({ color }) => color === current[mode]);
+        return (
+          <details key={mode}>
+            <summary className="cursor-pointer py-1 text-sm">
+              {label}
+              <span className="float-right text-xs leading-5 text-muted-foreground">
+                {chosen?.name ?? 'Mixed'}
+              </span>
+            </summary>
+            <div
+              role="group"
+              aria-label={label}
+              className="flex flex-wrap gap-1 py-1"
+            >
+              {colors.map((color) => (
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={color === chosen}
+                  key={color.color}
+                  aria-label={`${mode === 'color' ? 'Text' : 'Background'}: ${color.name}`}
+                  title={color.name}
+                  disabled={mode === 'color' && !hasText}
+                  className={cn(
+                    'size-7 rounded border text-sm hover:outline hover:outline-1',
+                    mode === 'color' ? color.textClass : color.bgClass,
+                    mode === 'color' &&
+                      color.color === 'default' &&
+                      'document-default-ink',
+                    color.fixed && 'dark:bg-white',
+                    color === chosen &&
+                      'outline-2 outline-offset-1 outline-foreground hover:outline-2'
+                  )}
+                  onClick={() =>
+                    apply(() =>
+                      mode === 'color'
+                        ? formatBlockText(editor, blockId, 'color', color.color)
+                        : setBlockBackground(editor, blockId, color.color)
+                    )
+                  }
+                >
+                  {color.color === 'default' ? '×' : 'A'}
+                </button>
+              ))}
+            </div>
+          </details>
+        );
+      })}
     </div>
   );
 };

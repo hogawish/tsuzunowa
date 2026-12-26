@@ -129,7 +129,7 @@ export const TableViewFieldHeader = ({
 
   const canChange = database.canEdit && !database.isLocked;
   const canFilter = isFilterableField(viewField.field);
-  const canSort = canChange && isSortableField(viewField.field);
+  const canSort = isSortableField(viewField.field);
 
   return (
     <Fragment>

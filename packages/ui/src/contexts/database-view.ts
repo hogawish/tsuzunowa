@@ -37,6 +37,30 @@ interface DatabaseViewContext {
   nameWidth: number;
   isSearchBarOpened: boolean;
   isSortsOpened: boolean;
+  /** What this person changed for themselves in the filters and sorts. */
+  personal?: {
+    isChanged: boolean;
+    /** Somebody changed the same settings in the shared view meanwhile. */
+    hasSharedMoved: boolean;
+    canApply: boolean;
+    isApplying: boolean;
+    /** Writes the changes into the view, for everyone who uses it. */
+    apply: () => Promise<void>;
+    discard: () => void;
+  };
+  /** Changes a filter for this person only. Null takes it away. */
+  changeFilter: (
+    filterId: string,
+    filter: DatabaseViewFilterAttributes | null
+  ) => void;
+  /** Changes the sorts for this person only. */
+  changeSorts: (
+    change: (
+      sorts: DatabaseViewSortAttributes[]
+    ) => DatabaseViewSortAttributes[]
+  ) => void;
+  /** Turns the saved row order on or off for this person only. */
+  changeManualSort: (manualSort: boolean) => void;
   initFieldFilter: (fieldId: string) => void;
   initFieldSort: (fieldId: string, direction: SortDirection) => void;
   isFieldFilterOpened: (fieldId: string) => boolean;
