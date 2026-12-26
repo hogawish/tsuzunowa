@@ -27,6 +27,7 @@ const archive: Storage = {
   type: 's3',
   movable: true,
   registered: true,
+  confirmed: true,
   stopReason: null,
   connection: 'ok',
   onUploadDisk: false,
@@ -42,6 +43,7 @@ const base: ServerStorageOverview = {
   updatedAt: null,
   updatedBy: null,
   storages: [archive],
+  hasIdentityDirectory: true,
   disk: {
     totalBytes: 1000 * mb,
     freeBytes: 500 * mb,
@@ -134,6 +136,36 @@ it('registers a storage only after a confirmation', async () => {
       storageId: 'archive',
     })
   );
+});
+
+it('lets this server write only after a warning', async () => {
+  show({ storages: [{ ...archive, confirmed: false }] });
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    /only reads from this storage.*right for a test server/
+  );
+  fireEvent.click(await button('Let this server write to archive'));
+  const dialog = await screen.findByRole('alertdialog');
+  expect(dialog).toHaveTextContent('Never do this on a test server');
+  expect(dialog).toHaveTextContent('can then only read');
+  expect(executeMutation).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Let it write' }));
+  await waitFor(() =>
+    expect(executeMutation).toHaveBeenCalledWith({
+      type: 'server.storage.change',
+      accountId: 'account',
+      operation: 'confirm',
+      storageId: 'archive',
+    })
+  );
+});
+
+it('asks for the identity directory before anything can be set up', async () => {
+  show({
+    hasIdentityDirectory: false,
+    storages: [{ ...archive, registered: false, confirmed: false }],
+  });
+  expect(await button('Register archive')).toBeDisabled();
+  expect(screen.getByText('storage.transfer.identityDirectory')).toBeVisible();
 });
 
 it('tells a wait that ends by itself from one that does not', async () => {

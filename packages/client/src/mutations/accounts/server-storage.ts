@@ -10,7 +10,7 @@ export type ServerStorageMutationInput = {
       rules: StorageRule[];
       expectedVersion: number;
     }
-  | { operation: 'register'; storageId: string }
+  | { operation: 'register' | 'confirm'; storageId: string }
 );
 
 declare module '@colanode/client/mutations' {

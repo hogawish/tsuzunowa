@@ -40,6 +40,11 @@ export const serverStorageSchema = z.object({
   /** Whether this version can move files to a storage of this type. */
   movable: z.boolean(),
   registered: z.boolean(),
+  /**
+   * Whether this server was confirmed as the one that changes it. One that was
+   * not, such as a server on a copy of the database, only reads.
+   */
+  confirmed: z.boolean(),
   /** Why the server has stopped changing it. Does not pass on its own. */
   stopReason: z.string().nullable(),
   /** Asked just now. Null unless it is registered and configured. */
@@ -66,6 +71,8 @@ export const serverStorageOverviewSchema = z.object({
   updatedAt: z.iso.datetime().nullable(),
   updatedBy: z.string().nullable(),
   storages: z.array(serverStorageSchema),
+  /** Whether the server has a place to keep the proof that it may write. */
+  hasIdentityDirectory: z.boolean(),
   /** Null when uploads are not received on a disk of the server. */
   disk: z
     .object({

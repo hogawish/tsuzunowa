@@ -100,7 +100,10 @@ const DiskWarning = ({
       </p>
       <p>To make room, do one of these:</p>
       <ul className="list-disc space-y-1 pl-5">
-        <li>If a storage below is not connected, get it working again.</li>
+        <li>
+          If a storage below is not connected, or this server only reads from it
+          although it should write, put that right.
+        </li>
         <li>
           Delete pages or attachments that nobody needs. This frees the room of
           attachments that are on this server.
@@ -119,13 +122,16 @@ const DiskWarning = ({
 const StorageCard = ({
   storage,
   busy,
-  onRegister,
+  hasIdentityDirectory,
+  onSetUp,
 }: {
   storage: Storage;
   busy: boolean;
-  onRegister: () => void;
+  hasIdentityDirectory: boolean;
+  onSetUp: (type: 'register' | 'confirm') => void;
 }) => {
   const { id, type, movable, registered, stopReason, connection } = storage;
+  const unconfirmed = movable && registered && !storage.confirmed;
   const status = !type
     ? 'Not configured'
     : !movable
@@ -134,9 +140,11 @@ const StorageCard = ({
         ? 'Not registered'
         : stopReason
           ? 'Stopped'
-          : connection === 'ok'
-            ? 'Connected'
-            : 'Not connected';
+          : connection !== 'ok'
+            ? 'Not connected'
+            : unconfirmed
+              ? 'Read only'
+              : 'Connected';
   return (
     <li className="space-y-2 rounded-md border p-3 text-sm">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -169,6 +177,28 @@ const StorageCard = ({
         <Warning title="This server has stopped changing this storage">
           <p>{stopReasons[stopReason] ?? `${stopReason}. ${readOnly}`}</p>
         </Warning>
+      )}
+      {unconfirmed && !stopReason && (
+        <Warning title="This server only reads from this storage">
+          <p>
+            It has not been confirmed as the server that writes here, so it
+            moves nothing there and deletes nothing there. That is right for a
+            test server or any other copy. Files in the storage can still be
+            opened, and new uploads stay on this server.
+          </p>
+          <p>
+            If this is the server that people use, it was probably moved to
+            another machine, or its identity directory was lost.
+            {hasIdentityDirectory && ' Then confirm it here.'}
+          </p>
+        </Warning>
+      )}
+      {movable && !hasIdentityDirectory && (!registered || unconfirmed) && (
+        <p className="text-muted-foreground">
+          Set <code>storage.transfer.identityDirectory</code> in the server
+          configuration first. This server keeps the proof there that it may
+          write.
+        </p>
       )}
       {connection === 'marker_missing' && (
         <Warning title="This storage is not there">
@@ -225,18 +255,31 @@ const StorageCard = ({
         <Button
           variant="outline"
           size="sm"
-          disabled={busy}
-          onClick={onRegister}
+          disabled={busy || !hasIdentityDirectory}
+          onClick={() => onSetUp('register')}
           aria-label={`Register ${id}`}
         >
           Register
+        </Button>
+      )}
+      {unconfirmed && !stopReason && hasIdentityDirectory && (
+        <Button
+          variant="outline"
+          size="sm"
+          disabled={busy || connection !== 'ok'}
+          onClick={() => onSetUp('confirm')}
+          aria-label={`Let this server write to ${id}`}
+        >
+          Let this server write
         </Button>
       )}
     </li>
   );
 };
 
-type Confirm = { type: 'on' | 'off' } | { type: 'register'; storage: Storage };
+type Confirm =
+  | { type: 'on' | 'off' }
+  | { type: 'register' | 'confirm'; storage: Storage };
 
 const keyWarning = (
   <p className="font-medium text-foreground">
@@ -260,10 +303,12 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
   const run = (confirm: Confirm) => {
     if (!overview) return;
     const [input, text] =
-      confirm.type === 'register'
+      'storage' in confirm
         ? ([
-            { operation: 'register', storageId: confirm.storage.id },
-            `${confirm.storage.id} is registered.`,
+            { operation: confirm.type, storageId: confirm.storage.id },
+            confirm.type === 'register'
+              ? `${confirm.storage.id} is registered.`
+              : `This server now writes to ${confirm.storage.id}.`,
           ] as const)
         : ([
             {
@@ -334,9 +379,8 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
                       key={storage.id}
                       storage={storage}
                       busy={isPending}
-                      onRegister={() =>
-                        setConfirm({ type: 'register', storage })
-                      }
+                      hasIdentityDirectory={overview.hasIdentityDirectory}
+                      onSetUp={(type) => setConfirm({ type, storage })}
                     />
                   ))}
                 </ul>
@@ -398,7 +442,9 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
             <AlertDialogTitle>
               {confirm?.type === 'register'
                 ? `Register ${confirm.storage.id}?`
-                : `Turn ${confirm?.type} external storage?`}
+                : confirm?.type === 'confirm'
+                  ? `Let this server write to ${confirm.storage.id}?`
+                  : `Turn ${confirm?.type} external storage?`}
             </AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-3 text-left">
@@ -415,6 +461,20 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
                       </p>
                     )}
                     {keyWarning}
+                  </>
+                )}
+                {confirm?.type === 'confirm' && (
+                  <>
+                    <p className="font-medium text-foreground">
+                      Never do this on a test server or another copy. It would
+                      delete files that people still use.
+                    </p>
+                    <p>
+                      Only one server can write to this storage. The server that
+                      did until now can then only read, even if it is still
+                      running. Do this if this is the server that people use,
+                      and it was moved here or lost its identity directory.
+                    </p>
                   </>
                 )}
                 {confirm?.type === 'on' && (
@@ -447,7 +507,9 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
             >
               {confirm?.type === 'register'
                 ? 'Register'
-                : `Turn ${confirm?.type}`}
+                : confirm?.type === 'confirm'
+                  ? 'Let it write'
+                  : `Turn ${confirm?.type}`}
             </Button>
           </AlertDialogFooter>
         </AlertDialogContent>

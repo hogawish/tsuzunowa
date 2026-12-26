@@ -19,9 +19,9 @@ export class ServerStorageMutationHandler implements MutationHandler<ServerStora
         'Sign in first.'
       );
     try {
-      if (input.operation === 'register')
+      if (input.operation !== 'save')
         await account.client.post(
-          `${path}storages/${encodeURIComponent(input.storageId)}/register`,
+          `${path}storages/${encodeURIComponent(input.storageId)}/${input.operation}`,
           { json: {}, retry: 0, timeout: 60_000 }
         );
       else

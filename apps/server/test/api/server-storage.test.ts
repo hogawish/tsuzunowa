@@ -39,6 +39,7 @@ const directory = await vi.hoisted(async () => {
       provider: { type: 'file', directory: directory + '/absent' },
     },
   ];
+  config.storage.transfer = { identityDirectory: directory + '/identity' };
   writeFileSync(directory + '/config.json', JSON.stringify(config));
   process.env.CONFIG = directory + '/config.json';
   return directory;
@@ -124,10 +125,10 @@ const signInOperator = async () => {
         headers,
         payload: { enabled, rules, expectedVersion },
       }),
-    register: (id: string) =>
+    register: (id: string, action: 'register' | 'confirm' = 'register') =>
       app.inject({
         method: 'POST',
-        url: `${base}storages/${id}/register`,
+        url: `${base}storages/${id}/${action}`,
         headers,
         payload: {},
       }),
@@ -211,6 +212,7 @@ it('is only for server operators, on every path', async () => {
       payload: { enabled: true, rules: [], expectedVersion: 0 },
     },
     { method: 'POST', url: base + 'storages/files/register', payload: {} },
+    { method: 'POST', url: base + 'storages/files/confirm', payload: {} },
   ] as const;
   for (const call of calls) {
     const status = async (headers?: Record<string, string>) =>
@@ -269,6 +271,40 @@ it('registers a storage, then lets a rule name it', async () => {
 
   expect((await save(false, [], 0)).statusCode).toBe(409);
   expect((await save(false, [], 1)).statusCode).toBe(200);
+});
+
+it('only reads until it is confirmed as the server that writes', async () => {
+  const { read, register } = await signInOperator();
+  expect((await register('files', 'confirm')).json().message).toContain(
+    'not registered yet'
+  );
+  await register('files');
+  expect((await read()).storages[0]).toMatchObject({ confirmed: true });
+
+  // As on another machine: the proof is not there.
+  await fs.rm(path.join(directory, 'identity'), { recursive: true });
+  const readOnly = await read();
+  expect(readOnly.storages[0]).toMatchObject({
+    registered: true,
+    connection: 'ok',
+    confirmed: false,
+  });
+  expect((await register('files', 'confirm')).statusCode).toBe(200);
+  expect((await read()).storages[0]).toMatchObject({ confirmed: true });
+
+  const { transfer } = config.storage;
+  const { identityDirectory } = transfer;
+  transfer.identityDirectory = undefined;
+  try {
+    const overview = await read();
+    expect(overview.hasIdentityDirectory).toBe(false);
+    expect(overview.storages[0]).toMatchObject({ confirmed: false });
+    const refused = await register('files', 'confirm');
+    expect(refused.statusCode).toBe(409);
+    expect(refused.json().message).toContain('identityDirectory');
+  } finally {
+    transfer.identityDirectory = identityDirectory;
+  }
 });
 
 it('refuses a storage that belongs to another server', async () => {

@@ -19,6 +19,7 @@ import { assertConnected } from './link';
 import { doUploadsWait } from './room';
 import { readDiskRoom } from './service';
 import { findRule, readStorageSettings } from './settings';
+import { readStorageWriter } from './writer';
 
 const connectionMs = 5000;
 
@@ -62,26 +63,36 @@ const none = { files: 0, bytes: 0 };
 type Row = { storageId: string; files: number; bytes: number };
 
 export const readStorageOverview = async (): Promise<ServerStorageOverview> => {
-  const [settings, saved, links, stored, moving, problems, moved, kept, room] =
-    await Promise.all([
-      readStorageSettings(),
-      database
-        .selectFrom('storage_settings')
-        .leftJoin('accounts', 'accounts.id', 'storage_settings.updated_by')
-        .select(['storage_settings.updated_at', 'accounts.name'])
-        .executeTakeFirstOrThrow(),
-      database.selectFrom('storage_links').selectAll().execute(),
-      sql<Row>`
+  const [
+    settings,
+    saved,
+    links,
+    stored,
+    moving,
+    problems,
+    moved,
+    kept,
+    room,
+    writer,
+  ] = await Promise.all([
+    readStorageSettings(),
+    database
+      .selectFrom('storage_settings')
+      .leftJoin('accounts', 'accounts.id', 'storage_settings.updated_by')
+      .select(['storage_settings.updated_at', 'accounts.name'])
+      .executeTakeFirstOrThrow(),
+    database.selectFrom('storage_links').selectAll().execute(),
+    sql<Row>`
         SELECT storage_id AS "storageId", count(*)::float8 AS files,
           sum(size)::float8 AS bytes
         FROM uploads WHERE storage_id <> ${PRIMARY_STORAGE_ID} GROUP BY 1
       `.execute(database),
-      sql<Row>`
+    sql<Row>`
         SELECT to_storage_id AS "storageId", count(*)::float8 AS files,
           sum(size)::float8 AS bytes
         FROM storage_transfers WHERE status IN ('pending', 'copied') GROUP BY 1
       `.execute(database),
-      sql<{ storageId: string; code: string; final: boolean; files: number }>`
+    sql<{ storageId: string; code: string; final: boolean; files: number }>`
         SELECT t.to_storage_id AS "storageId", t.last_error AS code,
           t.status = 'failed' AS final, count(*)::float8 AS files
         FROM storage_transfers t
@@ -91,12 +102,12 @@ export const readStorageOverview = async (): Promise<ServerStorageOverview> => {
               WHERE u.file_id = t.file_id AND u.upload_id = t.upload_id)))
         GROUP BY 1, 2, 3 ORDER BY files DESC, code
       `.execute(database),
-      sql<{ storageId: string; at: Date }>`
+    sql<{ storageId: string; at: Date }>`
         SELECT to_storage_id AS "storageId", max(finished_at) AS at
         FROM storage_transfers WHERE status = 'done' GROUP BY 1
       `.execute(database),
-      // Copies that stay on the server for a while after a move.
-      sql<Row>`
+    // Copies that stay on the server for a while after a move.
+    sql<Row>`
         SELECT u.storage_id AS "storageId", count(*)::float8 AS files,
           sum(u.size)::float8 AS bytes
         FROM storage_deletions d
@@ -105,8 +116,10 @@ export const readStorageOverview = async (): Promise<ServerStorageOverview> => {
         WHERE d.deleted_at IS NULL AND d.storage_id = ${PRIMARY_STORAGE_ID}
         GROUP BY 1
       `.execute(database),
-      readDiskRoom(),
-    ]);
+    readDiskRoom(),
+    // One that cannot be read proves nothing.
+    readStorageWriter().catch(() => null),
+  ]);
 
   const configured = config.storage.external;
   const forgotten = [...stored.rows, ...links.map((link) => link.storage_id)]
@@ -128,6 +141,7 @@ export const readStorageOverview = async (): Promise<ServerStorageOverview> => {
         type: provider?.type ?? null,
         movable,
         registered: !!link,
+        confirmed: !!writer && link?.writer === writer,
         stopReason: link?.stop_reason ?? null,
         connection:
           link && movable ? await checkConnection(id, link.link_id) : null,
@@ -149,7 +163,12 @@ export const readStorageOverview = async (): Promise<ServerStorageOverview> => {
 
   const usable = new Set(
     storages
-      .filter((storage) => storage.connection === 'ok' && !storage.stopReason)
+      .filter(
+        (storage) =>
+          storage.connection === 'ok' &&
+          storage.confirmed &&
+          !storage.stopReason
+      )
       .map(({ id }) => id)
   );
   const freeable = [...(settings.enabled ? moving.rows : []), ...kept.rows]
@@ -168,6 +187,7 @@ export const readStorageOverview = async (): Promise<ServerStorageOverview> => {
     updatedAt: saved.updated_at?.toISOString() ?? null,
     updatedBy: saved.name,
     storages,
+    hasIdentityDirectory: !!config.storage.transfer.identityDirectory,
     disk: room && { ...room, uploadsWait: doUploadsWait(), freeable },
     workspaces: configured.length
       ? (
