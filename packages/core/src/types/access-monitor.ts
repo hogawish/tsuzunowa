@@ -165,6 +165,11 @@ export type AccessAttention = {
     includesFolders: boolean;
   }[];
   recentStrong: AccessHistoryEntry[];
+  /** Spaces that one person or nobody can manage now. Those without come first. */
+  spacesWithFewAdmins: {
+    space: AccessItem;
+    admin: { userId: string; name: string; email: string } | null;
+  }[];
 };
 
 export type AccessWorkspace = { id: string; name: string };

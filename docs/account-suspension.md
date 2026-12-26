@@ -26,6 +26,18 @@ You cannot suspend yourself or the last active operator. If the person is the
 only owner of a shared workspace, the screen names the workspace first. Choose
 another owner before you suspend them, because nobody else can.
 
+The screen also says how many spaces of shared workspaces have no other active
+admin. It gives only the number, because an operator may not see every space.
+You can suspend the person anyway. To avoid spaces that nobody manages, have the
+person add another admin first. The same number is shown before you choose "No
+access" for someone in one workspace.
+
+An active admin has the Admin role on the space itself, belongs to the workspace
+and has an account that can sign in. Groups give viewing or editing only, so
+they do not count. Neither do people who are suspended, were removed or have not
+signed up yet. [Access review](access-history.md) lists the spaces with one
+active admin or none.
+
 ## What stays on their devices
 
 A device that is suspended shows only the sign-in screen the next time it

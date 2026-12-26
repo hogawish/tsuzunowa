@@ -1,13 +1,10 @@
 import { sql, type Kysely, type Transaction } from 'kysely';
 
-import {
-  AccountStatus,
-  spaceAttributesSchema,
-  UserStatus,
-} from '@colanode/core';
+import { spaceAttributesSchema } from '@colanode/core';
 import type { SpaceAttributes } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import { countSpacesWithoutOtherAdmin } from '@colanode/server/lib/active-space-admins';
 import {
   fetchNodeUpdates,
   persistNodeUpdate,
@@ -27,28 +24,12 @@ export const readPreviousAccess = async (
 ) => {
   const spaces = await db
     .selectFrom('nodes')
-    .select('attributes')
+    .select((eb) => eb.fn.countAll<string>().as('count'))
     .where('workspace_id', '=', workspaceId)
     .where('type', '=', 'space')
     .where(listedOn(userId))
-    .execute();
-  const collaborators = spaces.map(
-    (space) => (space.attributes as SpaceAttributes).collaborators
-  );
-  const managers = new Set(
-    (
-      await db
-        .selectFrom('users')
-        .innerJoin('accounts', 'accounts.id', 'users.account_id')
-        .select('users.id')
-        .where('users.workspace_id', '=', workspaceId)
-        .where('users.id', '!=', userId)
-        .where('users.status', '=', UserStatus.Active)
-        .where('users.role', '!=', 'none')
-        .where('accounts.status', '=', AccountStatus.Active)
-        .execute()
-    ).map((user) => user.id)
-  );
+    .executeTakeFirstOrThrow();
+  const alone = await countSpacesWithoutOtherAdmin(db, [userId]);
   const pages = await db
     .selectFrom('page_shares')
     .innerJoin('nodes', 'nodes.id', 'page_shares.page_id')
@@ -63,14 +44,8 @@ export const readPreviousAccess = async (
     .where('user_id', '=', userId)
     .executeTakeFirstOrThrow();
   return {
-    spaces: spaces.length,
-    spacesWithoutOtherAdmin: collaborators.filter(
-      (roles) =>
-        roles[userId] === 'admin' &&
-        !Object.entries(roles).some(
-          ([id, role]) => role === 'admin' && managers.has(id)
-        )
-    ).length,
+    spaces: Number(spaces.count),
+    spacesWithoutOtherAdmin: alone.get(userId) ?? 0,
     pages: Number(pages.count),
     groups: Number(groups.count),
   };

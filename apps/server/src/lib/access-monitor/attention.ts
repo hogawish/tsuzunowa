@@ -1,7 +1,12 @@
 import { sql } from 'kysely';
 
-import { type AccessAttention, AccountStatus } from '@colanode/core';
+import {
+  type AccessAttention,
+  type AccessPerson,
+  AccountStatus,
+} from '@colanode/core';
 import { database } from '@colanode/server/data/database';
+import { readActiveSpaceAdmins } from '@colanode/server/lib/active-space-admins';
 import { config } from '@colanode/server/lib/config';
 
 import { type AccessReader, lastActive, mapWithLimit } from './access';
@@ -76,6 +81,32 @@ const readKeys = async (
       unused: isKeyUnused(key),
     }))
     .sort((a, b) => Number(b.unused) - Number(a.unused));
+};
+
+/** A personal workspace has one person, so its Spaces are left out. */
+const readSpacesWithFewAdmins = async (
+  workspaceId: string,
+  reader: AccessReader,
+  people: AccessPerson[]
+): Promise<AccessAttention['spacesWithFewAdmins']> => {
+  const workspace = await database
+    .selectFrom('workspaces')
+    .select('kind')
+    .where('id', '=', workspaceId)
+    .executeTakeFirst();
+  if (workspace?.kind === 'personal') return [];
+  const spaces = (await readActiveSpaceAdmins(database, workspaceId))
+    .filter(({ adminIds }) => adminIds.length < 2)
+    .sort((a, b) => a.adminIds.length - b.adminIds.length);
+  return mapWithLimit(spaces, async ({ spaceId, adminIds }) => {
+    const admin = people.find((person) => person.userId === adminIds[0]);
+    return {
+      space: await reader.readItem(spaceId, 'space'),
+      admin: admin
+        ? { userId: admin.userId, name: admin.name, email: admin.email }
+        : null,
+    };
+  });
 };
 
 export const readWorkspaceAttention = async (
@@ -171,6 +202,11 @@ export const readWorkspaceAttention = async (
       })
     ),
     recentStrong: recent.entries,
+    spacesWithFewAdmins: await readSpacesWithFewAdmins(
+      workspaceId,
+      reader,
+      people
+    ),
   };
 };
 
@@ -211,5 +247,6 @@ export const readServerAttention = async (
     keys,
     openShares: [],
     recentStrong: recent.entries,
+    spacesWithFewAdmins: [],
   };
 };

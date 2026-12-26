@@ -654,6 +654,33 @@ const Attention = ({ scope }: { scope: Scope }) => {
           }))}
         />
       </div>
+      {scope.workspaceId && (
+        <div className="space-y-2">
+          {heading(
+            'Spaces with one active admin or none',
+            report.spacesWithFewAdmins.length
+          )}
+          <p className={muted}>
+            If the only admin leaves, the space has nobody who looks after its
+            access. Ask them to add another admin.
+          </p>
+          <DataTable
+            columns={['Space', 'Active admin']}
+            empty="None."
+            rows={report.spacesWithFewAdmins.map(({ space, admin }) => ({
+              key: space.id,
+              cells: [
+                <ItemName item={space} />,
+                admin ? (
+                  `${admin.name} (${admin.email})`
+                ) : (
+                  <Badge variant="destructive">No active admin</Badge>
+                ),
+              ],
+            }))}
+          />
+        </div>
+      )}
       <div className="space-y-2">
         {heading(
           scope.workspaceId ? 'Working keys' : 'Keys for the whole server',
