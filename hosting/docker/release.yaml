@@ -29,6 +29,7 @@ services:
     environment:
       POSTGRES_URL: postgres://colanode:local-preview@postgres:5432/colanode
       REDIS_URL: redis://valkey:6379/0
+      TSUZUNOWA_USAGE_ENABLED: ${TSUZUNOWA_USAGE_ENABLED:-false}
     depends_on:
       postgres:
         condition: service_healthy

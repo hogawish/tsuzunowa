@@ -1,0 +1,247 @@
+[
+  {
+    "id": "aws",
+    "name": "AWS (Tokyo)",
+    "freeEgressGb": 100,
+    "prices": {
+      "appServerLow": {
+        "usd": 0.1302,
+        "detail": "EC2 m7i.large, 2 vCPU, 8 GB, Linux, per hour",
+        "sourceUrl": "https://aws.amazon.com/ec2/pricing/on-demand/",
+        "checkedAt": "2026-12-25"
+      },
+      "appServerHigh": {
+        "usd": 0.2604,
+        "detail": "EC2 m7i.xlarge, 4 vCPU, 16 GB, Linux, per hour",
+        "sourceUrl": "https://aws.amazon.com/ec2/pricing/on-demand/",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseServerLow": {
+        "usd": 0.234,
+        "detail": "RDS for PostgreSQL db.m7g.large, Single-AZ, per hour",
+        "sourceUrl": "https://aws.amazon.com/rds/postgresql/pricing/",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseServerHigh": {
+        "usd": 0.468,
+        "detail": "RDS for PostgreSQL db.m7g.xlarge, Single-AZ, per hour",
+        "sourceUrl": "https://aws.amazon.com/rds/postgresql/pricing/",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseStorage": {
+        "usd": 0.138,
+        "detail": "RDS gp3, Single-AZ, per GB-month",
+        "sourceUrl": "https://aws.amazon.com/rds/postgresql/pricing/",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseBackup": {
+        "usd": 0.095,
+        "detail": "RDS backup storage, per GB-month",
+        "sourceUrl": "https://aws.amazon.com/rds/postgresql/pricing/",
+        "checkedAt": "2026-12-25"
+      },
+      "objectStorage": {
+        "usd": 0.025,
+        "detail": "S3 Standard, first 50 TB, per GB-month",
+        "sourceUrl": "https://aws.amazon.com/s3/pricing/",
+        "checkedAt": "2026-12-25"
+      },
+      "egress": {
+        "usd": 0.114,
+        "detail": "Data transfer out to the internet, first 10 TB, per GB",
+        "sourceUrl": "https://aws.amazon.com/ec2/pricing/on-demand/",
+        "checkedAt": "2026-12-25"
+      },
+      "storageRequests": {
+        "usd": 4.7,
+        "detail": "S3 Standard PUT requests, per million",
+        "sourceUrl": "https://aws.amazon.com/s3/pricing/",
+        "checkedAt": "2026-12-25"
+      }
+    }
+  },
+  {
+    "id": "google",
+    "name": "Google Cloud (Tokyo)",
+    "freeEgressGb": 1,
+    "prices": {
+      "appServerLow": {
+        "usd": 0.08596572,
+        "detail": "Compute Engine e2-standard-2, 2 vCPU, 8 GB, per hour",
+        "sourceUrl": "https://cloud.google.com/products/compute/pricing/general-purpose",
+        "checkedAt": "2026-12-25"
+      },
+      "appServerHigh": {
+        "usd": 0.17193144,
+        "detail": "Compute Engine e2-standard-4, 4 vCPU, 16 GB, per hour",
+        "sourceUrl": "https://cloud.google.com/products/compute/pricing/general-purpose",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseServerLow": {
+        "usd": 0.1802,
+        "detail": "Cloud SQL Enterprise, 2 vCPU ($0.0537 each) and 8 GB ($0.0091 each), per hour",
+        "sourceUrl": "https://cloud.google.com/sql/pricing",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseServerHigh": {
+        "usd": 0.3604,
+        "detail": "Cloud SQL Enterprise, 4 vCPU ($0.0537 each) and 16 GB ($0.0091 each), per hour",
+        "sourceUrl": "https://cloud.google.com/sql/pricing",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseStorage": {
+        "usd": 0.221,
+        "detail": "Cloud SQL SSD, $0.00030274 per GB-hour for 730 hours",
+        "sourceUrl": "https://cloud.google.com/sql/pricing",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseBackup": {
+        "usd": 0.104,
+        "detail": "Cloud SQL backups, $0.000142466 per GB-hour for 730 hours",
+        "sourceUrl": "https://cloud.google.com/sql/pricing",
+        "checkedAt": "2026-12-25"
+      },
+      "objectStorage": {
+        "usd": 0.023,
+        "detail": "Cloud Storage Standard, $0.000031507 per GB-hour for 730 hours",
+        "sourceUrl": "https://cloud.google.com/storage/pricing",
+        "checkedAt": "2026-12-25"
+      },
+      "egress": {
+        "usd": 0.12,
+        "detail": "Premium Tier to Asia, first 1 TB, per GB",
+        "sourceUrl": "https://cloud.google.com/vpc/network-pricing",
+        "checkedAt": "2026-12-25"
+      },
+      "storageRequests": {
+        "usd": 5,
+        "detail": "Cloud Storage Standard Class A operations, per million",
+        "sourceUrl": "https://cloud.google.com/storage/pricing",
+        "checkedAt": "2026-12-25"
+      }
+    }
+  },
+  {
+    "id": "azure",
+    "name": "Azure (Japan East)",
+    "freeEgressGb": 100,
+    "prices": {
+      "appServerLow": {
+        "usd": 0.124,
+        "detail": "Standard_D2s_v5, 2 vCPU, 8 GB, Linux, per hour",
+        "sourceUrl": "https://prices.azure.com/api/retail/prices?$filter=armRegionName%20eq%20'japaneast'%20and%20armSkuName%20eq%20'Standard_D2s_v5'",
+        "checkedAt": "2026-12-25"
+      },
+      "appServerHigh": {
+        "usd": 0.248,
+        "detail": "Standard_D4s_v5, 4 vCPU, 16 GB, Linux, per hour",
+        "sourceUrl": "https://prices.azure.com/api/retail/prices?$filter=armRegionName%20eq%20'japaneast'%20and%20armSkuName%20eq%20'Standard_D4s_v5'",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseServerLow": {
+        "usd": 0.244,
+        "detail": "PostgreSQL Flexible Server, General Purpose Ddsv5, 2 vCore, per hour",
+        "sourceUrl": "https://prices.azure.com/api/retail/prices?$filter=armRegionName%20eq%20'japaneast'%20and%20serviceName%20eq%20'Azure%20Database%20for%20PostgreSQL'",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseServerHigh": {
+        "usd": 0.488,
+        "detail": "PostgreSQL Flexible Server, General Purpose Ddsv5, 4 vCore, per hour",
+        "sourceUrl": "https://prices.azure.com/api/retail/prices?$filter=armRegionName%20eq%20'japaneast'%20and%20serviceName%20eq%20'Azure%20Database%20for%20PostgreSQL'",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseStorage": {
+        "usd": 0.138,
+        "detail": "PostgreSQL Flexible Server storage, per GB-month",
+        "sourceUrl": "https://prices.azure.com/api/retail/prices?$filter=armRegionName%20eq%20'japaneast'%20and%20serviceName%20eq%20'Azure%20Database%20for%20PostgreSQL'",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseBackup": {
+        "usd": 0.095,
+        "detail": "PostgreSQL Flexible Server backup storage, LRS, per GB-month",
+        "sourceUrl": "https://prices.azure.com/api/retail/prices?$filter=armRegionName%20eq%20'japaneast'%20and%20serviceName%20eq%20'Azure%20Database%20for%20PostgreSQL'",
+        "checkedAt": "2026-12-25"
+      },
+      "objectStorage": {
+        "usd": 0.02,
+        "detail": "Blob Storage Hot LRS, first 50 TB, per GB-month",
+        "sourceUrl": "https://prices.azure.com/api/retail/prices?$filter=armRegionName%20eq%20'japaneast'%20and%20serviceName%20eq%20'Storage'%20and%20skuName%20eq%20'Hot%20LRS'",
+        "checkedAt": "2026-12-25"
+      },
+      "egress": {
+        "usd": 0.12,
+        "detail": "Internet egress over the Microsoft network, first 10 TB, per GB",
+        "sourceUrl": "https://prices.azure.com/api/retail/prices?$filter=armRegionName%20eq%20'japaneast'%20and%20serviceName%20eq%20'Bandwidth'",
+        "checkedAt": "2026-12-25"
+      },
+      "storageRequests": {
+        "usd": 5,
+        "detail": "Blob Storage Hot LRS write operations, per million",
+        "sourceUrl": "https://prices.azure.com/api/retail/prices?$filter=armRegionName%20eq%20'japaneast'%20and%20serviceName%20eq%20'Storage'%20and%20skuName%20eq%20'Hot%20LRS'",
+        "checkedAt": "2026-12-25"
+      }
+    }
+  },
+  {
+    "id": "aws-r2",
+    "name": "AWS (Tokyo) with Cloudflare R2",
+    "freeEgressGb": 100,
+    "externalObjectStorage": true,
+    "prices": {
+      "appServerLow": {
+        "usd": 0.1302,
+        "detail": "EC2 m7i.large, 2 vCPU, 8 GB, Linux, per hour",
+        "sourceUrl": "https://aws.amazon.com/ec2/pricing/on-demand/",
+        "checkedAt": "2026-12-25"
+      },
+      "appServerHigh": {
+        "usd": 0.2604,
+        "detail": "EC2 m7i.xlarge, 4 vCPU, 16 GB, Linux, per hour",
+        "sourceUrl": "https://aws.amazon.com/ec2/pricing/on-demand/",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseServerLow": {
+        "usd": 0.234,
+        "detail": "RDS for PostgreSQL db.m7g.large, Single-AZ, per hour",
+        "sourceUrl": "https://aws.amazon.com/rds/postgresql/pricing/",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseServerHigh": {
+        "usd": 0.468,
+        "detail": "RDS for PostgreSQL db.m7g.xlarge, Single-AZ, per hour",
+        "sourceUrl": "https://aws.amazon.com/rds/postgresql/pricing/",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseStorage": {
+        "usd": 0.138,
+        "detail": "RDS gp3, Single-AZ, per GB-month",
+        "sourceUrl": "https://aws.amazon.com/rds/postgresql/pricing/",
+        "checkedAt": "2026-12-25"
+      },
+      "databaseBackup": {
+        "usd": 0.095,
+        "detail": "RDS backup storage, per GB-month",
+        "sourceUrl": "https://aws.amazon.com/rds/postgresql/pricing/",
+        "checkedAt": "2026-12-25"
+      },
+      "objectStorage": {
+        "usd": 0.0185,
+        "detail": "R2 Standard, rate for subscriptions from 2027-01-01, per GB-month",
+        "sourceUrl": "https://developers.cloudflare.com/r2/pricing/",
+        "checkedAt": "2026-12-25"
+      },
+      "egress": {
+        "usd": 0.114,
+        "detail": "Data transfer out to the internet, first 10 TB, per GB",
+        "sourceUrl": "https://aws.amazon.com/ec2/pricing/on-demand/",
+        "checkedAt": "2026-12-25"
+      },
+      "storageRequests": {
+        "usd": 4.5,
+        "detail": "R2 Class A operations, per million",
+        "sourceUrl": "https://developers.cloudflare.com/r2/pricing/",
+        "checkedAt": "2026-12-25"
+      }
+    }
+  }
+]
