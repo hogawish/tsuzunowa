@@ -20,12 +20,15 @@ interface RecordFieldValueProps {
   readOnly?: boolean;
   /** Show a text field in full, on as many lines as it takes. */
   multiline?: boolean;
+  /** Show any value in full that way: the cell of a table that wraps. */
+  wrap?: boolean;
 }
 
 export const RecordFieldValue = ({
   field,
   readOnly,
   multiline,
+  wrap,
 }: RecordFieldValueProps) => {
   switch (field.type) {
     case 'boolean':
@@ -39,27 +42,35 @@ export const RecordFieldValue = ({
     case 'date':
       return <RecordDateValue field={field} readOnly={readOnly} />;
     case 'email':
-      return <RecordEmailValue field={field} readOnly={readOnly} />;
+      return <RecordEmailValue field={field} readOnly={readOnly} wrap={wrap} />;
     case 'multi_select':
-      return <RecordMultiSelectValue field={field} readOnly={readOnly} />;
+      return (
+        <RecordMultiSelectValue field={field} readOnly={readOnly} wrap={wrap} />
+      );
     case 'number':
-      return <RecordNumberValue field={field} readOnly={readOnly} />;
+      return (
+        <RecordNumberValue field={field} readOnly={readOnly} wrap={wrap} />
+      );
     case 'phone':
-      return <RecordPhoneValue field={field} readOnly={readOnly} />;
+      return <RecordPhoneValue field={field} readOnly={readOnly} wrap={wrap} />;
     case 'select':
-      return <RecordSelectValue field={field} readOnly={readOnly} />;
+      return (
+        <RecordSelectValue field={field} readOnly={readOnly} wrap={wrap} />
+      );
     case 'relation':
-      return <RecordRelationValue field={field} readOnly={readOnly} />;
+      return (
+        <RecordRelationValue field={field} readOnly={readOnly} wrap={wrap} />
+      );
     case 'text':
       return (
         <RecordTextValue
           field={field}
           readOnly={readOnly}
-          multiline={multiline}
+          multiline={multiline || wrap}
         />
       );
     case 'url':
-      return <RecordUrlValue field={field} readOnly={readOnly} />;
+      return <RecordUrlValue field={field} readOnly={readOnly} wrap={wrap} />;
     case 'updated_at':
       return <RecordUpdatedAtValue field={field} />;
     case 'updated_by':
