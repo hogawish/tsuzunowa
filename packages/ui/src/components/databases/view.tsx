@@ -33,7 +33,8 @@ import {
   getDefaultFieldWidth,
   getDefaultNameWidth,
   getDefaultViewFieldDisplay,
-  nameFieldFilterOperators,
+  getInitialFilter,
+  readFilters,
 } from '@colanode/ui/lib/databases';
 import { leaveNode } from '@colanode/ui/lib/leave-node';
 import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
@@ -42,9 +43,16 @@ interface ViewProps {
   view: LocalDatabaseViewNode;
 }
 
-export const View = ({ view }: ViewProps) => {
+export const View = ({ view: saved }: ViewProps) => {
   const workspace = useWorkspace();
   const database = useDatabase();
+  const view = useMemo(
+    () =>
+      saved.filters
+        ? { ...saved, filters: readFilters(saved.filters, database.fields) }
+        : saved,
+    [saved, database.fields]
+  );
   const navigate = useNavigate();
   const router = useRouter();
   const layout = getDatabaseViewLayout(view);
@@ -155,11 +163,7 @@ export const View = ({ view }: ViewProps) => {
               id: fieldId,
               fieldId,
               type: 'field',
-              operator:
-                fieldId === SpecialId.Name
-                  ? nameFieldFilterOperators[0]!.value
-                  : 'equals',
-              value: '',
+              ...getInitialFilter(fieldId, database.fields),
             };
 
             draft.filters = {
