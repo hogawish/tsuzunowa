@@ -6,11 +6,16 @@ import {
   JobOutput,
   JobConcurrencyConfig,
 } from '@colanode/client/jobs';
-import { eventBus, mapDownload, mapNode } from '@colanode/client/lib';
+import {
+  eventBus,
+  isFileUnavailable,
+  mapDownload,
+  mapNode,
+} from '@colanode/client/lib';
 import { AppService } from '@colanode/client/services/app-service';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import { DownloadStatus, LocalFileNode } from '@colanode/client/types';
-import { FileStatus } from '@colanode/core';
+import { ApiErrorCode, FileStatus } from '@colanode/core';
 
 export type FileDownloadInput = {
   type: 'file.download';
@@ -129,7 +134,18 @@ export class FileDownloadJobHandler implements JobHandler<FileDownloadInput> {
       return {
         type: 'success',
       };
-    } catch {
+    } catch (error) {
+      if (isFileUnavailable(error)) {
+        // The file is still there, so waiting does not use up the retries.
+        await this.updateDownload(workspace, download.id, {
+          status: DownloadStatus.Pending,
+          error_code: ApiErrorCode.FileUnavailable,
+          error_message: 'The file cannot be read right now',
+        });
+
+        return { type: 'retry', delay: ms('1 minute') };
+      }
+
       const newRetries = download.retries + 1;
 
       if (newRetries >= DOWNLOAD_RETRIES_LIMIT) {

@@ -95,7 +95,11 @@ export const FileSaveButton = ({
       });
 
       if (!response.ok) {
-        toast.error('Failed to save file');
+        toast.error(
+          response.status === 503
+            ? 'This file cannot be opened right now. Please try again later.'
+            : 'Failed to save file'
+        );
         return;
       }
 

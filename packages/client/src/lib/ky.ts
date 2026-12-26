@@ -2,6 +2,10 @@ import { HTTPError } from 'ky';
 
 import { ApiErrorCode, ApiErrorOutput } from '@colanode/core';
 
+/** Whether the server has a file but cannot read it at the moment. */
+export const isFileUnavailable = (error: unknown): boolean =>
+  error instanceof HTTPError && error.response.status === 503;
+
 export const parseApiError = async (
   error: unknown
 ): Promise<ApiErrorOutput> => {
