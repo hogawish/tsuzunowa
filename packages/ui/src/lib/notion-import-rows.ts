@@ -1538,3 +1538,16 @@ export function linkedNotionId(href: string) {
     return undefined;
   }
 }
+
+/**
+ * The ID of the page or database that a link of the archive names. The file
+ * can be missing or be the second CSV of a database, and the name can have no
+ * extension. A file of any other kind names no page, whatever it is called.
+ */
+export function archiveLinkId(base: string, href: string) {
+  const path = localPath(base, href) ?? localPath('', href.replace(/^\/+/, ''));
+  const name = path?.split('/').at(-1);
+  if (!name) return;
+  const document = /(?:\.html?|\.md|(?:_all)?\.csv)$/i;
+  return notionId(name.replace(document, ''));
+}

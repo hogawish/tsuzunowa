@@ -5120,3 +5120,132 @@ test('a row page without a database keeps no name of a related row outside the i
     }
   );
 });
+
+test('a rollup keeps no name of a related row outside the import', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'Books ' + owner + '/' + rowFile('Dune', 'b'.repeat(32));
+  const lost = 'Lost/' + rowFile('Stray', 'c'.repeat(32));
+  const series = rowFile('Solaris', 'd'.repeat(32));
+  const values = propertyRows([
+    [
+      'relation',
+      'Series',
+      `<a href="../${encodeURI(series)}">Solaris</a><a href="../Private/Secret%20${'f'.repeat(32)}.html">Secret</a>`,
+    ],
+    ['rollup', 'Titles', 'Solaris, Secret'],
+    ['rollup', 'Count', '2'],
+    ['rollup', 'States', 'Reading,Done'],
+  ]);
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]:
+        'Name,Titles,Count,States\nDune,"Solaris, Secret",2,"Reading,Done"',
+      [dune]: values + page('<p>Spice</p>'),
+      [lost]: values + page('<p>Ocean</p>'),
+      [series]: page('<p>Series</p>'),
+    },
+    (summary, fetch, body) => {
+      const record = attributes(fetch(dune)!);
+      assert(record.type === 'record');
+      assert.deepEqual(
+        Object.values(record.fields).map(({ value }) => value),
+        ['Solaris', '2', 'Reading,Done']
+      );
+      assert.equal(attributes(fetch(lost)!).type, 'page');
+      assert.deepEqual(blockTexts(body(fetch(lost)!)), [
+        'Series',
+        'Solaris',
+        'Titles',
+        'Solaris',
+        'Count',
+        '2',
+        'States',
+        'Reading,Done',
+        'Ocean',
+      ]);
+      assert.deepEqual(
+        summary.relationsWithheld
+          .filter(({ name }) => name === 'Titles')
+          .map(({ path, target, reason, rollup }) => [
+            path,
+            target,
+            reason,
+            rollup,
+          ]),
+        [
+          [dune, 'Secret', 'not-found', true],
+          [lost, 'Secret', 'not-found', undefined],
+        ]
+      );
+      const notices = planDifferences(summary).filter(
+        ({ code, setting }) =>
+          code === 'relation-withheld' && setting === 'Titles'
+      );
+      assert.equal(notices.length, 2);
+      assert.doesNotMatch(
+        JSON.stringify([notices, summary.warnings]),
+        /Secret/
+      );
+    }
+  );
+});
+
+test('a link to a database inside another page leads to that database', async () => {
+  const tasks = '2'.repeat(32);
+  const gone = '8'.repeat(32);
+  const home = rowFile('Home', '1'.repeat(32));
+  const note = rowFile('Note', '5'.repeat(32));
+  const hrefs = [
+    `Home/Tasks%20${tasks}.csv`,
+    `Home/Tasks%20${tasks}_all.csv`,
+    `Home/Tasks%20${tasks}`,
+    `/${tasks}?v=${'9'.repeat(32)}`,
+    `https://www.notion.so/${tasks}?v=${'9'.repeat(32)}&amp;pvs=21`,
+  ];
+  for (const endings of [['.csv'], ['_all.csv'], ['.csv', '_all.csv']])
+    await planZipRows(
+      {
+        [home]: page(
+          `<div id="${tasks}" class="collection-content"><h4 class="collection-title">Tasks</h4><a href="Home/Tasks%20${tasks}${endings.at(-1)}"><code>Tasks</code></a></div>`
+        ),
+        ...Object.fromEntries(
+          endings.map((ending) => [
+            `Home/Tasks ${tasks}${ending}`,
+            'Name,State\nFirst,Open',
+          ])
+        ),
+        [note]: page(
+          hrefs
+            .map((href, i) => `<p>See <a href="${href}">link ${i}</a> now</p>`)
+            .join('') + `<p>See <a href="Home/Gone%20${gone}">gone</a> now</p>`
+        ),
+      },
+      (summary, fetch, body) => {
+        assert.equal(summary.databases, 1);
+        assert.equal(summary.attachments, 0);
+        const database = fetch(`Home/Tasks ${tasks}${endings[0]}`)!;
+        const { blocks } = JSON.parse(body(fetch(note)!)) as {
+          blocks: Record<
+            string,
+            {
+              content?: {
+                text?: string;
+                marks?: { type: string; attrs?: { href?: string } }[];
+              }[];
+            }
+          >;
+        };
+        const links = new Map(
+          Object.values(blocks).flatMap(({ content }) =>
+            (content ?? []).flatMap(({ text, marks }) => {
+              const link = marks?.find(({ type }) => type === 'link');
+              return link ? [[text, String(link.attrs?.href)] as const] : [];
+            })
+          )
+        );
+        for (const [i, href] of hrefs.entries())
+          assert(links.get('link ' + i)?.includes(database.id), href);
+        assert.equal(links.get('gone'), 'https://www.notion.so/' + gone);
+      }
+    );
+});

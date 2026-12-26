@@ -94,9 +94,10 @@ it('reads the color names of exported asides', () => {
   expect(kept[4]!.content![0]!.content![0]!.marks).toEqual([
     { type: 'color', attrs: { color: 'green' } },
   ]);
-  expect(plan.calloutDifferences?.map(({ code }) => code)).toEqual([
-    'callout-color',
+  expect(kept[5]!.content![0]!.content![0]!.marks).toEqual([
+    { type: 'color', attrs: { color: 'brown' } },
   ]);
+  expect(plan.calloutDifferences ?? []).toEqual([]);
 });
 
 it('omits and reports icons that are not an emoji', () => {

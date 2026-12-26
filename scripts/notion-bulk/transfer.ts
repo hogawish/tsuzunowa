@@ -1215,12 +1215,19 @@ export function progress(db: DatabaseSync) {
 export function verificationReport(result: {
   editedBodies?: string[];
   addedNodes?: string[];
+  editedIcons?: string[];
+  uncheckedIcons?: number;
 }) {
   const editedBodies = result.editedBodies ?? [];
   const addedNodes = result.addedNodes ?? [];
+  const editedIcons = result.editedIcons ?? [];
+  const uncheckedIcons = result.uncheckedIcons ?? 0;
   return {
     status:
-      editedBodies.length || addedNodes.length
+      editedBodies.length ||
+      addedNodes.length ||
+      editedIcons.length ||
+      uncheckedIcons
         ? ('incomplete' as const)
         : ('verified' as const),
     bodyVerification: {
@@ -1231,7 +1238,27 @@ export function verificationReport(result: {
       mode: result.addedNodes ? 'allow-added' : 'strict',
       addedNodes,
     },
+    iconVerification: {
+      mode: result.editedIcons ? 'allow-edited' : 'strict',
+      mismatches: editedIcons,
+      unchecked: uncheckedIcons,
+    },
     differences: [
+      ...editedIcons.map((path) => ({
+        code: 'icon-comparison-mismatch',
+        source: { path },
+        message: 'Destination icon differs from the saved import.',
+      })),
+      ...(uncheckedIcons
+        ? [
+            {
+              code: 'icons-not-compared',
+              count: uncheckedIcons,
+              message:
+                'This server does not say which icon a page has, so imported icons were not verified.',
+            },
+          ]
+        : []),
       ...editedBodies.map((path) => ({
         code: 'body-comparison-mismatch',
         source: { path },
@@ -1270,7 +1297,12 @@ export async function verifyPlan(
     databases: 0,
     records: 0,
     attachments: 0,
-    ...(allowEditedBodies ? { editedBodies: [] as string[] } : {}),
+    icons: 0,
+    /** Icons the import made, on a server too old to name a page's icon. */
+    uncheckedIcons: 0,
+    ...(allowEditedBodies
+      ? { editedBodies: [] as string[], editedIcons: [] as string[] }
+      : {}),
     ...(allowAddedNodes ? { addedNodes: [] as string[] } : {}),
   };
   const children = db.prepare(
@@ -1306,6 +1338,16 @@ export async function verifyPlan(
         attrs.name,
         'Node title mismatch: ' + row.path
       );
+    const icon = 'avatar' in attrs ? (attrs.avatar ?? undefined) : undefined;
+    if (!snapshot.transfer) {
+      if (icon) counts.uncheckedIcons++;
+    } else if (snapshot.transfer.avatar === icon) {
+      if (icon) counts.icons++;
+    } else {
+      // People change an icon as they change a body.
+      assert(counts.editedIcons, 'Icon mismatch: ' + row.path);
+      counts.editedIcons.push(row.path);
+    }
     let expected: YDoc | undefined;
     for (const update of bodyMutations(db, row.id)) {
       expected ??= new YDoc();

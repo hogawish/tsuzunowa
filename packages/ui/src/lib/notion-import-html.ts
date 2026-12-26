@@ -10,6 +10,7 @@ import {
 
 import { readImportedImageLayout } from './image-layout';
 import { attachmentMime, attachmentSubtype } from './notion-attachments';
+import { readRollup, type RollupNames } from './notion-import-rollups';
 import {
   calloutAppearance,
   calloutColors,
@@ -169,7 +170,9 @@ const missingPageLink = (link: Element) => {
   const href = link.getAttribute('href') ?? '';
   // Only the name matters here, and the folder can be above the export.
   const target = localPath('', href.replace(/^(?:\.\.?\/)+/, ''));
-  if (!target || !/\.(?:html?|md|csv)$/i.test(target)) return null;
+  // A link to a database can leave out the ending of its file.
+  if (!target || !/(?:\.(?:html?|md|csv)|[a-f\d]{32})$/i.test(target))
+    return null;
   const id =
     notionId(stem(target).replace(/_all$/i, '')) ??
     notionId(link.getAttribute('data-notion-page-id') ?? '');
@@ -386,7 +389,7 @@ export const rowValuesWarning = (pages: number) =>
   `Kept the property values of ${pages} database ${pages === 1 ? 'row' : 'rows'} as a table at the top of the page, because the owning database could not be confirmed.`;
 
 export const relationsWithheldWarning =
-  'Some row pages name related rows that are not in this import. The names were left out of the pages and are listed in the report.';
+  'Some rows name related rows that are not in this import, or show rollups that could not be checked for such names. These were left out and are listed in the report.';
 
 /** A related row that a page's values name and this import does not hold. */
 export type WithheldRowRelation = {
@@ -396,7 +399,7 @@ export type WithheldRowRelation = {
   value: string;
   /** The row it names, as the export wrote that name. */
   target: string;
-  reason: 'not-found';
+  reason: 'not-found' | 'not-checked';
 };
 
 /** One entry for each property that lost names, without the names. */
@@ -416,7 +419,7 @@ export const relationDifferences = (
     setting: name,
     count,
     message:
-      'Related rows that are not in this import were left out of the page. Their names are listed in relationsWithheld.',
+      'Names of related rows that are not in this import, or rollups that could not be checked for them, were left out. relationsWithheld lists them.',
   }));
 };
 
@@ -436,12 +439,24 @@ export function rowValuesTable(
     properties,
     hasPage,
     onRelationWithheld,
+    rollupNames,
   }: {
     properties?: ReadonlyMap<string, NotionRowProperty | null>;
     hasPage: (href: string) => boolean;
     onRelationWithheld: (withheld: WithheldRowRelation) => void;
+    rollupNames: RollupNames;
   }
 ) {
+  const related =
+    !!source?.querySelector('.property-row-relation > td:not(:empty)') ||
+    [...(properties?.values() ?? [])].some(
+      (property) => property?.relations?.length
+    );
+  const rollupText = (name: string, value: string) => {
+    const { text, withheld } = readRollup(value, rollupNames, related);
+    for (const entry of withheld) onRelationWithheld({ name, value, ...entry });
+    return text;
+  };
   const relationLinks = (
     name: string,
     value: string,
@@ -492,6 +507,11 @@ export function rowValuesTable(
           true
         )
       );
+    if (row.matches('.property-row-rollup')) {
+      const value = cell.textContent?.trim() ?? '';
+      const text = rollupText(name, value);
+      if (text !== value) cell.textContent = text;
+    }
     cell
       .querySelectorAll('.user-icon,.status-dot')
       .forEach((icon) => icon.remove());
@@ -524,7 +544,11 @@ export function rowValuesTable(
   for (const [name, property] of properties ?? []) {
     if (seen.has(name) || !property?.text) continue;
     if (property.type !== 'relation') {
-      add(name, document.createTextNode(property.text));
+      const text =
+        property.type === 'rollup'
+          ? rollupText(name, property.text)
+          : property.text;
+      if (text) add(name, document.createTextNode(text));
       continue;
     }
     const links = relationLinks(
@@ -1126,16 +1150,11 @@ export function readNotionBlocks({
   // What the enclosing blocks give to the text now being read.
   let inherited: Marks = [];
   let callout: { colored: boolean } | null = null;
-  const colorLost = (
-    path: string,
-    code: 'callout-color' | 'callout-format'
-  ) => {
-    if (callout) calloutIssue(path, code);
+  const formatLost = (path: string) => {
+    if (callout) calloutIssue(path, 'callout-format');
     else
       warnings.add(
-        code === 'callout-color'
-          ? 'Brown text and highlights have no matching color in the editor; the text was kept.'
-          : 'Incompatible color or formatting on inline code was omitted; the text was kept.'
+        'Incompatible formatting on inline code was omitted; the text was kept.'
       );
   };
   const isColor = (mark: Marks[number]) =>
@@ -1146,7 +1165,7 @@ export function readNotionBlocks({
       ? [{ type, attrs: { color: 'default' } }]
       : []),
   ];
-  const readColorMarks = (node: Element, marks: Marks, base: string): Marks => {
+  const readColorMarks = (node: Element, marks: Marks): Marks => {
     const found: { type: 'color' | 'highlight'; name: string }[] = [];
     const named = node.getAttribute('data-color');
     if (named) found.push({ type: 'color', name: named });
@@ -1164,18 +1183,10 @@ export function readNotionBlocks({
     for (const { type, name } of found) {
       const color = notionColor(name);
       if (!color) continue;
-      if (color === 'brown') {
-        colorLost(base, 'callout-color');
-        marks = withoutColor(marks, type);
-      }
-      // Inline code excludes other marks in the editor.
-      else if (marks.some((mark) => mark.type === 'code'))
-        colorLost(base, 'callout-format');
-      else
-        marks = [
-          ...marks.filter((mark) => mark.type !== type),
-          { type, attrs: { [type]: color } },
-        ];
+      marks = [
+        ...marks.filter((mark) => mark.type !== type),
+        { type, attrs: { [type]: color } },
+      ];
     }
     return marks;
   };
@@ -1185,12 +1196,14 @@ export function readNotionBlocks({
     base: string
   ) => {
     const visit = (block: JSONContent) => {
-      // CodeBlock's real editor schema allows no marks; inline Code excludes
-      // other marks. Keep source text editable after serialization/reload.
+      // CodeBlock's real editor schema allows no marks; inline Code allows
+      // only colors. Keep source text editable after serialization/reload.
       if (block.type === 'codeBlock') return;
       const code = block.marks?.find((mark) => mark.type === 'code');
       if (block.type === 'text' && code) {
-        if (block.marks!.length > 1) calloutIssue(base, 'callout-format');
+        const colors = block.marks!.filter(isColor);
+        if (block.marks!.length > 1 + colors.length)
+          calloutIssue(base, 'callout-format');
         const reference = block.marks?.find((mark) => mark.type === 'link');
         const href = reference?.attrs?.href;
         const safe =
@@ -1208,7 +1221,7 @@ export function readNotionBlocks({
           });
         } else {
           if (reference) calloutIssue(base, 'unusable-link');
-          block.marks = [code];
+          block.marks = [code, ...colors];
           return;
         }
       }
@@ -1224,6 +1237,17 @@ export function readNotionBlocks({
       for (const child of block.content ?? []) visit(child);
     };
     content.forEach(visit);
+  };
+  /** A link to a file, which is not another CSV of an imported database. */
+  const isFileLink = (link: Element, base: string) => {
+    const href = link.getAttribute('href') ?? '';
+    const target = localPath(base, href) ?? '';
+    return (
+      !byPath.has(target) &&
+      hasFile(target) &&
+      // An uploaded CSV can have the name of a database.
+      (link.matches('.source > a') || !resolvePage(base, href))
+    );
   };
   const fileBlock = (path: string, node: Element): JSONContent[] => {
     const figure = node.closest('figure');
@@ -1269,11 +1293,11 @@ export function readNotionBlocks({
               : safeCalloutLink(href);
           const linked = !!reference && !!safe;
           const incompatible = marks.some((mark) =>
-            linked ? mark.type === 'code' : mark.type !== 'code'
+            linked
+              ? mark.type === 'code'
+              : mark.type !== 'code' && !isColor(mark)
           );
-          if (incompatible) {
-            colorLost(base, 'callout-format');
-          }
+          if (incompatible) formatLost(base);
           if (reference && !safe) {
             if (callout) calloutIssue(base, 'unusable-link');
             else
@@ -1288,7 +1312,7 @@ export function readNotionBlocks({
                 ),
                 { type: 'link', attrs: { ...reference.attrs, href: safe } },
               ]
-            : [{ type: 'code' }];
+            : [{ type: 'code' }, ...marks.filter(isColor)];
         }
         return node.textContent
           ? [
@@ -1311,22 +1335,17 @@ export function readNotionBlocks({
         CODE: 'code',
       };
       let next = marks;
-      if (node.tagName === 'CODE') {
-        if (
-          marks.some(
-            (mark) =>
-              isColor(mark) &&
-              !inherited.includes(mark) &&
-              mark.attrs?.color !== 'default'
-          )
-        )
-          colorLost(base, 'callout-format');
-        next = marks.filter((mark) => !isColor(mark));
-      }
+      // Code takes the color put on it, and not the one of its block.
+      if (node.tagName === 'CODE')
+        next = marks.filter(
+          (mark) =>
+            !isColor(mark) ||
+            (!inherited.includes(mark) && mark.attrs?.color !== 'default')
+        );
       if (tags[node.tagName]) next = [...next, { type: tags[node.tagName]! }];
       if (isUnderlined(node) && !next.some((mark) => mark.type === 'underline'))
         next = [...next, { type: 'underline' }];
-      next = readColorMarks(node, next, base);
+      next = readColorMarks(node, next);
 
       if (node.tagName === 'A') {
         const href = node.getAttribute('href') ?? '';
@@ -1500,11 +1519,7 @@ export function readNotionBlocks({
         (contentMedia(node).length > 0 ||
           Array.from(
             node.matches('a[href]') ? [node] : node.querySelectorAll('a[href]')
-          ).some((link) => {
-            const target =
-              localPath(base, link.getAttribute('href') ?? '') ?? '';
-            return !byPath.has(target) && hasFile(target);
-          }));
+          ).some((link) => isFileLink(link, base)));
       if (
         node.nodeType === 3 ||
         (isElement(node) &&
@@ -1754,7 +1769,7 @@ export function readNotionBlocks({
         const href = node.getAttribute('href') ?? '';
         const target = localPath(base, href);
         const item = resolvePage(base, href);
-        if (target && !item && hasFile(target)) return fileBlock(target, node);
+        if (target && isFileLink(node, base)) return fileBlock(target, node);
         if (
           item &&
           item.parent === base &&
@@ -1886,11 +1901,9 @@ export function readNotionBlocks({
         if (
           contentMedia(node).length > 0 ||
           (node.tagName === 'P' &&
-            Array.from(node.querySelectorAll('a[href]')).some((a) => {
-              const target =
-                localPath(base, a.getAttribute('href') ?? '') ?? '';
-              return !byPath.has(target) && hasFile(target);
-            }))
+            Array.from(node.querySelectorAll('a[href]')).some((a) =>
+              isFileLink(a, base)
+            ))
         )
           return blocks(node.childNodes, base, depth + 1);
         const only = node.children.length === 1 ? node.children[0] : null;
@@ -1994,16 +2007,12 @@ export function readNotionBlocks({
         isNestedUnderParagraph(node) ? node.previousElementSibling! : node,
         /^block-color-([a-z]+)$/
       );
-      if (textColor === 'brown') {
-        colorLost(base, 'callout-color');
-        inherited = withoutColor(inherited, 'color');
-      } else if (textColor)
+      if (textColor)
         inherited = [
           ...inherited.filter((mark) => mark.type !== 'color'),
           { type: 'color', attrs: { color: textColor } },
         ];
-      if (node.tagName === 'MARK')
-        inherited = readColorMarks(node, inherited, base);
+      if (node.tagName === 'MARK') inherited = readColorMarks(node, inherited);
       const content = readBlock(node);
       markLinked(node, content);
       inherited = outer;
