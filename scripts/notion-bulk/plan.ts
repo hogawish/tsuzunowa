@@ -14,6 +14,7 @@ import {
 
 import { documentText, type ArchiveFile } from './archive';
 import { putMeta } from './checkpoint';
+import { placeDataSources } from './data-sources';
 import {
   DESTINATION_LINK_ATTRIBUTE,
   PLACEHOLDER_PARENT_ID,
@@ -27,6 +28,13 @@ import {
   type NotionDatabase,
   type RowsFile,
 } from './notion-rows';
+import { pairRowsByValues } from './pair-by-values';
+import { rowFolderOwners } from './row-folders';
+import {
+  rowsWithoutBody,
+  type RowsWithoutBody,
+  type UndecidedRows,
+} from './rows-without-body';
 import type { MergedTable } from './source-tables';
 import {
   archiveNamespace,
@@ -128,6 +136,8 @@ type Item = NotionImportRow & {
   linkedBody?: string;
   /** The archive marks this page as a row of some database. */
   row?: boolean;
+  /** The address of a title that is one link. */
+  titleLink?: string;
   /**
    * No file of its own: a page standing in for an ancestor Notion names but
    * the export left out, so the items below it keep their nesting.
@@ -403,11 +413,13 @@ export type PlanSummary = {
    */
   timeZone: { zone: string; fromRun: boolean };
   rowBodyDifferences: RowBodyDifference[];
+  /** Rows, by database, that have values but whose page is not in the export. */
+  rowsWithoutBody?: RowsWithoutBody[];
   /**
-   * Rows, by database, that have values but whose page is not in the export.
-   * A row whose page is there and was not matched is a rowBodyDifference.
+   * Rows, by database, whose page may be one of the pages the export has but
+   * does not say which. Those pages are kept apart.
    */
-  rowsWithoutBody?: { path: string; name: string; rows: string[] }[];
+  rowsWithUndecidedBody?: UndecidedRows[];
   ambiguousFolderParents: string[];
   unresolvedParents: string[];
   /** Nodes that carry a reservation the plan could not settle. */
@@ -432,6 +444,8 @@ export type PlanSummary = {
   titlePairedRows: number;
   /** Row bodies bound to their row by the ID Notion holds for it. */
   notionBoundRows: number;
+  /** Row bodies whose title and values leave one row, and no other page. */
+  valuePairedRows?: number;
 };
 
 /**
@@ -568,6 +582,20 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
       message:
         'The export has no page for these rows. Their values are imported and their text is not.',
     })),
+    ...(plan.rowsWithUndecidedBody ?? []).map(
+      ({ path, name, rows, pages }) => ({
+        code: 'row-body-undecided',
+        count: rows.length,
+        source: { path },
+        setting: name,
+        rows,
+        message:
+          `Pages in the export that may be the text of these rows: ${pages}. The export does not say which is which, so none was joined and the pages were kept apart.` +
+          (rows.length > pages
+            ? ` At least ${rows.length - pages} of the rows have no page.`
+            : ''),
+      })
+    ),
     ...plan.fieldFallbacks.map(({ path, name }) => ({
       code: 'zip-field-kept-as-text',
       source: { path },
@@ -681,6 +709,11 @@ export async function buildPlan(
   timeZone?: string
 ): Promise<PlanSummary> {
   const dom = new JSDOM('');
+  const placed = placeDataSources(
+    [...archive.keys()].filter((path) => /\.csv$/i.test(path)),
+    notionRows,
+    notionParents
+  );
   try {
     return await planWithDocument(
       db,
@@ -688,9 +721,9 @@ export async function buildPlan(
       archive,
       rootName,
       maxFileBytes,
-      notionParents,
+      placed.notionParents,
       pairRowsByTitle,
-      notionRows,
+      placed.notionRows,
       sourceUnion,
       timeZone
     );
@@ -845,6 +878,7 @@ async function planWithDocument(
           explicitAttachments.add(target);
       const {
         title,
+        titleLink,
         icon,
         fragment,
         row,
@@ -869,6 +903,7 @@ async function planWithDocument(
         kind: 'page',
         html: path,
         row,
+        ...(titleLink && { titleLink }),
         ...(icon && { icon }),
         ...(properties.size && { properties }),
         ...(ambiguousPropertyTypes.size && { ambiguousPropertyTypes }),
@@ -1026,6 +1061,13 @@ async function planWithDocument(
     if (table !== undefined)
       harvestedDatabaseOwners.set(id, table?.database ?? null);
   }
+  const rowOwners = rowFolderOwners(csvTables, aliases);
+  const byValues = pairRowsByValues(
+    csvTables,
+    items.values(),
+    rowOwners,
+    notionParents
+  );
   const boundByDb = new Map<
     string,
     ReturnType<typeof bindRows<CollectionRow>>
@@ -1063,9 +1105,17 @@ async function planWithDocument(
       return null;
     let pairing = boundByDb.get(owner);
     if (!pairing) {
+      // What the values settle leaves fewer rows that read the same.
+      const taken = new Set<CollectionRow>();
+      const settledIds = new Set<string>();
+      for (const [page, claim] of byValues) {
+        if (claim.table !== table) continue;
+        taken.add(claim.row);
+        settledIds.add(notionId(stem(page.path)) ?? '');
+      }
       pairing = bindRows(
-        source.rows,
-        table.rows.slice(1),
+        source.rows.filter((row) => !settledIds.has(row.id)),
+        table.rows.slice(1).filter((row) => !taken.has(row)),
         table.rows[0]?.values ?? [],
         new Set(
           Object.entries(source.fields)
@@ -1090,6 +1140,22 @@ async function planWithDocument(
       });
     return { row, table };
   }
+  const claimedByValues = new Set<string>();
+  function resolveHeldRow(body: Item, difference: RowBodyDifference) {
+    const claim = byValues.get(body);
+    // Only where nothing in the archive speaks for another place.
+    if (
+      claim &&
+      (difference.reason === 'never-seen' ||
+        ((difference.reason === 'no-row-matched' ||
+          difference.reason === 'several-rows-matched') &&
+          difference.databasePath === claim.table.database.path))
+    ) {
+      claimedByValues.add(body.path);
+      return claim;
+    }
+    return notionRows && resolveApiRow(body, difference);
+  }
   // Gather and resolve every body claim before changing any item to a record.
   const folders = folderIndex(
     items,
@@ -1106,7 +1172,7 @@ async function planWithDocument(
       {
         pairByTitle: pairRowsByTitle,
         pathAliases: sourceUnion ? aliases : undefined,
-        resolveApiRow: notionRows && resolveApiRow,
+        resolveApiRow: resolveHeldRow,
       }
     );
   const assignedBodyPaths = new Set(
@@ -1118,7 +1184,11 @@ async function planWithDocument(
     // dropped is already named among the differences above.
     ...weaklyPaired.filter(({ path }) => assignedBodyPaths.has(path)),
   ];
-  totals.notionBoundRows = notionBound;
+  let valuePaired = 0;
+  for (const difference of claimedByValues)
+    if (assignedBodyPaths.has(difference)) valuePaired++;
+  totals.valuePairedRows = valuePaired;
+  totals.notionBoundRows = notionBound - valuePaired;
   const orderedBodies = totals.rowBodyDifferences.filter(
     ({ code }) => code === 'row-body-row-chosen-by-order'
   ).length;
@@ -1182,37 +1252,15 @@ async function planWithDocument(
     warnings.add(
       `Kept ${unpairedCsvRows} CSV ${unpairedCsvRows === 1 ? 'row' : 'rows'} without paired body pages. These rows lacked a matching body or unambiguous ownership evidence.`
     );
-  // A page that was held back is in the export, and may be that of any row of
-  // its name. Where its database is not known either, that is any database.
-  const heldNames = new Set<string>();
-  const heldKey = (database: string, name: string) =>
-    // A page without a title is exported as Untitled, its row as an empty cell.
-    database + '\0' + (name.trim() || 'Untitled');
-  for (const { path, databasePath } of differences)
-    heldNames.add(heldKey(databasePath ?? '', items.get(path)?.name ?? ''));
-  for (const { kind, html, path, name } of items.values()) {
-    if (kind !== 'page' || !html) continue;
-    const folder = dir(path).slice(0, -1);
-    const owner = folders.exact.get(folder) ?? folders.shortened.get(folder);
-    if (owner?.kind === 'database') heldNames.add(heldKey(owner.path, name));
-  }
-  for (const { database, rows } of csvTables) {
-    const missing = rows.slice(1).flatMap((row, index) => {
-      const name = row.values[0] ?? '';
-      return bodies.has(row) ||
-        references.has(row) ||
-        heldNames.has(heldKey(database.path, name)) ||
-        heldNames.has(heldKey('', name))
-        ? []
-        : [name.trim() || `Untitled (row ${index + 1})`];
-    });
-    if (missing.length)
-      (totals.rowsWithoutBody ??= []).push({
-        path: database.path,
-        name: database.name,
-        rows: missing,
-      });
-  }
+  const { missing, undecided } = rowsWithoutBody(
+    csvTables,
+    items,
+    rowOwners,
+    new Map(differences.map(({ path, databasePath }) => [path, databasePath])),
+    (row) => bodies.has(row) || references.has(row)
+  );
+  if (missing.length) totals.rowsWithoutBody = missing;
+  if (undecided.length) totals.rowsWithUndecidedBody = undecided;
 
   // Notion exports a linked view of a database as another table of its own
   // rows. Every row of such a table is a page that already belongs to that
