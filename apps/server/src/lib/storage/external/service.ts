@@ -1,0 +1,141 @@
+import { statfs } from 'node:fs/promises';
+
+import { sql } from 'kysely';
+
+import { database } from '@colanode/server/data/database';
+import { config } from '@colanode/server/lib/config';
+import { createLogger } from '@colanode/server/lib/logger';
+import { failureName } from '@colanode/server/lib/storage/read-failure';
+
+import { externalStorages } from '.';
+import { runDeletions } from './deletions';
+import { claimStorage, claimStorageAgain } from './link';
+import { readStorageSettings } from './settings';
+import { decideUploads, runTransfer, takeTransfer } from './transfers';
+
+const logger = createLogger('server:storage:transfer');
+const workMs = 30_000;
+/** Raised even when idle, so that a copy of the database soon falls behind. */
+const raiseMs = 60_000;
+/**
+ * How long a server that has just started leaves the storages alone. If it runs
+ * on a copy of the database of a server that is running, that server raises the
+ * number in the meantime, and this one finds out before it changes anything.
+ */
+const settleMs = 3 * raiseMs;
+
+/** The linked storages that can be changed right now. */
+const reachable = async (claim: typeof claimStorage): Promise<string[]> => {
+  const links = await database
+    .selectFrom('storage_links')
+    .select('storage_id')
+    .where('stop_reason', 'is', null)
+    .execute();
+  const found: string[] = [];
+  for (const { storage_id: id } of links) {
+    if (!externalStorages.has(id)) continue;
+    try {
+      if (await claim(id)) found.push(id);
+    } catch (error) {
+      logger.warn(
+        { storageId: id, storageError: failureName(error) },
+        'An external storage cannot be used right now'
+      );
+    }
+  }
+  return found;
+};
+
+/**
+ * Whether the disk that receives uploads is running out: less than a tenth is
+ * free, or less than twice the largest file.
+ */
+export const isDiskLow = async (): Promise<boolean> => {
+  const { provider } = config.storage;
+  if (provider.type !== 'file') return false;
+  try {
+    const disk = await statfs(provider.directory);
+    const { rows } = await sql<{ size: string | null }>`
+      SELECT max(size) AS size FROM uploads
+    `.execute(database);
+    const floor = Math.max(
+      (disk.blocks * disk.bsize) / 10,
+      Number(rows[0]?.size ?? 0) * 2
+    );
+    return disk.bavail * disk.bsize < floor;
+  } catch {
+    // The directory is created by the first upload.
+    return false;
+  }
+};
+
+/** One round of work: apply the rules, move files, delete what is due. */
+export const runStorageTransfers = async (stopped: AbortSignal) => {
+  const { enabled } = await readStorageSettings();
+  if (enabled) {
+    while (!stopped.aborted && (await decideUploads()) > 0);
+    const work = async () => {
+      while (!stopped.aborted) {
+        const transfer = await takeTransfer(await reachable(claimStorageAgain));
+        if (!transfer) return;
+        await runTransfer(transfer, stopped);
+      }
+    };
+    await Promise.all(
+      Array.from({ length: config.storage.transfer.parallel }, work)
+    );
+  }
+};
+
+/**
+ * Starts nothing at all, not even a timer, on a server without an external
+ * storage in its configuration.
+ */
+export const startStorageTransfers = (): (() => Promise<void>) => {
+  if (!externalStorages.size) return async () => undefined;
+
+  const stop = new AbortController();
+  const repeat = (every: number, work: () => Promise<unknown>) => {
+    let running: Promise<void> | undefined;
+    const run = () => {
+      // A round can take hours. The next one waits for it.
+      running ??= work()
+        .then(
+          () => undefined,
+          (error) =>
+            logger.error(
+              { storageError: failureName(error) },
+              'Moving files to an external storage failed'
+            )
+        )
+        .finally(() => (running = undefined));
+    };
+    let timer: NodeJS.Timeout | undefined;
+    const first = setTimeout(() => {
+      timer = setInterval(run, every).unref();
+      run();
+    }, settleMs).unref();
+    return async () => {
+      clearTimeout(first);
+      clearInterval(timer);
+      await running;
+    };
+  };
+  // Apart from each other, so that a long copy holds up neither the number
+  // nor the deletions that make room.
+  const stops = [
+    repeat(workMs, () => runStorageTransfers(stop.signal)),
+    repeat(workMs, async () => {
+      const { rows } = await sql`
+        SELECT 1 FROM storage_deletions WHERE deleted_at IS NULL LIMIT 1
+      `.execute(database);
+      if (rows.length)
+        await runDeletions({ hurry: await isDiskLow() }, stop.signal);
+    }),
+    repeat(raiseMs, () => reachable(claimStorage)),
+  ];
+  return async () => {
+    stop.abort();
+    await Promise.all(stops.map((end) => end()));
+  };
+};

@@ -2,12 +2,15 @@ import { sql } from 'kysely';
 
 import { database } from '@colanode/server/data/database';
 import type { SelectUpload } from '@colanode/server/data/schema';
+import { config } from '@colanode/server/lib/config';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
   fileStorages,
   PRIMARY_STORAGE_ID,
   storage,
 } from '@colanode/server/lib/storage';
+import { linkMarkerKey } from '@colanode/server/lib/storage/external/core';
+import { isMissingFile } from '@colanode/server/lib/storage/read-failure';
 
 /** The columns of an upload that say where its bytes are. */
 export const storedFileColumns = [
@@ -37,22 +40,61 @@ export const readStoredFile = async (file: StoredFile) => {
       'STORAGE_NOT_CONFIGURED',
       'The file is in a storage that this server has no configuration for.'
     );
-  return source.download(file.object_key ?? file.path);
+  try {
+    return await source.download(file.object_key ?? file.path);
+  } catch (error) {
+    if (file.storage_id === PRIMARY_STORAGE_ID || !isMissingFile(error))
+      throw error;
+    // Nothing is found either where a file server is not mounted. Clients
+    // would give the file up for good.
+    try {
+      (await source.download(linkMarkerKey)).stream.destroy();
+    } catch {
+      throw storedFileError(
+        'STORAGE_NOT_CONNECTED',
+        'The storage that holds the file is not there.'
+      );
+    }
+    throw error;
+  }
 };
 
 /**
- * Deletes the bytes of an uploaded file.
- *
- * Only from the primary storage: a server that runs on a copy of the database
- * would otherwise delete the files of the server it was copied from.
+ * Deletes the bytes of an uploaded file from the primary storage. Those in
+ * another one are left for `deleteUploadRow` to list, because a server that
+ * runs on a copy of the database must not touch them.
  */
 export const deleteStoredFile = async (file: StoredFile) => {
-  if (file.storage_id !== PRIMARY_STORAGE_ID)
-    throw storedFileError(
-      'STORAGE_IS_READ_ONLY',
-      'Files outside the primary storage cannot be deleted.'
-    );
-  await storage.delete(file.object_key ?? file.path);
+  if (file.storage_id === PRIMARY_STORAGE_ID)
+    await storage.delete(file.object_key ?? file.path);
+};
+
+/**
+ * Deletes the row of an uploaded file. If the file is in another storage by
+ * then, the same statement lists what is there for deletion, and lets the copy
+ * that was still kept on this server go at once.
+ */
+export const deleteUploadRow = async (fileId: string, uploadId: string) => {
+  await sql`
+    WITH gone AS (
+      DELETE FROM uploads
+      WHERE file_id = ${fileId} AND upload_id = ${uploadId}
+      RETURNING *
+    ), moved AS (
+      SELECT * FROM gone WHERE storage_id <> ${PRIMARY_STORAGE_ID}
+    ), kept_copy AS (
+      UPDATE storage_deletions SET delete_after = now()
+      WHERE storage_id = ${PRIMARY_STORAGE_ID} AND deleted_at IS NULL
+        AND file_id IN (SELECT file_id FROM moved)
+    )
+    INSERT INTO storage_deletions (storage_id, object_key, file_id,
+      version_id, workspace_id, reason, delete_after)
+    SELECT storage_id, coalesce(object_key, path), file_id, version_id,
+      workspace_id, 'file_deleted',
+      now() + ${config.storage.transfer.keepDeletedDays} * interval '1 day'
+    FROM moved
+    ON CONFLICT (storage_id, object_key) DO NOTHING
+  `.execute(database);
 };
 
 /** Files that this server cannot open as it is configured now. */

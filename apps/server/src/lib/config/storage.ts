@@ -92,6 +92,21 @@ const externalStoragesConfigSchema = z
     'Every external storage needs an id of its own, other than "primary"'
   );
 
+/** How finished uploads are moved to an external storage, once that is on. */
+const transferConfigSchema = z
+  .object({
+    /** Files copied at the same time. */
+    parallel: z.number().int().min(1).max(16).default(2),
+    /** How long the server keeps its own copy of a file that was moved. */
+    keepCopyHours: z.number().nonnegative().default(24),
+    /**
+     * How long an external storage keeps a file that people deleted. Longer
+     * than database backups are kept, or a restored one points to nothing.
+     */
+    keepDeletedDays: z.number().nonnegative().default(30),
+  })
+  .prefault({});
+
 export const tusLockerSchema = z
   .discriminatedUnion('type', [
     z.object({
@@ -136,6 +151,7 @@ export const storageConfigSchema = z
     tus: tusConfigSchema,
     provider: storageProviderConfigSchema,
     external: externalStoragesConfigSchema,
+    transfer: transferConfigSchema,
   })
   .prefault({});
 

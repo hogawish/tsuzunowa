@@ -13,6 +13,7 @@ import { startAccessHistory } from '@colanode/server/lib/access-monitor/retentio
 import { config } from '@colanode/server/lib/config';
 import { startDocumentHistoryRetention } from '@colanode/server/lib/document-history-retention';
 import { createLogger } from '@colanode/server/lib/logger';
+import { startStorageTransfers } from '@colanode/server/lib/storage/external/service';
 import { startUsageHistory } from '@colanode/server/lib/usage/service';
 
 const logger = createLogger('server:app');
@@ -26,11 +27,13 @@ export const initApp = () => {
   const stopUsageHistory = startUsageHistory();
   const stopDocumentHistoryRetention = startDocumentHistoryRetention();
   const stopAccessHistory = startAccessHistory();
+  const stopStorageTransfers = startStorageTransfers();
   server.addHook('onClose', async () => {
     await Promise.all([
       stopUsageHistory(),
       stopDocumentHistoryRetention(),
       stopAccessHistory(),
+      stopStorageTransfers(),
     ]);
   });
   server.register(errorHandler);
