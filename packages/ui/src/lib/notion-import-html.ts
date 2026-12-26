@@ -1142,16 +1142,11 @@ export function readNotionBlocks({
   // What the enclosing blocks give to the text now being read.
   let inherited: Marks = [];
   let callout: { colored: boolean } | null = null;
-  const colorLost = (
-    path: string,
-    code: 'callout-color' | 'callout-format'
-  ) => {
-    if (callout) calloutIssue(path, code);
+  const formatLost = (path: string) => {
+    if (callout) calloutIssue(path, 'callout-format');
     else
       warnings.add(
-        code === 'callout-color'
-          ? 'Brown text and highlights have no matching color in the editor; the text was kept.'
-          : 'Incompatible color or formatting on inline code was omitted; the text was kept.'
+        'Incompatible formatting on inline code was omitted; the text was kept.'
       );
   };
   const isColor = (mark: Marks[number]) =>
@@ -1162,7 +1157,7 @@ export function readNotionBlocks({
       ? [{ type, attrs: { color: 'default' } }]
       : []),
   ];
-  const readColorMarks = (node: Element, marks: Marks, base: string): Marks => {
+  const readColorMarks = (node: Element, marks: Marks): Marks => {
     const found: { type: 'color' | 'highlight'; name: string }[] = [];
     const named = node.getAttribute('data-color');
     if (named) found.push({ type: 'color', name: named });
@@ -1180,18 +1175,10 @@ export function readNotionBlocks({
     for (const { type, name } of found) {
       const color = notionColor(name);
       if (!color) continue;
-      if (color === 'brown') {
-        colorLost(base, 'callout-color');
-        marks = withoutColor(marks, type);
-      }
-      // Inline code excludes other marks in the editor.
-      else if (marks.some((mark) => mark.type === 'code'))
-        colorLost(base, 'callout-format');
-      else
-        marks = [
-          ...marks.filter((mark) => mark.type !== type),
-          { type, attrs: { [type]: color } },
-        ];
+      marks = [
+        ...marks.filter((mark) => mark.type !== type),
+        { type, attrs: { [type]: color } },
+      ];
     }
     return marks;
   };
@@ -1201,12 +1188,14 @@ export function readNotionBlocks({
     base: string
   ) => {
     const visit = (block: JSONContent) => {
-      // CodeBlock's real editor schema allows no marks; inline Code excludes
-      // other marks. Keep source text editable after serialization/reload.
+      // CodeBlock's real editor schema allows no marks; inline Code allows
+      // only colors. Keep source text editable after serialization/reload.
       if (block.type === 'codeBlock') return;
       const code = block.marks?.find((mark) => mark.type === 'code');
       if (block.type === 'text' && code) {
-        if (block.marks!.length > 1) calloutIssue(base, 'callout-format');
+        const colors = block.marks!.filter(isColor);
+        if (block.marks!.length > 1 + colors.length)
+          calloutIssue(base, 'callout-format');
         const reference = block.marks?.find((mark) => mark.type === 'link');
         const href = reference?.attrs?.href;
         const safe =
@@ -1224,7 +1213,7 @@ export function readNotionBlocks({
           });
         } else {
           if (reference) calloutIssue(base, 'unusable-link');
-          block.marks = [code];
+          block.marks = [code, ...colors];
           return;
         }
       }
@@ -1296,11 +1285,11 @@ export function readNotionBlocks({
               : safeCalloutLink(href);
           const linked = !!reference && !!safe;
           const incompatible = marks.some((mark) =>
-            linked ? mark.type === 'code' : mark.type !== 'code'
+            linked
+              ? mark.type === 'code'
+              : mark.type !== 'code' && !isColor(mark)
           );
-          if (incompatible) {
-            colorLost(base, 'callout-format');
-          }
+          if (incompatible) formatLost(base);
           if (reference && !safe) {
             if (callout) calloutIssue(base, 'unusable-link');
             else
@@ -1315,7 +1304,7 @@ export function readNotionBlocks({
                 ),
                 { type: 'link', attrs: { ...reference.attrs, href: safe } },
               ]
-            : [{ type: 'code' }];
+            : [{ type: 'code' }, ...marks.filter(isColor)];
         }
         return node.textContent
           ? [
@@ -1338,22 +1327,17 @@ export function readNotionBlocks({
         CODE: 'code',
       };
       let next = marks;
-      if (node.tagName === 'CODE') {
-        if (
-          marks.some(
-            (mark) =>
-              isColor(mark) &&
-              !inherited.includes(mark) &&
-              mark.attrs?.color !== 'default'
-          )
-        )
-          colorLost(base, 'callout-format');
-        next = marks.filter((mark) => !isColor(mark));
-      }
+      // Code takes the color put on it, and not the one of its block.
+      if (node.tagName === 'CODE')
+        next = marks.filter(
+          (mark) =>
+            !isColor(mark) ||
+            (!inherited.includes(mark) && mark.attrs?.color !== 'default')
+        );
       if (tags[node.tagName]) next = [...next, { type: tags[node.tagName]! }];
       if (isUnderlined(node) && !next.some((mark) => mark.type === 'underline'))
         next = [...next, { type: 'underline' }];
-      next = readColorMarks(node, next, base);
+      next = readColorMarks(node, next);
 
       if (node.tagName === 'A') {
         const href = node.getAttribute('href') ?? '';
@@ -2015,16 +1999,12 @@ export function readNotionBlocks({
         isNestedUnderParagraph(node) ? node.previousElementSibling! : node,
         /^block-color-([a-z]+)$/
       );
-      if (textColor === 'brown') {
-        colorLost(base, 'callout-color');
-        inherited = withoutColor(inherited, 'color');
-      } else if (textColor)
+      if (textColor)
         inherited = [
           ...inherited.filter((mark) => mark.type !== 'color'),
           { type: 'color', attrs: { color: textColor } },
         ];
-      if (node.tagName === 'MARK')
-        inherited = readColorMarks(node, inherited, base);
+      if (node.tagName === 'MARK') inherited = readColorMarks(node, inherited);
       const content = readBlock(node);
       markLinked(node, content);
       inherited = outer;

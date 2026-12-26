@@ -4,6 +4,7 @@ import { Plugin, PluginKey } from '@tiptap/pm/state';
 
 import { isLinkAddress } from '@colanode/core';
 import { defaultClasses } from '@colanode/ui/editor/classes';
+import { notInCode } from '@colanode/ui/editor/extensions/code';
 import { readLocalDocumentLink } from '@colanode/ui/lib/block-links';
 import { openExternalUrl } from '@colanode/ui/lib/external-url';
 import {
@@ -14,6 +15,7 @@ import {
 
 export const LinkMark = Link.extend({
   inclusive: false,
+  group: notInCode,
 })
   .configure({
     autolink: true,
