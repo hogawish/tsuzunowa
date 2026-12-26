@@ -155,3 +155,18 @@ it('selects an empty block before the page, and the page from a block', async ()
   selectAll();
   expect(editor.state.selection).toBeInstanceOf(AllSelection);
 });
+
+it.each([
+  ['a. ', 'orderedList', { type: 'a' }],
+  ['i. ', 'orderedList', { type: 'i' }],
+  ['1. ', 'orderedList', { type: null }],
+  ['" ', 'blockquote', {}],
+  ['> ', 'blockquote', {}],
+])('turns a line that starts with %j into %s', async (typed, name, attrs) => {
+  const { editor, type } = await open([line('a')]);
+  type(`${typed}text`);
+  const block = editor.state.doc.firstChild!;
+  expect(block.type.name).toBe(name);
+  expect(block.attrs).toMatchObject(attrs);
+  expect(block.textContent).toBe('text');
+});
