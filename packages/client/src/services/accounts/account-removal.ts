@@ -1,5 +1,6 @@
 import ms from 'ms';
 
+import { SelectWorkspace } from '@colanode/client/databases/app';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import {
   mapAccount,
@@ -42,26 +43,7 @@ export const removeAccountFromDevice = async (
       .execute();
 
     for (const workspace of workspaces) {
-      const userId = workspace.user_id;
-      const open = app.getWorkspace(userId);
-      if (open) {
-        await open.delete(true);
-        continue;
-      }
-      await app.kysely.delete(app.path.workspaceDatabase(userId));
-      await app.fs.delete(app.path.workspace(userId));
-      await app.jobs.removeJobSchedule(
-        `workspace.files.clean.${accountId}.${workspace.workspace_id}`
-      );
-      await deleteMetadata(app, userId);
-      await app.database
-        .deleteFrom('workspaces')
-        .where('user_id', '=', userId)
-        .execute();
-      eventBus.publish({
-        type: 'workspace.deleted',
-        workspace: mapWorkspace(workspace),
-      });
+      await removeWorkspaceFromDevice(app, workspace);
     }
 
     const row = await app.database
@@ -95,6 +77,36 @@ export const removeAccountFromDevice = async (
     }
 
     return !!(account || row || workspaces.length > 0);
+  });
+};
+
+/**
+ * Closes a workspace and removes everything this device holds for it. The
+ * stored row goes last, so a removal that throws can be tried again.
+ */
+export const removeWorkspaceFromDevice = async (
+  app: AppService,
+  workspace: SelectWorkspace
+): Promise<void> => {
+  const userId = workspace.user_id;
+  const open = app.getWorkspace(userId);
+  if (open) {
+    await open.delete(true);
+    return;
+  }
+  await app.kysely.delete(app.path.workspaceDatabase(userId));
+  await app.fs.delete(app.path.workspace(userId));
+  await app.jobs.removeJobSchedule(
+    `workspace.files.clean.${workspace.account_id}.${workspace.workspace_id}`
+  );
+  await deleteMetadata(app, userId);
+  await app.database
+    .deleteFrom('workspaces')
+    .where('user_id', '=', userId)
+    .execute();
+  eventBus.publish({
+    type: 'workspace.deleted',
+    workspace: mapWorkspace(workspace),
   });
 };
 

@@ -2,6 +2,7 @@ import { eq, useLiveQuery } from '@tanstack/react-db';
 import { toast } from 'sonner';
 
 import { collections } from '@colanode/ui/collections';
+import { AccessMonitor } from '@colanode/ui/components/accounts/access-monitor';
 import { WorkspaceAgentKeys } from '@colanode/ui/components/accounts/agent-keys';
 import { Container } from '@colanode/ui/components/layouts/containers/container';
 import { Link } from '@colanode/ui/components/ui/link';
@@ -91,6 +92,11 @@ export const WorkspaceSettingsContainer = () => {
           <div className="space-y-6">
             <WorkspaceSpaceCreationPolicy key={workspace.userId} />
             <WorkspaceAgentKeys key={workspace.userId} />
+            <AccessMonitor
+              key={workspace.workspaceId}
+              accountId={workspace.accountId}
+              workspaceId={workspace.workspaceId}
+            />
             <WorkspaceNotionSyncSettings key={workspace.userId} />
           </div>
         )}

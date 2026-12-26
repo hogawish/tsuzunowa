@@ -861,7 +861,7 @@ it('delegates invitation and member management without content, key issuance, or
         own,
         'PATCH',
         `/client/v1/workspaces/${ws.id}/users/${userId}/role`,
-        { role }
+        { role, restoreAccess: true }
       );
     expect((await normalRole(targetUser.id, 'none')).statusCode).toBe(200);
     expect(

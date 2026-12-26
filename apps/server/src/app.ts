@@ -9,6 +9,7 @@ import { apiRoutes } from '@colanode/server/api';
 import { clientDecorator } from '@colanode/server/api/client/plugins/client';
 import { corsPlugin } from '@colanode/server/api/client/plugins/cors';
 import { errorHandler } from '@colanode/server/api/client/plugins/error-handler';
+import { startAccessHistory } from '@colanode/server/lib/access-monitor/retention';
 import { config } from '@colanode/server/lib/config';
 import { startDocumentHistoryRetention } from '@colanode/server/lib/document-history-retention';
 import { createLogger } from '@colanode/server/lib/logger';
@@ -24,8 +25,13 @@ export const initApp = () => {
 
   const stopUsageHistory = startUsageHistory();
   const stopDocumentHistoryRetention = startDocumentHistoryRetention();
+  const stopAccessHistory = startAccessHistory();
   server.addHook('onClose', async () => {
-    await Promise.all([stopUsageHistory(), stopDocumentHistoryRetention()]);
+    await Promise.all([
+      stopUsageHistory(),
+      stopDocumentHistoryRetention(),
+      stopAccessHistory(),
+    ]);
   });
   server.register(errorHandler);
 

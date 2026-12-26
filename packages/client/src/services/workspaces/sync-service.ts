@@ -726,8 +726,9 @@ export class SyncService {
     }
     await Promise.all([
       clearFlag,
+      // The entry also says whether its first read is complete.
       ...Object.values(synchronizers ?? {}).map((synchronizer) =>
-        synchronizer?.delete()
+        typeof synchronizer === 'object' ? synchronizer.delete() : undefined
       ),
     ]);
   }
