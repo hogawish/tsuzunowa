@@ -156,6 +156,8 @@ export type AccountDeletedEvent = {
 export type WorkspaceCreatedEvent = {
   type: 'workspace.created';
   workspace: Workspace;
+  /** Set when someone else brought this person into the Workspace. */
+  invitedBy?: string;
 };
 
 export type WorkspaceUpdatedEvent = {

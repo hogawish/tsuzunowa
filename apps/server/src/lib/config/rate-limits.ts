@@ -9,6 +9,11 @@ const DEFAULT_DEVICE_API_WINDOW = 60; // in seconds
 const DEFAULT_DEVICE_SOCKET_LIMIT = 20;
 const DEFAULT_DEVICE_SOCKET_WINDOW = 60; // in seconds
 
+const DEFAULT_INVITEE_SEARCH_LIMIT = 60;
+const DEFAULT_INVITEE_SEARCH_WINDOW = 60; // in seconds
+const DEFAULT_INVITEE_SEARCH_DAILY_LIMIT = 600;
+const DEFAULT_INVITEE_SEARCH_DAILY_WINDOW = 86400; // in seconds
+
 const rateLimitSchema = (limit: number, window: number) =>
   z
     .object({
@@ -31,6 +36,15 @@ export const rateLimitsConfigSchema = z
     deviceSocket: rateLimitSchema(
       DEFAULT_DEVICE_SOCKET_LIMIT,
       DEFAULT_DEVICE_SOCKET_WINDOW
+    ),
+    // Per account, for finding people by a part of their name or email.
+    inviteeSearch: rateLimitSchema(
+      DEFAULT_INVITEE_SEARCH_LIMIT,
+      DEFAULT_INVITEE_SEARCH_WINDOW
+    ),
+    inviteeSearchDaily: rateLimitSchema(
+      DEFAULT_INVITEE_SEARCH_DAILY_LIMIT,
+      DEFAULT_INVITEE_SEARCH_DAILY_WINDOW
     ),
   })
   .prefault({});

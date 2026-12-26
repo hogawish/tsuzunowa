@@ -21,7 +21,10 @@ import {
 import { database } from '@colanode/server/data/database';
 import type { SelectNode } from '@colanode/server/data/schema';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
-import { allowsWorkspaceInvitations } from '@colanode/server/lib/creation-policy';
+import {
+  allowsWorkspaceInvitations,
+  directGuestUnavailable,
+} from '@colanode/server/lib/creation-policy';
 import { updateDocument } from '@colanode/server/lib/documents';
 import { eventBus } from '@colanode/server/lib/event-bus';
 import { getUserGroupGrants } from '@colanode/server/lib/groups';
@@ -922,6 +925,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         body: z.object({
           email: z.string().trim().max(256).pipe(z.email()),
           role: z.enum(['viewer', 'editor']),
+          direct: z.boolean().optional(),
         }),
       },
     },
@@ -952,8 +956,9 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
       if (!result)
         return reply.code(403).send({
           code: ApiErrorCode.UserInviteNoAccess,
-          message:
-            'An active member is required. Workspace administrators can invite new guests.',
+          message: request.body.direct
+            ? directGuestUnavailable
+            : 'An active member is required. Workspace administrators can invite new guests.',
         });
       return result;
     }

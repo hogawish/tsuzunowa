@@ -59,3 +59,12 @@ export const isDeviceSocketRateLimited = async (
 ): Promise<boolean> => {
   return await isRateLimited(`ds:${deviceId}`, config.rateLimits.deviceSocket);
 };
+
+export const isInviteeSearchRateLimited = async (
+  accountId: string
+): Promise<boolean> =>
+  (await isRateLimited(`is:${accountId}`, config.rateLimits.inviteeSearch)) ||
+  (await isRateLimited(
+    `isd:${accountId}`,
+    config.rateLimits.inviteeSearchDaily
+  ));

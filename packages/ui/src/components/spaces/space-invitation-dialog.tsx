@@ -6,6 +6,8 @@ import type {
   SpaceInvitationInput,
 } from '@colanode/client/mutations';
 import { collections } from '@colanode/ui/collections';
+import { InvitationLinks } from '@colanode/ui/components/collaborators/invitation-links';
+import { InviteePicker } from '@colanode/ui/components/collaborators/invitee-picker';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Dialog,
@@ -14,8 +16,15 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
-import { Input } from '@colanode/ui/components/ui/input';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import {
+  inviteEach,
+  type Invitee,
+  type InviteLink,
+  isSameEmail,
+  readInvitees,
+  readRemainingText,
+} from '@colanode/ui/lib/invitees';
 
 const roleLabel: Record<SpaceInvitation['role'], string> = {
   viewer: 'Can view',
@@ -30,9 +39,10 @@ export const SpaceInvitationDialog = ({
   onClose: () => void;
 }) => {
   const { accountId, userId } = useWorkspace();
-  const [email, setEmail] = useState('');
+  const [people, setPeople] = useState<Invitee[]>([]);
+  const [text, setText] = useState('');
   const [role, setRole] = useState<SpaceInvitation['role']>('viewer');
-  const [inviteLink, setInviteLink] = useState('');
+  const [inviteLinks, setInviteLinks] = useState<InviteLink[]>([]);
   const [invitations, setInvitations] = useState<SpaceInvitation[]>([]);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
@@ -62,26 +72,13 @@ export const SpaceInvitationDialog = ({
   const submit = async (input: SpaceInvitationInput) => {
     setBusy(true);
     setError('');
-    setInviteLink('');
     try {
-      const server = collections.accounts.get(accountId)?.server;
-      if (!server && input.action === 'invite')
-        throw new Error('Could not identify the invitation server.');
       const result = await window.colanode.executeMutation(input);
       if (!result.success) throw new Error(result.error.message);
-      if (result.output.action === 'invite') {
-        if (result.output.token && server) {
-          const url = new URL('/space-invite', window.location.origin);
-          url.hash = new URLSearchParams({
-            token: result.output.token,
-            server,
-          }).toString();
-          setInviteLink(url.href);
-        } else {
-          toast.success('Space access updated');
-        }
-        setEmail('');
-      }
+      if (input.action === 'cancel')
+        setInviteLinks((links) =>
+          links.filter((link) => !isSameEmail(link.email, input.email))
+        );
       await refresh();
     } catch (cause) {
       setError(
@@ -92,25 +89,50 @@ export const SpaceInvitationDialog = ({
     }
   };
 
-  const invite = (event: FormEvent) => {
-    event.preventDefault();
-    if (!email.trim() || busy) return;
-    void submit({
+  const inviteOne = async ({ email, inWorkspace }: Invitee) => {
+    const server = collections.accounts.get(accountId)?.server;
+    if (!server) throw new Error('Could not identify the invitation server.');
+    const result = await window.colanode.executeMutation({
       type: 'space.invitation',
       action: 'invite',
       userId,
       spaceId,
-      email: email.trim(),
+      email,
       role,
+      // Only someone picked from the search is known to have an account.
+      ...(inWorkspace === false && { direct: true }),
     });
+    if (!result.success) throw new Error(result.error.message);
+    if (result.output.action !== 'invite' || !result.output.token) return;
+    const url = new URL('/space-invite', window.location.origin);
+    url.hash = new URLSearchParams({
+      token: result.output.token,
+      server,
+    }).toString();
+    return url.href;
   };
 
-  const copy = async () => {
+  const invitees = readInvitees(people, text);
+
+  const invite = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!invitees.length || busy) return;
+    setBusy(true);
+    setError('');
+    setInviteLinks([]);
+    const { links, failed, errors } = await inviteEach(invitees, inviteOne);
+    setInviteLinks(links);
+    setPeople(failed);
+    setText(readRemainingText);
+    setError(errors.join('\n'));
+    if (invitees.length > links.length + failed.length)
+      toast.success('Space access updated');
     try {
-      await navigator.clipboard.writeText(inviteLink);
-      toast.success('Invitation link copied');
+      await refresh();
     } catch {
-      toast.error('Could not copy the link');
+      setError([...errors, 'Could not load invitations.'].join('\n'));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -121,28 +143,30 @@ export const SpaceInvitationDialog = ({
         if (!open) onClose();
       }}
     >
-      <DialogContent>
+      <DialogContent className="max-h-[90dvh] grid-cols-[minmax(0,1fr)] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Invite to Space</DialogTitle>
           <DialogDescription>
-            Existing members receive access immediately. Send the invitation
-            link to new guests. The link expires after 7 days.
+            Members and people you pick from the suggestions receive access
+            immediately. Send the invitation link to anyone else. The link
+            expires after 7 days.
           </DialogDescription>
         </DialogHeader>
-        <form className="flex flex-wrap gap-2" onSubmit={invite}>
-          <Input
-            type="email"
-            aria-label="Invitee email"
-            placeholder="Email address"
-            className="min-w-40 flex-1"
-            maxLength={256}
-            required
+        <form
+          className="flex flex-wrap items-start gap-2"
+          onSubmit={(event) => void invite(event)}
+        >
+          <InviteePicker
+            target={{ type: 'space', id: spaceId }}
+            role={role}
+            value={people}
+            onChange={setPeople}
+            text={text}
+            onTextChange={setText}
             disabled={busy}
-            value={email}
-            onChange={(event) => setEmail(event.target.value)}
           />
           <select
-            className="rounded-md border bg-background px-2 text-sm"
+            className="h-9 rounded-md border bg-background px-2 text-sm"
             aria-label="Space access"
             disabled={busy}
             value={role}
@@ -153,25 +177,16 @@ export const SpaceInvitationDialog = ({
             <option value="viewer">Can view</option>
             <option value="editor">Can edit</option>
           </select>
-          <Button type="submit" disabled={busy || !email.trim()}>
+          <Button type="submit" disabled={busy || !invitees.length}>
             Invite
           </Button>
         </form>
-        {inviteLink && (
-          <div className="flex gap-2">
-            <Input
-              aria-label="Space invitation link"
-              readOnly
-              value={inviteLink}
-              onFocus={(event) => event.currentTarget.select()}
-            />
-            <Button variant="outline" onClick={() => void copy()}>
-              Copy link
-            </Button>
-          </div>
-        )}
+        <InvitationLinks links={inviteLinks} />
         {error && (
-          <p role="alert" className="text-sm text-destructive">
+          <p
+            role="alert"
+            className="whitespace-pre-line text-sm text-destructive"
+          >
             {error}
           </p>
         )}

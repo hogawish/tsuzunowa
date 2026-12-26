@@ -12,6 +12,7 @@ import { databaseAheadRoute } from './database-ahead';
 import { documentHistoryRoutes } from './document-history';
 import { fileRoutes } from './files';
 import { groupRoutes } from './groups';
+import { inviteeSearchRoute } from './invitee-search';
 import { mutationsRoutes } from './mutations';
 import { nodeCatchUpRoute } from './node-catch-up';
 import { nodeStatesRoute } from './node-states';
@@ -75,6 +76,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(spaceInvitationRoutes, {
         prefix: '/space-invitations',
       });
+      subInstance.register(inviteeSearchRoute);
       subInstance.register(recordRoutes, { prefix: '/records' });
       subInstance.register(notionEnrichmentRoutes, {
         prefix: '/notion-enrichment',

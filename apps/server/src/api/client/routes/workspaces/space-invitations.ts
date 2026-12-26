@@ -2,6 +2,7 @@ import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
 import { ApiErrorCode } from '@colanode/core';
+import { directGuestUnavailable } from '@colanode/server/lib/creation-policy';
 import {
   acceptSpaceInvitation,
   cancelSpaceInvitation,
@@ -46,7 +47,11 @@ export const spaceInvitationRoutes: FastifyPluginCallbackZod = (
     {
       schema: {
         params,
-        body: z.object({ email, role: z.enum(['viewer', 'editor']) }),
+        body: z.object({
+          email,
+          role: z.enum(['viewer', 'editor']),
+          direct: z.boolean().optional(),
+        }),
       },
     },
     async (request, reply) => {
@@ -58,6 +63,11 @@ export const spaceInvitationRoutes: FastifyPluginCallbackZod = (
         inviterId: user.id,
         ...request.body,
       });
+      if (!invitation && request.body.direct)
+        return reply.code(403).send({
+          code: ApiErrorCode.UserInviteNoAccess,
+          message: directGuestUnavailable,
+        });
       if (!invitation) return reply.code(404).send(unavailable);
       return invitation;
     }

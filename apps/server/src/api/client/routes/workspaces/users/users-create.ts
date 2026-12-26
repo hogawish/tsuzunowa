@@ -2,6 +2,7 @@ import { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
 import {
+  AccountStatus,
   ApiErrorCode,
   apiErrorOutputSchema,
   findWorkspaceRoleGrantDenial,
@@ -124,6 +125,8 @@ export const usersCreateRoute: FastifyPluginCallbackZod = (
               .where('workspace_id', '=', workspaceId)
               .executeTakeFirst();
             if (existing) return { member: existing, created: false };
+            if (current.status === AccountStatus.Suspended)
+              return { member: undefined, created: false };
             const member = await tx
               .insertInto('users')
               .returningAll()
@@ -148,7 +151,7 @@ export const usersCreateRoute: FastifyPluginCallbackZod = (
         if (!newUser) {
           output.errors.push({
             email: user.email,
-            error: 'User could not be created.',
+            error: 'This person cannot be added.',
           });
           continue;
         }

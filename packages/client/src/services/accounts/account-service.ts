@@ -516,6 +516,9 @@ export class AccountService {
     eventBus.publish({ type: 'account.updated', account });
     await Promise.all(roleChanges);
 
+    const inviters = new Map(
+      response.workspaces.map(({ user }) => [user.id, user.invitedBy])
+    );
     for (const [type, rows] of [
       ['workspace.created', result.createdWorkspaces],
       ['workspace.updated', result.updatedWorkspaces],
@@ -523,7 +526,12 @@ export class AccountService {
       for (const row of rows) {
         try {
           await this.app.initWorkspace(row);
-          eventBus.publish({ type, workspace: mapWorkspace(row) });
+          const workspace = mapWorkspace(row);
+          eventBus.publish(
+            type === 'workspace.created'
+              ? { type, workspace, invitedBy: inviters.get(workspace.userId) }
+              : { type, workspace }
+          );
         } catch (error) {
           debug('Workspace initialization will retry on the next sync', error);
         }

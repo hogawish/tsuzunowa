@@ -8,6 +8,8 @@ import {
   UserStatus,
   accountSyncOutputSchema,
   apiErrorOutputSchema,
+  canSeeEmailAddresses,
+  hideEmailAddresses,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 
@@ -71,10 +73,16 @@ export const accountSyncRoute: FastifyPluginCallbackZod = (
       const workspaceOutputs: WorkspaceOutput[] = [];
       const users = await database
         .selectFrom('users')
-        .where('account_id', '=', account.id)
-        .where('status', '=', UserStatus.Active)
-        .where('role', '!=', 'none')
-        .selectAll()
+        .leftJoin('accounts as inviters', (join) =>
+          join
+            .onRef('inviters.id', '=', 'users.created_by')
+            .onRef('inviters.id', '!=', 'users.account_id')
+        )
+        .where('users.account_id', '=', account.id)
+        .where('users.status', '=', UserStatus.Active)
+        .where('users.role', '!=', 'none')
+        .selectAll('users')
+        .select('inviters.name as invited_by')
         .execute();
 
       if (users.length > 0) {
@@ -103,6 +111,11 @@ export const accountSyncRoute: FastifyPluginCallbackZod = (
               id: user.id,
               accountId: user.account_id,
               role: user.role as WorkspaceRole,
+              invitedBy:
+                user.invited_by &&
+                !canSeeEmailAddresses(user.role as WorkspaceRole)
+                  ? hideEmailAddresses(user.invited_by)
+                  : (user.invited_by ?? undefined),
             },
           });
         }

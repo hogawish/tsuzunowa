@@ -76,6 +76,23 @@ export const readPersonalWorkspaceAllowance = async (
 export const allowsWorkspaceInvitations = (kind?: WorkspaceKind | null) =>
   kind !== 'personal' || config.workspace.personal?.invitations !== false;
 
+/**
+ * Whether a Workspace member may look up accounts outside the Workspace and
+ * add them as guests. A server that lets everyone create a team Workspace
+ * would otherwise open its accounts to anyone who creates one.
+ */
+export const canReachServerAccounts = (
+  kind: WorkspaceKind | null | undefined,
+  role: WorkspaceRole
+) =>
+  kind === 'team' &&
+  hasWorkspaceRole(role, 'admin') &&
+  allowsWorkspaceInvitations(kind) &&
+  config.workspace.creation !== 'all';
+
+export const directGuestUnavailable =
+  'This person cannot be added directly. Enter their full email address to send an invitation link.';
+
 export const setWorkspaceCreationGrant = (
   actorAccountId: string,
   targetAccountId: string,
