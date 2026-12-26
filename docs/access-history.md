@@ -71,5 +71,10 @@ Workspace owners and administrators cannot open every space. The names of spaces
 and pages that the reader cannot open are hidden, and only their type and ID are
 shown. This applies to the CSV files too.
 
+"Worth checking" lists the spaces that only one person, or nobody, can manage
+now, with that person. The names of spaces that the reader cannot open stay
+hidden here as well. Personal workspaces are left out.
+[Suspending accounts](account-suspension.md) says who counts as an active admin.
+
 "Last active" is the latest sign-in or sync of a device that is still signed in.
 Someone who has signed out everywhere has none.

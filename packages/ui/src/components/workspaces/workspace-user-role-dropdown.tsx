@@ -20,6 +20,7 @@ import {
   DropdownMenuTrigger,
 } from '@colanode/ui/components/ui/dropdown-menu';
 import { Spinner } from '@colanode/ui/components/ui/spinner';
+import { MemberSpaceAdminWarning } from '@colanode/ui/components/workspaces/space-admin-warning';
 import { WorkspaceUserReturnDialog } from '@colanode/ui/components/workspaces/workspace-user-return-dialog';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
@@ -187,10 +188,20 @@ export const WorkspaceUserRoleDropdown = ({
                   ? `Make ${name} an owner of the workspace?`
                   : `Remove ${name} from the workspace?`}
               </AlertDialogTitle>
-              <AlertDialogDescription>
-                {confirming === 'owner'
-                  ? 'They will be able to change the workspace settings, choose owners and admins, change your role, and delete the workspace. You stay an owner.'
-                  : 'They lose access to this workspace right away. To let them back in, choose another role for them here.'}
+              <AlertDialogDescription asChild>
+                <div className="space-y-2">
+                  <p>
+                    {confirming === 'owner'
+                      ? 'They will be able to change the workspace settings, choose owners and admins, change your role, and delete the workspace. You stay an owner.'
+                      : 'They lose access to this workspace right away. To let them back in, choose another role for them here.'}
+                  </p>
+                  {confirming === 'none' && (
+                    <MemberSpaceAdminWarning
+                      userId={workspace.userId}
+                      targetUserId={userId}
+                    />
+                  )}
+                </div>
               </AlertDialogDescription>
             </AlertDialogHeader>
             <AlertDialogFooter>

@@ -13,6 +13,7 @@ export const accountSuspensionPage = z.object({
       isSelf: z.boolean(),
       isOperator: z.boolean(),
       onlyOwnerOf: z.array(z.object({ id: z.string(), name: z.string() })),
+      onlyAdminOfSpaces: z.number().int().nonnegative(),
     })
   ),
   suspendedCount: z.number().int().nonnegative(),

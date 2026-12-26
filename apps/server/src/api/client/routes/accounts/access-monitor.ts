@@ -378,6 +378,18 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
           share.role,
           share.includesFolders ? 'Including pages in folders' : '',
         ]),
+        ...report.spacesWithFewAdmins.map(({ space, admin }) => [
+          admin
+            ? 'Space with one active admin'
+            : 'Space without an active admin',
+          admin?.name,
+          admin?.email,
+          space.type,
+          space.id,
+          itemLabel(space),
+          admin && 'admin',
+          '',
+        ]),
         ...report.recentStrong.map((entry) => [
           'Recently given strong access',
           entry.subject?.name,
