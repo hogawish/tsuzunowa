@@ -36,6 +36,7 @@ export * from './nodes/table-order-update';
 export * from './nodes/database-ahead-fetch';
 export * from './servers/server-create';
 export * from './servers/server-delete';
+export * from './spaces/space-admin-become';
 export * from './spaces/space-child-archive';
 export * from './spaces/space-invitation';
 export * from './users/invitee-search';

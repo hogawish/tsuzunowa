@@ -13,6 +13,7 @@ import {
   extractNodeName,
   extractNodeRole,
   type NodeRole,
+  type WorkspaceRole,
 } from '@colanode/core';
 import { canEnterWorkspace } from '@colanode/server/api/client/plugins/workspace-auth';
 import { database } from '@colanode/server/data/database';
@@ -72,10 +73,14 @@ const isRoot = (type: string) => type === 'space' || type === 'chat';
  *
  * `readerId` is the workspace member who asks. Names of what they cannot open
  * are withheld. It is null for a server operator who is not a member.
+ *
+ * `readsReasonsAs` is their role when they ask as a member of the workspace.
+ * Without it, no reason is shown.
  */
 export const createAccessReader = (
   workspaceId: string,
-  readerId: string | null
+  readerId: string | null,
+  { readsReasonsAs }: { readsReasonsAs?: WorkspaceRole } = {}
 ) => {
   const groupGrants = once((userId) => getUserGroupGrants(workspaceId, userId));
   const groupRoles = once(async (userId) => {
@@ -296,7 +301,7 @@ export const createAccessReader = (
 
   const readItemPeople = async (
     nodeId: string
-  ): Promise<AccessItemReport | null> => {
+  ): Promise<Omit<AccessItemReport, 'canBecomeAdmin'> | null> => {
     const row = await readNode(nodeId);
     if (!row || (!isRoot(row.type) && row.type !== 'page')) return null;
     const found = await mapWithLimit(await people(), async (person) => {
@@ -318,7 +323,18 @@ export const createAccessReader = (
     };
   };
 
-  return { people, items, readPerson, readItemPeople, readItem };
+  /** Whether they may read why an owner became administrator of this space. */
+  const canReadReason = async (spaceId: string): Promise<boolean> => {
+    if (!readsReasonsAs || !readerId) return false;
+    if (readsReasonsAs === 'owner') return true;
+    const row = await readNode(spaceId);
+    return (
+      row?.type === 'space' &&
+      extractNodeCollaborators(mapNode(row))[readerId] === 'admin'
+    );
+  };
+
+  return { people, items, readPerson, readItemPeople, readItem, canReadReason };
 };
 
 export type AccessReader = ReturnType<typeof createAccessReader>;

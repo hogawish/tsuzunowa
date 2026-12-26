@@ -152,6 +152,7 @@ it('records a workspace role changed by an administrator', async () => {
       target_id: f.workspaceId,
       before: { role: 'collaborator' },
       after: { role: 'admin' },
+      reason: null,
     },
   ]);
   // Being removed ends the access, though the membership row remains.

@@ -100,6 +100,8 @@ export type AccessGrant = {
 export type AccessPersonReport = { person: AccessPerson; items: AccessGrant[] };
 export type AccessItemReport = {
   item: AccessItem;
+  /** The reader is a workspace owner and not yet administrator of this space. */
+  canBecomeAdmin: boolean;
   people: { person: AccessPerson; role: NodeRole; reasons: AccessReason[] }[];
 };
 
@@ -126,6 +128,11 @@ export type AccessHistoryEntry = {
   target: AccessItem | null;
   before: AccessState | null;
   after: AccessState | null;
+  /**
+   * Set when an owner made themselves administrator of a space. The text is
+   * null for readers who are neither its administrator nor an owner.
+   */
+  reason: { text: string | null } | null;
 };
 
 export type AccessHistoryPage = {

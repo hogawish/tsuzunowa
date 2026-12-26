@@ -59,6 +59,7 @@ import { TableOrderUpdateMutationHandler } from './nodes/table-order-update';
 import { ServerCreateMutationHandler } from './servers/server-create';
 import { ServerDeleteMutationHandler } from './servers/server-delete';
 import { ServerSyncMutationHandler } from './servers/server-sync';
+import { SpaceAdminBecomeHandler } from './spaces/space-admin-become';
 import { SpaceChildArchiveMutationHandler } from './spaces/space-child-archive';
 import { SpaceChildReorderMutationHandler } from './spaces/space-child-reorder';
 import { SpaceInvitationHandler } from './spaces/space-invitation';
@@ -98,6 +99,7 @@ export const buildMutationHandlerMap = (
     'notion.page-transfer': new NotionPageTransferHandler(app),
     'page.share': new PageShareMutationHandler(app),
     'page.invitation.accept': new PageInvitationAcceptHandler(app),
+    'space.admin.become': new SpaceAdminBecomeHandler(app),
     'space.invitation': new SpaceInvitationHandler(app),
     'invitee.search': new InviteeSearchMutationHandler(app),
     'space.invitation.accept': new SpaceInvitationAcceptHandler(app),

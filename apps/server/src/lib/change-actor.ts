@@ -43,3 +43,16 @@ export const setTransactionActor = async (
     trx
   );
 };
+
+/**
+ * Why the rest of this transaction makes someone administrator of a space.
+ * The database keeps it with the entry (see migration 00070).
+ */
+export const setTransactionReason = async (
+  trx: Kysely<DatabaseSchema>,
+  reason: string
+) => {
+  await sql`select set_config('tsuzunowa.reason', ${reason}, true)`.execute(
+    trx
+  );
+};

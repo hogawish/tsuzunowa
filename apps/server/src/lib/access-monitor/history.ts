@@ -157,6 +157,19 @@ export const readAccessHistory = async (
       })(),
       before: row.before,
       after: row.after,
+      reason:
+        row.reason === null
+          ? null
+          : {
+              text:
+                row.workspace_id &&
+                row.target_id &&
+                (await (
+                  await readerFor(row.workspace_id)
+                ).canReadReason(row.target_id))
+                  ? row.reason
+                  : null,
+            },
     })
   );
   return {

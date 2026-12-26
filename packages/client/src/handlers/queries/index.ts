@@ -61,6 +61,7 @@ import { RecordSearchQueryHandler } from './records/record-search';
 import { ServerListQueryHandler } from './servers/server-list';
 import { UserListQueryHandler } from './users/user-list';
 import { UserSearchQueryHandler } from './users/user-search';
+import { SpaceAdminRecordsQueryHandler } from './workspaces/space-admin-records';
 import { SpaceCreationPolicyQueryHandler } from './workspaces/space-creation-policy';
 import {
   WorkspaceBrowseQueryHandler,
@@ -85,6 +86,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'account.unsent.changes': new AccountUnsentChangesQueryHandler(app),
     'creation.capability': new CreationCapabilityQueryHandler(app),
     'access.monitor': new AccessMonitorQueryHandler(app),
+    'space.admin.records': new SpaceAdminRecordsQueryHandler(app),
     'account.approvals': new AccountApprovalsQueryHandler(app),
     'account.suspensions': new AccountSuspensionsQueryHandler(app),
     'user.previous-access': new UserPreviousAccessQueryHandler(app),
