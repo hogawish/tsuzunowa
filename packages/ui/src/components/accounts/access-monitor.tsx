@@ -54,6 +54,7 @@ const kindLabels: Record<AccessChangeKind, string> = {
   membership_delegation: 'Membership delegation',
   workspace_policy: 'Workspace settings',
   workspace_creation: 'Workspace creation',
+  space_creation: 'Space creation',
   verification_mode: 'Account verification',
   server_operator: 'Server operator',
   location: 'Page location',
@@ -300,7 +301,7 @@ const People = ({ scope }: { scope: Scope }) => {
       <Status query={query} />
       {query.data && (
         <DataTable
-          columns={['Person', 'Role', 'Last active', '']}
+          columns={['Person', 'Role', 'Can create spaces', 'Last active', '']}
           empty="No one matches."
           rows={people
             .filter((person) =>
@@ -320,6 +321,7 @@ const People = ({ scope }: { scope: Scope }) => {
                   : person.canEnter
                     ? person.role
                     : 'not active',
+                person.canCreateSpaces ? 'Yes' : 'No',
                 date(person.lastActiveAt, 'Unknown'),
                 <Button
                   size="sm"
@@ -480,9 +482,11 @@ const stateText = (state: AccessState | null): string => {
   if ('agentAccess' in state)
     parts.push(
       `Agents ${state.agentAccess ? 'allowed' : 'off'}`,
-      state.spaceCreationAdminsOnly
-        ? 'only administrators create spaces'
-        : 'members create spaces'
+      !state.spaceCreationAdminsOnly
+        ? 'members create spaces'
+        : state.spaceCreationSelected
+          ? 'administrators and chosen people create spaces'
+          : 'only administrators create spaces'
     );
   if (state.parentId) parts.push(`in ${text(state.parentId)}`);
   if (state.expiresAt) parts.push(`until ${date(text(state.expiresAt), '')}`);

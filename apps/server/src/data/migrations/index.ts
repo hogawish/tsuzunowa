@@ -62,6 +62,7 @@ import { pageShareFolderScope } from './00059-page-share-folder-scope';
 import { createAccountSuspensions } from './00062-create-account-suspensions';
 import { createAccessHistory } from './00063-create-access-history';
 import { addAccessHistoryReason } from './00070-add-access-history-reason';
+import { createSpaceCreators } from './00075-create-space-creators';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -131,4 +132,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00062_create_account_suspensions': createAccountSuspensions,
   '00063_create_access_history': createAccessHistory,
   '00070_add_access_history_reason': addAccessHistoryReason,
+  '00075_create_space_creators': createSpaceCreators,
 };

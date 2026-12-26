@@ -309,7 +309,10 @@ const WorkspaceSpaces = () => {
           <>
             <BodySearchDialog />
             <SourceSearchDialog />
-            <SpaceCreateButton allowed={canCreateSpace} />
+            <SpaceCreateButton
+              allowed={canCreateSpace}
+              denied={canCreateSpaceByRole && spaceCreation.data === false}
+            />
           </>
         }
       />

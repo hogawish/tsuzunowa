@@ -76,6 +76,8 @@ interface WorkspaceTable {
   agent_access_enabled: ColumnType<boolean, boolean | undefined, boolean>;
   id: ColumnType<string, string, never>;
   space_creation_admins_only: ColumnType<boolean, boolean | undefined, boolean>;
+  /** With `space_creation_admins_only`: chosen people may create them too. */
+  space_creation_selected: ColumnType<boolean, boolean | undefined, boolean>;
   kind: ColumnType<
     WorkspaceKind | null,
     WorkspaceKind | null | undefined,
@@ -428,6 +430,13 @@ interface WorkspaceCreationAuditTable {
   changed_at: ColumnType<Date, never, never>;
 }
 
+interface WorkspaceSpaceCreatorTable {
+  user_id: ColumnType<string, string, never>;
+  workspace_id: ColumnType<string, string, never>;
+  added_by: ColumnType<string, string, never>;
+  added_at: ColumnType<Date, never, never>;
+}
+
 /** Written by triggers only. Rows are never updated. */
 interface AccessHistoryTable {
   sequence: GeneratedAlways<string>;
@@ -735,6 +744,7 @@ export interface DatabaseSchema {
   workspace_group_grants: WorkspaceGroupGrantTable;
   content_reviews: ContentReviewTable;
   workspace_creation_audit: WorkspaceCreationAuditTable;
+  workspace_space_creators: WorkspaceSpaceCreatorTable;
   accounts: AccountTable;
   devices: DeviceTable;
   workspaces: WorkspaceTable;
