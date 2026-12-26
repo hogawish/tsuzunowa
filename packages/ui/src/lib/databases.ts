@@ -98,6 +98,24 @@ export const getDefaultViewFieldDisplay = (
   return layout === 'table';
 };
 
+/**
+ * The filter that gives a new record a date in the days on show, so that it
+ * appears there: today when it is one of them, and otherwise the first.
+ * All three are days in UTC, which is how a date field holds one.
+ */
+export const getShownDateFilter = (
+  fieldId: string,
+  today: Date,
+  first: Date,
+  last: Date
+): DatabaseViewFilterAttributes => ({
+  id: 'shown_date',
+  type: 'field',
+  fieldId,
+  operator: 'is_equal_to',
+  value: (today >= first && today <= last ? today : first).toISOString(),
+});
+
 interface SelectOptionColor {
   label: string;
   value: string;
