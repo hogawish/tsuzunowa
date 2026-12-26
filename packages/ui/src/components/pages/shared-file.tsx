@@ -31,6 +31,7 @@ export const SharedFileBlock = ({
   const { userId } = useWorkspace();
   const [playableRequested, setPlayableRequested] = useState(false);
   const [preview, setPreview] = useState<string | null | undefined>(undefined);
+  const [isUnavailable, setIsUnavailable] = useState(false);
   const { ref, inView } = useInView({
     triggerOnce: true,
     rootMargin: '200px',
@@ -46,6 +47,7 @@ export const SharedFileBlock = ({
     const controller = new AbortController();
     let objectUrl: string | undefined;
     setPreview(undefined);
+    setIsUnavailable(false);
 
     const fetchPreview = async () => {
       const request = await window.colanode.executeQuery({
@@ -59,6 +61,8 @@ export const SharedFileBlock = ({
         cache: 'no-store',
         signal: controller.signal,
       });
+      if (response.status === 503 && !controller.signal.aborted)
+        setIsUnavailable(true);
       if (!response.ok) throw new Error('File is unavailable.');
       const blob = await response.blob();
       if (controller.signal.aborted) return;
@@ -113,7 +117,11 @@ export const SharedFileBlock = ({
             )
           ) : (
             <p className="text-sm text-muted-foreground">
-              {preview === null ? 'Preview unavailable' : 'Loading preview…'}
+              {preview !== null
+                ? 'Loading preview…'
+                : isUnavailable
+                  ? 'This file cannot be opened right now. Please try again later.'
+                  : 'Preview unavailable'}
             </p>
           )}
         </div>

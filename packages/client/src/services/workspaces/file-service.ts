@@ -11,6 +11,7 @@ import {
   WorkspaceDatabaseSchema,
 } from '@colanode/client/databases/workspace';
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { isFileUnavailable } from '@colanode/client/lib/ky';
 import {
   mapDownload,
   mapLocalFile,
@@ -294,7 +295,9 @@ export class FileService {
       }
       throw new MutationError(
         MutationErrorCode.ApiError,
-        'An attachment could not be downloaded. Check the connection and try again.'
+        isFileUnavailable(error)
+          ? 'The server cannot read an attachment right now. Please try again later.'
+          : 'An attachment could not be downloaded. Check the connection and try again.'
       );
     }
 

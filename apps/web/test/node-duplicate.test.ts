@@ -661,6 +661,22 @@ it.each([
   ).toEqual([]);
 });
 
+it('copies nothing while the server cannot read an attachment', async () => {
+  const env = await setup();
+  const page = await addPage(env);
+  const file = await env.addFile(page, 'still.png');
+  env.saveBody(page, content(block(page, 'a0', { id: file, type: 'file' })));
+  env.remoteFiles.set(file, httpError(503));
+  const before = await env.count();
+
+  // Leaving it out, as for a file that is gone, would lose it in the copy.
+  await expect(
+    env.duplicates.duplicate(page, generateId(IdType.Page))
+  ).rejects.toThrow(/try again later/);
+  expect(await env.count()).toBe(before);
+  expect(env.bytes.size).toBe(0);
+});
+
 it('writes all of the copy or none of it', async () => {
   const env = await setup();
   const page = await addPage(env);
