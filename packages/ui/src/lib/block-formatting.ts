@@ -65,6 +65,22 @@ export const setBlockBackground = (
   return true;
 };
 
+/** The background a block has now, as an entry of the menu. */
+export const currentBackground = (node: PMNode) =>
+  editorColors.find(({ color }) => color === node.attrs.blockBackground)
+    ?.color ?? 'default';
+
+/** The color of all of a block's text, or null when it has several. */
+export const currentTextColor = (node: PMNode) => {
+  const colors = new Set<string>();
+  node.descendants((child) => {
+    if (!child.isText) return;
+    const mark = child.marks.find(({ type }) => type.name === 'color');
+    colors.add(mark?.attrs.color ?? 'default');
+  });
+  return colors.size > 1 ? null : ([...colors][0] ?? 'default');
+};
+
 // Apply marks to this block's text, without relying on the caret left behind
 // when the menu took focus. Resolve its ID again after concurrent edits.
 export const formatBlockText = (
