@@ -266,7 +266,11 @@ export function notionNestingError(error: unknown, path: string) {
   return null;
 }
 
-function notionTemplate(document: Document, path: string, text: string) {
+/**
+ * A page's source as nodes, for a caller that both scans and parses it.
+ * Parsing takes the nodes apart, so scan first.
+ */
+export function notionTemplate(document: Document, path: string, text: string) {
   const template = document.createElement('template');
   try {
     template.innerHTML = /\.md$/i.test(path)
@@ -281,9 +285,12 @@ function notionTemplate(document: Document, path: string, text: string) {
 export function scanNotionAttachments(
   document: Document,
   path: string,
-  text: string
+  source: string | HTMLTemplateElement
 ) {
-  const template = notionTemplate(document, path, text);
+  const template =
+    typeof source === 'string'
+      ? notionTemplate(document, path, source)
+      : source;
   return contentMedia(
     template.content,
     mediaSources + ',a[download],figure.file a[href],.source > a[href]'
@@ -328,7 +335,11 @@ function readRelations(cell: Element) {
     ...Array.from(cell.querySelectorAll('a[href]'), (link) => {
       const name = link.cloneNode(true) as Element;
       name.querySelectorAll('.icon').forEach((icon) => icon.remove());
-      return { target: name.textContent?.trim() ?? '', link };
+      return {
+        target: name.textContent?.trim() ?? '',
+        // A link still in its page would keep the whole page in memory.
+        link: link.cloneNode(true) as Element,
+      };
     }),
     ...(unlinked ? [{ target: unlinked }] : []),
   ];
@@ -602,11 +613,14 @@ function readPageIcon(root: ParentNode, path: string) {
 export function parseNotionDocument(
   document: Document,
   path: string,
-  text: string
+  source: string | HTMLTemplateElement
 ) {
   // Inert template: never insert untrusted HTML into a live document, and
   // never fetch remote images/resources while inspecting an import.
-  const template = notionTemplate(document, path, text);
+  const template =
+    typeof source === 'string'
+      ? notionTemplate(document, path, source)
+      : source;
   const tableOfContents = !!template.content.querySelector(
     'nav.table_of_contents'
   );

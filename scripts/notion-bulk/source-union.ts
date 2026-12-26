@@ -26,6 +26,7 @@ import {
   isNotionDecoration,
   localPath,
   notionId,
+  notionTemplate,
   parseNotionCsv,
   parseNotionDocument,
   scanNotionAttachments,
@@ -108,9 +109,10 @@ export async function buildSourceUnion(
       }
       if (/\.csv$/i.test(path)) continue;
       const text = await documentText(entry);
-      for (const target of scanNotionAttachments(document, path, text))
+      const source = notionTemplate(document, path, text);
+      for (const target of scanNotionAttachments(document, path, source))
         if (sameArchiveSource(archive, path, target)) attachments.add(target);
-      const parsed = parseNotionDocument(document, path, text);
+      const parsed = parseNotionDocument(document, path, source);
       metadata.set(path, {
         title: parsed.title,
         row: parsed.row,
