@@ -160,6 +160,19 @@ it('selects an empty block before the page, and the page from a block', async ()
   expect(editor.state.selection).toBeInstanceOf(AllSelection);
 });
 
+it('does not let the browser select the page while text is composed', async () => {
+  const { editor } = await open([line('a', 'alpha'), line('b', 'beta')]);
+  const press = (init: KeyboardEventInit) =>
+    fireEvent.keyDown(editor.view.dom, {
+      key: 'a',
+      isComposing: true,
+      ...init,
+    });
+  expect(press({ ctrlKey: true })).toBe(false);
+  expect(press({ metaKey: true })).toBe(false);
+  expect(press({})).toBe(true);
+});
+
 it.each([
   ['a. ', 'orderedList', { type: 'a' }],
   ['i. ', 'orderedList', { type: 'i' }],
