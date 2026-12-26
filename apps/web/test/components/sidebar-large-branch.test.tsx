@@ -13,6 +13,10 @@ import type {
   Metadata,
 } from '@colanode/client/types';
 import { SpaceSidebarItem } from '@colanode/ui/components/spaces/space-sidebar-item';
+import {
+  ActiveNodePathProvider,
+  usePublishNodePath,
+} from '@colanode/ui/contexts/active-node-path';
 import { ServerContext } from '@colanode/ui/contexts/server';
 
 vi.mock('@colanode/ui/components/channels/channel-sidebar-item', () => ({
@@ -288,4 +292,53 @@ it('bounds direct Space children and excludes non-sidebar nodes from the window'
   expect(await screen.findByText('41–43 of 43')).toBeInTheDocument();
   expect(mountedChildren()).toHaveLength(2);
   expect(screen.getByRole('link', { name: 'Wide page' })).toBeInTheDocument();
+});
+
+it('shows where the open page is, and lets the reader fold it away again', async () => {
+  const { idAt, nodes, space } = branchFixture(90);
+  const scrolled = vi.fn();
+  HTMLElement.prototype.scrollIntoView = function () {
+    scrolled(this.textContent);
+  };
+  const Open = ({ path }: { path: LocalNode[] }) => {
+    usePublishNodePath(path, true);
+    return null;
+  };
+  const wide = nodes.get('wide-page')!;
+  const tree = (...path: LocalNode[]) => (
+    <ActiveNodePathProvider>
+      <SpaceSidebarItem space={space} />
+      <Open path={[space, wide, ...path]} />
+    </ActiveNodePathProvider>
+  );
+  const current = () =>
+    [...document.querySelectorAll('.sidebar-current')].map(
+      (row) => row.textContent
+    );
+
+  // The 86th of 90 is in the third part of the list.
+  const { rerender } = render(tree(nodes.get(idAt(85))!));
+  expect(await screen.findByText('81–90 of 90')).toBeInTheDocument();
+  await waitFor(() => expect(current()).toEqual([idAt(85)]));
+  expect(scrolled).toHaveBeenCalledWith(idAt(85));
+
+  fireEvent.click(screen.getByRole('button', { name: 'Previous items' }));
+  expect(await screen.findByText('41–80 of 90')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: 'Collapse Wide page' }));
+  await waitFor(() => expect(mountedChildren()).toHaveLength(0));
+
+  // Opening a neighbour shows it again.
+  rerender(tree(nodes.get(idAt(3))!));
+  expect(await screen.findByText('1–40 of 90')).toBeInTheDocument();
+  await waitFor(() => expect(current()).toEqual([idAt(3)]));
+
+  // A row of a database is not listed, so its database stands for it.
+  const database = { ...wide, id: idAt(3), type: 'database' } as LocalNode;
+  nodes.update(idAt(3), (draft) => {
+    Object.assign(draft, { type: 'database', fields: {} });
+  });
+  rerender(
+    tree(database, { ...wide, id: 'a-row', type: 'record' } as LocalNode)
+  );
+  await waitFor(() => expect(current()).toEqual([idAt(3)]));
 });

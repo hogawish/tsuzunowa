@@ -350,7 +350,7 @@ const groupDoc = () =>
         attrs: { id: 'box', container: true, icon: '💡' },
         content: [line('a', 'a'), line('b', 'b')],
       },
-      line('c', '>'),
+      line('c', '"'),
     ],
   });
 it('toggles a normal quote within a container without lifting the wrapper', () => {
@@ -422,7 +422,7 @@ it('preserves ordinary quote input joins and Backspace lifting', () => {
     type: 'doc',
     content: [
       { type: 'blockquote', attrs: { id: 'q' }, content: [line('a', 'a')] },
-      line('b', '>'),
+      line('b', '"'),
     ],
   });
   editor.commands.setTextSelection(7);

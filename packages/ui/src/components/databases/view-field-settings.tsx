@@ -1,6 +1,7 @@
 import { Eye, EyeOff, Trash2 } from 'lucide-react';
 import { Fragment, useCallback, useState } from 'react';
 
+import { FieldAddButton } from '@colanode/ui/components/databases/fields/field-add-button';
 import { FieldDeleteDialog } from '@colanode/ui/components/databases/fields/field-delete-dialog';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import { ViewFieldSortable } from '@colanode/ui/components/databases/view-field-sortable';
@@ -150,6 +151,7 @@ export const ViewFieldSettings = () => {
             </ViewFieldSortable>
           );
         })}
+        <FieldAddButton />
       </div>
       {deleteFieldId && (
         <FieldDeleteDialog

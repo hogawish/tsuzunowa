@@ -173,6 +173,17 @@ it('keeps what is being typed while an edit is taken out', async () => {
   ]);
 });
 
+it('does not drop what is being typed when undo is pressed meanwhile', async () => {
+  const { editor, type, undo } = await openEditor();
+  type('New. ');
+  await undo(async () => {
+    await act(async () => {
+      fireEvent.keyDown(editor.view.dom, { key: 'z', ctrlKey: true });
+    });
+    expect(editor.getText()).toContain('New. Saved and refused');
+  });
+});
+
 it('leaves the notice open when its text is copied', async () => {
   const writeText = vi.fn(async () => {});
   vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });

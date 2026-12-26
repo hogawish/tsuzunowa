@@ -1,11 +1,7 @@
 import { type Kysely, sql, type Transaction } from 'kysely';
 
 import { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspace';
-import {
-  DeleteNodeMutationData,
-  DocumentContent,
-  extractDocumentText,
-} from '@colanode/core';
+import { DeleteNodeMutationData, DocumentContent } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 
 /** The nodes whose deletion still waits to be sent. */
@@ -56,7 +52,6 @@ export const clearDeletedNode = async (
     .executeTakeFirst();
   if (!confirmed) {
     await trx.deleteFrom('documents').where('id', '=', nodeId).execute();
-    await trx.deleteFrom('document_texts').where('id', '=', nodeId).execute();
     return;
   }
   const content = new YDoc(confirmed.state).getObject<DocumentContent>();
@@ -67,10 +62,5 @@ export const clearDeletedNode = async (
       local_revision: sql<string>`local_revision + 1`,
     })
     .where('id', '=', nodeId)
-    .execute();
-  await trx.deleteFrom('document_texts').where('id', '=', nodeId).execute();
-  await trx
-    .insertInto('document_texts')
-    .values({ id: nodeId, text: extractDocumentText(nodeId, content) })
     .execute();
 };

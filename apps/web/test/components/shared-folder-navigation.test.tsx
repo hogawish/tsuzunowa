@@ -17,6 +17,9 @@ vi.mock('@tanstack/react-router', () => ({
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({ userId: 'actor', workspaceId: 'ws' }),
 }));
+vi.mock('@colanode/ui/hooks/use-reading-position', () => ({
+  useReadingPosition: () => ({ scrollId: undefined, returning: false }),
+}));
 vi.mock('@colanode/ui/hooks/use-follow-block-link', () => ({
   useFollowBlockLink: () => undefined,
 }));

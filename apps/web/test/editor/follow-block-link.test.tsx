@@ -125,6 +125,26 @@ describe('in-tab block navigation', () => {
     );
   });
 
+  it.each(['tasksdb', 'rowrc', 'plansfl'])(
+    'opens %s in the current tab as well, like a page',
+    (nodeId) => {
+      render(<Document href={`/testwc/${nodeId}`} />);
+      expect(fireEvent.click(screen.getByText('Jump'))).toBe(false);
+      expect(state.navigate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          to: '/workspace/$userId/$nodeId',
+          params: { userId: 'viewerus', nodeId },
+        })
+      );
+    }
+  );
+
+  it('leaves other addresses of the app to the browser', () => {
+    render(<Document href="/testwc/someoneus" />);
+    expect(fireEvent.click(screen.getByText('Jump'))).toBe(true);
+    expect(state.navigate).not.toHaveBeenCalled();
+  });
+
   it('suppresses the mouseup popup only when the editor has a document link handler', () => {
     const root = document.createElement('div');
     root.dataset.documentLinkNavigation = '';

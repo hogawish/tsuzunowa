@@ -1,5 +1,5 @@
 import { VisuallyHidden } from '@radix-ui/react-visually-hidden';
-import { useNavigate } from '@tanstack/react-router';
+import { useNavigate, useRouter } from '@tanstack/react-router';
 
 import { NodeContainer } from '@colanode/ui/components/nodes/node-container';
 import {
@@ -8,23 +8,20 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
+import { closeNodeModal } from '@colanode/ui/lib/node-modal';
 
 interface NodeModalProps {
   nodeId: string;
 }
 export const NodeModal = ({ nodeId }: NodeModalProps) => {
   const navigate = useNavigate();
+  const router = useRouter();
 
   return (
     <Dialog
       open={true}
       onOpenChange={(open) => {
-        if (!open) {
-          navigate({
-            from: '/workspace/$userId/$nodeId/modal/$modalNodeId',
-            to: '/workspace/$userId/$nodeId',
-          });
-        }
+        if (!open) closeNodeModal(router);
       }}
       modal={true}
     >

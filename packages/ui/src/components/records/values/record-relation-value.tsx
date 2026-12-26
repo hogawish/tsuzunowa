@@ -16,18 +16,38 @@ import { Separator } from '@colanode/ui/components/ui/separator';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useRecordField } from '@colanode/ui/hooks/use-record-field';
+import { cn } from '@colanode/ui/lib/utils';
 
 interface RecordRelationValueProps {
   field: RelationFieldAttributes;
   readOnly?: boolean;
+  wrap?: boolean;
 }
 
-const RelationBadge = ({ record }: { record: LocalRecordNode }) => {
+const RelationBadge = ({
+  record,
+  wrap,
+}: {
+  record: LocalRecordNode;
+  wrap?: boolean;
+}) => {
   const name = record.name ?? 'Unnamed';
   return (
-    <div className="flex flex-row items-center gap-1">
+    <div
+      className={cn(
+        'flex min-w-0 flex-row gap-1',
+        wrap ? 'items-start' : 'items-center'
+      )}
+    >
       <Avatar id={record.id} name={name} avatar={record.avatar} size="small" />
-      <p className="text-sm line-clamp-1 w-full">{name}</p>
+      <p
+        className={cn(
+          'w-full text-sm',
+          wrap ? 'min-w-0 wrap-anywhere' : 'line-clamp-1'
+        )}
+      >
+        {name}
+      </p>
     </div>
   );
 };
@@ -35,6 +55,7 @@ const RelationBadge = ({ record }: { record: LocalRecordNode }) => {
 export const RecordRelationValue = ({
   field,
   readOnly,
+  wrap,
 }: RecordRelationValueProps) => {
   const workspace = useWorkspace();
   const record = useRecord();
@@ -72,7 +93,7 @@ export const RecordRelationValue = ({
       <PopoverTrigger asChild>
         <div className="flex h-full w-full cursor-pointer flex-wrap gap-1 p-0 overflow-hidden">
           {relations.slice(0, 1).map((relation) => (
-            <RelationBadge key={relation.id} record={relation} />
+            <RelationBadge key={relation.id} record={relation} wrap={wrap} />
           ))}
           {relations.length === 0 && ' '}
           {relations.length > 1 && (

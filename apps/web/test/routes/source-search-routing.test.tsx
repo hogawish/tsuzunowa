@@ -155,12 +155,53 @@ it('opens a folder-only content search result on the shared route for the active
   fireEvent.click(screen.getByRole('button', { name: 'Search' }));
   expect(
     await screen.findByRole('link', { name: /Normal match/ })
-  ).toHaveAttribute('href', '/workspace/current-user/ordinary');
+  ).toHaveAttribute('href', '/same-workspace/ordinary');
   fireEvent.click(await screen.findByRole('link', { name: /Folder match/ }));
   expect(await screen.findByTestId('shared-page')).toHaveTextContent('nested');
   expect(router.state.location.pathname).toBe(
     '/workspace/current-user/shared/nested'
   );
+});
+
+it('searches by a single character and opens a shared database and row through their page', async () => {
+  state.type = 'web';
+  const shared = { pageId: 'parent', databaseId: 'db' };
+  const executeQuery = vi.fn(async () => ({
+    results: [
+      { id: 'db', kind: 'database', name: '台帳', snippet: '', shared },
+      { id: record, kind: 'record', name: '台帳の行', snippet: '', shared },
+    ],
+    nextCursor: null,
+  }));
+  vi.stubGlobal('colanode', { executeQuery });
+  vi.stubGlobal('eventBus', { subscribe: vi.fn(), unsubscribe: vi.fn() });
+  const history = createMemoryHistory({
+    initialEntries: ['/workspace/current-user/search'],
+  });
+  const router = createRouter({ routeTree: tree(), history });
+  render(<RouterProvider router={router} />);
+  fireEvent.click(
+    await screen.findByRole('button', {
+      name: 'Search page and record contents',
+    })
+  );
+  const submit = screen.getByRole('button', { name: 'Search' });
+  expect(submit).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Text to search for'), {
+    target: { value: '台' },
+  });
+  fireEvent.click(submit);
+  // A name match has no passage to show, so it says what it is.
+  expect(
+    await screen.findByRole('link', { name: /^台帳\s*Database$/ })
+  ).toBeInTheDocument();
+  expect(executeQuery).toHaveBeenCalledWith(
+    expect.objectContaining({ type: 'body.search', query: '台' })
+  );
+  fireEvent.click(
+    screen.getByRole('link', { name: /^台帳の行\s*Database row$/ })
+  );
+  expect(await screen.findByTestId('detail')).toHaveTextContent('db/' + record);
 });
 
 it.each(['web', 'desktop'])(

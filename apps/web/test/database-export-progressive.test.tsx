@@ -61,7 +61,11 @@ it.each([
     const field = { id: 'group', name: 'Group', type, options: {} } as never;
     const tree = () =>
       type === 'calendar' ? (
-        <CalendarViewGrid field={field} />
+        <CalendarViewGrid
+          field={field}
+          month={new Date(2027, 0, 1)}
+          onMonthChange={() => undefined}
+        />
       ) : type === 'undated' ? (
         <CalendarViewNoValueCount field={field} />
       ) : (

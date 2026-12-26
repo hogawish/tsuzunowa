@@ -16,6 +16,7 @@ import { database } from '@colanode/server/data/database';
 import {
   type AccessReader,
   createAccessReader,
+  createOperatorAccessReader,
   mapWithLimit,
 } from '@colanode/server/lib/access-monitor/access';
 import {
@@ -125,19 +126,13 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
     if (!known) readers.set(request, (known = new Map()));
     let reader = known.get(workspaceId);
     if (!reader) {
-      reader = (async () => {
-        if (inWorkspace)
-          return createAccessReader(workspaceId, request.workspace.user.id, {
-            readsReasonsAs: request.workspace.user.role,
-          });
-        const member = await database
-          .selectFrom('users')
-          .select('id')
-          .where('workspace_id', '=', workspaceId)
-          .where('account_id', '=', request.account.id)
-          .executeTakeFirst();
-        return createAccessReader(workspaceId, member?.id ?? null);
-      })();
+      reader = inWorkspace
+        ? Promise.resolve(
+            createAccessReader(workspaceId, request.workspace.user.id, {
+              readsReasonsAs: request.workspace.user.role,
+            })
+          )
+        : createOperatorAccessReader(workspaceId, request.account.id);
       known.set(workspaceId, reader);
     }
     return reader;

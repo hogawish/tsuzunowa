@@ -96,3 +96,15 @@ it('waits through missing sync, exports settled placeholders and refuses a real 
   mounted.rerender(tree());
   await expect(buildPageExport(source, 'Title')).rejects.toThrow(/database/i);
 });
+
+it('names a database above its table, linked or not', () => {
+  state.loading = false;
+  const { container } = render(
+    <DatabaseNodeView
+      {...({
+        node: { attrs: { id: 'visible', inline: true } },
+      } as React.ComponentProps<typeof DatabaseNodeView>)}
+    />
+  );
+  expect(container.textContent).toBe('VisibleVisible row');
+});

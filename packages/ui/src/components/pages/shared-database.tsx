@@ -47,7 +47,12 @@ export const SharedDatabaseBlock = ({
   if (shared && id && linked) {
     return (
       <div data-document-block={id} className="my-4 w-full">
-        <SharedDatabaseView pageId={shared.pageId} databaseId={id} linked />
+        <SharedDatabaseView
+          pageId={shared.pageId}
+          databaseId={id}
+          linked
+          named
+        />
       </div>
     );
   }
@@ -59,7 +64,11 @@ export const SharedDatabaseBlock = ({
       className={inline ? 'my-4 w-full' : undefined}
     >
       {inline ? (
-        <SharedDatabaseView pageId={shared.pageId} databaseId={database.id} />
+        <SharedDatabaseView
+          pageId={shared.pageId}
+          databaseId={database.id}
+          named
+        />
       ) : (
         <SharedDatabaseDialog pageId={shared.pageId} database={database} />
       )}
@@ -132,6 +141,7 @@ const SharedDatabaseView = ({
   pageId,
   databaseId,
   linked = false,
+  named = false,
   fullPage = false,
   recordId,
   closeRecord,
@@ -139,6 +149,8 @@ const SharedDatabaseView = ({
   pageId: string;
   databaseId: string;
   linked?: boolean;
+  /** Put the name above it, for a database that is a block on a page. */
+  named?: boolean;
   fullPage?: boolean;
   recordId?: string;
   closeRecord?: () => void;
@@ -202,6 +214,7 @@ const SharedDatabaseView = ({
       <SharedDatabaseContent
         data={result}
         instanceId={linked ? databaseId : undefined}
+        named={named}
         recordId={fullPage ? recordId : undefined}
         closeRecord={closeRecord}
       />
@@ -212,11 +225,13 @@ const SharedDatabaseView = ({
 const SharedDatabaseContent = ({
   data,
   instanceId,
+  named,
   recordId,
   closeRecord,
 }: {
   data: SharedDatabase;
   instanceId?: string;
+  named?: boolean;
   recordId?: string;
   closeRecord?: () => void;
 }) => {
@@ -254,8 +269,10 @@ const SharedDatabaseContent = ({
         role="viewer"
         shared
       >
-        {instanceId && (
-          <p className="mb-1 text-sm font-medium">{data.database.name}</p>
+        {named && (
+          <p className="mb-1 text-sm font-medium">
+            {data.database.name || 'Unnamed'}
+          </p>
         )}
         <DatabaseViews
           instanceId={instanceId}
