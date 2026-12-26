@@ -1,8 +1,9 @@
 import { DownloadStatus, LocalFileNode } from '@colanode/client/types';
-import { FileStatus } from '@colanode/core';
+import { ApiErrorCode, FileStatus } from '@colanode/core';
 import { FileDownloadProgress } from '@colanode/ui/components/files/file-download-progress';
 import { FileNoPreview } from '@colanode/ui/components/files/file-no-preview';
 import { FileNotUploaded } from '@colanode/ui/components/files/file-not-uploaded';
+import { FileUnavailable } from '@colanode/ui/components/files/file-unavailable';
 import { FilePreviewAudio } from '@colanode/ui/components/files/previews/file-preview-audio';
 import { FilePreviewImage } from '@colanode/ui/components/files/previews/file-preview-image';
 import { FilePreviewVideo } from '@colanode/ui/components/files/previews/file-preview-video';
@@ -39,6 +40,10 @@ export const FilePreview = ({ file }: FilePreviewProps) => {
   }
 
   if (localFile.downloadStatus !== DownloadStatus.Completed) {
+    if (localFile.downloadErrorCode === ApiErrorCode.FileUnavailable) {
+      return <FileUnavailable mimeType={file.mimeType} />;
+    }
+
     return <FileDownloadProgress progress={localFile.downloadProgress} />;
   }
 

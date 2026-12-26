@@ -17,6 +17,7 @@ import {
   readPageSharingTree,
 } from '@colanode/server/lib/page-share-folder-scope';
 import { isSharedFileBlock } from '@colanode/server/lib/page-shares';
+import { sendReadFailure } from '@colanode/server/lib/storage/read-failure';
 import { readStoredFile } from '@colanode/server/lib/storage/stored-files';
 import {
   getFileTrafficSpace,
@@ -156,8 +157,8 @@ export const fileDownloadRoute: FastifyPluginCallbackZod = (
 
         if (allowedByPage) reply.header('Cache-Control', 'private, no-store');
         return reply.send(stream);
-      } catch {
-        return reply.code(404).send({
+      } catch (error) {
+        return sendReadFailure(request, reply, error, {
           code: ApiErrorCode.FileNotFound,
           message: 'File not found.',
         });

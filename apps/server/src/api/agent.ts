@@ -39,6 +39,7 @@ import {
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
+import { sendReadFailure } from '@colanode/server/lib/storage/read-failure';
 import {
   readStoredFile,
   storedFileColumns,
@@ -587,8 +588,8 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
       try {
         const download = await readStoredFile(stored);
         return reply.type('application/octet-stream').send(download.stream);
-      } catch {
-        return reply.code(404).send(unavailable);
+      } catch (error) {
+        return sendReadFailure(request, reply, error, unavailable);
       }
     }
   );

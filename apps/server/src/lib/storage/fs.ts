@@ -1,4 +1,4 @@
-import { createReadStream, createWriteStream, promises as fs } from 'fs';
+import { createWriteStream, promises as fs } from 'fs';
 import { dirname } from 'path';
 import { Readable } from 'stream';
 
@@ -49,10 +49,12 @@ export class FileSystemStorage implements Storage {
     path: string
   ): Promise<{ stream: Readable; contentType?: string }> {
     const fullPath = this.resolve(path);
-    const stream = createReadStream(fullPath);
+    // Opened first, so a file that cannot be read fails here and not after the
+    // response has begun.
+    const file = await fs.open(fullPath);
 
     return {
-      stream,
+      stream: file.createReadStream(),
       contentType: undefined,
     };
   }
