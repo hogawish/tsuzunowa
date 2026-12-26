@@ -210,6 +210,9 @@ export const REFERENCES_KEPT =
 export const showReferencesKept = () =>
   toast.error(REFERENCES_KEPT, { id: 'references-kept' });
 
+export const showNothingPasted = () =>
+  toast.info('This cannot be pasted here.', { id: 'nothing-pasted' });
+
 /** Whether this editor refuses to save without the embedded items. */
 export const keepsReferences = (editor: Editor) =>
   (

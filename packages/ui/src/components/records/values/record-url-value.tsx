@@ -18,9 +18,14 @@ import { cn } from '@colanode/ui/lib/utils';
 interface RecordUrlValueProps {
   field: UrlFieldAttributes;
   readOnly?: boolean;
+  wrap?: boolean;
 }
 
-export const RecordUrlValue = ({ field, readOnly }: RecordUrlValueProps) => {
+export const RecordUrlValue = ({
+  field,
+  readOnly,
+  wrap,
+}: RecordUrlValueProps) => {
   const record = useRecord();
   const { value, setValue, clearValue } = useRecordField<StringFieldValue>({
     field,
@@ -38,6 +43,7 @@ export const RecordUrlValue = ({ field, readOnly }: RecordUrlValueProps) => {
           <RecordValueInput
             value={url}
             readOnly={isReadOnly}
+            wrap={wrap}
             onChange={(newValue) => {
               if (newValue === '') {
                 clearValue();

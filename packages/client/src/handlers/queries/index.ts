@@ -8,7 +8,10 @@ import type {
 } from '@colanode/client/queries/groups';
 import { AppService } from '@colanode/client/services/app-service';
 
+import { AccessMonitorQueryHandler } from './accounts/access-monitor';
 import { AccountApprovalsQueryHandler } from './accounts/account-approvals';
+import { AccountSuspensionsQueryHandler } from './accounts/account-suspensions';
+import { UserPreviousAccessQueryHandler } from './users/user-previous-access';
 import { AccountUnsentChangesQueryHandler } from './accounts/account-unsent-changes';
 import { AccountVerificationQueryHandler } from './accounts/account-verification';
 import { AccountListQueryHandler } from './accounts/accounts-list';
@@ -37,6 +40,7 @@ import { SourceSearchHandler } from './documents/source-search';
 import { EmojiCategoryListQueryHandler } from './emojis/emoji-category-list';
 import { EmojiGetQueryHandler } from './emojis/emoji-get';
 import { EmojiGetBySkinIdQueryHandler } from './emojis/emoji-get-by-skin-id';
+import { EmojiGetByUnifiedQueryHandler } from './emojis/emoji-get-by-unified';
 import { EmojiListQueryHandler } from './emojis/emoji-list';
 import { EmojiSearchQueryHandler } from './emojis/emoji-search';
 import { EmojiSvgGetQueryHandler } from './emojis/emoji-svg-get';
@@ -61,7 +65,8 @@ import { RecordSearchQueryHandler } from './records/record-search';
 import { ServerListQueryHandler } from './servers/server-list';
 import { UserListQueryHandler } from './users/user-list';
 import { UserSearchQueryHandler } from './users/user-search';
-import { SpaceCreationPolicyQueryHandler } from './workspaces/space-creation-policy';
+import { SpaceAdminRecordsQueryHandler } from './workspaces/space-admin-records';
+import { SpaceCreationQueryHandler } from './workspaces/space-creation';
 import {
   WorkspaceBrowseQueryHandler,
   WorkspaceReadModeQueryHandler,
@@ -84,13 +89,17 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'account.list': new AccountListQueryHandler(app),
     'account.unsent.changes': new AccountUnsentChangesQueryHandler(app),
     'creation.capability': new CreationCapabilityQueryHandler(app),
+    'access.monitor': new AccessMonitorQueryHandler(app),
+    'space.admin.records': new SpaceAdminRecordsQueryHandler(app),
     'account.approvals': new AccountApprovalsQueryHandler(app),
+    'account.suspensions': new AccountSuspensionsQueryHandler(app),
+    'user.previous-access': new UserPreviousAccessQueryHandler(app),
     'account.verification-settings': new AccountVerificationQueryHandler(app),
     'agent.keys': new AgentKeysQueryHandler(app),
     'server.usage': new ServerUsageQueryHandler(app),
     'server.usage.series': new ServerUsageSeriesQueryHandler(app),
     'workspace.creation-grants': new WorkspaceCreationGrantsQueryHandler(app),
-    'workspace.space-creation-policy': new SpaceCreationPolicyQueryHandler(app),
+    'workspace.space-creation': new SpaceCreationQueryHandler(app),
     'node.reaction.list': new NodeReactionsListQueryHandler(app),
     'node.list': new NodeListQueryHandler(app),
     'shared.pages.list': new SharedPagesListQueryHandler(app),
@@ -105,6 +114,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'emoji.list': new EmojiListQueryHandler(app),
     'emoji.get': new EmojiGetQueryHandler(app),
     'emoji.get.by.skin.id': new EmojiGetBySkinIdQueryHandler(app),
+    'emoji.get.by.unified': new EmojiGetByUnifiedQueryHandler(app),
     'emoji.category.list': new EmojiCategoryListQueryHandler(app),
     'emoji.search': new EmojiSearchQueryHandler(app),
     'icon.list': new IconListQueryHandler(app),

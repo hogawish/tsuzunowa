@@ -147,15 +147,27 @@ export class WorkspaceService {
     return !!scope.visible;
   }
 
-  public updateWorkspace(workspace: Workspace): void {
+  /** The new values count at once. The promise follows the stored people. */
+  public updateWorkspace(workspace: Workspace): Promise<void> {
     this.workspace.name = workspace.name;
     this.workspace.description = workspace.description;
     this.workspace.avatar = workspace.avatar;
     this.workspace.role = workspace.role;
+    return this.applyRole();
+  }
+
+  // Runs at every start and account sync, so a failure is made good later.
+  private async applyRole(): Promise<void> {
+    try {
+      await this.synchronizer.applyRole();
+    } catch (error) {
+      debug(`Could not apply the role to the stored people: ${error}`);
+    }
   }
 
   public async init() {
     await this.migrate();
+    await this.applyRole();
     await this.pruneNodeStates();
     // Account sign-in and workspace settings still use the existing client.
     // Workspace content arrives only through the page and list requests.
@@ -164,6 +176,8 @@ export class WorkspaceService {
       return;
     }
     await this.collaborations.init();
+    // Before changes arrive: a space that is shared again has to stay.
+    await this.collaborations.finishRevocations();
     await this.synchronizer.init();
     await this.radar.init();
     await this.files.init();

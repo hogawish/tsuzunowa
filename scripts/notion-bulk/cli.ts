@@ -39,6 +39,7 @@ import {
 import { deltaSchema, syncDelta } from './delta';
 import { bindDestination, portablePlan } from './destination';
 import { enrichDatabase, enrichmentSchema } from './enrich';
+import { enrichDatabases, enrichmentListSchema } from './enrich-all';
 import { harvestForPlan } from './harvest';
 import { parentsFileSchema } from './notion-parents';
 import { rowsFileSchema } from './notion-rows';
@@ -161,8 +162,26 @@ const configSchema = z
     rows: z.string().refine(isAbsolute).optional(),
     // A title is weak evidence; the run says whether this archive needs it.
     pairRowsByTitle: z.boolean().default(false),
+    // The clock to read a time of day on. Notion writes a time with no zone
+    // after it, as the clock the workspace showed, so without this the
+    // machine running the import decides, and a server kept on UTC moves
+    // every such time by its offset. Name the workspace's own zone, as IANA
+    // spells it.
+    timeZone: z
+      .string()
+      .refine((zone) => {
+        try {
+          new Intl.DateTimeFormat('en-US', { timeZone: zone });
+          return true;
+        } catch {
+          return false;
+        }
+      }, 'Not a time zone this machine knows.')
+      .optional(),
     sync: deltaSchema.optional(),
-    enrichment: enrichmentSchema.optional(),
+    // One database, or a list of them run one after another. The list is
+    // resumable: a run stopped partway skips what it finished.
+    enrichment: z.union([enrichmentSchema, enrichmentListSchema]).optional(),
     repairPreview: z
       .union([
         followupSelectionSchema,
@@ -806,6 +825,7 @@ async function main() {
         rowBodyAssignments: {
           notionApi: plan.notionBoundRows ?? 0,
           title: plan.titlePairedRows ?? 0,
+          values: plan.valuePairedRows ?? 0,
         },
         differences: [
           ...splitExportDifferences(source.splitExports ?? []),
@@ -946,7 +966,8 @@ async function main() {
               parents,
               config.pairRowsByTitle,
               rows,
-              union
+              union,
+              config.timeZone
             );
           };
           const firstStarted = performance.now();
@@ -1075,6 +1096,24 @@ async function main() {
       const enrichment = config.enrichment;
       assert(enrichment, 'Set enrichment in the ZIP run configuration.');
       const dryRun = flags.includes('--dry-run');
+      if ('databases' in enrichment) {
+        const total = enrichment.databases.length;
+        return write(
+          await withClient(target, !dryRun, (client) =>
+            enrichDatabases(
+              db,
+              client,
+              target,
+              enrichment.databases,
+              output,
+              dryRun,
+              undefined,
+              (done) =>
+                console.error('enrich ' + done + '/' + total + ' databases')
+            )
+          )
+        );
+      }
       return write(
         await withClient(target, !dryRun, (client) =>
           enrichDatabase(db, client, target, enrichment, output, dryRun)

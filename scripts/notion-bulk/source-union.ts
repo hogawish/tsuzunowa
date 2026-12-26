@@ -26,6 +26,7 @@ import {
   isNotionDecoration,
   localPath,
   notionId,
+  notionTemplate,
   parseNotionCsv,
   parseNotionDocument,
   scanNotionAttachments,
@@ -35,6 +36,7 @@ import {
 import {
   linkedNotionId,
   readCollections,
+  wholeNotionTable,
 } from '../../packages/ui/src/lib/notion-import-rows';
 
 const hash = (value: unknown) =>
@@ -107,9 +109,10 @@ export async function buildSourceUnion(
       }
       if (/\.csv$/i.test(path)) continue;
       const text = await documentText(entry);
-      for (const target of scanNotionAttachments(document, path, text))
+      const source = notionTemplate(document, path, text);
+      for (const target of scanNotionAttachments(document, path, source))
         if (sameArchiveSource(archive, path, target)) attachments.add(target);
-      const parsed = parseNotionDocument(document, path, text);
+      const parsed = parseNotionDocument(document, path, source);
       metadata.set(path, {
         title: parsed.title,
         row: parsed.row,
@@ -123,7 +126,8 @@ export async function buildSourceUnion(
     }
     const groups = new Map<string, string[]>();
     // Match the legacy selection inside each source before comparing sources.
-    // A local visible-view CSV wins over its technical _all sibling.
+    // A local visible-view CSV stands for its _all sibling, whose further rows
+    // are added to it.
     const shadowed = new Map<string, string>();
     for (const [path] of archive) {
       if (!/_all\.csv$/i.test(path) || attachments.has(path)) continue;
@@ -212,6 +216,7 @@ export async function buildSourceUnion(
       return result;
     };
     const tables: SourceUnion['tables'] = new Map();
+    const wholeOf = new Map([...shadowed].map(([all, main]) => [main, all]));
     // Row titles and columns of the tables that could not be joined.
     const rowTitles = new Map<string, string[]>();
     const headings = new Map<string, string[]>();
@@ -224,7 +229,7 @@ export async function buildSourceUnion(
     const declaredOwners = new Map<string, Set<string>>();
     for (const [path, entry] of archive) {
       const owner =
-        /\.csv$/i.test(path) && !attachments.has(path) && !shadowed.has(path)
+        /\.csv$/i.test(path) && !attachments.has(path)
           ? sourceId(path)
           : undefined;
       if (!owner) continue;
@@ -285,6 +290,10 @@ export async function buildSourceUnion(
             }),
           });
         }
+        const rowsOf = (path?: string) =>
+          versions.find((version) => version.path === path)?.rows;
+        const wholeRows = (path: string) =>
+          wholeNotionTable(rowsOf(path)!, rowsOf(wholeOf.get(path)));
         table = mergeTables(versions, (from, to) =>
           renamed(
             sourceOf((from as (typeof versions)[number]).path),
@@ -393,9 +402,7 @@ export async function buildSourceUnion(
             new Set(signatures).size === 1
           ) {
             table = {
-              rows: versions
-                .find((version) => paths.includes(version.path))!
-                .rows.map((row) => [...row]),
+              rows: wholeRows(paths[0]!).map((row) => [...row]),
               undecided: false,
               columns: [],
               changed: 0,
@@ -413,7 +420,8 @@ export async function buildSourceUnion(
         if (!table.undecided)
           for (const path of paths) tables.set(path, { ...table, name });
         else if (prefer.length)
-          for (const { path, rows } of versions) {
+          for (const path of paths) {
+            const rows = wholeRows(path);
             rowTitles.set(
               path,
               rows.slice(1).map((row) => comparableCell(row[0]))
@@ -556,9 +564,16 @@ export async function buildSourceUnion(
             container.append(fragment);
             content = hash({
               title: parsed.title,
-              properties: [...parsed.properties].sort(([a], [b]) =>
-                a < b ? -1 : a > b ? 1 : 0
-              ),
+              // The links of a relation carry the paths of their own export.
+              properties: [...parsed.properties]
+                .map(
+                  ([name, property]) =>
+                    [
+                      name,
+                      property && { ...property, relations: undefined },
+                    ] as const
+                )
+                .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
               body: container.innerHTML,
             });
             // Retain DOM/attribute traversal order: sorting hashes could hide
@@ -606,17 +621,10 @@ export async function buildSourceUnion(
           counts.set(title, (counts.get(title) ?? 0) + 1);
         return counts;
       };
-      // The most rows any one copy has under a title. The _all table beside a
-      // copy may list rows its view does not show.
+      // The most rows any one copy has under a title.
       const most = new Map<string, number>();
-      const mains = new Set([version.path, ...version.unused]);
       const columns = new Set<string>();
-      for (const path of [
-        ...version.unused,
-        ...[...shadowed].flatMap(([all, main]) =>
-          mains.has(main) ? [all] : []
-        ),
-      ]) {
+      for (const path of version.unused) {
         for (const [title, rows] of count(rowTitles.get(path) ?? []))
           most.set(title, Math.max(rows, most.get(title) ?? 0));
         for (const name of headings.get(path) ?? [])

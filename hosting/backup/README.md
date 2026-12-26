@@ -162,10 +162,21 @@ volumes:
     external: true
     name: $RESTORED_UPLOADS
 EOF
+# Accounts suspended after this generation was taken are active in it. Suspend
+# them again before anyone can connect; see docs/account-suspension.md.
+docker compose -p tsuzunowa -f hosting/docker/release.yaml \
+  -f hosting/docker/restore.override.yaml run --rm -T --no-deps server \
+  node apps/server/dist/account-suspensions.js apply - \
+  < "$ROOT/suspended-accounts.txt"
 docker compose -p tsuzunowa -f hosting/docker/release.yaml \
   -f hosting/docker/restore.override.yaml up -d server web
 )
 ```
+
+The recovery stops before starting the server if the list of suspended accounts
+is missing, empty or not applied in full. If no account is suspended, leave that
+command out. If an address is `not found`, the account did not exist yet in this
+generation: check the output, then run the last command by hand.
 
 Check restored records and download attachments before accepting recovery. A
 failed step leaves writers stopped: diagnose and either retry the new target or

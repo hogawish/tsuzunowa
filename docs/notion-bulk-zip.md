@@ -79,7 +79,9 @@ If Notion identifies a named ancestor omitted from the ZIP and its parent
 chain can be placed, the next plan creates a placeholder page containing
 the original Notion link. The report counts these in
 `notionStandInParents`. Original page contents still require migration
-from the source. Inspect `unresolvedParents`, `notionApiHiddenParents`
+from the source. An item Notion places inside a database row stays in that
+row. If the row's text does not show it, it is added at the end and counted
+in `rowChildrenShown`. Inspect `unresolvedParents`, `notionApiHiddenParents`
 and the harvest files for any remaining differences.
 
 The API row ID
@@ -88,6 +90,14 @@ the comparable columns identify a unique match in both directions. Check
 `rowBodyAssignments.notionApi` and the unresolved row-body differences. Use
 `pairRowsByTitle: true` only when you have checked that the export needs
 title-based row matching. Review `titlePairedRows` before applying that plan.
+
+Before Notion's answer is used, a body is paired with the one CSV row that its
+title and the values shown on its page fit. At least one value has to agree,
+none may differ, and no other page may fit that row. `rowBodyAssignments.values`
+counts these. Where two rows or two pages fit, nothing is chosen.
+
+A database with several tables is read table by table, with the Notion API
+version that knows them. The rows file lists each table under its own ID.
 
 The CLI is a preview for self-hosted Tsuzunowa. Start with a private test
 destination and an account that can edit its saved parent page. Confirm who
@@ -177,9 +187,10 @@ from different exports cannot replace one another. Duplicate document bodies
 are compared after parsing, including properties and referenced media hashes;
 CSV snapshots must have equivalent parsed values. This is conservative:
 different formatting, row order or unresolved references can require review.
-Within each ZIP, a visible-view `X.csv` takes precedence over its `X_all.csv`
-sibling as in a single-ZIP run; only that selected representation is compared
-with other sources. A duplicate document's attachments retain their file
+Within each ZIP, `X.csv` holds the rows its first view showed and its
+`X_all.csv` sibling holds every row and column. They become one database, as in
+a single-ZIP run: the view gives the order, and the rows and columns only
+`X_all.csv` has follow. A duplicate document's attachments retain their file
 classification even when that document is an excluded alias. The canonical
 copy prefers confirmed parent/row-owner evidence over a standalone copy, so
 folder relationships do not depend on which ZIP hash sorts first.
@@ -221,8 +232,7 @@ tables remain deduplicated without inventing row identities. `source-rows-joined
 reports safe scalar supplements; unresolved rows cause a source conflict.
 If each source contains an identical visible CSV plus its technical `_all`
 sibling, their table names, visible/technical roles, complete parsed cells and row positions are compared as
-one source set. Equal sets keep the existing single-ZIP visible selection and
-order; `_all` is not treated as a newer revision. A changed technical sibling,
+one source set. Equal sets are joined as in a single-ZIP run; `_all` is not treated as a newer revision. A changed technical sibling,
 ambiguous source set or unexplained attachment context remains held. Outer
 folder names do not establish table identity. Relative attachment references
 must resolve to equal bytes in each source namespace, or be missing in every
@@ -251,8 +261,8 @@ whole export. Only differing content and references are settled this way; a page
 with two parents, owners or kinds is still held, and so is a page of which no
 preferred export has a copy. Each choice is reported as
 `source-preferred-used` with the copies not used. For a table, it also counts
-the rows only the other copies, or an `_all` table beside any copy, list: they
-are left out of the table. Columns only the other copies have are named too,
+the rows only the other copies, or the `_all` table beside them, list: they are
+left out of the table. Columns only the other copies have are named too,
 unless the pages of the rows supply them. A page exported alone may hold only
 the rows one view showed, and a workspace export may leave columns out, so
 review both before apply. `preferZips` belongs to the plan and cannot change
@@ -757,8 +767,45 @@ checkbox and date. A date column that holds ranges becomes two: the start keeps
 the column's name and the last day goes to `<name>(終了)`. Ranges with a time of
 day stay as text. Multi-select uses the exported tags and colors where
 available. Ambiguous values stay as text, and any typed-field fallback appears
-in the local report. To recover saved views or People assignments, use the
-optional API step below.
+in the local report.
+
+Where the exported rows cannot settle a column's type and the harvest holds
+Notion's own schema for that database, the column is built from the schema
+instead. Cells the resulting type cannot hold keep their text in a column
+beside it named `<name>(文字列変換)`, so widening a type never drops a value;
+without a free name for that column the column stays text, whole. Web
+addresses, email addresses and phone numbers can only arrive this way, since a
+CSV cannot tell them from any other text.
+
+A relation column names the rows it points at, rather than keeping their names
+as text: every row has its ID by the time columns are built, and a relation
+cell names the file the export wrote each target to. A row a column could not
+be made to point at — one the export does not contain, or one in some other
+database — is left out of the record entirely, its name included: a record is
+read by everyone the database is shared with, who need not be able to see what
+it names. Those names are listed in `relationsWithheld` in the plan
+report, which stays with the run, and counted in
+`relationsWithheldCount`. Where no
+target of a column can be found at all, nothing says which database it points
+at; the column is still a relation and stands empty. A row that becomes an
+ordinary page, because its database is not settled, follows the same rule in
+the table of values at its top: rows the import holds are links, and the
+others are only in `relationsWithheld`, there without a `database`.
+
+A rollup is plain text in the export, whether it shows the names of related
+rows or something else of theirs. The names it holds are compared with the rows
+that relations in the export point at. The name of one the import does not hold
+is taken out and listed in `relationsWithheld`. Counts, sums, shares and dates
+always stay. Other text in a row whose relations are all empty cannot be
+checked, so it is left out and listed with the reason `not-checked`.
+
+A time of day is read on the clock the run's `timeZone` names. Notion writes a
+time with no zone after it, so without that setting the machine running the
+import decides, and the plan warns once that it did. When the row was made and
+when it was last touched arrive as ordinary date columns, never as the app's
+own created_at and updated_at, which here would show the day of the import.
+
+To recover saved views or People assignments, use the optional API step below.
 
 New ZIP plans record `databaseColumnTypes` in both
 `migration-report.plan.json` and `migration-report.verify.json`, together
@@ -797,7 +844,15 @@ Existing `--allow-edited-bodies` runs keep strict hierarchy verification.
 This explicitly does not prove that changed bodies
 retain all source text. Missing or invalid bodies still fail, even with the
 flag; a valid empty body is a reportable edit. Imported nodes found under
-the wrong parent also fail. Use a
+the wrong parent also fail.
+
+`verify` also compares the icon of every page, row and database. A strict run
+stops at one that differs. With either flag it is listed in `editedIcons` and as
+`icon-comparison-mismatch`. A server from before icons were part of its export
+cannot be compared: the number of icons is then in `uncheckedIcons`, and the
+status is `incomplete`. The bytes of an icon image are not compared.
+
+Use a
 Tsuzunowa API built from this branch, an
 account that can edit the imported database, and a read-only
 Notion integration connected to the original database. Use the same ZIP run
@@ -903,7 +958,16 @@ identities and any write that could not be confirmed. The original ZIP
 `verify` checks the pre-enrichment shape, so perform that verification before
 adding fields or views. Enrichment has its own read-back report.
 
-Check the plan warnings for CSV rows without paired body pages. A body can be
+A file property keeps the names of its files as text. The files themselves are
+attached at the end of the row's text, under the name of the property, unless
+the text already shows them. `rowPropertyFiles` counts them.
+
+Check the plan warnings for CSV rows without paired body pages. If the export
+has no page for a row, `row-body-not-exported` in the report lists the row by
+name under its database. Its values are imported, but its text is not.
+`row-body-undecided` lists the rows whose page may be one of the pages the
+export has, where nothing in the export says which. Its message gives the
+number of those pages. They are kept apart from the rows. A body can be
 paired through the database's export folder, a body reference in the row, or a
 matching link in the database's companion HTML table. If the same row appears
 in multiple HTML tables, the planner collects every occurrence first. An exact
@@ -918,6 +982,9 @@ selection preserves the rows in the ZIP and does not reconstruct the original
 Notion filter. If a view cannot be reconstructed safely, its rows are kept as
 a separate table and matched rows link to the original records. The plan
 report identifies known fallback reasons against the embedded table paths.
+An embedded database that showed no rows becomes a view only if its own ID
+proves which database it is. Otherwise its headings are kept, and
+`emptyDatabaseViews` names it and the databases it may have shown.
 
 An export of a whole workspace does not write the rows of an embedded database
 into the page. It writes the name, a link to the database's file, and the

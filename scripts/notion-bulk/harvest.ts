@@ -168,6 +168,23 @@ export async function harvestForPlan({
         ? harvested.parents[owner]!.parent
         : undefined;
     if (placed) wanted.add(placed);
+    // A table of a database that has several is read through the database.
+    if (difference.databasePath)
+      for (const id of notionFoldedIds(
+        stem(difference.databasePath).replace(/_all$/i, '')
+      ))
+        if (harvested.parents[id]?.objectKind === 'database') wanted.add(id);
+  }
+  // Every other database is still worth its schema: the export says what a
+  // cell reads like, never what the column is, so a column whose cells the
+  // import cannot type has nowhere else to learn its type from.
+  const schemas = new Set<string>();
+  for (const row of rows) {
+    if (!/\.(html?|md|csv)$/i.test(row.path)) continue;
+    if ((JSON.parse(row.attrs) as { type?: string }).type !== 'database')
+      continue;
+    const own = row.source_id ?? archiveDatabaseId(row.path);
+    if (own && !wanted.has(own)) schemas.add(own);
   }
   const rowsFile = join(output, 'notion-rows.json');
   const earlierRows = existsSync(rowsFile)
@@ -175,6 +192,7 @@ export async function harvestForPlan({
     : configuredRows;
   const harvestedRows = await harvestRows({
     databases: [...wanted],
+    schemas: [...schemas],
     token,
     resume: earlierRows,
     save: (progress) => saveHarvestCheckpoint(rowsFile, progress),
@@ -194,6 +212,7 @@ export async function harvestForPlan({
       missing: harvested.missing.length,
       rowsFile,
       databasesAsked: wanted.size,
+      schemasAsked: schemas.size,
       rowsRead: Object.values(harvestedRows.databases).reduce<number>(
         (total, database) => total + database.rows.length,
         0

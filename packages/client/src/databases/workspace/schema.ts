@@ -12,7 +12,7 @@ import {
 
 interface UserTable {
   id: ColumnType<string, string, never>;
-  email: ColumnType<string, string, never>;
+  email: ColumnType<string, string, string>;
   name: ColumnType<string, string, string>;
   avatar: ColumnType<string | null, string | null, string | null>;
   custom_name: ColumnType<string | null, string | null, string | null>;
@@ -37,7 +37,7 @@ interface NodeTable {
   id: ColumnType<string, string, never>;
   type: ColumnType<NodeType, never, never>;
   parent_id: ColumnType<string | null, never, never>;
-  root_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, string>;
   attributes: ColumnType<string, string, string>;
   local_revision: ColumnType<string, string, string>;
   server_revision: ColumnType<string, string, string>;
@@ -75,7 +75,7 @@ export type UpdateNodeUpdate = Updateable<NodeUpdateTable>;
 interface NodeInteractionTable {
   node_id: ColumnType<string, string, never>;
   collaborator_id: ColumnType<string, string, never>;
-  root_id: ColumnType<string, string, never>;
+  root_id: ColumnType<string, string, string>;
   revision: ColumnType<string, string, string>;
   first_seen_at: ColumnType<string | null, string | null, string | null>;
   last_seen_at: ColumnType<string | null, string | null, string | null>;
@@ -225,7 +225,7 @@ export type UpdateMutation = Updateable<MutationTable>;
 
 interface TombstoneTable {
   id: ColumnType<string, string, never>;
-  data: ColumnType<string, string, never>;
+  data: ColumnType<string, string, string>;
   deleted_at: ColumnType<string, string, never>;
 }
 

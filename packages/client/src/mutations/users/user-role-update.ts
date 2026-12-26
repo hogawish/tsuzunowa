@@ -7,6 +7,8 @@ export type UserRoleUpdateMutationInput = {
   /** The person whose role changes. */
   targetUserId: string;
   role: WorkspaceRole;
+  /** Give a removed member the spaces, pages and groups they had before. */
+  restoreAccess?: boolean;
 };
 
 export type UserRoleUpdateMutationOutput = {

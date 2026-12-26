@@ -73,6 +73,9 @@ export class SyncService {
 
   private readonly syncHandlers: SyncHandlers;
 
+  private readonly userSyncChanges = new AsyncLock();
+  private userCursorKey: string | undefined;
+  private destroyed = false;
   private userSynchronizer: Synchronizer<SyncUsersInput> | undefined;
   private collaborationSynchronizer:
     | Synchronizer<SyncCollaborationsInput>
@@ -148,16 +151,9 @@ export class SyncService {
       `Initializing sync service for workspace ${this.workspace.workspaceId}`
     );
 
-    if (!this.userSynchronizer) {
-      this.userSynchronizer = new Synchronizer(
-        this.workspace,
-        { type: 'users' },
-        'users',
-        this.syncHandlers.users
-      );
-
-      await this.userSynchronizer.init();
-    }
+    await this.userSyncChanges.acquire('users', async () => {
+      if (!this.userSynchronizer) await this.startUserSynchronizer();
+    });
 
     if (!this.collaborationSynchronizer) {
       this.collaborationSynchronizer = new Synchronizer(
@@ -185,6 +181,48 @@ export class SyncService {
       await this.workspace.mutations.schedulePending();
   }
 
+  private getUserCursorKey(): string {
+    return this.workspace.users.hidesContactDetails ? 'users.guest' : 'users';
+  }
+
+  // The server leaves email addresses out for a guest, so how far a guest has
+  // read says nothing about what a member has. With a position of its own each
+  // stream also has its own id, and a late answer to one never moves the other.
+  private async startUserSynchronizer(): Promise<void> {
+    const key = this.getUserCursorKey();
+    if (key === 'users' && (await this.workspace.users.lacksContactDetails())) {
+      await this.workspace.database
+        .deleteFrom('cursors')
+        .where('key', '=', key)
+        .execute();
+    }
+    if (this.destroyed) return;
+    this.userCursorKey = key;
+    this.userSynchronizer = new Synchronizer(
+      this.workspace,
+      { type: 'users' },
+      key,
+      this.syncHandlers.users
+    );
+    await this.userSynchronizer.init();
+  }
+
+  /** Brings the people stored here in line with what this person may see. */
+  public async applyRole(): Promise<void> {
+    await this.userSyncChanges.acquire('users', async () => {
+      if (this.destroyed) return;
+      if (this.workspace.users.hidesContactDetails)
+        await this.workspace.users.removeContactDetails();
+      if (
+        !this.userSynchronizer ||
+        this.userCursorKey === this.getUserCursorKey()
+      )
+        return;
+      await this.userSynchronizer.close();
+      await this.startUserSynchronizer();
+    });
+  }
+
   public isReadingFirst(rootId: string) {
     return (
       this.rootSynchronizers.get(rootId)?.nodeUpdates.readingFirst === true
@@ -192,6 +230,7 @@ export class SyncService {
   }
 
   public destroy(): void {
+    this.destroyed = true;
     this.workspace.databaseAhead?.invalidate();
     this.stopPriorityWatch();
     eventBus.unsubscribe(this.eventSubscriptionId);
@@ -354,9 +393,9 @@ export class SyncService {
         `${rootId}.node.reactions`,
         this.syncHandlers.nodeReactions
       ),
-      nodeTombstones: new Synchronizer(
+      nodeTombstones: new Synchronizer<SyncNodeTombstonesInput>(
         this.workspace,
-        { type: 'node.tombstones', rootId },
+        { type: 'node.tombstones', rootId, moves: true },
         `${rootId}.node.tombstones`,
         this.syncHandlers.nodeTombstones
       ),
@@ -367,6 +406,9 @@ export class SyncService {
         ? this.createRecordActivityStream(rootId)
         : undefined,
     };
+
+    rootSynchronizers.nodeTombstones.onApplyBatch = (items, canContinue) =>
+      this.workspace.nodes.trySyncServerNodeDeleteBatch(items, canContinue);
 
     // An update applies to a state the node may no longer keep here. Ask
     // for the whole batch's states in one request rather than one each.
@@ -561,6 +603,15 @@ export class SyncService {
     }
   }
 
+  /** Reads an open document on from the space its node is in now. */
+  public async moveOpenDocument(documentId: string): Promise<void> {
+    const lease = this.openDocuments.get(documentId);
+    if (!lease?.stream || lease.closing) return;
+    lease.stream.destroy();
+    lease.stream = undefined;
+    await this.startDocumentStream(documentId, lease);
+  }
+
   public async closeDocument(documentId: string): Promise<void> {
     const lease = this.openDocuments.get(documentId);
     if (!lease || lease.closing) return;
@@ -687,8 +738,9 @@ export class SyncService {
     }
     await Promise.all([
       clearFlag,
+      // The entry also says whether its first read is complete.
       ...Object.values(synchronizers ?? {}).map((synchronizer) =>
-        synchronizer?.delete()
+        typeof synchronizer === 'object' ? synchronizer.delete() : undefined
       ),
     ]);
   }

@@ -4,6 +4,7 @@ import { MutationMap } from '@colanode/client/mutations';
 import { AppService } from '@colanode/client/services';
 
 import { AccountApprovalMutationHandler } from './accounts/account-approval';
+import { AccountSuspensionMutationHandler } from './accounts/account-suspension';
 import { AccountLogoutMutationHandler } from './accounts/account-logout';
 import { AccountPasswordChangeMutationHandler } from './accounts/account-password-change';
 import { AccountUpdateMutationHandler } from './accounts/account-update';
@@ -58,15 +59,17 @@ import { TableOrderUpdateMutationHandler } from './nodes/table-order-update';
 import { ServerCreateMutationHandler } from './servers/server-create';
 import { ServerDeleteMutationHandler } from './servers/server-delete';
 import { ServerSyncMutationHandler } from './servers/server-sync';
+import { SpaceAdminBecomeHandler } from './spaces/space-admin-become';
 import { SpaceChildArchiveMutationHandler } from './spaces/space-child-archive';
 import { SpaceChildReorderMutationHandler } from './spaces/space-child-reorder';
 import { SpaceInvitationHandler } from './spaces/space-invitation';
+import { InviteeSearchMutationHandler } from './users/invitee-search';
 import { UserRoleUpdateMutationHandler } from './users/user-role-update';
 import { UserStorageUpdateMutationHandler } from './users/user-storage-update';
 import { UsersCreateMutationHandler } from './users/users-create';
 import { NotionMigrationHandler } from './workspaces/notion-migration';
 import { NotionPageTransferHandler } from './workspaces/notion-page-transfer';
-import { SpaceCreationPolicyMutationHandler } from './workspaces/space-creation-policy';
+import { SpaceCreationMutationHandler } from './workspaces/space-creation';
 import { BrowsePinMutationHandler } from './workspaces/workspace-browse-pin';
 import { WorkspaceCreateMutationHandler } from './workspaces/workspace-create';
 import { WorkspaceDeleteMutationHandler } from './workspaces/workspace-delete';
@@ -96,7 +99,9 @@ export const buildMutationHandlerMap = (
     'notion.page-transfer': new NotionPageTransferHandler(app),
     'page.share': new PageShareMutationHandler(app),
     'page.invitation.accept': new PageInvitationAcceptHandler(app),
+    'space.admin.become': new SpaceAdminBecomeHandler(app),
     'space.invitation': new SpaceInvitationHandler(app),
+    'invitee.search': new InviteeSearchMutationHandler(app),
     'space.invitation.accept': new SpaceInvitationAcceptHandler(app),
     'canvas.update': new CanvasUpdateMutationHandler(app),
     'board.card.reorder': new BoardCardReorderMutationHandler(app),
@@ -130,13 +135,13 @@ export const buildMutationHandlerMap = (
     'account.update': new AccountUpdateMutationHandler(app),
     'account.password.change': new AccountPasswordChangeMutationHandler(app),
     'account.approval': new AccountApprovalMutationHandler(app),
+    'account.suspension': new AccountSuspensionMutationHandler(app),
     'account.verification-settings.change':
       new AccountVerificationMutationHandler(app),
     'server.appearance.change': new ServerAppearanceMutationHandler(app),
     'agent.key': new AgentKeyMutationHandler(app),
     'workspace.creation-grant': new WorkspaceCreationGrantMutationHandler(app),
-    'workspace.space-creation-policy.set':
-      new SpaceCreationPolicyMutationHandler(app),
+    'workspace.space-creation.set': new SpaceCreationMutationHandler(app),
     'document.update': new DocumentUpdateMutationHandler(app),
     'metadata.update': new MetadataUpdateMutationHandler(app),
     'metadata.delete': new MetadataDeleteMutationHandler(app),

@@ -2,6 +2,7 @@ import { FastifyPluginCallback } from 'fastify';
 import fp from 'fastify-plugin';
 
 import { ApiErrorCode } from '@colanode/core';
+import { runAsActor } from '@colanode/server/lib/change-actor';
 import {
   getDeviceApiRetryAfter,
   isDeviceApiRateLimited,
@@ -79,6 +80,11 @@ const accountAuthenticatorCallback: FastifyPluginCallback = (
     }
 
     request.account = result.account;
+  });
+
+  // The handler runs inside `next`, and so does everything it writes.
+  fastify.addHook('preHandler', (request, _reply, next) => {
+    runAsActor({ type: 'account', accountId: request.account.id }, next);
   });
 
   done();

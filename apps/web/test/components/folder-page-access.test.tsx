@@ -271,7 +271,7 @@ it('drops a reviewed scope when switching pages and keeps the invitation role in
     'editor'
   );
   await user.type(
-    screen.getByRole('textbox', { name: 'Invitee email' }),
+    screen.getByRole('combobox', { name: 'Name or email' }),
     'new@example.test'
   );
   await user.click(screen.getByRole('button', { name: 'Invite' }));

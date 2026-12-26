@@ -9,8 +9,13 @@ import type {
   PageShareRole,
   PageShareViewer,
 } from '@colanode/client/mutations';
+import type { User } from '@colanode/client/types';
+import { canSeeEmailAddresses } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { GroupAccess } from '@colanode/ui/components/collaborators/group-access';
+import { InvitationLinks } from '@colanode/ui/components/collaborators/invitation-links';
+import { InviteePicker } from '@colanode/ui/components/collaborators/invitee-picker';
+import { NodeCollaboratorSearch } from '@colanode/ui/components/collaborators/node-collaborator-search';
 import { FolderPageAccess } from '@colanode/ui/components/pages/folder-page-access';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
@@ -22,6 +27,14 @@ import {
 } from '@colanode/ui/components/ui/dialog';
 import { Input } from '@colanode/ui/components/ui/input';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import {
+  inviteEach,
+  type Invitee,
+  type InviteLink,
+  isSameEmail,
+  readInvitees,
+  readRemainingText,
+} from '@colanode/ui/lib/invitees';
 
 interface PageShareDialogProps {
   pageId: string;
@@ -45,12 +58,17 @@ export const PageShareDialog = ({ pageId, onClose }: PageShareDialogProps) => {
 };
 
 const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
-  const { userId, workspaceId, accountId } = useWorkspace();
+  const workspace = useWorkspace();
+  const { userId, workspaceId, accountId } = workspace;
+  // Somebody who is not shown addresses chooses people by name.
+  const choosesByName = !canSeeEmailAddresses(workspace.role);
+  const [members, setMembers] = useState<User[]>([]);
   const [viewers, setViewers] = useState<PageShareViewer[]>([]);
   const [invitations, setInvitations] = useState<PageShareInvitation[]>([]);
-  const [email, setEmail] = useState('');
+  const [people, setPeople] = useState<Invitee[]>([]);
+  const [text, setText] = useState('');
   const [role, setRole] = useState<PageShareRole>('viewer');
-  const [inviteLink, setInviteLink] = useState('');
+  const [inviteLinks, setInviteLinks] = useState<InviteLink[]>([]);
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState('');
 
@@ -74,29 +92,18 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
       .finally(() => setBusy(false));
   }, [pageId, userId]);
 
-  const submit = async (input: PageShareMutationInput) => {
+  const dropLink = (email: string) =>
+    setInviteLinks((links) =>
+      links.filter((link) => !isSameEmail(link.email, email))
+    );
+
+  const submit = async (input: PageShareMutationInput): Promise<boolean> => {
     setBusy(true);
     setError('');
-    if (input.action === 'invite') setInviteLink('');
     try {
       const result = await window.colanode.executeMutation(input);
       if (!result.success) throw new Error(result.error.message);
-      if (result.output.action === 'invite') {
-        if (result.output.token) {
-          const url = new URL('/page-invite', window.location.origin);
-          const server = collections.accounts.get(accountId)?.server;
-          if (!server)
-            throw new Error('Could not identify the invitation server.');
-          url.hash = new URLSearchParams({
-            token: result.output.token,
-            server,
-          }).toString();
-          setInviteLink(url.href);
-        } else {
-          toast.success('Page access updated');
-        }
-        setEmail('');
-      }
+      if (input.action === 'cancel-invitation') dropLink(input.email);
       try {
         await refresh();
       } catch {
@@ -106,28 +113,88 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
           'Could not reload access. Reopen sharing to check the current permissions.'
         );
       }
+      return true;
     } catch (error) {
       setError(
         error instanceof Error
           ? error.message
           : 'Could not update page sharing.'
       );
+      return false;
     } finally {
       setBusy(false);
     }
   };
 
-  const invite = (event: FormEvent) => {
-    event.preventDefault();
-    if (!email.trim() || busy) return;
-    void submit({
+  const inviteOne = async ({ email, inWorkspace }: Invitee) => {
+    const result = await window.colanode.executeMutation({
       type: 'page.share',
       action: 'invite',
       userId,
       pageId,
-      email: email.trim(),
+      email,
       role,
+      // Only someone picked from the search is known to have an account.
+      ...(inWorkspace === false && { direct: true }),
     });
+    if (!result.success) throw new Error(result.error.message);
+    if (result.output.action !== 'invite' || !result.output.token) return;
+    const server = collections.accounts.get(accountId)?.server;
+    if (!server) throw new Error('Could not identify the invitation server.');
+    const url = new URL('/page-invite', window.location.origin);
+    url.hash = new URLSearchParams({
+      token: result.output.token,
+      server,
+    }).toString();
+    return url.href;
+  };
+
+  const invitees = readInvitees(people, text);
+
+  const invite = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!invitees.length || busy) return;
+    setBusy(true);
+    setError('');
+    setInviteLinks([]);
+    const { links, failed, errors } = await inviteEach(invitees, inviteOne);
+    setInviteLinks(links);
+    setPeople(failed);
+    setText(readRemainingText);
+    setError(errors.join('\n'));
+    if (invitees.length > links.length + failed.length)
+      toast.success('Page access updated');
+    try {
+      await refresh();
+    } catch {
+      setViewers([]);
+      setInvitations([]);
+      setError(
+        [
+          ...errors,
+          'Could not reload access. Reopen sharing to check the current permissions.',
+        ].join('\n')
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const addMembers = async () => {
+    for (const person of members) {
+      const share = {
+        type: 'page.share',
+        action: 'set',
+        userId,
+        pageId,
+        viewerId: person.id,
+        enabled: true,
+      } as const;
+      if (!(await submit(share))) return;
+      // A new share only allows viewing.
+      if (role !== 'viewer' && !(await submit({ ...share, role }))) return;
+      setMembers((current) => current.filter(({ id }) => id !== person.id));
+    }
   };
 
   const copy = async (link: string, label: string) => {
@@ -155,28 +222,62 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
         <DialogHeader>
           <DialogTitle>Share page</DialogTitle>
           <DialogDescription>
-            Invite by email. Access includes child pages and attachments added
-            now or later. Pages inside folders are off by default. Turn them on
-            separately for each person or group to grant view access. Changes
-            apply on the next request. Previously loaded content and downloaded
-            files remain with the viewer.
+            {choosesByName
+              ? 'Choose people by name, or invite by email.'
+              : 'Search for people by name or email.'}{' '}
+            Access includes child pages and attachments added now or later.
+            Pages inside folders are off by default. Turn them on separately for
+            each person or group to grant view access. Changes apply on the next
+            request. Previously loaded content and downloaded files remain with
+            the viewer.
           </DialogDescription>
         </DialogHeader>
-        <form className="flex flex-wrap gap-2" onSubmit={invite}>
-          <Input
-            type="email"
-            aria-label="Invitee email"
-            placeholder="Email address"
-            required
-            value={email}
-            disabled={busy}
-            maxLength={256}
-            onChange={(event) => setEmail(event.target.value)}
-            className="min-w-40 flex-1"
-          />
+        {choosesByName && (
+          <div className="flex gap-2">
+            <div className="min-w-0 flex-1">
+              <NodeCollaboratorSearch
+                value={members}
+                onChange={setMembers}
+                excluded={[userId, ...viewers.map((viewer) => viewer.id)]}
+              />
+            </div>
+            <Button
+              disabled={busy || members.length === 0}
+              onClick={() => void addMembers()}
+            >
+              Add
+            </Button>
+          </div>
+        )}
+        <form
+          className="flex flex-wrap items-start gap-2"
+          onSubmit={(event) => void invite(event)}
+        >
+          {choosesByName ? (
+            <Input
+              type="email"
+              aria-label="Invitee email"
+              placeholder="Email address"
+              required
+              value={text}
+              disabled={busy}
+              onChange={(event) => setText(event.target.value)}
+              className="min-w-0 flex-1 basis-40"
+            />
+          ) : (
+            <InviteePicker
+              target={{ type: 'page', id: pageId }}
+              role={role}
+              value={people}
+              onChange={setPeople}
+              text={text}
+              onTextChange={setText}
+              disabled={busy}
+            />
+          )}
           <select
             aria-label="Page access"
-            className="rounded-md border bg-background px-2 text-sm"
+            className="h-9 rounded-md border bg-background px-2 text-sm"
             value={role}
             disabled={busy}
             onChange={(event) => setRole(event.target.value as PageShareRole)}
@@ -184,31 +285,11 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
             <option value="viewer">Can view</option>
             <option value="editor">Can edit</option>
           </select>
-          <Button type="submit" disabled={busy || !email.trim()}>
+          <Button type="submit" disabled={busy || !invitees.length}>
             Invite
           </Button>
         </form>
-        {inviteLink && (
-          <div className="space-y-2 rounded-md border p-3">
-            <p className="text-sm">
-              Send this invitation link to the person you invited. It expires in
-              7 days.
-            </p>
-            <Input
-              readOnly
-              aria-label="Invitation link"
-              value={inviteLink}
-              onFocus={(event) => event.target.select()}
-            />
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => void copy(inviteLink, 'Invitation link copied')}
-            >
-              <Copy className="size-4" /> Copy invitation link
-            </Button>
-          </div>
-        )}
+        <InvitationLinks links={inviteLinks} />
         <Button
           variant="outline"
           className="justify-self-start"
@@ -217,7 +298,10 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
           <Copy className="size-4" /> Copy link
         </Button>
         {error && (
-          <p role="alert" className="text-sm text-destructive">
+          <p
+            role="alert"
+            className="whitespace-pre-line text-sm text-destructive"
+          >
             {error}
           </p>
         )}
@@ -264,8 +348,8 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
                   name={viewer.email || viewer.name}
                   enabled={viewer.includeFolderDescendants === true}
                   disabled={busy}
-                  save={(includeFolderDescendants, previewToken) =>
-                    submit({
+                  save={async (includeFolderDescendants, previewToken) => {
+                    await submit({
                       type: 'page.share',
                       action: 'set',
                       pageId,
@@ -274,8 +358,8 @@ const PageShareForm = ({ pageId, onClose }: PageShareDialogProps) => {
                       enabled: true,
                       includeFolderDescendants,
                       ...(previewToken ? { previewToken } : {}),
-                    })
-                  }
+                    });
+                  }}
                 />
               </li>
             ))}

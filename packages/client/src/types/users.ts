@@ -2,6 +2,7 @@ import { WorkspaceRole } from '@colanode/core';
 
 export type User = {
   id: string;
+  /** Empty when the signed-in person may not see it. */
   email: string;
   name: string;
   avatar: string | null;

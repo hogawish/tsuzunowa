@@ -136,10 +136,20 @@ belongs to one Workspace. The policy governs new Spaces. An allowed new
 Workspace still includes its initial Home Space and Welcome page. Existing
 Spaces continue to use their own viewing and editing permissions.
 
-Workspace owners and administrators can further restrict creation to
-administrators under **Workspace settings → General → Space creation**.
-Turning off this Workspace restriction restores the server's current
-policy. The server always applies both policies when processing new Spaces.
+Workspace owners and administrators choose who creates Spaces in their
+Workspace under **Workspace settings → General → Space creation**: all members,
+administrators and people they choose, or administrators only. The server always
+applies both policies when processing new Spaces, so a choice in a Workspace
+never allows more than `workspace.spaceCreation` does. The settings show when the
+server's policy keeps a chosen person from creating Spaces.
+
+Only people with the Collaborator role can be chosen. Being chosen adds nothing
+except creating Spaces, and an Agent key can only create them while its owner
+can. Someone whose role changes, including to No access, loses the permission
+and does not get it back with the role. A suspended account cannot create
+anything, and has the permission again when it is resumed unless it was removed
+in the meantime. Who allowed whom is kept in the
+[access history](../../docs/access-history.md).
 
 ### Turn off chat
 

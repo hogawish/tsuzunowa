@@ -140,6 +140,11 @@ const buildYDoc = (
   return ydoc;
 };
 
+const hasNoContent = (ydoc: YDoc) =>
+  Object.values(ydoc.getObject<RichTextContent>()?.blocks ?? {}).every(
+    (block) => block.type === 'paragraph' && !block.content?.length
+  );
+
 interface UndoRedoParams {
   editor: ReturnType<typeof useEditor>;
   ydoc: YDoc;
@@ -458,8 +463,10 @@ export const DocumentEditor = ({
             return false;
           }
 
+          // Shift and Caps Lock make it a capital letter.
+          const key = event.key.toLowerCase();
           if (
-            event.key === 'z' &&
+            key === 'z' &&
             (event.metaKey || event.ctrlKey) &&
             !event.shiftKey
           ) {
@@ -473,7 +480,7 @@ export const DocumentEditor = ({
             return true;
           }
           if (
-            event.key === 'z' &&
+            key === 'z' &&
             (event.metaKey || event.ctrlKey) &&
             event.shiftKey
           ) {
@@ -486,7 +493,7 @@ export const DocumentEditor = ({
             });
             return true;
           }
-          if (event.key === 'y' && (event.metaKey || event.ctrlKey)) {
+          if (key === 'y' && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
             performRedo({
               editor: editorRef.current,
@@ -504,7 +511,9 @@ export const DocumentEditor = ({
       ),
       editable: canEdit,
       shouldRerenderOnTransaction: false,
-      autofocus: autoFocus,
+      // Only an empty body: with the caret in text the reader has not touched,
+      // the next key would change it.
+      autofocus: hasNoContent(ydocRef.current) && autoFocus,
       onUpdate: async ({ editor, transaction }) => {
         if (transaction.docChanged && editingAllowed.current) {
           hasPendingChanges.current = true;

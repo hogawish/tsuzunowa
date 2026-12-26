@@ -331,3 +331,47 @@ describe('database view group filters', () => {
     expect(rows).toEqual(['record-a', 'record-b', 'record-c']);
   });
 });
+
+it('names the column a condition was dropped for, and why', () => {
+  const converted = convertExistingView(
+    'database',
+    {
+      id: 'source-view',
+      type: 'table',
+      filter: {
+        and: [
+          { property: 'status', select: { equals: 'Done' } },
+          { property: 'stage', select: { equals: 'Shipped' } },
+        ],
+      },
+    },
+    {
+      status: {
+        id: 'status',
+        name: 'Status',
+        type: 'select',
+        select: { options: [{ id: 'done', name: 'Done' }] },
+      },
+      // A column the import could not type: it is text here, so no condition
+      // on it can be read.
+      stage: {
+        id: 'stage',
+        name: '工程',
+        type: 'select',
+        select: { options: [{ id: 'shipped', name: 'Shipped' }] },
+      },
+    },
+    fields
+  );
+  // The condition it could read is kept; the other is reported by the name a
+  // person reading the view would look for.
+  expect(converted.details).toEqual([
+    {
+      code: 'view-filter',
+      setting: '工程 (no select column here to read)',
+      view: undefined,
+      approximate: true,
+    },
+  ]);
+  expect(Object.values(converted.settings?.filters ?? {})).toHaveLength(1);
+});

@@ -368,6 +368,86 @@ type FolderIndex<T extends Item> = {
   folded: ReadonlyMap<string, ReadonlySet<T | null>>;
 };
 
+/**
+ * One table from the two CSVs an export may write for a database. `X.csv`
+ * holds what its first view showed and `X_all.csv` holds every row and column.
+ * The view gives the order. What only the other file has follows it.
+ */
+export function wholeNotionTable(visible: string[][], all?: string[][]) {
+  const [header, ...rows] = visible;
+  const [allHeader, ...allRows] = all ?? [];
+  if (!allHeader?.length) return visible;
+  if (!header?.length) return all!;
+  const keys = (names: readonly string[]) => {
+    const seen = new Map<string, number>();
+    return names.map((name) => {
+      const key = name.trim().normalize('NFC');
+      seen.set(key, (seen.get(key) ?? 0) + 1);
+      return key + '\0' + seen.get(key);
+    });
+  };
+  const allKeys = keys(allHeader);
+  // Where each visible column is in the full table, or -1.
+  const places = keys(header).map((key) => allKeys.indexOf(key));
+  const shared = places.flatMap((place, index) =>
+    place < 0 ? [] : [{ place, index }]
+  );
+  const extra = allKeys.flatMap((_, place) =>
+    places.includes(place) ? [] : [place]
+  );
+  const left = new Set(allRows);
+  const pairs = new Map<string[], string[]>();
+  const pair = (
+    fromView: (row: string[]) => string,
+    fromAll: (row: string[]) => string,
+    unique: boolean
+  ) => {
+    const group = (list: string[][], key: (row: string[]) => string) => {
+      const groups = new Map<string, string[][]>();
+      for (const row of list) {
+        const value = key(row);
+        if (value) groups.set(value, [...(groups.get(value) ?? []), row]);
+      }
+      return groups;
+    };
+    const candidates = group([...left], fromAll);
+    const waiting = rows.filter((row) => !pairs.has(row));
+    for (const [key, list] of group(waiting, fromView)) {
+      const found = candidates.get(key) ?? [];
+      if (unique && (list.length !== 1 || found.length !== 1)) continue;
+      list.slice(0, found.length).forEach((row, index) => {
+        pairs.set(row, found[index]!);
+        left.delete(found[index]!);
+      });
+    }
+  };
+  if (shared.length)
+    pair(
+      (row) => JSON.stringify(shared.map(({ index }) => row[index] ?? '')),
+      (row) => JSON.stringify(shared.map(({ place }) => row[place] ?? '')),
+      false
+    );
+  // The files may word a value differently. One title left on both sides is
+  // the same row, not a second one.
+  if (places[0]! >= 0)
+    pair(
+      (row) => row[0]?.trim() ?? '',
+      (row) => row[places[0]!]?.trim() ?? '',
+      true
+    );
+  return [
+    [...header, ...extra.map((place) => allHeader[place]!)],
+    ...rows.map((row) => [
+      ...header.map((_, index) => row[index] ?? ''),
+      ...extra.map((place) => pairs.get(row)?.[place] ?? ''),
+    ]),
+    ...[...left].map((row) => [
+      ...places.map((place) => row[place] ?? ''),
+      ...extra.map((place) => row[place] ?? ''),
+    ]),
+  ];
+}
+
 export function folderIndex<T extends Item>(
   items: ReadonlyMap<string, T>,
   csvTables: readonly CsvTable<T>[],
@@ -416,7 +496,7 @@ export function folderIndex<T extends Item>(
   }
   return { exact, shortened, folded };
 }
-function shortStem(path: string) {
+export function shortStem(path: string) {
   const base = stem(path);
   return /\.csv$/i.test(path)
     ? base.replace(/ [a-f\d]{32}(?:_all)?$/i, '')
@@ -432,7 +512,7 @@ function shortStem(path: string) {
  * that folder, so without unfolding it the rows sit in a folder no
  * database owns and are kept as loose pages.
  */
-function inlineFolderStem(path: string) {
+export function inlineFolderStem(path: string) {
   if (!/\.csv$/i.test(path)) return undefined;
   const base = stem(path).replace(/_all$/i, '');
   if (!notionId(base)) return undefined;
@@ -1457,4 +1537,17 @@ export function linkedNotionId(href: string) {
   } catch {
     return undefined;
   }
+}
+
+/**
+ * The ID of the page or database that a link of the archive names. The file
+ * can be missing or be the second CSV of a database, and the name can have no
+ * extension. A file of any other kind names no page, whatever it is called.
+ */
+export function archiveLinkId(base: string, href: string) {
+  const path = localPath(base, href) ?? localPath('', href.replace(/^\/+/, ''));
+  const name = path?.split('/').at(-1);
+  if (!name) return;
+  const document = /(?:\.html?|\.md|(?:_all)?\.csv)$/i;
+  return notionId(name.replace(document, ''));
 }

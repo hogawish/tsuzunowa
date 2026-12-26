@@ -29,13 +29,19 @@ import {
 import {
   buildNotionRecordFields,
   planNotionFields,
+  readRelationTargets,
+  type WithheldRelation,
   type NotionImportRow,
 } from './notion-import-fields';
 import {
   archivePath,
   cleanName,
   dir,
+  findLinkedBlocks,
+  iconMimeType,
+  linkedBlockId,
   localPath,
+  readBlockLinks,
   stem,
   tableOfContentsWarning,
   parseNotionCsv,
@@ -49,15 +55,22 @@ import {
   unresolvedNotionParentPage,
   unresolvedNotionParents,
   notionId,
+  missingIconsWarning,
+  type NotionPageIcon,
+  relationDifferences,
+  relationsWithheldWarning,
 } from './notion-import-html';
+import { readRollupNames } from './notion-import-rollups';
 import {
   folderIndex,
   linkedDatabaseOwner,
+  archiveLinkId,
   linkedNotionId,
   matchLinkedDatabase,
   notionCsvFolderStem,
   readCollections,
   selectRowBodies,
+  wholeNotionTable,
   type Collection,
   type CsvTable,
   type LinkedDatabaseDifference,
@@ -68,6 +81,7 @@ export type NotionImportItem = NotionImportRow & {
   name: string;
   kind: 'page' | 'database' | 'record';
   parent?: string;
+  icon?: NotionPageIcon;
   body: JSONContent[];
   columns?: string[];
   rowIndex?: number;
@@ -92,6 +106,8 @@ export type NotionImportPlan = {
   fields: Map<string, ReturnType<typeof planNotionFields>>;
   /** Columns kept as text because the export was ambiguous or unsupported. */
   fieldFallbacks: { path: string; name: string }[];
+  /** Related rows that a page's values name and this ZIP does not hold. */
+  relationsWithheld: ({ path: string } & Omit<WithheldRelation, 'row'>)[];
   linkedDatabaseViews: number;
   calloutDifferences?: { path: string; code: string }[];
   linkedDatabaseDifferences: {
@@ -185,6 +201,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   const propertyTables = new Map<string, Element>();
   const csvs = new Map<string, CsvTable<NotionImportItem>['rows']>();
   const explicitAttachments = new Set<string>();
+  const linkedBlocks = new Set<string>();
   // Download links and media sources disambiguate attachments named *.md or
   // *.csv from actual pages/databases. Merely being in the archive grants no
   // attachment placement; only references from document bodies are imported.
@@ -208,9 +225,24 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       continue;
     }
     if (!/\.(html?|md)$/i.test(path)) continue;
-    const { title, fragment, row, properties, propertyTable, tableOfContents } =
-      parseNotionDocument(document, path, strFromU8(value));
+    for (const href of readBlockLinks(strFromU8(value)))
+      linkedBlocks.add(linkedBlockId(href)!);
+    const {
+      title,
+      icon,
+      fragment,
+      row,
+      properties,
+      propertyTable,
+      tableOfContents,
+    } = parseNotionDocument(document, path, strFromU8(value));
     if (tableOfContents) warnings.add(tableOfContentsWarning);
+    const importable =
+      icon &&
+      ('emoji' in icon ||
+        (Object.hasOwn(normalized, icon.image) &&
+          iconMimeType(icon.image, normalized[icon.image]!.length)));
+    if (icon && !importable) warnings.add(missingIconsWarning);
     bodies.set(path, fragment);
     if (propertyTable) propertyTables.set(path, propertyTable);
     items.push({
@@ -219,6 +251,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       kind: 'page',
       body: [],
       row,
+      ...(importable && { icon }),
       ...(properties.size && { properties }),
       collections: readCollections(fragment, path),
       embeds: readDatabaseEmbeds(fragment, path),
@@ -236,7 +269,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   const aliases = new Map<string, NotionImportItem>();
   const csvTables: CsvTable<NotionImportItem>[] = [];
   for (const [path, rows] of csvs) {
-    // Notion sometimes includes an additional _all CSV beside the main CSV.
+    // Joined to the main CSV below, not a database of its own.
     if (
       /_all\.csv$/i.test(path) &&
       csvs.has(path.replace(/_all\.csv$/i, '.csv'))
@@ -255,7 +288,17 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     database.kind = 'database';
     byPath.set(database.path, database);
     aliases.set(path, database);
-    csvTables.push({ path, database, rows });
+    const all = csvs.get(path.replace(/\.csv$/i, '_all.csv'));
+    csvTables.push({
+      path,
+      database,
+      rows: all
+        ? wholeNotionTable(
+            rows.map(({ values }) => values),
+            all.map(({ values }) => values)
+          ).map((values) => ({ values }))
+        : rows,
+    });
   }
   const childPaths = new Map(
     Array.from(bodies, ([path, body]) => [
@@ -426,13 +469,46 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   // CLI migration plans them in the same place, from the same evidence.
   const fields = new Map<string, ReturnType<typeof planNotionFields>>();
   const fieldFallbacks: NotionImportPlan['fieldFallbacks'] = [];
+  const relationsWithheld: NotionImportPlan['relationsWithheld'] = [];
+  const resolvePage = (base: string, href: string) => {
+    const local = byPath.get(localPath(base, href) ?? '');
+    if (local) return local;
+    const id = linkedNotionId(href) ?? archiveLinkId(base, href) ?? '';
+    const item = byNotionId.get(id) ?? archiveDatabases.get(id);
+    return item && byPath.get(item.path) === item ? item : undefined;
+  };
+  const rollupNames = readRollupNames(
+    planned,
+    readRelationTargets,
+    (base, href) => !!resolvePage(base, href)
+  );
   for (const item of planned) {
     if (item.kind !== 'database') continue;
     const rows = (item.records ?? []).map((path) => byPath.get(path)!);
     fields.set(
       item.path,
-      planNotionFields(item.columns ?? [], rows, warnings, item.name, (name) =>
-        fieldFallbacks.push({ path: item.path, name })
+      planNotionFields(
+        item.columns ?? [],
+        rows,
+        warnings,
+        item.name,
+        (name) => fieldFallbacks.push({ path: item.path, name }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ({ row, name, value, target, reason }) => {
+          relationsWithheld.push({
+            path: row.path ?? item.path,
+            name,
+            value,
+            target,
+            reason,
+          });
+          warnings.add(relationsWithheldWarning);
+        },
+        rollupNames
       )
     );
   }
@@ -444,6 +520,8 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       byPath,
       hasFile: (path) => Object.hasOwn(normalized, path),
       warnings,
+      resolvePage,
+      linkedBlocks,
     });
   // Only the immediate, uniquely owned directory is stronger evidence than
   // the database's own block. A distant ancestor must not displace a row home.
@@ -514,7 +592,14 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
       item.body = blocks(body.childNodes, item.path);
       const values =
         item.kind === 'page' && item.row
-          ? rowValuesTable(document, propertyTables.get(item.path) ?? null)
+          ? rowValuesTable(document, propertyTables.get(item.path) ?? null, {
+              hasPage: (href) => !!resolvePage(item.path, href),
+              rollupNames,
+              onRelationWithheld: (withheld) => {
+                relationsWithheld.push({ path: item.path, ...withheld });
+                warnings.add(relationsWithheldWarning);
+              },
+            })
           : null;
       if (values) {
         item.body.unshift(...blocks([values], item.path));
@@ -562,6 +647,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     warnings: [...warnings],
     fields,
     fieldFallbacks,
+    relationsWithheld,
     linkedDatabaseViews,
     linkedDatabaseDifferences,
     embeddedViews,
@@ -602,6 +688,7 @@ export function notionZipPreviewReport(
       source: { path },
       setting: name,
     })),
+    ...relationDifferences(plan.relationsWithheld),
     ...plan.warnings.map((message) => ({ code: 'zip-warning', message })),
   ];
   const countsByCode = new Map<string, number>();
@@ -626,6 +713,8 @@ export function notionZipPreviewReport(
       attachments: plan.attachments.length,
     },
     linkedDatabaseViews: plan.linkedDatabaseViews,
+    relationsWithheld: plan.relationsWithheld,
+    relationsWithheldCount: plan.relationsWithheld.length,
     differenceCounts: Object.fromEntries(countsByCode),
     differences,
   };
@@ -636,12 +725,15 @@ export const importNotionPlan = async (
   options: {
     parentId: string;
     userId: string;
+    accountId: string;
     workspaceId: string;
     createWrapper?: boolean;
     onProgress?: (done: number, total: number) => void;
     onRoot?: (id: string) => void;
     onMappings?: (mappings: NotionImportMapping[]) => void;
     onLogsQueued?: () => void;
+    /** Pages whose icon the app does not have or could not save. */
+    onMissingIcons?: (names: string[]) => void;
   }
 ) => {
   const { userId } = options;
@@ -676,6 +768,15 @@ export const importNotionPlan = async (
       ),
     ])
   );
+  // Known before any page is saved, as a link can lead to a later page.
+  const linkedBlocks = new Map(
+    plan.items.flatMap((item) =>
+      findLinkedBlocks(item.body).map((block) => [
+        block,
+        { path: item.path, id: generateId(IdType.Block) },
+      ])
+    )
+  );
   const viewIds = new Map<string, string>();
   for (const [path, { database }] of plan.embeddedViews) {
     ids.set(path, ids.get(database)!);
@@ -709,6 +810,41 @@ export const importNotionPlan = async (
     order.push(ids.get(item.path)!);
     rowOrder.set(item.parent, order);
   }
+  const icons = new Map<string, Promise<string | null>>();
+  const saveIcon = async (icon: NotionPageIcon) => {
+    if ('emoji' in icon) {
+      const skin = await window.colanode.executeQuery({
+        type: 'emoji.get.by.unified',
+        unified: icon.emoji,
+      });
+      return skin?.id ?? null;
+    }
+    const bytes = plan.files[icon.image]! as Uint8Array<ArrayBuffer>;
+    const type = iconMimeType(icon.image, bytes.length)!;
+    const uploaded = await window.colanode.executeMutation({
+      type: 'avatar.upload',
+      accountId: options.accountId,
+      file: await window.colanode.saveTempFile(
+        new File([bytes], 'icon.' + type.slice(6), { type })
+      ),
+    });
+    return uploaded.success ? uploaded.output.id : null;
+  };
+  const missingIcons: string[] = [];
+  const avatarOf = async ({ icon, name }: NotionImportItem) => {
+    if (!icon) return {};
+    const key = 'emoji' in icon ? icon.emoji : icon.image;
+    // An icon must not stop the pages from being imported.
+    if (!icons.has(key))
+      icons.set(
+        key,
+        saveIcon(icon).catch(() => null)
+      );
+    const avatar = await icons.get(key)!;
+    if (avatar) return { avatar };
+    missingIcons.push(name);
+    return {};
+  };
   const pending = [...plan.items];
   const created = new Set<string>();
   while (pending.length) {
@@ -720,6 +856,7 @@ export const importNotionPlan = async (
     const item = pending.splice(index, 1)[0]!;
     const nodeId = ids.get(item.path)!;
     const parentId = ids.get(item.parent ?? '') ?? rootId;
+    const avatar = await avatarOf(item);
     const sourceId = sourceIdFor(item);
     const metadata = sourceId
       ? {
@@ -733,6 +870,7 @@ export const importNotionPlan = async (
       await create(nodeId, {
         type: 'database',
         name: item.name,
+        ...avatar,
         ...(metadata ? { metadata } : {}),
         parentId,
         nameField: { name: item.columns?.[0] || 'Name' },
@@ -774,6 +912,7 @@ export const importNotionPlan = async (
       await create(nodeId, {
         type: 'record',
         name: item.name,
+        ...avatar,
         ...(metadata ? { metadata } : {}),
         parentId,
         databaseId: parentId,
@@ -783,11 +922,13 @@ export const importNotionPlan = async (
       await create(nodeId, {
         type: 'page',
         name: item.name,
+        ...avatar,
         parentId,
         ...(metadata ? { metadata } : {}),
       });
     created.add(item.path);
   }
+  if (missingIcons.length) options.onMissingIcons?.(missingIcons);
   for (const databaseId of new Set(mappings.map((item) => item.databaseId))) {
     const runId = generateId(IdType.Job);
     const entries = mappings
@@ -849,18 +990,31 @@ export const importNotionPlan = async (
                 ...(sourceViewId && { sourceViewId }),
               }
             : { id, inline: node.attrs.inline };
-        } else if (node.type !== 'text' && node.type !== 'hardBreak')
-          node.attrs = { ...node.attrs, id: generateId(IdType.Block) };
+        } else if (node.type !== 'text' && node.type !== 'hardBreak') {
+          const { importBlockId, ...attrs } = node.attrs ?? {};
+          const linked = linkedBlocks.get(importBlockId);
+          node.attrs = {
+            ...attrs,
+            id:
+              linked?.path === item.path ? linked.id : generateId(IdType.Block),
+          };
+        }
         node.marks = node.marks?.map((mark) => {
           if (
             mark.type !== 'link' ||
             !String(mark.attrs?.href).startsWith('import:')
           )
             return mark;
-          const target = ids.get(String(mark.attrs!.href).slice(7));
+          const path = String(mark.attrs!.href).slice(7);
+          const block = linkedBlocks.get(mark.attrs!.importBlockId);
           return {
             ...mark,
-            attrs: { href: `/${options.workspaceId}/${target}` },
+            attrs: {
+              href:
+                `/${options.workspaceId}/${ids.get(path)}` +
+                // A block that was not imported leaves a link to its page.
+                (block?.path === path ? `#block=${block.id}` : ''),
+            },
           };
         });
         if (node.content)

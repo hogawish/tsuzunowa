@@ -10,8 +10,10 @@ import { createExportReader } from '@colanode/ui/lib/transfer/client';
 
 import { TransferWorkspace } from '../helpers/transfer-workspace';
 
+const viewer = vi.hoisted(() => ({ role: 'collaborator' }));
 vi.mock('@colanode/ui/contexts/workspace', () => ({
   useWorkspace: () => ({
+    ...viewer,
     userId: 'me',
     accountId: 'account',
     workspaceId: 'here',
@@ -29,6 +31,7 @@ const alice = person('Alice');
 const field = generateId(IdType.Field);
 
 beforeEach(() => {
+  viewer.role = 'collaborator';
   source = new TransferWorkspace('old', 'https://old.example.test', [alice]);
   database = source.create(IdType.Database, {
     type: 'database',
@@ -129,6 +132,39 @@ it('shows what would be exported and writes the file only when asked', async () 
   await screen.findByText('The file was downloaded.');
   expect(click).toHaveBeenCalledOnce();
   click.mockRestore();
+});
+
+it('offers no email addresses to a guest', async () => {
+  viewer.role = 'guest';
+  source.connect();
+  render(
+    <TsuzunowaExport
+      nodeId={database}
+      title="Tasks"
+      disabled={false}
+      onBusy={() => {}}
+    />
+  );
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Check what will be exported' })
+  );
+  await screen.findByText(/holds the names of 1 person/);
+  expect(screen.queryByRole('checkbox')).toBeNull();
+});
+
+it('names people without an empty address when choosing who is who', async () => {
+  const { bytes } = await source.export(database);
+  new TransferWorkspace('here', 'https://new.test', [
+    { ...person('Bob'), email: '' },
+    person('Carol'),
+  ]).connect();
+  render(<TsuzunowaImportDialog parentId="space" onClose={() => {}} />);
+  choose('Tsuzunowa file', bytes);
+  await screen.findByText('0 pages · 1 database · 1 row · 0 attachments');
+  expect(screen.getByRole('option', { name: 'Bob' })).toBeTruthy();
+  expect(
+    screen.getByRole('option', { name: 'Carol (carol@x.test)' })
+  ).toBeTruthy();
 });
 
 it('writes nothing until the import is confirmed, and links the chosen person', async () => {
