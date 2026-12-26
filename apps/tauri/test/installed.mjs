@@ -3,8 +3,8 @@
 // of whoever runs it, so it only runs on a build machine.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdtempSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -15,7 +15,10 @@ assert.ok(
   'Not a build machine.'
 );
 const step = process.argv[2];
-const folder = mkdtempSync(join(tmpdir(), 'tsuzunowa-installed-'));
+// A temporary folder can have a short name, which dialogs write out.
+const folder = realpathSync.native(
+  mkdtempSync(join(tmpdir(), 'tsuzunowa-installed-'))
+);
 let app = await startApp(folder);
 
 const visible = (selector, text) =>
@@ -90,6 +93,9 @@ const write = async () => {
   await app.click('button', 'Export…');
   await answer(file);
   await says('The library was exported.');
+  if (!readdirSync(folder).includes('控え.zip'))
+    for (const place of [folder, join(homedir(), 'Documents'), homedir()])
+      console.log(place, readdirSync(place));
   done(`exported ${statSync(file).size} bytes`);
 
   await app.click('button', 'Show Spaces navigation');

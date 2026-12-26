@@ -10,11 +10,17 @@ public delegate bool Each(IntPtr window, IntPtr more);
 [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr window, System.Text.StringBuilder name, int length);
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr first, string second);
+[DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")] public static extern IntPtr ReadText(IntPtr window, uint message, IntPtr length, System.Text.StringBuilder text);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr first, IntPtr second);
 public static string ClassOf(IntPtr window) {
   var name = new System.Text.StringBuilder(64);
   GetClassName(window, name, 64);
   return name.ToString();
+}
+public static string TextOf(IntPtr window) {
+  var text = new System.Text.StringBuilder(1024);
+  ReadText(window, 0x000D, (IntPtr)1024, text);
+  return text.ToString();
 }
 public static IntPtr Dialog(uint id) {
   var found = IntPtr.Zero;
@@ -45,5 +51,16 @@ if ($dialog -eq [IntPtr]::Zero) { throw 'The dialog did not appear.' }
 Start-Sleep -Milliseconds 2000
 $box = [Test.Win]::NameBox($dialog)
 if ($box -eq [IntPtr]::Zero) { throw 'The dialog has no box for a name.' }
-[Test.Win]::SendMessage($box, 0x000C, [IntPtr]::Zero, $Path) | Out-Null
+# While it is still starting it puts its own name there, over this one.
+$kept = 0
+foreach ($try in 1..40) {
+  if ([Test.Win]::TextOf($box) -eq $Path) { $kept++ } else {
+    $kept = 0
+    "The dialog has: $([Test.Win]::TextOf($box))"
+    [Test.Win]::SendMessage($box, 0x000C, [IntPtr]::Zero, $Path) | Out-Null
+  }
+  if ($kept -eq 5) { break }
+  Start-Sleep -Milliseconds 400
+}
+if ($kept -lt 5) { throw 'The dialog did not keep the path.' }
 [Test.Win]::PostMessage($dialog, 0x0111, [IntPtr]1, [IntPtr]::Zero) | Out-Null
