@@ -16,6 +16,7 @@ import { YDoc } from '@colanode/crdt';
 import { DocumentEditor } from '@colanode/ui/components/documents/document-editor';
 import { AppContext } from '@colanode/ui/contexts/app';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
+import { BlockFormatControls } from '@colanode/ui/editor/menus/block-format-controls';
 import { isNewOwnPage } from '@colanode/ui/lib/new-page';
 
 vi.mock('@colanode/ui/components/documents/document-block-menu', () => ({
@@ -169,4 +170,30 @@ it.each([
   expect(block.type.name).toBe(name);
   expect(block.attrs).toMatchObject(attrs);
   expect(block.textContent).toBe('text');
+});
+
+it('shows which colors a block has now', async () => {
+  const blue = [{ type: 'color', attrs: { color: 'blue' } }];
+  const mixed = line('b', 'one', blue);
+  mixed.content!.push({ type: 'text', text: ' two' });
+  const { editor } = await open([
+    {
+      ...line('a', 'alpha', blue),
+      attrs: { id: 'a', blockBackground: 'yellow' },
+    },
+    mixed,
+  ]);
+  const checked = () =>
+    screen
+      .getAllByRole('menuitemradio', { checked: true, hidden: true })
+      .map((item) => item.getAttribute('aria-label'));
+  const { rerender } = render(
+    <BlockFormatControls editor={editor} blockId="a" onApplied={() => {}} />
+  );
+  expect(checked()).toEqual(['Text: Blue', 'Background: Yellow']);
+  rerender(
+    <BlockFormatControls editor={editor} blockId="b" onApplied={() => {}} />
+  );
+  expect(checked()).toEqual(['Background: Default']);
+  expect(screen.getByText('Mixed')).toBeInTheDocument();
 });
