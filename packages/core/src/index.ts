@@ -31,6 +31,7 @@ export * from './types/node-states';
 export * from './types/mutations';
 export * from './synchronizers';
 export * from './lib/nodes';
+export * from './lib/space-children';
 export * from './lib/texts';
 export * from './lib/permissions';
 export * from './lib/contact-details';

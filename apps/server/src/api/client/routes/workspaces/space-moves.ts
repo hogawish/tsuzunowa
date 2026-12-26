@@ -39,7 +39,7 @@ export const spaceMoveRoutes: FastifyPluginCallbackZod = (
         error.status === 403 ? ApiErrorCode.Forbidden : ApiErrorCode.BadRequest,
       message:
         error.status === 403
-          ? 'You need to manage both Spaces to move this.'
+          ? 'Only people who manage the Space can move this. To move it to another Space, you need to manage both.'
           : error.message,
     });
   });
