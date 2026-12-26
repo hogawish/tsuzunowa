@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import type { SourceSearchPage } from '@colanode/client/queries';
 import { parseNotionSourceUrl } from '@colanode/core';
+import { SearchResultLink } from '@colanode/ui/components/documents/search-result-link';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Dialog,
@@ -12,10 +13,9 @@ import {
   DialogTrigger,
 } from '@colanode/ui/components/ui/dialog';
 import { Input } from '@colanode/ui/components/ui/input';
-import { Link } from '@colanode/ui/components/ui/link';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 const SourceSearchContents = () => {
-  const { userId, workspaceId, accountId } = useWorkspace();
+  const { userId, accountId } = useWorkspace();
   const [open, setOpen] = useState(false),
     [url, setUrl] = useState(''),
     [busy, setBusy] = useState(false),
@@ -119,15 +119,17 @@ const SourceSearchContents = () => {
             <ul className="max-h-80 overflow-auto">
               {page.results.map((r) => (
                 <li key={r.id}>
-                  <SourceResultLink
-                    result={r}
-                    userId={userId}
-                    workspaceId={workspaceId}
-                    close={() => {
+                  <SearchResultLink
+                    target={r}
+                    className="block rounded p-2 hover:bg-accent"
+                    onOpen={() => {
                       reset();
                       setOpen(false);
                     }}
-                  />
+                  >
+                    {r.name || 'Untitled'}{' '}
+                    <span className="text-muted-foreground">{r.kind}</span>
+                  </SearchResultLink>
                 </li>
               ))}
             </ul>
@@ -143,75 +145,6 @@ const SourceSearchContents = () => {
         )}
       </DialogContent>
     </Dialog>
-  );
-};
-
-const SourceResultLink = ({
-  result: r,
-  userId,
-  workspaceId,
-  close,
-}: {
-  result: SourceSearchPage['results'][number];
-  userId: string;
-  workspaceId: string;
-  close: () => void;
-}) => {
-  const props = {
-    className: 'block rounded p-2 hover:bg-accent',
-    onClick: close,
-  };
-  const children = (
-    <>
-      {r.name || 'Untitled'}{' '}
-      <span className="text-muted-foreground">{r.kind}</span>
-    </>
-  );
-  if (r.mode === 'normal')
-    return (
-      <Link
-        {...props}
-        to="/workspace/$userId/$nodeId"
-        params={{ userId, nodeId: r.id }}
-        mask={{
-          to: '/$workspaceId/$nodeId',
-          params: { workspaceId, nodeId: r.id },
-        }}
-      >
-        {children}
-      </Link>
-    );
-  if (r.kind === 'page')
-    return (
-      <Link
-        {...props}
-        to="/workspace/$userId/shared/$pageId"
-        params={{ userId, pageId: r.id }}
-        mask={{
-          to: '/$workspaceId/shared/$pageId',
-          params: { workspaceId, pageId: r.id },
-        }}
-      >
-        {children}
-      </Link>
-    );
-  const databaseId = r.kind === 'database' ? r.id : r.databaseId;
-  if (!r.pageId || !databaseId) return null;
-  const search = r.kind === 'record' ? { record: r.id } : {};
-  return (
-    <Link
-      {...props}
-      to="/workspace/$userId/shared/$pageId/database/$databaseId"
-      params={{ userId, pageId: r.pageId, databaseId }}
-      search={search}
-      mask={{
-        to: '/$workspaceId/shared/$pageId/database/$databaseId',
-        params: { workspaceId, pageId: r.pageId, databaseId },
-        search,
-      }}
-    >
-      {children}
-    </Link>
   );
 };
 

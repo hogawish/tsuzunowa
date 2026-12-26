@@ -2,6 +2,7 @@ import { Search } from 'lucide-react';
 import { FormEvent, useEffect, useRef, useState } from 'react';
 
 import { BodySearchPage } from '@colanode/client/queries';
+import { SearchResultLink } from '@colanode/ui/components/documents/search-result-link';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Dialog,
@@ -12,9 +13,14 @@ import {
   DialogTrigger,
 } from '@colanode/ui/components/ui/dialog';
 import { Input } from '@colanode/ui/components/ui/input';
-import { Link } from '@colanode/ui/components/ui/link';
 import { useServer } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+
+const kindLabels = {
+  page: 'Page',
+  database: 'Database',
+  record: 'Database row',
+} satisfies Record<BodySearchPage['results'][number]['kind'], string>;
 
 export const BodySearchDialog = () => {
   const server = useServer();
@@ -113,16 +119,17 @@ const BodySearchContents = ({ close }: { close: () => void }) => {
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
-    if (online && !loading && query.trim().length >= 2) void search();
+    if (online && !loading && query.trim()) void search();
   };
 
   return (
     <DialogContent>
       <DialogHeader>
-        <DialogTitle>Search contents</DialogTitle>
+        <DialogTitle>Search</DialogTitle>
         <DialogDescription>
-          Search page and database record text in this workspace. Requires a
-          server connection.
+          Search this workspace by the names of pages, databases and rows, and
+          by the text inside them. A single character searches names only.
+          Requires a server connection.
         </DialogDescription>
       </DialogHeader>
       <form onSubmit={submit} className="flex gap-2">
@@ -138,10 +145,7 @@ const BodySearchContents = ({ close }: { close: () => void }) => {
             setQuery(event.target.value);
           }}
         />
-        <Button
-          type="submit"
-          disabled={!online || loading || query.trim().length < 2}
-        >
+        <Button type="submit" disabled={!online || loading || !query.trim()}>
           Search
         </Button>
       </form>
@@ -158,48 +162,31 @@ const BodySearchContents = ({ close }: { close: () => void }) => {
             </p>
           )}
           <ul className="max-h-80 space-y-2 overflow-auto">
-            {page.results.map((result) => {
-              const content = (
-                <>
-                  <span className="font-medium">
+            {page.results.map((result) => (
+              <li key={result.id}>
+                <SearchResultLink
+                  target={{
+                    id: result.id,
+                    kind: result.kind,
+                    mode:
+                      result.shared || result.folderShareOnly
+                        ? 'shared'
+                        : 'normal',
+                    pageId: result.shared?.pageId ?? null,
+                    databaseId: result.shared?.databaseId ?? null,
+                  }}
+                  className="block rounded-md p-2 hover:bg-accent"
+                  onOpen={close}
+                >
+                  <span className="break-words font-medium">
                     {result.name ?? 'Untitled'}
                   </span>
                   <span className="block break-words text-sm text-muted-foreground">
-                    {result.snippet}
+                    {result.snippet || kindLabels[result.kind]}
                   </span>
-                </>
-              );
-              const linkProps = {
-                onClick: close,
-                className: 'block rounded-md p-2 hover:bg-accent',
-              };
-              return (
-                <li key={result.id}>
-                  {result.folderShareOnly && result.kind === 'page' ? (
-                    <Link
-                      {...linkProps}
-                      to="/workspace/$userId/shared/$pageId"
-                      params={{ userId, pageId: result.id }}
-                      mask={{
-                        to: '/$workspaceId/shared/$pageId',
-                        params: { workspaceId, pageId: result.id },
-                      }}
-                    >
-                      {content}
-                    </Link>
-                  ) : (
-                    <Link
-                      {...linkProps}
-                      from="/workspace/$userId"
-                      to="$nodeId"
-                      params={{ userId, nodeId: result.id }}
-                    >
-                      {content}
-                    </Link>
-                  )}
-                </li>
-              );
-            })}
+                </SearchResultLink>
+              </li>
+            ))}
           </ul>
           {page.nextCursor && (
             <Button
