@@ -15,8 +15,12 @@ import { assertConnected, claimStorageAgain } from './link';
 import { decideStorage, readStorageSettings } from './settings';
 
 const leaseMs = 5 * 60_000;
-/** A copy that moves no byte for this long is given up and tried again. */
-const stalledMs = 2 * 60_000;
+/**
+ * A copy that moves no byte for this long is given up and tried again. A file
+ * server may take in a large file at once and then write it out for minutes,
+ * so the time grows with the file: by a second for every 2 MB.
+ */
+const stalledMs = (size: number) => 2 * 60_000 + size / 2000;
 const longestWaitMinutes = 6 * 60;
 
 export type Transfer = {
@@ -170,7 +174,7 @@ const copy = async (
     clearTimeout(stalled);
     stalled = setTimeout(
       () => abort.abort(storageError('STALLED', 'The copy stopped moving.')),
-      stalledMs
+      stalledMs(size)
     );
   };
   onProgress();
