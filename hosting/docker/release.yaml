@@ -39,6 +39,8 @@ services:
       - '127.0.0.1:3000:3000'
     volumes:
       - uploads:/app/data
+      # Never copy this one to another server. See apps/server/README.md.
+      - identity:/app/identity
     read_only: true
     tmpfs:
       - /tmp
@@ -74,3 +76,4 @@ volumes:
   postgres:
   valkey:
   uploads:
+  identity:

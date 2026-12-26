@@ -578,6 +578,7 @@ export interface DatabaseSchema {
     link_id: string;
     number: string;
     token: string;
+    writer: string;
     next_token: string | null;
     stop_reason: string | null;
     stopped_at: Date | null;

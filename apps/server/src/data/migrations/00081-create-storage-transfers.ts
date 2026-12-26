@@ -26,6 +26,8 @@ export const createStorageTransfers: Migration = {
       link_id text NOT NULL,
       number bigint NOT NULL,
       token text NOT NULL,
+      -- Hash of the secret that the server which may write keeps on its disk.
+      writer text NOT NULL,
       -- Set while the number is being raised.
       next_token text,
       -- Why this server may only read from the storage. Null if it may write.

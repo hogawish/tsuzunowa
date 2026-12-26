@@ -44,6 +44,7 @@ const place = await vi.hoisted(async () => {
       provider: { type: 'file', directory: directory + '/outside' },
     },
   ];
+  config.storage.transfer = { identityDirectory: directory + '/identity' };
   writeFileSync(directory + '/config.json', JSON.stringify(config));
   process.env.CONFIG = directory + '/config.json';
   process.env.POSTGRES_URL = main;
@@ -514,6 +515,23 @@ it('waits for a storage that is not mounted, and does not call files gone', asyn
   expect((await waiting.upload())?.storage_id).toBe('files');
   await external.remove((await moved.upload())!.object_key!);
   await expect(moved.read()).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('registers nothing without a place for the proof', async () => {
+  await sql`TRUNCATE storage_links`.execute(database);
+  await fs.rm(outside, { recursive: true });
+  await fs.mkdir(outside);
+  const { transfer } = config.storage;
+  const { identityDirectory } = transfer;
+  transfer.identityDirectory = undefined;
+  try {
+    await expect(linkExternalStorage('files')).rejects.toMatchObject({
+      code: 'NO_IDENTITY_DIRECTORY',
+    });
+    expect(await fs.readdir(outside)).toEqual([]);
+  } finally {
+    transfer.identityDirectory = identityDirectory;
+  }
 });
 
 it('ties a storage to one server', async () => {
