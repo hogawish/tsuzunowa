@@ -49,14 +49,39 @@ of many pages are not affected.
 Entries cannot be updated, and entries of the last 30 days cannot be deleted,
 even by the server. A database owner can still disable the triggers. Entries
 contain IDs, roles, group names, key names and invited email addresses, but no
-page names and no secrets. Deleting a workspace keeps its entries until they
-expire.
+page names and no secrets, except for what an owner writes as a reason (see
+below). Deleting a workspace keeps its entries until they expire.
 
 ```json
 { "administration": { "accessHistoryRetentionDays": 400 } }
 ```
 
 The default is 400 days, and the minimum is 31.
+
+## Owners who become administrator of a space
+
+Workspace owners cannot open every space, and that is intended. When a space
+needs them, for example because its only administrator has left, an owner can
+make themselves its administrator: **Access review**, **Spaces and pages**, **Who
+can open it**, **Become an administrator**. The name of the space stays hidden
+until then. A reason is required. Nobody is notified.
+
+Only an owner who signed in on a device can do this. Workspace administrators,
+server operators, Agent keys and management keys cannot. It works for spaces, not
+for chats. The access and the entry with its reason are written in one
+transaction, so neither exists without the other.
+
+The reason is kept in the `reason` column of the entry. It may be read by the
+current administrators of that space and by the workspace owners. Everyone else
+who can read the history sees only that a reason was given. The same goes for
+Server administration and for all CSV files, whoever asks. Because the reason is
+part of the entry, it cannot be edited and expires with it.
+
+Administrators of the space find these records in the space settings, under
+Collaborators, together with what happened to that person's access afterwards.
+
+An owner who adds themselves to a group that can open the space is not asked for
+a reason. The change to the group is recorded like any other.
 
 ## How current access is decided
 

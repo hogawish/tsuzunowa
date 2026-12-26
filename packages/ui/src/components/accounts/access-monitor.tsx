@@ -10,6 +10,7 @@ import {
   type AccessState,
   accessChangeKinds,
 } from '@colanode/core';
+import { BecomeSpaceAdmin } from '@colanode/ui/components/accounts/become-space-admin';
 import { Badge } from '@colanode/ui/components/ui/badge';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Input } from '@colanode/ui/components/ui/input';
@@ -371,6 +372,18 @@ const Items = ({ scope }: { scope: Scope }) => {
             <h4 className="font-semibold">
               <ItemName item={report.item} />
             </h4>
+            {report.canBecomeAdmin && scope.workspaceId && (
+              <BecomeSpaceAdmin
+                accountId={scope.accountId}
+                workspaceId={scope.workspaceId}
+                space={report.item}
+                onDone={() => {
+                  // The name may be shown from now on, here and in the list.
+                  void detail.refetch();
+                  void query.refetch();
+                }}
+              />
+            )}
             <DataTable
               columns={['Person', 'Role', 'Access', 'Why']}
               empty="No one can open this."
@@ -525,6 +538,13 @@ const HistoryTable = ({
           )}
           {entry.target && entry.target.type !== 'workspace' && (
             <ItemName item={entry.target} />
+          )}
+          {entry.reason && (
+            <p className="whitespace-pre-wrap break-words text-xs text-muted-foreground">
+              {entry.reason.text === null
+                ? 'Reason given'
+                : `Reason: ${entry.reason.text}`}
+            </p>
           )}
         </>,
         `${stateText(entry.before)} → ${stateText(entry.after)}`,

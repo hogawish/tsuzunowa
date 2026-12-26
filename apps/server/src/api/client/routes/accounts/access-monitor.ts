@@ -4,6 +4,7 @@ import { z } from 'zod/v4';
 
 import {
   type AccessItem,
+  type AccessItemReport,
   type AccessPersonReport,
   type AccessReason,
   accessChangeKinds,
@@ -126,7 +127,9 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
     if (!reader) {
       reader = (async () => {
         if (inWorkspace)
-          return createAccessReader(workspaceId, request.workspace.user.id);
+          return createAccessReader(workspaceId, request.workspace.user.id, {
+            readsReasonsAs: request.workspace.user.role,
+          });
         const member = await database
           .selectFrom('users')
           .select('id')
@@ -220,9 +223,19 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
       const scope = scopeOf(request);
       if (!scope) return missing(reply);
       const reader = await readerFor(request)(scope);
-      return (
-        (await reader.readItemPeople(request.params.nodeId)) ?? missing(reply)
-      );
+      const report = await reader.readItemPeople(request.params.nodeId);
+      if (!report) return missing(reply);
+      return {
+        ...report,
+        canBecomeAdmin:
+          !!inWorkspace &&
+          request.workspace.user.role === 'owner' &&
+          report.item.type === 'space' &&
+          !report.people.some(
+            ({ person, role }) =>
+              person.userId === request.workspace.user.id && role === 'admin'
+          ),
+      } satisfies AccessItemReport;
     }
   );
 
@@ -276,6 +289,8 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
         itemLabel(entry.target),
         entry.before && JSON.stringify(entry.before),
         entry.after && JSON.stringify(entry.after),
+        // Files get passed on. The reason itself stays in the app.
+        entry.reason && 'Given',
       ]);
       if (page.nextBefore)
         rows.push([`Only the latest ${exportLimit} changes are included.`]);
@@ -303,6 +318,7 @@ export const accessMonitorRoutes: FastifyPluginCallbackZod<{
             'Item name',
             'Before',
             'After',
+            'Reason',
           ],
           rows
         )

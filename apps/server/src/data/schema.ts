@@ -450,6 +450,8 @@ interface AccessHistoryTable {
   target_id: ColumnType<string | null, string | null, never>;
   before: ColumnType<AccessState | null, string | null, never>;
   after: ColumnType<AccessState | null, string | null, never>;
+  /** Only the space's administrators and workspace owners may read it. */
+  reason: ColumnType<string | null, never, never>;
 }
 
 interface UsageScope {
