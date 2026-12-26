@@ -9,8 +9,6 @@ import {
   storage,
 } from '@colanode/server/lib/storage';
 
-const logger = createLogger('server:storage');
-
 /** The columns of an upload that say where its bytes are. */
 export const storedFileColumns = [
   'path',
@@ -82,6 +80,7 @@ export const countUnreadableFiles = async () => {
 };
 
 export const warnAboutUnreadableFiles = async () => {
+  const logger = createLogger('server:storage');
   for (const unreadable of await countUnreadableFiles())
     logger.warn(
       unreadable,
