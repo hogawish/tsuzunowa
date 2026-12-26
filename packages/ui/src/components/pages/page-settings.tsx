@@ -20,6 +20,7 @@ import { NodeRole, hasNodeRole } from '@colanode/core';
 import { NodeCollaboratorAudit } from '@colanode/ui/components/collaborators/node-collaborator-audit';
 import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
 import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
+import { NodeMoveLabel } from '@colanode/ui/components/nodes/node-move-label';
 import { NotionImportDialog } from '@colanode/ui/components/pages/notion-import-dialog';
 import { NotionPageDialog } from '@colanode/ui/components/pages/notion-page-dialog';
 import { PageExportMenuItem } from '@colanode/ui/components/pages/page-export';
@@ -107,8 +108,12 @@ export const PageSettings = ({ page, role }: PageSettingsProps) => {
               </DropdownMenuItem>
             )}
             {canEdit && !page.publicationId && (
-              <DropdownMenuItem onSelect={() => setShowMove(true)}>
-                <FolderInput className="size-4" /> Move to…
+              <DropdownMenuItem
+                disabled={!hasNodeRole(role, 'admin')}
+                onSelect={() => setShowMove(true)}
+              >
+                <FolderInput className="size-4" />
+                <NodeMoveLabel canMove={hasNodeRole(role, 'admin')} />
               </DropdownMenuItem>
             )}
             {canShare && (

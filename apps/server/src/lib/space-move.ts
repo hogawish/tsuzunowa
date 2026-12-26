@@ -1,10 +1,11 @@
 import { sql } from 'kysely';
 
 import {
-  extractNodeRole,
   getIdType,
   getNodeModel,
+  getSpaceChildIndex,
   IdType,
+  type Node,
   type SpaceMoveInput,
   type SpaceMovePreview,
   type SpaceMoveResult,
@@ -23,9 +24,11 @@ import {
 } from '@colanode/server/lib/notion-repair-context';
 import {
   hasConsistentPath,
+  managesSpace,
   readSubtree,
   rebuildPaths,
 } from '@colanode/server/lib/notion-repair-parent';
+import { getPageAncestors } from '@colanode/server/lib/page-shares';
 import { readMoveAudience } from '@colanode/server/lib/space-move-audience';
 import type { AccountContext } from '@colanode/server/types/api';
 import type { Event } from '@colanode/server/types/events';
@@ -35,7 +38,7 @@ const APPLY_ATTEMPTS = 3;
 const anyOf = (ids: string[]) => sql<string>`any(${ids}::varchar[])`;
 
 /**
- * Stops every write in both Spaces until the move is done. They are always
+ * Stops every write in the Spaces of a move until it is done. They are always
  * taken in the same order, so two moves in opposite directions cannot hold
  * one each. Changing the rows makes transactions that began earlier fail
  * instead of building on the old hierarchy.
@@ -82,8 +85,7 @@ const planMove = async (ctx: RepairContext, candidate: SpaceMoveInput) => {
   if (
     fromSpace.type !== 'space' ||
     toSpace.type !== 'space' ||
-    extractNodeRole(fromSpace, user.id, user.groupRoles) !== 'admin' ||
-    extractNodeRole(toSpace, user.id, user.groupRoles) !== 'admin' ||
+    ![source, target].every(({ nodes }) => managesSpace(user, nodes)) ||
     !model.canUpdateAttributes({
       user,
       tree: source.nodes,
@@ -93,12 +95,22 @@ const planMove = async (ctx: RepairContext, candidate: SpaceMoveInput) => {
     !model.canCreate({ user, tree: target.nodes, attributes: next })
   )
     throw repairUnavailable();
-  if (fromSpace.id === toSpace.id) return blocked('same-space');
-  if (!['space', 'page', 'folder'].includes(target.node.type))
+  const isSameSpace = fromSpace.id === toSpace.id;
+  if (
+    !['space', 'page', 'folder'].includes(target.node.type) &&
+    // The body of a row can show an item only from its own Space.
+    !(isSameSpace && target.node.type === 'record')
+  )
     return blocked('unsupported-parent');
   if (source.row.parent_id !== candidate.originalParentId)
     return blocked('parent-changed');
-  if (locked && !(locked[0] !== locked[1] && locked.length === 2))
+  if (source.row.parent_id === target.row.id) return blocked('same-parent');
+  if (target.tree.some((row) => row.id === source.row.id))
+    return blocked('cycle');
+  if (
+    locked &&
+    [fromSpace.id, toSpace.id].some((rootId) => !locked.includes(rootId))
+  )
     throw repairConflict('The hierarchy changed. Review the move again.');
 
   const ids = await readSubtree(ctx, source.row.id);
@@ -138,6 +150,29 @@ const planMove = async (ctx: RepairContext, candidate: SpaceMoveInput) => {
     .orderBy('page_id')
     .orderBy('email')
     .execute();
+  // Whoever accepts one of these will see the item as well, so it counts
+  // although it names nobody the audience could show.
+  const left = new Set(getPageAncestors(source.nodes));
+  const { invitedAbove } = await trx
+    .selectFrom('page_invitations')
+    .select((eb) => eb.fn.count('email').distinct().as('invitedAbove'))
+    .where(
+      'page_id',
+      '=',
+      anyOf(getPageAncestors(target.nodes).filter((id) => !left.has(id)))
+    )
+    .executeTakeFirstOrThrow();
+  const index =
+    candidate.after === undefined
+      ? undefined
+      : await readIndex(
+          ctx,
+          toSpace,
+          target.row.id,
+          source.row.id,
+          candidate.after
+        );
+  if (index === null) return blocked('position-changed');
   const audience = await readMoveAudience(trx, {
     workspaceId: user.workspaceId,
     node: source.node,
@@ -153,7 +188,7 @@ const planMove = async (ctx: RepairContext, candidate: SpaceMoveInput) => {
     status: 'ready' as const,
     // What the person was shown. An edit made meanwhile changes none of it.
     approval: repairHash([
-      'space-move-v1',
+      'space-move-v2',
       user.workspaceId,
       user.id,
       candidate,
@@ -162,11 +197,16 @@ const planMove = async (ctx: RepairContext, candidate: SpaceMoveInput) => {
       people,
       groups,
       invitations,
+      Number(invitedAbove),
       audience,
     ]),
     itemCount: ids.length,
     fromSpace: fromSpace.name,
     toSpace: toSpace.name,
+    from: names(source.nodes.slice(0, -1)),
+    to: names(target.nodes),
+    isSameSpace,
+    invitedAbove: Number(invitedAbove),
     shares: {
       people: new Set(people.map((row) => row.viewer_id)).size,
       groups: new Set(groups.map((row) => row.group_id)).size,
@@ -179,9 +219,36 @@ const planMove = async (ctx: RepairContext, candidate: SpaceMoveInput) => {
       attributes: { ...attributes, parentId: target.row.id },
       fromId: fromSpace.id,
       toId: toSpace.id,
+      space: target.tree[0]!,
+      index,
     },
   };
 };
+
+/** Where a child goes in the order that its Space keeps. */
+const readIndex = async (
+  { trx, user }: RepairContext,
+  space: Extract<Node, { type: 'space' }>,
+  parentId: string,
+  childId: string,
+  after: string | null
+) => {
+  const siblings = await trx
+    .selectFrom('nodes')
+    .select('id')
+    .where('workspace_id', '=', user.workspaceId)
+    .where('parent_id', '=', parentId)
+    .execute();
+  return getSpaceChildIndex(
+    space.children ?? {},
+    [...siblings.map(({ id }) => id), childId],
+    childId,
+    after
+  );
+};
+
+const names = (nodes: Node[]) =>
+  nodes.map((node) => ('name' in node && node.name) || 'Untitled');
 
 type Move = Extract<
   Awaited<ReturnType<typeof planMove>>,
@@ -204,7 +271,34 @@ const removeShares = async ({ trx, user }: RepairContext, ids: string[]) => {
     .execute();
 };
 
-const writeMove = async (
+/** Below the item nothing but the paths changes inside a Space. */
+const writeMoveInSpace = async (
+  ctx: RepairContext,
+  { ids, node, attributes }: Move
+): Promise<Event[]> => {
+  const event = await persistRepairAttributes(ctx, node, attributes);
+  await rebuildPaths(ctx, ids);
+  return [event];
+};
+
+const writeOrder = async (
+  ctx: RepairContext,
+  { node, space, index }: Move
+): Promise<Event[]> => {
+  if (!index || space.attributes.type !== 'space') return [];
+  const { children } = space.attributes;
+  return [
+    await persistRepairAttributes(ctx, space, {
+      ...space.attributes,
+      children: {
+        ...children,
+        [node.id]: { ...children?.[node.id], id: node.id, index },
+      },
+    }),
+  ];
+};
+
+const writeMoveToSpace = async (
   ctx: RepairContext,
   { ids, node, attributes, fromId, toId }: Move
 ): Promise<Event[]> => {
@@ -362,8 +456,12 @@ export const applySpaceMove = async (
               'Something changed since you reviewed this move. Review it again.'
             );
           if (shares === 'remove') await removeShares(ctx, plan.move.ids);
+          const write = plan.isSameSpace ? writeMoveInSpace : writeMoveToSpace;
           return {
-            events: await writeMove(ctx, plan.move),
+            events: [
+              ...(await write(ctx, plan.move)),
+              ...(await writeOrder(ctx, plan.move)),
+            ],
             itemCount: plan.itemCount,
           };
         });

@@ -35,6 +35,10 @@ const ready: Extract<SpaceMovePreview, { status: 'ready' }> = {
   itemCount: 3,
   fromSpace: 'Old',
   toSpace: 'New',
+  from: ['Old'],
+  to: ['New'],
+  isSameSpace: false,
+  invitedAbove: 0,
   shares: { people: 1, groups: 0, invitations: 0 },
   audience: {
     keep: {
@@ -63,7 +67,7 @@ const open = (
     output:
       input.action === 'list'
         ? { action: 'list', list: { items: [], nextCursor: null } }
-        : input.action === 'preview-space'
+        : input.action === 'preview'
           ? { action: input.action, result: preview }
           : {
               action: input.action,
@@ -138,7 +142,7 @@ it('shows who gains and loses access, and asks about shares before moving', asyn
   await waitFor(() => expect(onClose).toHaveBeenCalled());
   expect(execute).toHaveBeenLastCalledWith({
     type: 'node.move',
-    action: 'apply-space',
+    action: 'apply',
     userId: 'me',
     candidate: { nodeId: 'page', originalParentId: 'old', parentId: 'new' },
     shares: 'remove',
@@ -153,6 +157,6 @@ it('says why a move is not possible', async () => {
   );
   await review();
   expect(await screen.findByRole('alert')).toHaveTextContent(
-    'The current parent changed.'
+    'This item has been moved in the meantime.'
   );
 });

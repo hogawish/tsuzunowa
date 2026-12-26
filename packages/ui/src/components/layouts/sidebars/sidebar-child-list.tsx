@@ -2,6 +2,7 @@ import { ChevronsLeft, ChevronsRight } from 'lucide-react';
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
 import type { LocalNode } from '@colanode/client/types';
+import { useDragHold } from '@colanode/ui/components/layouts/sidebars/sidebar-drag';
 import {
   isSidebarNode,
   SidebarItem,
@@ -72,9 +73,11 @@ export const SidebarChildList = ({
 
   const start = page * PAGE_SIZE;
   const end = Math.min(start + PAGE_SIZE, items.length);
+  const turnBack = useDragHold(() => setPage(page - 1), page > 0);
+  const turnOn = useDragHold(() => setPage(page + 1), page < lastPage);
 
   return (
-    <ul className="ml-3 flex min-w-0 flex-col gap-0.5 py-0.5">
+    <ul className="ml-3 flex min-w-0 flex-col py-px">
       {items.slice(start, end).map((node) => (
         <SidebarRow key={node.id} current={node.id === currentId}>
           <SidebarItem node={node} siblings={siblings} />
@@ -96,6 +99,7 @@ export const SidebarChildList = ({
             className={buttonClass}
             disabled={page === 0}
             onClick={() => setPage(page - 1)}
+            {...turnBack}
           >
             Previous items
           </button>
@@ -107,6 +111,7 @@ export const SidebarChildList = ({
             className={buttonClass}
             disabled={page === lastPage}
             onClick={() => setPage(page + 1)}
+            {...turnOn}
           >
             Next items
           </button>

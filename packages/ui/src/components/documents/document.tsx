@@ -9,7 +9,6 @@ import {
   SyncIndicator,
   SyncIndicatorState,
 } from '@colanode/ui/components/ui/sync-indicator';
-import { useServerConnection } from '@colanode/ui/hooks/use-server-connection';
 import {
   usePublishPageSync,
   type ActivePageSync,
@@ -18,6 +17,8 @@ import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useDocumentSync } from '@colanode/ui/hooks/use-document-sync';
 import { useLiveQuery } from '@colanode/ui/hooks/use-live-query';
+import { useServerConnection } from '@colanode/ui/hooks/use-server-connection';
+import { useBodyNotSaved } from '@colanode/ui/lib/body-saves';
 
 interface DocumentProps {
   node: LocalNode;
@@ -116,6 +117,7 @@ const OpenDocument = ({
     editFailed,
     readBlocked,
   } = useDocumentSync(userId, node.id);
+  const notSaved = useBodyNotSaved(userId, node.id);
   const outboxQuery = useLiveQuery(
     { type: 'document.outbox.get', documentId: node.id, userId },
     { enabled: isWeb, gcTime: 0 }
@@ -232,6 +234,12 @@ const OpenDocument = ({
       kind: 'failed',
       message: 'This page is unavailable or you no longer have access.',
     };
+  } else if (notSaved) {
+    // Before what waits to be sent: this did not even get that far.
+    status = {
+      kind: 'failed',
+      message: 'Your latest changes are not saved.',
+    };
   } else if (check && body === 'unavailable' && online) {
     status = {
       kind: 'failed',
@@ -290,13 +298,14 @@ const OpenDocument = ({
 
   const kind = status?.kind;
   const message = status?.message;
-  const edits: ActivePageSync['edits'] = editFailed
-    ? 'failed'
-    : pending
-      ? 'pending'
-      : outboxQuery.data === false && !outboxQuery.isError
-        ? 'clear'
-        : 'unknown';
+  const edits: ActivePageSync['edits'] =
+    editFailed || notSaved
+      ? 'failed'
+      : pending
+        ? 'pending'
+        : outboxQuery.data === false && !outboxQuery.isError
+          ? 'clear'
+          : 'unknown';
   const checkedAt = check?.checkedAt;
   const retry = check?.retry;
   const isPage = node.type === 'page';

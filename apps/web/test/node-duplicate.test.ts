@@ -443,6 +443,8 @@ it('keeps the two bodies apart when either is edited', async () => {
   const page = await addPage(env);
   const line = block(page, 'a0', { content: text('Original') });
   env.saveBody(page, content(line));
+  // An edit of the original needs the original on this device.
+  await env.holdBody(page, '3');
   const { nodeId } = await env.duplicate(page);
   const before = await env.body(nodeId);
 
@@ -453,6 +455,9 @@ it('keeps the two bodies apart when either is edited', async () => {
     content({ ...line, content: text('Changed later') })
   )!;
   await env.documents.updateDocument(page, edit);
+  expect((await env.body(page))!.blocks[line.id]!.content![0]!.text).toBe(
+    'Changed later'
+  );
   expect(await env.body(nodeId)).toEqual(before);
 
   // Edit the copy.

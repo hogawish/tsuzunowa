@@ -24,7 +24,7 @@ import {
   DocumentUpdate,
 } from '@colanode/client/types';
 import { RichTextContent, richTextContentSchema } from '@colanode/core';
-import { encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
+import { mergeUpdates, YDoc } from '@colanode/crdt';
 import { DocumentBlockMenu } from '@colanode/ui/components/documents/document-block-menu';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -120,6 +120,14 @@ import {
   BLOCKS_REMOVED,
   PASTE_FOLLOWS,
 } from '@colanode/ui/lib/block-selection';
+import {
+  dropUnsavedUpdates,
+  getUnsavedUpdates,
+  registerOpenBody,
+  reportInvalidBody,
+  reportUnchangedBody,
+  saveBody,
+} from '@colanode/ui/lib/body-saves';
 
 interface DocumentEditorProps {
   node: LocalNode;
@@ -152,7 +160,7 @@ interface UndoRedoParams {
   userId: string;
 }
 
-const performUndoRedo = async (
+const performUndoRedo = (
   step: 'undo' | 'redo',
   { editor, ydoc, nodeId, userId }: UndoRedoParams
 ) => {
@@ -179,16 +187,7 @@ const performUndoRedo = async (
   editor.commands.setContent(editorContent, { emitUpdate: false });
   if (selection) restoreRelativeSelection(editor, selection);
 
-  const result = await window.colanode.executeMutation({
-    type: 'document.update',
-    userId,
-    documentId: nodeId,
-    update: encodeState(update),
-  });
-
-  if (!result.success) {
-    toast.error(result.error.message);
-  }
+  saveBody(userId, nodeId, update);
 };
 
 export const DocumentEditor = ({
@@ -206,84 +205,79 @@ export const DocumentEditor = ({
     useState<Editor | null>(null);
 
   const hasPendingChanges = useRef(false);
-  const unconfirmedLocalSave = useRef(false);
-  const localWrites = useRef(0);
   // Edits that were taken out of the body again. The document here still has
   // them, and what is typed on top of them would be lost with them.
   const undoneUpdates = useRef(new Set<string>());
   const [undoneCount, setUndoneCount] = useState(0);
   const editingAllowed = useRef(canEdit);
   editingAllowed.current = canEdit;
-  const ydocRef = useRef<YDoc>(buildYDoc(state, updates));
+  const stored = useRef({ state, updates });
+  stored.current = { state, updates };
+  const [initialYDoc] = useState(() => {
+    const ydoc = buildYDoc(state, updates);
+    // Left behind by an editor that was closed before they could be saved.
+    for (const update of getUnsavedUpdates(workspace.userId, node.id))
+      ydoc.applyUpdate(update);
+    return ydoc;
+  });
+  const ydocRef = useRef<YDoc>(initialYDoc);
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
 
   const debouncedSave = useMemo(
     () =>
       debounce(
-        async (content: JSONContent) => {
+        (content: JSONContent) => {
           if (
             !editingAllowed.current ||
             undoneUpdates.current.size > 0 ||
             (isWeb && editorRef.current?.view.composing)
           )
             return;
-          const beforeContent = ydocRef.current.getObject<RichTextContent>();
-          const beforeBlocks = beforeContent?.blocks;
-          const indexMap = new Map<string, string>();
-          if (beforeBlocks) {
-            for (const [key, value] of Object.entries(beforeBlocks)) {
-              indexMap.set(key, value.index);
-            }
-          }
-
-          const afterBlocks = mapContentsToBlocks(
-            node.id,
-            content.content ?? [],
-            indexMap
-          );
-
-          const afterContent: RichTextContent = {
-            type: 'rich_text',
-            blocks: afterBlocks,
-          };
-
-          const changes = [
-            // The body that holds the blocks is made with the first edit. It is
-            // not part of that edit: undone with it, the document would not be
-            // valid, and what others wrote in the body would go too.
-            beforeBlocks
-              ? null
-              : ydocRef.current.update(
-                  richTextContentSchema,
-                  { type: 'rich_text', blocks: {} },
-                  { undoable: false }
-                ),
-            ydocRef.current.update(richTextContentSchema, afterContent),
-          ].filter((change) => change !== null);
-
-          hasPendingChanges.current = false;
-
-          if (changes.length === 0) {
-            return;
-          }
-
-          localWrites.current++;
           try {
-            const result = await window.colanode.executeMutation({
-              type: 'document.update',
-              userId: workspace.userId,
-              documentId: node.id,
-              update: encodeState(mergeUpdates(changes)),
-            });
-            if (!result.success) toast.error(result.error.message);
+            const beforeContent = ydocRef.current.getObject<RichTextContent>();
+            const beforeBlocks = beforeContent?.blocks;
+            const indexMap = new Map<string, string>();
+            if (beforeBlocks) {
+              for (const [key, value] of Object.entries(beforeBlocks)) {
+                indexMap.set(key, value.index);
+              }
+            }
+
+            const afterBlocks = mapContentsToBlocks(
+              node.id,
+              content.content ?? [],
+              indexMap
+            );
+
+            const afterContent: RichTextContent = {
+              type: 'rich_text',
+              blocks: afterBlocks,
+            };
+            // Found out later, the change that makes the body would be lost.
+            if (!beforeBlocks) richTextContentSchema.parse(afterContent);
+
+            const changes = [
+              // The body that holds the blocks is made with the first edit. It is
+              // not part of that edit: undone with it, the document would not be
+              // valid, and what others wrote in the body would go too.
+              beforeBlocks
+                ? null
+                : ydocRef.current.update(
+                    richTextContentSchema,
+                    { type: 'rich_text', blocks: {} },
+                    { undoable: false }
+                  ),
+              ydocRef.current.update(richTextContentSchema, afterContent),
+            ].filter((change) => change !== null);
+
+            hasPendingChanges.current = false;
+
+            if (changes.length > 0)
+              saveBody(workspace.userId, node.id, mergeUpdates(changes));
+            else reportUnchangedBody(workspace.userId, node.id);
           } catch {
-            unconfirmedLocalSave.current = true;
-            toast.error('Could not confirm that the last edit was saved.', {
-              description:
-                'Keep this tab open and copy any unsaved text before leaving.',
-            });
-          } finally {
-            localWrites.current--;
+            // The edit stays on screen, and is part of the next one.
+            reportInvalidBody(workspace.userId, node.id);
           }
         },
         500,
@@ -304,7 +298,7 @@ export const DocumentEditor = ({
       // They cannot be saved yet. Going back would drop them.
       if (hasPendingChanges.current) return;
     }
-    void performUndoRedo(step, {
+    performUndoRedo(step, {
       editor,
       ydoc: ydocRef.current,
       nodeId: node.id,
@@ -534,11 +528,8 @@ export const DocumentEditor = ({
 
   useEffect(() => {
     const warnIfNotSavedLocally = (event: BeforeUnloadEvent) => {
-      if (
-        hasPendingChanges.current ||
-        localWrites.current > 0 ||
-        unconfirmedLocalSave.current
-      ) {
+      // What was handed over to be saved is looked after there.
+      if (hasPendingChanges.current) {
         event.preventDefault();
         event.returnValue = true;
       }
@@ -556,6 +547,24 @@ export const DocumentEditor = ({
       debouncedSave.cancel();
     };
   }, [debouncedSave, isWeb]);
+
+  useEffect(() => {
+    if (!editor) return;
+    return registerOpenBody(workspace.userId, node.id, {
+      isWeb,
+      readText: () => editor.getText(),
+      saveScreen: () => {
+        dropUnsavedUpdates(workspace.userId, node.id);
+        ydocRef.current = buildYDoc(
+          stored.current.state,
+          stored.current.updates
+        );
+        hasPendingChanges.current = true;
+        debouncedSave(editor.getJSON());
+        debouncedSave.flush();
+      },
+    });
+  }, [editor, isWeb, debouncedSave, workspace.userId, node.id]);
 
   useEffect(() => {
     if (editor) window.colanode?.markRenderStage?.('editor-commit');
@@ -587,6 +596,9 @@ export const DocumentEditor = ({
       if (updates.some(({ id }) => undoneUpdates.current.has(id))) return;
       undoneUpdates.current.clear();
       ydocRef.current = buildYDoc(state, updates);
+      // They build on what was taken out, so they cannot be saved as they are.
+      if (dropUnsavedUpdates(workspace.userId, node.id))
+        hasPendingChanges.current = true;
       if (hasPendingChanges.current && editingAllowed.current) {
         // Someone is typing. What is on screen is saved as one new edit.
         debouncedSave(editor.getJSON());
@@ -629,7 +641,16 @@ export const DocumentEditor = ({
     if (relativeSelection != null) {
       restoreRelativeSelection(editor, relativeSelection);
     }
-  }, [state, updates, editor, isWeb, undoneCount, debouncedSave, node.id]);
+  }, [
+    state,
+    updates,
+    editor,
+    isWeb,
+    undoneCount,
+    debouncedSave,
+    node.id,
+    workspace.userId,
+  ]);
 
   // Keep editorRef updated so handleKeyDown can access the current editor
   editorRef.current = editor;

@@ -700,10 +700,16 @@ describe('undoing the paste of a database cut from another page', () => {
       await new Promise((resolve) => setTimeout(resolve, 800));
       const result =
         outcome === 'refused'
-          ? { status: 'blocked', details: {} }
+          ? { status: 'blocked', reason: 'cycle' }
           : input.action === 'preview'
-            ? { status: 'ready', approval: 'yes', details: {} }
-            : { status: 'applied', details: {} };
+            ? {
+                status: 'ready',
+                approval: 'yes',
+                isSameSpace: true,
+                invitedAbove: 0,
+                audience: { keep: { gains: [], loses: [], changes: [] } },
+              }
+            : { status: 'applied', itemCount: 1 };
       return { success: true, output: { action: input.action, result } };
     });
     const { editor, caret, press } = await open([text('a'), text('z')]);
