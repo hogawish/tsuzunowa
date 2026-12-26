@@ -234,6 +234,9 @@ fn open_window(app: &tauri::App) -> tauri::Result<()> {
 const BROWSER_ARGS: &str = concat!(
     // What Tauri passes when nothing else is given.
     "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+    // On a PC with a work account it signs in to Microsoft, past the resolver
+    // rules below. Either of the two is enough for that.
+    ",msOneAuthWAM,msForceOneAuthWAM",
     " --disable-background-networking",
     " --disable-component-update",
     " --disable-domain-reliability",

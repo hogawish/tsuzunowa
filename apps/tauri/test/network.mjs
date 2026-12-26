@@ -1,5 +1,8 @@
 // Leaves the app open and records every request of the web view, its own ones
 // included: `node test/network.mjs [seconds]`. Nothing may leave this device.
+// Its sign-in does not appear in that record, so the connections of its
+// processes are looked at as well. It only happens on a PC with a work account,
+// and there for some of the new data folders: run this a few times.
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -29,7 +32,29 @@ const isolated =
   started.includes('--host-resolver-rules') &&
   started.includes('--disable-background-networking');
 console.log('started with the arguments of the app:', isolated);
-await sleep(seconds * 1000);
+const look = `
+  $all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId
+  $tree = @(${app.child.pid})
+  foreach ($level in 1..3) {
+    $tree += @($all | Where-Object { $tree -contains $_.ParentProcessId } | ForEach-Object { [int]$_.ProcessId })
+  }
+  Get-NetTCPConnection | Where-Object {
+    $tree -contains $_.OwningProcess -and $_.RemoteAddress -notin '0.0.0.0', '::', '127.0.0.1', '::1'
+  } | ForEach-Object { "$($_.RemoteAddress):$($_.RemotePort)" }`;
+const connected = new Set();
+const end = Date.now() + seconds * 1000;
+while (Date.now() < end) {
+  const found = execFileSync(
+    'powershell.exe',
+    ['-NoProfile', '-Command', look],
+    {
+      encoding: 'utf8',
+    }
+  );
+  for (const address of found.split(/\s+/).filter(Boolean))
+    connected.add(address);
+  await sleep(Math.max(0, Math.min(3000, end - Date.now())));
+}
 await app.close();
 await sleep(2000);
 
@@ -43,5 +68,6 @@ rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
 const own = requests.delete('tauri.localhost');
 const outside = [...requests].filter((host) => !host.endsWith('.localhost'));
 console.log(`${seconds} seconds, asked outside for:`, outside);
+console.log('connected to:', [...connected]);
 // Without the requests of the page itself, the record was not made.
-process.exit(isolated && own && !outside.length ? 0 : 1);
+process.exit(isolated && own && !outside.length && !connected.size ? 0 : 1);
