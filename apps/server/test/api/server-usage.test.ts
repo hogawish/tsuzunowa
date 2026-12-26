@@ -23,6 +23,7 @@ await vi.hoisted(async () => {
 import { usageOverviewSchema, usageSeriesSchema } from '@colanode/core';
 import { database, migrate } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
+import { updateNode } from '@colanode/server/lib/nodes';
 import { saveCapacity, saveTraffic } from '@colanode/server/lib/usage/history';
 
 import { buildTestApp } from '../helpers/app';
@@ -159,6 +160,103 @@ it('tells off, waiting and recorded apart', async () => {
     'azure',
     'aws-r2',
   ]);
+});
+
+it('names a Space only to an operator who may open it', async () => {
+  const { account, headers } = await signInOperator();
+  const owner = await signIn();
+  const workspace = await createWorkspace({ createdBy: owner.account.id });
+  const user = await createUser({
+    workspaceId: workspace.id,
+    account: owner.account,
+    role: 'owner',
+  });
+  const place = { workspaceId: workspace.id, userId: user.id };
+  const secret = await createSpaceNode({ ...place, name: 'Secret plans' });
+  await database
+    .transaction()
+    .execute((trx) =>
+      saveCapacity(
+        trx,
+        [
+          sample('', '', 9),
+          sample(workspace.id, '', 9),
+          sample(workspace.id, secret, 5),
+          sample(workspace.id, 'gone', 2),
+        ],
+        new Date()
+      )
+    );
+  const read = async (spaceId?: string) => {
+    const response = await app.inject({
+      url:
+        base +
+        'series?range=24h&workspaceId=' +
+        workspace.id +
+        (spaceId ? '&spaceId=' + spaceId : ''),
+      headers,
+    });
+    expect(response.statusCode, response.body).toBe(200);
+    const series = usageSeriesSchema.parse(response.json());
+    expect(series.workspace?.name).toBeTruthy();
+    return { series, body: response.body };
+  };
+  const hidden = { id: secret, name: null, hidden: true };
+  const deleted = { id: 'gone', name: null, deleted: true };
+  const expectHidden = async () => {
+    const list = await read();
+    expect(list.body).not.toContain('Secret');
+    expect(list.series.children).toHaveLength(2);
+    expect(list.series.children).toContainEqual({
+      ...hidden,
+      capacity: expect.objectContaining({ fileBytes: 5 }),
+      rxBytes: 0,
+      txBytes: 0,
+    });
+    expect(list.series.children).toContainEqual(
+      expect.objectContaining(deleted)
+    );
+    const single = await read(secret);
+    expect(single.body).not.toContain('Secret');
+    expect(single.series.space).toEqual(hidden);
+    expect(single.series.capacity).toHaveLength(1);
+  };
+
+  // Neither running the server nor being in the Workspace opens the Space.
+  await expectHidden();
+  const member = await createUser({
+    workspaceId: workspace.id,
+    account,
+    role: 'owner',
+  });
+  await expectHidden();
+
+  await updateNode({
+    nodeId: secret,
+    userId: user.id,
+    workspaceId: workspace.id,
+    updater: (attributes) => {
+      if (attributes.type !== 'space') throw new Error('Not a Space');
+      attributes.collaborators[member.id] = 'viewer';
+      return attributes;
+    },
+  });
+  const named = { id: secret, name: 'Secret plans' };
+  expect((await read()).series.children).toContainEqual(
+    expect.objectContaining(named)
+  );
+  expect((await read(secret)).series.space).toEqual(named);
+
+  // Once it is deleted, it is no longer hidden, for anyone.
+  await database.deleteFrom('nodes').where('id', '=', secret).execute();
+  expect((await read()).series.children).toContainEqual(
+    expect.objectContaining({ id: secret, name: null, deleted: true })
+  );
+  expect((await read(secret)).series.space).toEqual({
+    id: secret,
+    name: null,
+    deleted: true,
+  });
 });
 
 it('warns about a configured limit and dates it from recorded growth', async () => {

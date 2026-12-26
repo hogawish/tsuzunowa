@@ -51,7 +51,7 @@ export const serverUsageRoutes: FastifyPluginCallbackZod = (
     },
     async (request, reply) =>
       (await isOperator(request.account.id))
-        ? readUsageSeries(database, request.query)
+        ? readUsageSeries(database, request.query, request.account.id)
         : deny(reply)
   );
   done();

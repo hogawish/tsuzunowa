@@ -1,5 +1,11 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  within,
+} from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
 import {
@@ -75,14 +81,21 @@ const series: UsageSeries = {
   traffic: [{ at: '2026-01-01T01:00:00.000Z', rxBytes: 1, txBytes: 2 }],
   children: [
     { id: 'w1', name: 'Example', capacity, rxBytes: 1, txBytes: 2 },
-    { id: 'w2', name: null, capacity: null, rxBytes: 0, txBytes: 1 },
+    {
+      id: 'w2',
+      name: null,
+      deleted: true,
+      capacity: null,
+      rxBytes: 0,
+      txBytes: 1,
+    },
   ],
 };
 
 const executeQuery = vi.fn();
-const show = (overview: UsageOverview) => {
+const show = (overview: UsageOverview, shown = series) => {
   executeQuery.mockImplementation(async (input: { type: string }) =>
-    input.type === 'server.usage' ? overview : series
+    input.type === 'server.usage' ? overview : shown
   );
   window.colanode = { executeQuery } as never;
   render(
@@ -155,6 +168,35 @@ it('draws gaps apart from zero and opens a Workspace', async () => {
     range: '7d',
     workspaceId: 'w1',
   });
+});
+
+it('tells a hidden Space from a deleted one, in the list and the path', async () => {
+  const workspace = { id: 'w1', name: 'Example' };
+  const row = { capacity, rxBytes: 0, txBytes: 0 };
+  show(recorded, {
+    ...series,
+    workspace,
+    children: [
+      { id: 's1', name: 'Open', ...row },
+      { id: 's2', name: null, hidden: true, ...row },
+      { id: 's3', name: null, deleted: true, ...row },
+    ],
+  });
+  for (const name of ['Open', 'Name hidden · s2', 'Deleted Space'])
+    expect(await screen.findByRole('button', { name })).toBeVisible();
+  expect(screen.getByText(/that you cannot open is hidden/)).toBeVisible();
+  cleanup();
+
+  for (const [space, name] of [
+    [{ id: 's1', name: 'Open' }, 'Open'],
+    [{ id: 's2', name: null, hidden: true }, 'Name hidden · s2'],
+    [{ id: 's3', name: null, deleted: true }, 'Deleted Space'],
+  ] as const) {
+    show(recorded, { ...series, workspace, space, children: [] });
+    const path = await screen.findByRole('navigation', { name: 'Usage level' });
+    expect(await within(path).findByText(name)).toBeVisible();
+    cleanup();
+  }
 });
 
 it('estimates from records, and lets a price and the yen rate be changed', async () => {

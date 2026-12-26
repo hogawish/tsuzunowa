@@ -8,9 +8,14 @@ import {
   type UsageLimit,
   type UsageOverview,
   type UsageRange,
+  type UsageScopeName,
   type UsageSeries,
 } from '@colanode/core';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+import {
+  createOperatorAccessReader,
+  mapWithLimit,
+} from '@colanode/server/lib/access-monitor/access';
 import { config } from '@colanode/server/lib/config';
 
 import { usageEnabled } from './collector';
@@ -176,9 +181,33 @@ export const readUsageOverview = async (
   };
 };
 
+const nameWorkspaces = async (
+  db: Db,
+  ids: string[]
+): Promise<UsageScopeName[]> => {
+  if (!ids.length) return [];
+  const rows = await db
+    .selectFrom('workspaces')
+    .select(['id', 'name'])
+    .where('id', 'in', ids)
+    .execute();
+  const names = new Map(rows.map((row) => [row.id, row.name]));
+  return ids.map((id) => {
+    const name = names.get(id);
+    return name === undefined
+      ? { id, name: null, deleted: true }
+      : { id, name };
+  });
+};
+
+/**
+ * `accountId` is the operator who asks. Sizes and traffic cover every Space,
+ * but a Space that they cannot open keeps its name to itself.
+ */
 export const readUsageSeries = async (
   db: Db,
   input: { range: UsageRange; workspaceId?: string; spaceId?: string },
+  accountId: string,
   now = new Date()
 ): Promise<UsageSeries> => {
   const { minutes, buckets } = ranges[input.range];
@@ -197,14 +226,28 @@ export const readUsageSeries = async (
     : sql`workspace_id <> '' AND space_id = ''`;
   const child = workspaceId ? sql.ref('space_id') : sql.ref('workspace_id');
 
-  const [names, recorded, capacity, traffic, childCapacity, childTraffic] =
-    await Promise.all([
-      sql<{ workspace: string | null; space: string | null }>`
-        SELECT (SELECT name FROM workspaces WHERE id = ${workspaceId}) AS "workspace",
-          (SELECT attributes->>'name' FROM nodes WHERE id = ${spaceId}
-            AND workspace_id = ${workspaceId} AND type = 'space') AS "space"
-      `.execute(db),
-      sql<{ at: Date }>`
+  const reader = workspaceId
+    ? await createOperatorAccessReader(workspaceId, accountId)
+    : null;
+  const nameSpace = async (id: string): Promise<UsageScopeName> => {
+    const item = await reader!.readItem(id, 'space');
+    if (item.deleted || item.type !== 'space')
+      return { id, name: null, deleted: true };
+    return item.hidden
+      ? { id, name: null, hidden: true }
+      : { id, name: item.name };
+  };
+
+  const [
+    [workspace],
+    recorded,
+    capacity,
+    traffic,
+    childCapacity,
+    childTraffic,
+  ] = await Promise.all([
+    nameWorkspaces(db, workspaceId ? [workspaceId] : []),
+    sql<{ at: Date }>`
         SELECT bucket AS "at" FROM usage_capacity
         WHERE ${window} AND workspace_id = '' AND space_id = ''
         UNION
@@ -212,40 +255,46 @@ export const readUsageSeries = async (
         WHERE ${window} AND workspace_id = '' AND space_id = ''
         ORDER BY 1
       `.execute(db),
-      sql<UsageCapacity & { at: Date }>`
+    sql<UsageCapacity & { at: Date }>`
         SELECT bucket AS "at", ${capacityColumns} FROM usage_capacity
         WHERE ${window} AND ${scope} ORDER BY bucket
       `.execute(db),
-      sql<{ at: Date; rxBytes: number; txBytes: number }>`
+    sql<{ at: Date; rxBytes: number; txBytes: number }>`
         SELECT bucket AS "at", rx_bytes::float8 AS "rxBytes",
           tx_bytes::float8 AS "txBytes" FROM usage_traffic
         WHERE ${window} AND ${scope} ORDER BY bucket
       `.execute(db),
-      input.spaceId
-        ? { rows: [] }
-        : sql<UsageCapacity & { id: string }>`
+    input.spaceId
+      ? { rows: [] }
+      : sql<UsageCapacity & { id: string }>`
             SELECT ${child} AS "id", ${capacityColumns} FROM usage_capacity
             WHERE minutes = 60 AND ${below} AND bucket = (
               SELECT max(bucket) FROM usage_capacity
               WHERE minutes = 60 AND workspace_id = '' AND space_id = ''
             )
           `.execute(db),
-      input.spaceId
-        ? { rows: [] }
-        : sql<{ id: string; rxBytes: number; txBytes: number }>`
+    input.spaceId
+      ? { rows: [] }
+      : sql<{ id: string; rxBytes: number; txBytes: number }>`
             SELECT ${child} AS "id", sum(rx_bytes)::float8 AS "rxBytes",
               sum(tx_bytes)::float8 AS "txBytes" FROM usage_traffic
             WHERE ${window} AND ${below} GROUP BY 1
           `.execute(db),
-    ]);
+  ]);
 
   const children = new Map<string, UsageSeries['children'][number]>();
   const entry = (id: string) => {
     const found = children.get(id);
     if (found) return found;
-    const created = { id, name: null, capacity: null, rxBytes: 0, txBytes: 0 };
+    const created: UsageSeries['children'][number] = {
+      id,
+      name: null,
+      capacity: null,
+      rxBytes: 0,
+      txBytes: 0,
+    };
     children.set(id, created);
-    return created as UsageSeries['children'][number];
+    return created;
   };
   for (const { id, ...values } of childCapacity.rows)
     entry(id).capacity = values;
@@ -254,20 +303,10 @@ export const readUsageSeries = async (
   if (children.size) {
     // Names are looked up for display only. The history keeps identifiers.
     const ids = Array.from(children.keys());
-    const rows = workspaceId
-      ? await db
-          .selectFrom('nodes')
-          .select(['id', sql<string | null>`attributes->>'name'`.as('name')])
-          .where('workspace_id', '=', workspaceId)
-          .where('type', '=', 'space')
-          .where('id', 'in', ids)
-          .execute()
-      : await db
-          .selectFrom('workspaces')
-          .select(['id', 'name'])
-          .where('id', 'in', ids)
-          .execute();
-    for (const row of rows) entry(row.id).name = row.name;
+    const found = workspaceId
+      ? await mapWithLimit(ids, nameSpace)
+      : await nameWorkspaces(db, ids);
+    for (const name of found) Object.assign(entry(name.id), name);
   }
 
   const iso = <T extends { at: Date }>(row: T) => ({
@@ -279,10 +318,8 @@ export const readUsageSeries = async (
     minutes,
     from,
     to,
-    workspace: workspaceId
-      ? { id: workspaceId, name: names.rows[0]?.workspace ?? null }
-      : null,
-    space: spaceId ? { id: spaceId, name: names.rows[0]?.space ?? null } : null,
+    workspace: workspace ?? null,
+    space: spaceId ? await nameSpace(spaceId) : null,
     recorded: recorded.rows.map((row) => row.at.toISOString()),
     capacity: capacity.rows.map(iso),
     traffic: traffic.rows.map(iso),

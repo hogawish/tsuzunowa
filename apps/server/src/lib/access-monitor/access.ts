@@ -357,3 +357,20 @@ export const createAccessReader = (
 };
 
 export type AccessReader = ReturnType<typeof createAccessReader>;
+
+/**
+ * Reads a workspace for a server operator. They see the names of what they can
+ * open as a member of that workspace, and of nothing else.
+ */
+export const createOperatorAccessReader = async (
+  workspaceId: string,
+  accountId: string
+): Promise<AccessReader> => {
+  const member = await database
+    .selectFrom('users')
+    .select('id')
+    .where('workspace_id', '=', workspaceId)
+    .where('account_id', '=', accountId)
+    .executeTakeFirst();
+  return createAccessReader(workspaceId, member?.id ?? null);
+};

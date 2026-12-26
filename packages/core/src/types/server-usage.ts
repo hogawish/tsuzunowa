@@ -97,15 +97,22 @@ export const usageOverviewSchema = z.object({
 });
 export type UsageOverview = z.infer<typeof usageOverviewSchema>;
 
+/** A Workspace or Space. A hidden one exists, but the reader cannot open it. */
+const usageScopeNameSchema = z.object({
+  id: z.string(),
+  name: z.string().nullable(),
+  hidden: z.boolean().optional(),
+  deleted: z.boolean().optional(),
+});
+export type UsageScopeName = z.infer<typeof usageScopeNameSchema>;
+
 export const usageSeriesSchema = z.object({
   range: usageRangeSchema,
   minutes: z.number().int().positive(),
   from: z.iso.datetime(),
   to: z.iso.datetime(),
-  workspace: z
-    .object({ id: z.string(), name: z.string().nullable() })
-    .nullable(),
-  space: z.object({ id: z.string(), name: z.string().nullable() }).nullable(),
+  workspace: usageScopeNameSchema.nullable(),
+  space: usageScopeNameSchema.nullable(),
   /** Buckets in which the server recorded anything. Others are gaps. */
   recorded: z.array(z.iso.datetime()),
   capacity: z.array(usageCapacitySchema.extend({ at: z.iso.datetime() })),
@@ -113,9 +120,7 @@ export const usageSeriesSchema = z.object({
     z.object({ at: z.iso.datetime(), rxBytes: bytes, txBytes: bytes })
   ),
   children: z.array(
-    z.object({
-      id: z.string(),
-      name: z.string().nullable(),
+    usageScopeNameSchema.extend({
       capacity: usageCapacitySchema.nullable(),
       rxBytes: bytes,
       txBytes: bytes,

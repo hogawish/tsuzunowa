@@ -6,6 +6,7 @@ import {
   type UsageLimit,
   type UsageOverview,
   type UsageRange,
+  type UsageScopeName,
   type UsageSeries,
 } from '@colanode/core';
 import { CostEstimate } from '@colanode/ui/components/accounts/usage/cost-estimate';
@@ -163,6 +164,17 @@ export const fillBuckets = (series: UsageSeries) => {
   return { attachments, content, transfer };
 };
 
+const scopeLabel = (
+  scope: UsageScopeName,
+  kind: 'Workspace' | 'Space'
+): string =>
+  scope.name ??
+  (scope.hidden
+    ? `Name hidden · ${scope.id}`
+    : scope.deleted
+      ? `Deleted ${kind}`
+      : `Untitled ${kind}`);
+
 type Scope = { workspaceId?: string; spaceId?: string };
 
 const Trends = ({ accountId }: { accountId: string }) => {
@@ -221,14 +233,14 @@ const Trends = ({ accountId }: { accountId: string }) => {
               className={crumb}
               onClick={() => setScope({ workspaceId: series.workspace!.id })}
             >
-              {series.workspace.name ?? 'Deleted Workspace'}
+              {scopeLabel(series.workspace, 'Workspace')}
             </button>
           </>
         )}
         {series?.space && (
           <>
             <span aria-hidden>/</span>
-            <span>{series.space.name ?? 'Deleted Space'}</span>
+            <span>{scopeLabel(series.space, 'Space')}</span>
           </>
         )}
       </nav>
@@ -284,7 +296,7 @@ const Trends = ({ accountId }: { accountId: string }) => {
             </thead>
             <tbody>
               {children.map((row) => {
-                const name = row.name ?? `Deleted ${child}`;
+                const name = scopeLabel(row, child);
                 const cells = [
                   row.capacity?.fileBytes,
                   row.capacity &&
@@ -337,6 +349,8 @@ const Trends = ({ accountId }: { accountId: string }) => {
           </table>
           <p className="mt-2 text-xs text-muted-foreground">
             Sizes are the latest sample. Traffic is the total for the period.
+            {children.some((row) => row.hidden) &&
+              ' The name of a Space that you cannot open is hidden.'}
             {series.workspace &&
               ' Chats and traffic that belongs to no single Space count only toward the Workspace.'}
           </p>
