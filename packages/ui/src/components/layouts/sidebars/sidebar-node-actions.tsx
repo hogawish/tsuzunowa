@@ -14,9 +14,17 @@ import { toast } from 'sonner';
 
 import type { LocalNode } from '@colanode/client/types';
 import { extractNodeRole, hasNodeRole } from '@colanode/core';
+import {
+  endSidebarDrag,
+  SidebarDropMark,
+  startSidebarDrag,
+  useSidebarDrop,
+  useSidebarMove,
+} from '@colanode/ui/components/layouts/sidebars/sidebar-drag';
 import { useSidebarSpace } from '@colanode/ui/components/layouts/sidebars/use-sidebar-space';
 import { NodeDeleteDialog } from '@colanode/ui/components/nodes/node-delete-dialog';
 import { NodeMoveDialog } from '@colanode/ui/components/nodes/node-move-dialog';
+import { NodeMoveLabel } from '@colanode/ui/components/nodes/node-move-label';
 import { PageUpdateDialog } from '@colanode/ui/components/pages/page-update-dialog';
 import {
   ContextMenu,
@@ -28,7 +36,8 @@ import {
 import { useSidebarVisibility } from '@colanode/ui/contexts/sidebar-visibility';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 
-const DRAG_TYPE = 'application/x-colanode-sidebar-node';
+/** The row of an item itself, before those of what is inside it. */
+const ownRow = (element: Element) => element.querySelector('.sidebar-row');
 
 export const SidebarNodeActions = ({
   node,
@@ -42,7 +51,7 @@ export const SidebarNodeActions = ({
   const workspace = useWorkspace();
   const visibility = useSidebarVisibility();
   const name = 'name' in node ? node.name : 'item';
-  const [over, setOver] = useState<'before' | 'after' | null>(null);
+  const { reorder } = useSidebarMove();
   const [rename, setRename] = useState(false);
   const [move, setMove] = useState(false);
   const [remove, setRemove] = useState(false);
@@ -53,108 +62,77 @@ export const SidebarNodeActions = ({
     : null;
   const canReorder = !!role && hasNodeRole(role, 'admin');
   const canEdit = !!role && hasNodeRole(role, 'editor');
+  // Without managing its Space, a page can still be referenced in another.
+  const canDrag =
+    canReorder || node.type === 'page' || node.type === 'database';
   const canDelete = !!role && hasNodeRole(role, 'admin');
   const index = siblings.findIndex((sibling) => sibling.id === node.id);
 
-  const reorder = async (childId: string, after: string | null) => {
-    if (!canReorder || !space || busy || childId === after) return;
+  const place = async (after: string | null) => {
     setBusy(true);
     try {
-      const result = await window.colanode.executeMutation({
-        type: 'space.child.reorder',
-        userId: workspace.userId,
-        spaceId: space.id,
-        parentId: node.parentId ?? undefined,
-        childId,
-        after,
-      });
-      if (!result.success) throw new Error(result.error.message);
+      await reorder(node, after);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : 'Could not reorder this item.'
       );
     } finally {
       setBusy(false);
-      setOver(null);
     }
   };
+
+  const { over, handlers } = useSidebarDrop((event, dragged) => {
+    const row = ownRow(event.currentTarget)?.getBoundingClientRect();
+    // Below its own row are the rows inside it, which look for themselves.
+    if (!row || event.clientY > row.bottom + 3 || dragged.id === node.id)
+      return null;
+    const part = (event.clientY - row.top) / row.height;
+    const holds =
+      node.type === 'page' &&
+      (dragged.type === 'page' || dragged.type === 'database');
+    if (holds && part >= 0.25 && part <= 0.75)
+      return { at: 'inside', parentId: node.id, after: 'last' };
+    if (part < 0.5) {
+      const others = siblings.filter(({ id }) => id !== dragged.id);
+      const position = others.findIndex(({ id }) => id === node.id);
+      return {
+        at: 'before',
+        parentId: node.parentId!,
+        after: others[position - 1]?.id ?? null,
+      };
+    }
+    return holds && event.currentTarget.querySelector('ul')
+      ? { at: 'first', parentId: node.id, after: null }
+      : { at: 'after', parentId: node.parentId!, after: node.id };
+  });
 
   return (
     <>
       <ContextMenu>
         <ContextMenuTrigger asChild>
           <div
-            className="group/sidebar-node relative min-w-0"
-            onDragOver={(event) => {
-              if (!canReorder || !event.dataTransfer.types.includes(DRAG_TYPE))
-                return;
-              event.preventDefault();
-              event.stopPropagation();
-              const rect = event.currentTarget.getBoundingClientRect();
-              setOver(event.clientY < rect.top + 14 ? 'before' : 'after');
-              event.dataTransfer.dropEffect = 'move';
+            className="group/sidebar-node relative min-w-0 py-px"
+            {...handlers}
+            onDragStart={(event) => {
+              // The row is a link, which browsers let people drag. The views
+              // below a database are links too, and are not moved.
+              const row = ownRow(event.currentTarget);
+              if (canDrag && row && (event.target as Element).contains(row))
+                startSidebarDrag(event, node);
             }}
-            onDragLeave={(event) => {
-              if (
-                !event.currentTarget.contains(
-                  event.relatedTarget as Node | null
-                )
-              )
-                setOver(null);
-            }}
-            onDrop={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-              setOver(null);
-              try {
-                const drag = JSON.parse(event.dataTransfer.getData(DRAG_TYPE));
-                if (
-                  drag.workspaceId !== workspace.workspaceId ||
-                  drag.parentId !== node.parentId ||
-                  drag.nodeId === node.id ||
-                  !siblings.some((item) => item.id === drag.nodeId)
-                )
-                  return;
-                const remaining = siblings.filter(
-                  (item) => item.id !== drag.nodeId
-                );
-                const target = remaining.findIndex(
-                  (item) => item.id === node.id
-                );
-                const rect = event.currentTarget.getBoundingClientRect();
-                const after =
-                  event.clientY < rect.top + 14
-                    ? (remaining[target - 1]?.id ?? null)
-                    : node.id;
-                void reorder(drag.nodeId, after);
-              } catch {
-                /* External drag data is not a sidebar move. */
-              }
-            }}
+            onDragEnd={endSidebarDrag}
           >
-            {over && (
-              <div
-                className={`pointer-events-none absolute inset-x-0 z-10 border-t-2 border-primary ${over === 'before' ? 'top-0' : 'top-7'}`}
-              />
-            )}
+            <SidebarDropMark over={over} />
             {children}
             {canReorder && (
               <button
                 type="button"
-                title="Drag to reorder within this parent; right-click for actions"
-                aria-label={`Reorder ${name || 'item'}`}
+                title="Drag to move; right-click for actions"
+                aria-label={`Move ${name || 'item'}`}
                 className="absolute right-1 top-0.5 rounded bg-sidebar p-1 opacity-0 group-hover/sidebar-node:opacity-100 focus:opacity-100"
                 draggable={!busy}
                 onDragStart={(event) => {
-                  event.stopPropagation();
-                  event.dataTransfer.setData(
-                    DRAG_TYPE,
-                    JSON.stringify({
-                      workspaceId: workspace.workspaceId,
-                      parentId: node.parentId,
-                      nodeId: node.id,
-                    })
-                  );
+                  startSidebarDrag(event, node);
                   event.dataTransfer.effectAllowed = 'move';
                 }}
                 onClick={(event) => {
@@ -170,9 +148,7 @@ export const SidebarNodeActions = ({
         <ContextMenuContent>
           <ContextMenuItem
             disabled={!canReorder || busy || index <= 0}
-            onSelect={() =>
-              void reorder(node.id, siblings[index - 2]?.id ?? null)
-            }
+            onSelect={() => void place(siblings[index - 2]?.id ?? null)}
           >
             <ArrowUp className="size-4" />
             Move up
@@ -181,7 +157,7 @@ export const SidebarNodeActions = ({
             disabled={
               !canReorder || busy || index < 0 || index >= siblings.length - 1
             }
-            onSelect={() => void reorder(node.id, siblings[index + 1]!.id)}
+            onSelect={() => void place(siblings[index + 1]!.id)}
           >
             <ArrowDown className="size-4" />
             Move down
@@ -189,10 +165,11 @@ export const SidebarNodeActions = ({
           {(node.type === 'page' || node.type === 'database') &&
             !node.publicationId && (
               <ContextMenuItem
-                disabled={!canEdit || busy}
+                disabled={!canReorder || busy}
                 onSelect={() => setMove(true)}
               >
-                <FolderInput className="size-4" /> Move to…
+                <FolderInput className="size-4" />
+                <NodeMoveLabel canMove={canReorder} />
               </ContextMenuItem>
             )}
           {visibility && (
