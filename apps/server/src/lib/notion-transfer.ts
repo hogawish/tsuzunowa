@@ -91,7 +91,8 @@ export const transferToNotion = async (options: {
   parent: string;
   rootId: string;
   read: (id: string, offset: number) => Promise<PageExportSnapshot | null>;
-  image: (file: PageExportSnapshot['files'][number]) => Promise<Blob>;
+  /** Null leaves the attachment out: this person may not download it. */
+  image: (file: PageExportSnapshot['files'][number]) => Promise<Blob | null>;
   fetch?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
 }): Promise<NotionTransferResult> => {
@@ -269,6 +270,12 @@ export const transferToNotion = async (options: {
           const file = snapshot.files.find((file) => file.id === block.id);
           if (!file) throw new Error('A referenced file is unavailable.');
           const blob = await options.image(file);
+          if (!blob) {
+            warnings.add(
+              `Not transferred, because you may not download it: ${file.name}`
+            );
+            continue;
+          }
           const partSize = 20 * 1024 * 1024;
           const parts = Math.ceil(blob.size / partSize) || 1;
           const upload = await request('file_uploads', {

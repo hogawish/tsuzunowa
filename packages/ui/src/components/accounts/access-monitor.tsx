@@ -59,6 +59,7 @@ const kindLabels: Record<AccessChangeKind, string> = {
   workspace_policy: 'Workspace settings',
   workspace_creation: 'Workspace creation',
   space_creation: 'Space creation',
+  download_limit: 'Downloads',
   verification_mode: 'Account verification',
   server_operator: 'Server operator',
   ip_restriction: 'IP restriction',
@@ -506,6 +507,14 @@ const stateText = (
         : state.spaceCreationSelected
           ? 'administrators and chosen people create spaces'
           : 'only administrators create spaces'
+    );
+  if (state.downloads)
+    parts.push(
+      state.downloads === 'admins'
+        ? 'only administrators download'
+        : state.downloads === 'editors'
+          ? 'editors and administrators download'
+          : 'everyone who can see a file downloads it'
     );
   if (state.parentId) parts.push(`in ${text(state.parentId)}`);
   if (state.expiresAt) parts.push(`until ${date(text(state.expiresAt), '')}`);
