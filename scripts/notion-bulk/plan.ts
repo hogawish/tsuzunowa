@@ -76,6 +76,7 @@ import {
   missingIconsWarning,
   notionId,
   notionNestingError,
+  notionTemplate,
   parseNotionCsv,
   parseNotionDocument,
   readBlockLinks,
@@ -873,7 +874,8 @@ async function planWithDocument(
     const text = await documentText(entry);
     for (const href of readBlockLinks(text)) blockLinks.push({ path, href });
     try {
-      for (const target of scanNotionAttachments(document, path, text))
+      const source = notionTemplate(document, path, text);
+      for (const target of scanNotionAttachments(document, path, source))
         if (sameArchiveSource(archive, path, target))
           explicitAttachments.add(target);
       const {
@@ -885,7 +887,7 @@ async function planWithDocument(
         properties,
         ambiguousPropertyTypes,
         tableOfContents,
-      } = parseNotionDocument(document, path, text);
+      } = parseNotionDocument(document, path, source);
       if (tableOfContents) warnings.add(tableOfContentsWarning);
       // Another export of the row may list properties this one left out.
       for (const [name, property] of sourceUnion?.properties.get(path) ?? [])
