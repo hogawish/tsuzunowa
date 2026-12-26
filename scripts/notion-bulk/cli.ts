@@ -66,6 +66,7 @@ import {
 import {
   applyPlan,
   oversizedAttachments,
+  skippedAttachments,
   progress,
   verifyPlan,
   verificationReport,
@@ -156,6 +157,12 @@ const configSchema = z
       .positive()
       .default(100 * 1024 ** 3),
     maxFileBytes: z.number().int().positive().optional(),
+    // Leave attachments larger than this many bytes for later. Unlike
+    // maxFileBytes, which plans them away as text, this keeps them in the
+    // plan with their IDs: the page shows the name of a file whose contents
+    // are missing, and raising or removing the limit on the same run sends
+    // only those. It may therefore change between runs of one checkpoint.
+    skipAttachmentsOver: z.number().int().positive().optional(),
     // Plan a split export although some of its numbered parts are absent.
     allowMissingParts: z.boolean().default(false),
     parents: z.string().refine(isAbsolute).optional(),
@@ -316,6 +323,7 @@ async function main() {
     maxEntries,
     maxExpandedBytes,
     maxFileBytes,
+    skipAttachmentsOver,
   } = config;
   const multiple = config.zips !== undefined;
   const inputs = multiple ? [...new Set(config.zips!)].sort() : [zip!];
@@ -723,7 +731,7 @@ async function main() {
         ...(pendingHarvestPlan && { pendingHarvestPlan: true }),
         pendingZipCheck,
         ...(summary && { rootId: summary.rootId }),
-        ...progress(db),
+        ...progress(db, skipAttachmentsOver),
         complete: false,
         verification: null,
       });
@@ -737,11 +745,34 @@ async function main() {
         phase: 'planning',
         pendingHarvestPlan: true,
         pendingZipCheck,
-        ...progress(db),
+        ...progress(db, skipAttachmentsOver),
         complete: false,
         verification: null,
       });
 
+    // The attachments left out by skipAttachmentsOver, by name. Rewritten
+    // when a later run has sent them, so it never lists what is there.
+    const skippedListing = join(output, 'skipped-attachments.json');
+    const listSkipped = async () => {
+      const files = skippedAttachments(db, skipAttachmentsOver);
+      const bytes = files.reduce((sum, file) => sum + file.size, 0);
+      if (skipAttachmentsOver !== undefined || existsSync(skippedListing))
+        await writeFile(
+          skippedListing,
+          JSON.stringify(
+            {
+              skipAttachmentsOver: skipAttachmentsOver ?? null,
+              count: files.length,
+              bytes,
+              files,
+            },
+            null,
+            2
+          ) + '\n',
+          { mode: 0o600 }
+        );
+      return { count: files.length, bytes };
+    };
     const splitReport = () => {
       const found = meta<SplitExport[]>(db, 'split-exports');
       const legacySeparated = !!meta(db, 'legacy-separated-export');
@@ -757,13 +788,14 @@ async function main() {
         ...(legacyUnchecked && { legacyLayoutUnchecked: true }),
       };
     };
-    const report = (
+    const report = async (
       plan: PlanSummary,
       phase: 'plan' | 'apply' | 'verify',
       sha256: string,
       verification?: Awaited<ReturnType<typeof verifyPlan>>
     ) => {
       const skippedChecks = unverifiedZipChecks(db);
+      const skipped = await listSkipped();
       const source = splitReport();
       const destinationVerification =
         verification && verificationReport(verification);
@@ -790,7 +822,7 @@ async function main() {
               : source.sourceComplete === false
                 ? 'incomplete'
                 : phase === 'apply'
-                  ? progress(db).complete
+                  ? progress(db, skipAttachmentsOver).complete
                     ? 'applied'
                     : 'paused'
                   : 'planned',
@@ -817,6 +849,10 @@ async function main() {
           databases: plan.databases,
           records: plan.records,
           attachments: plan.attachments,
+          ...(skipAttachmentsOver !== undefined && {
+            attachmentsSkipped: skipped.count,
+            attachmentsSkippedBytes: skipped.bytes,
+          }),
         },
         databaseColumnTypes: meta<DatabaseColumnTypes[]>(
           db,
@@ -849,6 +885,17 @@ async function main() {
             : []),
           ...planDifferences(plan),
           ...(destinationVerification?.differences ?? []),
+          ...(skipped.count
+            ? [
+                {
+                  code: 'attachments-skipped',
+                  count: skipped.count,
+                  bytes: skipped.bytes,
+                  message:
+                    'Attachments above skipAttachmentsOver were left out on purpose. Their pages name them. They are listed in skipped-attachments.json; raise or remove the limit and apply again to add them.',
+                },
+              ]
+            : []),
           ...(skippedChecks
             ? [
                 {
@@ -1056,7 +1103,7 @@ async function main() {
         ...splitReport(),
         pendingZipCheck,
         rootId: summary!.rootId,
-        ...progress(db),
+        ...progress(db, skipAttachmentsOver),
         ...(pendingZipCheck && { complete: false }),
         blockedDocuments: summary!.blockedDocuments,
         ...(summary!.sourceConflicts && {
@@ -1134,7 +1181,8 @@ async function main() {
           target,
           summary!.rootId,
           flags.includes(editedBodiesFlag) || flags.includes(inUseFlag),
-          flags.includes(inUseFlag)
+          flags.includes(inUseFlag),
+          skipAttachmentsOver
         )
       );
       putMeta(db, 'verification', verified);
@@ -1180,8 +1228,13 @@ async function main() {
     process.once('SIGTERM', stop);
     try {
       let rateLimit = { waits: 0, waitMs: 0 };
+      const removed: { id: string; path: string }[] = [];
       const operations = await withClient(target, true, async (client) => {
-        const refused = oversizedAttachments(db, client.maxFileSize);
+        const refused = oversizedAttachments(
+          db,
+          client.maxFileSize,
+          skipAttachmentsOver
+        );
         const listing = join(output, 'oversized-attachments.json');
         if (refused.length || existsSync(listing)) {
           await writeFile(
@@ -1263,6 +1316,7 @@ async function main() {
             );
           }
           bindDestination(db, target);
+          await listSkipped();
           const run = (failed?: () => boolean, wait?: () => Promise<void>) =>
             applyPlan(
               db,
@@ -1278,7 +1332,15 @@ async function main() {
               config.progressSeconds * 1000,
               undefined, // clock
               undefined, // retry delays
-              wait
+              wait,
+              skipAttachmentsOver,
+              (file) => {
+                removed.push(file);
+                console.error(
+                  'Not found at the destination, so its contents were not sent: ' +
+                    file.path
+                );
+              }
             );
           if (source && 'expectedSha256' in source) {
             console.error(
@@ -1296,7 +1358,7 @@ async function main() {
         };
         return done;
       });
-      const state = progress(db);
+      const state = progress(db, skipAttachmentsOver);
       await report(summary!, 'apply', saved!.sha256);
       write({
         phase: state.complete ? 'applied' : 'paused',
@@ -1304,6 +1366,7 @@ async function main() {
         operations,
         ...splitReport(),
         ...state,
+        ...(removed.length && { attachmentsNotFound: removed }),
         rateLimitWaits: rateLimit.waits,
         rateLimitWaitSeconds: Math.round(rateLimit.waitMs / 1000),
       });

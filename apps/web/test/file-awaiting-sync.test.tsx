@@ -8,11 +8,18 @@ it('says a file has not arrived yet while its space is still being read', () => 
   expect(
     screen.getByText('This file has not arrived on this device yet.')
   ).toBeTruthy();
-  // The author is not blamed for a file this device has not finished reading.
-  expect(screen.queryByText(/author/)).toBeNull();
+  // Nothing is said to be missing before this device has finished reading.
+  expect(screen.queryByText(/have not been uploaded/)).toBeNull();
 });
 
-it('says a file was never finished once its space has been read', () => {
-  render(<FileNotUploaded mimeType="image/png" />);
-  expect(screen.getByText(/author/)).toBeTruthy();
+it('names a file whose contents are missing once its space has been read', () => {
+  render(
+    <FileNotUploaded
+      mimeType="video/mp4"
+      name="tour.mp4"
+      size={30 * 1024 ** 2}
+    />
+  );
+  expect(screen.getByText('tour.mp4')).toBeTruthy();
+  expect(screen.getByText(/have not been uploaded.*30 MB/)).toBeTruthy();
 });

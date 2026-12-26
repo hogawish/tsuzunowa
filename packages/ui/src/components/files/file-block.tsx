@@ -3,10 +3,12 @@ import { eq, useLiveQuery } from '@tanstack/react-db';
 import type { DragEventHandler } from 'react';
 
 import { LocalFileNode } from '@colanode/client/types';
+import { formatBytes } from '@colanode/core';
 import { FileIcon } from '@colanode/ui/components/files/file-icon';
 import { FilePreview } from '@colanode/ui/components/files/file-preview';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useAwaitsUpload } from '@colanode/ui/hooks/use-awaits-upload';
 import { canPreviewFile } from '@colanode/ui/lib/files';
 import {
   imageLayoutStyle,
@@ -15,6 +17,17 @@ import {
 } from '@colanode/ui/lib/image-layout';
 import { overThisPage } from '@colanode/ui/lib/node-modal';
 import { cn } from '@colanode/ui/lib/utils';
+
+const FileBlockDetail = ({ file }: { file: LocalFileNode }) => {
+  const awaitsUpload = useAwaitsUpload(file);
+  return (
+    <div className="text-xs text-muted-foreground">
+      {awaitsUpload === 'yes'
+        ? `Contents not uploaded (${formatBytes(file.size)})`
+        : file.mimeType}
+    </div>
+  );
+};
 
 interface FileBlockProps {
   id: string;
@@ -112,9 +125,7 @@ export const FileBlock = ({
             <FileIcon mimeType={file.mimeType} className="size-10" />
             <div className="flex flex-col gap-1">
               <div className="text-sm font-medium">{file.name}</div>
-              <div className="text-xs text-muted-foreground">
-                {file.mimeType}
-              </div>
+              <FileBlockDetail file={file} />
             </div>
           </div>
         )}
