@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { SharedRecordDialog } from '@colanode/ui/components/databases/shared-record-dialog';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useDatabase } from '@colanode/ui/contexts/database';
+import { overThisPage } from '@colanode/ui/lib/node-modal';
 
 export const DatabaseRecordLink = ({
   recordId,
@@ -39,6 +40,7 @@ export const DatabaseRecordLink = ({
       from="/workspace/$userId/$nodeId"
       to="modal/$modalNodeId"
       params={{ modalNodeId: recordId }}
+      state={overThisPage}
       className={className}
       draggable={false}
     >

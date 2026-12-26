@@ -13,6 +13,7 @@ import {
   type ImageAlignment,
   type ImageBlockLayout,
 } from '@colanode/ui/lib/image-layout';
+import { overThisPage } from '@colanode/ui/lib/node-modal';
 import { cn } from '@colanode/ui/lib/utils';
 
 interface FileBlockProps {
@@ -91,6 +92,7 @@ export const FileBlock = ({
         from="/workspace/$userId/$nodeId"
         to="modal/$modalNodeId"
         params={{ modalNodeId: id }}
+        state={overThisPage}
         onDragStart={onLinkDragStart}
       >
         {canPreview ? (

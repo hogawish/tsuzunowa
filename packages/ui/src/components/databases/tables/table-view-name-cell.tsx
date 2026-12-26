@@ -11,6 +11,7 @@ import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { isInputMethodKey } from '@colanode/ui/lib/ime';
+import { overThisPage } from '@colanode/ui/lib/node-modal';
 import { cn } from '@colanode/ui/lib/utils';
 
 type NameBox = HTMLInputElement | HTMLTextAreaElement;
@@ -163,6 +164,7 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
         from="/workspace/$userId/$nodeId"
         to="modal/$modalNodeId"
         params={{ modalNodeId: record.id }}
+        state={overThisPage}
         // Keep typing until the click, which saves the name and then opens.
         onMouseDown={(event) => isEditing && event.preventDefault()}
         onClick={() => input.current?.blur()}
