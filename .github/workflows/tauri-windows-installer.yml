@@ -1,7 +1,7 @@
 name: Trial - Windows app with libraries
 
 # Runs for this branch only. It builds an installer and tries it on the runner.
-# Nothing is released, and the file is gone after two weeks.
+# Nothing is released, and the file is gone after a few days.
 on:
   push:
     branches:
@@ -70,13 +70,13 @@ jobs:
             }
           } | Format-List
 
-      - name: Keep the installer for two weeks
+      - name: Keep the installer for a few days
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tsuzunowa-windows-trial
           path: apps/tauri/src-tauri/target/release/bundle/nsis/*.exe
           if-no-files-found: error
-          retention-days: 14
+          retention-days: 3
 
       - name: Install, use, install again and remove
         shell: pwsh
@@ -84,7 +84,6 @@ jobs:
           $installer = Get-ChildItem apps/tauri/src-tauri/target/release/bundle/nsis/*.exe
           $folder = Join-Path $env:LOCALAPPDATA 'Tsuzunowa'
           $env:TSUZUNOWA_PROGRAM = Join-Path $folder 'tsuzunowa.exe'
-          New-Item -ItemType Directory pictures | Out-Null
           function Install {
             $install = Start-Process $installer -ArgumentList '/S' -Wait -PassThru
             if ($install.ExitCode -ne 0) { throw "The installer ended with $($install.ExitCode)." }
@@ -95,11 +94,11 @@ jobs:
           foreach ($name in 'LICENSE.txt', 'licenses/notices.txt', 'licenses/packages.txt', 'licenses/rust.txt') {
             if (-not (Test-Path (Join-Path $folder $name))) { throw "$name is missing." }
           }
-          node apps/tauri/test/installed.mjs write pictures
+          node apps/tauri/test/installed.mjs write
           if ($LASTEXITCODE -ne 0) { throw 'It could not be used.' }
 
           Install
-          node apps/tauri/test/installed.mjs read pictures
+          node apps/tauri/test/installed.mjs read
           if ($LASTEXITCODE -ne 0) { throw 'The library was not there again.' }
 
           Start-Process (Join-Path $folder 'uninstall.exe') -ArgumentList '/S' -Wait
@@ -110,16 +109,8 @@ jobs:
           if (Test-Path $env:TSUZUNOWA_PROGRAM) { throw 'The app was not removed.' }
           $kept = @(Get-ChildItem (Join-Path $env:APPDATA 'Tsuzunowa') -Recurse -Filter '*.db')
           if ($kept.Count -eq 0) { throw 'Removing the app removed the libraries.' }
-          'Removed, and the libraries are still there.'
-
-      - name: Keep the pictures
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: pictures
-          path: pictures
-          if-no-files-found: ignore
-          retention-days: 14
+          'Removed, and the libraries are still there:'
+          $kept | Format-Table FullName, Length
 
   network:
     name: Record the network for an hour
