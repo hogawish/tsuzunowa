@@ -22,6 +22,9 @@ import { isNewOwnPage } from '@colanode/ui/lib/new-page';
 vi.mock('@colanode/ui/components/documents/document-block-menu', () => ({
   DocumentBlockMenu: ({ children }: { children: React.ReactNode }) => children,
 }));
+vi.mock('@colanode/ui/hooks/use-toggle-open', () => ({
+  useToggleOpen: () => [true, vi.fn()],
+}));
 vi.mock('@colanode/ui/editor/menus', () => ({
   ActionMenu: () => null,
   ToolbarMenu: () => null,
@@ -162,7 +165,7 @@ it.each([
   ['i. ', 'orderedList', { type: 'i' }],
   ['1. ', 'orderedList', { type: null }],
   ['" ', 'blockquote', {}],
-  ['> ', 'blockquote', {}],
+  ['> ', 'toggle', { headingLevel: null }],
 ])('turns a line that starts with %j into %s', async (typed, name, attrs) => {
   const { editor, type } = await open([line('a')]);
   type(`${typed}text`);
@@ -170,6 +173,104 @@ it.each([
   expect(block.type.name).toBe(name);
   expect(block.attrs).toMatchObject(attrs);
   expect(block.textContent).toBe('text');
+});
+
+it('makes a toggle of a line in place, and gives back what was typed', async () => {
+  const { editor, type } = await open([line('a', 'alpha'), line('b', 'beta')]);
+  act(() => editor.commands.setTextSelection(1));
+  type('> ');
+  expect(editor.state.doc.firstChild!.type.name).toBe('toggle');
+  expect(editor.state.doc.firstChild!.textContent).toBe('alpha');
+  expect(editor.state.doc.child(1).textContent).toBe('beta');
+  act(() => {
+    fireEvent.keyDown(editor.view.dom, { key: 'Backspace', keyCode: 8 });
+  });
+  expect(editor.state.doc.firstChild!.type.name).toBe('paragraph');
+  expect(editor.state.doc.firstChild!.textContent).toBe('> alpha');
+});
+
+it('keeps the level of a heading that becomes a toggle', async () => {
+  const { editor, type } = await open([
+    {
+      type: 'heading2',
+      attrs: { id: 'a' },
+      content: [{ type: 'text', text: 'Title' }],
+    },
+  ]);
+  act(() => editor.commands.setTextSelection(1));
+  type('> ');
+  expect(editor.state.doc.firstChild!.type.name).toBe('toggle');
+  expect(editor.state.doc.firstChild!.attrs.headingLevel).toBe(2);
+  expect(editor.state.doc.firstChild!.textContent).toBe('Title');
+});
+
+it('leaves the mark as text where a toggle cannot start', async () => {
+  const { editor, type } = await open([
+    {
+      type: 'toggle',
+      attrs: { id: 'a', headingLevel: 1 },
+      content: [line('b', 'summary')],
+    },
+    {
+      type: 'bulletList',
+      attrs: { id: 'c' },
+      content: [
+        { type: 'listItem', attrs: { id: 'd' }, content: [line('e', 'item')] },
+      ],
+    },
+  ]);
+  act(() => editor.commands.setTextSelection(2));
+  type('> ');
+  const [toggle, list] = [0, 1].map((index) => editor.state.doc.child(index));
+  expect(toggle!.textContent).toBe('> summary');
+  expect(toggle!.attrs.headingLevel).toBe(1);
+  act(() => editor.commands.setTextSelection(toggle!.nodeSize + 3));
+  type('> ');
+  expect(editor.state.doc.child(1).textContent).toBe('> item');
+  expect(list!.type.name).toBe('bulletList');
+});
+
+it('starts a toggle inside a container and under another block', async () => {
+  const { editor, type } = await open([
+    {
+      type: 'blockquote',
+      attrs: { id: 'box', container: true },
+      content: [line('a', 'boxed')],
+    },
+    line('b', 'above'),
+    { ...line('c', 'nested'), attrs: { id: 'c', indent: 1 } },
+  ]);
+  act(() => editor.commands.setTextSelection(2));
+  type('> ');
+  const box = editor.state.doc.firstChild!;
+  expect(box.type.name).toBe('blockquote');
+  expect(box.firstChild!.type.name).toBe('toggle');
+
+  act(() => editor.commands.setTextSelection(box.nodeSize + 7 + 1));
+  type('> ');
+  const nested = editor.state.doc.child(2);
+  expect(nested.type.name).toBe('toggle');
+  expect(nested.attrs.indent).toBe(1);
+  expect(nested.firstChild!.attrs.indent).toBe(0);
+});
+
+it('pastes a Markdown quote as a quote', async () => {
+  const { editor } = await open([line('a')]);
+  act(() => {
+    fireEvent.paste(editor.view.dom, {
+      clipboardData: {
+        getData: (type: string) => (type === 'text/plain' ? '> said' : ''),
+        files: [],
+        items: [],
+        types: ['text/plain'],
+      },
+    });
+  });
+  const kinds: string[] = [];
+  editor.state.doc.forEach((node) => {
+    if (node.textContent === 'said') kinds.push(node.type.name);
+  });
+  expect(kinds).toEqual(['blockquote']);
 });
 
 it('shows which colors a block has now', async () => {

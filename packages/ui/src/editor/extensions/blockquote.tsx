@@ -35,8 +35,8 @@ export const BlockquoteNode = Blockquote.extend({
   addInputRules() {
     return [
       wrappingInputRule({
-        // A quotation mark makes a quote too.
-        find: /^\s*[>"]\s$/,
+        // ">" starts a toggle.
+        find: /^\s*"\s$/,
         type: this.type,
         joinPredicate: (_, previous) => !isContainer(previous),
       }),
