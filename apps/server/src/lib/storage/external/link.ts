@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto';
 
-import { sql } from 'kysely';
+import { sql, type Updateable } from 'kysely';
 
 import { database, withStorageLinkLock } from '@colanode/server/data/database';
+import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { createLogger } from '@colanode/server/lib/logger';
 
 import { externalStorages } from '.';
 import { type ExternalStorage, linkMarkerKey, storageError } from './core';
+import { createStorageWriter, readStorageWriter } from './writer';
 
 const logger = createLogger('server:storage:link');
 
@@ -14,6 +16,11 @@ const numberKey = (linkId: string, number: bigint) =>
   `tsuzunowa-link/${linkId}/${number}.json`;
 
 const marker = (linkId: string) => JSON.stringify({ format: 1, linkId });
+const claimText = (token: string, writer: string) => `${token} ${writer}`;
+/** The token of a number, whichever server took it. */
+const readToken = async (external: ExternalStorage, key: string) =>
+  (await external.readText(key))?.split(' ')[0];
+
 const getExternal = (storageId: string): ExternalStorage => {
   const external = externalStorages.get(storageId);
   if (!external)
@@ -47,6 +54,7 @@ export const linkExternalStorage = async (storageId: string) => {
     throw storageError('ALREADY_LINKED', 'The storage is already in use.');
 
   claimed.delete(storageId);
+  const writer = await createStorageWriter();
   const linkId = randomUUID();
   const token = randomUUID();
   if (!(await external.create(linkMarkerKey, marker(linkId))))
@@ -61,7 +69,7 @@ export const linkExternalStorage = async (storageId: string) => {
         'NO_EXCLUSIVE_CREATE',
         'The storage replaces an object that it was told to keep.'
       );
-    await external.create(numberKey(linkId, 0n), token);
+    await external.create(numberKey(linkId, 0n), claimText(token, writer));
     await database
       .insertInto('storage_links')
       .values({
@@ -69,6 +77,7 @@ export const linkExternalStorage = async (storageId: string) => {
         link_id: linkId,
         number: '0',
         token,
+        writer,
         checked_at: new Date(),
       })
       .execute();
@@ -101,8 +110,13 @@ const stop = async (storageId: string, reason: string) => {
 /**
  * Raises the number that the database and the storage both hold.
  *
- * A copy of the database, or one restored from a backup, falls behind as soon
- * as the other server raises it. It then stops for good, and can only read.
+ * Only the server that was confirmed to be the one to write gets that far. Any
+ * other one, such as a server on a copy of the database, reads and leaves
+ * everything as it is, whether or not the original is running.
+ *
+ * The number is for what is left. A database restored from a backup, or a
+ * server that was copied whole, falls behind as soon as the number is raised
+ * elsewhere. It then stops for good, and can only read.
  *
  * Each number is an object of its own that only one server can create, and the
  * previous one is removed before the database moves on. So of two servers that
@@ -116,6 +130,17 @@ const raise = async (storageId: string): Promise<string | null> => {
     .where('storage_id', '=', storageId)
     .executeTakeFirst();
   if (!link || link.stop_reason) return null;
+  const writer = await readStorageWriter();
+  if (writer !== link.writer) {
+    if (!readOnly.has(storageId))
+      logger.warn(
+        { storageId },
+        'This server has not been confirmed to be the one that changes the external storage, and only reads from it'
+      );
+    readOnly.add(storageId);
+    return null;
+  }
+  readOnly.delete(storageId);
 
   const found = await external.readText(linkMarkerKey);
   if (found === null) throw notConnected();
@@ -126,7 +151,10 @@ const raise = async (storageId: string): Promise<string | null> => {
   const current = numberKey(link.link_id, number);
   const next = numberKey(link.link_id, number + 1n);
   const token = link.next_token ?? randomUUID();
-  if (!link.next_token)
+  const isCurrent = async () =>
+    (await external.readText(current)) === claimText(link.token, writer);
+  if (!link.next_token) {
+    if (!(await isCurrent())) return stop(storageId, 'NUMBER_IS_BEHIND');
     // Written first, so that a crash from here on can be told from another
     // server taking the number.
     await database
@@ -134,13 +162,14 @@ const raise = async (storageId: string): Promise<string | null> => {
       .set({ next_token: token })
       .where('storage_id', '=', storageId)
       .execute();
+  }
 
-  if (await external.create(next, token)) {
-    if ((await external.readText(current)) !== link.token) {
+  if (await external.create(next, claimText(token, writer))) {
+    if (!(await isCurrent())) {
       await external.remove(next);
       return stop(storageId, 'NUMBER_IS_BEHIND');
     }
-  } else if ((await external.readText(next)) !== token)
+  } else if ((await external.readText(next)) !== claimText(token, writer))
     return stop(storageId, 'NUMBER_IS_TAKEN');
   await external.remove(current);
 
@@ -157,6 +186,94 @@ const raise = async (storageId: string): Promise<string | null> => {
   return link.link_id;
 };
 
+/** Those that this server was found not to be the writer of. */
+const readOnly = new Set<string>();
+
+/** Makes this server the one that writes. See `confirmStorageWriter`. */
+const takeOver = async (storageId: string) => {
+  const external = getExternal(storageId);
+  const link = await database
+    .selectFrom('storage_links')
+    .selectAll()
+    .where('storage_id', '=', storageId)
+    .executeTakeFirst();
+  if (!link) throw storageError('NOT_LINKED', 'The storage is not registered.');
+  if (link.stop_reason)
+    throw storageError(link.stop_reason, 'The storage has been stopped.');
+  await assertConnected(storageId, link.link_id);
+  const writer = await createStorageWriter();
+  if (writer === link.writer) return;
+
+  const update = (values: Updateable<DatabaseSchema['storage_links']>) =>
+    database
+      .updateTable('storage_links')
+      .set(values)
+      .where('storage_id', '=', storageId)
+      .execute();
+  const key = (number: bigint) => numberKey(link.link_id, number);
+  let number = BigInt(link.number);
+  let token = link.token;
+  // The next number was taken, but a server was cut off before it wrote that
+  // down. This one takes the number after it, which the other cannot have.
+  if (
+    link.next_token &&
+    (await readToken(external, key(number + 1n))) === link.next_token
+  ) {
+    await external.remove(key(number));
+    number += 1n;
+    token = link.next_token;
+  }
+  const behind = () =>
+    storageError(
+      'NUMBER_IS_BEHIND',
+      'Another server has changed the storage since this database was copied.'
+    );
+  if ((await readToken(external, key(number))) !== token) throw behind();
+  const next = randomUUID();
+  await update({ number: String(number), token, next_token: next });
+  if (!(await external.create(key(number + 1n), claimText(next, writer))))
+    throw storageError(
+      'NUMBER_IS_TAKEN',
+      'Another server is changing the storage at the same time.'
+    );
+  if ((await readToken(external, key(number))) !== token) {
+    await external.remove(key(number + 1n));
+    throw behind();
+  }
+  await external.remove(key(number));
+  await update({
+    number: String(number + 1n),
+    token: next,
+    next_token: null,
+    writer,
+    checked_at: new Date(),
+  });
+};
+
+/** Another process of this server may be raising the number. */
+const withLinkLock = async <T>(storageId: string, work: () => Promise<T>) => {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const locked = await withStorageLinkLock(storageId, work);
+    if (locked) return locked.result;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+  }
+  throw storageError('STORAGE_BUSY', 'The storage is being checked.');
+};
+
+/**
+ * Says that this server is the one to change the storage from now on. Only an
+ * administrator can know that: after moving to another machine, or when the
+ * proof on the disk was lost.
+ *
+ * The server that wrote until now falls behind and can only read. Refused when
+ * the storage was changed since the database was copied, because the database
+ * then no longer knows what is in it.
+ */
+export const confirmStorageWriter = async (storageId: string) => {
+  await withLinkLock(storageId, () => takeOver(storageId));
+  readOnly.delete(storageId);
+};
+
 const running = new Map<string, Promise<string | null>>();
 
 /**
@@ -167,17 +284,7 @@ const running = new Map<string, Promise<string | null>>();
 export const claimStorage = (storageId: string): Promise<string | null> => {
   const current = running.get(storageId);
   if (current) return current;
-  const claim = (async () => {
-    // Another process of this server may be raising the number.
-    for (let attempt = 0; attempt < 20; attempt++) {
-      const locked = await withStorageLinkLock(storageId, () =>
-        raise(storageId)
-      );
-      if (locked) return locked.result;
-      await new Promise((resolve) => setTimeout(resolve, 250));
-    }
-    throw storageError('STORAGE_BUSY', 'The storage is being checked.');
-  })()
+  const claim = withLinkLock(storageId, () => raise(storageId))
     .then((linkId) => {
       if (linkId) claimed.set(storageId, { linkId, at: Date.now() });
       else claimed.delete(storageId);

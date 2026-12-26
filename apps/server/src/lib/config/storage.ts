@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 import { z } from 'zod/v4';
 
 import { resolveConfigReference } from './utils';
@@ -104,6 +106,17 @@ const transferConfigSchema = z
      * than database backups are kept, or a restored one points to nothing.
      */
     keepDeletedDays: z.number().nonnegative().default(30),
+    /**
+     * Where the server keeps the proof that it is the one that may change the
+     * external storages. Without it they are only read. The directory has to
+     * outlast the container, and must not be copied to another server along
+     * with the database or the files.
+     */
+    identityDirectory: z
+      .string()
+      .min(1)
+      .transform(resolveConfigReference)
+      .optional(),
   })
   .prefault({});
 
@@ -153,6 +166,17 @@ export const storageConfigSchema = z
     external: externalStoragesConfigSchema,
     transfer: transferConfigSchema,
   })
+  .refine(({ provider, external, transfer: { identityDirectory } }) => {
+    if (!identityDirectory) return true;
+    const holdsProof = (directory: string) => {
+      const inside = path.relative(directory, identityDirectory);
+      return !path.isAbsolute(inside) && inside.split(path.sep)[0] !== '..';
+    };
+    return ![{ provider }, ...external].some(
+      ({ provider }) =>
+        provider.type === 'file' && holdsProof(provider.directory)
+    );
+  }, 'storage.transfer.identityDirectory must be outside the directories that hold files')
   .prefault({});
 
 export type TusLockerConfig = z.infer<typeof tusLockerSchema>;

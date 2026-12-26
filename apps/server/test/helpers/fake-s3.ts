@@ -45,7 +45,11 @@ export const startFakeS3 = async () => {
     objects,
     faults,
     endpoint: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    close: () => new Promise((done) => server.close(done)),
+    close: () => {
+      const closed = new Promise((done) => server.close(done));
+      server.closeAllConnections();
+      return closed;
+    },
   };
 };
 

@@ -19,9 +19,9 @@ const workMs = 30_000;
 /** Raised even when idle, so that a copy of the database soon falls behind. */
 const raiseMs = 60_000;
 /**
- * How long a server that has just started leaves the storages alone. If it runs
- * on a copy of the database of a server that is running, that server raises the
- * number in the meantime, and this one finds out before it changes anything.
+ * How long a server that has just started leaves the storages alone. If all of
+ * it is a copy, its proof included, and the original is running, that one raises
+ * the number in the meantime, and this one finds out before it changes anything.
  */
 const settleMs = 3 * raiseMs;
 
