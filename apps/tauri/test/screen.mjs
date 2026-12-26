@@ -1,4 +1,6 @@
-// Drives the pages of a debug build through the DevTools protocol.
+// Drives the pages of a debug build through the DevTools protocol, or those of
+// the program in TSUZUNOWA_PROGRAM. That one keeps its data where a person
+// would have it, so only do this on a machine without libraries.
 /* global WebSocket */
 import { spawn } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
@@ -8,14 +10,21 @@ import { fileURLToPath } from 'node:url';
 
 const home = dirname(dirname(fileURLToPath(import.meta.url)));
 
+const program = process.env.TSUZUNOWA_PROGRAM;
+
 export const startApp = async (folder, { args = '', port = 9333 } = {}) => {
-  const child = spawn(join(home, 'src-tauri/target/debug/tsuzunowa.exe'), [], {
+  const debug = join(home, 'src-tauri/target/debug/tsuzunowa.exe');
+  const more = `--remote-debugging-port=${port} ${args}`;
+  const child = spawn(program ?? debug, [], {
     env: {
       ...process.env,
       TSUZUNOWA_TEST_DATA: join(folder, 'data'),
       // Apart from the one of an installed app, and of another test.
       WEBVIEW2_USER_DATA_FOLDER: join(folder, 'webview'),
-      TSUZUNOWA_TEST_ARGS: `--remote-debugging-port=${port} ${args}`,
+      // A release build does not read the first. WebView2 reads the second.
+      ...(program
+        ? { WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: more }
+        : { TSUZUNOWA_TEST_ARGS: more }),
     },
     stdio: 'ignore',
   });

@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "resources": {
+      "../../../LICENSE": "LICENSE.txt",
+      "../../../THIRD-PARTY-NOTICES": "licenses/notices.txt",
+      "../dist/third-party-licenses.txt": "licenses/packages.txt",
+      "../dist/rust-licenses.txt": "licenses/rust.txt"
+    }
+  }
+}
