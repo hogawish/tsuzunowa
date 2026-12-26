@@ -38,6 +38,7 @@ export * from './types/groups';
 export * from './types/invitee-search';
 export * from './types/api';
 export * from './types/notion-repair';
+export * from './types/space-moves';
 export * from './lib/debugger';
 export * from './types/crdt';
 export * from './lib/mentions';
