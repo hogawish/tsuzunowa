@@ -18,6 +18,7 @@ import {
 import { canEnterWorkspace } from '@colanode/server/api/client/plugins/workspace-auth';
 import { database } from '@colanode/server/data/database';
 import type { SelectNode } from '@colanode/server/data/schema';
+import { allowsSpaceCreation } from '@colanode/server/lib/creation-policy';
 import {
   getRootSyncAccess,
   getUserGroupGrants,
@@ -196,7 +197,15 @@ export const createAccessReader = (
       .selectFrom('users')
       .innerJoin('accounts', 'accounts.id', 'users.account_id')
       .innerJoin('workspaces', 'workspaces.id', 'users.workspace_id')
+      .leftJoin(
+        'workspace_space_creators as creator',
+        'creator.user_id',
+        'users.id'
+      )
       .select([
+        'creator.user_id as chosen_creator',
+        'workspaces.space_creation_admins_only',
+        'workspaces.space_creation_selected',
         'users.id',
         'users.account_id',
         'users.name',
@@ -216,14 +225,24 @@ export const createAccessReader = (
       // They keep their place in the workspace, but the server lets them in
       // nowhere until the account is resumed.
       const suspended = row.account_status === AccountStatus.Suspended;
+      const canEnter = !suspended && canEnterWorkspace(row);
       return {
         userId: row.id,
         accountId: row.account_id,
         name: row.custom_name || row.name,
         email: row.email,
         role: row.user_role,
-        canEnter: !suspended && canEnterWorkspace(row),
+        canEnter,
         suspended,
+        canCreateSpaces:
+          canEnter &&
+          allowsSpaceCreation({
+            userId: row.id,
+            role: row.user_role,
+            adminsOnly: row.space_creation_admins_only,
+            selected: row.space_creation_selected,
+            chosen: row.chosen_creator !== null,
+          }),
         lastActiveAt: row.last_active_at?.toISOString() ?? null,
       };
     });

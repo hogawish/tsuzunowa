@@ -38,7 +38,7 @@ export const SpaceCreateDialog = ({
       });
       if (canCreate !== true) {
         throw new Error(
-          'You do not have permission to create Spaces in this workspace.'
+          'You cannot create spaces in this workspace. Ask a workspace owner or admin if you need a new one.'
         );
       }
       const nodes = workspace.collections.nodes;

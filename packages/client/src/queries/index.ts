@@ -38,7 +38,7 @@ export * from './users/user-list';
 export * from './users/user-search';
 export * from './workspaces/workspace-list';
 export * from './workspaces/space-admin-records';
-export * from './workspaces/space-creation-policy';
+export * from './workspaces/space-creation';
 export * from './workspaces/workspace-browse';
 export * from './workspaces/workspace-root-headers';
 export * from './avatars/avatar-get';

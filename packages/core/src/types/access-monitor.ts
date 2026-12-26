@@ -24,6 +24,7 @@ export const accessChangeKinds = [
   'membership_delegation',
   'workspace_policy',
   'workspace_creation',
+  'space_creation',
   'verification_mode',
   'server_operator',
   'location',
@@ -72,6 +73,8 @@ export type AccessPerson = {
   canEnter: boolean;
   /** The account is suspended on the whole server. */
   suspended: boolean;
+  /** Whether the server would let them create a space here now. */
+  canCreateSpaces: boolean;
   /** Latest sign-in or sync of a device that is still signed in. */
   lastActiveAt: string | null;
 };

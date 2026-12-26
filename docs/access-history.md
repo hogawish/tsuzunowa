@@ -20,14 +20,14 @@ itself (sign-in, a background job, or the configuration).
 - Groups, their members, and what they may open
 - Page and space invitations
 - Agent keys and management keys, and membership delegation
-- Workspace settings for Agents and space creation, permission to create
-  workspaces, and the account verification mode
+- Workspace settings for Agents and space creation, the people who may create
+  spaces, permission to create workspaces, and the account verification mode
 - Pages that move to another place, because that changes what they inherit
 - Server operators, when the server starts with a changed configuration
 
 Using a key, opening a page, and signing in are not recorded here. Neither are
-other configuration changes, such as the lists of who may create workspaces or
-spaces. Changes from before the update that added this are not known; the screen
+other configuration changes, such as the server's own lists of who may create
+workspaces or spaces. Changes from before the update that added this are not known; the screen
 shows when recording began.
 
 ## How it is recorded

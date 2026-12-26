@@ -62,7 +62,7 @@ import { ServerListQueryHandler } from './servers/server-list';
 import { UserListQueryHandler } from './users/user-list';
 import { UserSearchQueryHandler } from './users/user-search';
 import { SpaceAdminRecordsQueryHandler } from './workspaces/space-admin-records';
-import { SpaceCreationPolicyQueryHandler } from './workspaces/space-creation-policy';
+import { SpaceCreationQueryHandler } from './workspaces/space-creation';
 import {
   WorkspaceBrowseQueryHandler,
   WorkspaceReadModeQueryHandler,
@@ -93,7 +93,7 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'account.verification-settings': new AccountVerificationQueryHandler(app),
     'agent.keys': new AgentKeysQueryHandler(app),
     'workspace.creation-grants': new WorkspaceCreationGrantsQueryHandler(app),
-    'workspace.space-creation-policy': new SpaceCreationPolicyQueryHandler(app),
+    'workspace.space-creation': new SpaceCreationQueryHandler(app),
     'node.reaction.list': new NodeReactionsListQueryHandler(app),
     'node.list': new NodeListQueryHandler(app),
     'shared.pages.list': new SharedPagesListQueryHandler(app),

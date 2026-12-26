@@ -69,7 +69,7 @@ import { UserStorageUpdateMutationHandler } from './users/user-storage-update';
 import { UsersCreateMutationHandler } from './users/users-create';
 import { NotionMigrationHandler } from './workspaces/notion-migration';
 import { NotionPageTransferHandler } from './workspaces/notion-page-transfer';
-import { SpaceCreationPolicyMutationHandler } from './workspaces/space-creation-policy';
+import { SpaceCreationMutationHandler } from './workspaces/space-creation';
 import { BrowsePinMutationHandler } from './workspaces/workspace-browse-pin';
 import { WorkspaceCreateMutationHandler } from './workspaces/workspace-create';
 import { WorkspaceDeleteMutationHandler } from './workspaces/workspace-delete';
@@ -141,8 +141,7 @@ export const buildMutationHandlerMap = (
     'server.appearance.change': new ServerAppearanceMutationHandler(app),
     'agent.key': new AgentKeyMutationHandler(app),
     'workspace.creation-grant': new WorkspaceCreationGrantMutationHandler(app),
-    'workspace.space-creation-policy.set':
-      new SpaceCreationPolicyMutationHandler(app),
+    'workspace.space-creation.set': new SpaceCreationMutationHandler(app),
     'document.update': new DocumentUpdateMutationHandler(app),
     'metadata.update': new MetadataUpdateMutationHandler(app),
     'metadata.delete': new MetadataDeleteMutationHandler(app),

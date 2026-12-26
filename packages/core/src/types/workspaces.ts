@@ -77,6 +77,43 @@ export type SpaceCreationPolicyOutput = z.infer<
   typeof spaceCreationPolicyOutputSchema
 >;
 
+/**
+ * `selected` allows administrators and the people chosen one by one. The
+ * server's own policy applies on top of each of these.
+ */
+export const spaceCreationModeSchema = z.enum([
+  'members',
+  'selected',
+  'admins',
+]);
+export type SpaceCreationMode = z.infer<typeof spaceCreationModeSchema>;
+
+export const spaceCreationInputSchema = z.object({
+  mode: spaceCreationModeSchema,
+});
+
+const spaceCreatorSchema = z.object({
+  userId: z.string(),
+  name: z.string(),
+  email: z.string(),
+});
+
+export const spaceCreationOutputSchema = z.object({
+  mode: spaceCreationModeSchema,
+  serverPolicy: z.enum(['members', 'admins', 'allowlist']),
+  people: z.array(
+    spaceCreatorSchema.extend({
+      /** They cannot sign in now. The permission waits for them. */
+      suspended: z.boolean(),
+      /** The server's own policy does not let them create spaces. */
+      blockedByServer: z.boolean(),
+    })
+  ),
+  /** Those who can still be chosen. */
+  candidates: z.array(spaceCreatorSchema),
+});
+export type SpaceCreationOutput = z.infer<typeof spaceCreationOutputSchema>;
+
 export const userCreateInputSchema = z.object({
   email: z.email(),
   role: workspaceRoleSchema,

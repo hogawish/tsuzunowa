@@ -26,6 +26,7 @@ import { pageSharesRoutes } from './page-shares';
 import { recordRoutes } from './records';
 import { workspaceRootHeadersRoute } from './root-headers';
 import { spaceAdminRoutes } from './space-admins';
+import { spaceCreationRoutes } from './space-creation';
 import { spaceCreationPolicyRoutes } from './space-creation-policy';
 import {
   spaceInvitationAcceptRoute,
@@ -65,6 +66,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       });
       subInstance.register(workspaceAgentKeyRoutes, { prefix: '/agent-keys' });
       subInstance.register(spaceCreationPolicyRoutes);
+      subInstance.register(spaceCreationRoutes, { prefix: '/space-creation' });
       subInstance.register(workspaceDeleteRoute);
       subInstance.register(workspaceGetRoute);
       subInstance.register(workspaceUpdateRoute);
