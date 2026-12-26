@@ -28,7 +28,6 @@ import {
   createDebugger,
   DocumentContent,
   extractBlocksMentions,
-  extractDocumentText,
   generateId,
   getNodeModel,
   IdType,
@@ -214,14 +213,6 @@ export class DocumentService {
       })
       .execute();
 
-    await trx
-      .insertInto('document_texts')
-      .values({
-        id: id,
-        text: extractDocumentText(id, content),
-      })
-      .execute();
-
     const createdNodeReferences =
       nodeReferencesToCreate.length > 0
         ? await trx
@@ -307,7 +298,6 @@ export class DocumentService {
     const serverRevision = document.server_revision;
     const updateId = generateId(IdType.Update);
     const updatedAt = new Date().toISOString();
-    const text = extractDocumentText(document.id, afterContent);
 
     const beforeMentions =
       extractBlocksMentions(document.id, beforeContent.blocks) ?? [];
@@ -377,14 +367,6 @@ export class DocumentService {
       if (!createdMutation) {
         throw new Error('Failed to create mutation');
       }
-
-      await trx
-        .updateTable('document_texts')
-        .set({
-          text: text,
-        })
-        .where('id', '=', document.id)
-        .executeTakeFirst();
 
       const { createdNodeReferences, deletedNodeReferences } =
         await applyMentionUpdates(
@@ -580,19 +562,6 @@ export class DocumentService {
           .returning('id')
           .execute();
 
-        if (content) {
-          await trx
-            .updateTable('document_texts')
-            .set({ text: extractDocumentText(document.id, content) })
-            .where('id', '=', document.id)
-            .execute();
-        } else {
-          await trx
-            .deleteFrom('document_texts')
-            .where('id', '=', document.id)
-            .execute();
-        }
-
         await keepUndoneChange(trx, {
           type: 'document.update',
           node: mapNode(node),
@@ -756,7 +725,6 @@ export class DocumentService {
     const updatesToDelete = documentUpdates
       .filter((update) => acknowledgedUpdates.has(update.id))
       .map((update) => update.id);
-    const text = extractDocumentText(data.documentId, content);
 
     const beforeContent = JSON.parse(
       document?.content ?? '{}'
@@ -821,14 +789,6 @@ export class DocumentService {
           .returningAll()
           .where('id', 'in', updatesToDelete)
           .execute();
-
-        await trx
-          .updateTable('document_texts')
-          .set({
-            text: text,
-          })
-          .where('id', '=', data.documentId)
-          .executeTakeFirst();
 
         const { createdNodeReferences, deletedNodeReferences } =
           await applyMentionUpdates(
@@ -947,14 +907,6 @@ export class DocumentService {
           if (!createdState) {
             throw new Error('Failed to create document state');
           }
-
-          await trx
-            .insertInto('document_texts')
-            .values({
-              id: data.documentId,
-              text: text,
-            })
-            .executeTakeFirst();
 
           const { createdNodeReferences } = await applyMentionUpdates(
             trx,

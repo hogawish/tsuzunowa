@@ -18,6 +18,7 @@ import { PageExportProvider } from '@colanode/ui/components/pages/page-export';
 import { RecordContainer } from '@colanode/ui/components/records/record-container';
 import { ContentReviewDialog } from '@colanode/ui/components/reviews/content-review-dialog';
 import { SpaceContainer } from '@colanode/ui/components/spaces/space-container';
+import { usePublishNodePath } from '@colanode/ui/contexts/active-node-path';
 import { ContainerType } from '@colanode/ui/contexts/container';
 import { useNode } from '@colanode/ui/contexts/node';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -45,10 +46,12 @@ const NodeContent = ({ type, onFullscreen }: NodeContentProps) => {
     });
   }, [id, rootId, nodeType, userId]);
   useNodeRadar(data.node);
+  usePublishNodePath(data.breadcrumb, type === 'full');
 
   return (
     <Container
       type={type}
+      startsAtEnd={nodeType === 'channel' || nodeType === 'chat'}
       breadcrumb={<NodeBreadcrumb nodes={data.breadcrumb} />}
       actions={
         <div className="flex items-center gap-2">

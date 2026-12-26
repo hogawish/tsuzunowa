@@ -24,7 +24,7 @@ import {
   DocumentUpdate,
 } from '@colanode/client/types';
 import { RichTextContent, richTextContentSchema } from '@colanode/core';
-import { encodeState, YDoc } from '@colanode/crdt';
+import { encodeState, mergeUpdates, YDoc } from '@colanode/crdt';
 import { DocumentBlockMenu } from '@colanode/ui/components/documents/document-block-menu';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
@@ -146,20 +146,20 @@ const hasNoContent = (ydoc: YDoc) =>
   );
 
 interface UndoRedoParams {
-  editor: ReturnType<typeof useEditor>;
+  editor: Editor;
   ydoc: YDoc;
   nodeId: string;
   userId: string;
 }
 
-const performUndo = async ({
-  editor,
-  ydoc,
-  nodeId,
-  userId,
-}: UndoRedoParams) => {
+const performUndoRedo = async (
+  step: 'undo' | 'redo',
+  { editor, ydoc, nodeId, userId }: UndoRedoParams
+) => {
   const beforeContent = ydoc.getObject<RichTextContent>();
-  const update = ydoc.undo();
+  const update = step === 'undo' ? ydoc.undo() : ydoc.redo();
+  // What is typed next is not part of the step before the one just taken back.
+  ydoc.closeUndoStep();
 
   if (!update) {
     return;
@@ -174,47 +174,9 @@ const performUndo = async ({
   const editorContent = buildEditorContent(nodeId, afterContent);
   // Replacing the content would leave the caret somewhere else in the text.
   const selection = getRelativeSelection(editor);
-  editor.chain().setContent(editorContent).run();
-  if (selection) restoreRelativeSelection(editor, selection);
-
-  const result = await window.colanode.executeMutation({
-    type: 'document.update',
-    userId,
-    documentId: nodeId,
-    update: encodeState(update),
-  });
-
-  if (!result.success) {
-    toast.error(result.error.message);
-  }
-};
-
-const performRedo = async ({
-  editor,
-  ydoc,
-  nodeId,
-  userId,
-}: UndoRedoParams) => {
-  const beforeContent = ydoc.getObject<RichTextContent>();
-  console.log('beforeContent', beforeContent);
-  const update = ydoc.redo();
-  console.log('afterContent', ydoc.getObject<RichTextContent>());
-  console.log('update', update);
-
-  if (!update) {
-    return;
-  }
-
-  const afterContent = ydoc.getObject<RichTextContent>();
-
-  if (isEqual(beforeContent, afterContent)) {
-    return;
-  }
-
-  const editorContent = buildEditorContent(nodeId, afterContent);
-  // Replacing the content would leave the caret somewhere else in the text.
-  const selection = getRelativeSelection(editor);
-  editor.chain().setContent(editorContent).run();
+  // This is what the document has now. Taken for an edit still to be saved, it
+  // would hold back what others write.
+  editor.commands.setContent(editorContent, { emitUpdate: false });
   if (selection) restoreRelativeSelection(editor, selection);
 
   const result = await window.colanode.executeMutation({
@@ -285,14 +247,23 @@ export const DocumentEditor = ({
             blocks: afterBlocks,
           };
 
-          const update = ydocRef.current.update(
-            richTextContentSchema,
-            afterContent
-          );
+          const changes = [
+            // The body that holds the blocks is made with the first edit. It is
+            // not part of that edit: undone with it, the document would not be
+            // valid, and what others wrote in the body would go too.
+            beforeBlocks
+              ? null
+              : ydocRef.current.update(
+                  richTextContentSchema,
+                  { type: 'rich_text', blocks: {} },
+                  { undoable: false }
+                ),
+            ydocRef.current.update(richTextContentSchema, afterContent),
+          ].filter((change) => change !== null);
 
           hasPendingChanges.current = false;
 
-          if (!update) {
+          if (changes.length === 0) {
             return;
           }
 
@@ -302,7 +273,7 @@ export const DocumentEditor = ({
               type: 'document.update',
               userId: workspace.userId,
               documentId: node.id,
-              update: encodeState(update),
+              update: encodeState(mergeUpdates(changes)),
             });
             if (!result.success) toast.error(result.error.message);
           } catch {
@@ -320,6 +291,26 @@ export const DocumentEditor = ({
       ),
     [node.id, workspace.userId, isWeb]
   );
+
+  const undoRedo = (step: 'undo' | 'redo') => {
+    const editor = editorRef.current;
+    if (!editor) return;
+    if (hasPendingChanges.current) {
+      // The document takes edits a moment after they are made. Hand over the
+      // last ones now, as a step of their own, to have them undone first.
+      ydocRef.current.closeUndoStep();
+      debouncedSave(editor.getJSON());
+      debouncedSave.flush();
+      // They cannot be saved yet. Going back would drop them.
+      if (hasPendingChanges.current) return;
+    }
+    void performUndoRedo(step, {
+      editor,
+      ydoc: ydocRef.current,
+      nodeId: node.id,
+      userId: workspace.userId,
+    });
+  };
 
   const editor = useEditor(
     {
@@ -471,12 +462,7 @@ export const DocumentEditor = ({
             !event.shiftKey
           ) {
             event.preventDefault();
-            performUndo({
-              editor: editorRef.current,
-              ydoc: ydocRef.current,
-              nodeId: node.id,
-              userId: workspace.userId,
-            });
+            undoRedo('undo');
             return true;
           }
           if (
@@ -485,22 +471,12 @@ export const DocumentEditor = ({
             event.shiftKey
           ) {
             event.preventDefault();
-            performRedo({
-              editor: editorRef.current,
-              ydoc: ydocRef.current,
-              nodeId: node.id,
-              userId: workspace.userId,
-            });
+            undoRedo('redo');
             return true;
           }
           if (key === 'y' && (event.metaKey || event.ctrlKey)) {
             event.preventDefault();
-            performRedo({
-              editor: editorRef.current,
-              ydoc: ydocRef.current,
-              nodeId: node.id,
-              userId: workspace.userId,
-            });
+            undoRedo('redo');
             return true;
           }
         },

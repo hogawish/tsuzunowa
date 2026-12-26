@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Migrator } from 'kysely';
+import {
+  DummyDriver,
+  Kysely,
+  Migrator,
+  SqliteAdapter,
+  SqliteIntrospector,
+  SqliteQueryCompiler,
+} from 'kysely';
 
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
@@ -194,7 +201,15 @@ describe('partial startup and retry', () => {
   it('cleans up failed workspace service attempts without deleting saved data, including migration failures', async () => {
     const app = Object.create(AppService.prototype) as AppService;
     const fields = app as unknown as Record<string, unknown>;
-    const database = { destroy: vi.fn(async () => undefined) };
+    const database = new Kysely({
+      dialect: {
+        createAdapter: () => new SqliteAdapter(),
+        createDriver: () => new DummyDriver(),
+        createIntrospector: (db) => new SqliteIntrospector(db),
+        createQueryCompiler: () => new SqliteQueryCompiler(),
+      },
+    });
+    vi.spyOn(database, 'destroy').mockResolvedValue(undefined);
     const removeDatabase = vi.fn();
     const removeFiles = vi.fn();
     Object.assign(fields, {

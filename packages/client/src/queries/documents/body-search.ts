@@ -4,10 +4,13 @@ export const bodySearchPageSchema = z.object({
   results: z.array(
     z.object({
       id: z.string(),
-      kind: z.enum(['page', 'record']),
+      kind: z.enum(['page', 'record', 'database']),
       name: z.string().nullable(),
       snippet: z.string(),
       folderShareOnly: z.literal(true).optional(),
+      shared: z
+        .object({ pageId: z.string(), databaseId: z.string().nullable() })
+        .optional(),
     })
   ),
   nextCursor: z.string().nullable(),

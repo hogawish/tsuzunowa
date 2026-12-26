@@ -37,6 +37,7 @@ import {
   readFilters,
 } from '@colanode/ui/lib/databases';
 import { leaveNode } from '@colanode/ui/lib/leave-node';
+import { overThisPage } from '@colanode/ui/lib/node-modal';
 import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
 
 interface ViewProps {
@@ -141,6 +142,7 @@ export const View = ({ view: saved }: ViewProps) => {
         setChosenRowsOpened,
         rowsPerPage: view.rowsPerPage,
         nameWidth: view.nameWidth ?? getDefaultNameWidth(),
+        wrapCells: view.wrapCells,
         isSearchBarOpened: isSearchBarOpened || openedFieldFilters.length > 0,
         isSortsOpened,
         personal,
@@ -297,6 +299,7 @@ export const View = ({ view: saved }: ViewProps) => {
             from: '/workspace/$userId/$nodeId',
             to: 'modal/$modalNodeId',
             params: { modalNodeId: record.id },
+            state: overThisPage,
           });
         },
       }}

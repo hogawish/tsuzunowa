@@ -4,17 +4,22 @@ import React from 'react';
 
 import { RecordNode } from '@colanode/core';
 import { SharedRecordDialog } from '@colanode/ui/components/databases/shared-record-dialog';
+import { RecordGrowingText } from '@colanode/ui/components/records/values/record-growing-text';
 import { Link } from '@colanode/ui/components/ui/link';
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { isInputMethodKey } from '@colanode/ui/lib/ime';
+import { overThisPage } from '@colanode/ui/lib/node-modal';
 import { cn } from '@colanode/ui/lib/utils';
 
+type NameBox = HTMLInputElement | HTMLTextAreaElement;
+
 interface NameEditorProps {
-  inputRef: React.RefObject<HTMLInputElement | null>;
+  inputRef: React.RefObject<NameBox | null>;
   initialValue: string;
+  wrap?: boolean;
   onSave: (value: string) => void;
   onCancel: () => void;
 }
@@ -22,6 +27,7 @@ interface NameEditorProps {
 const NameEditor = ({
   inputRef,
   initialValue,
+  wrap,
   onSave,
   onCancel,
 }: NameEditorProps) => {
@@ -31,7 +37,7 @@ const NameEditor = ({
     inputRef.current?.focus();
   }, [inputRef]);
 
-  const handleBlur = (event: React.FocusEvent<HTMLInputElement>) => {
+  const handleBlur = (event: React.FocusEvent<NameBox>) => {
     // Text still being converted is written to the box just before it is left,
     // too late for the state.
     const value = event.currentTarget.value;
@@ -52,9 +58,21 @@ const NameEditor = ({
     }
   };
 
+  if (wrap)
+    return (
+      <RecordGrowingText
+        ref={inputRef as React.RefObject<HTMLTextAreaElement | null>}
+        value={value}
+        onChange={(e) => setValue(e.target.value.replace(/[\r\n]+/g, ''))}
+        onBlur={handleBlur}
+        onKeyDown={handleKeyDown}
+        className="h-full w-full p-1 pr-20"
+      />
+    );
+
   return (
     <input
-      ref={inputRef}
+      ref={inputRef as React.RefObject<HTMLInputElement | null>}
       value={value}
       onChange={(e) => setValue(e.target.value)}
       onBlur={handleBlur}
@@ -70,8 +88,8 @@ interface TableViewNameCellProps {
 
 export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
   const workspace = useWorkspace();
-  const { namingRowId, endNaming } = useDatabaseView();
-  const input = React.useRef<HTMLInputElement>(null);
+  const { namingRowId, endNaming, wrapCells } = useDatabaseView();
+  const input = React.useRef<NameBox>(null);
   const [isEditing, setIsEditing] = React.useState(namingRowId === record.id);
   const stopEditing = () => {
     setIsEditing(false);
@@ -95,6 +113,11 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
     });
   };
 
+  const labelClass = cn(
+    'database-table-name-label',
+    wrapCells ? 'min-w-0 break-words whitespace-pre-wrap' : 'truncate'
+  );
+
   if (shared)
     return (
       <SharedRecordDialog
@@ -102,9 +125,7 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
         className="flex h-full w-full items-center gap-1 p-1 text-left text-sm hover:bg-accent"
       >
         {hasName ? (
-          <span className="database-table-name-label truncate">
-            {record.name}
-          </span>
+          <span className={labelClass}>{record.name}</span>
         ) : (
           <span className="text-muted-foreground">Unnamed</span>
         )}
@@ -118,6 +139,7 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
         <NameEditor
           inputRef={input}
           initialValue={record.name ?? ''}
+          wrap={wrapCells}
           onSave={handleSave}
           onCancel={stopEditing}
         />
@@ -125,12 +147,14 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
         <div
           data-edit-name
           onClick={() => canEdit && setIsEditing(true)}
-          className="flex h-full w-full cursor-pointer flex-row items-center gap-1 p-1 text-sm"
+          className={cn(
+            'flex h-full w-full cursor-pointer flex-row gap-1 p-1 text-sm',
+            // Leaves the room beside the text that the button covers.
+            wrapCells ? 'items-start pr-20 leading-6' : 'items-center'
+          )}
         >
           {hasName ? (
-            <span className="database-table-name-label truncate">
-              {record.name}
-            </span>
+            <span className={labelClass}>{record.name}</span>
           ) : (
             <span className="text-muted-foreground">Unnamed</span>
           )}
@@ -140,11 +164,13 @@ export const TableViewNameCell = ({ record }: TableViewNameCellProps) => {
         from="/workspace/$userId/$nodeId"
         to="modal/$modalNodeId"
         params={{ modalNodeId: record.id }}
+        state={overThisPage}
         // Keep typing until the click, which saves the name and then opens.
         onMouseDown={(event) => isEditing && event.preventDefault()}
         onClick={() => input.current?.blur()}
         className={cn(
           'database-table-open absolute right-2 flex h-6 cursor-pointer flex-row items-center gap-1 rounded-md border bg-background p-1 text-sm text-muted-foreground hover:bg-accent group-hover:opacity-100',
+          wrapCells && 'top-1',
           !isEditing && 'opacity-0'
         )}
       >
