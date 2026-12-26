@@ -5046,3 +5046,72 @@ test('a row page without a database keeps no name of a related row outside the i
     }
   );
 });
+
+test('a rollup keeps no name of a related row outside the import', async () => {
+  const owner = 'a'.repeat(32);
+  const dune = 'Books ' + owner + '/' + rowFile('Dune', 'b'.repeat(32));
+  const lost = 'Lost/' + rowFile('Stray', 'c'.repeat(32));
+  const series = rowFile('Solaris', 'd'.repeat(32));
+  const values = propertyRows([
+    [
+      'relation',
+      'Series',
+      `<a href="../${encodeURI(series)}">Solaris</a><a href="../Private/Secret%20${'f'.repeat(32)}.html">Secret</a>`,
+    ],
+    ['rollup', 'Titles', 'Solaris, Secret'],
+    ['rollup', 'Count', '2'],
+    ['rollup', 'States', 'Reading,Done'],
+  ]);
+  await planZipRows(
+    {
+      [csvFile('Books', owner)]:
+        'Name,Titles,Count,States\nDune,"Solaris, Secret",2,"Reading,Done"',
+      [dune]: values + page('<p>Spice</p>'),
+      [lost]: values + page('<p>Ocean</p>'),
+      [series]: page('<p>Series</p>'),
+    },
+    (summary, fetch, body) => {
+      const record = attributes(fetch(dune)!);
+      assert(record.type === 'record');
+      assert.deepEqual(
+        Object.values(record.fields).map(({ value }) => value),
+        ['Solaris', '2', 'Reading,Done']
+      );
+      assert.equal(attributes(fetch(lost)!).type, 'page');
+      assert.deepEqual(blockTexts(body(fetch(lost)!)), [
+        'Series',
+        'Solaris',
+        'Titles',
+        'Solaris',
+        'Count',
+        '2',
+        'States',
+        'Reading,Done',
+        'Ocean',
+      ]);
+      assert.deepEqual(
+        summary.relationsWithheld
+          .filter(({ name }) => name === 'Titles')
+          .map(({ path, target, reason, rollup }) => [
+            path,
+            target,
+            reason,
+            rollup,
+          ]),
+        [
+          [dune, 'Secret', 'not-found', true],
+          [lost, 'Secret', 'not-found', undefined],
+        ]
+      );
+      const notices = planDifferences(summary).filter(
+        ({ code, setting }) =>
+          code === 'relation-withheld' && setting === 'Titles'
+      );
+      assert.equal(notices.length, 2);
+      assert.doesNotMatch(
+        JSON.stringify([notices, summary.warnings]),
+        /Secret/
+      );
+    }
+  );
+});

@@ -784,6 +784,13 @@ ordinary page, because its database is not settled, follows the same rule in
 the table of values at its top: rows the import holds are links, and the
 others are only in `relationsWithheld`, there without a `database`.
 
+A rollup is plain text in the export, whether it shows the names of related
+rows or something else of theirs. The names it holds are compared with the rows
+that relations in the export point at. The name of one the import does not hold
+is taken out and listed in `relationsWithheld`. Counts, sums, shares and dates
+always stay. Other text in a row whose relations are all empty cannot be
+checked, so it is left out and listed with the reason `not-checked`.
+
 A time of day is read on the clock the run's `timeZone` names. Notion writes a
 time with no zone after it, so without that setting the machine running the
 import decides, and the plan warns once that it did. When the row was made and

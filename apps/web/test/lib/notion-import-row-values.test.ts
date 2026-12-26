@@ -26,6 +26,7 @@ import {
   notionZipPreviewReport,
   previewNotionZip,
 } from '@colanode/ui/lib/notion-import';
+import { buildNotionRecordFields } from '@colanode/ui/lib/notion-import-fields';
 
 const archive = (files: Record<string, string>) =>
   zipSync(
@@ -245,5 +246,84 @@ it('keeps a relation of an unclaimed row only where the import holds the other r
   // The names are in the one list, not in what the pages or notices repeat.
   expect(JSON.stringify([report.differences, plan.warnings])).not.toMatch(
     /Secret|Hidden|Unlinked|Remote/
+  );
+});
+
+it('keeps the names of rows outside the import out of rollups', () => {
+  const database = 'Books ' + 'b'.repeat(32);
+  const gone = 'f'.repeat(32);
+  const cells = (rows: [type: string, name: string, value: string][]) =>
+    '<article class="page"><header><h1 class="page-title">Row</h1><table class="properties"><tbody>' +
+    rows
+      .map(
+        ([type, name, value]) =>
+          `<tr class="property-row property-row-${type}"><th>${name}</th><td>${value}</td></tr>`
+      )
+      .join('') +
+    '</tbody></table></header><div class="page-body"><p>Text</p></div></article>';
+  const related = (up: string): [string, string, string] => [
+    'relation',
+    'Series',
+    `<a href="${up}Solaris%20${'d'.repeat(32)}.html">Solaris</a><a href="${up}Private/Secret,%20Vol%201%20${gone}.html">Secret, Vol 1</a>`,
+  ];
+  const rollups: [string, string, string][] = [
+    ['rollup', 'Titles', 'Solaris, Secret, Vol 1'],
+    ['rollup', 'Count', '2'],
+    ['rollup', 'Total', '¥1,200'],
+    ['rollup', 'Latest', 'January 5, 2026 → February 3, 2026'],
+    ['rollup', 'States', 'Reading,Done'],
+  ];
+  const dune = database + '/Dune ' + 'c'.repeat(32) + '.html';
+  const lost = 'Lost/Stray ' + 'e'.repeat(32) + '.html';
+  const alone = 'Lost/Alone ' + 'a'.repeat(32) + '.html';
+  const plan = previewNotionZip(
+    archive({
+      [database + '.csv']:
+        'Name,Titles,Count,Total,Latest,States\n' +
+        'Dune,"Solaris, Secret, Vol 1",2,"¥1,200","January 5, 2026 → February 3, 2026","Reading,Done"',
+      [dune]: cells([related('../'), ...rollups]),
+      [lost]: cells([related('../'), ...rollups]),
+      [alone]: cells([
+        ['rollup', 'Titles', 'Unknown'],
+        ['rollup', 'Count', '3'],
+      ]),
+      ['Solaris ' + 'd'.repeat(32) + '.html']: cells([]),
+    })
+  );
+  const item = (path: string) => plan.items.find((item) => item.path === path)!;
+  expect(item(dune).kind).toBe('record');
+  const columns = plan.fields.get(database + '.csv')!;
+  const values = buildNotionRecordFields(columns, item(dune));
+  expect(
+    Object.fromEntries(
+      columns.map(({ field }) => [field.name, values[field.id]?.value])
+    )
+  ).toMatchObject({
+    Titles: 'Solaris',
+    Count: '2',
+    Total: '¥1,200',
+    Latest: 'January 5, 2026 → February 3, 2026',
+    States: 'Reading,Done',
+  });
+  expect(item(lost).kind).toBe('page');
+  const page = JSON.stringify(item(lost).body);
+  expect(page).not.toContain('Secret');
+  for (const kept of ['Solaris', '¥1,200', 'February 3, 2026', 'Reading,Done'])
+    expect(page).toContain(kept);
+  // No relation of the row says whose words these are.
+  const unchecked = JSON.stringify(item(alone).body);
+  expect(unchecked).not.toContain('Unknown');
+  expect(unchecked).toContain('"3"');
+  expect(
+    plan.relationsWithheld
+      .filter(({ name }) => name === 'Titles')
+      .map(({ path, target, reason }) => [path, target, reason])
+      .sort()
+  ).toEqual(
+    [
+      [dune, 'Secret, Vol 1', 'not-found'],
+      [lost, 'Secret, Vol 1', 'not-found'],
+      [alone, 'Unknown', 'not-checked'],
+    ].sort()
   );
 });

@@ -54,6 +54,7 @@ import {
 import {
   buildNotionRecordFields,
   planNotionFields,
+  readRelationTargets,
   type NotionImportRow,
   type RelationLookup,
   type TypedFromApi,
@@ -85,6 +86,7 @@ import {
   unresolvedNotionParentPage,
   unresolvedNotionParents,
 } from '../../packages/ui/src/lib/notion-import-html';
+import { readRollupNames } from '../../packages/ui/src/lib/notion-import-rollups';
 import {
   cyclicPaths,
   exactFolderParent,
@@ -392,7 +394,10 @@ export type PlanSummary = {
     name: string;
     value: string;
     target: string;
-    reason: 'not-found' | 'other-database';
+    /** 'not-checked' is a rollup whose words nothing could account for. */
+    reason: 'not-found' | 'other-database' | 'not-checked';
+    /** Set when a column of rollups held it and not the relation itself. */
+    rollup?: boolean;
   }[];
   /** How many of them there are, which belongs in a summary read at a glance. */
   relationsWithheldCount: number;
@@ -590,7 +595,9 @@ export function planDifferences(plan: PlanSummary): PlanDifference[] {
           : ''),
     })),
     ...relationDifferences(
-      plan.relationsWithheld.filter(({ database }) => !database)
+      plan.relationsWithheld.filter(
+        ({ database, rollup }) => !database || rollup
+      )
     ),
     ...plan.oversizedFiles.map(({ path }) => ({
       code: 'oversized-attachment',
@@ -1841,6 +1848,22 @@ async function planWithDocument(
       ? { recordId: target.id, databaseId: database.id }
       : undefined;
   };
+  const rollupNames = readRollupNames(
+    items.values(),
+    readRelationTargets,
+    (base, href) => {
+      const path = localPath(base, href) ?? '';
+      const id =
+        archiveSourceId(
+          localPath('', href.replace(/^(?:\.\.?\/)+/, '')) ?? ''
+        ) ?? linkedNotionId(href);
+      return (
+        (sameArchiveSource(archive, base, path) && byPath.has(path)) ||
+        parentNodes.has(id ?? '') ||
+        recordsByArchiveId.has(id ?? '')
+      );
+    }
+  );
   const databaseFields = new Map<string, ReturnType<typeof planNotionFields>>();
   const columnTypes: DatabaseColumnTypes[] = [];
   for (const item of items.values()) {
@@ -1879,9 +1902,12 @@ async function planWithDocument(
           value: withheld.value,
           target: withheld.target,
           reason: withheld.reason,
+          ...(withheld.rollup && { rollup: true }),
         });
         totals.relationsWithheldCount++;
-      }
+        if (withheld.rollup) warnings.add(relationsWithheldWarning);
+      },
+      rollupNames
     );
     databaseFields.set(item.path, columns);
     columnTypes.push(
@@ -2266,6 +2292,7 @@ async function planWithDocument(
                 ? rowValuesTable(document, propertyTable, {
                     properties: item.properties,
                     hasPage: (href) => !!resolvePage(item.html!, href),
+                    rollupNames,
                     onRelationWithheld: (withheld) => {
                       totals.relationsWithheld.push({
                         path: item.path,

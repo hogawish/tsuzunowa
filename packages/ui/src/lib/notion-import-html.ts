@@ -10,6 +10,7 @@ import {
 
 import { readImportedImageLayout } from './image-layout';
 import { attachmentMime, attachmentSubtype } from './notion-attachments';
+import { readRollup, type RollupNames } from './notion-import-rollups';
 import {
   calloutAppearance,
   calloutColors,
@@ -386,7 +387,7 @@ export const rowValuesWarning = (pages: number) =>
   `Kept the property values of ${pages} database ${pages === 1 ? 'row' : 'rows'} as a table at the top of the page, because the owning database could not be confirmed.`;
 
 export const relationsWithheldWarning =
-  'Some row pages name related rows that are not in this import. The names were left out of the pages and are listed in the report.';
+  'Some rows name related rows that are not in this import, or show rollups that could not be checked for such names. These were left out and are listed in the report.';
 
 /** A related row that a page's values name and this import does not hold. */
 export type WithheldRowRelation = {
@@ -396,7 +397,7 @@ export type WithheldRowRelation = {
   value: string;
   /** The row it names, as the export wrote that name. */
   target: string;
-  reason: 'not-found';
+  reason: 'not-found' | 'not-checked';
 };
 
 /** One entry for each property that lost names, without the names. */
@@ -416,7 +417,7 @@ export const relationDifferences = (
     setting: name,
     count,
     message:
-      'Related rows that are not in this import were left out of the page. Their names are listed in relationsWithheld.',
+      'Names of related rows that are not in this import, or rollups that could not be checked for them, were left out. relationsWithheld lists them.',
   }));
 };
 
@@ -436,12 +437,24 @@ export function rowValuesTable(
     properties,
     hasPage,
     onRelationWithheld,
+    rollupNames,
   }: {
     properties?: ReadonlyMap<string, NotionRowProperty | null>;
     hasPage: (href: string) => boolean;
     onRelationWithheld: (withheld: WithheldRowRelation) => void;
+    rollupNames: RollupNames;
   }
 ) {
+  const related =
+    !!source?.querySelector('.property-row-relation > td:not(:empty)') ||
+    [...(properties?.values() ?? [])].some(
+      (property) => property?.relations?.length
+    );
+  const rollupText = (name: string, value: string) => {
+    const { text, withheld } = readRollup(value, rollupNames, related);
+    for (const entry of withheld) onRelationWithheld({ name, value, ...entry });
+    return text;
+  };
   const relationLinks = (
     name: string,
     value: string,
@@ -492,6 +505,11 @@ export function rowValuesTable(
           true
         )
       );
+    if (row.matches('.property-row-rollup')) {
+      const value = cell.textContent?.trim() ?? '';
+      const text = rollupText(name, value);
+      if (text !== value) cell.textContent = text;
+    }
     cell
       .querySelectorAll('.user-icon,.status-dot')
       .forEach((icon) => icon.remove());
@@ -524,7 +542,11 @@ export function rowValuesTable(
   for (const [name, property] of properties ?? []) {
     if (seen.has(name) || !property?.text) continue;
     if (property.type !== 'relation') {
-      add(name, document.createTextNode(property.text));
+      const text =
+        property.type === 'rollup'
+          ? rollupText(name, property.text)
+          : property.text;
+      if (text) add(name, document.createTextNode(text));
       continue;
     }
     const links = relationLinks(

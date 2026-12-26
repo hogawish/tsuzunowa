@@ -29,6 +29,8 @@ import {
 import {
   buildNotionRecordFields,
   planNotionFields,
+  readRelationTargets,
+  type WithheldRelation,
   type NotionImportRow,
 } from './notion-import-fields';
 import {
@@ -57,8 +59,8 @@ import {
   type NotionPageIcon,
   relationDifferences,
   relationsWithheldWarning,
-  type WithheldRowRelation,
 } from './notion-import-html';
+import { readRollupNames } from './notion-import-rollups';
 import {
   folderIndex,
   linkedDatabaseOwner,
@@ -104,7 +106,7 @@ export type NotionImportPlan = {
   /** Columns kept as text because the export was ambiguous or unsupported. */
   fieldFallbacks: { path: string; name: string }[];
   /** Related rows that a page's values name and this ZIP does not hold. */
-  relationsWithheld: ({ path: string } & WithheldRowRelation)[];
+  relationsWithheld: ({ path: string } & Omit<WithheldRelation, 'row'>)[];
   linkedDatabaseViews: number;
   calloutDifferences?: { path: string; code: string }[];
   linkedDatabaseDifferences: {
@@ -466,18 +468,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   // CLI migration plans them in the same place, from the same evidence.
   const fields = new Map<string, ReturnType<typeof planNotionFields>>();
   const fieldFallbacks: NotionImportPlan['fieldFallbacks'] = [];
-  for (const item of planned) {
-    if (item.kind !== 'database') continue;
-    const rows = (item.records ?? []).map((path) => byPath.get(path)!);
-    fields.set(
-      item.path,
-      planNotionFields(item.columns ?? [], rows, warnings, item.name, (name) =>
-        fieldFallbacks.push({ path: item.path, name })
-      )
-    );
-  }
-  const embedded = resolveDatabaseEmbeds(planned, embeddableDatabases);
-  for (const [path, item] of aliases) byPath.set(path, item);
+  const relationsWithheld: NotionImportPlan['relationsWithheld'] = [];
   const resolvePage = (base: string, href: string) => {
     const local = byPath.get(localPath(base, href) ?? '');
     if (local) return local;
@@ -485,6 +476,45 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
     const item = byNotionId.get(id) ?? archiveDatabases.get(id);
     return item && byPath.get(item.path) === item ? item : undefined;
   };
+  const rollupNames = readRollupNames(
+    planned,
+    readRelationTargets,
+    (base, href) =>
+      !!resolvePage(base, href) ||
+      byNotionId.has(notionId(stem(localPath('', href) ?? '')) ?? '')
+  );
+  for (const item of planned) {
+    if (item.kind !== 'database') continue;
+    const rows = (item.records ?? []).map((path) => byPath.get(path)!);
+    fields.set(
+      item.path,
+      planNotionFields(
+        item.columns ?? [],
+        rows,
+        warnings,
+        item.name,
+        (name) => fieldFallbacks.push({ path: item.path, name }),
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ({ row, name, value, target, reason }) => {
+          relationsWithheld.push({
+            path: row.path ?? item.path,
+            name,
+            value,
+            target,
+            reason,
+          });
+          warnings.add(relationsWithheldWarning);
+        },
+        rollupNames
+      )
+    );
+  }
+  const embedded = resolveDatabaseEmbeds(planned, embeddableDatabases);
+  for (const [path, item] of aliases) byPath.set(path, item);
   const { blocks, references, attachments, calloutDifferences } =
     readNotionBlocks({
       document,
@@ -557,7 +587,6 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   // Resolve every structural parent before interpreting page links. Backlinks,
   // self-links and repeated links must not become cyclic/duplicate native nodes.
   let rowValuePages = 0;
-  const relationsWithheld: NotionImportPlan['relationsWithheld'] = [];
   for (const item of planned) {
     const body = bodies.get(item.path);
     if (body && item.kind !== 'database') {
@@ -566,6 +595,7 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
         item.kind === 'page' && item.row
           ? rowValuesTable(document, propertyTables.get(item.path) ?? null, {
               hasPage: (href) => !!resolvePage(item.path, href),
+              rollupNames,
               onRelationWithheld: (withheld) => {
                 relationsWithheld.push({ path: item.path, ...withheld });
                 warnings.add(relationsWithheldWarning);
