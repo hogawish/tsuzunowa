@@ -12,6 +12,7 @@ import {
 import { Link } from '@colanode/ui/components/ui/link';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useLiveQuery } from '@colanode/ui/hooks/use-live-query';
+import { overThisPage } from '@colanode/ui/lib/node-modal';
 
 export const PageUnusedImagesDialog = ({
   pageId,
@@ -103,6 +104,7 @@ export const PageUnusedImagesDialog = ({
                   <Link
                     to="/workspace/$userId/$nodeId/modal/$modalNodeId"
                     params={{ userId, nodeId: pageId, modalNodeId: image.id }}
+                    state={overThisPage}
                     className={buttonVariants({
                       variant: 'outline',
                       size: 'sm',

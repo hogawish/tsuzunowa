@@ -8,6 +8,7 @@ import { GridLayout } from '@colanode/ui/components/folders/grids/grid-layout';
 import { ListLayout } from '@colanode/ui/components/folders/lists/list-layout';
 import { FolderContext } from '@colanode/ui/contexts/folder';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { overThisPage } from '@colanode/ui/lib/node-modal';
 
 const FILES_PER_PAGE = 100;
 
@@ -55,6 +56,7 @@ export const FolderFiles = ({
           navigate({
             to: 'modal/$modalNodeId',
             params: { modalNodeId: id },
+            state: overThisPage,
           });
         },
         onMove: () => {},
