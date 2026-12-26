@@ -1,10 +1,10 @@
 // Modified in the Tsuzunowa fork.
-import { Kysely, Migration, Migrator, sql } from 'kysely';
+import { Kysely, sql } from 'kysely';
 import ms from 'ms';
 
 import {
+  migrateWorkspaceDatabase,
   WorkspaceDatabaseSchema,
-  workspaceDatabaseMigrations,
 } from '@colanode/client/databases/workspace';
 import { cachedNodeOutsideChat } from '@colanode/client/lib/chat-policy';
 import { eventBus } from '@colanode/client/lib/event-bus';
@@ -203,17 +203,7 @@ export class WorkspaceService {
       `Migrating workspace database for workspace ${this.workspace.workspaceId}`
     );
 
-    const migrator = new Migrator({
-      db: this.database,
-      provider: {
-        getMigrations(): Promise<Record<string, Migration>> {
-          return Promise.resolve(workspaceDatabaseMigrations);
-        },
-      },
-    });
-
-    const { error } = await migrator.migrateToLatest();
-    if (error) throw error;
+    await migrateWorkspaceDatabase(this.database);
   }
 
   /**

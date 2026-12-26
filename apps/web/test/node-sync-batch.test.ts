@@ -142,9 +142,6 @@ it.each([true, false])(
         .selectAll()
         .execute();
       expect(states.length).toBe(onDemand ? 0 : 4);
-      expect(
-        await database.selectFrom('node_texts').selectAll().execute()
-      ).toHaveLength(4);
     } finally {
       await database.destroy();
     }
@@ -180,7 +177,6 @@ it('reduces durable commits on a file-backed SQLite database without changing it
     for (const table of [
       'nodes',
       'node_states',
-      'node_texts',
       'node_references',
       'node_updates',
     ] as const) {

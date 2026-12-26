@@ -24,6 +24,7 @@ import { addCollaborationGroupRole } from './00021-add-collaboration-group-role'
 import { addNodeHasDocument } from './00022-add-node-has-document';
 import { indexNodesByType } from './00024-index-nodes-by-type';
 import { createUndoneChangesTable } from './00025-create-undone-changes-table';
+import { dropTextIndexes } from './00026-drop-text-indexes';
 import { addDocumentCacheAccess } from './add-document-cache-access';
 
 export const workspaceDatabaseMigrations: Record<string, Migration> = {
@@ -52,4 +53,5 @@ export const workspaceDatabaseMigrations: Record<string, Migration> = {
   '00023-add-document-cache-access': addDocumentCacheAccess,
   '00024-index-nodes-by-type': indexNodesByType,
   '00025-create-undone-changes-table': createUndoneChangesTable,
+  '00026-drop-text-indexes': dropTextIndexes,
 };
