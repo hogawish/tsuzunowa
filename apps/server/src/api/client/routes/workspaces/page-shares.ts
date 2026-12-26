@@ -50,6 +50,7 @@ import {
   sharedPageBody,
 } from '@colanode/server/lib/page-shares';
 import { storage } from '@colanode/server/lib/storage';
+import { includesSuspendedMember } from '@colanode/server/lib/suspended-members';
 
 const params = z.object({ workspaceId: z.string(), pageId: z.string() });
 
@@ -856,28 +857,39 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
             message: 'Choose an active workspace member.',
           });
         }
-        if (pageRole) {
-          const updated = await database
-            .updateTable('page_shares')
-            .set({ role: pageRole })
-            .where('page_id', '=', pageId)
-            .where('viewer_id', '=', viewer.id)
-            .returning('viewer_id')
-            .executeTakeFirst();
-          if (!updated) {
-            return reply.code(404).send({
-              code: ApiErrorCode.NotFound,
-              message: 'This direct page share no longer exists.',
-            });
+        const outcome = await database.transaction().execute(async (trx) => {
+          if (
+            pageRole !== 'viewer' &&
+            (await includesSuspendedMember(trx, [viewer.id]))
+          )
+            return 'unavailable' as const;
+          if (pageRole) {
+            const updated = await trx
+              .updateTable('page_shares')
+              .set({ role: pageRole })
+              .where('page_id', '=', pageId)
+              .where('viewer_id', '=', viewer.id)
+              .returning('viewer_id')
+              .executeTakeFirst();
+            return updated ? null : ('not-shared' as const);
           }
-        } else {
-          await database
+          await trx
             .insertInto('page_shares')
             .values({ page_id: pageId, viewer_id: viewer.id })
             .onConflict((conflict) =>
               conflict.columns(['page_id', 'viewer_id']).doNothing()
             )
             .execute();
+          return null;
+        });
+        if (outcome) {
+          return reply.code(404).send({
+            code: ApiErrorCode.NotFound,
+            message:
+              outcome === 'unavailable'
+                ? 'Choose an active workspace member.'
+                : 'This direct page share no longer exists.',
+          });
         }
       } else {
         await database

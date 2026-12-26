@@ -51,6 +51,10 @@ import {
   nodeTimingEnabled,
 } from '@colanode/server/lib/node-create-timing';
 import { storage } from '@colanode/server/lib/storage';
+import {
+  findRaisedCollaborators,
+  includesSuspendedMember,
+} from '@colanode/server/lib/suspended-members';
 import { jobService } from '@colanode/server/services/job-service';
 import { WorkspaceContext } from '@colanode/server/types/api';
 import {
@@ -519,7 +523,11 @@ export const createNodeFromMutation = async (
       lap?.('transactionStart');
       if (
         attributes.type === 'space' &&
-        !(await canCreateSpace(workspace, trx))
+        (!(await canCreateSpace(workspace, trx)) ||
+          (await includesSuspendedMember(
+            trx,
+            Object.keys(attributes.collaborators)
+          )))
       ) {
         return null;
       }
@@ -724,60 +732,71 @@ const tryUpdateNodeFromMutation = async (
     attributes
   );
 
+  const raised =
+    attributes.type === 'space'
+      ? findRaisedCollaborators(
+          extractNodeCollaborators(node.attributes),
+          attributes.collaborators
+        )
+      : [];
+
   try {
-    const { createdCollaborations, updatedCollaborations } = await database
-      .transaction()
-      .execute(async (trx) => {
-        const createdNodeUpdate = await trx
-          .insertInto('node_updates')
-          .returningAll()
-          .values({
-            id: mutation.updateId,
-            node_id: mutation.nodeId,
-            root_id: node.root_id,
-            workspace_id: workspace.id,
-            data: update,
-            created_at: new Date(mutation.createdAt),
-            created_by: workspace.user.id,
-          })
-          .executeTakeFirst();
+    const result = await database.transaction().execute(async (trx) => {
+      if (await includesSuspendedMember(trx, raised)) return null;
+      const createdNodeUpdate = await trx
+        .insertInto('node_updates')
+        .returningAll()
+        .values({
+          id: mutation.updateId,
+          node_id: mutation.nodeId,
+          root_id: node.root_id,
+          workspace_id: workspace.id,
+          data: update,
+          created_at: new Date(mutation.createdAt),
+          created_by: workspace.user.id,
+        })
+        .executeTakeFirst();
 
-        if (!createdNodeUpdate) {
-          throw new Error('Failed to create node update');
-        }
+      if (!createdNodeUpdate) {
+        throw new Error('Failed to create node update');
+      }
 
-        const updatedNode = await trx
-          .updateTable('nodes')
-          .returningAll()
-          .set({
-            attributes: attributesJson,
-            updated_at: new Date(mutation.createdAt),
-            updated_by: workspace.user.id,
-            revision: createdNodeUpdate.revision,
-          })
-          .where('id', '=', mutation.nodeId)
-          .where('revision', '=', node.revision)
-          .executeTakeFirst();
+      const updatedNode = await trx
+        .updateTable('nodes')
+        .returningAll()
+        .set({
+          attributes: attributesJson,
+          updated_at: new Date(mutation.createdAt),
+          updated_by: workspace.user.id,
+          revision: createdNodeUpdate.revision,
+        })
+        .where('id', '=', mutation.nodeId)
+        .where('revision', '=', node.revision)
+        .executeTakeFirst();
 
-        if (!updatedNode) {
-          throw new Error('Failed to update node');
-        }
+      if (!updatedNode) {
+        throw new Error('Failed to update node');
+      }
 
-        const { createdCollaborations, updatedCollaborations } =
-          await applyCollaboratorUpdates(
-            trx,
-            mutation.nodeId,
-            workspace.user.id,
-            workspace.id,
-            collaboratorChanges
-          );
+      const { createdCollaborations, updatedCollaborations } =
+        await applyCollaboratorUpdates(
+          trx,
+          mutation.nodeId,
+          workspace.user.id,
+          workspace.id,
+          collaboratorChanges
+        );
 
-        return {
-          updatedNode,
-          createdCollaborations,
-          updatedCollaborations,
-        };
-      });
+      return {
+        updatedNode,
+        createdCollaborations,
+        updatedCollaborations,
+      };
+    });
+    if (!result) {
+      return { type: 'success', output: MutationStatus.FORBIDDEN };
+    }
+    const { createdCollaborations, updatedCollaborations } = result;
 
     eventBus.publish({
       type: 'node.updated',
