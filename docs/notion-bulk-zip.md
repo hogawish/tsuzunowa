@@ -836,7 +836,15 @@ Existing `--allow-edited-bodies` runs keep strict hierarchy verification.
 This explicitly does not prove that changed bodies
 retain all source text. Missing or invalid bodies still fail, even with the
 flag; a valid empty body is a reportable edit. Imported nodes found under
-the wrong parent also fail. Use a
+the wrong parent also fail.
+
+`verify` also compares the icon of every page, row and database. A strict run
+stops at one that differs. With either flag it is listed in `editedIcons` and as
+`icon-comparison-mismatch`. A server from before icons were part of its export
+cannot be compared: the number of icons is then in `uncheckedIcons`, and the
+status is `incomplete`. The bytes of an icon image are not compared.
+
+Use a
 Tsuzunowa API built from this branch, an
 account that can edit the imported database, and a read-only
 Notion integration connected to the original database. Use the same ZIP run
