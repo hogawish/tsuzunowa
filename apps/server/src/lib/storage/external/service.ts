@@ -10,6 +10,7 @@ import { failureName } from '@colanode/server/lib/storage/read-failure';
 import { externalStorages } from '.';
 import { runDeletions } from './deletions';
 import { claimStorage, claimStorageAgain } from './link';
+import { setDiskLow } from './room';
 import { readStorageSettings } from './settings';
 import { decideUploads, runTransfer, takeTransfer } from './transfers';
 
@@ -87,6 +88,20 @@ export const runStorageTransfers = async (stopped: AbortSignal) => {
   }
 };
 
+/** Deletes what is due, and holds back new uploads while the disk is low. */
+export const makeRoom = async (stopped: AbortSignal) => {
+  const { enabled } = await readStorageSettings();
+  const { rows } = await sql`
+    SELECT 1 FROM storage_deletions WHERE deleted_at IS NULL LIMIT 1
+  `.execute(database);
+  const low = (enabled || rows.length > 0) && (await isDiskLow());
+  setDiskLow(enabled && low);
+  if (low) logger.warn('The disk that receives uploads is running out');
+  if (!rows.length) return;
+  await runDeletions({ hurry: low }, stopped);
+  if (low) setDiskLow(enabled && (await isDiskLow()));
+};
+
 /**
  * Starts nothing at all, not even a timer, on a server without an external
  * storage in its configuration.
@@ -125,13 +140,7 @@ export const startStorageTransfers = (): (() => Promise<void>) => {
   // nor the deletions that make room.
   const stops = [
     repeat(workMs, () => runStorageTransfers(stop.signal)),
-    repeat(workMs, async () => {
-      const { rows } = await sql`
-        SELECT 1 FROM storage_deletions WHERE deleted_at IS NULL LIMIT 1
-      `.execute(database);
-      if (rows.length)
-        await runDeletions({ hurry: await isDiskLow() }, stop.signal);
-    }),
+    repeat(workMs, () => makeRoom(stop.signal)),
     repeat(raiseMs, () => reachable(claimStorage)),
   ];
   return async () => {

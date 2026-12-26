@@ -10,6 +10,7 @@ import { nodeCleanHandler } from '@colanode/server/jobs/node-clean';
 import { config } from '@colanode/server/lib/config';
 import { workspaceConfigSchema } from '@colanode/server/lib/config/workspace';
 import { updateNode } from '@colanode/server/lib/nodes';
+import { setDiskLow } from '@colanode/server/lib/storage/external/room';
 
 import { buildTestApp } from '../helpers/app';
 import {
@@ -79,16 +80,25 @@ describe('file uploads', () => {
       extension: '.txt',
     });
 
-    const createResponse = await app.inject({
-      method: 'POST',
-      url: `/client/v1/workspaces/${workspace.id}/files/${fileId}/tus`,
-      headers: {
-        ...buildAuthHeader(token),
-        'Tus-Resumable': '1.0.0',
-        'Upload-Length': payload.length.toString(),
-      },
-    });
+    const create = () =>
+      app.inject({
+        method: 'POST',
+        url: `/client/v1/workspaces/${workspace.id}/files/${fileId}/tus`,
+        headers: {
+          ...buildAuthHeader(token),
+          'Tus-Resumable': '1.0.0',
+          'Upload-Length': payload.length.toString(),
+        },
+      });
+    // While the disk is low, an upload is asked to wait and leaves no trace.
+    setDiskLow(true);
+    const waiting = await create();
+    setDiskLow(false);
+    expect(waiting.statusCode).toBe(429);
+    expect(waiting.headers['retry-after']).toBe('60');
+    expect(waiting.json().code).toBe(ApiErrorCode.ServerStorageLow);
 
+    const createResponse = await create();
     expect([201, 204]).toContain(createResponse.statusCode);
 
     const location = createResponse.headers.location as string | undefined;

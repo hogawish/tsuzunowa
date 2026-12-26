@@ -50,6 +50,15 @@ const place = await vi.hoisted(async () => {
   return { directory, main: main!, copy: copy! };
 });
 
+const disk = vi.hoisted(() => ({ free: 0.5 }));
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>();
+  return {
+    ...real,
+    statfs: async () => ({ blocks: 1e9, bavail: 1e9 * disk.free, bsize: 4096 }),
+  };
+});
+
 import { generateId, IdType } from '@colanode/core';
 import { database, migrate } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
@@ -61,8 +70,10 @@ import {
   claimStorage,
   linkExternalStorage,
 } from '@colanode/server/lib/storage/external/link';
+import { askToWaitForRoom } from '@colanode/server/lib/storage/external/room';
 import { ExternalS3Storage } from '@colanode/server/lib/storage/external/s3';
 import {
+  makeRoom,
   runStorageTransfers,
   startStorageTransfers,
 } from '@colanode/server/lib/storage/external/service';
@@ -209,6 +220,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.restoreAllMocks();
+  disk.free = 0.5;
   await configure(false);
   await sql`TRUNCATE storage_links, storage_transfers, storage_deletions,
     uploads`.execute(database);
@@ -246,10 +258,31 @@ it('makes room early when the disk is running out', async () => {
   await work();
   await sql`UPDATE storage_deletions
     SET created_at = now() - interval '11 minutes'`.execute(database);
-  await runDeletions();
+  await makeRoom(never);
   expect(await file.onServer()).toBe(true);
-  await runDeletions({ hurry: true });
+  disk.free = 0.05;
+  await makeRoom(never);
   expect(await file.onServer()).toBe(false);
+});
+
+it('asks new uploads to wait for room only while it moves files away', async () => {
+  const reply = { header: () => reply, code: () => reply, send: () => reply };
+  const waits = (method = 'POST') =>
+    askToWaitForRoom(method, reply as never) !== null;
+  disk.free = 0.05;
+  await makeRoom(never);
+  expect(waits()).toBe(true);
+  // One that has begun goes on.
+  expect(waits('PATCH')).toBe(false);
+  await configure(false);
+  await makeRoom(never);
+  expect(waits()).toBe(false);
+  await configure(true);
+  await makeRoom(never);
+  expect(waits()).toBe(true);
+  disk.free = 0.5;
+  await makeRoom(never);
+  expect(waits()).toBe(false);
 });
 
 it('leaves files alone that no rule names, and those from before', async () => {

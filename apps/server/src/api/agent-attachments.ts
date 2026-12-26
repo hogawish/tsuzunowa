@@ -53,6 +53,7 @@ import {
 } from '@colanode/server/lib/personal-uploads';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
 import { storage } from '@colanode/server/lib/storage';
+import { askToWaitForRoom } from '@colanode/server/lib/storage/external/room';
 import { RedisLocker } from '@colanode/server/lib/storage/tus/redis-locker';
 import { removeUploadWhileLocked } from '@colanode/server/lib/storage/upload-cleanup';
 
@@ -376,6 +377,8 @@ export const agentAttachmentRoutes: FastifyPluginCallbackZod = (
       const authorization = request.headers.authorization;
       if (!readAgentCredential(authorization))
         return reply.header('Tus-Resumable', '1.0.0').code(403).send(denied);
+      const waiting = askToWaitForRoom(request.method, reply);
+      if (waiting) return waiting;
       const locked = await withUploadFileLock(fileId, async () => {
         // Do not keep the database transaction open while the client streams.
         // Every request starts with live authorization and final Ready is
