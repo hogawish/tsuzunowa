@@ -26,7 +26,7 @@ export const DatabaseLockBadge = () => {
     return (
       <span
         data-export-exclude
-        title="This database is locked. Its fields and views cannot be changed."
+        title="This database is locked. Its fields and views cannot be changed. You can still filter and sort for yourself."
         className={look}
       >
         {label}
@@ -45,7 +45,8 @@ export const DatabaseLockBadge = () => {
       <PopoverContent align="start" className="flex flex-col gap-3 p-3 text-sm">
         <p>
           This database is locked. Its fields and views cannot be changed until
-          it is unlocked. Records can still be added and edited.
+          it is unlocked. Records can still be added and edited, and you can
+          still filter and sort for yourself.
         </p>
         <Button variant="outline" size="sm" onClick={database.toggleLock}>
           <LockOpen aria-hidden className="size-4" />

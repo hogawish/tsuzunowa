@@ -414,6 +414,34 @@ it('chooses rows for a new filter on a relation column without touching its cond
   await waitFor(() => expect(offered()).toEqual(['朝の街の全景']));
 });
 
+it('keeps a new filter on a relation column to the person who added it', async () => {
+  // Two people have the view open: each has their own changes and one shared view.
+  const mine = within(mount(<FilteredView />).container);
+  const theirs = within(mount(<FilteredView />).container);
+  const rows = (person: typeof mine) =>
+    person.queryAllByTestId('row').map((row) => row.textContent);
+  await waitFor(() => expect(rows(mine)).toEqual(everyTask));
+  await waitFor(() => expect(rows(theirs)).toEqual(everyTask));
+  const before = nodes.get('view');
+
+  fireEvent.click(mine.getByRole('button', { name: 'Filter' }));
+  fireEvent.click(await screen.findByRole('option', { name: 'Shots' }));
+  fireEvent.click(await screen.findByText('No records selected'));
+  fireEvent.click(await screen.findByRole('option', { name: /夜の街の全景/ }));
+
+  await waitFor(() => expect(rows(mine)).toEqual(['Compositing']));
+  expect(rows(theirs)).toEqual(everyTask);
+  expect(nodes.get('view')).toEqual(before);
+
+  fireEvent.click(
+    mine.getByRole('button', { name: 'Apply to shared view', hidden: true })
+  );
+  await waitFor(() => expect(rows(theirs)).toEqual(['Compositing']));
+  expect(nodes.get('view')).toMatchObject({
+    filters: { relation: { operator: 'is_in', value: ['opening'] } },
+  });
+});
+
 it.each([
   { operator: 'equals', value: '' },
   // Written when the condition was picked by hand before any row.

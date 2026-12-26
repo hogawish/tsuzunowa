@@ -220,7 +220,13 @@ const ManualTableBody = ({ rowsPerPage }: { rowsPerPage: number }) => {
       query={query}
       savedOrder={order.length}
       lookedThrough={Math.min(shown, order.length)}
-      onReorder={database.canEdit && !database.isLocked ? reorder : undefined}
+      // The order is the same for everyone. Moving rows among the ones this
+      // person filtered for themselves would rearrange rows they do not see.
+      onReorder={
+        database.canEdit && !database.isLocked && !view.personal?.isChanged
+          ? reorder
+          : undefined
+      }
     />
   );
 };
