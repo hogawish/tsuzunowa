@@ -21,6 +21,9 @@ import { richTextContentSchema } from '@colanode/core';
 import { YDoc } from '@colanode/crdt';
 import { FileNode } from '@colanode/ui/editor/extensions/file';
 
+vi.mock('@colanode/ui/hooks/use-metadata', () => ({
+  useMetadata: () => [true, vi.fn()],
+}));
 vi.mock('@colanode/ui/editor/views', async () => {
   const { FileNodeView } = await import('@colanode/ui/editor/views/file');
   return { FileNodeView };
