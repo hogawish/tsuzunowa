@@ -141,6 +141,7 @@ export const View = ({ view: saved }: ViewProps) => {
         setChosenRowsOpened,
         rowsPerPage: view.rowsPerPage,
         nameWidth: view.nameWidth ?? getDefaultNameWidth(),
+        wrapCells: view.wrapCells,
         isSearchBarOpened: isSearchBarOpened || openedFieldFilters.length > 0,
         isSortsOpened,
         personal,

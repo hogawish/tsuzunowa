@@ -35,6 +35,8 @@ interface DatabaseViewContext {
   setChosenRowsOpened?: (open: boolean) => void;
   rowsPerPage?: number | null;
   nameWidth: number;
+  /** Long values in a table go on in further lines. */
+  wrapCells?: boolean;
   isSearchBarOpened: boolean;
   isSortsOpened: boolean;
   /** What this person changed for themselves in the filters and sorts. */

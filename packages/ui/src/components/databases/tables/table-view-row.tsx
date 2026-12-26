@@ -22,6 +22,7 @@ import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useDuplicateNode } from '@colanode/ui/hooks/use-duplicate-node';
 import { isInputMethodKey } from '@colanode/ui/lib/ime';
 import { callerReportsUnsaved } from '@colanode/ui/lib/nodes';
+import { cn } from '@colanode/ui/lib/utils';
 
 interface TableViewRowProps {
   index: number;
@@ -120,7 +121,10 @@ export const TableViewRow = ({
           <div
             ref={row}
             data-selected={selection.selected.has(record.id)}
-            className="database-table-row relative has-[textarea:focus]:z-20 animate-fade-in flex flex-row items-center gap-0.5 border-b data-[selected=true]:bg-accent/50"
+            className={cn(
+              'database-table-row relative has-[textarea:focus]:z-20 animate-fade-in flex flex-row gap-0.5 border-b data-[selected=true]:bg-accent/50',
+              view.wrapCells ? 'items-stretch' : 'items-center'
+            )}
           >
             {onReorder && (
               <TableRowDragHandle
@@ -132,7 +136,7 @@ export const TableViewRow = ({
               />
             )}
             <span
-              className="flex cursor-pointer items-center justify-center text-sm text-muted-foreground"
+              className="flex h-8 cursor-pointer items-center justify-center text-sm text-muted-foreground"
               style={{ width: '30px', minWidth: '30px' }}
             >
               <Checkbox
@@ -145,7 +149,10 @@ export const TableViewRow = ({
               />
             </span>
             <div
-              className="database-table-cell database-table-name-cell h-8 border-r overflow-hidden"
+              className={cn(
+                'database-table-cell database-table-name-cell border-r overflow-hidden',
+                view.wrapCells ? 'min-h-8' : 'h-8'
+              )}
               style={{ width: `${view.nameWidth}px`, minWidth: '300px' }}
               data-column={nameColumn}
               onKeyDown={goToNextRow}
@@ -156,12 +163,18 @@ export const TableViewRow = ({
               return (
                 <div
                   key={`row-${record.id}-${field.field.id}`}
-                  className="database-table-cell h-8 border-r p-1 overflow-hidden has-[textarea:focus]:z-20 has-[textarea:focus]:overflow-visible"
+                  className={cn(
+                    'database-table-cell border-r p-1 overflow-hidden has-[textarea:focus]:z-20 has-[textarea:focus]:overflow-visible',
+                    // In a high row each value starts at the top.
+                    view.wrapCells
+                      ? 'min-h-8 [&>.flex-wrap]:content-start [&>.flex-wrap]:items-start [&>.items-center]:items-start [&>.items-center]:pt-0.5'
+                      : 'h-8'
+                  )}
                   style={{ width: `${field.width}px` }}
                   data-column={field.field.id}
                   onKeyDown={goToNextRow}
                 >
-                  <RecordFieldValue field={field.field} />
+                  <RecordFieldValue field={field.field} wrap={view.wrapCells} />
                 </div>
               );
             })}
