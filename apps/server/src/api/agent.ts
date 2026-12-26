@@ -39,7 +39,10 @@ import {
   publishNodeUpdate,
 } from '@colanode/server/lib/nodes';
 import { isDeviceApiRateLimited } from '@colanode/server/lib/rate-limits';
-import { storage } from '@colanode/server/lib/storage';
+import {
+  readStoredFile,
+  storedFileColumns,
+} from '@colanode/server/lib/storage/stored-files';
 
 const workspaceParams = z.object({ workspaceId: agentId });
 const nodeParams = workspaceParams.extend({ nodeId: agentId });
@@ -557,7 +560,7 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
     '/workspaces/:workspaceId/files/:nodeId',
     { schema: { params: nodeParams } },
     async (request, reply) => {
-      const path = await withAgentKey(
+      const stored = await withAgentKey(
         request.headers.authorization,
         request.params.workspaceId,
         async (tx, workspace, scopes) => {
@@ -572,17 +575,17 @@ export const agentRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             return null;
           const upload = await tx
             .selectFrom('uploads')
-            .select(['path', 'uploaded_at'])
+            .select([...storedFileColumns, 'uploaded_at'])
             .where('file_id', '=', file.id)
             .where('workspace_id', '=', workspace.id)
             .where('version_id', '=', file.version)
             .executeTakeFirst();
-          return upload?.uploaded_at ? upload.path : null;
+          return upload?.uploaded_at ? upload : null;
         }
       );
-      if (!path) return reply.code(404).send(unavailable);
+      if (!stored) return reply.code(404).send(unavailable);
       try {
-        const download = await storage.download(path);
+        const download = await readStoredFile(stored);
         return reply.type('application/octet-stream').send(download.stream);
       } catch {
         return reply.code(404).send(unavailable);

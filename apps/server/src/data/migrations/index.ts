@@ -64,6 +64,7 @@ import { createAccessHistory } from './00063-create-access-history';
 import { moveBetweenSpaces } from './00065-move-between-spaces';
 import { addAccessHistoryReason } from './00070-add-access-history-reason';
 import { createSpaceCreators } from './00075-create-space-creators';
+import { addUploadStorageLocation } from './00080-add-upload-storage-location';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -135,4 +136,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00065_move_between_spaces': moveBetweenSpaces,
   '00070_add_access_history_reason': addAccessHistoryReason,
   '00075_create_space_creators': createSpaceCreators,
+  '00080_add_upload_storage_location': addUploadStorageLocation,
 };

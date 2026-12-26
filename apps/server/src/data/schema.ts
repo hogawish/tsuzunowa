@@ -295,6 +295,12 @@ interface UploadTable {
   created_at: ColumnType<Date, Date, Date>;
   created_by: ColumnType<string, string, string>;
   uploaded_at: ColumnType<Date | null, Date | null, Date | null>;
+  storage_id: ColumnType<string, string | undefined, string>;
+  object_key: ColumnType<string | null, string | null, string | null>;
+  encryption_format: ColumnType<string | null, string | null, string | null>;
+  encryption_key_id: ColumnType<string | null, string | null, string | null>;
+  encrypted_file_key: ColumnType<Buffer | null, Buffer | null, Buffer | null>;
+  stored_size: ColumnType<string | null, string | null, string | null>;
 }
 
 export type SelectUpload = Selectable<UploadTable>;
