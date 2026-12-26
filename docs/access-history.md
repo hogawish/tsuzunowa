@@ -40,7 +40,7 @@ outside a transaction, or made directly in the database, is recorded as "Not
 identified". **Code that changes access should therefore run in a transaction.**
 
 A new table that grants access needs a trigger of its own; add it in a migration
-like `00060-create-access-history.ts`, and a test in
+like `00063-create-access-history.ts`, and a test in
 `apps/server/test/api/access-history.test.ts`.
 
 The triggers for nodes only fire for spaces, chats and moved pages, so imports

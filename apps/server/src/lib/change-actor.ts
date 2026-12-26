@@ -7,7 +7,7 @@ import type { DatabaseSchema } from '@colanode/server/data/schema';
 
 /**
  * Who is making the changes of the current request or job. The database reads
- * this when it records a change to someone's access (see migration 00060).
+ * this when it records a change to someone's access (see migration 00063).
  */
 export type ChangeActor =
   | { type: 'account'; accountId: string }
