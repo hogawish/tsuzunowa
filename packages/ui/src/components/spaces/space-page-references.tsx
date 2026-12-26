@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { setPageReference } from '@colanode/ui/lib/page-references';
 
 export const SpacePageReferenceLinks = ({
   space,
@@ -30,6 +31,12 @@ export const SpacePageReferenceLinks = ({
     retry: false,
     gcTime: 0,
     refetchOnWindowFocus: 'always',
+    // A reference that was just added may not have reached the server. Others
+    // stay away for good, being to pages this person cannot see.
+    refetchInterval: ({ state }) =>
+      state.data && state.data.length < ids.length && state.dataUpdateCount < 5
+        ? 500 * 2 ** (state.dataUpdateCount - 1)
+        : false,
     queryFn: async () => {
       const result = await window.colanode.executeMutation({
         type: 'page.share',
@@ -88,13 +95,7 @@ export const ManageSpacePageReferences = ({
     return root?.type === 'space' ? root.name + ' › ' + node.name : node.name;
   };
   const changeReference = (pageId: string, add: boolean) => {
-    collections.nodes.update(space.id, (draft) => {
-      if (draft.type !== 'space') return;
-      const updated = { ...draft.pageReferences };
-      if (add) updated[pageId] = true;
-      else delete updated[pageId];
-      draft.pageReferences = updated;
-    });
+    setPageReference(collections.nodes, space.id, pageId, add);
     setSelected('');
   };
 

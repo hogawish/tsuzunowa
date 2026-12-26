@@ -4,16 +4,13 @@ import { ChevronRight, Folder } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
 
-import type { NodeMoveCandidate } from '@colanode/client/mutations';
 import type { LocalDatabaseNode, LocalPageNode } from '@colanode/client/types';
 import {
   extractNodeRole,
-  type NotionRepairFollowupResult,
   type SpaceMoveInput,
-  type SpaceMovePreview,
   type SpaceMoveShares,
 } from '@colanode/core';
-import { SpaceMoveReview } from '@colanode/ui/components/nodes/space-move-review';
+import { NodeMoveReview } from '@colanode/ui/components/nodes/node-move-review';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
   Dialog,
@@ -23,21 +20,12 @@ import {
   DialogTitle,
 } from '@colanode/ui/components/ui/dialog';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-
-export const nodeMoveReasons: Record<string, string> = {
-  'inconsistent-ancestry':
-    'The page hierarchy needs to be repaired before moving this item.',
-  'different-space': 'Use “Move to…” to move this to another Space.',
-  'unsupported-parent': 'Choose a Space, page or folder.',
-  'same-space': 'This item is already in that Space. Review the move again.',
-  cycle: 'An item cannot be moved into itself or one of its children.',
-  'parent-changed': 'The current parent changed. Reopen Move to and try again.',
-  'ancestry-changed': 'The hierarchy changed. Review the destination again.',
-  'inherited-access-changes':
-    'Moving here would change inherited access. Choose a destination with the same access.',
-  'mixed-subtree-roots':
-    'Some descendants belong to a different Space. This move is unavailable.',
-};
+import {
+  applyMove,
+  initialShares,
+  previewMove,
+  type NodeMovePreview,
+} from '@colanode/ui/lib/move-node';
 
 export const NodeMoveDialog = ({
   node,
@@ -52,18 +40,15 @@ export const NodeMoveDialog = ({
     { id: node.rootId, name: root?.type === 'space' ? root.name : 'Space' },
   ]);
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
-  const [preview, setPreview] = useState<NotionRepairFollowupResult>();
-  const [candidate, setCandidate] = useState<NodeMoveCandidate>();
-  const [spaceMove, setSpaceMove] = useState<{
+  const [review, setReview] = useState<{
     candidate: SpaceMoveInput;
-    preview: Extract<SpaceMovePreview, { status: 'ready' }>;
+    preview: NodeMovePreview;
   }>();
   const [shares, setShares] = useState<SpaceMoveShares>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const destination = path[path.length - 1]!;
   const spaceId = path[0]!.id;
-  const isOtherSpace = spaceId !== node.rootId;
   const spaceQuery = useLiveQuery(
     (q) =>
       q
@@ -109,9 +94,7 @@ export const NodeMoveDialog = ({
   });
 
   const clearReview = () => {
-    setPreview(undefined);
-    setCandidate(undefined);
-    setSpaceMove(undefined);
+    setReview(undefined);
     setShares(undefined);
   };
 
@@ -124,50 +107,7 @@ export const NodeMoveDialog = ({
 
   const prepare = async () => {
     if (!node.parentId) return;
-    const proposed: NodeMoveCandidate = {
-      kind: 'parent',
-      nodeId: node.id,
-      originalParentId: node.parentId,
-      parentId: destination.id,
-    };
-    setBusy(true);
-    setError(undefined);
-    setPreview(undefined);
-    try {
-      const response = await window.colanode.executeMutation({
-        type: 'node.move',
-        action: 'preview',
-        userId,
-        candidate: proposed,
-      });
-      if (!response.success) throw new Error(response.error.message);
-      if (response.output.action !== 'preview')
-        throw new Error('Could not preview move.');
-      const result = response.output.result;
-      if (result.status === 'already-applied') {
-        toast.success('Already moved to this destination.');
-        onClose();
-      } else if (result.status === 'ready' && result.approval) {
-        setCandidate(proposed);
-        setPreview(result);
-      } else {
-        setError(
-          nodeMoveReasons[String(result.details.reason)] ??
-            'This destination is unavailable.'
-        );
-      }
-    } catch (cause) {
-      setError(
-        cause instanceof Error ? cause.message : 'Could not preview move.'
-      );
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const prepareSpaceMove = async () => {
-    if (!node.parentId) return;
-    const proposed: SpaceMoveInput = {
+    const candidate = {
       nodeId: node.id,
       originalParentId: node.parentId,
       parentId: destination.id,
@@ -176,26 +116,9 @@ export const NodeMoveDialog = ({
     setError(undefined);
     clearReview();
     try {
-      const response = await window.colanode.executeMutation({
-        type: 'node.move',
-        action: 'preview-space',
-        userId,
-        candidate: proposed,
-      });
-      if (!response.success) throw new Error(response.error.message);
-      if (response.output.action !== 'preview-space')
-        throw new Error('Could not preview move.');
-      const result = response.output.result;
-      if (result.status === 'blocked') {
-        setError(
-          nodeMoveReasons[result.reason] ?? 'This destination is unavailable.'
-        );
-        return;
-      }
-      setSpaceMove({ candidate: proposed, preview: result });
-      const { people, groups, invitations } = result.shares;
-      // With nothing shared there is nothing to choose.
-      if (people + groups + invitations === 0) setShares('keep');
+      const preview = await previewMove(userId, candidate);
+      setReview({ candidate, preview });
+      setShares(initialShares(preview));
     } catch (cause) {
       setError(
         cause instanceof Error ? cause.message : 'Could not preview move.'
@@ -205,21 +128,18 @@ export const NodeMoveDialog = ({
     }
   };
 
-  const applySpaceMove = async () => {
-    if (!spaceMove || !shares) return;
+  const apply = async () => {
+    if (!review || !shares) return;
     setBusy(true);
     setError(undefined);
     try {
-      const response = await window.colanode.executeMutation({
-        type: 'node.move',
-        action: 'apply-space',
+      await applyMove(
         userId,
-        candidate: spaceMove.candidate,
-        shares,
-        approval: spaceMove.preview.approval,
-      });
-      if (!response.success) throw new Error(response.error.message);
-      toast.success(`Moved to ${spaceMove.preview.toSpace}.`);
+        review.candidate,
+        review.preview.approval,
+        shares
+      );
+      toast.success(`Moved to ${destination.name}.`);
       onClose();
     } catch (cause) {
       setError(
@@ -228,39 +148,6 @@ export const NodeMoveDialog = ({
           : 'Could not confirm move. Review the destination again.'
       );
       clearReview();
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const apply = async () => {
-    if (!candidate || !preview?.approval) return;
-    setBusy(true);
-    setError(undefined);
-    try {
-      const response = await window.colanode.executeMutation({
-        type: 'node.move',
-        action: 'apply',
-        userId,
-        candidate,
-        approval: preview.approval,
-      });
-      if (!response.success) throw new Error(response.error.message);
-      if (
-        response.output.action !== 'apply' ||
-        !['applied', 'already-applied'].includes(response.output.result.status)
-      )
-        throw new Error('The move could not be confirmed.');
-      toast.success('Moved successfully. Updating the sidebar…');
-      onClose();
-    } catch (cause) {
-      setError(
-        cause instanceof Error
-          ? cause.message
-          : 'Could not confirm move. Review the destination again.'
-      );
-      setPreview(undefined);
-      setCandidate(undefined);
     } finally {
       setBusy(false);
     }
@@ -405,15 +292,9 @@ export const NodeMoveDialog = ({
             {error}
           </p>
         )}
-        {preview && (
-          <p role="status" className="text-sm">
-            Ready to move {String(preview.details.subtreeCount ?? '')} item(s)
-            to {destination.name}. Existing access will be preserved.
-          </p>
-        )}
-        {spaceMove && (
-          <SpaceMoveReview
-            preview={spaceMove.preview}
+        {review && (
+          <NodeMoveReview
+            preview={review.preview}
             shares={shares}
             onSharesChange={setShares}
             disabled={busy}
@@ -423,23 +304,14 @@ export const NodeMoveDialog = ({
           <Button variant="outline" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          {spaceMove ? (
-            <Button
-              disabled={busy || !shares}
-              onClick={() => void applySpaceMove()}
-            >
-              {busy ? 'Moving…' : `Move to ${spaceMove.preview.toSpace}`}
-            </Button>
-          ) : preview ? (
-            <Button disabled={busy} onClick={() => void apply()}>
-              Confirm move
+          {review ? (
+            <Button disabled={busy || !shares} onClick={() => void apply()}>
+              {busy ? 'Moving…' : `Move to ${destination.name}`}
             </Button>
           ) : (
             <Button
               disabled={busy || !list.data || destination.id === node.parentId}
-              onClick={() =>
-                void (isOtherSpace ? prepareSpaceMove() : prepare())
-              }
+              onClick={() => void prepare()}
             >
               Review move here
             </Button>
