@@ -185,6 +185,7 @@ const seed = async () => {
     privatePage,
     emptyPage,
     otherPage,
+    db,
     record,
     nested,
     revision,
@@ -227,7 +228,7 @@ const presence = (
   });
 
 const search = (
-  payload: { q: string; cursor?: string; limit?: number },
+  payload: { q: string; cursor?: string; limit?: number; databases?: boolean },
   headers: Record<string, string>,
   workspaceId = fixture.workspace.id
 ) =>
@@ -330,7 +331,8 @@ it('returns only the current revision for a readable body and null for a page wi
 });
 
 it('applies live share boundaries before returning bodies, snippets or cursors', async () => {
-  const { page, record, privatePage, nested, guestHeaders, grant } = fixture;
+  const { page, db, record, privatePage, nested, guestHeaders, grant } =
+    fixture;
   const missing = generateId(IdType.Page);
   expect((await snapshot(page, guestHeaders)).statusCode).toBe(404);
   expect((await search({ q: 'orbit' }, guestHeaders)).json()).toEqual({
@@ -389,12 +391,14 @@ it('applies live share boundaries before returning bodies, snippets or cursors',
           kind: 'page',
           name: 'Shared page',
           snippet: 'An ORBIT appears in this body',
+          shared: { pageId: page, databaseId: null },
         },
         {
           id: record,
           kind: 'record',
           name: 'Shared record',
           snippet: 'Record orbit',
+          shared: { pageId: page, databaseId: db },
         },
       ].sort((a, b) => a.id.localeCompare(b.id))
     );
@@ -627,6 +631,173 @@ it('finds a selective match beyond the former 64-document scan window', async ()
   });
 });
 
+const ids = (response: Awaited<ReturnType<typeof search>>) => {
+  expect(response.statusCode, response.body).toBe(200);
+  return response.json().results.map((hit: { id: string }) => hit.id);
+};
+
+it('finds pages, databases and rows by name before bodies, one page of results at a time', async () => {
+  const { ownerHeaders, context, page } = fixture;
+  const at = (day: number) => new Date(Date.UTC(2026, 0, day));
+  const named = async (name: string, day: number) => {
+    const id = await createPageNode({
+      ...context,
+      parentId: context.rootId,
+      name,
+    });
+    await database
+      .updateTable('nodes')
+      .set({ updated_at: at(day) })
+      .where('id', '=', id)
+      .execute();
+    return id;
+  };
+  const bodyOnly = await named('Unrelated', 9);
+  const inside = await named('春の星図', 8);
+  const older = await named('星図の控え', 2);
+  const newer = await named('星図の一覧', 3);
+  const exact = await named('星図', 1);
+  const databaseId = generateId(IdType.Database);
+  const rowId = generateId(IdType.Record);
+  await createNode({
+    ...context,
+    nodeId: databaseId,
+    attributes: {
+      type: 'database',
+      parentId: page,
+      fields: {},
+      name: '星図の台帳',
+    },
+  });
+  await createNode({
+    ...context,
+    nodeId: rowId,
+    attributes: {
+      type: 'record',
+      parentId: databaseId,
+      databaseId,
+      fields: {},
+      name: '星図の行',
+    },
+  });
+  // A page found by its name does not come again for its body.
+  for (const id of [bodyOnly, exact])
+    await createDocument({
+      ...context,
+      nodeId: id,
+      content: body(id, '本文の星図'),
+    });
+  await refreshBodySearchBatch();
+
+  const all = [rowId, databaseId, newer, older];
+  const found = await search({ q: '星図', databases: true }, ownerHeaders);
+  expect(ids(found)).toEqual([exact, ...all, inside, bodyOnly]);
+  expect(found.json().nextCursor).toBeNull();
+  expect(found.json().results[0]).toEqual({
+    id: exact,
+    kind: 'page',
+    name: '星図',
+    snippet: '',
+  });
+  expect(found.json().results[2].kind).toBe('database');
+  expect(found.json().results.at(-1).snippet).toBe('本文の星図');
+
+  for (const limit of [1, 2, 3, 6]) {
+    const seen: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const next = await search(
+        { q: '星図', databases: true, limit, cursor },
+        ownerHeaders
+      );
+      seen.push(...ids(next));
+      cursor = next.json().nextCursor ?? undefined;
+    } while (cursor);
+    expect(seen).toEqual(ids(found));
+  }
+
+  // An app from before databases were found cannot read a result of that kind.
+  expect(ids(await search({ q: '星図' }, ownerHeaders))).not.toContain(
+    databaseId
+  );
+  // One character reads names only.
+  expect(ids(await search({ q: '図' }, ownerHeaders))).toEqual([
+    rowId,
+    inside,
+    newer,
+    older,
+    exact,
+  ]);
+  expect(ids(await search({ q: '%図' }, ownerHeaders))).toEqual([]);
+});
+
+it('never tells a name, or that one exists, to a person who cannot open it', async () => {
+  const {
+    page,
+    db,
+    record,
+    nested,
+    privatePage,
+    otherPage,
+    ownerHeaders,
+    guestHeaders,
+    grant,
+  } = fixture;
+  const nothing = { results: [], nextCursor: null };
+  const names = ['Shared page', 'Shared database', 'Shared record'];
+  const hidden = ['Private fixture', 'Unshared nested', 'Unshared folder'];
+  const asGuest = async (q: string) =>
+    (await search({ q, databases: true, limit: 1 }, guestHeaders)).json();
+  for (const q of [...names, ...hidden, 'a']) {
+    expect(await asGuest(q)).toEqual(nothing);
+  }
+  expect((await grant(true)).statusCode).toBe(200);
+  try {
+    expect((await asGuest('Shared page')).results).toEqual([
+      {
+        id: page,
+        kind: 'page',
+        name: 'Shared page',
+        snippet: '',
+        shared: { pageId: page, databaseId: null },
+      },
+    ]);
+    expect((await asGuest('Shared database')).results).toEqual([
+      {
+        id: db,
+        kind: 'database',
+        name: 'Shared database',
+        snippet: '',
+        shared: { pageId: page, databaseId: db },
+      },
+    ]);
+    expect((await asGuest('Shared record')).results).toEqual([
+      {
+        id: record,
+        kind: 'record',
+        name: 'Shared record',
+        snippet: '',
+        shared: { pageId: page, databaseId: db },
+      },
+    ]);
+    // No cursor either: it would say that something more matches.
+    for (const q of hidden) expect(await asGuest(q)).toEqual(nothing);
+    const seen = ids(
+      await search({ q: 'e', databases: true, limit: 25 }, guestHeaders)
+    );
+    expect(seen).toEqual(expect.arrayContaining([page, db, record]));
+    for (const id of [nested, privatePage, otherPage])
+      expect(seen).not.toContain(id);
+  } finally {
+    expect((await grant(false)).statusCode).toBe(200);
+  }
+  for (const q of names) expect(await asGuest(q)).toEqual(nothing);
+  expect(ids(await search({ q: 'Private fixture' }, ownerHeaders))).toEqual([
+    privatePage,
+  ]);
+  expect(ids(await search({ q: 'Other fixture' }, ownerHeaders))).toEqual([]);
+});
+
 it('matches two and three literal Unicode characters across formatting leaves', async () => {
   const { ownerHeaders, context } = fixture;
   const id = await createPageNode({
@@ -656,9 +827,10 @@ it('matches two and three literal Unicode characters across formatting leaves', 
       nextCursor: null,
     });
   }
-  for (const q of ['東', '🛰', '東\0京']) {
+  expect((await search({ q: '東\0京' }, ownerHeaders)).statusCode).toBe(400);
+  for (const q of ['東', '🛰']) {
     const result = await search({ q }, ownerHeaders);
-    expect(result.statusCode).toBe(400);
+    expect(result.json()).toEqual({ results: [], nextCursor: null });
   }
   for (const q of ['駅東', 'abcde']) {
     const result = await search({ q }, ownerHeaders);
@@ -701,11 +873,20 @@ it('refreshes new terms later and never returns stale snippets or deleted docume
   await refreshBodySearchBatch();
   expect(await hits('intermediate-beech')).toEqual([]);
   expect(await hits('latest-hit-cedar')).toEqual([
-    { id, kind: 'page', name: 'Asynchronous index', snippet: 'latest-hit-cedar' },
+    {
+      id,
+      kind: 'page',
+      name: 'Asynchronous index',
+      snippet: 'latest-hit-cedar',
+    },
   ]);
 
   const edit = (text: string) =>
-    updateDocument({ ...context, documentId: id, updater: () => body(id, text) });
+    updateDocument({
+      ...context,
+      documentId: id,
+      updater: () => body(id, text),
+    });
   expect(await edit('interrupted-maple')).not.toBeNull();
   const refresh = await database.transaction().execute(async (trx) => {
     await sql`
@@ -714,8 +895,10 @@ it('refreshes new terms later and never returns stale snippets or deleted docume
     // Hold the old projection row until the worker starts writing its
     // snapshot. The next editor must still be able to commit.
     const processing = Promise.allSettled([refreshBodySearchBatch()]);
-    await expect.poll(async () => {
-      const status = await sql<{ waiting: boolean }>`
+    await expect
+      .poll(
+        async () => {
+          const status = await sql<{ waiting: boolean }>`
         select exists (
           select 1 from pg_stat_activity
           where pid <> pg_backend_pid() and datname = current_database()
@@ -723,12 +906,17 @@ it('refreshes new terms later and never returns stale snippets or deleted docume
             and query like '%insert into public.body_search_documents as p%'
         ) as waiting
       `.execute(database);
-      return status.rows[0]?.waiting;
-    }, { timeout: 1200, interval: 20 }).toBe(true);
+          return status.rows[0]?.waiting;
+        },
+        { timeout: 1200, interval: 20 }
+      )
+      .toBe(true);
     expect(await edit('concurrent-oak')).not.toBeNull();
     return { processing };
   });
-  expect(await refresh.processing).toEqual([{ status: 'fulfilled', value: true }]);
+  expect(await refresh.processing).toEqual([
+    { status: 'fulfilled', value: true },
+  ]);
   expect(await hits('interrupted-maple')).toEqual([]);
   expect(await hits('concurrent-oak')).toEqual([]);
   await refreshBodySearchBatch();

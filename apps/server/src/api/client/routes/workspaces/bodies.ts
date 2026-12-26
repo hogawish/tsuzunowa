@@ -6,7 +6,10 @@ import {
   readBodyPresence,
   readBodySnapshot,
 } from '@colanode/server/lib/body-reads';
-import { searchBodies } from '@colanode/server/lib/body-search';
+import {
+  searchBodies,
+  searchCursorPattern,
+} from '@colanode/server/lib/body-search';
 import { searchSource } from '@colanode/server/lib/source-search';
 
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,30}$/);
@@ -129,15 +132,15 @@ export const bodyRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
             .max(120)
             .refine(
               (value) =>
-                [...value].length >= 2 &&
+                value.length >= 1 &&
                 value.isWellFormed() &&
                 !value.includes('\0')
             ),
-          cursor: z
-            .string()
-            .regex(/^[A-Za-z0-9_-]{1,30}\.[A-Za-z0-9_-]{43}$/)
-            .optional(),
+          cursor: z.string().regex(searchCursorPattern).optional(),
           limit: z.number().int().min(1).max(25).default(20),
+          // Apps from before databases were found reject a result of that
+          // kind, and lose the whole page with it.
+          databases: z.boolean().default(false),
         }),
       },
     },
