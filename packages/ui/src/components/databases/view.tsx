@@ -1,5 +1,5 @@
 import { useNavigate, useRouter } from '@tanstack/react-router';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { toast } from 'sonner';
 import { match } from 'ts-pattern';
 
@@ -12,7 +12,6 @@ import {
   compareString,
   SortDirection,
   DatabaseViewFilterAttributes,
-  DatabaseViewSortAttributes,
   SpecialId,
   generateId,
   getDatabaseViewLayout,
@@ -28,6 +27,7 @@ import { TimelineView } from '@colanode/ui/components/databases/timelines/timeli
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { DatabaseViewContext } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { usePersonalView } from '@colanode/ui/hooks/use-personal-view';
 import {
   generateFieldValuesFromFilters,
   getDefaultFieldWidth,
@@ -63,11 +63,15 @@ export const View = ({ view }: ViewProps) => {
     .sort((a, b) => compareString(a.index, b.index));
   const fields = allFields.filter((field) => field.display);
 
-  const filters = useMemo(
-    () => Object.values(view.filters ?? {}),
-    [view.filters]
-  );
-  const sorts = useMemo(() => Object.values(view.sorts ?? {}), [view.sorts]);
+  const {
+    filters,
+    sorts,
+    manualSort,
+    changeFilter,
+    changeSorts,
+    changeManualSort,
+    personal,
+  } = usePersonalView(view);
 
   const chosenRowsEnabled = view.recordIdsEnabled !== false;
 
@@ -78,7 +82,12 @@ export const View = ({ view }: ViewProps) => {
   const [openedFieldFilters, setOpenedFieldFilters] = useState<string[]>([]);
   // A new row stays in sight even if the view would leave it out, until the
   // person asks for other rows.
-  const scope = JSON.stringify([keyword, filters, sorts, !!view.manualSort]);
+  const scope = JSON.stringify([
+    keyword,
+    filters,
+    sorts.map(({ fieldId, direction }) => [fieldId, direction]),
+    !!manualSort,
+  ]);
   const [newRows, setNewRows] = useState({ scope, ids: [] as string[] });
   const newRowIds = newRows.scope === scope ? newRows.ids : [];
   const [namingRowId, setNamingRowId] = useState<string | null>(null);
@@ -105,8 +114,7 @@ export const View = ({ view }: ViewProps) => {
         boardCardOrder: view.boardCardOrder,
         // Only a table can set its sorts aside for the saved order. The other
         // layouts have no such switch, so there a sort always counts.
-        manualSort:
-          view.manualSort && (layout === 'table' || sorts.length === 0),
+        manualSort: manualSort && (layout === 'table' || sorts.length === 0),
         manualRowOrder: view.manualRowOrder,
         // Every row and count query reads this one value, so a selection that
         // is turned off is off in all layouts alike.
@@ -127,31 +135,25 @@ export const View = ({ view }: ViewProps) => {
         nameWidth: view.nameWidth ?? getDefaultNameWidth(),
         isSearchBarOpened: isSearchBarOpened || openedFieldFilters.length > 0,
         isSortsOpened,
+        personal,
+        changeFilter,
+        changeSorts,
+        changeManualSort,
         isFieldFilterOpened: (fieldId: string) =>
           openedFieldFilters.includes(fieldId),
         initFieldFilter: (fieldId: string) => {
-          if (!database.canEdit && !database.shared) return;
-          workspace.collections.nodes.update(view.id, (draft) => {
-            if (draft.type !== 'database_view') return;
+          const existing = filters.find(
+            (filter) => filter.type === 'field' && filter.fieldId === fieldId
+          );
+          if (
+            !existing &&
+            fieldId !== SpecialId.Name &&
+            !database.fields.some((field) => field.id === fieldId)
+          )
+            return;
 
-            const existingFilter = Object.values(draft.filters ?? {}).find(
-              (filter) => filter.type === 'field' && filter.fieldId === fieldId
-            );
-            if (existingFilter) {
-              setOpenedFieldFilters((prev) =>
-                prev.filter((id) => id !== existingFilter.id)
-              );
-              return;
-            }
-
-            if (fieldId !== SpecialId.Name) {
-              const field = database.fields.find((f) => f.id === fieldId);
-              if (!field) {
-                return;
-              }
-            }
-
-            const filter: DatabaseViewFilterAttributes = {
+          if (!existing)
+            changeFilter(fieldId, {
               id: fieldId,
               fieldId,
               type: 'field',
@@ -160,66 +162,30 @@ export const View = ({ view }: ViewProps) => {
                   ? nameFieldFilterOperators[0]!.value
                   : 'equals',
               value: '',
-            };
+            });
 
-            draft.filters = {
-              ...draft.filters,
-              [fieldId]: filter,
-            };
-
-            setIsSearchBarOpened(true);
-            setOpenedFieldFilters((prev) => [...prev, fieldId]);
-          });
-        },
-        initFieldSort: async (fieldId: string, direction: SortDirection) => {
-          if (!database.canEdit || database.isLocked) {
-            return;
-          }
-
-          const existingSort = Object.values(view.sorts ?? {}).find(
-            (sort) => sort.fieldId === fieldId
+          const filterId = existing?.id ?? fieldId;
+          setIsSearchBarOpened(true);
+          setOpenedFieldFilters((prev) =>
+            prev.includes(filterId) ? prev : [...prev, filterId]
           );
+        },
+        initFieldSort: (fieldId: string, direction: SortDirection) => {
           if (
-            existingSort &&
-            existingSort.direction === direction &&
-            !view.manualSort
-          ) {
+            fieldId !== SpecialId.Name &&
+            !database.fields.some((field) => field.id === fieldId)
+          )
             return;
-          }
 
-          workspace.collections.nodes.update(view.id, (draft) => {
-            if (draft.type !== 'database_view') return;
-
-            const existingSort = Object.values(draft.sorts ?? {}).find(
-              (sort) => sort.fieldId === fieldId
-            );
-            if (
-              existingSort &&
-              existingSort.direction === direction &&
-              !draft.manualSort
-            ) {
-              return;
-            }
-
-            if (fieldId !== SpecialId.Name) {
-              const field = database.fields.find((f) => f.id === fieldId);
-              if (!field) {
-                return;
-              }
-            }
-
-            const sort: DatabaseViewSortAttributes = {
-              id: existingSort?.id ?? fieldId,
-              fieldId,
-              direction,
-            };
-
-            draft.sorts = {
-              ...draft.sorts,
-              [sort.id]: sort,
-            };
-            if (draft.layout === 'table') draft.manualSort = false;
-          });
+          changeSorts((current) =>
+            current.some((sort) => sort.fieldId === fieldId)
+              ? current.map((sort) =>
+                  sort.fieldId === fieldId ? { ...sort, direction } : sort
+                )
+              : [...current, { id: fieldId, fieldId, direction }]
+          );
+          // Only a table can set its sorts aside for the saved order.
+          if (layout === 'table' && manualSort) changeManualSort(false);
         },
         openSearchBar: () => {
           setIsSearchBarOpened(true);
@@ -246,14 +212,13 @@ export const View = ({ view }: ViewProps) => {
         namingRowId,
         endNaming: () => setNamingRowId(null),
         createRecord: async (
-          filters?: DatabaseViewFilterAttributes[],
+          extraFilters?: DatabaseViewFilterAttributes[],
           { open = true }: { open?: boolean } = {}
         ) => {
           if (database.shared) return;
-          const viewFilters = Object.values(view.filters ?? {}) ?? [];
-          const extraFilters = filters ?? [];
-
-          const allFilters = [...viewFilters, ...extraFilters];
+          // What this person filters by counts as well, or the row they add
+          // would not be among the rows they see.
+          const allFilters = [...filters, ...(extraFilters ?? [])];
           const fields = generateFieldValuesFromFilters(
             database.fields,
             allFilters,
