@@ -64,6 +64,7 @@ import { readRollupNames } from './notion-import-rollups';
 import {
   folderIndex,
   linkedDatabaseOwner,
+  archiveLinkId,
   linkedNotionId,
   matchLinkedDatabase,
   notionCsvFolderStem,
@@ -472,16 +473,14 @@ export const previewNotionZip = (bytes: Uint8Array): NotionImportPlan => {
   const resolvePage = (base: string, href: string) => {
     const local = byPath.get(localPath(base, href) ?? '');
     if (local) return local;
-    const id = linkedNotionId(href) ?? '';
+    const id = linkedNotionId(href) ?? archiveLinkId(base, href) ?? '';
     const item = byNotionId.get(id) ?? archiveDatabases.get(id);
     return item && byPath.get(item.path) === item ? item : undefined;
   };
   const rollupNames = readRollupNames(
     planned,
     readRelationTargets,
-    (base, href) =>
-      !!resolvePage(base, href) ||
-      byNotionId.has(notionId(stem(localPath('', href) ?? '')) ?? '')
+    (base, href) => !!resolvePage(base, href)
   );
   for (const item of planned) {
     if (item.kind !== 'database') continue;

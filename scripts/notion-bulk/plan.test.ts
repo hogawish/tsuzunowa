@@ -5115,3 +5115,63 @@ test('a rollup keeps no name of a related row outside the import', async () => {
     }
   );
 });
+
+test('a link to a database inside another page leads to that database', async () => {
+  const tasks = '2'.repeat(32);
+  const gone = '8'.repeat(32);
+  const home = rowFile('Home', '1'.repeat(32));
+  const note = rowFile('Note', '5'.repeat(32));
+  const hrefs = [
+    `Home/Tasks%20${tasks}.csv`,
+    `Home/Tasks%20${tasks}_all.csv`,
+    `Home/Tasks%20${tasks}`,
+    `/${tasks}?v=${'9'.repeat(32)}`,
+    `https://www.notion.so/${tasks}?v=${'9'.repeat(32)}&amp;pvs=21`,
+  ];
+  for (const endings of [['.csv'], ['_all.csv'], ['.csv', '_all.csv']])
+    await planZipRows(
+      {
+        [home]: page(
+          `<div id="${tasks}" class="collection-content"><h4 class="collection-title">Tasks</h4><a href="Home/Tasks%20${tasks}${endings.at(-1)}"><code>Tasks</code></a></div>`
+        ),
+        ...Object.fromEntries(
+          endings.map((ending) => [
+            `Home/Tasks ${tasks}${ending}`,
+            'Name,State\nFirst,Open',
+          ])
+        ),
+        [note]: page(
+          hrefs
+            .map((href, i) => `<p>See <a href="${href}">link ${i}</a> now</p>`)
+            .join('') + `<p>See <a href="Home/Gone%20${gone}">gone</a> now</p>`
+        ),
+      },
+      (summary, fetch, body) => {
+        assert.equal(summary.databases, 1);
+        assert.equal(summary.attachments, 0);
+        const database = fetch(`Home/Tasks ${tasks}${endings[0]}`)!;
+        const { blocks } = JSON.parse(body(fetch(note)!)) as {
+          blocks: Record<
+            string,
+            {
+              content?: {
+                text?: string;
+                marks?: { type: string; attrs?: { href?: string } }[];
+              }[];
+            }
+          >;
+        };
+        const links = new Map(
+          Object.values(blocks).flatMap(({ content }) =>
+            (content ?? []).flatMap(({ text, marks }) => {
+              const link = marks?.find(({ type }) => type === 'link');
+              return link ? [[text, String(link.attrs?.href)] as const] : [];
+            })
+          )
+        );
+        for (const [i, href] of hrefs.entries())
+          assert(links.get('link ' + i)?.includes(database.id), href);
+        assert.equal(links.get('gone'), 'https://www.notion.so/' + gone);
+      }
+    );
+});

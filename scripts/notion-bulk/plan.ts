@@ -92,6 +92,7 @@ import {
   exactFolderParent,
   folderIndex,
   linkedDatabaseOwner,
+  archiveLinkId,
   linkedNotionId,
   matchLinkedDatabase,
   notionCsvFolderStem,
@@ -1995,9 +1996,7 @@ async function planWithDocument(
     (sameArchiveSource(archive, base, localPath(base, href) ?? '')
       ? byPath.get(localPath(base, href) ?? '')
       : undefined) ??
-    (sourceUnion ? parentNodes : notionPages).get(
-      referenceId(base, href) ?? ''
-    );
+    parentNodes.get(referenceId(base, href) ?? archiveLinkId(base, href) ?? '');
   // A page can be saved before the one its link leads into, so the blocks
   // that links point at get their IDs first. Only those few pages are read
   // twice; a block the reader does not keep is not in the list.

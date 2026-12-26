@@ -170,7 +170,9 @@ const missingPageLink = (link: Element) => {
   const href = link.getAttribute('href') ?? '';
   // Only the name matters here, and the folder can be above the export.
   const target = localPath('', href.replace(/^(?:\.\.?\/)+/, ''));
-  if (!target || !/\.(?:html?|md|csv)$/i.test(target)) return null;
+  // A link to a database can leave out the ending of its file.
+  if (!target || !/(?:\.(?:html?|md|csv)|[a-f\d]{32})$/i.test(target))
+    return null;
   const id =
     notionId(stem(target).replace(/_all$/i, '')) ??
     notionId(link.getAttribute('data-notion-page-id') ?? '');
@@ -1239,6 +1241,17 @@ export function readNotionBlocks({
     };
     content.forEach(visit);
   };
+  /** A link to a file, which is not another CSV of an imported database. */
+  const isFileLink = (link: Element, base: string) => {
+    const href = link.getAttribute('href') ?? '';
+    const target = localPath(base, href) ?? '';
+    return (
+      !byPath.has(target) &&
+      hasFile(target) &&
+      // An uploaded CSV can have the name of a database.
+      (link.matches('.source > a') || !resolvePage(base, href))
+    );
+  };
   const fileBlock = (path: string, node: Element): JSONContent[] => {
     const figure = node.closest('figure');
     const name = fileName(
@@ -1514,11 +1527,7 @@ export function readNotionBlocks({
         (contentMedia(node).length > 0 ||
           Array.from(
             node.matches('a[href]') ? [node] : node.querySelectorAll('a[href]')
-          ).some((link) => {
-            const target =
-              localPath(base, link.getAttribute('href') ?? '') ?? '';
-            return !byPath.has(target) && hasFile(target);
-          }));
+          ).some((link) => isFileLink(link, base)));
       if (
         node.nodeType === 3 ||
         (isElement(node) &&
@@ -1768,7 +1777,7 @@ export function readNotionBlocks({
         const href = node.getAttribute('href') ?? '';
         const target = localPath(base, href);
         const item = resolvePage(base, href);
-        if (target && !item && hasFile(target)) return fileBlock(target, node);
+        if (target && isFileLink(node, base)) return fileBlock(target, node);
         if (
           item &&
           item.parent === base &&
@@ -1900,11 +1909,9 @@ export function readNotionBlocks({
         if (
           contentMedia(node).length > 0 ||
           (node.tagName === 'P' &&
-            Array.from(node.querySelectorAll('a[href]')).some((a) => {
-              const target =
-                localPath(base, a.getAttribute('href') ?? '') ?? '';
-              return !byPath.has(target) && hasFile(target);
-            }))
+            Array.from(node.querySelectorAll('a[href]')).some((a) =>
+              isFileLink(a, base)
+            ))
         )
           return blocks(node.childNodes, base, depth + 1);
         const only = node.children.length === 1 ? node.children[0] : null;
