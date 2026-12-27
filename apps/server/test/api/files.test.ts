@@ -88,6 +88,52 @@ describe('file uploads', () => {
         .where('file_id', '=', fileId)
         .executeTakeFirst()
     ).toBeUndefined();
+
+    const started = await app.inject({
+      method: 'POST',
+      url: `/client/v1/workspaces/${workspace.id}/files/${fileId}/tus`,
+      headers: {
+        ...buildAuthHeader(token),
+        'Tus-Resumable': '1.0.0',
+        'Upload-Length': '4',
+      },
+    });
+    expect(started.statusCode).toBe(201);
+    const uploadPath = extractPath(started.headers.location as string);
+    await updateNode({
+      nodeId: fileId,
+      userId: user.id,
+      workspaceId: workspace.id,
+      updater: (attributes) =>
+        attributes.type === 'file' ? { ...attributes, size: 2 } : null,
+    });
+    const completed = await app.inject({
+      method: 'PATCH',
+      url: uploadPath,
+      headers: {
+        ...buildAuthHeader(token),
+        'Tus-Resumable': '1.0.0',
+        'Upload-Offset': '0',
+        'Content-Type': 'application/offset+octet-stream',
+      },
+      payload: Buffer.from('data'),
+    });
+    expect(completed.statusCode).toBe(400);
+    expect(
+      await database
+        .selectFrom('uploads')
+        .select('file_id')
+        .where('file_id', '=', fileId)
+        .executeTakeFirst()
+    ).toBeUndefined();
+    const fileNode = await database
+      .selectFrom('nodes')
+      .select('attributes')
+      .where('id', '=', fileId)
+      .executeTakeFirstOrThrow();
+    expect((fileNode.attributes as { status: number }).status).toBe(
+      FileStatus.Pending
+    );
   });
 
   it('marks file Ready and sets uploaded_at after TUS completion', async () => {
