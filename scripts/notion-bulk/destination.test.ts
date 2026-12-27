@@ -358,7 +358,7 @@ test('a copied plan binds to two destinations once, preserving text and external
         const originalSnapshot = client.snapshot.bind(client);
         for (const [change, reason] of [
           [{ kind: 'record' }, /Node kind mismatch/],
-          [{ name: 'changed' }, /Node title mismatch/],
+          [{ name: undefined }, /Node title mismatch/],
           [{ files: [{ id: 'unexpected' }] }, /Attachment references differ/],
         ] as const) {
           client.snapshot = async (id: string, offset?: number) =>
@@ -374,6 +374,47 @@ test('a copied plan binds to two destinations once, preserving text and external
             () => verifyPlan(db, client, target, row('#root').id, true, true),
             reason
           );
+        }
+        // A renamed page stops a strict run and is listed by a tolerant one.
+        client.snapshot = async (id: string, offset?: number) =>
+          ({
+            ...(await originalSnapshot(id, offset)),
+            ...(id === a.id ? { name: 'changed' } : {}),
+          }) as PageExportSnapshot;
+        await assert.rejects(
+          () => verifyPlan(db, client, target, row('#root').id),
+          /Node title mismatch/
+        );
+        for (const added of [false, true]) {
+          const renamed = await verifyPlan(
+            db,
+            client,
+            target,
+            row('#root').id,
+            true,
+            added
+          );
+          const title = {
+            path: a.path,
+            id: a.id,
+            imported: (attributes(a) as { name: string }).name,
+            current: 'changed',
+          };
+          assert.deepEqual(renamed.editedTitles, [title]);
+          const renamedReport = verificationReport(renamed);
+          assert.equal(renamedReport.status, 'incomplete');
+          assert.deepEqual(renamedReport.titleVerification, {
+            mode: 'allow-edited',
+            mismatches: [title],
+          });
+          assert.deepEqual(renamedReport.differences, [
+            {
+              code: 'title-comparison-mismatch',
+              source: { path: a.path },
+              destination: { id: a.id },
+              message: 'Destination title differs from the saved import.',
+            },
+          ]);
         }
         client.snapshot = originalSnapshot;
         const allRows = db

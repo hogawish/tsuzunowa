@@ -66,6 +66,7 @@ import {
 import {
   applyPlan,
   oversizedAttachments,
+  skippedAttachments,
   progress,
   verifyPlan,
   verificationReport,
@@ -141,7 +142,7 @@ const configSchema = z
       })
       .optional(),
     batchSize: z.number().int().min(1).max(100).default(25),
-    // How often apply says where it is. 0 turns the reports off.
+    // How often apply and verify say where they are. 0 turns the reports off.
     progressSeconds: z.number().int().min(0).max(3600).default(30),
     // How many attachments are in the air at once. One is the old behaviour.
     uploadConcurrency: z.number().int().min(1).max(16).default(4),
@@ -149,6 +150,8 @@ const configSchema = z
     // One is the old behaviour. The server answers each batch from a Postgres
     // pool of ten connections, so past about eight this waits on that pool.
     mutationConcurrency: z.number().int().min(1).max(8).default(4),
+    // How many pages, rows and databases verify reads at once.
+    verifyConcurrency: z.number().int().min(1).max(16).default(4),
     maxEntries: z.number().int().positive().default(100_000),
     maxExpandedBytes: z
       .number()
@@ -156,6 +159,12 @@ const configSchema = z
       .positive()
       .default(100 * 1024 ** 3),
     maxFileBytes: z.number().int().positive().optional(),
+    // Leave attachments larger than this many bytes for later. Unlike
+    // maxFileBytes, which plans them away as text, this keeps them in the
+    // plan with their IDs: the page shows the name of a file whose contents
+    // are missing, and raising or removing the limit on the same run sends
+    // only those. It may therefore change between runs of one checkpoint.
+    skipAttachmentsOver: z.number().int().positive().optional(),
     // Plan a split export although some of its numbered parts are absent.
     allowMissingParts: z.boolean().default(false),
     parents: z.string().refine(isAbsolute).optional(),
@@ -224,6 +233,10 @@ async function main() {
   // import made has gone, and reports what has moved on or been added.
   const inUseFlag = '--destination-in-use';
   const editedBodiesFlag = '--allow-edited-bodies';
+  // Apply reads each attachment back as it sends it. Doing so once more takes
+  // as long as downloading all of them, so it is asked for.
+  const checkAttachmentsFlag = '--check-attachments';
+  const fromStartFlag = '--from-start';
   // Reading the archive is the long part of a plan, and a plan is what
   // says which pages and rows Notion still has to answer for. Asking
   // while the archive is still open spares a second reading of it.
@@ -279,8 +292,16 @@ async function main() {
       ) &&
       !(
         action === 'verify' &&
-        flags.length === 1 &&
-        [inUseFlag, editedBodiesFlag].includes(flags[0]!)
+        new Set(flags).size === flags.length &&
+        !(flags.includes(inUseFlag) && flags.includes(editedBodiesFlag)) &&
+        flags.every((flag) =>
+          [
+            inUseFlag,
+            editedBodiesFlag,
+            checkAttachmentsFlag,
+            fromStartFlag,
+          ].includes(flag)
+        )
       ) &&
       !(
         action === 'plan' &&
@@ -302,7 +323,7 @@ async function main() {
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--reuse-zip-checks[=parts|all]] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--allow-edited-bodies|--destination-in-use] [--dry-run] [--approve=SHA256]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--reuse-zip-checks[=parts|all]] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--allow-edited-bodies|--destination-in-use] [--check-attachments] [--from-start] [--dry-run] [--approve=SHA256]'
     );
   }
 
@@ -316,6 +337,7 @@ async function main() {
     maxEntries,
     maxExpandedBytes,
     maxFileBytes,
+    skipAttachmentsOver,
   } = config;
   const multiple = config.zips !== undefined;
   const inputs = multiple ? [...new Set(config.zips!)].sort() : [zip!];
@@ -723,7 +745,7 @@ async function main() {
         ...(pendingHarvestPlan && { pendingHarvestPlan: true }),
         pendingZipCheck,
         ...(summary && { rootId: summary.rootId }),
-        ...progress(db),
+        ...progress(db, skipAttachmentsOver),
         complete: false,
         verification: null,
       });
@@ -737,11 +759,34 @@ async function main() {
         phase: 'planning',
         pendingHarvestPlan: true,
         pendingZipCheck,
-        ...progress(db),
+        ...progress(db, skipAttachmentsOver),
         complete: false,
         verification: null,
       });
 
+    // The attachments left out by skipAttachmentsOver, by name. Rewritten
+    // when a later run has sent them, so it never lists what is there.
+    const skippedListing = join(output, 'skipped-attachments.json');
+    const listSkipped = async () => {
+      const files = skippedAttachments(db, skipAttachmentsOver);
+      const bytes = files.reduce((sum, file) => sum + file.size, 0);
+      if (skipAttachmentsOver !== undefined || existsSync(skippedListing))
+        await writeFile(
+          skippedListing,
+          JSON.stringify(
+            {
+              skipAttachmentsOver: skipAttachmentsOver ?? null,
+              count: files.length,
+              bytes,
+              files,
+            },
+            null,
+            2
+          ) + '\n',
+          { mode: 0o600 }
+        );
+      return { count: files.length, bytes };
+    };
     const splitReport = () => {
       const found = meta<SplitExport[]>(db, 'split-exports');
       const legacySeparated = !!meta(db, 'legacy-separated-export');
@@ -757,13 +802,14 @@ async function main() {
         ...(legacyUnchecked && { legacyLayoutUnchecked: true }),
       };
     };
-    const report = (
+    const report = async (
       plan: PlanSummary,
       phase: 'plan' | 'apply' | 'verify',
       sha256: string,
       verification?: Awaited<ReturnType<typeof verifyPlan>>
     ) => {
       const skippedChecks = unverifiedZipChecks(db);
+      const skipped = await listSkipped();
       const source = splitReport();
       const destinationVerification =
         verification && verificationReport(verification);
@@ -790,7 +836,7 @@ async function main() {
               : source.sourceComplete === false
                 ? 'incomplete'
                 : phase === 'apply'
-                  ? progress(db).complete
+                  ? progress(db, skipAttachmentsOver).complete
                     ? 'applied'
                     : 'paused'
                   : 'planned',
@@ -798,6 +844,14 @@ async function main() {
         ...(destinationVerification && {
           bodyVerification: destinationVerification.bodyVerification,
           hierarchyVerification: destinationVerification.hierarchyVerification,
+          titleVerification: destinationVerification.titleVerification,
+          attachmentVerification: {
+            present: verification.attachments,
+            contentsReadBack: verification.attachmentsReadBack,
+          },
+          ...(verification.checkedSince && {
+            checkedSince: verification.checkedSince,
+          }),
         }),
         runner: 'bulk',
         source: {
@@ -817,6 +871,10 @@ async function main() {
           databases: plan.databases,
           records: plan.records,
           attachments: plan.attachments,
+          ...(skipAttachmentsOver !== undefined && {
+            attachmentsSkipped: skipped.count,
+            attachmentsSkippedBytes: skipped.bytes,
+          }),
         },
         databaseColumnTypes: meta<DatabaseColumnTypes[]>(
           db,
@@ -849,6 +907,17 @@ async function main() {
             : []),
           ...planDifferences(plan),
           ...(destinationVerification?.differences ?? []),
+          ...(skipped.count
+            ? [
+                {
+                  code: 'attachments-skipped',
+                  count: skipped.count,
+                  bytes: skipped.bytes,
+                  message:
+                    'Attachments above skipAttachmentsOver were left out on purpose. Their pages name them. They are listed in skipped-attachments.json; raise or remove the limit and apply again to add them.',
+                },
+              ]
+            : []),
           ...(skippedChecks
             ? [
                 {
@@ -1056,7 +1125,7 @@ async function main() {
         ...splitReport(),
         pendingZipCheck,
         rootId: summary!.rootId,
-        ...progress(db),
+        ...progress(db, skipAttachmentsOver),
         ...(pendingZipCheck && { complete: false }),
         blockedDocuments: summary!.blockedDocuments,
         ...(summary!.sourceConflicts && {
@@ -1126,28 +1195,6 @@ async function main() {
       'Some documents cannot be migrated without loss. Review largeDocuments and nestingFailures in the plan before applying.'
     );
 
-    if (action === 'verify') {
-      const verified = await withClient(target, false, (client) =>
-        verifyPlan(
-          db,
-          client,
-          target,
-          summary!.rootId,
-          flags.includes(editedBodiesFlag) || flags.includes(inUseFlag),
-          flags.includes(inUseFlag)
-        )
-      );
-      putMeta(db, 'verification', verified);
-      await report(summary!, 'verify', saved!.sha256, verified);
-      return write({
-        phase:
-          splitReport().sourceComplete === false ? 'incomplete' : 'verified',
-        rootId: summary!.rootId,
-        ...verified,
-        ...splitReport(),
-      });
-    }
-
     const started = Date.now();
     const announce = (state: ApplyProgress) => {
       const left =
@@ -1179,9 +1226,44 @@ async function main() {
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
     try {
+      if (action === 'verify') {
+        const verified = await withClient(target, false, (client) =>
+          verifyPlan(
+            db,
+            client,
+            target,
+            summary!.rootId,
+            flags.includes(editedBodiesFlag) || flags.includes(inUseFlag),
+            flags.includes(inUseFlag),
+            skipAttachmentsOver,
+            {
+              concurrency: config.verifyConcurrency,
+              downloads: config.uploadConcurrency,
+              checkAttachments: flags.includes(checkAttachmentsFlag),
+              resume: !flags.includes(fromStartFlag),
+              stop: () => interrupted,
+              onProgress: config.progressSeconds ? announce : undefined,
+              progressIntervalMs: config.progressSeconds * 1000,
+            }
+          )
+        );
+        await report(summary!, 'verify', saved!.sha256, verified);
+        return write({
+          phase:
+            splitReport().sourceComplete === false ? 'incomplete' : 'verified',
+          rootId: summary!.rootId,
+          ...verified,
+          ...splitReport(),
+        });
+      }
       let rateLimit = { waits: 0, waitMs: 0 };
+      const removed: { id: string; path: string }[] = [];
       const operations = await withClient(target, true, async (client) => {
-        const refused = oversizedAttachments(db, client.maxFileSize);
+        const refused = oversizedAttachments(
+          db,
+          client.maxFileSize,
+          skipAttachmentsOver
+        );
         const listing = join(output, 'oversized-attachments.json');
         if (refused.length || existsSync(listing)) {
           await writeFile(
@@ -1263,6 +1345,7 @@ async function main() {
             );
           }
           bindDestination(db, target);
+          await listSkipped();
           const run = (failed?: () => boolean, wait?: () => Promise<void>) =>
             applyPlan(
               db,
@@ -1278,7 +1361,15 @@ async function main() {
               config.progressSeconds * 1000,
               undefined, // clock
               undefined, // retry delays
-              wait
+              wait,
+              skipAttachmentsOver,
+              (file) => {
+                removed.push(file);
+                console.error(
+                  'Not found at the destination, so its contents were not sent: ' +
+                    file.path
+                );
+              }
             );
           if (source && 'expectedSha256' in source) {
             console.error(
@@ -1296,7 +1387,7 @@ async function main() {
         };
         return done;
       });
-      const state = progress(db);
+      const state = progress(db, skipAttachmentsOver);
       await report(summary!, 'apply', saved!.sha256);
       write({
         phase: state.complete ? 'applied' : 'paused',
@@ -1304,6 +1395,7 @@ async function main() {
         operations,
         ...splitReport(),
         ...state,
+        ...(removed.length && { attachmentsNotFound: removed }),
         rateLimitWaits: rateLimit.waits,
         rateLimitWaitSeconds: Math.round(rateLimit.waitMs / 1000),
       });

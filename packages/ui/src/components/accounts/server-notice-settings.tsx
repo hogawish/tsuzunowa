@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
 
+import { MutationErrorCode } from '@colanode/client/mutations';
 import { type ServerNotice, serverNoticeSchema } from '@colanode/core';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Input } from '@colanode/ui/components/ui/input';
@@ -7,16 +8,22 @@ import { useServer } from '@colanode/ui/contexts/server';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
 
 export const ServerNoticeSettings = ({ accountId }: { accountId: string }) => {
-  const current = useServer().attributes?.notice;
+  const { domain, attributes } = useServer();
+  const current = attributes?.notice;
   const { mutate, isPending } = useMutation();
+  const refresh = useMutation();
   const messageId = useId();
   const [draft, setDraft] = useState<ServerNotice>();
   const [error, setError] = useState<string>();
   const [saved, setSaved] = useState<ServerNotice>();
+  const [refusedVersion, setRefusedVersion] = useState<number>();
   if (!current) return null;
   const settings = saved && saved.version > current.version ? saved : current;
-  // Keep what was typed when someone else saves first.
-  const stale = draft !== undefined && draft.version !== settings.version;
+  // Keep what was typed when someone else saves first. The server can refuse a
+  // draft before what they saved arrives here, and it stays refused until then.
+  const arrived = draft?.version !== settings.version;
+  const stale =
+    draft !== undefined && (arrived || draft.version === refusedVersion);
   const shown = draft ?? settings;
   // A draft stays based on what it was started from, until one of the two is chosen.
   const change = (next: Partial<ServerNotice>) => {
@@ -49,7 +56,11 @@ export const ServerNoticeSettings = ({ accountId }: { accountId: string }) => {
               setDraft(undefined);
               setError(undefined);
             },
-            onError: ({ message }) => setError(message),
+            onError: ({ code, message }) => {
+              if (code === MutationErrorCode.ServerNoticeChanged)
+                setRefusedVersion(draft.version);
+              else setError(message);
+            },
           });
         }}
       >
@@ -92,7 +103,27 @@ export const ServerNoticeSettings = ({ accountId }: { accountId: string }) => {
           Save notice
         </Button>
       </form>
-      {stale ? (
+      {stale && !arrived ? (
+        <div role="alert" className="space-y-2 text-sm">
+          <p>
+            Someone else changed the notice, but the change has not loaded yet.
+            You can choose which one to keep once it has.
+          </p>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={refresh.isPending}
+            onClick={() =>
+              void refresh.mutate({
+                input: { type: 'server.sync', domain, force: true },
+              })
+            }
+          >
+            {refresh.isPending ? 'Loading…' : 'Load it again'}
+          </Button>
+        </div>
+      ) : stale ? (
         <div role="alert" className="space-y-2 text-sm">
           <p>
             Someone else changed the notice
@@ -111,7 +142,10 @@ export const ServerNoticeSettings = ({ accountId }: { accountId: string }) => {
               type="button"
               size="sm"
               variant="outline"
-              onClick={() => setDraft(undefined)}
+              onClick={() => {
+                setDraft(undefined);
+                setError(undefined);
+              }}
             >
               Use theirs
             </Button>

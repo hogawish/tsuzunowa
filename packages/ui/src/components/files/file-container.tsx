@@ -1,8 +1,10 @@
 import { LocalFileNode } from '@colanode/client/types';
 import { FileNoPreview } from '@colanode/ui/components/files/file-no-preview';
+import { FileNotUploaded } from '@colanode/ui/components/files/file-not-uploaded';
 import { FilePreview } from '@colanode/ui/components/files/file-preview';
 import { FileSaveButton } from '@colanode/ui/components/files/file-save-button';
 import { FileSidebar } from '@colanode/ui/components/files/file-sidebar';
+import { useAwaitsUpload } from '@colanode/ui/hooks/use-awaits-upload';
 import { canPreviewFile } from '@colanode/ui/lib/files';
 
 interface FileContainerProps {
@@ -11,6 +13,7 @@ interface FileContainerProps {
 
 export const FileContainer = ({ file }: FileContainerProps) => {
   const canPreview = canPreviewFile(file.subtype);
+  const awaitsUpload = useAwaitsUpload(file);
 
   return (
     <div className="flex h-full max-h-full w-full flex-row items-center gap-2">
@@ -22,6 +25,12 @@ export const FileContainer = ({ file }: FileContainerProps) => {
         <div className="flex flex-col grow items-center justify-center overflow-hidden p-10">
           {canPreview ? (
             <FilePreview file={file} />
+          ) : awaitsUpload === 'yes' ? (
+            <FileNotUploaded
+              mimeType={file.mimeType}
+              name={file.name}
+              size={file.size}
+            />
           ) : (
             <FileNoPreview mimeType={file.mimeType} />
           )}

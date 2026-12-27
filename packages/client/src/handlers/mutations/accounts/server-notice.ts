@@ -1,3 +1,5 @@
+import { HTTPError } from 'ky';
+
 import { parseApiError } from '@colanode/client/lib/ky';
 import type { MutationHandler } from '@colanode/client/lib/types';
 import {
@@ -32,7 +34,12 @@ export class ServerNoticeMutationHandler implements MutationHandler<ServerNotice
       return serverNoticeSchema.parse(raw);
     } catch (error) {
       const apiError = await parseApiError(error);
-      throw new MutationError(MutationErrorCode.ApiError, apiError.message);
+      throw new MutationError(
+        error instanceof HTTPError && error.response.status === 409
+          ? MutationErrorCode.ServerNoticeChanged
+          : MutationErrorCode.ApiError,
+        apiError.message
+      );
     } finally {
       // Refresh after a conflict too. A failed refresh must not undo a successful save.
       void account.server.sync().catch(() => {});
