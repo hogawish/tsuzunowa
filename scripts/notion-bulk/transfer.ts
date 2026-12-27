@@ -119,6 +119,8 @@ export async function discoverPathPrefix(origin: string) {
   );
 }
 
+const RESUME_SPREAD_MS = 500;
+
 class Client {
   private token = process.env.TSUZUNOWA_MIGRATION_TOKEN;
   private authenticated = false;
@@ -135,6 +137,38 @@ class Client {
     this.base = '/client/v1/workspaces/' + target.workspaceId;
   }
 
+  // The server counts every request of this account together, so once one is
+  // refused the others would be too. They all hold until the limit is lifted,
+  // and then start a little apart instead of arriving at the same instant.
+  private pausedUntil = 0;
+
+  private async pauseOver() {
+    for (;;) {
+      const left = this.pausedUntil - Date.now();
+      if (left <= 0) return;
+      await wait(left + Math.random() * RESUME_SPREAD_MS);
+    }
+  }
+
+  private pause(waitMs: number) {
+    const now = Date.now();
+    const until = now + waitMs;
+    const running = this.pausedUntil > now;
+    // What was already on its way is refused as well: that is the same pause.
+    this.rateLimitWaitMs += Math.max(
+      0,
+      until - (running ? this.pausedUntil : now)
+    );
+    this.pausedUntil = Math.max(this.pausedUntil, until);
+    if (running) return;
+    this.rateLimitWaits++;
+    console.error(
+      'Tsuzunowa rate limit. Continuing in ' +
+        Math.ceil(waitMs / 1000) +
+        ' seconds.'
+    );
+  }
+
   private async request(
     path: string,
     options: RequestInit = {},
@@ -146,6 +180,7 @@ class Client {
     const headers = new Headers(options.headers);
     if (this.token) headers.set('authorization', 'Bearer ' + this.token);
     for (let attempt = 0, full = false; ; attempt += full ? 0 : 1) {
+      await this.pauseOver();
       const response = await fetch(url, {
         ...options,
         headers,
@@ -171,9 +206,13 @@ class Client {
       await response.body?.cancel();
       const waitMs =
         Number.isFinite(delay) && delay >= 0 ? Math.max(1000, delay) : 60_000;
+      if (!full) {
+        this.pause(waitMs);
+        continue;
+      }
+      // Only what needs room waits for it. The rest can go on.
       console.error(
-        (full ? 'Tsuzunowa is making room' : 'Tsuzunowa rate limit') +
-          '. Retrying in ' +
+        'Tsuzunowa is making room. Retrying in ' +
           Math.ceil(waitMs / 1000) +
           ' seconds.'
       );

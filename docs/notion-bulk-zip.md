@@ -722,6 +722,9 @@ The CLI pauses when the API returns a rate-limit response.
 destination's capacity. It reports progress and the time left at the same
 interval as **apply**.
 
+When the server's request limit is reached, all requests wait together until
+it is lifted. The run then continues by itself.
+
 Attachment contents are not downloaded again by default. **Apply** already
 compared each one with its SHA-256, and a page only names an attachment whose
 contents the server holds, so a missing one still stops the run. Attachments
