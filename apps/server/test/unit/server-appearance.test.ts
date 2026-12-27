@@ -6,8 +6,10 @@ import {
 import { afterAll, expect, it, vi } from 'vitest';
 
 import { serverAppearanceRoutes } from '@colanode/server/api/client/routes/accounts/server-appearance';
+import { serverNoticeRoutes } from '@colanode/server/api/client/routes/accounts/server-notice';
 import { configGetRoute } from '@colanode/server/api/config';
 import { createServerAppearance } from '@colanode/server/data/migrations/00055-create-server-appearance';
+import { createServerNotice } from '@colanode/server/data/migrations/00084-create-server-notice';
 
 import { db, pg } from '../helpers/notion-database';
 
@@ -41,6 +43,7 @@ it('persists the operator default, rejects other accounts and stale writes, and 
     "CREATE TABLE accounts (id text primary key, status integer); INSERT INTO accounts VALUES ('operator',1),('inactive',0),('member',1)"
   );
   await createServerAppearance.up(db);
+  await createServerNotice.up(db);
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   app.addHook('onRequest', async (request) => {
@@ -51,6 +54,7 @@ it('persists the operator default, rejects other accounts and stale writes, and 
   });
   app.register(configGetRoute);
   app.register(serverAppearanceRoutes, { prefix: '/appearance' });
+  app.register(serverNoticeRoutes, { prefix: '/notice' });
   const read = async () => (await app.inject('/config')).json().appearance;
   const change = (actor: string, theme = 'tsuzunowa', expectedVersion = 0) =>
     app.inject({
@@ -71,5 +75,37 @@ it('persists the operator default, rejects other accounts and stale writes, and 
   expect(await read()).toEqual({ theme: 'tsuzunowa', version: 1 });
   expect((await change('operator', 'classic', 1)).statusCode).toBe(200);
   expect(await read()).toEqual({ theme: 'classic', version: 2 });
+
+  const readNotice = async () => (await app.inject('/config')).json().notice;
+  const notify = (
+    actor: string,
+    message: string,
+    expectedVersion = 0,
+    tone = 'warning'
+  ) =>
+    app.inject({
+      method: 'PATCH',
+      url: '/notice/',
+      headers: { actor },
+      payload: { message, tone, expectedVersion },
+    });
+  expect(await readNotice()).toEqual({ message: '', tone: 'info', version: 0 });
+  expect((await notify('member', 'Trial')).statusCode).toBe(403);
+  expect((await notify('inactive', 'Trial')).statusCode).toBe(403);
+  for (const message of ['two\nlines', 'a'.repeat(201)])
+    expect((await notify('operator', message)).statusCode).toBe(400);
+  expect((await notify('operator', 'Trial', 0, 'other')).statusCode).toBe(400);
+  const trial = { message: '試用です', tone: 'warning', version: 1 };
+  expect((await notify('operator', ' 試用です ')).json()).toEqual(trial);
+  expect((await notify('operator', 'Other')).statusCode).toBe(409);
+  expect((await notify('operator', '試用です', 1)).json()).toEqual(trial);
+  expect(await readNotice()).toEqual(trial);
+  expect((await notify('operator', '', 1)).statusCode).toBe(200);
+  expect(await readNotice()).toEqual({
+    message: '',
+    tone: 'warning',
+    version: 2,
+  });
+  await createServerNotice.down!(db);
   await createServerAppearance.down!(db);
 });

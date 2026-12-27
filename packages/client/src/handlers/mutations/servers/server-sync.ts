@@ -30,7 +30,11 @@ export class ServerSyncMutationHandler
 
     // no need to sync if the server has been synced in the last minute
     const lastSyncedAt = server.server.syncedAt;
-    if (lastSyncedAt && lastSyncedAt.getTime() > Date.now() - ms('1 minute')) {
+    if (
+      !input.force &&
+      lastSyncedAt &&
+      lastSyncedAt.getTime() > Date.now() - ms('1 minute')
+    ) {
       return {
         success: true,
       };
