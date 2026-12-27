@@ -229,9 +229,16 @@ export class SyncService {
     );
   }
 
+  public isReadingAnyFirst() {
+    return [...this.rootSynchronizers.keys()].some((rootId) =>
+      this.isReadingFirst(rootId)
+    );
+  }
+
   public destroy(): void {
     this.destroyed = true;
     this.workspace.databaseAhead?.invalidate();
+    this.workspace.nodeAhead?.invalidate();
     this.stopPriorityWatch();
     eventBus.unsubscribe(this.eventSubscriptionId);
     this.userSynchronizer?.destroy();
@@ -717,6 +724,7 @@ export class SyncService {
 
   public async revokeRoot(rootId: string): Promise<void> {
     this.workspace.databaseAhead?.invalidate(rootId);
+    this.workspace.nodeAhead?.invalidate(rootId);
     const synchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     if (this.activeRootId === rootId) this.prioritizeRoot(undefined);
@@ -741,6 +749,7 @@ export class SyncService {
 
   private removeRootSynchronizers(rootId: string): void {
     this.workspace.databaseAhead?.invalidate(rootId);
+    this.workspace.nodeAhead?.invalidate(rootId);
     const rootSynchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     void this.recordRootSync(rootId);

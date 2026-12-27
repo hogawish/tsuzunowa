@@ -7,6 +7,7 @@ import { SyncIndicator } from '@colanode/ui/components/ui/sync-indicator';
 import { NodeContext, NodeContextValue } from '@colanode/ui/contexts/node';
 import { useChatEnabled } from '@colanode/ui/contexts/server';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useNodeAhead } from '@colanode/ui/hooks/use-node-ahead';
 import { useRootsSyncing } from '@colanode/ui/hooks/use-roots-syncing';
 
 // Only this provider can attest to the workspace and chat policy under
@@ -55,16 +56,29 @@ type NodeProviderProps = {
 // straight to the fallback, even while another root is still syncing.
 const MissingEmbed = ({
   userId,
+  nodeId,
   loading,
   fallback,
 }: {
   userId: string;
+  nodeId: string;
   loading: ReactNode;
   fallback: ReactNode;
-}) => (useRootsSyncing(userId) ? loading : fallback);
-
-const MissingNodeStatus = ({ userId }: { userId: string }) => {
+}) => {
   const syncing = useRootsSyncing(userId);
+  useNodeAhead(userId, nodeId, syncing);
+  return syncing ? loading : fallback;
+};
+
+const MissingNodeStatus = ({
+  userId,
+  nodeId,
+}: {
+  userId: string;
+  nodeId: string;
+}) => {
+  const syncing = useRootsSyncing(userId);
+  useNodeAhead(userId, nodeId, syncing);
   return (
     <div className="p-6">
       {syncing ? (
@@ -169,11 +183,16 @@ const NodeLookup = ({
       return (
         <MissingEmbed
           userId={workspace.userId}
+          nodeId={nodeId}
           loading={loading}
           fallback={fallback}
         />
       );
-    return fallback ?? <MissingNodeStatus userId={workspace.userId} />;
+    return (
+      fallback ?? (
+        <MissingNodeStatus userId={workspace.userId} nodeId={nodeId} />
+      )
+    );
   }
 
   const renderNode = (parentContext: NodeContextValue | null) => {
