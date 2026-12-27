@@ -1,9 +1,11 @@
-import { ReactNode, useCallback } from 'react';
+import { ReactNode, useCallback, useContext } from 'react';
 
 import { LocalDatabaseNode } from '@colanode/client/types';
 import { NodeRole, hasNodeRole } from '@colanode/core';
 import { DatabaseContext } from '@colanode/ui/contexts/database';
+import { NodeContext } from '@colanode/ui/contexts/node';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useArchivedContents } from '@colanode/ui/hooks/use-archived-contents';
 
 interface DatabaseProps {
   database: LocalDatabaseNode;
@@ -19,6 +21,9 @@ export const Database = ({
   children,
 }: DatabaseProps) => {
   const workspace = useWorkspace();
+  const archived = !!useContext(NodeContext)?.archived;
+  // Its rows, also where a page shows it.
+  useArchivedContents(workspace.userId, database.id, archived && !shared);
 
   const canEdit =
     !shared && !database.publicationId && hasNodeRole(role, 'editor');

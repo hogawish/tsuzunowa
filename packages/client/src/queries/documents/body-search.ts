@@ -8,6 +8,7 @@ export const bodySearchPageSchema = z.object({
       name: z.string().nullable(),
       snippet: z.string(),
       folderShareOnly: z.literal(true).optional(),
+      archived: z.literal(true).optional(),
       shared: z
         .object({ pageId: z.string(), databaseId: z.string().nullable() })
         .optional(),
@@ -23,6 +24,8 @@ export type BodySearchQueryInput = {
   userId: string;
   query: string;
   cursor?: string;
+  /** Finds what is archived as well. */
+  archived?: boolean;
 };
 
 declare module '@colanode/client/queries' {

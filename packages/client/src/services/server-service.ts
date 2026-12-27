@@ -121,6 +121,7 @@ export class ServerService {
         scopedDocumentSync: config.scopedDocumentSync,
         nodeStates: config.nodeStates,
         filesOnOpen: config.filesOnOpen,
+        archives: config.archives,
         chatEnabled: config.chatEnabled,
         appearance: late
           ? this.attributes.appearance
@@ -200,6 +201,7 @@ export class ServerService {
     ).then((config) => {
       this.attributes.nodeStates = config?.nodeStates;
       if (config) this.attributes.filesOnOpen = config.filesOnOpen;
+      if (config) this.attributes.archives = config.archives;
       return config?.nodeStates === true;
     });
     return this.startupNodeStatesCheck;

@@ -60,6 +60,7 @@ export * from './types/node-catch-up';
 export * from './types/database-ahead';
 export * from './types/node-ahead';
 export * from './types/file-ahead';
+export * from './types/node-archive';
 export * from './lib/agent-input';
 export * from './lib/column-widths';
 export * from './lib/agent-blocks';

@@ -10,6 +10,7 @@ import { cachedNodeOutsideChat } from '@colanode/client/lib/chat-policy';
 import { eventBus } from '@colanode/client/lib/event-bus';
 import { mapMetadata } from '@colanode/client/lib/mappers';
 import { AccountService } from '@colanode/client/services/accounts/account-service';
+import { ArchiveService } from '@colanode/client/services/workspaces/archive-service';
 import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
 import { CollaborationService } from '@colanode/client/services/workspaces/collaboration-service';
 import { DatabaseAheadService } from '@colanode/client/services/workspaces/database-ahead-service';
@@ -48,6 +49,7 @@ export class WorkspaceService {
   public readonly databaseAhead: DatabaseAheadService;
   public readonly nodeAhead: NodeAheadService;
   public readonly fileAhead: FileAheadService;
+  public readonly archives: ArchiveService;
   public readonly radar: RadarService;
   public readonly nodeCounters: NodeCountersService;
   public readonly readOnDemand: boolean;
@@ -84,6 +86,7 @@ export class WorkspaceService {
     this.databaseAhead = new DatabaseAheadService(this);
     this.nodeAhead = new NodeAheadService(this);
     this.fileAhead = new FileAheadService(this);
+    this.archives = new ArchiveService(this);
     this.radar = new RadarService(this);
     this.nodeCounters = new NodeCountersService(this);
 
@@ -184,6 +187,7 @@ export class WorkspaceService {
     await this.collaborations.init();
     // Before changes arrive: a space that is shared again has to stay.
     await this.collaborations.finishRevocations();
+    await this.archives.init();
     await this.synchronizer.init();
     await this.radar.init();
     await this.files.init();

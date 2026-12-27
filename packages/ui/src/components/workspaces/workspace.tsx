@@ -14,6 +14,7 @@ import { WorkspaceLocationTracker } from '@colanode/ui/components/workspaces/wor
 import { WorkspaceNotFound } from '@colanode/ui/components/workspaces/workspace-not-found';
 import { WorkspaceUnavailable } from '@colanode/ui/components/workspaces/workspace-unavailable';
 import { useApp } from '@colanode/ui/contexts/app';
+import { ArchivesProvider } from '@colanode/ui/contexts/archives';
 import { PageLinkPreferenceProvider } from '@colanode/ui/contexts/page-link-preference';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
 import { useGroupRoles } from '@colanode/ui/hooks/use-group-roles';
@@ -146,12 +147,14 @@ const SignedInWorkspace = ({
       >
         <WorkspaceLocationTracker />
         <PageLinkPreferenceProvider>
-          <div className="flex h-full w-full flex-col">
-            <div className="min-h-0 flex-1">
-              <WorkspaceLayout />
+          <ArchivesProvider userId={userId}>
+            <div className="flex h-full w-full flex-col">
+              <div className="min-h-0 flex-1">
+                <WorkspaceLayout />
+              </div>
+              <ServerNotice domain={server} />
             </div>
-            <ServerNotice domain={server} />
-          </div>
+          </ArchivesProvider>
         </PageLinkPreferenceProvider>
       </WorkspaceContext.Provider>
     </ServerProvider>

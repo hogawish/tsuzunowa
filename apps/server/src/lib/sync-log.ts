@@ -15,7 +15,7 @@ const MAX_REPORTED_FAILURES = 10;
 const SAFE_ID = /^[0-9a-hjkmnp-tv-z]{26}(?:ac|wc|us|sp|pg|ch|ct|nd|ms|db|rc|de|sk|fi)$/;
 const safeId = (value: unknown): string | undefined =>
   typeof value === 'string' && SAFE_ID.test(value) ? value : undefined;
-const INPUT_TYPES = new Set(['node.reactions', 'node.interactions', 'collaborations', 'document.updates', 'document.scoped.updates', 'record.activity', 'node.tombstones', 'node.updates', 'users']);
+const INPUT_TYPES = new Set(['node.reactions', 'node.interactions', 'collaborations', 'document.updates', 'document.scoped.updates', 'record.activity', 'node.tombstones', 'node.archives', 'node.updates', 'users']);
 export const safeSyncInputType = (value: unknown): string | undefined =>
   typeof value === 'string' && INPUT_TYPES.has(value) ? value : undefined;
 const ERROR_TYPES = new Set(['Error', 'TypeError', 'SyntaxError', 'RangeError', 'ReferenceError']);

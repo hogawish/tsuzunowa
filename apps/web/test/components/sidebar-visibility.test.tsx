@@ -3,6 +3,7 @@ import {
   localOnlyCollectionOptions,
 } from '@tanstack/react-db';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type { ReactNode } from 'react';
 import { expect, it, vi } from 'vitest';
 
 import type {
@@ -20,6 +21,9 @@ const state = vi.hoisted(() => ({
   userId: 'human',
   nodes: null as unknown,
   metadata: null as unknown,
+}));
+vi.mock('@colanode/ui/components/ui/link', () => ({
+  Link: ({ children }: { children: ReactNode }) => <a>{children}</a>,
 }));
 vi.mock('@colanode/ui/collections', () => ({
   collections: {

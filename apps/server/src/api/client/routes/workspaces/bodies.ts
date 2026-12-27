@@ -141,6 +141,7 @@ export const bodyRoutes: FastifyPluginCallbackZod = (instance, _, done) => {
           // Apps from before databases were found reject a result of that
           // kind, and lose the whole page with it.
           databases: z.boolean().default(false),
+          archived: z.boolean().default(false),
         }),
       },
     },
