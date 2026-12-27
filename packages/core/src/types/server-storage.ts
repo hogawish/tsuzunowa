@@ -33,6 +33,45 @@ const amountSchema = z.object({
 });
 export type StorageAmount = z.infer<typeof amountSchema>;
 
+export const storageCheckReportSchema = z.object({
+  /** In the storage, as the database says. */
+  inPlace: amountSchema,
+  /** To be deleted once their time has come. */
+  waiting: amountSchema,
+  /** Not known to the database. They are never deleted by themselves. */
+  unknown: amountSchema,
+});
+export type StorageCheckReport = z.infer<typeof storageCheckReportSchema>;
+
+/** The last comparison of a storage with the database. */
+export const storageCheckSchema = z.object({
+  state: z.enum(['running', 'cut_off', 'done']),
+  task: z.enum(['check', 'repair']).nullable(),
+  /** How many files in the storage have been looked at so far. */
+  objects: z.number(),
+  startedAt: z.iso.datetime(),
+  finishedAt: z.iso.datetime().nullable(),
+  error: z.string().nullable(),
+  /** Whether another server changed the storage during the check. */
+  otherServer: z.boolean(),
+  /** Whether nothing in it is from a workspace of this server. */
+  foreign: z.boolean(),
+  report: storageCheckReportSchema.nullable(),
+  /** Gone from the server, but still in the storage. */
+  found: z.number(),
+  /** Neither on the server nor in the storage as they should be. */
+  lost: z.array(
+    z.object({
+      workspaceId: z.string(),
+      workspace: z.string().nullable(),
+      files: z.number(),
+      /** The first of them. */
+      fileIds: z.array(z.string()),
+    })
+  ),
+});
+export type StorageCheck = z.infer<typeof storageCheckSchema>;
+
 export const serverStorageSchema = z.object({
   id: z.string(),
   /** Null when files are in it, but the server has no configuration for it. */
@@ -40,6 +79,8 @@ export const serverStorageSchema = z.object({
   /** Whether this version can move files to a storage of this type. */
   movable: z.boolean(),
   registered: z.boolean(),
+  /** Not registered here, but a server has left its mark in it. */
+  taken: z.boolean(),
   /**
    * Whether this server was confirmed as the one that changes it. One that was
    * not, such as a server on a copy of the database, only reads.
@@ -54,6 +95,9 @@ export const serverStorageSchema = z.object({
    * Also what the place of a file server looks like while it is not mounted.
    */
   onUploadDisk: z.boolean(),
+  check: storageCheckSchema.nullable(),
+  /** Whether this server can start to write to it again after the check. */
+  canResume: z.boolean(),
   lastMovedAt: z.iso.datetime().nullable(),
   stored: amountSchema,
   waiting: amountSchema,

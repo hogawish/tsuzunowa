@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { constants, createWriteStream, promises as fs } from 'node:fs';
-import { basename, dirname } from 'node:path';
+import { basename, dirname, join, relative, sep } from 'node:path';
 import type { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 
 import { resolveStoragePath } from '@colanode/server/lib/storage/paths';
 
-import { type ExternalStorage, readSmallText, storageError } from './core';
+import {
+  type ExternalStorage,
+  readSmallText,
+  storageError,
+  type StoredObject,
+} from './core';
 
 const partsKey = 'tsuzunowa-link/parts';
 
@@ -102,6 +107,25 @@ export class ExternalFileStorage implements ExternalStorage {
     } catch (error) {
       if (isMissing(error)) return null;
       throw error;
+    }
+  }
+
+  async *list(prefix: string): AsyncIterable<StoredObject> {
+    let entries;
+    try {
+      entries = await fs.opendir(this.resolve(prefix.slice(0, -1)), {
+        recursive: true,
+      });
+    } catch (error) {
+      if (isMissing(error)) return;
+      throw error;
+    }
+    for await (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const path = join(entry.parentPath, entry.name);
+      const key = relative(this.directory, path).split(sep).join('/');
+      const size = await this.size(key);
+      if (size !== null) yield { key, size };
     }
   }
 }

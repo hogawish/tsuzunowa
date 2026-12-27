@@ -20,7 +20,14 @@ export interface ExternalStorage {
   /** Writes a small text only if the key is free. False when it is taken. */
   create(key: string, text: string): Promise<boolean>;
   readText(key: string): Promise<string | null>;
+  /**
+   * Every object under a prefix that ends with a slash. Only for when an
+   * administrator has the storage checked.
+   */
+  list(prefix: string): AsyncIterable<StoredObject>;
 }
+
+export type StoredObject = { key: string; size: number };
 
 /** Names the server that a storage belongs to. Never changes. */
 export const linkMarkerKey = 'tsuzunowa-link/server.json';

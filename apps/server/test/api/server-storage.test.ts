@@ -81,6 +81,10 @@ import {
 } from '@colanode/core';
 import { database, migrate } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
+import {
+  checksDone,
+  checkTimes,
+} from '@colanode/server/lib/storage/external/check';
 import { setDiskLow } from '@colanode/server/lib/storage/external/room';
 import { readCapacity } from '@colanode/server/lib/usage/capacity';
 import { saveCapacity } from '@colanode/server/lib/usage/history';
@@ -115,7 +119,9 @@ afterEach(async () => {
   disk.outsideIsElsewhere = false;
   config.administration.operatorAccountIds = originalOperators;
   await sql`TRUNCATE storage_links, storage_transfers, storage_deletions,
-    uploads, usage_capacity`.execute(database);
+    storage_checks, storage_check_files, uploads, usage_capacity`.execute(
+    database
+  );
   await sql`UPDATE storage_settings
     SET enabled = false, rules = '[]', version = 0, updated_by = NULL`.execute(
     database
@@ -152,7 +158,10 @@ const signInOperator = async () => {
         headers,
         payload: { enabled, rules, expectedVersion },
       }),
-    register: (id: string, action: 'register' | 'confirm' = 'register') =>
+    register: (
+      id: string,
+      action: 'register' | 'check' | 'repair' | 'resume' = 'register'
+    ) =>
       app.inject({
         method: 'POST',
         url: `${base}storages/${id}/${action}`,
@@ -239,7 +248,9 @@ it('is only for server operators, on every path', async () => {
       payload: { enabled: true, rules: [], expectedVersion: 0 },
     },
     { method: 'POST', url: base + 'storages/files/register', payload: {} },
-    { method: 'POST', url: base + 'storages/files/confirm', payload: {} },
+    { method: 'POST', url: base + 'storages/files/check', payload: {} },
+    { method: 'POST', url: base + 'storages/files/repair', payload: {} },
+    { method: 'POST', url: base + 'storages/files/resume', payload: {} },
   ] as const;
   for (const call of calls) {
     const status = async (headers?: Record<string, string>) =>
@@ -253,10 +264,12 @@ it('is only for server operators, on every path', async () => {
   }
   expect(await fs.readdir(outside)).toEqual([]);
   expect((await operator.read()).enabled).toBe(false);
-  for (const call of calls)
+  for (const call of calls) {
     expect(
       (await app.inject({ ...call, headers: operator.headers })).statusCode
     ).toBe(200);
+    await checksDone();
+  }
 });
 
 it('registers a storage, then lets a rule name it', async () => {
@@ -301,10 +314,7 @@ it('registers a storage, then lets a rule name it', async () => {
 });
 
 it('only reads until it is confirmed as the server that writes', async () => {
-  const { read, register } = await signInOperator();
-  expect((await register('files', 'confirm')).json().message).toContain(
-    'not registered yet'
-  );
+  const { headers, read, register } = await signInOperator();
   await register('files');
   expect((await read()).storages[0]).toMatchObject({ confirmed: true });
 
@@ -316,8 +326,34 @@ it('only reads until it is confirmed as the server that writes', async () => {
     connection: 'ok',
     confirmed: false,
   });
-  expect((await register('files', 'confirm')).statusCode).toBe(200);
-  expect((await read()).storages[0]).toMatchObject({ confirmed: true });
+  // There is no way around the check, on the page or by hand.
+  expect(readOnly.storages[0]!.canResume).toBe(false);
+  expect((await register('files', 'resume')).json().message).toContain(
+    'Check the storage first'
+  );
+  const old = await app.inject({
+    method: 'POST',
+    url: base + 'storages/files/confirm',
+    headers,
+    payload: {},
+  });
+  expect(old.statusCode).toBe(404);
+  const { watchMs } = checkTimes;
+  checkTimes.watchMs = 0;
+  try {
+    await register('files', 'check');
+    await checksDone();
+  } finally {
+    checkTimes.watchMs = watchMs;
+  }
+  // Another server at work is a reason to refuse, for both of them.
+  await sql`UPDATE storage_checks SET other_server = true`.execute(database);
+  expect((await read()).storages[0]!.canResume).toBe(false);
+  expect((await register('files', 'resume')).json().message).toContain(
+    'Stop that server first'
+  );
+  await sql`UPDATE storage_checks SET other_server = false`.execute(database);
+  expect((await read()).storages[0]!.canResume).toBe(true);
 
   const { transfer } = config.storage;
   const { identityDirectory } = transfer;
@@ -325,13 +361,42 @@ it('only reads until it is confirmed as the server that writes', async () => {
   try {
     const overview = await read();
     expect(overview.hasIdentityDirectory).toBe(false);
-    expect(overview.storages[0]).toMatchObject({ confirmed: false });
-    const refused = await register('files', 'confirm');
+    expect(overview.storages[0]).toMatchObject({
+      confirmed: false,
+      canResume: false,
+    });
+    const refused = await register('files', 'resume');
     expect(refused.statusCode).toBe(409);
     expect(refused.json().message).toContain('identityDirectory');
   } finally {
     transfer.identityDirectory = identityDirectory;
   }
+  expect((await register('files', 'resume')).statusCode).toBe(200);
+  expect((await read()).storages[0]).toMatchObject({ confirmed: true });
+});
+
+it('checks a storage and shows what is missing', async () => {
+  const { account, read, register } = await signInOperator();
+  await register('files');
+  for (const early of ['repair', 'resume'] as const)
+    expect((await register('files', early)).json().message).toContain(
+      'Check the storage first'
+    );
+  const workspace = await createWorkspace({ createdBy: account.id });
+  await addUpload(workspace.id, 10, { storage_id: 'files' });
+  expect((await register('files', 'check')).statusCode).toBe(200);
+  await checksDone();
+  const [storage] = (await read()).storages;
+  expect(storage).toMatchObject({
+    canResume: false,
+    check: {
+      state: 'done',
+      error: null,
+      found: 0,
+      lost: [{ workspaceId: workspace.id, files: 1 }],
+    },
+  });
+  expect(storage!.check!.lost[0]!.fileIds).toHaveLength(1);
 });
 
 it('refuses a storage that belongs to another server', async () => {

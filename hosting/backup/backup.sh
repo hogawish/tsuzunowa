@@ -56,6 +56,7 @@ docker exec "$PG" printenv POSTGRES_DB > "$STAGE/database"
 docker exec "$PG" sh -ec 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB" -Fc' > "$STAGE/database.pgc"
 docker exec -i "$PG" sh -ec 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$HERE/counts.sql" > "$STAGE/counts"
 [ -s "$STAGE/counts" ] || die 'database has no application tables'
+docker exec -i "$PG" sh -ec 'psql -XAtq -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' < "$HERE/external.sql" > "$STAGE/external-files.tsv"
 printf '%s\n' $VOLUMES > "$STAGE/volumes.list"
 PREVIOUS=''
 if [ -f "$DEST/LAST_SUCCESS" ]; then
@@ -87,3 +88,5 @@ docker run --rm --network none --user "$(id -u):$(id -g)" \
   --mount "type=bind,src=$HERE,dst=/scripts,readonly" \
   "$HELPER" python /scripts/files.py retain /backup "$KEEP"
 echo "Completed $GEN"
+EXTERNAL=$(wc -l < "$DEST/generations/$GEN/external-files.tsv")
+[ "$EXTERNAL" -eq 0 ] || echo "NOT INCLUDED: $((EXTERNAL)) attachments are in external storages. They need a backup of their own; see external-files.tsv"
