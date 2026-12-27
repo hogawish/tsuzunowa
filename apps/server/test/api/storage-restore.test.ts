@@ -37,8 +37,6 @@ const repair = async (server: Server, storageId: string) => {
   await server.checksDone();
   return read(server);
 };
-/** What the administrator says of the server that wrote until now. */
-const ruledOut = { originalCannotWrite: true };
 const dropPrimary = async (server: Server, fileId: string) => {
   const { path } = await server.upload(fileId);
   await server.storage.delete(path);
@@ -78,7 +76,7 @@ for (const storageId of ['files', 'bucket'])
     await restored.runForMinutes(1);
     expect((await restored.link()).stop_reason).toBe('NUMBER_IS_BEHIND');
     await expect(
-      restored.resumeCheckedStorage(storageId, ruledOut)
+      restored.resumeCheckedStorage(storageId)
     ).rejects.toMatchObject({ code: 'NOT_CHECKED' });
 
     const before = await everythingOutside();
@@ -97,7 +95,7 @@ for (const storageId of ['files', 'bucket'])
     });
     await expect(restored.read(early)).rejects.toThrow();
     await expect(
-      restored.resumeCheckedStorage(storageId, ruledOut)
+      restored.resumeCheckedStorage(storageId)
     ).rejects.toMatchObject({ code: 'NOT_REPAIRED' });
 
     const repaired = await repair(restored, storageId);
@@ -110,7 +108,7 @@ for (const storageId of ['files', 'bucket'])
     expect(restored.writes).toEqual([]);
     expect(await everythingOutside()).toEqual(before);
 
-    await restored.resumeCheckedStorage(storageId, ruledOut);
+    await restored.resumeCheckedStorage(storageId);
     expect((await restored.link()).stop_reason).toBeNull();
     const next = await restored.addFile('next');
     await restored.letTimePass();
@@ -141,7 +139,7 @@ it('works on a new machine, and shuts the old one out', async () => {
   const next = await startServer(`${name}_new`);
   expect(await next.claimStorage('files')).toBeNull();
   await check(next, 'files');
-  await next.resumeCheckedStorage('files', ruledOut);
+  await next.resumeCheckedStorage('files');
   expect(await next.claimStorage('files')).toBeTruthy();
 
   old.writes.length = 0;
@@ -164,7 +162,7 @@ for (const storageId of ['files', 'bucket'])
       const copy = await startServer(`${name}_copy`);
       const refused = async (code: string) => {
         await expect(
-          copy.resumeCheckedStorage(storageId, ruledOut)
+          copy.resumeCheckedStorage(storageId)
         ).rejects.toMatchObject({ code });
         expect(await copy.claimStorage(storageId)).toBeNull();
       };
@@ -212,7 +210,7 @@ for (const storageId of ['files', 'bucket'])
 
 for (const storageId of ['files', 'bucket'])
   for (const age of ['just been made', 'fallen behind'])
-    it(`takes ${storageId} from a server that does not answer only once that one is ruled out, with a copy that has ${age}`, async () => {
+    it(`takes ${storageId} from a server that does not answer with a copy that has ${age}`, async () => {
       const name = nextName();
       const { server, kept } = await prepare(name, storageId);
       await server.shutDown();
@@ -225,15 +223,10 @@ for (const storageId of ['files', 'bucket'])
       const before = await everythingOutside();
       const copy = await startServer(`${name}_copy`);
       await copy.check(storageId);
-      for (const said of [undefined, {}, { originalCannotWrite: false }])
-        await expect(
-          copy.resumeCheckedStorage(storageId, said)
-        ).rejects.toMatchObject({ code: 'ORIGINAL_NOT_RULED_OUT' });
       expect(copy.writes).toEqual([]);
       expect(await everythingOutside()).toEqual(before);
-      expect(await copy.claimStorage(storageId)).toBeNull();
 
-      await copy.resumeCheckedStorage(storageId, ruledOut);
+      await copy.resumeCheckedStorage(storageId);
       expect(await copy.claimStorage(storageId)).toBeTruthy();
       expect(await copy.read(kept)).toBe('kept');
       await copy.shutDown();
@@ -256,7 +249,7 @@ for (const storageId of ['files', 'bucket'])
     await copy.cleanUpload(await copy.upload(waiting));
     await copy.letTimePass();
     await copy.check(storageId);
-    await copy.resumeCheckedStorage(storageId, ruledOut);
+    await copy.resumeCheckedStorage(storageId);
     // The move of this one was still open when the database was copied.
     await copy.database
       .updateTable('storage_transfers')
@@ -281,7 +274,7 @@ for (const storageId of ['files', 'bucket'])
     expect(await original.read(kept)).toBe('kept');
     expect(await original.read(waiting)).toBe('waiting');
     await original.check(storageId);
-    await original.resumeCheckedStorage(storageId, ruledOut);
+    await original.resumeCheckedStorage(storageId);
     await original.letTimePass();
     await original.runForMinutes(1);
     expect((await original.upload(early)).storage_id).toBe(storageId);
@@ -304,9 +297,7 @@ it('opens files with a key that may only read, and never gets to write', async (
     error: null,
     lost: [],
   });
-  await expect(
-    test.resumeCheckedStorage('bucket', ruledOut)
-  ).rejects.toMatchObject({
+  await expect(test.resumeCheckedStorage('bucket')).rejects.toMatchObject({
     name: 'AccessDenied',
   });
   expect(await test.claimStorage('bucket')).toBeNull();
@@ -339,7 +330,7 @@ it('knows a storage again that was registered after the backup', async () => {
   });
   expect((await check(restored, 'files')).found).toEqual([kept]);
   await repair(restored, 'files');
-  await restored.resumeCheckedStorage('files', ruledOut);
+  await restored.resumeCheckedStorage('files');
   expect(await restored.read(kept)).toBe('kept');
   expect(await restored.claimStorage('files')).toBeTruthy();
   await restored.shutDown();
@@ -348,7 +339,7 @@ it('knows a storage again that was registered after the backup', async () => {
   const stranger = await prepare(nextName(), 'bucket');
   await check(stranger.server, 'files');
   await expect(
-    stranger.server.resumeCheckedStorage('files', ruledOut)
+    stranger.server.resumeCheckedStorage('files')
   ).rejects.toMatchObject({ code: 'LINKED_TO_ANOTHER_SERVER' });
   await stranger.server.shutDown();
 });
@@ -369,9 +360,7 @@ it('reports no loss when the storage goes away during a check', async () => {
     finishedAt: null,
     report: null,
   });
-  await expect(
-    server.resumeCheckedStorage('files', ruledOut)
-  ).rejects.toMatchObject({
+  await expect(server.resumeCheckedStorage('files')).rejects.toMatchObject({
     code: 'NOT_CHECKED',
   });
 

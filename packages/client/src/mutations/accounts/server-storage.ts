@@ -11,14 +11,8 @@ export type ServerStorageMutationInput = {
       expectedVersion: number;
     }
   | {
-      operation: 'register' | 'check' | 'repair';
+      operation: 'register' | 'check' | 'repair' | 'resume';
       storageId: string;
-    }
-  | {
-      operation: 'resume';
-      storageId: string;
-      /** What the person says about the server that wrote until now. */
-      originalCannotWrite: boolean;
     }
 );
 

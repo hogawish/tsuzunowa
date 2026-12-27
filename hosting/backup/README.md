@@ -98,10 +98,9 @@ After a restore, the database is older than the storage. The server notices, and
 only reads from the storage: attachments open, new ones stay on the server, and
 nothing is deleted outside. To go on:
 
-1. At the storage, take away the right to write from the server that wrote there
-   until now: revoke its key, or its permission on the file server.
-2. Give this server a new key that may write, and restart it. Skip both steps if
-   it was this very server, or if the other one will never run again.
+1. If another server wrote to the storage until now, first take that right away
+   from it at the storage: revoke its key, or its permission on the file server.
+2. Give this server a new key that may write, if it needs one, and restart it.
 3. Open **External storage** in Server administration and choose **Check
    storage**. It compares the storage with the database, and also watches for
    some minutes whether another server is still writing there. If one is, this
@@ -110,14 +109,15 @@ nothing is deleted outside. To go on:
    backup and are no longer on this server.
 5. Files that are missing have to come from a backup of the storage. Put them
    back under the name they have in `external-files.tsv`, then check again.
-6. Choose **Let this server write**, and confirm that the other server can no
-   longer write. It is refused without that. Files in the storage that the
-   database does not know, such as those added after the backup, stay there.
+6. Choose **Let this server write**. Files in the storage that the database does
+   not know, such as those added after the backup, stay there.
 
-This server cannot find out whether the other key was really revoked. The check
-only notices a server that is at work. One that is running, but cannot reach the
-storage for all of the check, goes unnoticed. If its key still works and this
-server is let write, the other one can only read from then on.
+Do not leave out step 1. The check only notices a server that is at work. One
+that is running, but cannot reach the storage for all of the check, goes
+unnoticed, and this server is then let write. While the old key still works, two
+servers may write to the same storage once the other one reaches it again. That
+one is meant to notice and to only read from then on, but only the key makes sure
+of it.
 
 The same steps let a server write that was moved to another machine, or whose
 identity directory was lost.

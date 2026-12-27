@@ -42,8 +42,6 @@ const linkProblems: Record<string, string> = {
   NOT_CHECKED: 'Check the storage first.',
   CHECK_IS_RUNNING: 'A check of this storage is running. Wait for its result.',
   NOT_REPAIRED: 'Reconnect the files that were found first.',
-  ORIGINAL_NOT_RULED_OUT:
-    'Confirm that the server that wrote to this storage until now can no longer write to it. Revoke its key first, or make sure that it never runs again.',
   CHANGED_SINCE_CHECK:
     'The storage was changed after the check, perhaps by another server that is running. Stop that server, then check again.',
   NO_EXCLUSIVE_CREATE:
@@ -137,7 +135,7 @@ export const serverStorageRoutes: FastifyPluginCallbackZod = (
 
   // `resume` says that this server is the one that changes the storage, which
   // takes that right from the server that had it. There is no way around the check
-  // for that, nor around saying that the other one can no longer write.
+  // for that.
   for (const [action, work] of [
     ['register', linkExternalStorage],
     ['check', inBackground(startStorageCheck)],
@@ -146,34 +144,18 @@ export const serverStorageRoutes: FastifyPluginCallbackZod = (
   ] as const)
     instance.post(
       `/storages/:storageId/${action}`,
-      {
-        schema: {
-          params: z.looseObject({ storageId: z.string().max(40) }),
-          body: z
-            .looseObject({ originalCannotWrite: z.boolean().optional() })
-            .nullish(),
-        },
-      },
+      { schema: { params: z.looseObject({ storageId: z.string().max(40) }) } },
       async (request, reply) => {
         const { storageId } = request.params;
-        const originalCannotWrite =
-          action === 'resume'
-            ? request.body?.originalCannotWrite === true
-            : undefined;
         if (!externalStorages.has(storageId))
           return refuse(
             reply,
             404,
             'The server configuration has no such storage that files can be moved to.'
           );
-        const details = {
-          storageId,
-          action,
-          originalCannotWrite,
-          accountId: request.account.id,
-        };
+        const details = { storageId, action, accountId: request.account.id };
         try {
-          await work(storageId, { originalCannotWrite });
+          await work(storageId);
           logger.info(details, 'An operator worked on an external storage');
           return { success: true };
         } catch (error) {

@@ -413,15 +413,7 @@ export const resumeProblem = (
   return found > 0 ? 'NOT_REPAIRED' : null;
 };
 
-/**
- * `originalCannotWrite` is what an administrator says about the server that wrote
- * until now. A storage that stays quiet does not prove it, and this server has no
- * way to find out. It never outweighs a sign that another server is at work.
- */
-export const resumeCheckedStorage = async (
-  storageId: string,
-  { originalCannotWrite }: { originalCannotWrite?: boolean } = {}
-) => {
+export const resumeCheckedStorage = async (storageId: string) => {
   const check = (await readStorageChecks()).find(
     (check) => check.storageId === storageId
   );
@@ -434,11 +426,6 @@ export const resumeCheckedStorage = async (
   const problem = resumeProblem(check, found ? 1 : 0);
   if (problem || !check?.linkId)
     throw storageError(problem ?? 'NOT_CHECKED', 'It cannot be resumed.');
-  if (!originalCannotWrite)
-    throw storageError(
-      'ORIGINAL_NOT_RULED_OUT',
-      'Nobody has said that the original server can no longer write.'
-    );
   await resumeStorage(storageId, {
     linkId: check.linkId,
     number: check.number,

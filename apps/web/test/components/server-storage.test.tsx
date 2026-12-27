@@ -209,12 +209,7 @@ it('writes again after a check only once that is confirmed', async () => {
   const dialog = await screen.findByRole('alertdialog');
   expect(dialog).toHaveTextContent('Never do this on a test server');
   expect(executeMutation).not.toHaveBeenCalled();
-  const write = within(dialog).getByRole('button', { name: 'Let it write' });
-  expect(write).toBeDisabled();
-  fireEvent.click(
-    within(dialog).getByRole('checkbox', { name: /can no longer write/ })
-  );
-  fireEvent.click(write);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Let it write' }));
   await waitFor(() =>
     expect(executeMutation).toHaveBeenCalledWith(
       expect.objectContaining({ operation: 'resume', storageId: 'archive' })
@@ -272,19 +267,13 @@ it('lets this server write only after a check and a warning', async () => {
   expect(dialog).toHaveTextContent('can then only read');
   expect(dialog).toHaveTextContent('has lost its connection to the storage');
   expect(executeMutation).not.toHaveBeenCalled();
-  const write = within(dialog).getByRole('button', { name: 'Let it write' });
-  expect(write).toBeDisabled();
-  fireEvent.click(
-    within(dialog).getByRole('checkbox', { name: /can no longer write/ })
-  );
-  fireEvent.click(write);
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Let it write' }));
   await waitFor(() =>
     expect(executeMutation).toHaveBeenCalledWith({
       type: 'server.storage.change',
       accountId: 'account',
       operation: 'resume',
       storageId: 'archive',
-      originalCannotWrite: true,
     })
   );
 });
