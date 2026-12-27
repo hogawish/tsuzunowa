@@ -432,6 +432,22 @@ it('leaves files out only of spaces that begin here, with a position of their ow
       input: { type: 'node.updates', rootId: 'begun' },
       cursor: '42',
     });
+    // No stream of a space is set up and then left alone.
+    const { rootSynchronizers } = service as unknown as {
+      rootSynchronizers: Map<string, object>;
+    };
+    const types = Object.values(rootSynchronizers.get('fresh')!).flatMap(
+      (stream) =>
+        stream instanceof Synchronizer
+          ? [(stream as unknown as { input: { type: string } }).input.type]
+          : []
+    );
+    expect(types).toContain('record.results');
+    expect(
+      send.mock.calls.flatMap(([{ input }]) =>
+        'rootId' in input && input.rootId === 'fresh' ? [input.type] : []
+      )
+    ).toEqual(expect.arrayContaining(types));
     expect(service.leavesOutFiles('fresh')).toBe(true);
     expect(service.leavesOutFiles('begun')).toBe(false);
     expect(service.leavesOutAnyFiles()).toBe(true);

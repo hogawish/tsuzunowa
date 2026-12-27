@@ -32,6 +32,7 @@ import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { transferToNotion } from '@colanode/server/lib/notion-transfer';
 import { getPageTree, readPageAccess } from '@colanode/server/lib/page-access';
 import {
+  canReadExportNode,
   canReadExportTree,
   readPageExport,
 } from '@colanode/server/lib/page-export';
@@ -50,6 +51,7 @@ import {
   mergeSharedPageBody,
   sharedPageBody,
 } from '@colanode/server/lib/page-shares';
+import { readResults } from '@colanode/server/lib/record-results';
 import { readAsPerson } from '@colanode/server/lib/static-site/access';
 import {
   createSiteTicket,
@@ -122,7 +124,7 @@ const placeFile = (id: string, block: Block) => {
   };
 };
 
-const readDatabase = async (db: SelectNode) => {
+const readDatabase = async (db: SelectNode, userId: string) => {
   const children = await database
     .selectFrom('nodes')
     .selectAll()
@@ -181,7 +183,16 @@ const readDatabase = async (db: SelectNode) => {
         selectedFiles.push(file);
     }
   }
-  return { database: mapNode(db), nodes: [...nodes, ...selectedFiles] };
+  const node = mapNode(db);
+  const items = [...nodes, ...selectedFiles];
+  if (node.type !== 'database') return { database: node, nodes: items };
+  const { fields, results } = await readResults(
+    database,
+    node,
+    nodes.filter((child) => child.type === 'record'),
+    (id) => canReadExportNode(db.workspace_id, userId, id)
+  );
+  return { database: { ...node, fields }, nodes: items, rollups: results };
 };
 
 export const pageSharesRoutes: FastifyPluginCallbackZod = (
@@ -802,7 +813,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         .executeTakeFirst();
       if (!db || db.attributes.type !== 'database') return unavailable();
 
-      return readDatabase(db);
+      return readDatabase(db, user.id);
     }
   );
 
@@ -865,7 +876,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
 
       const initialViewId = block.attrs?.sourceViewId;
       return {
-        ...(await readDatabase(db)),
+        ...(await readDatabase(db, user.id)),
         ...(typeof initialViewId === 'string' && { initialViewId }),
       };
     }
