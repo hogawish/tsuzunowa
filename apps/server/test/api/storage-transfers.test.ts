@@ -485,6 +485,10 @@ it('drops the copy of a file that is deleted while it is being moved', async () 
   await letTimePass();
   await work();
   expect((await file.transfer()).status).toBe('cancelled');
+  // Another server may still name it, if this one runs on a copy.
+  await runDeletions();
+  expect(await listOutside()).toHaveLength(1);
+  await letTimePass();
   await runDeletions();
   expect(await listOutside()).toEqual([]);
 });
@@ -769,6 +773,8 @@ it('leaves the storages alone for a while after a start', async () => {
   const query = vi.spyOn(database, 'selectFrom');
   vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
   const stop = startStorageTransfers();
+  // It only looks whether it should tell the others that it is there.
+  query.mockClear();
   try {
     vi.advanceTimersByTime(3 * 60_000 - 1);
     expect(query).not.toHaveBeenCalled();

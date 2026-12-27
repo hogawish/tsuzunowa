@@ -16,10 +16,7 @@ import {
   startStorageCheck,
   startStorageRepair,
 } from '@colanode/server/lib/storage/external/check';
-import {
-  confirmStorageWriter,
-  linkExternalStorage,
-} from '@colanode/server/lib/storage/external/link';
+import { linkExternalStorage } from '@colanode/server/lib/storage/external/link';
 import {
   previewStorageRules,
   readStorageOverview,
@@ -38,11 +35,8 @@ const linkProblems: Record<string, string> = {
     'Set storage.transfer.identityDirectory in the server configuration first.',
   IDENTITY_NOT_KEPT:
     'The identity directory of this server does not keep files as they are. Use another disk for it.',
-  NOT_LINKED: 'This storage is not registered yet.',
   STORAGE_NOT_CONNECTED:
     'The mark of this server is not there. If it is a file server, it may not be mounted.',
-  NUMBER_IS_BEHIND:
-    'Another server has changed this storage since the database of this one was copied. This server does not know everything that is in it, so it can only read. Check the storage to see what is in it.',
   NUMBER_IS_TAKEN:
     'Another server is changing this storage right now. Stop that server first.',
   NOT_CHECKED: 'Check the storage first.',
@@ -139,12 +133,11 @@ export const serverStorageRoutes: FastifyPluginCallbackZod = (
     }
   );
 
-  // `confirm` and `resume` say that this server is the one that changes the
-  // storage, which takes that right from the server that had it. The second one
-  // is for a database that is older than the storage.
+  // `resume` says that this server is the one that changes the storage, which
+  // takes that right from the server that had it. There is no way around the check
+  // for that.
   for (const [action, work] of [
     ['register', linkExternalStorage],
-    ['confirm', confirmStorageWriter],
     ['check', inBackground(startStorageCheck)],
     ['repair', inBackground(startStorageRepair)],
     ['resume', resumeCheckedStorage],

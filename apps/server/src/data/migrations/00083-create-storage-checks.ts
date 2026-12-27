@@ -16,6 +16,7 @@ export const createStorageChecks: Migration = {
       last_error text,
       link_id text,
       number bigint,
+      started text,
       -- Whether the storage was changed by another server in the meantime.
       other_server boolean NOT NULL DEFAULT false,
       -- Whether nothing in the storage is from a workspace of this server.

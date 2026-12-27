@@ -11,7 +11,7 @@ export type ServerStorageMutationInput = {
       expectedVersion: number;
     }
   | {
-      operation: 'register' | 'confirm' | 'check' | 'repair' | 'resume';
+      operation: 'register' | 'check' | 'repair' | 'resume';
       storageId: string;
     }
 );

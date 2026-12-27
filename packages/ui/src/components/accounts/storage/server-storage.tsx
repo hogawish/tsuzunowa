@@ -146,7 +146,7 @@ const StorageCard = ({
   storage: Storage;
   busy: boolean;
   hasIdentityDirectory: boolean;
-  onSetUp: (type: 'register' | 'confirm' | StorageWork) => void;
+  onSetUp: (type: 'register' | StorageWork) => void;
 }) => {
   const { id, type, movable, registered, stopReason, connection } = storage;
   const unconfirmed = movable && registered && !storage.confirmed;
@@ -209,7 +209,8 @@ const StorageCard = ({
           <p>
             If this is the server that people use, it was probably moved to
             another machine, or its identity directory was lost.
-            {hasIdentityDirectory && ' Then confirm it here.'}
+            {hasIdentityDirectory &&
+              ' Then check the storage. If no other server is changing it, this one can write to it.'}
           </p>
         </Warning>
       )}
@@ -294,34 +295,21 @@ const StorageCard = ({
           Register
         </Button>
       )}
-      {unconfirmed &&
-        !stopReason &&
-        hasIdentityDirectory &&
-        !storage.canResume && (
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={busy || connection !== 'ok'}
-            onClick={() => onSetUp('confirm')}
-            aria-label={`Let this server write to ${id}`}
-          >
-            Let this server write
-          </Button>
-        )}
     </li>
   );
 };
 
 type Confirm =
   | { type: 'on' | 'off' }
-  | { type: 'register' | 'confirm' | 'resume'; storage: Storage };
+  | { type: 'register' | 'resume'; storage: Storage };
 type Work = Confirm | { type: 'check' | 'repair'; storage: Storage };
 
 const keyWarning = (
   <p className="font-medium text-foreground">
-    Never give a test server the key or the address of this storage. A test
-    server that runs on a copy of this database could take the storage over, and
-    delete files that people here still use.
+    Never give a test server a key that may write to this storage. Give it one
+    that may only read, or leave the storage out of its configuration. Otherwise
+    a test server that runs on a copy of this database could take the storage
+    over, and delete files that people here still use.
   </p>
 );
 
@@ -350,7 +338,6 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
             { operation: confirm.type, storageId: confirm.storage.id },
             {
               register: `${confirm.storage.id} is registered.`,
-              confirm: `This server now writes to ${confirm.storage.id}.`,
               resume: `This server now writes to ${confirm.storage.id}.`,
               check: undefined,
               repair: undefined,
@@ -495,7 +482,7 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
             <AlertDialogTitle>
               {confirm?.type === 'register'
                 ? `Register ${confirm.storage.id}?`
-                : confirm?.type === 'confirm' || confirm?.type === 'resume'
+                : confirm?.type === 'resume'
                   ? `Let this server write to ${confirm.storage.id}?`
                   : `Turn ${confirm?.type} external storage?`}
             </AlertDialogTitle>
@@ -516,8 +503,7 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
                     {keyWarning}
                   </>
                 )}
-                {(confirm?.type === 'confirm' ||
-                  confirm?.type === 'resume') && (
+                {confirm?.type === 'resume' && (
                   <>
                     <p className="font-medium text-foreground">
                       Never do this on a test server or another copy. It would
@@ -529,13 +515,16 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
                       running. Do this only if this is the server that people
                       use.
                     </p>
-                    {confirm.type === 'resume' && (
-                      <p>
-                        This server then goes on moving files, and deletes files
-                        that people deleted once their time has come. Files that
-                        it does not know stay in the storage.
-                      </p>
-                    )}
+                    <p>
+                      The check found no other server at work. It cannot notice
+                      one that is running but has lost its connection to the
+                      storage.
+                    </p>
+                    <p>
+                      This server then goes on moving files, and deletes files
+                      that people deleted once their time has come. Files that
+                      it does not know stay in the storage.
+                    </p>
                   </>
                 )}
                 {confirm?.type === 'on' && (
@@ -568,7 +557,7 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
             >
               {confirm?.type === 'register'
                 ? 'Register'
-                : confirm?.type === 'confirm' || confirm?.type === 'resume'
+                : confirm?.type === 'resume'
                   ? 'Let it write'
                   : `Turn ${confirm?.type}`}
             </Button>

@@ -13,7 +13,13 @@ import {
 
 import { externalStorages } from '.';
 import { type ExternalStorage, type StoredObject, storageError } from './core';
-import { isWriter, latestNumber, readLinkId, resumeStorage } from './link';
+import {
+  isSameLife,
+  isWriter,
+  readLinkId,
+  readSignsOfLife,
+  resumeStorage,
+} from './link';
 
 const logger = createLogger('server:storage:check');
 
@@ -52,7 +58,8 @@ const start = async (
           ON CONFLICT (storage_id) DO UPDATE SET task = 'check',
             run_id = excluded.run_id, alive_at = now(), started_at = now(),
             objects = 0, finished_at = NULL, last_error = NULL,
-            link_id = NULL, number = NULL, other_server = false,
+            link_id = NULL, number = NULL, started = NULL,
+            other_server = false,
             foreign_files = false, report = NULL
           WHERE ${idle}
           RETURNING storage_id`.execute(database)
@@ -222,13 +229,13 @@ const check = async (run: Run) => {
   const began = Date.now();
   const linkId = await readLinkId(storageId);
   const writes = await isWriter(storageId);
-  const number = await latestNumber(external, linkId);
+  const signs = await readSignsOfLife(storageId, linkId);
   const { report, foreign } = await compare(run, external);
   let other = false;
   if (!writes) {
     const left = checkTimes.watchMs - (Date.now() - began);
     await new Promise((resolve) => setTimeout(resolve, Math.max(0, left)));
-    other = (await latestNumber(external, linkId)) !== number;
+    other = !isSameLife(await readSignsOfLife(storageId, linkId), signs);
   }
   // If a file server was unmounted meanwhile, everything looked lost.
   if ((await readLinkId(storageId)) !== linkId)
@@ -236,7 +243,7 @@ const check = async (run: Run) => {
   await change(
     run,
     sql`task = NULL, finished_at = now(), link_id = ${linkId},
-      number = ${number === null ? null : String(number)},
+      number = ${signs.number}, started = ${signs.started},
       other_server = ${other}, foreign_files = ${foreign},
       report = ${JSON.stringify(report)}::jsonb`
   );
@@ -376,6 +383,7 @@ export type StorageCheck = {
   report: StorageCheckReport | null;
   linkId: string | null;
   number: string | null;
+  started: string | null;
 };
 
 export const readStorageChecks = async (): Promise<StorageCheck[]> => {
@@ -387,7 +395,7 @@ export const readStorageChecks = async (): Promise<StorageCheck[]> => {
       started_at AS "startedAt", finished_at AS "finishedAt",
       last_error AS error, other_server AS "otherServer",
       foreign_files AS foreign, report, link_id AS "linkId",
-      number::text AS number
+      number::text AS number, started
     FROM storage_checks
   `.execute(database);
   return rows;
@@ -421,5 +429,6 @@ export const resumeCheckedStorage = async (storageId: string) => {
   await resumeStorage(storageId, {
     linkId: check.linkId,
     number: check.number,
+    started: check.started,
   });
 };

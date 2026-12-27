@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -104,7 +105,7 @@ it('warns about keys for test servers before it is turned on', async () => {
   fireEvent.click(await button('Turn on external storage'));
   const dialog = await screen.findByRole('alertdialog');
   expect(dialog).toHaveTextContent(
-    'Never give a test server the key or the address of this storage'
+    'Never give a test server a key that may write to this storage'
   );
   expect(executeMutation).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Turn on' }));
@@ -129,7 +130,9 @@ it('registers a storage only after a confirmation', async () => {
   expect(await button('Add rule')).toBeDisabled();
   fireEvent.click(await button('Register archive'));
   const dialog = await screen.findByRole('alertdialog');
-  expect(dialog).toHaveTextContent('Never give a test server the key');
+  expect(dialog).toHaveTextContent(
+    'Never give a test server a key that may write'
+  );
   fireEvent.click(within(dialog).getByRole('button', { name: 'Register' }));
   await waitFor(() =>
     expect(executeMutation).toHaveBeenCalledWith({
@@ -237,22 +240,39 @@ it('tells about another server, and a storage that is taken', async () => {
   expect(await button('Check archive')).toBeEnabled();
 });
 
-it('lets this server write only after a warning', async () => {
-  show({ storages: [{ ...archive, confirmed: false }] });
+it('lets this server write only after a check and a warning', async () => {
+  const unconfirmed = { ...archive, confirmed: false };
+  show({ storages: [unconfirmed] });
   expect(await screen.findByRole('alert')).toHaveTextContent(
-    /only reads from this storage.*right for a test server/
+    /only reads from this storage.*right for a test server.*Then check the storage/
   );
+  expect(await button('Check archive')).toBeEnabled();
+  expect(
+    screen.queryByRole('button', { name: /Let this server write/ })
+  ).toBeNull();
+  cleanup();
+
+  show({
+    storages: [
+      {
+        ...unconfirmed,
+        canResume: true,
+        check: { ...check, found: 0, lost: [] },
+      },
+    ],
+  });
   fireEvent.click(await button('Let this server write to archive'));
   const dialog = await screen.findByRole('alertdialog');
   expect(dialog).toHaveTextContent('Never do this on a test server');
   expect(dialog).toHaveTextContent('can then only read');
+  expect(dialog).toHaveTextContent('has lost its connection to the storage');
   expect(executeMutation).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Let it write' }));
   await waitFor(() =>
     expect(executeMutation).toHaveBeenCalledWith({
       type: 'server.storage.change',
       accountId: 'account',
-      operation: 'confirm',
+      operation: 'resume',
       storageId: 'archive',
     })
   );

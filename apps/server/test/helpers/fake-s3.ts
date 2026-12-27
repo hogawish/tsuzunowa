@@ -1,7 +1,10 @@
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-/** An S3 that lives in memory. It lists two objects at a time. */
+/**
+ * An S3 that lives in memory. It lists two objects at a time. The key `reader`
+ * may only read.
+ */
 export const startFakeS3 = async () => {
   const objects = new Map<string, Buffer>();
   const faults = {
@@ -36,6 +39,11 @@ export const startFakeS3 = async () => {
             : `<?xml version="1.0"?><Error><Code>${code}</Code></Error>`
         );
     if (faults.status) return fail(faults.status, 'Fault');
+    if (
+      ['PUT', 'POST', 'DELETE'].includes(request.method!) &&
+      request.headers.authorization?.includes('Credential=reader/')
+    )
+      return fail(403, 'AccessDenied');
     const found = objects.get(key);
     if (request.method === 'PUT') {
       if (

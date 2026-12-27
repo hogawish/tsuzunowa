@@ -98,10 +98,12 @@ After a restore, the database is older than the storage. The server notices, and
 only reads from the storage: attachments open, new ones stay on the server, and
 nothing is deleted outside. To go on:
 
-1. Make sure that no other server uses the storage any more.
+1. Stop the other server that uses the storage, if it still runs, and do not
+   start it again.
 2. Open **External storage** in Server administration and choose **Check
    storage**. It compares the storage with the database, and also watches for
-   some minutes whether another server is still writing there.
+   some minutes whether another server is still writing there. If one is, this
+   server cannot take the storage over.
 3. If it offers **Reconnect files**, choose that. These were moved after the
    backup and are no longer on this server.
 4. Files that are missing have to come from a backup of the storage. Put them
@@ -109,9 +111,25 @@ nothing is deleted outside. To go on:
 5. Choose **Let this server write**. Files in the storage that the database does
    not know, such as those added after the backup, stay there.
 
-On a test server that runs on a restored backup, stop before the first step. It
-can open the attachments, and must not be allowed to write. If it need not open
+The same steps let a server write that was moved to another machine, or whose
+identity directory was lost.
+
+### Test servers
+
+Never give a test server a key that may write to the storage. Give it one that
+may only read, such as an S3 key without permission to put or delete objects, or
+a file server that is mounted read-only. It can then open the attachments, and
+the storage itself refuses everything else. If the test server need not open
 them, leave the storage out of its configuration.
+
+This is what protects the files. The server also checks by itself, but that is
+only there in case the key was forgotten. It cannot notice a server that is
+running and has lost its connection to the storage for all of the check. If a
+test server got the storage by mistake, the one that people use can only read.
+New uploads stay on it. Stop the test server, then follow the steps above on the
+server that people use. Files outside that were deleted on the test server are
+still there for `storage.transfer.keepDeletedDays`, counted from the mistake at
+the earliest.
 
 ## Verify a fixed generation
 

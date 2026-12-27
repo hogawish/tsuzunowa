@@ -59,7 +59,8 @@ export const copyServer = async (from: string, to: string) => {
 /** Starts a server. The same names give the same server again. */
 export const startServer = async (
   database: string,
-  identity: string | undefined = database
+  identity: string | undefined = database,
+  accessKey = 'test'
 ) => {
   const config = JSON.parse(await fs.readFile(place.config, 'utf8'));
   const at = (name: string) => path.join(place.directory, name);
@@ -73,7 +74,7 @@ export const startServer = async (
           type: 's3',
           endpoint: s3.endpoint,
           region: 'auto',
-          accessKey: 'test',
+          accessKey,
           secretKey: 'test',
           bucket: 'attachments',
           forcePathStyle: true,
@@ -127,6 +128,12 @@ export const startServer = async (
     ...server,
     writes,
     upload,
+    /** Checks the storage without the minutes of watching. */
+    check: async (storageId: string, watchMs = 0) => {
+      server.checkTimes.watchMs = watchMs;
+      expect(await server.startStorageCheck(storageId)).toBe(true);
+      await server.checksDone();
+    },
     link: () =>
       db.selectFrom('storage_links').selectAll().executeTakeFirstOrThrow(),
     read: async (fileId: string) => {

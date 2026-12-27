@@ -585,6 +585,7 @@ export interface DatabaseSchema {
     last_error: string | null;
     link_id: string | null;
     number: string | null;
+    started: string | null;
     other_server: Generated<boolean>;
     foreign_files: Generated<boolean>;
     report: unknown;

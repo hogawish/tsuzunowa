@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
+import { sql } from 'kysely';
 import { expect, it } from 'vitest';
 
 import {
@@ -17,11 +18,8 @@ import {
 
 useServers();
 
-/** Checks the storage without the minutes of watching. */
 const check = async (server: Server, storageId: string, watchMs = 0) => {
-  server.checkTimes.watchMs = watchMs;
-  expect(await server.startStorageCheck(storageId)).toBe(true);
-  await server.checksDone();
+  await server.check(storageId, watchMs);
   return read(server);
 };
 const read = async (server: Server) => {
@@ -139,9 +137,7 @@ it('works on a new machine, and shuts the old one out', async () => {
 
   // No proof, and a database that is behind.
   const next = await startServer(`${name}_new`);
-  await expect(next.confirmStorageWriter('files')).rejects.toMatchObject({
-    code: 'NUMBER_IS_BEHIND',
-  });
+  expect(await next.claimStorage('files')).toBeNull();
   await check(next, 'files');
   await next.resumeCheckedStorage('files');
   expect(await next.claimStorage('files')).toBeTruthy();
@@ -154,32 +150,139 @@ it('works on a new machine, and shuts the old one out', async () => {
   await next.shutDown();
 });
 
-it('does not take a storage from a server that is running', async () => {
+for (const storageId of ['files', 'bucket'])
+  for (const age of ['just been made', 'fallen behind'])
+    it(`does not take ${storageId} from a server that is running with a copy that has ${age}`, async () => {
+      const name = nextName();
+      const { server, kept, waiting } = await prepare(name, storageId);
+      await server.shutDown();
+      await copyServer(name, `${name}_copy`);
+      const original = await startServer(name);
+      if (age === 'fallen behind') await original.claimStorage(storageId);
+      const copy = await startServer(`${name}_copy`);
+      const refused = async (code: string) => {
+        await expect(
+          copy.resumeCheckedStorage(storageId)
+        ).rejects.toMatchObject({ code });
+        expect(await copy.claimStorage(storageId)).toBeNull();
+      };
+      await refused('NOT_CHECKED');
+
+      const checking = check(copy, storageId, 1500);
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      await original.claimStorage(storageId);
+      expect(await checking).toMatchObject({ otherServer: true });
+      await refused('NUMBER_IS_TAKEN');
+
+      // It could not reach the storage during the check, but can again.
+      expect(await check(copy, storageId)).toMatchObject({
+        otherServer: false,
+      });
+      await original.claimStorage(storageId);
+      await refused('CHANGED_SINCE_CHECK');
+
+      // It was started after the check, and has raised no number yet.
+      expect(await check(copy, storageId)).toMatchObject({
+        otherServer: false,
+      });
+      original.writes.length = 0;
+      const stop = original.startStorageTransfers();
+      await expect
+        .poll(() => original.writes)
+        .toEqual([expect.stringMatching(/ put .*started/)]);
+      await expect
+        .poll(() => everythingOutside().then(Object.keys))
+        .toContainEqual(expect.stringMatching(/started\.json$/));
+      await refused('CHANGED_SINCE_CHECK');
+      await stop();
+
+      // The copy has changed nothing, whatever it still had to do.
+      await copy.letTimePass();
+      await copy.runForMinutes(1);
+      expect(copy.writes).toEqual([]);
+      await original.runForMinutes(1);
+      expect((await original.link()).stop_reason).toBeNull();
+      expect((await original.upload(waiting)).storage_id).toBe(storageId);
+      expect(await original.read(kept)).toBe('kept');
+      await original.shutDown();
+      await copy.shutDown();
+    });
+
+for (const storageId of ['files', 'bucket'])
+  it(`leaves time to notice when a copy got ${storageId} by mistake`, async () => {
+    const name = nextName();
+    const { server, kept, waiting } = await prepare(name, storageId);
+    await server.shutDown();
+    await copyServer(name, `${name}_copy`);
+    const original = await startServer(name);
+    await original.runStorageTransfers(never);
+    expect((await original.upload(waiting)).storage_id).toBe(storageId);
+
+    // Deleted on the copy long ago, while it could only read. The original
+    // cannot reach the storage all the while.
+    const copy = await startServer(`${name}_copy`);
+    await copy.cleanUpload(await copy.upload(kept));
+    await copy.cleanUpload(await copy.upload(waiting));
+    await copy.letTimePass();
+    await copy.check(storageId);
+    await copy.resumeCheckedStorage(storageId);
+    // The move of this one was still open when the database was copied.
+    await copy.database
+      .updateTable('storage_transfers')
+      .set({ next_at: new Date(), lease_until: null })
+      .execute();
+    await copy.runForMinutes(2);
+    const { rows } = await sql<{ reason: string; days: number }>`
+      SELECT reason, round(extract(epoch FROM delete_after - now()) / 86400)::int
+        AS days FROM storage_deletions
+      WHERE storage_id = ${storageId} AND deleted_at IS NULL ORDER BY reason
+    `.execute(copy.database);
+    expect(rows).toEqual([
+      { reason: 'file_deleted', days: 30 },
+      { reason: 'file_deleted', days: 30 },
+      { reason: 'move_cancelled', days: 30 },
+    ]);
+    await copy.shutDown();
+
+    // The original can only read then, but has lost nothing, and gets it back.
+    expect(await original.claimStorage(storageId)).toBeNull();
+    const early = await original.addFile('early');
+    expect(await original.read(kept)).toBe('kept');
+    expect(await original.read(waiting)).toBe('waiting');
+    await original.check(storageId);
+    await original.resumeCheckedStorage(storageId);
+    await original.letTimePass();
+    await original.runForMinutes(1);
+    expect((await original.upload(early)).storage_id).toBe(storageId);
+    expect(await original.read(kept)).toBe('kept');
+    expect(await original.read(waiting)).toBe('waiting');
+    await original.shutDown();
+  });
+
+it('opens files with a key that may only read, and never gets to write', async () => {
   const name = nextName();
-  const { server } = await prepare(name, 'files');
+  const { server, kept } = await prepare(name, 'bucket');
   await server.shutDown();
-  await copyServer(name, `${name}_copy`);
+  await copyServer(name, `${name}_test`);
+  const before = await everythingOutside();
+  const test = await startServer(`${name}_test`, undefined, 'reader');
+  await test.letTimePass();
+  await test.runForMinutes(1);
+  expect(await test.read(kept)).toBe('kept');
+  expect(await check(test, 'bucket')).toMatchObject({
+    error: null,
+    lost: [],
+  });
+  await expect(test.resumeCheckedStorage('bucket')).rejects.toMatchObject({
+    name: 'AccessDenied',
+  });
+  expect(await test.claimStorage('bucket')).toBeNull();
+  expect(await everythingOutside()).toEqual(before);
+  await test.shutDown();
+
   const original = await startServer(name);
-  const copy = await startServer(`${name}_copy`);
-
-  const checking = check(copy, 'files', 1500);
-  await new Promise((resolve) => setTimeout(resolve, 1000));
-  await original.claimStorage('files');
-  expect(await checking).toMatchObject({ otherServer: true });
-  await expect(copy.resumeCheckedStorage('files')).rejects.toMatchObject({
-    code: 'NUMBER_IS_TAKEN',
-  });
-
-  // It was started again only after the check.
-  expect(await check(copy, 'files')).toMatchObject({ otherServer: false });
-  await original.claimStorage('files');
-  await expect(copy.resumeCheckedStorage('files')).rejects.toMatchObject({
-    code: 'CHANGED_SINCE_CHECK',
-  });
-  expect(copy.writes).toEqual([]);
-  expect(await original.claimStorage('files')).toBeTruthy();
+  expect(await original.claimStorage('bucket')).toBeTruthy();
   await original.shutDown();
-  await copy.shutDown();
 });
 
 it('knows a storage again that was registered after the backup', async () => {
