@@ -1123,7 +1123,50 @@ test(
     assert.equal(plan.pages, 2);
     assert.equal(plan.attachments, 2);
     await cli(['apply', config]);
-    assert.equal((await cli(['verify', config])).attachments, 2);
+    const verified = await cli(['verify', config]);
+    assert.equal(verified.attachments, 2);
+    assert.equal(verified.attachmentsReadBack, 0);
+    assert.match(verified.stderr, /pages 0\/\d+ /);
+    await withCheckpoint(join(root, 'crc-conflict'), async (db) => {
+      assert.deepEqual(
+        (meta(db, 'verification') as { attachments: number }).attachments,
+        2
+      );
+      putMeta(db, 'verify-started', {
+        at: '2026-01-02T03:04:05.000Z',
+        edited: false,
+        added: false,
+      });
+    });
+    const full = await cli(['verify', config, '--check-attachments']);
+    assert.equal(full.attachmentsReadBack, 2);
+    assert.equal(full.checkedSince, '2026-01-02T03:04:05.000Z');
+    assert.match(
+      full.stderr,
+      /Continuing the unfinished verification from 2026-01-02/
+    );
+    const saved = JSON.parse(
+      await readFile(
+        join(root, 'crc-conflict', 'migration-report.verify.json'),
+        'utf8'
+      )
+    );
+    assert.deepEqual(saved.attachmentVerification, {
+      present: 2,
+      contentsReadBack: 2,
+    });
+    assert.equal(saved.checkedSince, full.checkedSince);
+    const again = await cli([
+      'verify',
+      config,
+      '--from-start',
+      '--destination-in-use',
+    ]);
+    assert.equal(again.attachmentsReadBack, 0);
+    await assert.rejects(
+      cli(['verify', config, '--allow-edited-bodies', '--destination-in-use']),
+      /Usage:/
+    );
     const before = await readFile(log, 'utf8');
     assert.equal((await cli(['apply', config])).operations, 0);
     assert.equal(await readFile(log, 'utf8'), before);

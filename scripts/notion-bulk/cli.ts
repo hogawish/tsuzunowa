@@ -142,7 +142,7 @@ const configSchema = z
       })
       .optional(),
     batchSize: z.number().int().min(1).max(100).default(25),
-    // How often apply says where it is. 0 turns the reports off.
+    // How often apply and verify say where they are. 0 turns the reports off.
     progressSeconds: z.number().int().min(0).max(3600).default(30),
     // How many attachments are in the air at once. One is the old behaviour.
     uploadConcurrency: z.number().int().min(1).max(16).default(4),
@@ -150,6 +150,8 @@ const configSchema = z
     // One is the old behaviour. The server answers each batch from a Postgres
     // pool of ten connections, so past about eight this waits on that pool.
     mutationConcurrency: z.number().int().min(1).max(8).default(4),
+    // How many pages, rows and databases verify reads at once.
+    verifyConcurrency: z.number().int().min(1).max(16).default(4),
     maxEntries: z.number().int().positive().default(100_000),
     maxExpandedBytes: z
       .number()
@@ -231,6 +233,10 @@ async function main() {
   // import made has gone, and reports what has moved on or been added.
   const inUseFlag = '--destination-in-use';
   const editedBodiesFlag = '--allow-edited-bodies';
+  // Apply reads each attachment back as it sends it. Doing so once more takes
+  // as long as downloading all of them, so it is asked for.
+  const checkAttachmentsFlag = '--check-attachments';
+  const fromStartFlag = '--from-start';
   // Reading the archive is the long part of a plan, and a plan is what
   // says which pages and rows Notion still has to answer for. Asking
   // while the archive is still open spares a second reading of it.
@@ -286,8 +292,16 @@ async function main() {
       ) &&
       !(
         action === 'verify' &&
-        flags.length === 1 &&
-        [inUseFlag, editedBodiesFlag].includes(flags[0]!)
+        new Set(flags).size === flags.length &&
+        !(flags.includes(inUseFlag) && flags.includes(editedBodiesFlag)) &&
+        flags.every((flag) =>
+          [
+            inUseFlag,
+            editedBodiesFlag,
+            checkAttachmentsFlag,
+            fromStartFlag,
+          ].includes(flag)
+        )
       ) &&
       !(
         action === 'plan' &&
@@ -309,7 +323,7 @@ async function main() {
       ))
   ) {
     throw new Error(
-      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--reuse-zip-checks[=parts|all]] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--allow-edited-bodies|--destination-in-use] [--dry-run] [--approve=SHA256]'
+      'Usage: npm run notion:bulk -w scripts -- plan|apply|status|verify|sync|harvest|enrich|repair-preview|repair-prepare|repair-apply /absolute/path/to/run.json [--harvest] [--reuse-zip-checks[=parts|all]] [--max-operations=N] [--defer-upload-verification] [--overlap-zip-hash|--confirm-zip-recovery] [--allow-edited-bodies|--destination-in-use] [--check-attachments] [--from-start] [--dry-run] [--approve=SHA256]'
     );
   }
 
@@ -831,6 +845,13 @@ async function main() {
           bodyVerification: destinationVerification.bodyVerification,
           hierarchyVerification: destinationVerification.hierarchyVerification,
           titleVerification: destinationVerification.titleVerification,
+          attachmentVerification: {
+            present: verification.attachments,
+            contentsReadBack: verification.attachmentsReadBack,
+          },
+          ...(verification.checkedSince && {
+            checkedSince: verification.checkedSince,
+          }),
         }),
         runner: 'bulk',
         source: {
@@ -1174,29 +1195,6 @@ async function main() {
       'Some documents cannot be migrated without loss. Review largeDocuments and nestingFailures in the plan before applying.'
     );
 
-    if (action === 'verify') {
-      const verified = await withClient(target, false, (client) =>
-        verifyPlan(
-          db,
-          client,
-          target,
-          summary!.rootId,
-          flags.includes(editedBodiesFlag) || flags.includes(inUseFlag),
-          flags.includes(inUseFlag),
-          skipAttachmentsOver
-        )
-      );
-      putMeta(db, 'verification', verified);
-      await report(summary!, 'verify', saved!.sha256, verified);
-      return write({
-        phase:
-          splitReport().sourceComplete === false ? 'incomplete' : 'verified',
-        rootId: summary!.rootId,
-        ...verified,
-        ...splitReport(),
-      });
-    }
-
     const started = Date.now();
     const announce = (state: ApplyProgress) => {
       const left =
@@ -1228,6 +1226,36 @@ async function main() {
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
     try {
+      if (action === 'verify') {
+        const verified = await withClient(target, false, (client) =>
+          verifyPlan(
+            db,
+            client,
+            target,
+            summary!.rootId,
+            flags.includes(editedBodiesFlag) || flags.includes(inUseFlag),
+            flags.includes(inUseFlag),
+            skipAttachmentsOver,
+            {
+              concurrency: config.verifyConcurrency,
+              downloads: config.uploadConcurrency,
+              checkAttachments: flags.includes(checkAttachmentsFlag),
+              resume: !flags.includes(fromStartFlag),
+              stop: () => interrupted,
+              onProgress: config.progressSeconds ? announce : undefined,
+              progressIntervalMs: config.progressSeconds * 1000,
+            }
+          )
+        );
+        await report(summary!, 'verify', saved!.sha256, verified);
+        return write({
+          phase:
+            splitReport().sourceComplete === false ? 'incomplete' : 'verified',
+          rootId: summary!.rootId,
+          ...verified,
+          ...splitReport(),
+        });
+      }
       let rateLimit = { waits: 0, waitMs: 0 };
       const removed: { id: string; path: string }[] = [];
       const operations = await withClient(target, true, async (client) => {

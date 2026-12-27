@@ -485,9 +485,10 @@ node --env-file=/absolute/private/location/migration.env --import tsx scripts/no
   server made the run wait from the time the migration itself took.
 - **Status** reports completed nodes, documents, and uploads between runs.
   **Verify** signs in again and checks the server's saved hierarchy, document
-  blocks and links, database fields and records, attachment references, and
-  original attachment SHA-256 hashes. Its page count includes the import root
-  and the parent review page if one was created.
+  blocks and links, database fields and records, and that the server holds
+  every attachment that was sent. Its page count includes the import root
+  and the parent review page if one was created. See
+  [Verify a large import](#verify-a-large-import).
 
 By default, up to four attachments are transferred concurrently. Set
 `"uploadConcurrency": 1` in the run configuration for serial uploads, or
@@ -703,7 +704,8 @@ The CLI still checks the uploaded byte count and records the source SHA-256.
 `uploaded` counts transferred attachments, `attachmentsVerified` counts
 attachments whose downloaded SHA-256 matched, and
 `attachmentsPendingVerification` counts transferred attachments awaiting
-that check. Run `verify` after applying to check every attachment's contents.
+that check. Run `verify` after applying to check the contents of those
+attachments.
 
 To resume, use the same ZIP, configuration, and run directory, with the flag
 again to defer checks on the remaining uploads. The flag can be combined with
@@ -711,9 +713,41 @@ again to defer checks on the remaining uploads. The flag can be combined with
 existing upload before attempting another creation. Existing checkpoints
 upgrade in place.
 
-The CLI pauses when the API returns a rate-limit response. Full verification
-reads every imported document and original attachment, so plan time for a
-large migration and its readback.
+The CLI pauses when the API returns a rate-limit response.
+
+### Verify a large import
+
+`verify` reads every imported page, row and database, four at a time. Set
+`"verifyConcurrency"` (1 to 16) in the run configuration to suit the
+destination's capacity. It reports progress and the time left at the same
+interval as **apply**.
+
+When the server's request limit is reached, all requests wait together until
+it is lifted. The run then continues by itself.
+
+Attachment contents are not downloaded again by default. **Apply** already
+compared each one with its SHA-256, and a page only names an attachment whose
+contents the server holds, so a missing one still stops the run. Attachments
+sent with `--defer-upload-verification` have not been compared yet, so
+`verify` reads those. To read all of them again, for example after moving the
+server's storage, ask for it:
+
+```sh
+node --env-file=/absolute/private/location/migration.env --import tsx scripts/notion-bulk/cli.ts verify /absolute/private/location/run.json --check-attachments
+```
+
+`attachments` counts the attachments that are there, and
+`attachmentsReadBack` those whose contents this verification compared. The
+report has the same numbers in `attachmentVerification`. As many are read at
+once as `"uploadConcurrency"` allows.
+
+A verification that stops before the end, on a difference, a lost connection or
+Ctrl+C, keeps what it checked. Run it again to check only the rest. The result
+then has `checkedSince`, the time the first part began: changes made since then
+to pages already checked are not seen. Use `--from-start` to read everything
+again. It also starts over after one that finished, after another attachment
+was sent, and when a strict run follows one that allowed changes. A strict run
+that stopped at an edited page can be continued with `--destination-in-use`.
 
 ## Sync one verified database from Notion
 

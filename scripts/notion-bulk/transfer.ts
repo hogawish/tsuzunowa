@@ -28,6 +28,9 @@ import {
   attributes,
   bodyMutations,
   commit,
+  forgetVerifyChecks,
+  meta,
+  putMeta,
   requireVerifiedZipChecks,
   requireConsistentSources,
   type BodyMutation,
@@ -116,6 +119,8 @@ export async function discoverPathPrefix(origin: string) {
   );
 }
 
+const RESUME_SPREAD_MS = 500;
+
 class Client {
   private token = process.env.TSUZUNOWA_MIGRATION_TOKEN;
   private authenticated = false;
@@ -132,6 +137,38 @@ class Client {
     this.base = '/client/v1/workspaces/' + target.workspaceId;
   }
 
+  // The server counts every request of this account together, so once one is
+  // refused the others would be too. They all hold until the limit is lifted,
+  // and then start a little apart instead of arriving at the same instant.
+  private pausedUntil = 0;
+
+  private async pauseOver() {
+    for (;;) {
+      const left = this.pausedUntil - Date.now();
+      if (left <= 0) return;
+      await wait(left + Math.random() * RESUME_SPREAD_MS);
+    }
+  }
+
+  private pause(waitMs: number) {
+    const now = Date.now();
+    const until = now + waitMs;
+    const running = this.pausedUntil > now;
+    // What was already on its way is refused as well: that is the same pause.
+    this.rateLimitWaitMs += Math.max(
+      0,
+      until - (running ? this.pausedUntil : now)
+    );
+    this.pausedUntil = Math.max(this.pausedUntil, until);
+    if (running) return;
+    this.rateLimitWaits++;
+    console.error(
+      'Tsuzunowa rate limit. Continuing in ' +
+        Math.ceil(waitMs / 1000) +
+        ' seconds.'
+    );
+  }
+
   private async request(
     path: string,
     options: RequestInit = {},
@@ -143,6 +180,7 @@ class Client {
     const headers = new Headers(options.headers);
     if (this.token) headers.set('authorization', 'Bearer ' + this.token);
     for (let attempt = 0, full = false; ; attempt += full ? 0 : 1) {
+      await this.pauseOver();
       const response = await fetch(url, {
         ...options,
         headers,
@@ -168,9 +206,13 @@ class Client {
       await response.body?.cancel();
       const waitMs =
         Number.isFinite(delay) && delay >= 0 ? Math.max(1000, delay) : 60_000;
+      if (!full) {
+        this.pause(waitMs);
+        continue;
+      }
+      // Only what needs room waits for it. The rest can go on.
       console.error(
-        (full ? 'Tsuzunowa is making room' : 'Tsuzunowa rate limit') +
-          '. Retrying in ' +
+        'Tsuzunowa is making room. Retrying in ' +
           Math.ceil(waitMs / 1000) +
           ' seconds.'
       );
@@ -661,7 +703,7 @@ export async function withClient<T>(
 }
 
 export type ApplyProgress = {
-  phase: 'nodes' | 'attachments' | 'documents';
+  phase: 'nodes' | 'attachments' | 'documents' | 'pages';
   done: number;
   total: number;
   elapsedMs: number;
@@ -678,6 +720,43 @@ const PHASE_COUNTS = {
   documents:
     'SELECT count(*) total, coalesce(sum(saved),0) done FROM body_updates',
 } as const;
+
+/** One report per interval, with the time left in the phase it is in. */
+function progressReporter(
+  client: Client,
+  onProgress: ((progress: ApplyProgress) => void) | undefined,
+  intervalMs: number,
+  now: () => number
+) {
+  let reportedAt = 0;
+  let phaseStart: { phase: string; at: number; done: number } | undefined;
+  return (
+    phase: ApplyProgress['phase'],
+    count: () => { done: number; total: number }
+  ) => {
+    if (!onProgress) return;
+    const at = now();
+    if (at - reportedAt < intervalMs) return;
+    reportedAt = at;
+    const { total, done } = count();
+    if (!phaseStart || phaseStart.phase !== phase)
+      phaseStart = { phase, at, done };
+    const moved = done - phaseStart.done;
+    const spent = at - phaseStart.at;
+    onProgress({
+      phase,
+      done,
+      total,
+      elapsedMs: spent,
+      remainingMs:
+        moved > 0 && spent > 0
+          ? Math.round(((total - done) * spent) / moved)
+          : null,
+      rateLimitWaits: client.rateLimitWaits,
+      rateLimitWaitMs: client.rateLimitWaitMs,
+    });
+  };
+}
 
 /**
  * An attachment left out by skipAttachmentsOver keeps its row, its ID and its
@@ -893,38 +972,16 @@ export async function applyPlan(
     )
     .get();
   let operations = 0;
-  // One report per phase per interval, read through the connection that is
-  // already open: a second connection would block the run it is reporting on.
-  let reportedAt = 0;
-  let phaseStart: { phase: string; at: number; done: number } | undefined;
-  const report = (phase: ApplyProgress['phase'], force = false) => {
-    if (!onProgress) return;
-    const at = now();
-    if (!force && at - reportedAt < progressIntervalMs) return;
-    reportedAt = at;
-    const { total, done } = db
-      .prepare(PHASE_COUNTS[phase])
-      .get(...(phase === 'attachments' ? [sendable(skipOver)] : []))! as {
-      total: number;
-      done: number;
-    };
-    if (!phaseStart || phaseStart.phase !== phase)
-      phaseStart = { phase, at, done: Number(done) };
-    const moved = Number(done) - phaseStart.done;
-    const spent = at - phaseStart.at;
-    onProgress({
-      phase,
-      done: Number(done),
-      total: Number(total),
-      elapsedMs: spent,
-      remainingMs:
-        moved > 0 && spent > 0
-          ? Math.round(((Number(total) - Number(done)) * spent) / moved)
-          : null,
-      rateLimitWaits: client.rateLimitWaits,
-      rateLimitWaitMs: client.rateLimitWaitMs,
+  // Read through the connection that is already open: a second connection
+  // would block the run it is reporting on.
+  const show = progressReporter(client, onProgress, progressIntervalMs, now);
+  const report = (phase: keyof typeof PHASE_COUNTS) =>
+    show(phase, () => {
+      const { total, done } = db
+        .prepare(PHASE_COUNTS[phase])
+        .get(...(phase === 'attachments' ? [sendable(skipOver)] : []))!;
+      return { total: Number(total), done: Number(done) };
     });
-  };
   const shouldStop = () => stop() || operations >= maxOperations;
 
   // The server names an icon when it receives it, and a page is written with
@@ -1129,6 +1186,7 @@ export async function applyPlan(
       saveHash.run(hash, Number(verified), id);
       // An earlier verification did not see this attachment.
       forgetVerification.run();
+      forgetVerifyChecks(db);
     });
     operations++;
     report('attachments');
@@ -1395,6 +1453,41 @@ export function verificationReport(result: {
   };
 }
 
+/** What the check of one page, row or database found, kept for a resume. */
+type NodeCheck = {
+  kind: 'pages' | 'databases' | 'records';
+  icon?: 'same' | 'unchecked';
+  editedBody?: true;
+  editedIcon?: true;
+  editedTitle?: EditedTitle;
+  added?: string[];
+};
+
+export type VerifyOptions = {
+  /** Pages, rows and databases read at once. */
+  concurrency?: number;
+  /** Attachments read at once. */
+  downloads?: number;
+  /**
+   * Read every attachment back and compare its SHA-256. Without it only those
+   * that apply never read back are, because the page itself already says
+   * whether the server holds the contents.
+   */
+  checkAttachments?: boolean;
+  /** Carry on from an unfinished verification of this checkpoint. */
+  resume?: boolean;
+  stop?: () => boolean;
+  onProgress?: (progress: ApplyProgress) => void;
+  progressIntervalMs?: number;
+  retryDelays?: readonly number[];
+  now?: () => number;
+};
+
+// A stopped process loses at most this much, and a disk sync for every page
+// would cost more than reading it.
+const KEEP_EVERY = 100;
+const KEEP_EVERY_MS = 5_000;
+
 export async function verifyPlan(
   db: DatabaseSync,
   client: Client,
@@ -1410,37 +1503,60 @@ export async function verifyPlan(
   // and every other check still has to pass.
   allowEditedBodies = false,
   allowAddedNodes = false,
-  skipOver?: number
+  skipOver?: number,
+  {
+    concurrency = 4,
+    downloads = 4,
+    checkAttachments = false,
+    resume = false,
+    stop = () => false,
+    onProgress,
+    progressIntervalMs = 30_000,
+    retryDelays = RETRY_DELAYS,
+    now = Date.now,
+  }: VerifyOptions = {}
 ) {
   assert(progress(db, skipOver).complete, 'Finish apply before verification.');
-  const counts = {
-    pages: 0,
-    databases: 0,
-    records: 0,
-    attachments: 0,
-    ...(skipOver !== undefined && {
-      attachmentsSkipped: 0,
-      attachmentsSkippedBytes: 0,
-    }),
-    icons: 0,
-    /** Icons the import made, on a server too old to name a page's icon. */
-    uncheckedIcons: 0,
-    ...(allowEditedBodies
-      ? {
-          editedBodies: [] as string[],
-          editedIcons: [] as string[],
-          editedTitles: [] as EditedTitle[],
-        }
-      : {}),
-    ...(allowAddedNodes ? { addedNodes: [] as string[] } : {}),
-  };
+
+  // A check made while edits were tolerated says less than a strict one, so a
+  // strict verification does not build on it. The other way round is sound.
+  type Started = { at: string; edited: boolean; added: boolean };
+  const earlier = resume ? meta<Started>(db, 'verify-started') : undefined;
+  const resumed =
+    earlier &&
+    (allowEditedBodies || !earlier.edited) &&
+    (allowAddedNodes || !earlier.added)
+      ? earlier
+      : undefined;
+  if (resumed)
+    console.error(
+      'Continuing the unfinished verification from ' +
+        resumed.at +
+        '. What it checked is not read again; use --from-start to read everything.'
+    );
+  commit(db, () => {
+    if (!resumed) forgetVerifyChecks(db);
+    putMeta(db, 'verify-started', {
+      at: resumed?.at ?? new Date(now()).toISOString(),
+      edited: allowEditedBodies,
+      added: allowAddedNodes,
+    } satisfies Started);
+  });
+
   const children = db.prepare(
     "SELECT id FROM nodes WHERE parent_id=? AND json_extract(attrs,'$.type') IN ('page','database','record')"
   );
   const plannedNode = db.prepare('SELECT 1 FROM nodes WHERE id=?');
-  const addedNodes = new Set<string>();
   const ownFiles = db.prepare(
     'SELECT id FROM files WHERE owner=? AND hash IS NOT NULL'
+  );
+  const addedNodes = new Set(
+    db
+      .prepare(
+        "SELECT value FROM verify_checks, json_each(verify_checks.result, '$.added')"
+      )
+      .all()
+      .map(({ value }) => String(value))
   );
 
   const parent = await client.snapshot(target.parentId);
@@ -1455,37 +1571,58 @@ export async function verifyPlan(
     'Imported root is missing from the destination parent.'
   );
 
-  for (const row of db
-    .prepare(
-      "SELECT * FROM nodes WHERE json_extract(attrs,'$.type') IN ('page','database','record') ORDER BY rowid"
-    )
-    .iterate() as Iterable<PlannedNode>) {
+  const keepCheck = db.prepare(
+    'INSERT OR REPLACE INTO verify_checks VALUES (?, ?)'
+  );
+  const markVerified = db.prepare(
+    'UPDATE files SET verified=1 WHERE id=? AND hash IS NOT NULL'
+  );
+  let found: { id: string; result: object; file: boolean }[] = [];
+  let keptAt = now();
+  const keep = () => {
+    keptAt = now();
+    if (!found.length) return;
+    commit(db, () => {
+      for (const { id, result, file } of found) {
+        keepCheck.run(id, JSON.stringify(result));
+        if (file) markVerified.run(id);
+      }
+    });
+    found = [];
+  };
+  const passed = (id: string, result: object, file = false) => {
+    found.push({ id, result, file });
+    if (found.length >= KEEP_EVERY || now() - keptAt >= KEEP_EVERY_MS) keep();
+  };
+
+  const checkNode = async (row: PlannedNode): Promise<NodeCheck> => {
     const attrs = attributes(row);
     const snapshot = await client.snapshot(row.id);
     assert.equal(snapshot.kind, attrs.type, 'Node kind mismatch: ' + row.path);
+    const check: NodeCheck = { kind: 'pages' };
     if ('name' in attrs && snapshot.name !== attrs.name) {
       // People rename a page as they change a body. A title that is not there
       // at all is not a rename.
       assert(
-        counts.editedTitles && typeof snapshot.name === 'string',
+        allowEditedBodies && typeof snapshot.name === 'string',
         'Node title mismatch: ' + row.path
       );
-      counts.editedTitles.push({
+      check.editedTitle = {
         path: row.path,
         id: row.id,
         imported: String(attrs.name),
         current: snapshot.name,
-      });
+      };
     }
     const icon = 'avatar' in attrs ? (attrs.avatar ?? undefined) : undefined;
     if (!snapshot.transfer) {
-      if (icon) counts.uncheckedIcons++;
+      if (icon) check.icon = 'unchecked';
     } else if (snapshot.transfer.avatar === icon) {
-      if (icon) counts.icons++;
+      if (icon) check.icon = 'same';
     } else {
       // People change an icon as they change a body.
-      assert(counts.editedIcons, 'Icon mismatch: ' + row.path);
-      counts.editedIcons.push(row.path);
+      assert(allowEditedBodies, 'Icon mismatch: ' + row.path);
+      check.editedIcon = true;
     }
     let expected: YDoc | undefined;
     for (const update of bodyMutations(db, row.id)) {
@@ -1495,7 +1632,7 @@ export async function verifyPlan(
     }
     if (expected) {
       const body = expected.getObject();
-      if (counts.editedBodies) {
+      if (allowEditedBodies) {
         assert(
           richTextContentSchema.safeParse(snapshot.content).success,
           'Missing or invalid destination body: ' + row.path
@@ -1503,7 +1640,7 @@ export async function verifyPlan(
         try {
           assert.deepEqual(snapshot.content, body);
         } catch {
-          counts.editedBodies.push(row.path);
+          check.editedBody = true;
         }
       } else {
         assert.deepEqual(snapshot.content, body, 'Body mismatch: ' + row.path);
@@ -1516,15 +1653,15 @@ export async function verifyPlan(
         'Database field mismatch: ' + row.path
       );
       assert.equal(snapshot.nameField, attrs.nameField?.name);
-      counts.databases++;
+      check.kind = 'databases';
     } else if (attrs.type === 'record') {
       assert.deepEqual(
         snapshot.values,
         attrs.fields,
         'Record values differ: ' + row.path
       );
-      counts.records++;
-    } else counts.pages++;
+      check.kind = 'records';
+    }
 
     const actual = new Set(snapshot.children.map(({ id }) => id));
     let offset = snapshot.nextOffset;
@@ -1534,26 +1671,20 @@ export async function verifyPlan(
       offset = page.nextOffset;
     }
     const planned = new Set(children.all(row.id).map(({ id }) => id));
-    if (counts.addedNodes) {
+    if (allowAddedNodes) {
       // People go on working: a row typed into an imported database is a
       // child the import never made. Everything the import did make still
       // has to be there -- only what has been added since is tolerated, and
       // it is counted so the growth is on the record.
       const missing = [...planned].filter((id) => !actual.has(id));
       assert.deepEqual(missing, [], 'Hierarchy mismatch: ' + row.path);
-      for (const id of actual) {
-        if (planned.has(id)) continue;
-        // An imported node in the wrong parent is not a new child.
-        assert(
-          !plannedNode.get(id) && !addedNodes.has(id),
-          'Hierarchy mismatch: ' + row.path
-        );
-        addedNodes.add(id);
-        counts.addedNodes.push(id);
-      }
+      const added = [...actual].filter((id) => !planned.has(id));
+      if (added.length) check.added = added;
     } else {
       assert.deepEqual(actual, planned, 'Hierarchy mismatch: ' + row.path);
     }
+    // The server names a file here only once it holds the contents, so this
+    // is also what says that every attachment sent has arrived.
     const actualFiles = snapshot.files.map(({ id }) => id).sort();
     assert.deepEqual(
       actualFiles,
@@ -1563,11 +1694,21 @@ export async function verifyPlan(
         .sort(),
       'Attachment references differ: ' + row.path
     );
-  }
+    // Last, and with nothing awaited after it: the pages read side by side
+    // share this set, and a page read again must not meet its own children.
+    for (const id of check.added ?? []) {
+      // An imported node in the wrong parent is not a new child.
+      assert(
+        !plannedNode.get(id) && !addedNodes.has(id),
+        'Hierarchy mismatch: ' + row.path
+      );
+      addedNodes.add(id);
+    }
+    return check;
+  };
 
-  for (const row of db
-    .prepare('SELECT * FROM files ORDER BY rowid')
-    .iterate() as Iterable<PlannedFile>) {
+  const distrust = db.prepare('UPDATE files SET verified=0 WHERE id=?');
+  const checkFile = async (row: PlannedFile) => {
     if (row.hash === null) {
       // Skipped on purpose, since apply is complete. What has to be there is
       // the place a later run puts the contents in.
@@ -1575,21 +1716,150 @@ export async function verifyPlan(
         await client.awaitsContents(row.id),
         'Missing place for a skipped attachment: ' + row.path
       );
-      counts.attachmentsSkipped = (counts.attachmentsSkipped ?? 0) + 1;
-      counts.attachmentsSkippedBytes =
-        (counts.attachmentsSkippedBytes ?? 0) + row.size;
-      continue;
+      return;
     }
     const file = await client.download(row.id);
-    assert(file, 'Missing attachment: ' + row.path);
-    assert.equal(
-      await hashResponse(file),
-      row.hash,
-      'Attachment SHA-256 mismatch: ' + row.path
+    const actual = file && (await hashResponse(file));
+    // Whoever verifies next has to read this one again, asked to or not.
+    if (actual !== row.hash) distrust.run(row.id);
+    assert(actual, 'Missing attachment: ' + row.path);
+    assert.equal(actual, row.hash, 'Attachment SHA-256 mismatch: ' + row.path);
+  };
+
+  const report = progressReporter(client, onProgress, progressIntervalMs, now);
+  // Read a few rows ahead by position. The rows are not held in an open
+  // statement, because what was found is written through the same connection.
+  const each = async <T extends { row_id: number }>(
+    phase: ApplyProgress['phase'],
+    limit: number,
+    from: string,
+    parameters: (string | number)[],
+    work: (row: T) => Promise<void>
+  ) => {
+    const unchecked =
+      ' AND NOT EXISTS (SELECT 1 FROM verify_checks WHERE verify_checks.id=item.id)';
+    const count = (extra: string) =>
+      Number(
+        db.prepare('SELECT count(*) n FROM ' + from + extra).get(...parameters)!
+          .n
+      );
+    const total = count('');
+    let done = total - count(unchecked);
+    const read = db.prepare(
+      'SELECT item.rowid row_id, item.* FROM ' +
+        from +
+        unchecked +
+        ' AND item.rowid>? ORDER BY item.rowid LIMIT 100'
     );
-    counts.attachments++;
+    let ahead: T[] = [];
+    let position = -1;
+    let finished = false;
+    const show = () => report(phase, () => ({ done, total }));
+    if (total) show();
+    await pool(limit, () => {
+      if (stop()) return undefined;
+      if (!ahead.length && !finished) {
+        ahead = read.all(...parameters, position) as unknown as T[];
+        finished = !ahead.length;
+        position = ahead.at(-1)?.row_id ?? position;
+      }
+      const row = ahead.shift();
+      if (!row) return undefined;
+      return async () => {
+        await work(row);
+        done++;
+        show();
+      };
+    });
+    if (done < total)
+      throw new Error(
+        'Verification stopped. What was checked is kept: run verify again to continue.'
+      );
+  };
+
+  try {
+    await each<PlannedNode & { row_id: number }>(
+      'pages',
+      concurrency,
+      "nodes item WHERE json_extract(item.attrs,'$.type') IN ('page','database','record')",
+      [],
+      async (row) =>
+        passed(
+          row.id,
+          await attempt('a page', retryDelays, () => checkNode(row), stop)
+        )
+    );
+    keep();
+    await each<PlannedFile & { row_id: number }>(
+      'attachments',
+      downloads,
+      // One already read in this verification counts even though it is now
+      // marked as verified, or the total would shrink as the run went on.
+      `files item WHERE (item.hash IS NULL OR item.verified=0 OR ?
+         OR item.id IN (SELECT id FROM verify_checks))`,
+      [Number(checkAttachments)],
+      async (row) => {
+        await attempt('an attachment', retryDelays, () => checkFile(row), stop);
+        passed(row.id, {}, row.hash !== null);
+      }
+    );
+  } finally {
+    // Also after a refusal: what passed before it need not be read again.
+    keep();
   }
-  db.exec('UPDATE files SET verified=1 WHERE hash IS NOT NULL');
+
+  const files = db
+    .prepare(
+      `SELECT count(hash) sent, count(*)-count(hash) skipped,
+         coalesce(sum(CASE WHEN hash IS NULL THEN size END),0) skippedBytes,
+         count(CASE WHEN hash IS NOT NULL AND id IN (SELECT id FROM verify_checks) THEN 1 END) readBack
+       FROM files`
+    )
+    .get()!;
+  const counts = {
+    pages: 0,
+    databases: 0,
+    records: 0,
+    attachments: Number(files.sent),
+    /** Those whose contents this verification compared, not just apply. */
+    attachmentsReadBack: Number(files.readBack),
+    ...(skipOver !== undefined && {
+      attachmentsSkipped: Number(files.skipped),
+      attachmentsSkippedBytes: Number(files.skippedBytes),
+    }),
+    icons: 0,
+    /** Icons the import made, on a server too old to name a page's icon. */
+    uncheckedIcons: 0,
+    ...(allowEditedBodies
+      ? {
+          editedBodies: [] as string[],
+          editedIcons: [] as string[],
+          editedTitles: [] as EditedTitle[],
+        }
+      : {}),
+    ...(allowAddedNodes ? { addedNodes: [] as string[] } : {}),
+    // Part of this was read earlier, so it is not a view of one moment.
+    ...(resumed && { checkedSince: resumed.at }),
+  };
+  for (const { path, result } of db
+    .prepare(
+      "SELECT nodes.path, verify_checks.result FROM nodes JOIN verify_checks ON verify_checks.id=nodes.id WHERE json_extract(verify_checks.result, '$.kind') IS NOT NULL ORDER BY nodes.rowid"
+    )
+    .iterate()) {
+    const check = JSON.parse(String(result)) as NodeCheck;
+    counts[check.kind]++;
+    if (check.icon === 'same') counts.icons++;
+    if (check.icon === 'unchecked') counts.uncheckedIcons++;
+    if (check.editedBody) counts.editedBodies?.push(String(path));
+    if (check.editedIcon) counts.editedIcons?.push(String(path));
+    if (check.editedTitle) counts.editedTitles?.push(check.editedTitle);
+    if (check.added) counts.addedNodes?.push(...check.added);
+  }
+  // Together, so hours of checking are never dropped without their result.
+  commit(db, () => {
+    putMeta(db, 'verification', counts);
+    forgetVerifyChecks(db);
+  });
   return counts;
 }
 
