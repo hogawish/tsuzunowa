@@ -20,6 +20,11 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
           .select(['theme', 'version'])
           .where('id', '=', 1)
           .executeTakeFirstOrThrow(),
+        notice: await database
+          .selectFrom('server_notice')
+          .select(['message', 'tone', 'version'])
+          .where('id', '=', 1)
+          .executeTakeFirstOrThrow(),
         name: config.name,
         avatar: config.avatar ?? '',
         version: build.version,

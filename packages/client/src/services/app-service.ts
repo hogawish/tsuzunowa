@@ -34,6 +34,7 @@ import {
   IdType,
   serverIntegrationsConfigSchema,
   serverAppearanceSchema,
+  serverNoticeSchema,
 } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:app');
@@ -351,6 +352,7 @@ export class AppService {
       nodeStates: config.nodeStates,
       chatEnabled: config.chatEnabled,
       appearance: serverAppearanceSchema.safeParse(config.appearance).data,
+      notice: serverNoticeSchema.safeParse(config.notice).data,
       integrations: serverIntegrationsConfigSchema.safeParse(
         config.integrations
       ).data,

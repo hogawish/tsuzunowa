@@ -193,6 +193,18 @@ anything, and has the permission again when it is resumed unless it was removed
 in the meantime. Who allowed whom is kept in the
 [access history](../../docs/access-history.md).
 
+### Show a notice to everyone
+
+Server operators can set a one-line message under **Server administration →
+Notice**, for example to mark a trial server or announce maintenance. It
+appears at the bottom of the screen in every Workspace, on the Workspace
+creation screen, and on the sign-in screen once a server is selected. Open
+apps pick up a change within about a minute. A new server shows no notice, and
+clearing the message hides it.
+
+The message is part of the public `/config` response, so anyone who can reach
+the server can read it without signing in.
+
 ### Turn off chat
 
 Chat is enabled by default. Set `"chat": { "enabled": false }` on every API

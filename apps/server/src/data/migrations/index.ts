@@ -67,6 +67,7 @@ import { createSpaceCreators } from './00075-create-space-creators';
 import { addUploadStorageLocation } from './00080-add-upload-storage-location';
 import { createStorageTransfers } from './00081-create-storage-transfers';
 import { addMovedFileBytes } from './00082-add-moved-file-bytes';
+import { createServerNotice } from './00084-create-server-notice';
 
 export const databaseMigrations: Record<string, Migration> = {
   '00001_create_accounts_table': createAccountsTable,
@@ -141,4 +142,5 @@ export const databaseMigrations: Record<string, Migration> = {
   '00080_add_upload_storage_location': addUploadStorageLocation,
   '00081_create_storage_transfers': createStorageTransfers,
   '00082_add_moved_file_bytes': addMovedFileBytes,
+  '00084_create_server_notice': createServerNotice,
 };
