@@ -14,7 +14,9 @@ import { config } from '@colanode/server/lib/config';
 import { startDocumentHistoryRetention } from '@colanode/server/lib/document-history-retention';
 import { createLogger } from '@colanode/server/lib/logger';
 import { startStorageTransfers } from '@colanode/server/lib/storage/external/service';
+import { countAccepted } from '@colanode/server/lib/usage/readings';
 import { startUsageHistory } from '@colanode/server/lib/usage/service';
+import { socketService } from '@colanode/server/services/socket-service';
 
 const logger = createLogger('server:app');
 
@@ -24,7 +26,10 @@ export const initApp = () => {
     trustProxy: true,
   });
 
-  const stopUsageHistory = startUsageHistory();
+  const stopUsageHistory = startUsageHistory({
+    connected: () => socketService.count(),
+    traffic: countAccepted(server.server),
+  });
   const stopDocumentHistoryRetention = startDocumentHistoryRetention();
   const stopAccessHistory = startAccessHistory();
   const stopStorageTransfers = startStorageTransfers();

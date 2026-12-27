@@ -24,7 +24,7 @@ export const readCapacity = async (
   // owner is missing still consumes workspace/server capacity until cleanup.
   // pg_column_size reads the stored length from the row itself. Measuring the
   // text form instead would fetch and expand every body on each sample.
-  const result = await sql<CapacityRow>`
+  const result = await sql<CapacityRow>`/* usage */
     WITH payloads (
       workspace_id, root_id, nodes, records, node_bytes, document_bytes,
       files, file_bytes, history_bytes, moved_file_bytes

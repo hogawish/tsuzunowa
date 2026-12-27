@@ -496,6 +496,23 @@ interface UsageCapacityTable extends UsageScope {
   history_bytes: string;
 }
 
+interface UsageReadingTable {
+  at: Date;
+  started_at: Date;
+  seconds: number | null;
+  measured: Record<string, number | null | 'restart'>;
+}
+
+interface UsageMeasurementTable {
+  minutes: 60 | 1440;
+  bucket: Date;
+  measure: string;
+  average: number;
+  weight: number;
+  peak: number;
+  peak_at: Date;
+}
+
 export interface DatabaseSchema {
   access_history: AccessHistoryTable;
   access_history_state: {
@@ -808,6 +825,8 @@ export interface DatabaseSchema {
   };
   usage_traffic: UsageTrafficTable;
   usage_capacity: UsageCapacityTable;
+  usage_readings: UsageReadingTable;
+  usage_measurements: UsageMeasurementTable;
   workspace_groups: WorkspaceGroupTable;
   workspace_group_members: WorkspaceGroupMemberTable;
   workspace_group_grants: WorkspaceGroupGrantTable;
