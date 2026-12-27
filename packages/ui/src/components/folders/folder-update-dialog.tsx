@@ -29,7 +29,10 @@ export const FolderUpdateDialog = ({
   const workspace = useWorkspace();
   const canEdit = hasNodeRole(role, 'editor');
 
-  const handleSubmit = (values: FolderFormValues) => {
+  const handleSubmit = (
+    _: FolderFormValues,
+    edited: Partial<FolderFormValues>
+  ) => {
     const nodes = workspace.collections.nodes;
     if (!nodes.has(folder.id)) {
       return;
@@ -40,8 +43,7 @@ export const FolderUpdateDialog = ({
         return;
       }
 
-      draft.name = values.name;
-      draft.avatar = values.avatar;
+      Object.assign(draft, edited);
     });
 
     onOpenChange(false);
