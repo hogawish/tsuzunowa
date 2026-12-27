@@ -15,7 +15,8 @@ import { PRIMARY_STORAGE_ID } from '@colanode/server/lib/config/storage';
 import { failureName } from '@colanode/server/lib/storage/read-failure';
 
 import { externalStorages } from '.';
-import { assertConnected } from './link';
+import { readStorageChecks, resumeProblem } from './check';
+import { assertConnected, readMark } from './link';
 import { doUploadsWait } from './room';
 import { readDiskRoom } from './service';
 import { findRule, readStorageSettings } from './settings';
@@ -60,6 +61,13 @@ const isOnUploadDisk = async (directory: string) => {
 
 const none = { files: 0, bytes: 0 };
 
+type LostRow = {
+  storageId: string;
+  workspaceId: string;
+  workspace: string | null;
+  files: number;
+  fileIds: string[];
+};
 type Row = { storageId: string; files: number; bytes: number };
 
 export const readStorageOverview = async (): Promise<ServerStorageOverview> => {
@@ -74,6 +82,9 @@ export const readStorageOverview = async (): Promise<ServerStorageOverview> => {
     kept,
     room,
     writer,
+    checks,
+    found,
+    lost,
   ] = await Promise.all([
     readStorageSettings(),
     database
@@ -119,6 +130,21 @@ export const readStorageOverview = async (): Promise<ServerStorageOverview> => {
     readDiskRoom(),
     // One that cannot be read proves nothing.
     readStorageWriter().catch(() => null),
+    readStorageChecks(),
+    sql<{ storageId: string; files: number }>`
+        SELECT storage_id AS "storageId", count(*)::float8 AS files
+        FROM storage_check_files WHERE kind = 'found' GROUP BY 1
+      `.execute(database),
+    // Those that were deleted since are nobody's loss.
+    sql<LostRow>`
+        SELECT c.storage_id AS "storageId", u.workspace_id AS "workspaceId",
+          w.name AS workspace, count(*)::float8 AS files,
+          (array_agg(c.file_id::text ORDER BY c.file_id))[1:100] AS "fileIds"
+        FROM storage_check_files c
+        JOIN uploads u ON u.file_id = c.file_id AND u.storage_id = c.storage_id
+        LEFT JOIN workspaces w ON w.id = u.workspace_id
+        WHERE c.kind = 'lost' GROUP BY 1, 2, 3 ORDER BY files DESC, 2
+      `.execute(database),
   ]);
 
   const configured = config.storage.external;
@@ -136,18 +162,54 @@ export const readStorageOverview = async (): Promise<ServerStorageOverview> => {
     ].map(async ({ id, provider }): Promise<ServerStorage> => {
       const link = links.find((link) => link.storage_id === id);
       const movable = externalStorages.has(id);
+      const check = checks.find(({ storageId }) => storageId === id);
+      const foundFiles =
+        found.rows.find(({ storageId }) => storageId === id)?.files ?? 0;
+      const confirmed = !!writer && link?.writer === writer;
       return {
         id,
         type: provider?.type ?? null,
         movable,
         registered: !!link,
-        confirmed: !!writer && link?.writer === writer,
+        taken:
+          movable &&
+          !link &&
+          (await soon(
+            readMark(id).then(
+              (mark) => mark !== null,
+              () => false
+            ),
+            false
+          )),
+        confirmed,
         stopReason: link?.stop_reason ?? null,
         connection:
           link && movable ? await checkConnection(id, link.link_id) : null,
         onUploadDisk:
           provider?.type === 'file' &&
           (await soon(isOnUploadDisk(provider.directory), false)),
+        check: check
+          ? {
+              state: check.state,
+              task: check.task,
+              objects: check.objects,
+              startedAt: check.startedAt.toISOString(),
+              finishedAt: check.finishedAt?.toISOString() ?? null,
+              error: check.error,
+              otherServer: check.otherServer,
+              foreign: check.foreign,
+              report: check.report,
+              found: foundFiles,
+              lost: lost.rows
+                .filter(({ storageId }) => storageId === id)
+                .map(({ storageId: _, ...row }) => row),
+            }
+          : null,
+        canResume:
+          movable &&
+          !!config.storage.transfer.identityDirectory &&
+          (!confirmed || !!link?.stop_reason) &&
+          resumeProblem(check, foundFiles) === null,
         lastMovedAt:
           moved.rows
             .find(({ storageId }) => storageId === id)

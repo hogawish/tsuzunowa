@@ -12,7 +12,7 @@ import { FileRenderer } from '@colanode/ui/editor/renderers/file';
 import { SharedPageLink } from '@colanode/ui/editor/renderers/shared-page-link';
 
 const ReferenceView = ({ node, editor }: NodeViewProps) => {
-  const { id, inline, linked } = node.attrs;
+  const { id, inline, linked, imageAlign, imageWidth } = node.attrs;
   // The place of a page or a file is not saved from here, so it does not move.
   // Dragging its link would add the address to the text instead.
   const keepInPlace = (event: DragEvent) => {
@@ -38,7 +38,7 @@ const ReferenceView = ({ node, editor }: NodeViewProps) => {
       {node.type.name === 'file' && (
         <div onDragStart={keepInPlace}>
           <FileRenderer
-            node={{ type: 'file', attrs: { id } }}
+            node={{ type: 'file', attrs: { id, imageAlign, imageWidth } }}
             keyPrefix={null}
           />
         </div>
@@ -57,6 +57,8 @@ export const sharedPageReferenceNodes = ['page', 'database', 'file'].map(
         id: { default: null },
         inline: { default: false },
         linked: { default: false },
+        imageAlign: { default: null },
+        imageWidth: { default: null },
       }),
       renderHTML: () => ['div'],
       addNodeView: () => ReactNodeViewRenderer(ReferenceView),

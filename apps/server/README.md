@@ -88,8 +88,10 @@ Only one server may change an external storage. It keeps the proof of that in
   database behaves, whether or not the original is running.
 - After a move to another machine, or if the volume was lost, an administrator
   has to confirm this server under **External storage**. The previous server
-  can then only read. This is refused when the storage has changed since the
-  database was copied.
+  can then only read. When the storage has changed since the database was
+  copied, it has to be checked first.
+- After a restore from a backup, the server only reads until an administrator
+  has checked the storage and let the server write again. See `hosting/backup/README.md`.
 
 Copying the volume does not carry the proof along, but a snapshot of the whole
 disk or virtual machine does. Do not start such a copy with the credentials of
@@ -111,7 +113,11 @@ account's email, select **Find account**, then grant or revoke access.
 Choose **Revoke access** and confirm the account, or open **View history**
 to see that account's changes with the operator and time. Use **Find account**
 to open the history of an account whose grant has already been revoked.
-Operators start with the same creation restriction as other accounts and can
+Operators can create Workspaces without a grant, so an operator who signs in
+with no Workspace gets one automatically. They are not in the list of grants.
+To stop an operator, find the account and revoke access; that choice stays in
+effect until access is granted again. An account removed from
+`administration.operatorAccountIds` needs a grant like any other. Operators can
 manage permissions even when they have no Workspace.
 
 Grants take effect on the server as soon as they are saved. Users can reopen

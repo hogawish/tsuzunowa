@@ -96,9 +96,16 @@ export const SharedPageDocument = ({
         type: 'database',
       };
     }
-    for (const placement of filePlacements ?? []) {
+    for (const { imageAlign, imageWidth, ...placement } of filePlacements ??
+      []) {
       if (childFiles.has(placement.id)) {
-        blocks[placement.id] = { ...placed(placement), type: 'file' };
+        blocks[placement.id] = {
+          ...placed(
+            placement,
+            imageAlign || imageWidth ? { imageAlign, imageWidth } : undefined
+          ),
+          type: 'file',
+        };
       }
     }
     return { type: 'rich_text' as const, blocks };

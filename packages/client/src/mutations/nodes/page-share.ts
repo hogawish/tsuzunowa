@@ -16,6 +16,10 @@ type SharedChild = NamedItem & { avatar?: string };
 export type SharedPlacement = Pick<Block, 'id' | 'parentId' | 'index'> & {
   indent?: number;
 };
+export type SharedFilePlacement = SharedPlacement & {
+  imageAlign?: string;
+  imageWidth?: string;
+};
 export type SharedDatabase = {
   database: DatabaseNode;
   nodes: (DatabaseViewNode | RecordNode | FileNode)[];
@@ -40,7 +44,7 @@ export type SharedPage = {
   databasePlacements?: (SharedPlacement & { inline: boolean })[];
   linkedDatabasePlacements?: SharedPlacement[];
   files: SharedFile[];
-  filePlacements?: SharedPlacement[];
+  filePlacements?: SharedFilePlacement[];
 };
 export type PageShareRole = 'viewer' | 'editor';
 export type PageShareInvitation = { email: string; role: PageShareRole };

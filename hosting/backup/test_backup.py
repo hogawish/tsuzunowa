@@ -126,10 +126,15 @@ try:
     sql('DROP DATABASE verification')
     # Live changes must not affect frozen restore verification.
     sql("UPDATE records SET attachment='modified'; INSERT INTO records VALUES (2, 'new')")
+    assert (first / 'external-files.tsv').read_text() == ''
+    sql("CREATE TABLE uploads(path text, size bigint, storage_id text, object_key text, stored_size bigint);"
+        "INSERT INTO uploads VALUES ('here', 5, 'primary', NULL, NULL), ('was here', 6, 'archive', 'files/there', 7)")
     volume_write(volumes[0], "printf modified > /data/file; touch -t 202001010000 /data/file; rm /data/stable; printf new > /data/new")
     restore(first)
-    backup()
+    completed = backup().stdout
     second = generation()
+    assert (second / 'external-files.tsv').read_text() == 'archive\t7\tfiles/there\n'
+    assert 'NOT INCLUDED: 1 attachments' in completed, completed
     assert first != second
     assert (first / 'volumes' / volumes[0] / 'file').read_text() == 'original'
     assert (second / 'volumes' / volumes[0] / 'file').read_text() == 'modified'
