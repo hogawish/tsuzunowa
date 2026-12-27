@@ -9,50 +9,23 @@ import {
 import { beforeEach, expect, it, vi } from 'vitest';
 
 import {
-  cloudPriceItems,
-  type CloudPlan,
   type UsageOverview,
+  usageOverviewSchema,
   type UsageSeries,
 } from '@colanode/core';
 import { ServerUsage } from '@colanode/ui/components/accounts/usage/server-usage';
 import { axisTop } from '@colanode/ui/components/accounts/usage/usage-chart';
 
-const stored = vi.hoisted(() => ({ set: vi.fn() }));
-vi.mock('@colanode/ui/hooks/use-metadata', () => ({
-  useMetadata: () => [undefined, stored.set],
-}));
-
 const gb = 1024 ** 3;
-const plan = (id: string, usd: number): CloudPlan => ({
-  id,
-  name: 'Cloud ' + id,
-  externalObjectStorage: false,
-  freeEgressGb: 0,
-  prices: Object.fromEntries(
-    cloudPriceItems.map((item) => [
-      item,
-      {
-        usd,
-        detail: 'Test price',
-        sourceUrl: 'https://example.com/prices',
-        checkedAt: '2026-01-02',
-      },
-    ])
-  ) as CloudPlan['prices'],
-});
 const blank: UsageOverview = {
   enabled: true,
   recordingSince: null,
   current: null,
   database: { bytes: gb, indexBytes: gb / 4 },
   storage: { type: 's3', disk: null },
-  activeAccounts: 5,
-  recentTraffic: null,
-  growth: { week: null, month: null },
   warnPercent: 80,
   criticalPercent: 95,
   limits: [],
-  plans: [plan('one', 1), plan('two', 2)],
 };
 const capacity = {
   nodes: 10,
@@ -68,7 +41,6 @@ const recorded: UsageOverview = {
   ...blank,
   recordingSince: '2026-01-01T00:00:00.000Z',
   current: { ...capacity, sampledAt: '2026-01-01T02:00:00.000Z' },
-  recentTraffic: { days: 15, rxBytes: gb, txBytes: 5 * gb },
 };
 const series: UsageSeries = {
   range: '24h',
@@ -115,9 +87,6 @@ it('says that recording is off or has not started, instead of zero', async () =>
   expect(screen.getAllByText('Not recorded')).toHaveLength(3);
   expect(screen.queryByText('0 B')).toBeNull();
   expect(screen.queryByRole('img')).toBeNull();
-  expect(screen.getByText(/The estimate is too low until/)).toHaveTextContent(
-    'Attachments, GB; Traffic out, GB a month; First sync, GB per device'
-  );
 });
 
 it('warns with a dated forecast', async () => {
@@ -149,6 +118,33 @@ it('warns with a dated forecast', async () => {
   expect(
     screen.getByText('A forecast needs at least two days of records.')
   ).toBeVisible();
+});
+
+it('shows use and limits without an estimate, whatever older apps are sent', async () => {
+  show(
+    usageOverviewSchema.parse({
+      ...recorded,
+      limits: [
+        {
+          id: 'attachments',
+          usedBytes: 2 * gb,
+          limitBytes: 10 * gb,
+          usedPercent: 20,
+          level: 'ok',
+          reach: null,
+        },
+      ],
+      activeAccounts: 0,
+      recentTraffic: null,
+      growth: { week: null, month: null },
+      plans: [],
+    })
+  );
+  expect(await screen.findByText(/^2 GB of 10 GB/)).toBeVisible();
+  expect(screen.getByText('Whole database').parentElement).toHaveTextContent(
+    '1 GB'
+  );
+  expect(screen.queryByText(/cost|estimate|price/i)).toBeNull();
 });
 
 it('draws gaps apart from zero and opens a Workspace', async () => {
@@ -198,42 +194,6 @@ it('tells a hidden Space from a deleted one, in the list and the path', async ()
     expect(await within(path).findByText(name)).toBeVisible();
     cleanup();
   }
-});
-
-it('estimates from records, and lets a price and the yen rate be changed', async () => {
-  show(recorded);
-  const estimate = await screen.findByRole('region', {
-    name: 'Cloud cost estimate',
-  });
-  const inside = within(estimate);
-  // 5 GB over 15 days is 10 GB a month.
-  expect(inside.getByLabelText('Traffic out, GB a month')).toHaveAttribute(
-    'placeholder',
-    '10'
-  );
-  const total = () =>
-    inside.getByText('Total').closest('tr')!.lastChild!.textContent;
-  const before = total();
-  expect(before).toContain('$');
-  fireEvent.change(
-    inside.getByLabelText('Application server, high, US dollars'),
-    { target: { value: '100' } }
-  );
-  expect(total()).not.toBe(before);
-  expect(total()).toContain('$7');
-  fireEvent.change(inside.getByLabelText('Yen per US dollar'), {
-    target: { value: '150' },
-  });
-  expect(total()).toContain('¥');
-  expect(stored.set).toHaveBeenLastCalledWith({
-    values: { 'price.one.appServerHigh': '100', yenPerDollar: '150' },
-  });
-  expect(inside.getAllByRole('link')[0]).toHaveAttribute(
-    'href',
-    'https://example.com/prices'
-  );
-  fireEvent.click(inside.getByRole('radio', { name: 'Cloud two' }));
-  expect(inside.getByText('Cloud two, a month')).toBeVisible();
 });
 
 it('rounds the axis up to a whole step', () => {
