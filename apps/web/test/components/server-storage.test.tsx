@@ -264,7 +264,7 @@ it('lets this server write only after a check and a warning', async () => {
   fireEvent.click(await button('Let this server write to archive'));
   const dialog = await screen.findByRole('alertdialog');
   expect(dialog).toHaveTextContent('Never do this on a test server');
-  expect(dialog).toHaveTextContent('can then only read');
+  expect(dialog).toHaveTextContent('revoke its key at the storage first');
   expect(dialog).toHaveTextContent('has lost its connection to the storage');
   expect(executeMutation).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Let it write' }));
