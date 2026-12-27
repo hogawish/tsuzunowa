@@ -7,7 +7,6 @@ import {
   waitFor,
 } from '@testing-library/react';
 import type { Editor } from '@tiptap/react';
-import { Toaster } from 'sonner';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { eventBus } from '@colanode/client/lib/event-bus';
@@ -15,6 +14,7 @@ import type { LocalNode } from '@colanode/client/types';
 import { type RichTextContent, richTextContentSchema } from '@colanode/core';
 import { encodeState, YDoc } from '@colanode/crdt';
 import { DocumentEditor } from '@colanode/ui/components/documents/document-editor';
+import { Toaster } from '@colanode/ui/components/ui/sonner';
 import { AppContext } from '@colanode/ui/contexts/app';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
 import { useBodyNotSaved } from '@colanode/ui/lib/body-saves';
@@ -108,6 +108,7 @@ const setup = async () => {
       return element!.editor;
     });
     return {
+      editor,
       close: rendered.unmount,
       type: (text: string) =>
         act(() => editor.view.dispatch(editor.state.tr.insertText(text, 1))),
@@ -272,4 +273,28 @@ it('does not miss the last words on a page that was closed and deleted', async (
   await wait(5000);
   expect(notices()).toBe(0);
   expect(mayLeave()).toBe(true);
+});
+
+it('leaves the caret where it was when trying again', async () => {
+  const { now, show } = await setup();
+  const { type, editor } = await show();
+  vi.useFakeTimers();
+  act(() => editor.view.focus());
+  now.answer = 'document_update_failed';
+  type('New. ');
+  act(() => {
+    editor.commands.setTextSelection(4);
+  });
+  await wait(5000);
+  now.answer = 'ok';
+  const again = screen.getByRole('button', { name: 'Try again' });
+  // As a browser does it: pressing the button moves the focus, unless the page
+  // keeps it from doing so.
+  if (fireEvent.mouseDown(again)) act(() => again.focus());
+  fireEvent.click(again);
+  expect(document.activeElement).toBe(editor.view.dom);
+  await wait(1000);
+  expect(screen.queryByText('not saved')).toBeNull();
+  expect(document.activeElement).toBe(editor.view.dom);
+  expect(editor.state.selection.from).toBe(4);
 });
