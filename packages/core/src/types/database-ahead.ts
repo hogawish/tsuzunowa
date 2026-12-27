@@ -17,7 +17,7 @@ export const databaseAheadInputSchema = z.strictObject({
 export type DatabaseAheadRows = z.infer<typeof databaseAheadRowsSchema>;
 export type DatabaseAheadInput = z.infer<typeof databaseAheadInputSchema>;
 
-const databaseAheadNodeSchema = z.object({
+export const databaseAheadNodeSchema = z.object({
   id: z.string(),
   rootId: z.string(),
   /** The revision `state` describes. */
