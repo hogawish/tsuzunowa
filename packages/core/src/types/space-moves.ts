@@ -2,11 +2,14 @@ import { z } from 'zod/v4';
 
 const nodeIdSchema = z.string().regex(/^[a-z0-9]{28}$/);
 
-/** Moving a page or a database, with all it holds, to another Space. */
+/** Moving a page or a database, with all it holds, to another parent. */
 export const spaceMoveInputSchema = z.strictObject({
   nodeId: nodeIdSchema,
   originalParentId: nodeIdSchema,
   parentId: nodeIdSchema,
+  /** The sibling to put it after, or null for first. Without it, the place is
+   *  the one the item would have if it had been made there. */
+  after: z.union([nodeIdSchema, z.literal('last')]).nullish(),
 });
 export type SpaceMoveInput = z.infer<typeof spaceMoveInputSchema>;
 
@@ -52,6 +55,12 @@ export const spaceMovePreviewSchema = z.discriminatedUnion('status', [
     itemCount: z.number(),
     fromSpace: z.string(),
     toSpace: z.string(),
+    /** The names from the Space down to the parent. */
+    from: z.array(z.string()),
+    to: z.array(z.string()),
+    isSameSpace: z.boolean(),
+    /** People invited to a page above who have not answered yet. */
+    invitedAbove: z.number(),
     shares: z.object({
       people: z.number(),
       groups: z.number(),

@@ -304,10 +304,10 @@ it('shows which colors a block has now', async () => {
   const { rerender } = render(
     <BlockFormatControls editor={editor} blockId="a" onApplied={() => {}} />
   );
-  expect(checked()).toEqual(['Text: Blue', 'Background: Yellow']);
+  expect(checked()).toEqual(['Align left', 'Text: Blue', 'Background: Yellow']);
   rerender(
     <BlockFormatControls editor={editor} blockId="b" onApplied={() => {}} />
   );
-  expect(checked()).toEqual(['Background: Default']);
+  expect(checked()).toEqual(['Align left', 'Background: Default']);
   expect(screen.getByText('Mixed')).toBeInTheDocument();
 });

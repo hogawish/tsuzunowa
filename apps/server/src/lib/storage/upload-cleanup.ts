@@ -2,7 +2,10 @@ import { database, withUploadFileLock } from '@colanode/server/data/database';
 import type { SelectUpload } from '@colanode/server/data/schema';
 import { isMissingUpload } from '@colanode/server/lib/personal-uploads';
 import { storage } from '@colanode/server/lib/storage';
-import { deleteStoredFile } from '@colanode/server/lib/storage/stored-files';
+import {
+  deleteStoredFile,
+  deleteUploadRow,
+} from '@colanode/server/lib/storage/stored-files';
 
 export const removeUploadWhileLocked = async (upload: SelectUpload) => {
   if (!upload.uploaded_at && storage.tusStore.hasExtension('termination')) {
@@ -19,11 +22,7 @@ export const removeUploadWhileLocked = async (upload: SelectUpload) => {
   } catch (error) {
     if (!isMissingUpload(error)) throw error;
   }
-  await database
-    .deleteFrom('uploads')
-    .where('file_id', '=', upload.file_id)
-    .where('upload_id', '=', upload.upload_id)
-    .execute();
+  await deleteUploadRow(upload.file_id, upload.upload_id);
 };
 
 export const cleanUpload = async (

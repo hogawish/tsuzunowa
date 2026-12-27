@@ -1,6 +1,11 @@
 import { containerAttributes } from './container';
 import { loadAllDeferred } from './deferred-loads';
-import { applyExportedImageLayout, readImageLayout } from './image-layout';
+import {
+  applyExportedImageLayout,
+  imageLayoutStyle,
+  isMovedFile,
+  readImageLayout,
+} from './image-layout';
 
 // Export the current reader's page and its referenced images. No traversal
 // of child pages or requests for additional database records or private files.
@@ -153,6 +158,29 @@ const waitForFiles = (source: HTMLElement) =>
     check();
   });
 
+// The images that every current browser draws. Others count as images too, such
+// as Photoshop files, but there is nothing to show of them.
+const drawnTypes = new Set([
+  'image/png',
+  'image/apng',
+  'image/jpeg',
+  'image/jpg',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'image/svg+xml',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+]);
+
+const isDrawn = (node: HTMLElement) => {
+  const type = node.dataset.exportAttachmentMime?.split(';')[0]!.trim();
+  if (!type || drawnTypes.has(type.toLowerCase())) return true;
+  // This browser may draw more, or the file may be another type than it says.
+  return !!node.querySelector('img')?.naturalWidth;
+};
+
 export const buildPageExport = async (
   source: HTMLElement,
   title: string,
@@ -221,6 +249,13 @@ export const buildPageExport = async (
       element.textContent = node.dataset.exportAttachmentName || 'Attachment';
       return element;
     }
+    if (imageId && !isDrawn(node)) {
+      // Like any other attachment, its name stands for it.
+      const note = output.createElement('p');
+      note.id = `block-${imageId}`;
+      note.textContent = node.dataset.exportImageName ?? 'Attachment';
+      return note;
+    }
     if (imageId) {
       const key = `file:${imageId}`;
       if (!cache.has(key)) {
@@ -277,6 +312,19 @@ export const buildPageExport = async (
       ))
         element.setAttribute(key, value);
     }
+    if (node.dataset.exportAttachmentId) {
+      const layout = readImageLayout({
+        imageAlign: node.dataset.exportImageAlign,
+      });
+      if (isMovedFile(layout))
+        Object.assign(element.style, imageLayoutStyle(layout), {
+          display: 'block',
+          width: 'fit-content',
+          maxWidth: '100%',
+        });
+    }
+    if (node.dataset.textAlign)
+      element.dataset.textAlign = node.dataset.textAlign;
     const id = node.dataset.id ?? node.dataset.documentBlock;
     if (id) element.id = `block-${id}`;
     if (element instanceof HTMLDetailsElement) element.open = true;

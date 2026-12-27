@@ -52,10 +52,7 @@ const migrationLockPool = new pg.Pool({
   connectionTimeoutMillis: 3000,
 });
 
-export const withUploadFileLock = async <T>(
-  fileId: string,
-  work: () => Promise<T>
-) => {
+const withStorageLock = async <T>(key: string, work: () => Promise<T>) => {
   let client: pg.PoolClient;
   try {
     client = await uploadLockPool.connect();
@@ -71,7 +68,7 @@ export const withUploadFileLock = async <T>(
     await client.query('begin');
     const result = await client.query<{ locked: boolean }>(
       'select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as locked',
-      ['tsuzunowa:upload:' + fileId]
+      [key]
     );
     return result.rows[0]?.locked ? { result: await work() } : null;
   } finally {
@@ -83,6 +80,14 @@ export const withUploadFileLock = async <T>(
     }
   }
 };
+
+export const withUploadFileLock = <T>(fileId: string, work: () => Promise<T>) =>
+  withStorageLock('tsuzunowa:upload:' + fileId, work);
+
+export const withStorageLinkLock = <T>(
+  storageId: string,
+  work: () => Promise<T>
+) => withStorageLock('tsuzunowa:storage-link:' + storageId, work);
 
 export const database = new Kysely<DatabaseSchema>({
   dialect,

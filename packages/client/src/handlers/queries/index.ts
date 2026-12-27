@@ -18,6 +18,10 @@ import { AccountListQueryHandler } from './accounts/accounts-list';
 import { AgentKeysQueryHandler } from './accounts/agent-keys';
 import { CreationCapabilityQueryHandler } from './accounts/creation-capabilities';
 import {
+  ServerStoragePreviewQueryHandler,
+  ServerStorageQueryHandler,
+} from './accounts/server-storage';
+import {
   ServerUsageQueryHandler,
   ServerUsageSeriesQueryHandler,
 } from './accounts/server-usage';
@@ -96,6 +100,8 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'user.previous-access': new UserPreviousAccessQueryHandler(app),
     'account.verification-settings': new AccountVerificationQueryHandler(app),
     'agent.keys': new AgentKeysQueryHandler(app),
+    'server.storage': new ServerStorageQueryHandler(app),
+    'server.storage.preview': new ServerStoragePreviewQueryHandler(app),
     'server.usage': new ServerUsageQueryHandler(app),
     'server.usage.series': new ServerUsageSeriesQueryHandler(app),
     'workspace.creation-grants': new WorkspaceCreationGrantsQueryHandler(app),

@@ -492,7 +492,7 @@ describe('server-managed Workspace creation grants', () => {
       });
 
     expect((await getCapabilities(operatorDevice.token)).json()).toEqual({
-      createWorkspace: false,
+      createWorkspace: true,
       manageWorkspaceCreation: true,
     });
     expect((await setGrant(ownerDevice.token, owner.id, true)).statusCode).toBe(
@@ -620,6 +620,56 @@ describe('server-managed Workspace creation grants', () => {
       (await setGrant(operatorDevice.token, recipient.id, true)).statusCode
     ).toBe(403);
     expect((await postWorkspace(session.token)).statusCode).toBe(403);
+  });
+
+  it('lets operators create Workspaces until access is revoked or they stop being operators', async () => {
+    const [operator, other] = await Promise.all([
+      createAccount({ password }),
+      createAccount({ password }),
+    ]);
+    config.workspace = workspaceConfigSchema.parse({ creation: 'managed' });
+    config.administration = { operatorAccountIds: [operator.id] };
+
+    const { token, workspaces } = await login(operator.email);
+    expect(workspaces).toMatchObject([
+      { user: { accountId: operator.id, role: 'owner' } },
+    ]);
+    expect((await login(other.email)).workspaces).toEqual([]);
+    expect((await postWorkspace(token)).statusCode).toBe(200);
+
+    const route = '/client/v1/accounts/workspace-creation-grants/';
+    const headers = buildAuthHeader(token);
+    const setGrant = (allowed: boolean) =>
+      app.inject({
+        method: 'PUT',
+        url: route + operator.id,
+        headers,
+        payload: { allowed },
+      });
+    const lookup = await app.inject({
+      method: 'POST',
+      url: route + 'lookup',
+      headers,
+      payload: { email: operator.email },
+    });
+    expect(lookup.json()).toMatchObject({
+      allowed: true,
+      changedBy: null,
+      changedAt: null,
+    });
+
+    // Without a recorded grant, leaving the list of operators ends it.
+    config.administration = { operatorAccountIds: [] };
+    expect((await postWorkspace(token)).statusCode).toBe(403);
+
+    config.administration = { operatorAccountIds: [operator.id] };
+    expect((await setGrant(false)).json()).toMatchObject({
+      allowed: false,
+      changedBy: operator.id,
+    });
+    expect((await postWorkspace(token)).statusCode).toBe(403);
+    expect((await setGrant(true)).json()).toMatchObject({ allowed: true });
+    expect((await postWorkspace(token)).statusCode).toBe(200);
   });
 
   it('pages current grants and audit entries without returning revoked grants', async () => {

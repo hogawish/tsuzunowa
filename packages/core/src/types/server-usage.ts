@@ -11,7 +11,10 @@ export const usageCapacitySchema = z.object({
   files: z.number(),
   nodeBytes: bytes,
   documentBytes: bytes,
+  /** All attachments, wherever they are. */
   fileBytes: bytes,
+  /** The part of `fileBytes` that is in an external storage. */
+  movedFileBytes: bytes.default(0),
   historyBytes: bytes,
 });
 export type UsageCapacity = z.infer<typeof usageCapacitySchema>;
@@ -50,6 +53,8 @@ export type CloudPlan = z.infer<typeof cloudPlanSchema>;
 const growthSchema = z.object({
   days: z.number().positive(),
   attachmentBytesPerDay: z.number(),
+  /** The growth of what stays on the server. */
+  serverAttachmentBytesPerDay: z.number().optional(),
   databaseBytesPerDay: z.number(),
 });
 export type UsageGrowth = z.infer<typeof growthSchema>;
@@ -76,6 +81,17 @@ export const usageOverviewSchema = z.object({
   current: usageCapacitySchema
     .extend({ sampledAt: z.iso.datetime() })
     .nullable(),
+  /** Measured now. Missing from servers that keep every file themselves. */
+  attachments: z
+    .object({
+      serverFiles: z.number(),
+      serverBytes: bytes,
+      movedFiles: z.number(),
+      movedBytes: bytes,
+      /** Moved files whose copy on the server has not been deleted yet. */
+      keptCopyBytes: bytes,
+    })
+    .optional(),
   database: z.object({ bytes, indexBytes: bytes }),
   storage: z.object({
     type: z.enum(['file', 's3', 'gcs', 'azure']),

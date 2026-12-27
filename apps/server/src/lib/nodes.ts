@@ -50,7 +50,10 @@ import {
   nodeTiming,
   nodeTimingEnabled,
 } from '@colanode/server/lib/node-create-timing';
-import { deleteStoredFile } from '@colanode/server/lib/storage/stored-files';
+import {
+  deleteStoredFile,
+  deleteUploadRow,
+} from '@colanode/server/lib/storage/stored-files';
 import { jobService } from '@colanode/server/services/job-service';
 import { WorkspaceContext } from '@colanode/server/types/api';
 import {
@@ -917,10 +920,7 @@ const tryDeleteNodeFromMutation = async (
     if (upload) {
       await deleteStoredFile(upload);
 
-      await database
-        .deleteFrom('uploads')
-        .where('file_id', '=', mutation.nodeId)
-        .execute();
+      await deleteUploadRow(upload.file_id, upload.upload_id);
     }
   }
 

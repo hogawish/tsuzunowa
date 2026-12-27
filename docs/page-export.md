@@ -11,7 +11,7 @@ links. Database exports contain the rows currently displayed by the selected vie
 not all records or every view. Open/load the desired database rows before export. Body images are included even
 when their previews have not been loaded or are outside the viewport.
 Video/audio/file binaries are not bundled; their displayed names/links are retained
-where present. This is a viewing snapshot, not a restorable workspace backup.
+where present. The same goes for images that browsers cannot draw, such as PSD files. This is a viewing snapshot, not a restorable workspace backup.
 
 Both HTML and PDF embed original page images, reusing loaded originals or fetching
 referenced images through the current reader’s existing authenticated download.

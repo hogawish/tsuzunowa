@@ -1,6 +1,7 @@
 import { Editor } from '@tiptap/core';
 import { toast } from 'sonner';
 
+import { BlockAlignControls } from '@colanode/ui/editor/menus/block-align-controls';
 import {
   blockTypes,
   canConvertBlock,
@@ -140,6 +141,11 @@ export const BlockFormatControls = ({
           </button>
         ))}
       </div>
+      <BlockAlignControls
+        editor={editor}
+        blockId={blockId}
+        onApplied={onApplied}
+      />
       {(['color', 'background'] as const).map((mode) => {
         const label = mode === 'color' ? 'Text color' : 'Background color';
         const colors = mode === 'color' ? editorTextColors : editorColors;

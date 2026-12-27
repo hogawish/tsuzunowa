@@ -4,6 +4,7 @@ import {
   extractNodeName,
   extractNodeRole,
   getNodeModel,
+  type Node,
   type NotionRepairFollowupInput,
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
@@ -19,6 +20,11 @@ import {
   type RepairContext,
   type RepairPreview,
 } from './notion-repair-context';
+
+/** Moving is for those who manage the Space, although others can edit it. */
+export const managesSpace = (user: RepairContext['user'], nodes: Node[]) =>
+  nodes[0]?.type === 'space' &&
+  extractNodeRole(nodes[0], user.id, user.groupRoles) === 'admin';
 
 export async function listMoveDestinations(
   workspaceId: string,
@@ -42,11 +48,7 @@ export async function listMoveDestinations(
         !['space', 'page', 'folder'].includes(target.node.type) ||
         !hasConsistentPath(source.tree) ||
         !hasConsistentPath(target.tree) ||
-        (source.row.root_id !== target.row.root_id &&
-          ![source, target].every(
-            ({ nodes }) =>
-              extractNodeRole(nodes[0]!, user.id, user.groupRoles) === 'admin'
-          )) ||
+        ![source, target].every(({ nodes }) => managesSpace(user, nodes)) ||
         target.tree.some((node) => node.id === nodeId)
       )
         throw repairUnavailable();
@@ -102,6 +104,7 @@ export async function previewParentRepair(
   const next = { ...source.node, parentId: target.node.id };
   const model = getNodeModel(source.node.type);
   if (
+    ![source, target].every(({ nodes }) => managesSpace(ctx.user, nodes)) ||
     !model.canUpdateAttributes({
       user: ctx.user,
       tree: source.nodes,

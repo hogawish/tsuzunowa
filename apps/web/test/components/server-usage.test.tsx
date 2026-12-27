@@ -61,6 +61,7 @@ const capacity = {
   nodeBytes: 1024,
   documentBytes: 1024,
   fileBytes: 2 * gb,
+  movedFileBytes: 0,
   historyBytes: 4096,
 };
 const recorded: UsageOverview = {
@@ -239,4 +240,34 @@ it('rounds the axis up to a whole step', () => {
   expect(axisTop(1)).toBe(1);
   expect(axisTop(900)).toBe(1024);
   expect(axisTop(3 * gb)).toBe(4 * gb);
+});
+
+it('tells apart what is on the server and what is in external storage', async () => {
+  show(
+    {
+      ...recorded,
+      attachments: {
+        serverFiles: 2,
+        serverBytes: gb,
+        movedFiles: 1,
+        movedBytes: 3 * gb,
+        keptCopyBytes: gb / 2,
+      },
+    },
+    {
+      ...series,
+      capacity: [
+        { ...series.capacity[0]!, fileBytes: 4 * gb, movedFileBytes: 3 * gb },
+      ],
+    }
+  );
+  const tile = async (label: string) =>
+    (await screen.findByText(label)).parentElement!;
+  expect(await tile('Attachments on this server')).toHaveTextContent(
+    /1 GB2 files, measured now\. Copies of moved files that are still here take up 512 MB more/
+  );
+  expect(await tile('Attachments in external storage')).toHaveTextContent(
+    /3 GB1 files/
+  );
+  expect(await screen.findAllByText('In external storage')).not.toEqual([]);
 });

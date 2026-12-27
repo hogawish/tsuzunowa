@@ -67,6 +67,7 @@ it('adds process deltas, keeps latest capacity and expires each UTC series indep
       documentBytes: '10',
       files: '1',
       fileBytes: '9007199254740993',
+      movedFileBytes: '7',
       historyBytes: '12',
     };
     await saveCapacity(trx, [sample], new Date(t + 3600000));

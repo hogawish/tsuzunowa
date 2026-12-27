@@ -2,6 +2,7 @@ import { strFromU8, unzipSync } from 'fflate';
 import { expect, it, vi } from 'vitest';
 
 import type { PageExportSnapshot, RichTextContent } from '@colanode/core';
+import { previewNotionZip } from '@colanode/ui/lib/notion-import';
 import { buildNotionTreeZip } from '@colanode/ui/lib/notion-tree-export';
 
 const item = (
@@ -283,4 +284,75 @@ it('bundles direct external image previews while keeping Drive embeds as source 
       files[Object.keys(files).find((name) => name.endsWith('.html'))!]!
     )
   ).toContain('https://drive.google.com/file/d/example/view');
+});
+
+it('keeps where text and files are aligned, through an import as well', async () => {
+  const page = { ...item('page'), name: 'Page' };
+  const line = (
+    id: string,
+    parentId: string,
+    index: string,
+    textAlign?: string
+  ) => ({
+    id,
+    type: 'paragraph',
+    parentId,
+    index,
+    ...(textAlign && { attrs: { textAlign } }),
+    content: [{ type: 'text', text: id }],
+  });
+  const block = (
+    type: string,
+    id: string,
+    parentId: string,
+    index: string
+  ) => ({
+    id,
+    type,
+    parentId,
+    index,
+  });
+  page.content = {
+    type: 'rich_text',
+    blocks: {
+      middle: line('middle', 'page', 'a0', 'center'),
+      title: { ...line('title', 'page', 'a1', 'right'), type: 'heading2' },
+      usual: line('usual', 'page', 'a2'),
+      list: block('bulletList', 'list', 'page', 'a3'),
+      entry: block('listItem', 'entry', 'list', 'a0'),
+      bullet: line('bullet', 'entry', 'a0', 'center'),
+      clip: {
+        ...block('file', 'clip', 'page', 'a4'),
+        attrs: { imageAlign: 'right' },
+      },
+    },
+  };
+  page.files = [
+    { id: 'clip', name: 'clip.mp4', subtype: 'video', mimeType: 'video/mp4' },
+  ];
+  const { bytes, paths } = await buildNotionTreeZip('page', {
+    read: async () => page,
+    resolveImage: async () => new Blob(['clip']),
+    sourceUrl: url,
+  });
+  const html = new DOMParser().parseFromString(
+    strFromU8(unzipSync(bytes)[paths.get('page')!]!),
+    'text/html'
+  );
+  const alignOf = (id: string) =>
+    html.getElementById('block-' + id)!.style.textAlign;
+  expect(['middle', 'title', 'clip'].map(alignOf)).toEqual([
+    'center',
+    'right',
+    'right',
+  ]);
+  expect(['usual', 'bullet'].map(alignOf)).not.toContain('center');
+  const [middle, title, usual, , clip] = previewNotionZip(bytes).items[0]!.body;
+  expect(middle!.attrs).toMatchObject({ textAlign: 'center' });
+  expect(title).toMatchObject({
+    type: 'heading2',
+    attrs: { textAlign: 'right' },
+  });
+  expect(usual!.attrs?.textAlign).toBeUndefined();
+  expect(clip!.attrs).toMatchObject({ imageAlign: 'right' });
 });

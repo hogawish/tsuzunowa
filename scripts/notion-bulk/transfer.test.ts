@@ -1759,3 +1759,26 @@ test('parallel split documents respect the operation budget and resume in order'
     }
   });
 });
+
+test('waits for as long as the server is making room for attachments', async (t) => {
+  const env = process.env;
+  process.env = { ...env, TSUZUNOWA_MIGRATION_TOKEN: 'fixture-session' };
+  t.after(() => {
+    process.env = env;
+  });
+  let refused = 0;
+  t.mock.method(globalThis, 'fetch', async (input: URL) =>
+    serveOpening(input.pathname, () =>
+      // One more than the tries that a rate limit is given.
+      refused < 5
+        ? (refused++,
+          Response.json(
+            { code: 'server_storage_low', message: 'Wait.' },
+            { status: 429, headers: { 'retry-after': '0' } }
+          ))
+        : Response.json({ results: [] })
+    )
+  );
+  await withClient(target, true, (client) => client.mutate([]));
+  assert.equal(refused, 5);
+});

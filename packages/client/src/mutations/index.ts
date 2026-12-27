@@ -9,6 +9,7 @@ export * from './accounts/account-approval';
 export * from './accounts/account-suspension';
 export * from './accounts/account-verification';
 export * from './accounts/server-appearance';
+export * from './accounts/server-storage';
 export * from './auth/email-login';
 export * from './auth/email-password-reset-complete';
 export * from './auth/email-password-reset-init';
@@ -164,6 +165,9 @@ export enum MutationErrorCode {
   NodeCollaboratorUpdateFailed = 'node_collaborator_update_failed',
   UserNotFound = 'user_not_found',
   NodeNotFound = 'node_not_found',
+  DocumentInvalid = 'document_invalid',
+  DocumentUpdateForbidden = 'document_update_forbidden',
+  DocumentUpdateFailed = 'document_update_failed',
   RootNotFound = 'root_not_found',
   FileCreateForbidden = 'file_create_forbidden',
   FileCreateFailed = 'file_create_failed',

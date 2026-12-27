@@ -34,6 +34,7 @@ import {
   verifyStoredUploadDigest,
 } from '@colanode/server/lib/personal-uploads';
 import { storage } from '@colanode/server/lib/storage';
+import { askToWaitForRoom } from '@colanode/server/lib/storage/external/room';
 import { buildFileStoragePath } from '@colanode/server/lib/storage/paths';
 import { RedisLocker } from '@colanode/server/lib/storage/tus/redis-locker';
 import { removeUploadWhileLocked } from '@colanode/server/lib/storage/upload-cleanup';
@@ -445,6 +446,8 @@ export const fileUploadTusRoute: FastifyPluginCallbackZod = (
         return response;
       };
 
+      const waiting = askToWaitForRoom(request.method, reply);
+      if (waiting) return waiting;
       const locked = await withUploadFileLock(fileId, serveTus);
       if (!locked) {
         return reply.header('Tus-Resumable', '1.0.0').code(423).send({

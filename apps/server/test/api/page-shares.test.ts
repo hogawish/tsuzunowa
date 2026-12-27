@@ -314,6 +314,7 @@ it('shares a single page and its children and attachments until access is remove
           parentId: childId,
           index: 'a0',
           type: 'file',
+          attrs: { imageAlign: 'right', imageWidth: '50%' },
         },
       },
     },
@@ -530,7 +531,13 @@ it('shares a single page and its children and attachments until access is remove
     },
   ]);
   expect(sharedChild.filePlacements).toEqual([
-    { id: childFile, parentId: childId, index: 'a0' },
+    {
+      id: childFile,
+      parentId: childId,
+      index: 'a0',
+      imageAlign: 'right',
+      imageWidth: '50%',
+    },
   ]);
   expect(sharedChild.content.blocks).not.toHaveProperty(childFile);
   expect((await read(pageId, outsideHeaders)).statusCode).toBe(404);

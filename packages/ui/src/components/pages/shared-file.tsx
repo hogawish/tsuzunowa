@@ -12,6 +12,7 @@ import { Button } from '@colanode/ui/components/ui/button';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import {
   imageLayoutStyle,
+  isMovedFile,
   type ImageBlockLayout,
 } from '@colanode/ui/lib/image-layout';
 import { cn } from '@colanode/ui/lib/utils';
@@ -39,6 +40,8 @@ export const SharedFileBlock = ({
   });
   const isImage = file.subtype === 'image';
   const sized = isImage && !!imageLayout.imageWidth;
+  const moved = isMovedFile(imageLayout);
+  const position = isImage || moved ? imageLayoutStyle(imageLayout) : undefined;
   const isPlayable = file.subtype === 'audio' || file.subtype === 'video';
   const load = (isImage && inView) || (isPlayable && playableRequested);
 
@@ -90,7 +93,7 @@ export const SharedFileBlock = ({
       className="my-1 w-full"
       data-export-image-id={isImage ? file.id : undefined}
       data-export-image-name={isImage ? file.name : undefined}
-      data-export-image-align={isImage ? imageLayout.imageAlign : undefined}
+      data-export-image-align={imageLayout.imageAlign}
       data-export-image-width={isImage ? imageLayout.imageWidth : undefined}
       data-export-attachment-id={file.id}
       data-export-attachment-name={file.name}
@@ -105,7 +108,7 @@ export const SharedFileBlock = ({
               ? 'min-h-10 [&_img]:h-auto [&_img]:w-full [&_img]:max-h-none'
               : 'h-72 max-w-lg p-2'
           )}
-          style={isImage ? imageLayoutStyle(imageLayout) : undefined}
+          style={position}
         >
           {preview ? (
             isImage ? (
@@ -126,7 +129,17 @@ export const SharedFileBlock = ({
           )}
         </div>
       )}
-      <div className="flex max-w-lg items-center gap-2">
+      <div
+        className={cn(
+          'flex items-center gap-2',
+          moved ? 'w-fit max-w-[min(100%,32rem)]' : 'max-w-lg'
+        )}
+        style={
+          moved
+            ? imageLayoutStyle({ imageAlign: imageLayout.imageAlign })
+            : undefined
+        }
+      >
         {!isImage && (
           <FileIcon
             mimeType={file.mimeType ?? ''}

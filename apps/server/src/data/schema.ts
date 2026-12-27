@@ -301,6 +301,7 @@ interface UploadTable {
   encryption_key_id: ColumnType<string | null, string | null, string | null>;
   encrypted_file_key: ColumnType<Buffer | null, Buffer | null, Buffer | null>;
   stored_size: ColumnType<string | null, string | null, string | null>;
+  storage_decided_at: ColumnType<Date | null, Date | null, Date | null>;
 }
 
 export type SelectUpload = Selectable<UploadTable>;
@@ -491,6 +492,7 @@ interface UsageCapacityTable extends UsageScope {
   document_bytes: string;
   files: string;
   file_bytes: string;
+  moved_file_bytes: string;
   history_bytes: string;
 }
 
@@ -562,6 +564,88 @@ export interface DatabaseSchema {
     operation_id: string;
     generation: number;
     expires_at: Date;
+  };
+  storage_settings: {
+    id: ColumnType<number, number | undefined, never>;
+    enabled: boolean;
+    enabled_at: Date | null;
+    rules: JSONColumnType<unknown[], string, string>;
+    version: number;
+    updated_by: string | null;
+    updated_at: Date | null;
+  };
+  storage_checks: {
+    storage_id: string;
+    task: 'check' | 'repair' | null;
+    run_id: string;
+    alive_at: Date;
+    objects: Generated<number>;
+    started_at: Date;
+    finished_at: Date | null;
+    last_error: string | null;
+    link_id: string | null;
+    number: string | null;
+    started: string | null;
+    other_server: Generated<boolean>;
+    foreign_files: Generated<boolean>;
+    report: unknown;
+  };
+  storage_check_files: {
+    storage_id: string;
+    file_id: string;
+    kind: 'lost' | 'found';
+    object_key: string;
+  };
+  storage_links: {
+    storage_id: string;
+    link_id: string;
+    number: string;
+    token: string;
+    writer: string;
+    next_token: string | null;
+    stop_reason: string | null;
+    stopped_at: Date | null;
+    checked_at: Date;
+    created_at: ColumnType<Date, Date | undefined, never>;
+  };
+  storage_transfers: {
+    id: string;
+    file_id: string;
+    upload_id: string;
+    version_id: string;
+    workspace_id: string;
+    from_storage_id: string;
+    to_storage_id: string;
+    object_key: string;
+    status: ColumnType<
+      'pending' | 'copied' | 'done' | 'cancelled' | 'failed',
+      'pending' | undefined,
+      'pending' | 'copied' | 'done' | 'cancelled' | 'failed'
+    >;
+    size: string;
+    sha256: string | null;
+    attempts: ColumnType<number, number | undefined, number>;
+    next_at: ColumnType<Date, Date | undefined, Date>;
+    lease_id: string | null;
+    lease_until: Date | null;
+    last_error: string | null;
+    created_at: ColumnType<Date, Date | undefined, never>;
+    finished_at: Date | null;
+  };
+  storage_deletions: {
+    id: GeneratedAlways<string>;
+    storage_id: string;
+    object_key: string;
+    file_id: string;
+    version_id: string;
+    workspace_id: string;
+    reason: 'moved' | 'file_deleted' | 'move_cancelled';
+    delete_after: Date;
+    attempts: ColumnType<number, number | undefined, number>;
+    next_at: ColumnType<Date, Date | undefined, Date>;
+    last_error: string | null;
+    created_at: ColumnType<Date, Date | undefined, never>;
+    deleted_at: Date | null;
   };
   server_appearance: {
     id: number;

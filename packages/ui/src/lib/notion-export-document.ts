@@ -4,7 +4,7 @@ import { buildEditorContent } from '@colanode/client/lib';
 import { getBlockIndent, type PageExportSnapshot } from '@colanode/core';
 import { containerAttributes } from '@colanode/ui/lib/container';
 import { readExternalReference } from '@colanode/ui/lib/external-reference';
-import { readImageLayout } from '@colanode/ui/lib/image-layout';
+import { readImageLayout, readTextAlign } from '@colanode/ui/lib/image-layout';
 import { markExportAttachment } from '@colanode/ui/lib/notion-attachments';
 
 const backgrounds: Record<string, string> = {
@@ -115,14 +115,14 @@ export const renderNotionExportDocument = (
       const file = files.get(id);
       const element = document.createElement('div');
       element.dataset.id = id;
+      const layout = readImageLayout(node.attrs);
+      if (layout.imageAlign)
+        element.dataset.exportImageAlign = layout.imageAlign;
       if (file) markExportAttachment(element, file);
       if (!file) element.dataset.exportFileUnavailable = 'true';
       else if (file.subtype === 'image') {
         element.dataset.exportImageId = id;
         element.dataset.exportImageName = file.name;
-        const layout = readImageLayout(node.attrs);
-        if (layout.imageAlign)
-          element.dataset.exportImageAlign = layout.imageAlign;
         if (layout.imageWidth)
           element.dataset.exportImageWidth = layout.imageWidth;
       } else {
@@ -176,6 +176,8 @@ export const renderNotionExportDocument = (
     }
     element.style.backgroundColor =
       backgrounds[String(node.attrs?.blockBackground)] ?? '';
+    const textAlign = readTextAlign(node.attrs?.textAlign);
+    if (textAlign) element.dataset.textAlign = textAlign;
     for (const attr of ['colspan', 'rowspan', 'start']) {
       if (node.attrs?.[attr] !== undefined)
         element.setAttribute(attr, String(node.attrs[attr]));
@@ -220,6 +222,12 @@ export const renderNotionExportDocument = (
     return element;
   };
   source.appendChild(render(buildEditorContent(snapshot.id, snapshot.content)));
+  // Text in a list or a cell is not aligned on its own.
+  for (const text of Array.from(
+    source.querySelectorAll<HTMLElement>('[data-text-align]')
+  ))
+    if (!text.closest('li,td,th'))
+      text.style.textAlign = text.dataset.textAlign!;
   // Some children exist only in the sidebar. Give those the same portable
   // hierarchy without pretending they were embedded blocks in the original.
   const unplaced = snapshot.children.filter(
