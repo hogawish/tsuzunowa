@@ -1,7 +1,7 @@
 import http from 'node:http';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import {
   countAccepted,
@@ -63,6 +63,34 @@ it('counts queries and keeps the slowest, but not its own', () => {
   });
   // No query since then is not a query that took no time.
   expect(counter.read()).toEqual({ levels: {}, counters });
+});
+
+it('counts what passes after an upgrade while the connection stays open', async () => {
+  const server = http.createServer();
+  server.on('upgrade', (_, socket) => {
+    socket.write('HTTP/1.1 101 Switching Protocols\r\n\r\n');
+    socket.on('data', () => {});
+    socket.on('end', () => socket.destroy());
+    socket.write(Buffer.alloc(300_000));
+  });
+  const read = countAccepted(server);
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+  const { port } = server.address() as AddressInfo;
+  const client = net.connect(port, '127.0.0.1');
+  client.on('data', () => {});
+  client.write(
+    'GET / HTTP/1.1\r\nHost: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n'
+  );
+  await vi.waitFor(() =>
+    expect(read()['traffic.sent']).toBeGreaterThanOrEqual(300_000)
+  );
+  client.write(Buffer.alloc(200_000));
+  await vi.waitFor(() =>
+    expect(read()['traffic.received']).toBeGreaterThanOrEqual(200_000)
+  );
+  expect(client.destroyed).toBe(false);
+  client.end();
+  await new Promise((done) => server.close(done));
 });
 
 it('counts the bytes of accepted connections, open or closed', async () => {

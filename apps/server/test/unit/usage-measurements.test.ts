@@ -132,6 +132,7 @@ it('shows only what can be worked out again from the downloaded readings', () =>
       }
       near(find(day, id).p95, p95.shown);
       near(find(day, id).latest, readings.at(-1)!.shown);
+      expect(find(day, id).latestAt).toBe(readings.at(-1)!.at);
       expect(find(year, id).p95).toBeNull();
     }
     // Digits are kept as they were read.

@@ -4,6 +4,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -94,9 +95,9 @@ const rowOf = async (label: string | RegExp) =>
 
 it('measures now without a record, and says that there is none', async () => {
   show({ ...blank, enabled: false });
-  expect(await screen.findByText(/not keeping a record yet/)).toHaveTextContent(
-    'TSUZUNOWA_USAGE_ENABLED=true'
-  );
+  expect(
+    await screen.findByText(/^The sizes and the free space below/)
+  ).toHaveTextContent('TSUZUNOWA_USAGE_ENABLED=true');
   expect(await rowOf('Attachments')).toHaveTextContent('3 files2 GB');
   expect(await rowOf('Unfinished uploads')).toHaveTextContent('512 MB');
   expect(await rowOf('Database')).toHaveTextContent('256 MB of it indexes1 GB');
@@ -106,6 +107,21 @@ it('measures now without a record, and says that there is none', async () => {
   expect(await rowOf(/^Backups/)).toHaveTextContent('Not measured');
   expect(screen.queryByRole('img')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Download CSV' })).toBeNull();
+});
+
+it('refreshes every part of the page', async () => {
+  show(recorded);
+  await screen.findByRole('img', { name: /Traffic an hour/ });
+  const asked = () => executeQuery.mock.calls.map(([input]) => input.type);
+  executeQuery.mockClear();
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }));
+  await waitFor(() =>
+    expect(asked().toSorted()).toEqual([
+      'server.measurements',
+      'server.usage',
+      'server.usage.series',
+    ])
+  );
 });
 
 it('gives free space apart from what this Tsuzunowa uses', async () => {

@@ -156,8 +156,8 @@ export const readMeasurements = async (
       SELECT measure, min(bucket) AS "since" FROM usage_measurements
       WHERE minutes = 60 GROUP BY measure
     `.execute(db),
-    sql<{ measure: string; value: number }>`/* usage */
-      SELECT DISTINCT ON (measure) measure, value
+    sql<{ measure: string; value: number; at: Date }>`/* usage */
+      SELECT DISTINCT ON (measure) measure, value, at
       FROM (${valuesFrom(sql`${recent}::timestamptz`)}) v
       ORDER BY measure, at DESC
     `.execute(db),
@@ -180,6 +180,7 @@ export const readMeasurements = async (
         id,
         since: first.get(id)?.since.toISOString() ?? null,
         latest: shown(last.get(id)?.value),
+        latestAt: last.get(id)?.at.toISOString() ?? null,
         average: shown(row?.average),
         total: row && counter ? row.average * row.weight : null,
         p95: shown(row?.p95),

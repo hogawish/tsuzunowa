@@ -1,3 +1,4 @@
+import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 
 import {
@@ -13,6 +14,7 @@ import {
 } from '@colanode/ui/components/accounts/usage/csv';
 import { RawReadings } from '@colanode/ui/components/accounts/usage/raw-readings';
 import {
+  HowToRecord,
   RangePicker,
   ServerMeasurements,
 } from '@colanode/ui/components/accounts/usage/server-measurements';
@@ -25,6 +27,10 @@ import {
   UsageChart,
   type UsageChartBucket,
 } from '@colanode/ui/components/accounts/usage/usage-chart';
+import {
+  refreshUsage,
+  usageQuery,
+} from '@colanode/ui/components/accounts/usage/usage-query';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useQuery } from '@colanode/ui/hooks/use-query';
 import { cn } from '@colanode/ui/lib/utils';
@@ -126,8 +132,7 @@ const Trends = ({ accountId }: { accountId: string }) => {
   const query = useQuery(
     { type: 'server.usage.series', accountId, range, ...scope },
     {
-      retry: false,
-      refetchInterval: 300_000,
+      ...usageQuery,
       placeholderData: (previous) => previous,
     }
   );
@@ -338,10 +343,8 @@ const Trends = ({ accountId }: { accountId: string }) => {
 };
 
 export const ServerUsage = ({ accountId }: { accountId: string }) => {
-  const query = useQuery(
-    { type: 'server.usage', accountId },
-    { retry: false, refetchInterval: 300_000 }
-  );
+  const client = useQueryClient();
+  const query = useQuery({ type: 'server.usage', accountId }, usageQuery);
   const overview = query.data;
   const empty = overview?.recordingSince === null;
   return (
@@ -354,7 +357,7 @@ export const ServerUsage = ({ accountId }: { accountId: string }) => {
             left out.
           </p>
         </div>
-        <Button variant="outline" onClick={() => void query.refetch()}>
+        <Button variant="outline" onClick={() => void refreshUsage(client)}>
           Refresh
         </Button>
       </div>
@@ -363,12 +366,11 @@ export const ServerUsage = ({ accountId }: { accountId: string }) => {
         <>
           {!overview.enabled && (
             <p role="status" className="rounded-md border p-3 text-sm">
+              <strong>Usage recording is off.</strong>{' '}
               {empty
-                ? 'This server is not keeping a record yet. The sizes and the free space below are measured now. Traffic, CPU and memory need a record.'
-                : 'This server stopped keeping a record. The history below ends when that happened.'}{' '}
-              To start, the person who set up the server turns on usage
-              recording with <code>TSUZUNOWA_USAGE_ENABLED=true</code> and
-              restarts the server. Time before that stays without a record.
+                ? 'The sizes and the free space below are measured now. Traffic, CPU and memory need a record.'
+                : 'The history below ends when it was turned off.'}{' '}
+              <HowToRecord />
             </p>
           )}
           {overview.enabled && empty && (

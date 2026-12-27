@@ -17,6 +17,7 @@ import {
   UsageChart,
   type UsageChartBucket,
 } from '@colanode/ui/components/accounts/usage/usage-chart';
+import { usageQuery } from '@colanode/ui/components/accounts/usage/usage-query';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useQuery } from '@colanode/ui/hooks/use-query';
 import { cn } from '@colanode/ui/lib/utils';
@@ -158,6 +159,7 @@ export const summaryCsv = ({
     'Period from (UTC)',
     'Period to (UTC)',
     'Latest',
+    'Latest read at (UTC)',
     'Average',
     'Total',
     'Unit of the total',
@@ -180,6 +182,7 @@ export const summaryCsv = ({
         csvTime(from),
         csvTime(to),
         row.latest,
+        csvTime(row.latestAt),
         row.average,
         row.total,
         row.total === null ? null : measure.unit,
@@ -204,7 +207,7 @@ const Values = ({ row, unit }: { row: Row; unit: ShownUnit }) => {
   );
   return (
     <>
-      {cell(row.latest)}
+      {cell(row.latest, row.latestAt && when(row.latestAt))}
       {cell(
         row.average,
         row.total !== null &&
@@ -229,7 +232,7 @@ const History = ({
 }) => {
   const query = useQuery(
     { type: 'server.measurements.points', accountId, range, measure: id },
-    { retry: false, refetchInterval: 300_000 }
+    usageQuery
   );
   const measure = serverMeasures[id]!;
   const { data } = query;
@@ -270,6 +273,14 @@ const History = ({
   );
 };
 
+export const HowToRecord = () => (
+  <>
+    To start, the person who set up the server sets{' '}
+    <code>TSUZUNOWA_USAGE_ENABLED=true</code> and restarts the server. Time
+    before that stays without a record.
+  </>
+);
+
 export const ServerMeasurements = ({
   accountId,
   enabled,
@@ -282,14 +293,24 @@ export const ServerMeasurements = ({
   const query = useQuery(
     { type: 'server.measurements', accountId, range },
     {
-      retry: false,
-      refetchInterval: 300_000,
+      ...usageQuery,
       placeholderData: (previous) => previous,
     }
   );
   const { data } = query;
   const rows = (data?.measures ?? []).filter((row) => serverMeasures[row.id]);
   const recorded = rows.filter((row) => row.average !== null);
+  // A table of nothing would not tell why there is nothing.
+  if (data && !enabled && rows.every((row) => row.since === null))
+    return (
+      <section className="space-y-2" aria-label="Server measurements">
+        <h4 className="text-lg font-semibold">Load</h4>
+        <p className="text-sm text-muted-foreground">
+          Traffic, CPU and memory are not shown, because usage recording is off.{' '}
+          <HowToRecord />
+        </p>
+      </section>
+    );
   const shown =
     recorded.find((row) => row.id === chosen) ??
     recorded.find((row) => row.id === 'traffic.sent') ??
@@ -395,7 +416,7 @@ export const ServerMeasurements = ({
                                 ? 'No record in this period.'
                                 : enabled
                                   ? `Not measured. ${reason ?? ''}`
-                                  : 'No record yet.'}
+                                  : 'No record. Usage recording is off.'}
                             </td>
                           ) : (
                             <Values row={row} unit={measure.shown} />
@@ -414,8 +435,11 @@ export const ServerMeasurements = ({
             readings, divided by the seconds between them. Average: all of the
             period. 95% of readings: 95% of the readings were at or below this,
             and the time is the last one at or above it. Highest: the highest
-            single reading. Latest: the last reading. Limit: the most that the
-            container or the database may use now.
+            single reading. Latest: the last reading when this page was loaded
+            or refreshed, up to two minutes before. Its traffic is zero when
+            nothing was loaded or changed in those seconds, also while the app
+            is open. Limit: the most that the container or the database may use
+            now.
             {range === '1y' &&
               ' A year is worked out from its days, which do not give a 95% value.'}
           </p>

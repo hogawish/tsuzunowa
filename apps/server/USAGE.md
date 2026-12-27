@@ -8,7 +8,7 @@ People who may manage the whole server see **Server usage** under Server adminis
 
 - **Storage used by this Tsuzunowa** is measured when the page opens, also when recording is off: attachments, unfinished uploads, copies of moved attachments, the database with its indexes, its write-ahead log, and the total. Backups, container images, container logs and the files of Valkey cannot be seen from the application. The page lists them as not measured, and they are not in the total.
 - **Free disk space** is what is left on each disk that holds the attachments or the database, with a warning when it is low. Other things on the same disk use that space too, so the page gives no share in use.
-- **Load** has the traffic, CPU, memory and disk use of each part, described below.
+- **Load** has the traffic, CPU, memory and disk use of each part, described below. A reading can be loaded up to two minutes after it was taken. The page loads new ones every five minutes, or with **Refresh**. An open app that loads and changes nothing has no traffic, which is a zero and not a missing record.
 - **Raw readings** downloads every reading of the chosen days.
 - **Content and traffic by Workspace** covers 24 hours, 7 days, 30 days or a year.
 

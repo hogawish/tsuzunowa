@@ -16,6 +16,7 @@ import {
 const missing = {
   since: null,
   latest: null,
+  latestAt: null,
   average: null,
   total: null,
   p95: null,
@@ -28,6 +29,7 @@ const measured: Record<string, Partial<Measurements['measures'][number]>> = {
   'app.cpu': {
     since: '2026-01-01T00:00:00.000Z',
     latest: 0.5,
+    latestAt: '2026-01-02T23:59:30.000Z',
     average: 0.25,
     p95: 1.5,
     p95At: '2026-01-02T03:04:00.000Z',
@@ -106,13 +108,15 @@ it('shows busy times, and tells zero from what was not measured', async () => {
   expect(screen.queryByText(/whole server/i)).toBeNull();
 });
 
-it('says that there is no record yet', async () => {
+it('says why there is nothing and how to start, instead of an empty table', async () => {
   show(false, {
     ...data,
     measures: data.measures.map(({ id }) => ({ id, ...missing })),
   });
-  await screen.findByText('Application container');
-  expect(rowOf('CPU')).toHaveTextContent('No record yet.');
+  expect(
+    await screen.findByText(/because usage recording is off/)
+  ).toHaveTextContent('TSUZUNOWA_USAGE_ENABLED=true');
+  expect(screen.queryByRole('table')).toBeNull();
   expect(screen.queryByRole('img')).toBeNull();
 });
 
@@ -141,10 +145,10 @@ it('writes CSV that a spreadsheet can calculate with', () => {
   for (const row of rows) expect(row).toHaveLength(head!.length);
   const lines = toCsv([head!, ...rows]).split('\r\n');
   expect(lines).toContain(
-    'Application container,CPU,cores,30,2026-01-01 00:00:00,2025-12-27 00:00:00,2026-01-03 00:00:00,0.5,0.25,9000000,µs,1.5,2026-01-02 03:04:00,3.75,2026-01-02 05:06:07,4'
+    'Application container,CPU,cores,30,2026-01-01 00:00:00,2025-12-27 00:00:00,2026-01-03 00:00:00,0.5,2026-01-02 23:59:30,0.25,9000000,µs,1.5,2026-01-02 03:04:00,3.75,2026-01-02 05:06:07,4'
   );
   expect(lines).toContain(
-    'Application container,"Network, sent",bytes/s,30,No record,2025-12-27 00:00:00,2026-01-03 00:00:00,,,,,,,,,'
+    'Application container,"Network, sent",bytes/s,30,No record,2025-12-27 00:00:00,2026-01-03 00:00:00,,,,,,,,,,'
   );
   // Workspace names are free text.
   expect(toCsv([['=1+1', 'a "b", c', -1]])).toBe(`'=1+1,"a ""b"", c",-1\r\n`);

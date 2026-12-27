@@ -138,6 +138,7 @@ export const serverMeasurementsSchema = z.object({
       id: z.string(),
       since: z.iso.datetime().nullable(),
       latest: z.number().nullable(),
+      latestAt: z.iso.datetime().nullable(),
       average: z.number().nullable(),
       /** What a counter counted in the period, in its own unit. */
       total: z.number().nullable(),
