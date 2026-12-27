@@ -27,6 +27,7 @@ import { updateNode } from '@colanode/server/lib/nodes';
 import { saveCapacity, saveTraffic } from '@colanode/server/lib/usage/history';
 
 import { buildTestApp } from '../helpers/app';
+import { olderUsageOverviewSchema } from '../helpers/older-usage-overview';
 import {
   buildAuthHeader,
   createAccount,
@@ -142,8 +143,6 @@ it('tells off, waiting and recorded apart', async () => {
     enabled: false,
     recordingSince: null,
     current: null,
-    recentTraffic: null,
-    growth: { week: null, month: null },
   });
   vi.stubEnv('TSUZUNOWA_USAGE_ENABLED', 'true');
   expect(await read()).toMatchObject({ enabled: true, recordingSince: null });
@@ -155,12 +154,6 @@ it('tells off, waiting and recorded apart', async () => {
   expect(recorded.recordingSince).not.toBeNull();
   expect(recorded.current).toMatchObject({ fileBytes: 0, historyBytes: 30 });
   expect(recorded.database.bytes).toBeGreaterThan(recorded.database.indexBytes);
-  expect(recorded.plans.map((plan) => plan.id)).toEqual([
-    'aws',
-    'google',
-    'azure',
-    'aws-r2',
-  ]);
 });
 
 it('names a Space only to an operator who may open it', async () => {
@@ -284,6 +277,31 @@ it('warns about a configured limit and dates it from recorded growth', async () 
   // 160 bytes left at 100 bytes a day.
   const days = (Date.parse(limit!.reach!.earliest!) - now) / 86_400_000;
   expect(days).toBeCloseTo(1.6, 1);
+});
+
+it('still answers apps from before the cost estimate was removed', async () => {
+  const { headers } = await signInOperator();
+  const read = async () =>
+    olderUsageOverviewSchema.parse(
+      (await app.inject({ url: base, headers })).json()
+    );
+  expect(await read()).toMatchObject({ current: null, plans: [] });
+
+  config.usage.attachmentLimitGb = 1000 / 1024 ** 3;
+  config.usage.databaseLimitGb = 1000;
+  await database
+    .transaction()
+    .execute((trx) => saveCapacity(trx, [sample('', '', 840)], new Date()));
+  const overview = await read();
+  expect(overview.current).toMatchObject({ files: 2, fileBytes: 840 });
+  expect(overview.database.bytes).toBeGreaterThan(0);
+  expect(overview.limits).toContainEqual(
+    expect.objectContaining({ id: 'attachments', level: 'warning' })
+  );
+  expect(overview.limits).toContainEqual(
+    expect.objectContaining({ id: 'database', level: 'ok' })
+  );
+  expect(overview.plans).toEqual([]);
 });
 
 it('reads one level at a time and keeps gaps', async () => {
