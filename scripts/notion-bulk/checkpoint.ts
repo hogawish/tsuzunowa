@@ -204,6 +204,9 @@ async function runCheckpoint<T>(
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, path TEXT NOT NULL, size INTEGER NOT NULL,
         location TEXT, hash TEXT
       );
+      -- What an unfinished verification has already found in order, so the
+      -- next one carries on from there. Emptied when a verification ends.
+      CREATE TABLE IF NOT EXISTS verify_checks (id TEXT PRIMARY KEY, result TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS icons (
         node_id TEXT PRIMARY KEY, path TEXT NOT NULL, avatar TEXT
       );
@@ -285,6 +288,12 @@ export function commit(db: DatabaseSync, write: () => void) {
   }
 }
 
+/** Forget how far an unfinished verification got. Call inside a commit. */
+export function forgetVerifyChecks(db: DatabaseSync) {
+  db.exec('DELETE FROM verify_checks');
+  db.exec("DELETE FROM meta WHERE name='verify-started'");
+}
+
 /** Whether this run has written anything to a destination yet. */
 export function hasMigrationWrites(db: DatabaseSync) {
   return !!db
@@ -313,6 +322,7 @@ export function clearPlan(db: DatabaseSync) {
     db.exec('DELETE FROM icons');
     db.exec('DELETE FROM nodes');
     db.exec('DELETE FROM zip_source_entries');
+    forgetVerifyChecks(db);
     db.exec(
       "DELETE FROM meta WHERE name IN ('summary', 'database-column-types', 'verification', 'portableDestination', 'source-roots')"
     );

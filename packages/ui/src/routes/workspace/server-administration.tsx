@@ -10,6 +10,7 @@ import {
 } from '@colanode/ui/components/accounts/agent-keys';
 import { AgentMembershipDelegations } from '@colanode/ui/components/accounts/agent-membership-delegations';
 import { ServerAppearanceSettings } from '@colanode/ui/components/accounts/server-appearance-settings';
+import { ServerNoticeSettings } from '@colanode/ui/components/accounts/server-notice-settings';
 import { ServerStorage } from '@colanode/ui/components/accounts/storage/server-storage';
 import { ServerUsage } from '@colanode/ui/components/accounts/usage/server-usage';
 import { WorkspaceCreationManagement } from '@colanode/ui/components/accounts/workspace-creation-management';
@@ -56,6 +57,10 @@ const ServerAdministration = () => {
           <>
             <AccountVerificationSettings accountId={accountId} />
             <ServerAppearanceSettings key={accountId} accountId={accountId} />
+            <ServerNoticeSettings
+              key={`notice-${accountId}`}
+              accountId={accountId}
+            />
             <AccountSuspensions accountId={accountId} />
             <AccountApprovals accountId={accountId} />
             <AccessMonitor accountId={accountId} />
