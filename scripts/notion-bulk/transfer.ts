@@ -1304,23 +1304,34 @@ export function progress(db: DatabaseSync, skipOver?: number) {
   };
 }
 
+/** A page, row or database whose title is no longer the imported one. */
+type EditedTitle = {
+  path: string;
+  id: string;
+  imported: string;
+  current: string;
+};
+
 // A tolerant check proves structure and attachments, not equality of changed
 // bodies. Preserve that distinction in the same durable report readers use.
 export function verificationReport(result: {
   editedBodies?: string[];
   addedNodes?: string[];
   editedIcons?: string[];
+  editedTitles?: EditedTitle[];
   uncheckedIcons?: number;
 }) {
   const editedBodies = result.editedBodies ?? [];
   const addedNodes = result.addedNodes ?? [];
   const editedIcons = result.editedIcons ?? [];
+  const editedTitles = result.editedTitles ?? [];
   const uncheckedIcons = result.uncheckedIcons ?? 0;
   return {
     status:
       editedBodies.length ||
       addedNodes.length ||
       editedIcons.length ||
+      editedTitles.length ||
       uncheckedIcons
         ? ('incomplete' as const)
         : ('verified' as const),
@@ -1337,7 +1348,17 @@ export function verificationReport(result: {
       mismatches: editedIcons,
       unchecked: uncheckedIcons,
     },
+    titleVerification: {
+      mode: result.editedTitles ? 'allow-edited' : 'strict',
+      mismatches: editedTitles,
+    },
     differences: [
+      ...editedTitles.map(({ path, id }) => ({
+        code: 'title-comparison-mismatch',
+        source: { path },
+        destination: { id },
+        message: 'Destination title differs from the saved import.',
+      })),
       ...editedIcons.map((path) => ({
         code: 'icon-comparison-mismatch',
         source: { path },
@@ -1400,7 +1421,11 @@ export async function verifyPlan(
     /** Icons the import made, on a server too old to name a page's icon. */
     uncheckedIcons: 0,
     ...(allowEditedBodies
-      ? { editedBodies: [] as string[], editedIcons: [] as string[] }
+      ? {
+          editedBodies: [] as string[],
+          editedIcons: [] as string[],
+          editedTitles: [] as EditedTitle[],
+        }
       : {}),
     ...(allowAddedNodes ? { addedNodes: [] as string[] } : {}),
   };
@@ -1433,12 +1458,20 @@ export async function verifyPlan(
     const attrs = attributes(row);
     const snapshot = await client.snapshot(row.id);
     assert.equal(snapshot.kind, attrs.type, 'Node kind mismatch: ' + row.path);
-    if ('name' in attrs)
-      assert.equal(
-        snapshot.name,
-        attrs.name,
+    if ('name' in attrs && snapshot.name !== attrs.name) {
+      // People rename a page as they change a body. A title that is not there
+      // at all is not a rename.
+      assert(
+        counts.editedTitles && typeof snapshot.name === 'string',
         'Node title mismatch: ' + row.path
       );
+      counts.editedTitles.push({
+        path: row.path,
+        id: row.id,
+        imported: String(attrs.name),
+        current: snapshot.name,
+      });
+    }
     const icon = 'avatar' in attrs ? (attrs.avatar ?? undefined) : undefined;
     if (!snapshot.transfer) {
       if (icon) counts.uncheckedIcons++;

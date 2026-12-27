@@ -885,6 +885,12 @@ stops at one that differs. With either flag it is listed in `editedIcons` and as
 cannot be compared: the number of icons is then in `uncheckedIcons`, and the
 status is `incomplete`. The bytes of an icon image are not compared.
 
+Titles are handled the same way. A strict run stops at a page, row or database
+that has been renamed. With either flag it is listed in `editedTitles`, with the
+imported title and the current one, and as `title-comparison-mismatch`. Values
+changed in an imported row, and columns changed in an imported database, still
+stop the run with either flag.
+
 Use a
 Tsuzunowa API built from this branch, an
 account that can edit the imported database, and a read-only

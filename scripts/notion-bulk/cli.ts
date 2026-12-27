@@ -830,6 +830,7 @@ async function main() {
         ...(destinationVerification && {
           bodyVerification: destinationVerification.bodyVerification,
           hierarchyVerification: destinationVerification.hierarchyVerification,
+          titleVerification: destinationVerification.titleVerification,
         }),
         runner: 'bulk',
         source: {
