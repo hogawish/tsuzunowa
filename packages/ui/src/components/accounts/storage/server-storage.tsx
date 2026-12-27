@@ -83,10 +83,15 @@ const Warning = ({
 
 const DiskWarning = ({
   disk,
+  storages,
 }: {
   disk: NonNullable<ServerStorageOverview['disk']>;
+  storages: Storage[];
 }) => {
   if (!disk.uploadsWait) return null;
+  const sameDisk = storages.filter(
+    ({ onUploadDisk, waiting }) => onUploadDisk && waiting.files > 0
+  );
   const room = `${size(disk.freeBytes)} is free on the disk of this server. New uploads start again once ${size(Math.max(0, disk.floorBytes - disk.freeBytes))} more is free.`;
   return disk.freeBytes + disk.freeable.bytes >= disk.floorBytes ? (
     <Warning title="New uploads are waiting for room">
@@ -102,8 +107,15 @@ const DiskWarning = ({
         {room}{' '}
         {disk.freeable.files > 0
           ? `This server can still free ${size(disk.freeable.bytes)} by itself, which is not enough.`
-          : 'There is nothing left that this server can move away by itself.'}
+          : 'This server cannot free any room by itself.'}
       </p>
+      {sameDisk.length > 0 && (
+        <p>
+          Files still wait to be moved to{' '}
+          {sameDisk.map(({ id }) => id).join(', ')}, but that is on the same
+          disk, so moving them frees no room.
+        </p>
+      )}
       <p>To make room, do one of these:</p>
       <ul className="list-disc space-y-1 pl-5">
         <li>
@@ -396,7 +408,9 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
       )}
       {overview && (
         <>
-          {overview.disk && <DiskWarning disk={overview.disk} />}
+          {overview.disk && (
+            <DiskWarning disk={overview.disk} storages={overview.storages} />
+          )}
           {overview.storages.length === 0 ? (
             <p role="status" className="rounded-md border p-3 text-sm">
               No external storage is set up. Add one under{' '}

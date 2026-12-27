@@ -296,6 +296,41 @@ it('tells a wait that ends by itself from one that does not', async () => {
   expect(short).toHaveTextContent('free 20 MB by itself, which is not enough');
 });
 
+it('does not promise room from files that stay on the same disk', async () => {
+  const waiting = { files: 1, bytes: 10 * mb };
+  const disk = {
+    totalBytes: 64 * mb,
+    freeBytes: 14 * mb,
+    floorBytes: 20 * mb,
+    uploadsWait: true,
+    freeable: { files: 0, bytes: 0 },
+  };
+  show({
+    enabled: true,
+    storages: [{ ...archive, type: 'file', onUploadDisk: true, waiting }],
+    disk,
+  });
+  const stuck = (await screen.findAllByRole('alert'))[0]!;
+  expect(stuck).toHaveTextContent('stopped until someone makes room');
+  expect(stuck).toHaveTextContent('once 6 MB more is free');
+  expect(stuck).toHaveTextContent('cannot free any room by itself');
+  expect(stuck).toHaveTextContent(
+    'wait to be moved to archive, but that is on the same disk'
+  );
+  expect(stuck).not.toHaveTextContent('start by themselves');
+
+  // The same files on their way to another disk do make room.
+  document.body.innerHTML = '';
+  show({
+    enabled: true,
+    storages: [{ ...archive, waiting }],
+    disk: { ...disk, freeable: waiting },
+  });
+  const wait = await screen.findByRole('alert');
+  expect(wait).toHaveTextContent('start by themselves');
+  expect(wait).not.toHaveTextContent('same disk');
+});
+
 it('says why a storage is stopped, gone or stuck', async () => {
   show({
     storages: [
