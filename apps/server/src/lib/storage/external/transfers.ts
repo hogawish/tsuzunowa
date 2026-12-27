@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { type Readable, Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { finished, pipeline } from 'node:stream/promises';
 
-import { sql } from 'kysely';
+import { type Kysely, sql } from 'kysely';
 
 import { database, withUploadFileLock } from '@colanode/server/data/database';
+import type { DatabaseSchema } from '@colanode/server/data/schema';
 import { config } from '@colanode/server/lib/config';
 import { PRIMARY_STORAGE_ID, storage } from '@colanode/server/lib/storage';
 import { failureName } from '@colanode/server/lib/storage/read-failure';
@@ -205,6 +206,9 @@ const copy = async (
         size,
         signal
       );
+      // A storage may answer as soon as it has every byte. What was sent is
+      // only known, and checked, once the file has ended here as well.
+      await finished(sent.stream, { readable: false, signal });
     } catch (error) {
       // What the storage says about a broken stream hides the cause.
       throw signal.aborted ? signal.reason : (sourceError ?? error);
@@ -241,20 +245,7 @@ const cancel = (transfer: Transfer) =>
       RETURNING id
     `.execute(trx);
     if (!rows.length) throw lost();
-    // Nothing has ever pointed to the copy, so it need not be kept.
-    await trx
-      .insertInto('storage_deletions')
-      .values({
-        storage_id: transfer.to_storage_id,
-        object_key: transfer.object_key,
-        file_id: transfer.file_id,
-        version_id: transfer.version_id,
-        workspace_id: transfer.workspace_id,
-        reason: 'move_cancelled',
-        delete_after: new Date(),
-      })
-      .onConflict((conflict) => conflict.doNothing())
-      .execute();
+    await dropCopy(transfer, trx);
   });
 
 const findUpload = (transfer: Transfer) =>
@@ -379,9 +370,13 @@ export const runTransfer = async (
   }
 };
 
-/** Clears away what a move that was given up may have left. */
-const dropCopy = (transfer: Transfer) =>
-  database
+/**
+ * Clears away what a move that was given up may have left. Nothing in this
+ * database points to it. But if this is a copy of another server's database, a
+ * file of that one may, so it is kept as long as any other.
+ */
+const dropCopy = (transfer: Transfer, db: Kysely<DatabaseSchema> = database) =>
+  db
     .insertInto('storage_deletions')
     .values({
       storage_id: transfer.to_storage_id,
@@ -390,7 +385,8 @@ const dropCopy = (transfer: Transfer) =>
       version_id: transfer.version_id,
       workspace_id: transfer.workspace_id,
       reason: 'move_cancelled',
-      delete_after: new Date(),
+      delete_after: sql`now() + ${config.storage.transfer.keepDeletedDays}
+        * interval '1 day'`,
     })
     .onConflict((conflict) => conflict.doNothing())
     .execute();

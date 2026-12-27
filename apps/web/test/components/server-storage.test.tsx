@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -28,6 +29,9 @@ const archive: Storage = {
   movable: true,
   registered: true,
   confirmed: true,
+  taken: false,
+  check: null,
+  canResume: false,
   stopReason: null,
   connection: 'ok',
   onUploadDisk: false,
@@ -101,7 +105,7 @@ it('warns about keys for test servers before it is turned on', async () => {
   fireEvent.click(await button('Turn on external storage'));
   const dialog = await screen.findByRole('alertdialog');
   expect(dialog).toHaveTextContent(
-    'Never give a test server the key or the address of this storage'
+    'Never give a test server a key that may write to this storage'
   );
   expect(executeMutation).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Turn on' }));
@@ -126,7 +130,9 @@ it('registers a storage only after a confirmation', async () => {
   expect(await button('Add rule')).toBeDisabled();
   fireEvent.click(await button('Register archive'));
   const dialog = await screen.findByRole('alertdialog');
-  expect(dialog).toHaveTextContent('Never give a test server the key');
+  expect(dialog).toHaveTextContent(
+    'Never give a test server a key that may write'
+  );
   fireEvent.click(within(dialog).getByRole('button', { name: 'Register' }));
   await waitFor(() =>
     expect(executeMutation).toHaveBeenCalledWith({
@@ -138,22 +144,135 @@ it('registers a storage only after a confirmation', async () => {
   );
 });
 
-it('lets this server write only after a warning', async () => {
-  show({ storages: [{ ...archive, confirmed: false }] });
-  expect(await screen.findByRole('alert')).toHaveTextContent(
-    /only reads from this storage.*right for a test server/
+const check = {
+  state: 'done',
+  task: null,
+  objects: 9,
+  startedAt: '2026-12-01T00:00:00.000Z',
+  finishedAt: '2026-12-01T00:05:00.000Z',
+  error: null,
+  otherServer: false,
+  foreign: false,
+  report: {
+    inPlace: { files: 5, bytes: 5000 },
+    waiting: { files: 1, bytes: 100 },
+    unknown: { files: 1, bytes: 100 },
+  },
+  found: 2,
+  lost: [
+    { workspaceId: 'w1', workspace: 'Example', files: 1, fileIds: ['file1'] },
+  ],
+} as const;
+
+it('goes from a stop through a check to writing again', async () => {
+  const stopped = {
+    ...archive,
+    stopReason: 'NUMBER_IS_BEHIND',
+    check: { ...check, lost: [...check.lost] },
+  };
+  show({ storages: [stopped] });
+  expect(await screen.findByText(/5 files.*in place/)).toBeVisible();
+  expect(screen.getByText(/2 files no longer on this server/)).toBeVisible();
+  expect(screen.getByText(/1 file missing/)).toHaveTextContent('Example');
+  expect(screen.getByText(/does not know/)).toHaveTextContent(
+    'Nothing deletes them by itself'
   );
+  expect(
+    screen.queryByRole('button', { name: /Let this server write/ })
+  ).toBeNull();
+  fireEvent.click(await button('Reconnect files in archive'));
+  await waitFor(() =>
+    expect(executeMutation).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: 'repair', storageId: 'archive' })
+    )
+  );
+  fireEvent.click(await button('Check archive'));
+  await waitFor(() =>
+    expect(executeMutation).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: 'check', storageId: 'archive' })
+    )
+  );
+});
+
+it('writes again after a check only once that is confirmed', async () => {
+  show({
+    storages: [
+      {
+        ...archive,
+        stopReason: 'NUMBER_IS_BEHIND',
+        canResume: true,
+        check: { ...check, found: 0, lost: [] },
+      },
+    ],
+  });
   fireEvent.click(await button('Let this server write to archive'));
   const dialog = await screen.findByRole('alertdialog');
   expect(dialog).toHaveTextContent('Never do this on a test server');
-  expect(dialog).toHaveTextContent('can then only read');
+  expect(executeMutation).not.toHaveBeenCalled();
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Let it write' }));
+  await waitFor(() =>
+    expect(executeMutation).toHaveBeenCalledWith(
+      expect.objectContaining({ operation: 'resume', storageId: 'archive' })
+    )
+  );
+});
+
+it('tells about another server, and a storage that is taken', async () => {
+  show({
+    storages: [
+      {
+        ...archive,
+        registered: false,
+        confirmed: false,
+        connection: null,
+        taken: true,
+        check: { ...check, otherServer: true, found: 0, lost: [] },
+      },
+    ],
+  });
+  expect(
+    await screen.findByText('This storage already belongs to a server')
+  ).toBeVisible();
+  expect(
+    screen.getByText(/Another server is changing this storage right now/)
+  ).toBeVisible();
+  expect(screen.queryByRole('button', { name: /Register/ })).toBeNull();
+  expect(await button('Check archive')).toBeEnabled();
+});
+
+it('lets this server write only after a check and a warning', async () => {
+  const unconfirmed = { ...archive, confirmed: false };
+  show({ storages: [unconfirmed] });
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    /only reads from this storage.*right for a test server.*Then check the storage/
+  );
+  expect(await button('Check archive')).toBeEnabled();
+  expect(
+    screen.queryByRole('button', { name: /Let this server write/ })
+  ).toBeNull();
+  cleanup();
+
+  show({
+    storages: [
+      {
+        ...unconfirmed,
+        canResume: true,
+        check: { ...check, found: 0, lost: [] },
+      },
+    ],
+  });
+  fireEvent.click(await button('Let this server write to archive'));
+  const dialog = await screen.findByRole('alertdialog');
+  expect(dialog).toHaveTextContent('Never do this on a test server');
+  expect(dialog).toHaveTextContent('revoke its key at the storage first');
+  expect(dialog).toHaveTextContent('has lost its connection to the storage');
   expect(executeMutation).not.toHaveBeenCalled();
   fireEvent.click(within(dialog).getByRole('button', { name: 'Let it write' }));
   await waitFor(() =>
     expect(executeMutation).toHaveBeenCalledWith({
       type: 'server.storage.change',
       accountId: 'account',
-      operation: 'confirm',
+      operation: 'resume',
       storageId: 'archive',
     })
   );

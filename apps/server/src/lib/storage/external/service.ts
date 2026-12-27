@@ -9,7 +9,7 @@ import { failureName } from '@colanode/server/lib/storage/read-failure';
 
 import { externalStorages } from '.';
 import { runDeletions } from './deletions';
-import { claimStorage, claimStorageAgain } from './link';
+import { announceStart, claimStorage, claimStorageAgain } from './link';
 import { setDiskLow } from './room';
 import { readStorageSettings } from './settings';
 import { decideUploads, runTransfer, takeTransfer } from './transfers';
@@ -142,6 +142,16 @@ export const startStorageTransfers = (): (() => Promise<void>) => {
       await running;
     };
   };
+  const announced = Promise.all(
+    [...externalStorages.keys()].map((id) =>
+      announceStart(id).catch((error) =>
+        logger.warn(
+          { storageId: id, storageError: failureName(error) },
+          'An external storage cannot be used right now'
+        )
+      )
+    )
+  );
   // Apart from each other, so that a long copy holds up neither the number
   // nor the deletions that make room.
   const stops = [
@@ -151,6 +161,6 @@ export const startStorageTransfers = (): (() => Promise<void>) => {
   ];
   return async () => {
     stop.abort();
-    await Promise.all(stops.map((end) => end()));
+    await Promise.all([announced, ...stops.map((end) => end())]);
   };
 };

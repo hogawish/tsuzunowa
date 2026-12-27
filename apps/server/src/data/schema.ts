@@ -575,6 +575,28 @@ export interface DatabaseSchema {
     updated_by: string | null;
     updated_at: Date | null;
   };
+  storage_checks: {
+    storage_id: string;
+    task: 'check' | 'repair' | null;
+    run_id: string;
+    alive_at: Date;
+    objects: Generated<number>;
+    started_at: Date;
+    finished_at: Date | null;
+    last_error: string | null;
+    link_id: string | null;
+    number: string | null;
+    started: string | null;
+    other_server: Generated<boolean>;
+    foreign_files: Generated<boolean>;
+    report: unknown;
+  };
+  storage_check_files: {
+    storage_id: string;
+    file_id: string;
+    kind: 'lost' | 'found';
+    object_key: string;
+  };
   storage_links: {
     storage_id: string;
     link_id: string;

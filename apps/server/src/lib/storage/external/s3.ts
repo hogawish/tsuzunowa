@@ -1,16 +1,22 @@
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 
 import {
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from '@aws-sdk/client-s3';
 
 import type { S3StorageProviderConfig } from '@colanode/server/lib/config/storage';
 
-import { type ExternalStorage, readSmallText, storageError } from './core';
+import {
+  type ExternalStorage,
+  readSmallText,
+  storageError,
+  type StoredObject,
+} from './core';
 
 /** The largest object that S3 takes in one request. */
 const maxPutBytes = 5 * 1024 ** 3;
@@ -59,15 +65,26 @@ export class ExternalS3Storage implements ExternalStorage {
         'FILE_TOO_LARGE',
         'The file is larger than this storage takes in one request.'
       );
-    await this.client.send(
-      new PutObjectCommand({
-        ...this.at(key),
-        Body: data,
-        ContentLength: size,
-        ContentType: 'application/octet-stream',
-      }),
-      { abortSignal: signal }
-    );
+    // The client leaves an error of the stream it is given unhandled, which ends
+    // the process, and never ends the request. So it gets one that has none.
+    const body = new PassThrough();
+    const broken = new AbortController();
+    data.once('error', (error) => broken.abort(error));
+    if (data.errored) throw data.errored;
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          ...this.at(key),
+          Body: data.pipe(body),
+          ContentLength: size,
+          ContentType: 'application/octet-stream',
+        }),
+        { abortSignal: AbortSignal.any([signal, broken.signal]) }
+      );
+    } catch (error) {
+      body.destroy();
+      throw data.errored ?? error;
+    }
   }
 
   async read(key: string, signal?: AbortSignal): Promise<Readable> {
@@ -124,6 +141,23 @@ export class ExternalS3Storage implements ExternalStorage {
     } catch (error) {
       if (isMissing(error)) return null;
       throw error;
+    }
+  }
+
+  async *list(prefix: string): AsyncIterable<StoredObject> {
+    for (let next: string | undefined; ; ) {
+      const page = await this.client.send(
+        new ListObjectsV2Command({
+          Bucket: this.bucket,
+          Prefix: prefix,
+          ContinuationToken: next,
+        }),
+        { abortSignal: AbortSignal.timeout(smallRequestMs) }
+      );
+      for (const { Key, Size } of page.Contents ?? [])
+        if (Key !== undefined) yield { key: Key, size: Size ?? 0 };
+      next = page.NextContinuationToken;
+      if (!page.IsTruncated || !next) return;
     }
   }
 }
