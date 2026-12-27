@@ -11,6 +11,7 @@ import {
 
 import { getIdType, IdType } from '@colanode/core';
 import { NotionTransfer } from '@colanode/ui/components/pages/notion-transfer';
+import { StaticSiteExport } from '@colanode/ui/components/pages/static-site-export';
 import { TsuzunowaExport } from '@colanode/ui/components/pages/tsuzunowa-export';
 import { Button } from '@colanode/ui/components/ui/button';
 import {
@@ -272,6 +273,9 @@ export const PageExport = ({
             </Button>
           )}
           {error && <p role="alert">{error}</p>}
+          {nodeId && open && (
+            <StaticSiteExport nodeId={nodeId} disabled={busy} />
+          )}
           {nodeId && open && getIdType(nodeId) !== IdType.Record && (
             <TsuzunowaExport
               nodeId={nodeId}

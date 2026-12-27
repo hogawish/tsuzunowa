@@ -1,0 +1,63 @@
+# Export as static web pages
+
+**Settings gear → Export page → Export as static web pages** writes a page and
+everything below it as one ZIP. Unpack it and open `index.html`; it needs no
+server and no Tsuzunowa. The server writes the archive while it is being
+downloaded, so its size is not limited by the memory of the browser.
+
+## What is in it
+
+- The page as `index.html`, everything below it under `pages/`, attachments
+  under `files/`, and a list of all pages as `contents.html`.
+- Every database with its views as tabs. Table, list, gallery and board look
+  as they do in the app. Calendar, timeline and canvas are shown as a table,
+  with a note. Rows can be filtered, sorted and searched in the browser.
+- Nothing that the person who exports may not read.
+
+## Which rows and columns are in it
+
+A page can be handed to people who must not see everything, so what a view
+hides is not in the archive at all: not in a table, not as a page of its own,
+not as an attachment, not as the title of a related row.
+
+A row is included when at least one of these shows it:
+
+- a view of a database below the exported page. Views that were made only for
+  one place in a page count when that page is exported.
+- a view of a database elsewhere, if an exported page embeds that database.
+  **All tabs of that database count, not only the one the page shows.** The row
+  and its body are included, the pages below the row are not.
+
+A column is included when one of those views shows it. **A row or column hidden
+in one view is therefore still included if another view shows it.** Check all
+views of a database before handing the archive to somebody.
+
+A related row that is not included is only counted ("1 not included").
+
+"Also add a table with all rows and columns" lifts this for the whole export.
+It is off unless chosen.
+
+## Attachments that cannot be read
+
+The export goes on without them. Their place keeps the name and the reason, and
+`missing-files.html` and the export dialog list them with their page. If a page
+or a database itself cannot be read, the export stops, and the browser reports
+the download as failed.
+
+Attachments above the chosen size are left out on purpose. Their place says so,
+and they are not in that list.
+
+## Security
+
+- Text is always written as text. The pages carry a content security policy that
+  runs only the script of the export, and links that are not web or mail
+  addresses lose their address.
+- The browser downloads by an address with a random ticket. It works once, within
+  a minute, and access is checked again when it is used.
+- Each server process writes two exports at a time, and one per person.
+
+## Differences from the app
+
+Uploaded icons are shown as the first letter of the title. Code has no syntax
+colors, Mermaid diagrams are shown as their source, and only the light
+appearance exists. Comments, history and sharing are not included.
