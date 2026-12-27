@@ -31,6 +31,10 @@ export const canManageWorkspaceCreation = async (accountId: string) => {
   return !!account;
 };
 
+/**
+ * Server operators may create Workspaces until someone revokes it. A default
+ * has no recorded change, so `changedAt` is null.
+ */
 export const readWorkspaceCreationGrant = async (
   accountId: string,
   db: Kysely<DatabaseSchema> = database
@@ -42,7 +46,13 @@ export const readWorkspaceCreationGrant = async (
     .orderBy('sequence', 'desc')
     .limit(1)
     .executeTakeFirst();
-  return change ?? { allowed: false, changedBy: null, changedAt: null };
+  return (
+    change ?? {
+      allowed: config.administration.operatorAccountIds.includes(accountId),
+      changedBy: null,
+      changedAt: null,
+    }
+  );
 };
 
 export const canCreateWorkspace = async (
