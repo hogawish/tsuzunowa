@@ -20,9 +20,9 @@ import type {
 } from '@colanode/client/types';
 import { generateId, IdType } from '@colanode/core';
 import { ArchivedNotice } from '@colanode/ui/components/nodes/archived-notice';
+import { ArchivesProvider } from '@colanode/ui/components/nodes/archives-provider';
 import { NodeProvider } from '@colanode/ui/components/nodes/node-provider';
 import { SpaceSidebarVisibilityDialog } from '@colanode/ui/components/spaces/space-sidebar-visibility-dialog';
-import { ArchivesProvider } from '@colanode/ui/contexts/archives';
 import { NodeContext } from '@colanode/ui/contexts/node';
 import { ServerContext } from '@colanode/ui/contexts/server';
 import {
@@ -30,6 +30,7 @@ import {
   useSpaceSidebarVisibility,
 } from '@colanode/ui/contexts/sidebar-visibility';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
+import { useIsArchived } from '@colanode/ui/hooks/use-is-archived';
 
 const state = vi.hoisted(() => ({ metadata: null as unknown }));
 vi.mock('@colanode/ui/collections', () => ({
@@ -199,6 +200,39 @@ it('offers no restore to those who do not manage the Space', async () => {
   expect(
     screen.getByText(/Someone who manages this space can restore it/)
   ).toBeTruthy();
+});
+
+it('marks what is shown elsewhere when something above it is archived', async () => {
+  const { show, nodes, metadata } = setup();
+  const executeQuery = vi.fn(
+    async ({ filters }: { filters: { value: string }[] }) => {
+      const node = nodes.get(filters[0]!.value);
+      return node ? [node] : [];
+    }
+  );
+  Object.assign(window, { colanode: { executeMutation, executeQuery } });
+  const Mark = ({ id }: { id: string }) => (
+    <p>{useIsArchived(id) ? 'archived' : 'in use'}</p>
+  );
+  const { unmount } = show(
+    admin,
+    <>
+      <Mark id={child} />
+      <Mark id={child} />
+      <Mark id={flagged} />
+    </>
+  );
+  expect(await screen.findAllByText('archived')).toHaveLength(2);
+  expect(screen.getAllByText('in use')).toHaveLength(1);
+  // Two of the same are looked up once.
+  expect(
+    executeQuery.mock.calls.filter(
+      ([{ filters }]) => filters[0]!.value === child
+    )
+  ).toHaveLength(1);
+  metadata.delete(`archive.${admin}.${top}`);
+  await waitFor(() => expect(screen.queryByText('archived')).toBeNull());
+  unmount();
 });
 
 it('asks the server before it calls a link into an archive unavailable', async () => {

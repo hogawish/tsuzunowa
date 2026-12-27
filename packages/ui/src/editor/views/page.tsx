@@ -11,6 +11,7 @@ import { usePageLinkPreference } from '@colanode/ui/contexts/page-link-preferenc
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { dragBlockByLink } from '@colanode/ui/editor/drag-block';
 import { useFilesAhead } from '@colanode/ui/hooks/use-files-ahead';
+import { useIsArchived } from '@colanode/ui/hooks/use-is-archived';
 
 export const PageNodeView = ({ node, editor, getPos }: NodeViewProps) => {
   const workspace = useWorkspace();
@@ -38,6 +39,8 @@ export const PageNodeView = ({ node, editor, getPos }: NodeViewProps) => {
     id,
     archives.size > 0 && !pageGetQuery.isLoading && !pageGetQuery.data
   );
+
+  const isArchived = useIsArchived(pageGetQuery.data?.id);
 
   if (
     pageGetQuery.isLoading ||
@@ -67,7 +70,7 @@ export const PageNodeView = ({ node, editor, getPos }: NodeViewProps) => {
       >
         <PageLinkContent
           id={id}
-          name={archives.has(id) ? `${name} (archived)` : name}
+          name={isArchived ? `${name} (archived)` : name}
           avatar={avatar}
         />
       </Link>

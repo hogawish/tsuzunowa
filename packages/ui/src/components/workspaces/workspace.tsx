@@ -3,6 +3,7 @@ import { eq, useLiveQuery } from '@tanstack/react-db';
 import { WorkspaceKind, WorkspaceRole } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { ReauthenticateAccount } from '@colanode/ui/components/auth/reauthenticate-account';
+import { ArchivesProvider } from '@colanode/ui/components/nodes/archives-provider';
 import { ServerNotice } from '@colanode/ui/components/servers/server-notice';
 import { ServerProvider } from '@colanode/ui/components/servers/server-provider';
 import {
@@ -14,7 +15,6 @@ import { WorkspaceLocationTracker } from '@colanode/ui/components/workspaces/wor
 import { WorkspaceNotFound } from '@colanode/ui/components/workspaces/workspace-not-found';
 import { WorkspaceUnavailable } from '@colanode/ui/components/workspaces/workspace-unavailable';
 import { useApp } from '@colanode/ui/contexts/app';
-import { ArchivesProvider } from '@colanode/ui/contexts/archives';
 import { PageLinkPreferenceProvider } from '@colanode/ui/contexts/page-link-preference';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
 import { useGroupRoles } from '@colanode/ui/hooks/use-group-roles';

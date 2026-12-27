@@ -1,14 +1,8 @@
 import { eq, useLiveQuery } from '@tanstack/react-db';
-import { createContext, ReactNode, useContext, useMemo } from 'react';
+import { type ReactNode, useMemo } from 'react';
 
 import { collections } from '@colanode/ui/collections';
-
-export type Archive = { rootId: string; at: string; by: string };
-
-const ArchivesContext = createContext<ReadonlyMap<string, Archive>>(new Map());
-
-/** What is archived in the spaces this person can read, by its id. */
-export const useArchives = () => useContext(ArchivesContext);
+import { type Archive, ArchivesContext } from '@colanode/ui/contexts/archives';
 
 /** Reads it once for all links, rows and pages on the screen. */
 export const ArchivesProvider = ({

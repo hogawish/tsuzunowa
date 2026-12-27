@@ -17,6 +17,7 @@ import { useArchives } from '@colanode/ui/contexts/archives';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useFilesAhead } from '@colanode/ui/hooks/use-files-ahead';
+import { useIsArchived } from '@colanode/ui/hooks/use-is-archived';
 import { useRecordField } from '@colanode/ui/hooks/use-record-field';
 import { cn } from '@colanode/ui/lib/utils';
 
@@ -101,8 +102,10 @@ export const RecordRelationValue = ({
     archives.size > 0 && !relationsQuery.isLoading
       ? relationIds.filter((id) => !known.has(id))
       : [];
-  const isArchived = (relation: LocalRecordNode) =>
-    archives.has(relation.databaseId);
+  // All of them are rows of the one database.
+  const isArchived = useIsArchived(
+    relations.length > 0 ? field.databaseId : null
+  );
   if (!field.databaseId) {
     return null;
   }
@@ -118,7 +121,7 @@ export const RecordRelationValue = ({
             <RelationBadge
               key={relation.id}
               record={relation}
-              archived={isArchived(relation)}
+              archived={isArchived}
               wrap={wrap}
             />
           ))}
@@ -142,10 +145,7 @@ export const RecordRelationValue = ({
                   key={relation.id}
                   className="flex w-full flex-row items-center gap-2"
                 >
-                  <RelationBadge
-                    record={relation}
-                    archived={isArchived(relation)}
-                  />
+                  <RelationBadge record={relation} archived={isArchived} />
                   {record.canEdit && !readOnly && (
                     <X
                       className="size-4 cursor-pointer"

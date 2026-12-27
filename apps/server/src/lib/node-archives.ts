@@ -2,6 +2,8 @@ import { sql } from 'kysely';
 
 import {
   archivableTypes,
+  getIdType,
+  IdType,
   type NodeArchiveInput,
   type NodeArchivePreview,
   type NodeArchiveResult,
@@ -46,7 +48,11 @@ export const previewNodeArchive = async (
       if (!user) throw repairUnavailable();
       const ctx = { trx, user, lock: false };
       await readTarget(ctx, nodeId);
-      return { itemCount: (await readSubtree(ctx, nodeId)).length - 1 };
+      const inside = (await readSubtree(ctx, nodeId)).filter(
+        // A view is part of its database to whoever reads the number.
+        (id) => id !== nodeId && getIdType(id) !== IdType.DatabaseView
+      );
+      return { itemCount: inside.length };
     });
 
 const isBusy = (error: unknown) =>
