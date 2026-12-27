@@ -16,12 +16,22 @@ const progress = {
   problemCount: 0,
 };
 let current: object;
+let kept: object[] = [];
 const executeMutation = vi.fn(async (input: { action: string }) => ({
   success: true,
-  output:
-    input.action === 'start-static-site'
-      ? { action: input.action, exportId: 'export', url: 'about:blank#ticket' }
-      : { action: input.action, progress: current },
+  output: {
+    action: input.action,
+    ...(input.action === 'start-static-site' && {
+      exportId: 'export',
+      url: 'about:blank#ticket',
+    }),
+    ...(input.action === 'read-static-site' && { progress: current }),
+    ...(input.action === 'keep-static-site' && { exportId: 'kept' }),
+    ...(input.action === 'list-static-sites' && { exports: kept }),
+    ...(input.action === 'download-static-site' && {
+      url: 'about:blank#kept',
+    }),
+  },
 }));
 const pass = (ms: number) =>
   act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
@@ -83,4 +93,40 @@ it('gives up on a download that never starts', async () => {
   expect(
     screen.getByRole('button', { name: 'Download web pages' })
   ).toBeEnabled();
+});
+
+it('prepares one on the server and downloads it when it is there', async () => {
+  await pass(100);
+  const startedAt = '2027-01-01T00:00:00.000Z';
+  kept = [{ id: 'kept', startedAt, progress }];
+  fireEvent.click(
+    screen.getByRole('button', { name: 'Prepare on the server' })
+  );
+  await pass(100);
+  expect(screen.getByText(/Attachments: 1 \/ 2/)).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Download' })).toBeNull();
+  const archive = {
+    name: 'Home',
+    size: 5_000_000,
+    sha256: '',
+    expiresAt: startedAt,
+  };
+  kept = [
+    {
+      id: 'kept',
+      startedAt,
+      progress: { ...progress, state: 'done', archive },
+    },
+  ];
+  await pass(3100);
+  fireEvent.click(screen.getByRole('button', { name: 'Download' }));
+  await pass(100);
+  expect(screen.getByTitle('Download')).toHaveAttribute(
+    'src',
+    'about:blank#kept'
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+  await pass(100);
+  expect(screen.queryByRole('button', { name: 'Delete' })).toBeNull();
+  kept = [];
 });

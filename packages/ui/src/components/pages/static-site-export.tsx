@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 
 import type { StaticSiteProgress } from '@colanode/core';
+import { KeptStaticSites } from '@colanode/ui/components/pages/kept-static-sites';
+import {
+  describeStaticSite,
+  StaticSiteProblems,
+} from '@colanode/ui/components/pages/static-site-progress';
 import { Button } from '@colanode/ui/components/ui/button';
 import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
-import { formatMegabytes } from '@colanode/ui/lib/transfer/format';
 
 const POLL_INTERVAL = 3000;
 /** How often in a row the progress may stay unknown before we give up. */
@@ -18,17 +22,6 @@ const sizes = [
   { label: 'Attachments up to 10 MB', value: 10_000_000 },
   { label: 'No attachments', value: 0 },
 ];
-
-const describe = (progress: StaticSiteProgress | null): string => {
-  if (!progress || progress.state === 'waiting') return 'Starting…';
-  if (progress.state === 'reading') return 'Reading pages and databases…';
-  const { files, totalFiles, bytes, totalBytes, pages, totalPages } = progress;
-  if (progress.state === 'done')
-    return `The server has sent all of it: ${totalPages.toLocaleString()} pages and rows, ${totalFiles.toLocaleString()} attachments.`;
-  return files < totalFiles
-    ? `Attachments: ${files.toLocaleString()} / ${totalFiles.toLocaleString()} (${formatMegabytes(bytes)} of ${formatMegabytes(totalBytes)})`
-    : `Pages: ${pages.toLocaleString()} / ${totalPages.toLocaleString()}`;
-};
 
 /** Writes this and everything below it as web pages that open anywhere. */
 export const StaticSiteExport = ({
@@ -46,6 +39,7 @@ export const StaticSiteExport = ({
   const [progress, setProgress] = useState<StaticSiteProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [url, setUrl] = useState<string | null>(null);
+  const [keptRevision, setKeptRevision] = useState(0);
   const shown = useRef(true);
   useEffect(() => {
     shown.current = true;
@@ -99,13 +93,13 @@ export const StaticSiteExport = ({
     };
   }, [running, nodeId, userId]);
 
-  const start = async () => {
+  const start = async (action: 'start-static-site' | 'keep-static-site') => {
     setStarting(true);
     setError(null);
     setProgress(null);
     const result = await window.colanode.executeMutation({
       type: 'page.share',
-      action: 'start-static-site',
+      action,
       pageId: nodeId,
       everything,
       maxFileSize: sizes[size]!.value,
@@ -114,13 +108,14 @@ export const StaticSiteExport = ({
     if (!shown.current) return;
     setStarting(false);
     if (!result.success) return setError(result.error.message);
+    if (result.output.action === 'keep-static-site')
+      return setKeptRevision((count) => count + 1);
     if (result.output.action !== 'start-static-site') return;
     setUrl(result.output.url);
     setRunning(result.output.exportId);
   };
 
   const busy = starting || running !== null;
-  const problems = progress?.problems ?? [];
 
   return (
     <section
@@ -160,34 +155,40 @@ export const StaticSiteExport = ({
         Also add a table with all rows and columns to each database, including
         those its views hide
       </label>
-      <Button disabled={busy || disabled} onClick={() => void start()}>
-        Download web pages
-      </Button>
+      <div className="flex flex-wrap gap-2">
+        <Button
+          disabled={busy || disabled}
+          onClick={() => void start('start-static-site')}
+        >
+          Download web pages
+        </Button>
+        <Button
+          variant="outline"
+          disabled={busy || disabled}
+          onClick={() => void start('keep-static-site')}
+        >
+          Prepare on the server
+        </Button>
+      </div>
+      <p className="text-muted-foreground">
+        For a large export, let the server prepare it first. It is kept for a
+        day, and you can come back here to download it.
+      </p>
       {(busy || progress?.state === 'done') && (
         <p role="status">
-          {describe(progress)}
+          {describeStaticSite(progress)}
           {busy &&
             ' The browser saves the file, and you can close this window.'}
         </p>
       )}
       {error && <p role="alert">{error}</p>}
-      {progress?.state === 'done' && progress.problemCount > 0 && (
-        <div className="space-y-1">
-          <p role="alert">
-            {progress.problemCount.toLocaleString()}{' '}
-            {progress.problemCount === 1 ? 'file' : 'files'} could not be read
-            and {progress.problemCount === 1 ? 'is' : 'are'} not in the export.
-            The same list is in it as missing-files.html.
-          </p>
-          <ul className="max-h-40 list-disc overflow-y-auto ps-5 wrap-anywhere">
-            {problems.map(({ page, file, reason }, index) => (
-              <li key={index}>
-                {page} — {file}: {reason}
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {progress && <StaticSiteProblems progress={progress} />}
+      <KeptStaticSites
+        nodeId={nodeId}
+        revision={keptRevision}
+        onDownload={setUrl}
+        onError={setError}
+      />
       {/* A frame, so that an answer other than a file leaves the app alone. */}
       {url && (
         <iframe key={url} src={url} title="Download" className="hidden" />

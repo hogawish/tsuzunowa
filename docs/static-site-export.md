@@ -2,8 +2,18 @@
 
 **Settings gear → Export page → Export as static web pages** writes a page and
 everything below it as one ZIP. Unpack it and open `index.html`; it needs no
-server and no Tsuzunowa. The server writes the archive while it is being
-downloaded, so its size is not limited by the memory of the browser.
+server and no Tsuzunowa.
+
+There are two ways to get it, and both write the same archive:
+
+- **Download web pages** starts at once. The server writes the archive while it
+  is being downloaded, so its size is not limited by the memory of the browser.
+- **Prepare on the server** writes it to the disk of the server first. The
+  window can be closed meanwhile. The same window lists the exports of the page
+  that are ready, for a day.
+
+An Agent key can ask for the second way too: see
+[Static web pages](agent-api-keys.md#static-web-pages).
 
 ## What is in it
 
@@ -59,7 +69,27 @@ and they are not in that list.
   addresses lose their address.
 - The browser downloads by an address with a random ticket. It works once, within
   a minute, and access is checked again when it is used.
-- Each server process writes two exports at a time, and one per person.
+- Each server process writes two exports at a time, and one per person. Exports
+  for Agent keys count for the person the key belongs to.
+
+## Exports that the server keeps
+
+- Each person has at most five in a workspace, with those of their Agent keys.
+  Failed ones do not count. They are deleted after 24 hours, or before that by
+  the person or the key.
+- They belong to the person or the key that asked for them. Nobody else can
+  fetch them, and a person does not see those of their keys.
+- **Access is checked for every page, database and row in the archive each time
+  it is fetched.** If one of them was moved out of reach, deleted, or closed to
+  the reader, the archive is not handed out any more.
+- An export is refused before it starts when the disk is running low, and before
+  the archive is written when the pages and attachments found would not fit. A
+  tenth of the disk, or twice the largest attachment, stays free.
+- They are in `static-sites` below the directory of the attachments. With any
+  other storage they are in the directory for temporary files, on the server
+  process that wrote them, and only that one can hand them out.
+- An export that was being written when the server stopped does not go on. It
+  disappears after a few minutes, and its unfinished file within the hour.
 
 ## Differences from the app
 

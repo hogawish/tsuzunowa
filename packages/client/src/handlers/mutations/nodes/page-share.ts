@@ -18,6 +18,7 @@ import type {
 import type {
   PageExportSnapshot,
   PageShareFolderPreview,
+  KeptStaticSite,
   StaticSiteProgress,
 } from '@colanode/core';
 
@@ -105,6 +106,43 @@ export class PageShareMutationHandler
             url: `${workspace.account.server.httpBaseUrl}/v1/static-sites/${ticket}`,
           };
         }
+        case 'keep-static-site': {
+          const { id } = await client
+            .post(`${path}/static-site`, {
+              json: {
+                everything: input.everything,
+                maxFileSize: input.maxFileSize,
+                keep: true,
+              },
+              retry: 0,
+            })
+            .json<{ id: string }>();
+          return { action: input.action, exportId: id };
+        }
+        case 'list-static-sites': {
+          const { exports } = await client
+            .get(`${path}/static-site`, { retry: 0 })
+            .json<{ exports: KeptStaticSite[] }>();
+          return { action: input.action, exports };
+        }
+        case 'download-static-site': {
+          const { ticket } = await client
+            .post(
+              `${path}/static-site/${encodeURIComponent(input.exportId)}/ticket`,
+              { retry: 0 }
+            )
+            .json<{ ticket: string }>();
+          return {
+            action: input.action,
+            url: `${workspace.account.server.httpBaseUrl}/v1/static-sites/${ticket}`,
+          };
+        }
+        case 'delete-static-site':
+          await client.delete(
+            `${path}/static-site/${encodeURIComponent(input.exportId)}`,
+            { retry: 0 }
+          );
+          return { action: input.action };
         case 'read-static-site':
           return {
             action: input.action,
