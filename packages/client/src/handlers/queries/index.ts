@@ -22,6 +22,9 @@ import {
   ServerStorageQueryHandler,
 } from './accounts/server-storage';
 import {
+  ServerMeasurementPointsQueryHandler,
+  ServerReadingsRequestQueryHandler,
+  ServerMeasurementsQueryHandler,
   ServerUsageQueryHandler,
   ServerUsageSeriesQueryHandler,
 } from './accounts/server-usage';
@@ -104,6 +107,9 @@ export const buildQueryHandlerMap = (app: AppService): QueryHandlerMap => {
     'agent.keys': new AgentKeysQueryHandler(app),
     'server.storage': new ServerStorageQueryHandler(app),
     'server.storage.preview': new ServerStoragePreviewQueryHandler(app),
+    'server.measurements': new ServerMeasurementsQueryHandler(app),
+    'server.measurements.points': new ServerMeasurementPointsQueryHandler(app),
+    'server.readings.request': new ServerReadingsRequestQueryHandler(app),
     'server.usage': new ServerUsageQueryHandler(app),
     'server.usage.series': new ServerUsageSeriesQueryHandler(app),
     'workspace.creation-grants': new WorkspaceCreationGrantsQueryHandler(app),
