@@ -442,6 +442,17 @@ class Client {
     );
   }
 
+  /** Whether the server holds this attachment's place but not its contents. */
+  async awaitsContents(id: string) {
+    const response = await this.request(this.base + '/files/' + id);
+    if (response.status !== 400) {
+      await response.body?.cancel();
+      return false;
+    }
+    const { code } = (await response.json()) as { code?: unknown };
+    return code === ApiErrorCode.FileNotReady;
+  }
+
   async upload(
     row: PlannedFile,
     file: ArchiveFile,
@@ -662,10 +673,45 @@ export type ApplyProgress = {
 
 const PHASE_COUNTS = {
   nodes: 'SELECT count(*) total, coalesce(sum(created),0) done FROM nodes',
-  attachments: 'SELECT count(*) total, count(hash) done FROM files',
+  attachments:
+    'SELECT count(*) total, count(hash) done FROM files WHERE hash IS NOT NULL OR size <= ?',
   documents:
     'SELECT count(*) total, coalesce(sum(saved),0) done FROM body_updates',
 } as const;
+
+/**
+ * An attachment left out by skipAttachmentsOver keeps its row, its ID and its
+ * place on the page. Only the contents stay behind, so a later run with a
+ * higher limit, or none, sends exactly these.
+ */
+const sendable = (skipOver: number | undefined) =>
+  skipOver ?? Number.MAX_SAFE_INTEGER;
+
+export function skippedAttachments(
+  db: DatabaseSync,
+  skipOver: number | undefined
+) {
+  if (skipOver === undefined) return [];
+  return db
+    .prepare(
+      `SELECT files.id, files.path, files.size,
+         json_extract(file.attrs, '$.name') name,
+         files.owner pageId, page.path pagePath
+       FROM files
+       LEFT JOIN nodes file ON file.id=files.id
+       LEFT JOIN nodes page ON page.id=files.owner
+       WHERE files.hash IS NULL AND files.size > ?
+       ORDER BY files.size DESC, files.path`
+    )
+    .all(skipOver) as {
+    id: string;
+    path: string;
+    size: number;
+    name: string | null;
+    pageId: string;
+    pagePath: string | null;
+  }[];
+}
 
 /** An answer the server gave, carrying its status so a caller can judge it. */
 export class HttpError extends Error {
@@ -829,13 +875,23 @@ export async function applyPlan(
   progressIntervalMs = 30_000,
   now: () => number = Date.now,
   retryDelays: readonly number[] = RETRY_DELAYS,
-  beforeAttachments?: () => Promise<void>
+  beforeAttachments?: () => Promise<void>,
+  skipOver?: number,
+  onRemoved?: (file: { id: string; path: string }) => void
 ) {
   // Nothing is written from a plan whose ZIP checks were reused. The CLI
   // refuses such a run earlier; this is the gate on the writes themselves.
   requireVerifiedZipChecks(db);
   requireConsistentSources(db);
   bindDestination(db, client.target);
+  // Everything but contents was already there when this run began, so people
+  // may have been working in the pages since.
+  const addsToFinishedImport = !db
+    .prepare(
+      `SELECT 1 WHERE EXISTS (SELECT 1 FROM nodes WHERE created=0)
+       OR EXISTS (SELECT 1 FROM body_updates WHERE saved=0)`
+    )
+    .get();
   let operations = 0;
   // One report per phase per interval, read through the connection that is
   // already open: a second connection would block the run it is reporting on.
@@ -846,7 +902,9 @@ export async function applyPlan(
     const at = now();
     if (!force && at - reportedAt < progressIntervalMs) return;
     reportedAt = at;
-    const { total, done } = db.prepare(PHASE_COUNTS[phase]).get()! as {
+    const { total, done } = db
+      .prepare(PHASE_COUNTS[phase])
+      .get(...(phase === 'attachments' ? [sendable(skipOver)] : []))! as {
       total: number;
       done: number;
     };
@@ -1030,13 +1088,16 @@ export async function applyPlan(
     );
 
   const nextFiles = db.prepare(
-    'SELECT * FROM files WHERE hash IS NULL ORDER BY rowid LIMIT ?'
+    'SELECT * FROM files WHERE hash IS NULL AND size <= ? ORDER BY rowid LIMIT ?'
   );
   const startUpload = db.prepare(
     'UPDATE files SET upload_started=1 WHERE id=?'
   );
   const saveHash = db.prepare('UPDATE files SET hash=?, verified=? WHERE id=?');
   const saveLocation = db.prepare('UPDATE files SET location=? WHERE id=?');
+  const forgetVerification = db.prepare(
+    "DELETE FROM meta WHERE name='verification'"
+  );
 
   const readFile = db.prepare('SELECT * FROM files WHERE id=?');
 
@@ -1064,7 +1125,11 @@ export async function applyPlan(
       },
       stop
     );
-    saveHash.run(hash, Number(verified), id);
+    commit(db, () => {
+      saveHash.run(hash, Number(verified), id);
+      // An earlier verification did not see this attachment.
+      forgetVerification.run();
+    });
     operations++;
     report('attachments');
   };
@@ -1076,18 +1141,35 @@ export async function applyPlan(
   // The statements above are synchronous, so the rows these record cannot
   // interleave; only the waiting overlaps.
   const uploading = new Set<string>();
+  const removed = new Set<string>();
   await pool(uploadConcurrency, () => {
     if (shouldStop() || operations + uploading.size >= maxOperations)
       return undefined;
-    const file = (nextFiles.all(uploading.size + 1) as PlannedFile[]).find(
-      (row) => !uploading.has(row.id)
-    );
+    const file = (
+      nextFiles.all(
+        sendable(skipOver),
+        uploading.size + removed.size + 1
+      ) as PlannedFile[]
+    ).find((row) => !uploading.has(row.id) && !removed.has(row.id));
     if (!file) return undefined;
     report('attachments');
     uploading.add(file.id);
     return async () => {
       try {
         await send(file.id);
+      } catch (error) {
+        // Somebody deleted the page or the attachment after the import. That
+        // must not keep the rest from arriving. It stays pending and is
+        // named, because the server gives the same answer for a file this
+        // account can no longer read.
+        if (
+          !addsToFinishedImport ||
+          !(error instanceof HttpError) ||
+          error.status !== 404
+        )
+          throw error;
+        removed.add(file.id);
+        onRemoved?.({ id: file.id, path: file.path });
       } finally {
         uploading.delete(file.id);
       }
@@ -1177,7 +1259,7 @@ export async function applyPlan(
   return operations;
 }
 
-export function progress(db: DatabaseSync) {
+export function progress(db: DatabaseSync, skipOver?: number) {
   const { nodes, created } = db
     .prepare(
       'SELECT count(*) nodes, coalesce(sum(created),0) created FROM nodes'
@@ -1198,6 +1280,11 @@ export function progress(db: DatabaseSync) {
       'SELECT count(*) attachments, count(hash) uploaded, coalesce(sum(verified),0) attachmentsVerified FROM files'
     )
     .get()!;
+  const { skipped, skippedBytes } = db
+    .prepare(
+      'SELECT count(*) skipped, coalesce(sum(size),0) skippedBytes FROM files WHERE hash IS NULL AND size > ?'
+    )
+    .get(sendable(skipOver))!;
   return {
     nodes,
     created,
@@ -1210,10 +1297,25 @@ export function progress(db: DatabaseSync) {
     attachmentsVerified,
     attachmentsPendingVerification:
       Number(uploaded) - Number(attachmentsVerified),
+    // Named only when a limit is set, apart from what is pending or failed.
+    ...(skipOver !== undefined && {
+      attachmentsSkipped: Number(skipped),
+      attachmentsSkippedBytes: Number(skippedBytes),
+    }),
     complete:
-      nodes === created && documents === saved && attachments === uploaded,
+      nodes === created &&
+      documents === saved &&
+      Number(attachments) === Number(uploaded) + Number(skipped),
   };
 }
+
+/** A page, row or database whose title is no longer the imported one. */
+type EditedTitle = {
+  path: string;
+  id: string;
+  imported: string;
+  current: string;
+};
 
 // A tolerant check proves structure and attachments, not equality of changed
 // bodies. Preserve that distinction in the same durable report readers use.
@@ -1221,17 +1323,20 @@ export function verificationReport(result: {
   editedBodies?: string[];
   addedNodes?: string[];
   editedIcons?: string[];
+  editedTitles?: EditedTitle[];
   uncheckedIcons?: number;
 }) {
   const editedBodies = result.editedBodies ?? [];
   const addedNodes = result.addedNodes ?? [];
   const editedIcons = result.editedIcons ?? [];
+  const editedTitles = result.editedTitles ?? [];
   const uncheckedIcons = result.uncheckedIcons ?? 0;
   return {
     status:
       editedBodies.length ||
       addedNodes.length ||
       editedIcons.length ||
+      editedTitles.length ||
       uncheckedIcons
         ? ('incomplete' as const)
         : ('verified' as const),
@@ -1248,7 +1353,17 @@ export function verificationReport(result: {
       mismatches: editedIcons,
       unchecked: uncheckedIcons,
     },
+    titleVerification: {
+      mode: result.editedTitles ? 'allow-edited' : 'strict',
+      mismatches: editedTitles,
+    },
     differences: [
+      ...editedTitles.map(({ path, id }) => ({
+        code: 'title-comparison-mismatch',
+        source: { path },
+        destination: { id },
+        message: 'Destination title differs from the saved import.',
+      })),
       ...editedIcons.map((path) => ({
         code: 'icon-comparison-mismatch',
         source: { path },
@@ -1294,19 +1409,28 @@ export async function verifyPlan(
   // is listed instead of ending the run. Nothing the import made may be gone,
   // and every other check still has to pass.
   allowEditedBodies = false,
-  allowAddedNodes = false
+  allowAddedNodes = false,
+  skipOver?: number
 ) {
-  assert(progress(db).complete, 'Finish apply before verification.');
+  assert(progress(db, skipOver).complete, 'Finish apply before verification.');
   const counts = {
     pages: 0,
     databases: 0,
     records: 0,
     attachments: 0,
+    ...(skipOver !== undefined && {
+      attachmentsSkipped: 0,
+      attachmentsSkippedBytes: 0,
+    }),
     icons: 0,
     /** Icons the import made, on a server too old to name a page's icon. */
     uncheckedIcons: 0,
     ...(allowEditedBodies
-      ? { editedBodies: [] as string[], editedIcons: [] as string[] }
+      ? {
+          editedBodies: [] as string[],
+          editedIcons: [] as string[],
+          editedTitles: [] as EditedTitle[],
+        }
       : {}),
     ...(allowAddedNodes ? { addedNodes: [] as string[] } : {}),
   };
@@ -1315,7 +1439,9 @@ export async function verifyPlan(
   );
   const plannedNode = db.prepare('SELECT 1 FROM nodes WHERE id=?');
   const addedNodes = new Set<string>();
-  const ownFiles = db.prepare('SELECT id FROM files WHERE owner=?');
+  const ownFiles = db.prepare(
+    'SELECT id FROM files WHERE owner=? AND hash IS NOT NULL'
+  );
 
   const parent = await client.snapshot(target.parentId);
   let parentPage = parent;
@@ -1337,12 +1463,20 @@ export async function verifyPlan(
     const attrs = attributes(row);
     const snapshot = await client.snapshot(row.id);
     assert.equal(snapshot.kind, attrs.type, 'Node kind mismatch: ' + row.path);
-    if ('name' in attrs)
-      assert.equal(
-        snapshot.name,
-        attrs.name,
+    if ('name' in attrs && snapshot.name !== attrs.name) {
+      // People rename a page as they change a body. A title that is not there
+      // at all is not a rename.
+      assert(
+        counts.editedTitles && typeof snapshot.name === 'string',
         'Node title mismatch: ' + row.path
       );
+      counts.editedTitles.push({
+        path: row.path,
+        id: row.id,
+        imported: String(attrs.name),
+        current: snapshot.name,
+      });
+    }
     const icon = 'avatar' in attrs ? (attrs.avatar ?? undefined) : undefined;
     if (!snapshot.transfer) {
       if (icon) counts.uncheckedIcons++;
@@ -1434,6 +1568,18 @@ export async function verifyPlan(
   for (const row of db
     .prepare('SELECT * FROM files ORDER BY rowid')
     .iterate() as Iterable<PlannedFile>) {
+    if (row.hash === null) {
+      // Skipped on purpose, since apply is complete. What has to be there is
+      // the place a later run puts the contents in.
+      assert(
+        await client.awaitsContents(row.id),
+        'Missing place for a skipped attachment: ' + row.path
+      );
+      counts.attachmentsSkipped = (counts.attachmentsSkipped ?? 0) + 1;
+      counts.attachmentsSkippedBytes =
+        (counts.attachmentsSkippedBytes ?? 0) + row.size;
+      continue;
+    }
     const file = await client.download(row.id);
     assert(file, 'Missing attachment: ' + row.path);
     assert.equal(
@@ -1443,7 +1589,7 @@ export async function verifyPlan(
     );
     counts.attachments++;
   }
-  db.exec('UPDATE files SET verified=1');
+  db.exec('UPDATE files SET verified=1 WHERE hash IS NOT NULL');
   return counts;
 }
 
@@ -1461,14 +1607,15 @@ export async function verifyPlan(
  */
 export function oversizedAttachments(
   db: DatabaseSync,
-  maxFileSize: bigint | undefined
+  maxFileSize: bigint | undefined,
+  skipOver?: number
 ) {
   if (maxFileSize === undefined) return [];
   return db
     .prepare(
-      'SELECT path, size, owner FROM files WHERE hash IS NULL AND size > ? ORDER BY size DESC, path'
+      'SELECT path, size, owner FROM files WHERE hash IS NULL AND size > ? AND size <= ? ORDER BY size DESC, path'
     )
-    .all(maxFileSize) as {
+    .all(maxFileSize, sendable(skipOver)) as {
     path: string;
     size: number;
     owner: string;
