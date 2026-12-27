@@ -16,6 +16,7 @@ import {
   ServerConfig,
   serverIntegrationsConfigSchema,
   serverAppearanceSchema,
+  serverBrowserStorageSchema,
   serverNoticeSchema,
 } from '@colanode/core';
 
@@ -127,6 +128,9 @@ export class ServerService {
         notice: late
           ? this.attributes.notice
           : serverNoticeSchema.safeParse(config.notice).data,
+        browserStorage: late
+          ? this.attributes.browserStorage
+          : serverBrowserStorageSchema.safeParse(config.browserStorage).data,
         integrations: serverIntegrationsConfigSchema.safeParse(
           config.integrations
         ).data,

@@ -38,6 +38,7 @@ export class Mediator {
   private readonly pendingQueries = new Map<
     string,
     {
+      input: QueryInput;
       windows: Set<string>;
       result: Promise<unknown>;
     }
@@ -130,8 +131,23 @@ export class Mediator {
         if (this.pendingQueries.get(key)?.windows === windows)
           this.pendingQueries.delete(key);
       });
-    this.pendingQueries.set(key, { windows, result });
+    this.pendingQueries.set(key, { input, windows, result });
     return result;
+  }
+
+  /** Whether any tab shows this attachment, or is about to. */
+  public isFileOpen(userId: string, fileId: string): boolean {
+    for (const queries of [this.subscribedQueries, this.pendingQueries]) {
+      for (const { input } of queries.values()) {
+        if (
+          input.type === 'local.file.get' &&
+          input.userId === userId &&
+          input.fileId === fileId
+        )
+          return true;
+      }
+    }
+    return false;
   }
 
   public unsubscribeQuery(key: string, windowId: string) {
