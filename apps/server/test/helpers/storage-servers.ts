@@ -289,8 +289,12 @@ export const useServers = () => {
   afterAll(async () => {
     vi.unstubAllEnvs();
     await s3.close();
-    for (const name of databases)
-      await administer(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    // Each one waits for the disk. Together they wait for much the same.
+    await Promise.all(
+      databases.map((name) =>
+        administer(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`)
+      )
+    );
     await fs.rm(place.directory, { recursive: true, force: true });
-  });
+  }, 300_000);
 };
