@@ -122,6 +122,8 @@ const run = async () => {
   await settings('Trash');
   await app.click('button', 'Delete 捨てるもの for good');
   await app.click('[role=alertdialog] button', 'Delete for good');
+  // Until it is gone, it takes the next click.
+  await gone('[role=alertdialog]');
   await says('The trash is empty.');
 
   await settings('Info');
