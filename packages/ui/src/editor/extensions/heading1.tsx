@@ -1,6 +1,7 @@
-import { mergeAttributes, Node, textblockTypeInputRule } from '@tiptap/core';
+import { mergeAttributes, Node } from '@tiptap/core';
 
 import { defaultClasses } from '@colanode/ui/editor/classes';
+import { headingInputRule } from '@colanode/ui/editor/extensions/text-align';
 
 export interface Heading1Options {
   HTMLAttributes: Record<string, unknown>;
@@ -75,11 +76,6 @@ export const Heading1Node = Node.create<Heading1Options>({
   },
 
   addInputRules() {
-    return [
-      textblockTypeInputRule({
-        find: /^#\s$/,
-        type: this.type,
-      }),
-    ];
+    return [headingInputRule(/^#\s$/, this.type)];
   },
 });

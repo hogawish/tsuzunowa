@@ -10,7 +10,8 @@ import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { canPreviewFile } from '@colanode/ui/lib/files';
 import {
   imageLayoutStyle,
-  type ImageAlignment,
+  isMovedFile,
+  type BlockAlignment,
   type ImageBlockLayout,
 } from '@colanode/ui/lib/image-layout';
 import { overThisPage } from '@colanode/ui/lib/node-modal';
@@ -20,7 +21,7 @@ interface FileBlockProps {
   id: string;
   imageLayout?: ImageBlockLayout;
   /** Shows a field over the image to change its alignment. */
-  onImageAlignChange?: (alignment: ImageAlignment) => void;
+  onImageAlignChange?: (alignment: BlockAlignment) => void;
   onLinkDragStart?: DragEventHandler<HTMLElement>;
 }
 
@@ -49,6 +50,8 @@ export const FileBlock = ({
   const canPreview = canPreviewFile(file.subtype);
   const isImage = file.subtype === 'image';
   const sized = isImage && !!imageLayout.imageWidth;
+  const moved = !isImage && isMovedFile(imageLayout);
+  const position = isImage || moved ? imageLayoutStyle(imageLayout) : undefined;
 
   return (
     <>
@@ -69,7 +72,7 @@ export const FileBlock = ({
               className="ml-1 rounded border bg-background px-1 py-0.5"
               value={imageLayout.imageAlign ?? 'left'}
               onChange={(event) =>
-                onImageAlignChange(event.target.value as ImageAlignment)
+                onImageAlignChange(event.target.value as BlockAlignment)
               }
             >
               <option value="left">Left</option>
@@ -80,10 +83,10 @@ export const FileBlock = ({
         </div>
       )}
       <Link
-        className={isImage ? 'block' : undefined}
+        className={position ? 'block' : undefined}
         data-export-image-id={isImage ? file.id : undefined}
         data-export-image-name={isImage ? file.name : undefined}
-        data-export-image-align={isImage ? imageLayout.imageAlign : undefined}
+        data-export-image-align={imageLayout.imageAlign}
         data-export-image-width={isImage ? imageLayout.imageWidth : undefined}
         data-export-attachment-id={file.id}
         data-export-attachment-name={file.name}
@@ -103,12 +106,18 @@ export const FileBlock = ({
                 ? 'min-h-10 [&_img]:h-auto [&_img]:w-full [&_img]:max-h-none'
                 : 'h-72 max-h-72 max-w-lg p-2'
             )}
-            style={isImage ? imageLayoutStyle(imageLayout) : undefined}
+            style={position}
           >
             <FilePreview file={file} />
           </div>
         ) : (
-          <div className="flex flex-row gap-4 items-center w-full cursor-pointer overflow-hidden rounded-md p-2 pl-0 hover:bg-accent">
+          <div
+            className={cn(
+              'flex flex-row gap-4 items-center cursor-pointer overflow-hidden rounded-md p-2 pl-0 hover:bg-accent',
+              moved ? 'w-fit max-w-full' : 'w-full'
+            )}
+            style={position}
+          >
             <FileIcon mimeType={file.mimeType} className="size-10" />
             <div className="flex flex-col gap-1">
               <div className="text-sm font-medium">{file.name}</div>

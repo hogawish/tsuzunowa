@@ -5,8 +5,9 @@ import { type MouseEvent, useEffect, useState } from 'react';
 
 import { FileBlock } from '@colanode/ui/components/files/file-block';
 import { dragBlockByLink } from '@colanode/ui/editor/drag-block';
+import { alignBlockAt } from '@colanode/ui/lib/block-align';
 import {
-  type ImageAlignment,
+  type BlockAlignment,
   readImageLayout,
 } from '@colanode/ui/lib/image-layout';
 
@@ -32,14 +33,11 @@ export const FileNodeView = ({
   }
 
   const isShown = editor.isEditable && selected && used;
-  const setImageAlign = (imageAlign: ImageAlignment) => {
+  const setImageAlign = (alignment: BlockAlignment) => {
     const pos = getPos();
     if (pos === undefined) return;
-    // Unlike updateAttributes, this keeps the image selected, and with it the
-    // field that made the change.
-    editor.view.dispatch(
-      editor.state.tr.setNodeAttribute(pos, 'imageAlign', imageAlign)
-    );
+    // The image stays selected, and with it the field that made the change.
+    alignBlockAt(editor.view, pos, alignment);
   };
 
   return (

@@ -61,6 +61,13 @@ export const packageNotionMediaHtml = async (
       );
       figure.appendChild(image);
     }
+    const { imageAlign } = readImageLayout({
+      imageAlign: marker.dataset.exportImageAlign,
+    });
+    if (subtype !== 'image' && imageAlign) {
+      figure.dataset.imageAlign = imageAlign;
+      figure.style.textAlign = imageAlign;
+    }
     if (subtype === 'video' || subtype === 'audio') {
       const media = page.createElement(subtype);
       media.controls = true;

@@ -154,7 +154,12 @@ export const convertBlock = (
     const paragraph = editor.schema.nodes.paragraph!.create(
       isItem
         ? first.attrs
-        : { ...first.attrs, id: null, blockBackground: null },
+        : {
+            ...first.attrs,
+            id: null,
+            blockBackground: null,
+            textAlign: null,
+          },
       first.content
     );
     replacement = Fragment.from(
@@ -180,7 +185,12 @@ export const convertBlock = (
     const paragraph = editor.schema.nodes.paragraph!.create(
       isItem
         ? first.attrs
-        : { ...first.attrs, id: null, blockBackground: null },
+        : {
+            ...first.attrs,
+            id: null,
+            blockBackground: null,
+            textAlign: null,
+          },
       first.content
     );
     const item = editor.schema.nodes[itemName]!.create(

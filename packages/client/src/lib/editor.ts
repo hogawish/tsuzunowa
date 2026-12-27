@@ -81,8 +81,8 @@ const mapAndPushContentToBlock = (
   const attrs =
     (content.attrs &&
       Object.entries(content.attrs).filter(
-        // Level 0 and an equal column width are left out, so saving a page
-        // that has neither does not rewrite every block in it.
+        // What a block has when nothing was chosen is left out, so saving a
+        // page does not rewrite every block in it.
         ([key, value]) =>
           key !== 'id' &&
           !(
@@ -91,6 +91,7 @@ const mapAndPushContentToBlock = (
             value == null
           ) &&
           !(key === 'indent' && !value) &&
+          !(key === 'textAlign' && value == null) &&
           !(content.type === 'column' && key === 'width' && value == null)
       )) ??
     [];
