@@ -111,7 +111,11 @@ account's email, select **Find account**, then grant or revoke access.
 Choose **Revoke access** and confirm the account, or open **View history**
 to see that account's changes with the operator and time. Use **Find account**
 to open the history of an account whose grant has already been revoked.
-Operators start with the same creation restriction as other accounts and can
+Operators can create Workspaces without a grant, so an operator who signs in
+with no Workspace gets one automatically. They are not in the list of grants.
+To stop an operator, find the account and revoke access; that choice stays in
+effect until access is granted again. An account removed from
+`administration.operatorAccountIds` needs a grant like any other. Operators can
 manage permissions even when they have no Workspace.
 
 Grants take effect on the server as soon as they are saved. Users can reopen
