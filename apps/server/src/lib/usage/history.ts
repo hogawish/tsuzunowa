@@ -1,8 +1,11 @@
 import { sql, type Kysely, type Transaction } from 'kysely';
 
+import { usageKeptDays } from '@colanode/core';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
+
 import { readCapacity, type CapacityRow } from './capacity';
 import type { TrafficRow } from './collector';
+import { rollUpMeasurements } from './measurements';
 
 type Tx = Transaction<DatabaseSchema>;
 
@@ -50,18 +53,21 @@ export async function saveCapacity(db: Tx, rows: CapacityRow[], at: Date) {
   }
 }
 
-const retention = [
-  [1, 1],
-  [5, 7],
-  [60, 90],
-  [1440, 730],
-] as const;
+// The page and its totals are worked out from the finest rows, and operators
+// can download those. Nothing may be shown for longer than they are kept.
+/** Resolutions, in minutes, that are kept for `usageKeptDays`. */
+const resolutions = {
+  usage_traffic: [1, 5, 60, 1440],
+  usage_capacity: [60, 1440],
+  usage_measurements: [60, 1440],
+} as const;
 
 export async function expireUsage(db: Tx, at: Date) {
-  for (const table of ['usage_traffic', 'usage_capacity'] as const) {
-    for (const [minutes, days] of retention) {
-      if (table === 'usage_capacity' && minutes < 60) continue;
-      const cutoff = new Date(at.getTime() - days * 86400000).toISOString();
+  const cutoff = new Date(
+    at.getTime() - usageKeptDays * 86400000
+  ).toISOString();
+  for (const [table, widths] of Object.entries(resolutions)) {
+    for (const minutes of widths) {
       const name = sql.table(table);
       await sql`
         DELETE FROM ${name} WHERE ctid IN (
@@ -72,6 +78,12 @@ export async function expireUsage(db: Tx, at: Date) {
       `.execute(db);
     }
   }
+  await sql`
+    DELETE FROM usage_readings WHERE ctid IN (
+      SELECT ctid FROM usage_readings WHERE at < ${cutoff}::timestamptz
+      ORDER BY at LIMIT 20000
+    )
+  `.execute(db);
 }
 
 export async function maintainUsage(
@@ -90,6 +102,16 @@ export async function maintainUsage(
   if (!enabled) return;
   await db.transaction().execute(async (trx) => {
     await sql`SET LOCAL statement_timeout='30s'`.execute(trx);
+    const lock = await sql<{
+      ok: boolean;
+    }>`SELECT pg_try_advisory_xact_lock(743128,3) AS ok`.execute(trx);
+    if (lock.rows[0]?.ok) await rollUpMeasurements(trx);
+  });
+  await db.transaction().execute(async (trx) => {
+    await sql`SET LOCAL statement_timeout='30s'`.execute(trx);
+    // Parallel workers share memory through /dev/shm, which a container limits
+    // to 64 MB. With many items the scan ran out of it and never succeeded.
+    await sql`SET LOCAL max_parallel_workers_per_gather=0`.execute(trx);
     const lock = await sql<{
       ok: boolean;
     }>`SELECT pg_try_advisory_xact_lock(743128,2) AS ok`.execute(trx);
