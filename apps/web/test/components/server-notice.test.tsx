@@ -122,6 +122,23 @@ it('lets me save again after a failure that is not a conflict', async () => {
 
 const theirs: Notice = { message: 'Theirs', tone: 'warning', version: 1 };
 
+it('forgets an earlier failure when theirs is taken', async () => {
+  const { executeMutation, refresh } = open(theirs);
+  fireEvent.change(screen.getByLabelText('Message'), {
+    target: { value: 'Mine' },
+  });
+  executeMutation.mockResolvedValueOnce({
+    success: false,
+    error: { code: 'api_error', message: 'Could not reach the server.' },
+  });
+  fireEvent.click(screen.getByRole('button', { name: 'Save notice' }));
+  expect(await screen.findByRole('alert')).toHaveTextContent('reach');
+  server.attributes = { notice: theirs };
+  refresh();
+  fireEvent.click(screen.getByRole('button', { name: 'Use theirs' }));
+  expect(screen.queryByRole('alert')).toBeNull();
+});
+
 const refused = {
   success: false,
   error: { code: 'server_notice_changed', message: 'The notice changed.' },

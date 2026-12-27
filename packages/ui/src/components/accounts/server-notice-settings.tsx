@@ -142,7 +142,10 @@ export const ServerNoticeSettings = ({ accountId }: { accountId: string }) => {
               type="button"
               size="sm"
               variant="outline"
-              onClick={() => setDraft(undefined)}
+              onClick={() => {
+                setDraft(undefined);
+                setError(undefined);
+              }}
             >
               Use theirs
             </Button>
