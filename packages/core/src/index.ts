@@ -71,3 +71,4 @@ export * from './types/server-storage';
 export * from './types/server-usage';
 export * from './lib/record-sorting';
 export * from './lib/record-filters';
+export * from './types/server-measures';
