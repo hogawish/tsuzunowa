@@ -1,154 +1,41 @@
-import { AlertTriangle } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useState } from 'react';
 
 import {
   formatBytes,
-  type UsageLimit,
-  type UsageOverview,
   type UsageRange,
   type UsageScopeName,
   type UsageSeries,
 } from '@colanode/core';
 import {
+  type CsvCell,
+  csvTime,
+  saveCsv,
+} from '@colanode/ui/components/accounts/usage/csv';
+import { RawReadings } from '@colanode/ui/components/accounts/usage/raw-readings';
+import {
+  HowToRecord,
+  RangePicker,
+  ServerMeasurements,
+} from '@colanode/ui/components/accounts/usage/server-measurements';
+import {
+  FreeSpace,
+  Limit,
+  StorageInUse,
+} from '@colanode/ui/components/accounts/usage/storage-in-use';
+import {
   UsageChart,
   type UsageChartBucket,
 } from '@colanode/ui/components/accounts/usage/usage-chart';
+import {
+  refreshUsage,
+  usageQuery,
+} from '@colanode/ui/components/accounts/usage/usage-query';
 import { Button } from '@colanode/ui/components/ui/button';
 import { useQuery } from '@colanode/ui/hooks/use-query';
 import { cn } from '@colanode/ui/lib/utils';
 
-const ranges: [UsageRange, string][] = [
-  ['24h', '24 hours'],
-  ['7d', '7 days'],
-  ['30d', '30 days'],
-  ['1y', '1 year'],
-];
-
 const size = (bytes: number) => formatBytes(Math.round(bytes), 1);
-
-const limitLabels: Record<UsageLimit['id'], string> = {
-  disk: 'Disk that holds attachments',
-  attachments: 'Attachment limit',
-  database: 'Database limit',
-};
-
-const reachText = ({ usedPercent, reach }: UsageLimit) => {
-  if (usedPercent >= 100) return 'The limit has been reached.';
-  if (!reach) return 'A forecast needs at least two days of records.';
-  if (!reach.earliest)
-    return 'Not on course to fill up at the recorded growth.';
-  const day = (at: string) =>
-    new Date(at).toLocaleDateString(undefined, {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric',
-    });
-  if (!reach.latest)
-    return `Could be full around ${day(reach.earliest)}, or much later: growth has varied.`;
-  return day(reach.earliest) === day(reach.latest)
-    ? `Full around ${day(reach.earliest)} at the recorded growth.`
-    : `Full between ${day(reach.earliest)} and ${day(reach.latest)} at the recorded growth.`;
-};
-
-const Limit = ({ limit, split }: { limit: UsageLimit; split: boolean }) => {
-  const over = limit.level !== 'ok';
-  return (
-    <div
-      role={over ? 'alert' : undefined}
-      className={cn('space-y-2 rounded-md border p-3 text-sm', {
-        'border-[#fbb315]': limit.level === 'warning',
-        'border-destructive': limit.level === 'critical',
-      })}
-    >
-      <div className="flex flex-wrap items-baseline justify-between gap-2">
-        <span className="flex items-center gap-1.5 font-medium">
-          {over && <AlertTriangle className="size-4" aria-hidden />}
-          {limitLabels[limit.id]}
-          {over &&
-            (limit.level === 'critical' ? ': almost full' : ': filling up')}
-        </span>
-        <span className="tabular-nums">
-          {size(limit.usedBytes)} of {size(limit.limitBytes)} (
-          {Math.floor(limit.usedPercent)}%)
-        </span>
-      </div>
-      <div className="h-2 overflow-hidden rounded-full bg-muted">
-        <div
-          className={cn('h-full rounded-full bg-[#257de0] dark:bg-[#338ced]', {
-            'bg-[#fbb315] dark:bg-[#fbb315]': limit.level === 'warning',
-            'bg-destructive dark:bg-destructive': limit.level === 'critical',
-          })}
-          style={{ width: `${Math.min(100, limit.usedPercent)}%` }}
-        />
-      </div>
-      <p className="text-muted-foreground">
-        {reachText(limit)}
-        {limit.id === 'disk' &&
-          ` This counts ${split ? 'the attachments that stay on this server' : 'attachments'} and the database together. If the database is on another disk, it takes longer.`}
-      </p>
-    </div>
-  );
-};
-
-const Now = ({ overview }: { overview: UsageOverview }) => {
-  const { current, database, attachments } = overview;
-  const tiles: [string, string, string?][] = [
-    ...((attachments
-      ? [
-          [
-            'Attachments on this server',
-            size(attachments.serverBytes),
-            `${attachments.serverFiles.toLocaleString()} files, measured now${
-              attachments.keptCopyBytes > 0
-                ? `. Copies of moved files that are still here take up ${size(attachments.keptCopyBytes)} more`
-                : ''
-            }`,
-          ],
-          [
-            'Attachments in external storage',
-            size(attachments.movedBytes),
-            `${attachments.movedFiles.toLocaleString()} files, measured now`,
-          ],
-        ]
-      : [
-          [
-            'Attachments',
-            current ? size(current.fileBytes) : 'Not recorded',
-            current ? `${current.files.toLocaleString()} files` : undefined,
-          ],
-        ]) as [string, string, string?][]),
-    [
-      'Text and fields',
-      current
-        ? size(current.nodeBytes + current.documentBytes)
-        : 'Not recorded',
-      current
-        ? `${current.nodes.toLocaleString()} items, ${current.records.toLocaleString()} of them database rows`
-        : undefined,
-    ],
-    ['History', current ? size(current.historyBytes) : 'Not recorded'],
-    [
-      'Whole database',
-      size(database.bytes),
-      `Measured now, ${size(database.indexBytes)} of it indexes`,
-    ],
-  ];
-  return (
-    <dl
-      className={`grid gap-3 sm:grid-cols-2 ${attachments ? 'lg:grid-cols-3' : 'lg:grid-cols-4'}`}
-    >
-      {tiles.map(([label, value, detail]) => (
-        <div key={label} className="rounded-md border p-3">
-          <dt className="text-sm text-muted-foreground">{label}</dt>
-          <dd className="text-lg font-semibold">{value}</dd>
-          {detail && (
-            <dd className="text-xs text-muted-foreground">{detail}</dd>
-          )}
-        </div>
-      ))}
-    </dl>
-  );
-};
 
 /** Every bucket of the period, so that a gap takes up its own width. */
 export const fillBuckets = (series: UsageSeries) => {
@@ -200,6 +87,43 @@ const scopeLabel = (
       ? `Deleted ${kind}`
       : `Untitled ${kind}`);
 
+export const scopesCsv = (
+  series: UsageSeries,
+  children: UsageSeries['children']
+): CsvCell[][] => {
+  const kind = series.workspace ? 'Space' : 'Workspace';
+  return [
+    [
+      kind,
+      'ID',
+      'Period from (UTC)',
+      'Period to (UTC)',
+      'Attachments',
+      'Attachments (bytes)',
+      'In external storage (bytes)',
+      'Items',
+      'Text and fields (bytes)',
+      'History (bytes)',
+      'Sent (bytes)',
+      'Received (bytes)',
+    ],
+    ...children.map(({ capacity, ...row }) => [
+      scopeLabel(row, kind),
+      row.id,
+      csvTime(series.from),
+      csvTime(series.to),
+      capacity?.files,
+      capacity?.fileBytes,
+      capacity?.movedFileBytes,
+      capacity?.nodes,
+      capacity && capacity.nodeBytes + capacity.documentBytes,
+      capacity?.historyBytes,
+      row.txBytes,
+      row.rxBytes,
+    ]),
+  ];
+};
+
 type Scope = { workspaceId?: string; spaceId?: string };
 
 const Trends = ({ accountId }: { accountId: string }) => {
@@ -208,8 +132,7 @@ const Trends = ({ accountId }: { accountId: string }) => {
   const query = useQuery(
     { type: 'server.usage.series', accountId, range, ...scope },
     {
-      retry: false,
-      refetchInterval: 300_000,
+      ...usageQuery,
       placeholderData: (previous) => previous,
     }
   );
@@ -228,28 +151,28 @@ const Trends = ({ accountId }: { accountId: string }) => {
     return stored(b) - stored(a) || b.txBytes - a.txBytes;
   });
   const child = series?.workspace ? 'Space' : 'Workspace';
+  const first = series?.capacity[0];
+  const last = series?.capacity.at(-1);
   const crumb = 'underline-offset-4 hover:underline';
   return (
     <section className="space-y-4" aria-label="Usage over time">
-      <div className="flex flex-wrap items-center gap-2">
-        {ranges.map(([value, label]) => (
-          <Button
-            key={value}
-            size="sm"
-            variant={range === value ? 'secondary' : 'ghost'}
-            aria-pressed={range === value}
-            onClick={() => setRange(value)}
-          >
-            {label}
-          </Button>
-        ))}
+      <div className="space-y-1">
+        <h4 className="text-lg font-semibold">
+          Content and traffic by Workspace
+        </h4>
+        <p className="text-xs text-muted-foreground">
+          Sizes are counted in the database every hour. Traffic is counted by
+          the application: only the content of signed-in requests, without the
+          files of the web app, headers and encryption.
+        </p>
       </div>
+      <RangePicker range={range} onChange={setRange} />
       <nav
         aria-label="Usage level"
         className="flex flex-wrap items-center gap-1.5 text-sm"
       >
         <button type="button" className={crumb} onClick={() => setScope({})}>
-          Whole server
+          All Workspaces
         </button>
         {series?.workspace && (
           <>
@@ -296,6 +219,15 @@ const Trends = ({ accountId }: { accountId: string }) => {
             format={size}
             hourly={hourly}
           />
+          {first && last && first !== last && (
+            <p className="text-sm">
+              Attachments went from {first.files.toLocaleString()} files (
+              {size(first.fileBytes)}) to {last.files.toLocaleString()} files (
+              {size(last.fileBytes)}) between{' '}
+              {new Date(first.at).toLocaleString()} and{' '}
+              {new Date(last.at).toLocaleString()}.
+            </p>
+          )}
           <UsageChart
             title="Text and history"
             series={['Text and fields', 'History']}
@@ -311,8 +243,8 @@ const Trends = ({ accountId }: { accountId: string }) => {
             hourly={hourly}
           />
           <p className="text-xs text-muted-foreground">
-            Gray means nothing was recorded, not zero. The latest column is
-            still filling.{!hourly && ' Days are counted in UTC.'}
+            Gray means there is no record, not zero. The latest column is still
+            filling.{!hourly && ' Days are counted in UTC.'}
           </p>
         </div>
       )}
@@ -384,6 +316,19 @@ const Trends = ({ accountId }: { accountId: string }) => {
               )}
             </tbody>
           </table>
+          <Button
+            className="mt-2"
+            variant="outline"
+            size="sm"
+            onClick={() =>
+              saveCsv(
+                `usage-by-${child.toLowerCase()}-${range}`,
+                scopesCsv(series, children)
+              )
+            }
+          >
+            Export table
+          </Button>
           <p className="mt-2 text-xs text-muted-foreground">
             Sizes are the latest sample. Traffic is the total for the period.
             {children.some((row) => row.hidden) &&
@@ -398,10 +343,8 @@ const Trends = ({ accountId }: { accountId: string }) => {
 };
 
 export const ServerUsage = ({ accountId }: { accountId: string }) => {
-  const query = useQuery(
-    { type: 'server.usage', accountId },
-    { retry: false, refetchInterval: 300_000 }
-  );
+  const client = useQueryClient();
+  const query = useQuery({ type: 'server.usage', accountId }, usageQuery);
   const overview = query.data;
   const empty = overview?.recordingSince === null;
   return (
@@ -409,14 +352,12 @@ export const ServerUsage = ({ accountId }: { accountId: string }) => {
       <div className="flex items-start justify-between gap-3">
         <div>
           <h3 className="text-xl font-semibold">Server usage</h3>
-          {overview?.current && (
-            <p className="text-sm text-muted-foreground">
-              Last sampled{' '}
-              {new Date(overview.current.sampledAt).toLocaleString()}
-            </p>
-          )}
+          <p className="text-sm text-muted-foreground">
+            Only what this Tsuzunowa uses. Anything else on the same server is
+            left out.
+          </p>
         </div>
-        <Button variant="outline" onClick={() => void query.refetch()}>
+        <Button variant="outline" onClick={() => void refreshUsage(client)}>
           Refresh
         </Button>
       </div>
@@ -425,38 +366,36 @@ export const ServerUsage = ({ accountId }: { accountId: string }) => {
         <>
           {!overview.enabled && (
             <p role="status" className="rounded-md border p-3 text-sm">
+              <strong>Usage recording is off.</strong>{' '}
               {empty
-                ? 'Usage recording is off, so there is no history to show.'
-                : 'Usage recording is off. The history below ends when it was turned off.'}{' '}
-              Set <code>TSUZUNOWA_USAGE_ENABLED=true</code> on the server and
-              restart it to record.
+                ? 'The sizes and the free space below are measured now. Traffic, CPU and memory need a record.'
+                : 'The history below ends when it was turned off.'}{' '}
+              <HowToRecord />
             </p>
           )}
           {overview.enabled && empty && (
             <p role="status" className="rounded-md border p-3 text-sm">
-              Usage recording is on, but nothing has been recorded yet. The
-              first sample usually appears within a few minutes.
+              Recording has just started. The first numbers appear within a few
+              minutes. There is no record of the time before.
             </p>
           )}
-          {overview.limits.length > 0 && (
-            <div className="space-y-3">
-              {overview.limits.map((limit) => (
-                <Limit
-                  key={limit.id}
-                  limit={limit}
-                  split={!!overview.attachments}
-                />
-              ))}
-            </div>
-          )}
-          {!overview.storage.disk && (
+          {overview.recordingSince && (
             <p className="text-sm text-muted-foreground">
-              {overview.storage.type === 'file'
-                ? 'Free disk space could not be read.'
-                : 'Attachments are in object storage, so there is no disk to check.'}
+              Recorded since{' '}
+              {new Date(overview.recordingSince).toLocaleString()}. There is no
+              record of the time before.
             </p>
           )}
-          <Now overview={overview} />
+          <StorageInUse storage={overview.storage} />
+          {overview.chosenLimits.map((limit) => (
+            <Limit key={limit.id} limit={limit} />
+          ))}
+          <FreeSpace disks={overview.disks} unseen={overview.unseen} />
+          <ServerMeasurements
+            accountId={accountId}
+            enabled={overview.enabled}
+          />
+          {!empty && <RawReadings accountId={accountId} />}
           {!empty && <Trends accountId={accountId} />}
         </>
       )}

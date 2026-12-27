@@ -13,6 +13,8 @@ import type { ReactNode } from 'react';
 import { DndProvider } from 'react-dnd';
 import { expect, vi } from 'vitest';
 
+import { buildRecordComparator } from '@colanode/client/lib';
+import type { RankedRecordsQueryInput } from '@colanode/client/queries';
 import type { FieldAttributes, FieldValue, NodeRole } from '@colanode/core';
 import { createNodesCollection } from '@colanode/ui/collections/nodes';
 import { createUsersCollection } from '@colanode/ui/collections/users';
@@ -82,6 +84,7 @@ export const mountDatabase = async ({
   views = [testView()],
   role = 'admin',
   locked = false,
+  unread = false,
 }: {
   children?: ReactNode;
   fields?: FieldAttributes[];
@@ -89,6 +92,8 @@ export const mountDatabase = async ({
   views?: ReturnType<typeof testView>[];
   role?: NodeRole;
   locked?: boolean;
+  /** Leave the rows for the view to read, as in a browser opened just now. */
+  unread?: boolean;
 }) => {
   const database = {
     ...base,
@@ -146,15 +151,37 @@ export const mountDatabase = async ({
       return { success: true, output: { success: true } };
     }
   );
+  type SavedRecord = ReturnType<typeof testRecord>;
+  const isRecord = (node: object): node is SavedRecord =>
+    (node as SavedRecord).type === 'record';
+  // The worker ranks what is saved, so it does not know what is being typed.
+  const rank = (input: RankedRecordsQueryInput) =>
+    [...saved.values()]
+      .filter(isRecord)
+      .filter(({ name }) =>
+        name.toLowerCase().includes((input.keyword ?? '').toLowerCase())
+      )
+      .sort(
+        buildRecordComparator(
+          input.sorts,
+          Object.fromEntries(input.fields.map((field) => [field.id, field])),
+          input.manualOrder
+        )
+      )
+      .slice(0, input.limit);
   vi.stubGlobal('colanode', {
-    executeQuery: async ({ type }: { type: string }) =>
-      type === 'node.list'
-        ? [...saved.values()]
+    executeQuery: async (input: { type: string }) => {
+      const { type } = input;
+      if (type === 'record.ranked.list')
+        return rank(input as RankedRecordsQueryInput);
+      return type === 'node.list'
+        ? [...saved.values()].filter((node) => !unread || !isRecord(node))
         : type === 'user.list'
           ? users
           : type === 'creation.capability'
             ? true
-            : [],
+            : [];
+    },
     executeMutation: mutate,
   });
   vi.stubGlobal('eventBus', {
@@ -241,6 +268,17 @@ export const mountDatabase = async ({
     ...screen,
     nodes,
     mutate,
+    saved,
+    /** A change that someone else made, arriving from the server. */
+    arrive: (id: string, values: object) => {
+      const node = {
+        ...saved.get(id),
+        ...values,
+        localRevision: String(++revision),
+      };
+      saved.set(id, node);
+      publish('node.updated', node);
+    },
     path: () => router.state.location.pathname,
   };
 };

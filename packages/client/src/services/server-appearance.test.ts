@@ -35,22 +35,32 @@ it('keeps the last default offline, ignores late polls and resets on a legacy co
   );
   const late = Promise.withResolvers<ServerConfig>();
   const appearance = { theme: 'tsuzunowa', version: 1 } as const;
+  const notice = {
+    message: 'Closed at 22:00',
+    tone: 'info',
+    version: 1,
+  } as const;
   const fetch = vi
     .spyOn(ServerService, 'fetchServerConfig')
     .mockReturnValueOnce(late.promise)
-    .mockResolvedValueOnce({ ...config, appearance })
+    .mockResolvedValueOnce({ ...config, appearance, notice })
     .mockResolvedValueOnce(null)
     .mockResolvedValueOnce(config);
   try {
     const poll = server.sync();
     await server.sync();
-    late.resolve({ ...config, appearance: { theme: 'classic', version: 0 } });
+    late.resolve({
+      ...config,
+      appearance: { theme: 'classic', version: 0 },
+      notice: { message: '', tone: 'info', version: 0 },
+    });
     await poll;
-    expect(server.server.attributes.appearance).toEqual(appearance);
+    expect(server.server.attributes).toMatchObject({ appearance, notice });
     expect(await server.sync()).toBe(false);
-    expect(server.server.attributes.appearance).toEqual(appearance);
+    expect(server.server.attributes).toMatchObject({ appearance, notice });
     await server.sync();
     expect(server.server.attributes.appearance).toBeUndefined();
+    expect(server.server.attributes.notice).toBeUndefined();
   } finally {
     fetch.mockRestore();
   }

@@ -113,6 +113,15 @@ How it works:
 - An attachment that the server cannot read any more, while its version is the
   same, stays in the folder. A new export would list it as missing.
 
+## When the download breaks off
+
+The browser shows the download as failed. **Download web pages** has to start
+over; its window says that it was interrupted. One that was prepared on the server is still there:
+**Download** fetches it again from the beginning, without writing it anew. The
+resume button of the browser does not work, as each address works once. Agent
+keys can go on where it broke off, with `Range`. For a large export over a slow
+connection, prepare it on the server first.
+
 ## Security
 
 - Text is always written as text. The pages carry a content security policy that

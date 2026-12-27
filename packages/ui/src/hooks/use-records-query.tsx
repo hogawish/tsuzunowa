@@ -34,6 +34,7 @@ import {
 import { useDatabase } from '@colanode/ui/contexts/database';
 import { useDatabaseView } from '@colanode/ui/contexts/database-view';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useCurrentRows } from '@colanode/ui/hooks/use-current-rows';
 import { useRankedRecords } from '@colanode/ui/hooks/use-ranked-records';
 import { useRowsPerPage } from '@colanode/ui/hooks/use-rows-per-page';
 
@@ -171,7 +172,13 @@ export const useRecordsQuery = (
       ...(keyword ? { keyword, manualOrder } : {}),
     };
   }, [queryKey, shown, workerRanked]);
-  const rankedResult = useRankedRecords(rankedInput, queryKey + ':' + shown);
+  // These rows do not come out of the collection, but editing one goes
+  // through it. A shared database has a collection of its own without this.
+  const rankedResult = useRankedRecords(
+    rankedInput,
+    queryKey + ':' + shown,
+    (rows) => workspace.collections.nodes.utils.hold?.(rows)
+  );
   const liveResult = useLiveQuery(
     (q) => {
       if (!enabled || workerRanked) return undefined;
@@ -234,7 +241,7 @@ export const useRecordsQuery = (
   );
 
   const result = workerRanked ? rankedResult : liveResult;
-  const currentRows = useMemo(() => {
+  const resultRows = useMemo(() => {
     let rows = (result.data ?? []).map((node) => node as LocalRecordNode);
     if (keyword && database.shared)
       rows = rows.filter(matchesRecordName(keyword));
@@ -242,8 +249,11 @@ export const useRecordsQuery = (
       rows.sort(buildRecordComparator(sorts, fieldsById, manualOrder));
     return rows;
   }, [result.data, queryKey, ranked]);
-  const readyRows = currentRows.slice(0, shown);
-  const hasNext = currentRows.length > shown;
+  const readyRows = useMemo(
+    () => resultRows.slice(0, shown),
+    [resultRows, shown]
+  );
+  const hasNext = resultRows.length > shown;
   if (result.isReady) {
     previous.current = { key: queryKey, rows: readyRows, hasNext };
   }
@@ -251,6 +261,15 @@ export const useRecordsQuery = (
     previous.current?.key === queryKey ? previous.current : null;
   const waitingForExpansion =
     pageCount > 1 && !result.isReady && !result.isError;
+  const kept = waitingForExpansion ? lastReady : null;
+  const rows = kept ? kept.rows : readyRows;
+  // The live query follows the collection by itself. Rows read from the local
+  // database, and rows kept while more are read, do not.
+  const isRead = enabled && (workerRanked || !!kept);
+  const currentRows = useCurrentRows(
+    workspace.collections.nodes,
+    isRead ? rows : EMPTY_ROWS
+  );
   if (!enabled) {
     previous.current = null;
     return {
@@ -266,8 +285,8 @@ export const useRecordsQuery = (
   }
   return {
     ...result,
-    data: waitingForExpansion && lastReady ? lastReady.rows : readyRows,
-    hasNextPage: waitingForExpansion && lastReady ? lastReady.hasNext : hasNext,
+    data: isRead ? currentRows : rows,
+    hasNextPage: kept ? kept.hasNext : hasNext,
     isFetchingNextPage: waitingForExpansion,
     fetchNextPage: () => {
       if (!result.isReady || !hasNext) return;

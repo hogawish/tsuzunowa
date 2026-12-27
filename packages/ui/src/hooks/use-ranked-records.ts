@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import type { RankedRecordsQueryInput } from '@colanode/client/queries';
 import type { LocalRecordNode } from '@colanode/client/types';
@@ -13,8 +13,11 @@ type State = {
 // during synchronization instead of re-running a sort for every arriving row.
 export function useRankedRecords(
   input: RankedRecordsQueryInput | undefined,
-  key: string
+  key: string,
+  onRead?: (rows: LocalRecordNode[]) => void
 ) {
+  const read = useRef(onRead);
+  read.current = onRead;
   const [state, setState] = useState<State>();
   useEffect(() => {
     if (!input) {
@@ -33,7 +36,9 @@ export function useRankedRecords(
       dirty = false;
       try {
         const data = await window.colanode.executeQuery(input);
-        if (!cancelled) setState({ key, data, isError: false });
+        if (cancelled) return;
+        read.current?.(data);
+        setState({ key, data, isError: false });
       } catch {
         if (!cancelled) setState({ key, data: [], isError: true });
       } finally {

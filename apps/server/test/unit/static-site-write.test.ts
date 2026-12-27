@@ -29,7 +29,9 @@ import { ZipWriter } from '@colanode/server/lib/static-site/zip-writer';
 
 // The pages are written from what was read before, so nothing here asks a
 // database or a storage.
-vi.mock('@colanode/server/data/database', () => ({ database: {} }));
+vi.mock('@colanode/server/data/database', () => ({
+  database: { destroy: async () => {} },
+}));
 vi.mock('@colanode/server/lib/logger', () => ({
   createLogger: () => ({ warn: () => {} }),
 }));
