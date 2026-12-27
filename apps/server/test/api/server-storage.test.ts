@@ -560,10 +560,6 @@ it('tells apart in the usage what is on the server and what is not', async () =>
     fileBytes: 137,
     movedFileBytes: 37,
   });
-  expect(overview.growth.week).toMatchObject({
-    attachmentBytesPerDay: 10,
-    serverAttachmentBytesPerDay: 1,
-  });
   const series = usageSeriesSchema.parse(
     (
       await app.inject({

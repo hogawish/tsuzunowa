@@ -142,8 +142,6 @@ it('tells off, waiting and recorded apart', async () => {
     enabled: false,
     recordingSince: null,
     current: null,
-    recentTraffic: null,
-    growth: { week: null, month: null },
   });
   vi.stubEnv('TSUZUNOWA_USAGE_ENABLED', 'true');
   expect(await read()).toMatchObject({ enabled: true, recordingSince: null });
@@ -155,12 +153,6 @@ it('tells off, waiting and recorded apart', async () => {
   expect(recorded.recordingSince).not.toBeNull();
   expect(recorded.current).toMatchObject({ fileBytes: 0, historyBytes: 30 });
   expect(recorded.database.bytes).toBeGreaterThan(recorded.database.indexBytes);
-  expect(recorded.plans.map((plan) => plan.id)).toEqual([
-    'aws',
-    'google',
-    'azure',
-    'aws-r2',
-  ]);
 });
 
 it('names a Space only to an operator who may open it', async () => {

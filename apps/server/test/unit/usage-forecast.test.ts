@@ -23,7 +23,6 @@ it('needs two days of samples and scales content to the whole database', () => {
   expect(measureGrowth([], 7, 500)).toBeNull();
   expect(measureGrowth([sample(0), sample(1)], 7, 500)).toBeNull();
   expect(measureGrowth([0, 5, 10].map(sample), 7, 400)).toEqual({
-    days: 5,
     attachmentBytesPerDay: 100,
     serverAttachmentBytesPerDay: 60,
     databaseBytesPerDay: 20,

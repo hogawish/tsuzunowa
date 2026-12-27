@@ -3,7 +3,6 @@ import { statfs } from 'node:fs/promises';
 import { sql, type Kysely } from 'kysely';
 
 import {
-  AccountStatus,
   type UsageCapacity,
   type UsageLimit,
   type UsageOverview,
@@ -86,32 +85,26 @@ export const readUsageOverview = async (
   now = new Date()
 ): Promise<UsageOverview> => {
   const monthAgo = new Date(now.getTime() - 30 * dayMs).toISOString();
-  const [size, accounts, current, since, daily, traffic, disk, attachments] =
-    await Promise.all([
-      sql<{ bytes: number; indexBytes: number }>`
+  const [size, current, since, daily, disk, attachments] = await Promise.all([
+    sql<{ bytes: number; indexBytes: number }>`
         SELECT pg_database_size(current_database())::float8 AS "bytes",
           coalesce((SELECT sum(pg_indexes_size(oid)) FROM pg_class
             WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace
           ), 0)::float8 AS "indexBytes"
       `.execute(db),
-      db
-        .selectFrom('accounts')
-        .select(({ fn }) => fn.countAll<string>().as('count'))
-        .where('status', '=', AccountStatus.Active)
-        .executeTakeFirstOrThrow(),
-      sql<UsageCapacity & { sampledAt: Date }>`
+    sql<UsageCapacity & { sampledAt: Date }>`
         SELECT sampled_at AS "sampledAt", ${capacityColumns}
         FROM usage_capacity
         WHERE minutes = 60 AND workspace_id = '' AND space_id = ''
         ORDER BY bucket DESC LIMIT 1
       `.execute(db),
-      sql<{ since: Date | null }>`
+    sql<{ since: Date | null }>`
         SELECT least(
           (SELECT min(bucket) FROM usage_capacity WHERE minutes = 1440),
           (SELECT min(bucket) FROM usage_traffic WHERE minutes = 1440)
         ) AS "since"
       `.execute(db),
-      sql<DailySample>`
+    sql<DailySample>`
         SELECT sampled_at AS "at", file_bytes::float8 AS "attachmentBytes",
           moved_file_bytes::float8 AS "movedBytes",
           (node_bytes + document_bytes + history_bytes)::float8 AS "contentBytes"
@@ -120,17 +113,9 @@ export const readUsageOverview = async (
           AND sampled_at >= ${monthAgo}::timestamptz
         ORDER BY bucket
       `.execute(db),
-      sql<{ first: Date | null; rxBytes: number; txBytes: number }>`
-        SELECT min(bucket) AS "first",
-          coalesce(sum(rx_bytes), 0)::float8 AS "rxBytes",
-          coalesce(sum(tx_bytes), 0)::float8 AS "txBytes"
-        FROM usage_traffic
-        WHERE minutes = 60 AND workspace_id = '' AND space_id = ''
-          AND bucket >= ${monthAgo}::timestamptz
-      `.execute(db),
-      readDisk(),
-      readAttachments(db),
-    ]);
+    readDisk(),
+    readAttachments(db),
+  ]);
 
   const database = size.rows[0]!;
   const latest = current.rows[0];
@@ -177,7 +162,6 @@ export const readUsageOverview = async (
       databaseRates
     );
 
-  const total = traffic.rows[0]!;
   return {
     enabled: usageEnabled(),
     recordingSince: since.rows[0]?.since?.toISOString() ?? null,
@@ -187,23 +171,9 @@ export const readUsageOverview = async (
     attachments,
     database,
     storage: { type: config.storage.provider.type, disk },
-    activeAccounts: Number(accounts.count),
-    recentTraffic: total.first
-      ? {
-          // The first hour is whole even while it is still being filled.
-          days: Math.min(
-            30,
-            Math.max(1 / 24, (now.getTime() - total.first.getTime()) / dayMs)
-          ),
-          rxBytes: total.rxBytes,
-          txBytes: total.txBytes,
-        }
-      : null,
-    growth: { week, month },
     warnPercent,
     criticalPercent,
     limits,
-    plans: config.usage.cloudPlans,
   };
 };
 
