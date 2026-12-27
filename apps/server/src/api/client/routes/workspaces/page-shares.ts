@@ -95,6 +95,15 @@ const placeBlock = (id: string, block: Block) => {
   };
 };
 
+const placeFile = (id: string, block: Block) => {
+  const { imageAlign, imageWidth } = block.attrs ?? {};
+  return {
+    ...placeBlock(id, block),
+    ...(typeof imageAlign === 'string' && { imageAlign }),
+    ...(typeof imageWidth === 'string' && { imageWidth }),
+  };
+};
+
 const readDatabase = async (db: SelectNode) => {
   const children = await database
     .selectFrom('nodes')
@@ -415,7 +424,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
     });
     const filePlacements = files.flatMap(({ id }) => {
       const block = content.data?.blocks[id];
-      return block ? [placeBlock(id, block)] : [];
+      return block ? [placeFile(id, block)] : [];
     });
     const linkedDatabasePlacements =
       !folderOnly && body && content.data

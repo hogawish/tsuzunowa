@@ -51,6 +51,29 @@ describe('portable page export', () => {
     expect(result.querySelector('a')?.href).toContain('/private-file');
   });
 
+  it('keeps where text and files that are no images stand', async () => {
+    const source = document.createElement('section');
+    source.innerHTML =
+      '<p style="text-align:center" data-text-align="center">Middle</p>' +
+      '<a data-export-attachment-id="a" data-export-image-align="right"><div>a.pdf</div></a>' +
+      '<a data-export-attachment-id="b"><div>b.pdf</div></a>';
+    document.body.appendChild(source);
+    const html = await buildPageExport(source, 'Page');
+    source.remove();
+    const page = new DOMParser().parseFromString(html, 'text/html');
+    expect(page.querySelector('p')!.style.textAlign).toBe('center');
+    const box = (name: string) =>
+      Array.from(page.querySelectorAll('div')).find(
+        (div) => div.textContent === name
+      )!.parentElement!.style;
+    expect(box('a.pdf')).toMatchObject({
+      display: 'block',
+      width: 'fit-content',
+      marginLeft: 'auto',
+    });
+    expect(box('b.pdf').width).toBe('');
+  });
+
   it('reports a failed image instead of silently producing a partial export', async () => {
     const source = document.createElement('div');
     source.innerHTML = '<img src="blob:http://localhost/missing">';

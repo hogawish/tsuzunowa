@@ -100,6 +100,7 @@ import {
   TableCellNode,
   TaskItemNode,
   TaskListNode,
+  TextAlignExtension,
   TextNode,
   ToggleNode,
   ColumnListNode,
@@ -116,6 +117,7 @@ import {
 import { COLUMNS_RESIZED } from '@colanode/ui/editor/extensions/column-resize';
 import { PageClipboardExtension } from '@colanode/ui/editor/extensions/page-clipboard';
 import { ToolbarMenu, ActionMenu } from '@colanode/ui/editor/menus';
+import { BLOCK_ALIGNED } from '@colanode/ui/lib/block-align';
 import {
   BLOCKS_REMOVED,
   PASTE_FOLLOWS,
@@ -311,6 +313,7 @@ export const DocumentEditor = ({
       extensions: [
         IdExtension,
         BlockIndentExtension,
+        TextAlignExtension,
         PageClipboardExtension.configure({
           userId: workspace.userId,
           workspaceId: workspace.workspaceId,
@@ -496,6 +499,7 @@ export const DocumentEditor = ({
           }
           if (
             transaction.getMeta(BLOCKS_REMOVED) ||
+            transaction.getMeta(BLOCK_ALIGNED) ||
             transaction.getMeta(COLUMNS_RESIZED)
           ) {
             // Undo works on what was saved. Save this edit by itself, so that

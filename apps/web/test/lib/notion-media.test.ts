@@ -154,6 +154,28 @@ it('preserves independently sized and aligned image references through media ZIP
     expect.objectContaining({ imageAlign: 'right', imageWidth: '240px' }),
     expect.objectContaining({ imageAlign: 'center', imageWidth: '50%' }),
   ]);
+  const other = await buildNotionMediaPageZip(
+    '<p data-text-align="center">Middle</p><h2 data-text-align="right">End</h2><p style="text-align:right">Start</p>' +
+      '<a data-export-attachment-id="clip" data-export-attachment-name="clip.mp4" data-export-attachment-subtype="video" data-export-image-align="center"></a>' +
+      '<a data-export-attachment-id="doc" data-export-attachment-name="doc.pdf" data-export-attachment-subtype="pdf" data-export-image-align="right"></a>' +
+      '<a data-export-attachment-id="txt" data-export-attachment-name="txt.txt" data-export-attachment-subtype="other"></a>',
+    'Others',
+    async () => new Blob(['original'])
+  );
+  const page = new DOMParser().parseFromString(
+    strFromU8(unzipSync(other)['notion-export/Others.html']!),
+    'text/html'
+  );
+  expect(
+    Array.from(page.querySelectorAll('figure')).map(
+      (figure) => figure.style.textAlign
+    )
+  ).toEqual(['center', 'right', '']);
+  expect(
+    previewNotionZip(other).items[0]?.body.map(
+      ({ attrs }) => attrs?.textAlign ?? attrs?.imageAlign
+    )
+  ).toEqual(['center', 'right', undefined, 'center', 'right', undefined]);
   const imported = previewNotionZip(
     zipSync({
       'Page.html': strToU8(

@@ -73,6 +73,7 @@ import {
   TableRowNode,
   TaskItemNode,
   TaskListNode,
+  TextAlignExtension,
   TextNode,
   ToggleNode,
   ColumnListNode,
@@ -119,6 +120,7 @@ export const SharedPageEditor = ({
     extensions: [
       IdExtension,
       BlockIndentExtension,
+      TextAlignExtension,
       BlockSelectionExtension.configure({ keepsReferences: true }),
       ParserExtension,
       Markdown,
