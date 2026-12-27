@@ -1,7 +1,7 @@
 import { ArrowRightLeft, Eye, EyeOff, Trash2 } from 'lucide-react';
 import { Fragment, useCallback, useState } from 'react';
 
-import { isConvertibleField } from '@colanode/core';
+import { getFieldKind, isConvertibleField } from '@colanode/core';
 import { FieldAddButton } from '@colanode/ui/components/databases/fields/field-add-button';
 import { FieldDeleteDialog } from '@colanode/ui/components/databases/fields/field-delete-dialog';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
@@ -96,7 +96,7 @@ export const ViewFieldSettings = () => {
                 )}
               >
                 <div className="flex flex-row items-center gap-2">
-                  <FieldIcon type={field.type} className="size-4" />
+                  <FieldIcon type={getFieldKind(field)} className="size-4" />
                   <div>{field.name}</div>
                 </div>
                 <div className="flex flex-row items-center gap-2">

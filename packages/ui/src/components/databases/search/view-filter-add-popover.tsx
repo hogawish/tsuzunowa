@@ -1,7 +1,7 @@
 import { ListChecks, Type } from 'lucide-react';
 import { useRef, useState } from 'react';
 
-import { SpecialId } from '@colanode/core';
+import { getFieldKind, SpecialId } from '@colanode/core';
 import { FieldIcon } from '@colanode/ui/components/databases/fields/field-icon';
 import {
   Command,
@@ -95,7 +95,7 @@ export const ViewFilterAddPopover = ({
                   }}
                 >
                   <div className="flex w-full flex-row items-center gap-2">
-                    <FieldIcon type={field.type} className="size-4" />
+                    <FieldIcon type={getFieldKind(field)} className="size-4" />
                     <p>{field.name}</p>
                   </div>
                 </CommandItem>

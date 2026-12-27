@@ -81,7 +81,7 @@ const RecordTypedValue = ({
         <RecordRelationValue field={field} readOnly={readOnly} wrap={wrap} />
       );
     case 'rollup':
-      return <RecordRollupValue field={field} />;
+      return <RecordRollupValue field={field} wrap={multiline || wrap} />;
     case 'text':
       return (
         <RecordTextValue

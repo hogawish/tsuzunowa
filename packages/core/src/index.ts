@@ -72,7 +72,10 @@ export * from './lib/field-conversion';
 export * from './lib/field-conversion-views';
 export * from './lib/agent-blocks';
 export * from './lib/agent-database';
+export * from './lib/formula-fields';
+export * from './lib/formulas';
 export * from './lib/rollups';
+export * from './lib/formula-changes';
 
 export * from './registry/nodes/database-canvas';
 export * from './registry/content-review';

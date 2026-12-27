@@ -28,6 +28,7 @@ import {
   DatabaseViewFilterAttributes,
   DatabaseViewSortAttributes,
   FieldAttributes,
+  getShownType,
   SpecialId,
   isConvertibleField,
   isStringArray,
@@ -465,7 +466,7 @@ const buildFieldFilterExpression = (
   if (filter.operator === notConvertedOperator)
     return buildNotConvertedExpression(record, field);
 
-  switch (field.type) {
+  switch (getShownType(field)) {
     case 'boolean':
       return buildBooleanFilterExpression(filter, record, field.id);
     case 'collaborator':
@@ -495,7 +496,6 @@ const buildFieldFilterExpression = (
     case 'multi_select':
       return buildArrayFieldFilterExpression(filter, record, field.id);
     case 'number':
-    case 'rollup':
       return buildNumberFilterExpression(filter, record, field.id);
     case 'phone':
       return buildStringFilterExpression(

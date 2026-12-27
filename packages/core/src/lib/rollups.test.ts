@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 
 import {
   computeRollup,
+  getErrorText,
   getRelatedIds,
   getRollupKey,
   getRollupSource,
@@ -70,7 +71,9 @@ it('tells a result that is out of date from a current one', () => {
   const source = rollup({ relationFieldId: 'rel', aggregation: 'count' })!;
   const read = (changed: string[], key = getRollupKey(source)) =>
     readRollupCells(
-      new Map([['r', source]]),
+      new Map([
+        ['r', { key: getRollupKey(source), rollups: [source], rollup: source }],
+      ]),
       'projects',
       { id: 'p', fields: { rel: { type: 'string_array', value: ['a'] } } },
       { r: [key, 1] },
@@ -95,4 +98,13 @@ it('writes no number where a result is not ready', () => {
   );
   expect(readRollupAnswer({ status: 'ready', value: 0, ...settings })).toBe(0);
   expect(readRollupAnswer(undefined)).toBeUndefined();
+});
+
+it('writes an error as one, also one that a later version has', () => {
+  const settings = { expression: '1 / 0', resultType: 'number' } as const;
+  expect(
+    readRollupAnswer({ status: 'error', error: 'Error: x', ...settings })
+  ).toBe('Error: x');
+  expect(getErrorText({ error: 'zero' })).toBe('Error: Division by zero');
+  expect(getErrorText({ error: 'later' })).toBe('Error: later');
 });

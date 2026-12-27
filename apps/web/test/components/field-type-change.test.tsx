@@ -55,6 +55,11 @@ const preview: FieldChangePreview = {
   options: { added: 0, total: 0, max: 500 },
   views: [{ id: 'view', name: 'Cheap', lost: ['filter'] }],
   rollups: ['Total'],
+  formulas: [
+    { name: 'Tax', errors: 2, changed: 1, stops: false },
+    { name: 'Label', errors: 0, changed: 0, stops: false },
+    { name: 'Share', errors: 0, changed: 0, stops: true },
+  ],
   notionSync: true,
 };
 const idle: FieldChangeStatus = {
@@ -115,6 +120,11 @@ it('says what will happen before anything does', async () => {
   expect(dialog).toHaveTextContent('1,234 · Shot 1');
   expect(dialog).toHaveTextContent('In the view “Cheap”, a filter stops');
   expect(dialog).toHaveTextContent('no longer add it up: Total');
+  expect(dialog).toHaveTextContent(
+    'The formula “Tax” will show an error in 2 rows and another result in 1 row.'
+  );
+  expect(dialog).toHaveTextContent('“Label” uses this column and keeps its');
+  expect(dialog).toHaveTextContent('“Share” can no longer be calculated');
   expect(dialog).toHaveTextContent('sync with Notion stops');
   expect(calls.map(({ action }) => action)).toEqual(['status', 'preview']);
 });

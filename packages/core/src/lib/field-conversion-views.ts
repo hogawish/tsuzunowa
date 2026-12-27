@@ -3,6 +3,7 @@ import {
   isConvertibleField,
   type ConvertibleField,
 } from '@colanode/core/lib/field-conversion';
+import { mapFormulaFields } from '@colanode/core/lib/formulas';
 import {
   getDatabaseViewLayout,
   type DatabaseViewAttributes,
@@ -197,7 +198,10 @@ export const adaptLateView = (
   return view;
 };
 
-/** Columns that name another column, such as a rollup, pointed at its new ID. */
+/**
+ * Columns that name another column, such as a rollup or a formula, pointed at
+ * its new ID.
+ */
 export const replaceFieldReferences = (
   fields: Readonly<Record<string, FieldAttributes>>,
   from: string,
@@ -205,14 +209,17 @@ export const replaceFieldReferences = (
 ): Record<string, FieldAttributes> =>
   Object.fromEntries(
     Object.entries(fields).map(([id, field]) => {
-      const names = Object.entries(field).filter(
-        ([key, value]) => key.endsWith('FieldId') && value === from
-      );
+      const changes = Object.entries(field).flatMap(([key, value]) => {
+        if (key.endsWith('FieldId')) return value === from ? [[key, to]] : [];
+        if (key !== 'expression' || typeof value !== 'string') return [];
+        const expression = mapFormulaFields(value, (read) =>
+          read === from ? to : read
+        );
+        return expression === value ? [] : [[key, expression]];
+      });
       return [
         id,
-        names.length
-          ? { ...field, ...Object.fromEntries(names.map(([key]) => [key, to])) }
-          : field,
+        changes.length ? { ...field, ...Object.fromEntries(changes) } : field,
       ];
     })
   );
@@ -251,6 +258,9 @@ export const adaptLateFields = (
         field.options = { ...options, ...field.options };
     }
     fields[known.id] = field;
+    // A formula or a rollup made there names the column as it was.
+    for (const { id } of known.previous)
+      if (!fields[id]) fields = replaceFieldReferences(fields, id, known.id);
   }
   return fields;
 };

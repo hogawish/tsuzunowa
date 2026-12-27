@@ -1,8 +1,8 @@
-import type { FieldType } from '@colanode/core';
+import type { FieldKind } from '@colanode/core';
 
 interface FieldTypeOption {
   name: string;
-  type: FieldType;
+  type: FieldKind;
 }
 
 export const fieldTypes: FieldTypeOption[] = [
@@ -29,6 +29,10 @@ export const fieldTypes: FieldTypeOption[] = [
   {
     name: 'Email',
     type: 'email',
+  },
+  {
+    name: 'Formula',
+    type: 'formula',
   },
   {
     name: 'Multi Select',
@@ -72,5 +76,5 @@ export const fieldTypes: FieldTypeOption[] = [
   },
 ];
 
-export const fieldTypeName = (type: FieldType) =>
+export const fieldTypeName = (type: FieldKind) =>
   fieldTypes.find((option) => option.type === type)?.name ?? type;

@@ -189,6 +189,14 @@ export const rollupFieldAttributesSchema = z.object({
   targetFieldId: z.string().optional().nullable(),
   // Not an enum: one added later must not make this client reject the field.
   aggregation: z.string().optional().nullable(),
+  /**
+   * With this the field is a formula, and the settings above mean nothing. A
+   * type of its own would make earlier clients reject the whole database, while
+   * they show this one as a rollup that is not set up. Fields are named by id.
+   */
+  expression: z.string().optional().nullable(),
+  /** What a formula gives. Not an enum either. */
+  resultType: z.string().optional().nullable(),
 });
 
 export type RollupFieldAttributes = z.infer<typeof rollupFieldAttributesSchema>;
