@@ -22,7 +22,9 @@ import type { ZipWriter } from '@colanode/server/lib/static-site/zip-writer';
 
 const store = vi.hoisted(() => new Map<string, string>());
 vi.mock('@colanode/server/data/redis', () => ({
+  initRedis: async () => {},
   redis: {
+    quit: async () => {},
     set: async (key: string, value: string) => void store.set(key, value),
     get: async (key: string) => store.get(key) ?? null,
     getDel: async (key: string) => {

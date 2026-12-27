@@ -22,7 +22,9 @@ vi.mock('@colanode/server/data/database', () => {
   };
   for (const step of ['innerJoin', 'select', 'where'])
     query[step] = () => query;
-  return { database: { selectFrom: () => query } };
+  return {
+    database: { selectFrom: () => query, destroy: async () => {} },
+  };
 });
 vi.mock('@colanode/server/lib/groups', () => ({}));
 vi.mock('@colanode/server/lib/static-site/access', () => ({}));
