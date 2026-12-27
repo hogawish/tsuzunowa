@@ -281,6 +281,8 @@ const buildSite = (everything = false): Site => {
       ['unrelated', 'HIDDEN-PERSON'],
     ]),
     rootRecord: null,
+    peopleHidden: false,
+    unreadableDatabases: 0,
   };
 };
 

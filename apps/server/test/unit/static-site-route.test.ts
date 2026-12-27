@@ -11,9 +11,9 @@ import { UserStatus, WorkspaceStatus } from '@colanode/core';
 import { staticSiteRoutes } from '@colanode/server/api/client/routes/static-sites';
 import {
   openSite,
-  SiteBusyError,
   takeSiteTicket,
 } from '@colanode/server/lib/static-site/download';
+import { SiteRefusedError } from '@colanode/server/lib/static-site/run';
 
 const found = vi.hoisted(() => ({ member: undefined as object | undefined }));
 vi.mock('@colanode/server/data/database', () => {
@@ -25,13 +25,21 @@ vi.mock('@colanode/server/data/database', () => {
   return { database: { selectFrom: () => query } };
 });
 vi.mock('@colanode/server/lib/groups', () => ({}));
+vi.mock('@colanode/server/lib/static-site/access', () => ({}));
+vi.mock('@colanode/server/lib/static-site/kept', () => ({}));
+vi.mock('@colanode/server/lib/static-site/run', () => ({
+  SiteRefusedError: class extends Error {
+    constructor(_: string, message: string) {
+      super(message);
+    }
+  },
+}));
 vi.mock('@colanode/server/lib/static-site/read-site', () => ({
   SiteUnavailableError: class extends Error {},
 }));
 vi.mock('@colanode/server/lib/static-site/download', () => ({
   openSite: vi.fn(),
   takeSiteTicket: vi.fn(),
-  SiteBusyError: class extends Error {},
 }));
 
 const member = {
@@ -90,7 +98,7 @@ it.each([
 });
 
 it('says when too many are running, and keeps HEAD from using a ticket', async () => {
-  vi.mocked(openSite).mockRejectedValue(new SiteBusyError('Busy'));
+  vi.mocked(openSite).mockRejectedValue(new SiteRefusedError('busy', 'Busy'));
   expect((await download()).statusCode).toBe(429);
   vi.mocked(takeSiteTicket).mockClear();
   expect((await download('HEAD')).statusCode).toBe(404);

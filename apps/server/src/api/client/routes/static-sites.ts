@@ -4,18 +4,18 @@ import { z } from 'zod/v4';
 import { ApiErrorCode } from '@colanode/core';
 import { canEnterWorkspace } from '@colanode/server/api/client/plugins/workspace-auth';
 import { database } from '@colanode/server/data/database';
+import { readAsPerson } from '@colanode/server/lib/static-site/access';
 import {
   openSite,
-  SiteBusyError,
   takeSiteTicket,
 } from '@colanode/server/lib/static-site/download';
+import { openKeptSite } from '@colanode/server/lib/static-site/kept';
 import { SiteUnavailableError } from '@colanode/server/lib/static-site/read-site';
-
-const toDownloadName = (title: string) =>
-  [...title.replace(/[<>:"/\\|?*\p{Cc}]/gu, '_')]
-    .slice(0, 80)
-    .join('')
-    .replace(/[. ]+$/, '') || 'page';
+import { SiteRefusedError } from '@colanode/server/lib/static-site/run';
+import {
+  sendKeptSite,
+  setDownloadHeaders,
+} from '@colanode/server/lib/static-site/send';
 
 /**
  * The download a browser runs by itself. The ticket in the address stands for
@@ -57,26 +57,25 @@ export const staticSiteRoutes: FastifyPluginCallbackZod = (
         .where('workspaces.id', '=', site.workspaceId)
         .executeTakeFirst();
       if (!member || !canEnterWorkspace(member)) return unavailable();
+      if (site.isKept) {
+        const { workspaceId, userId } = site;
+        const archive = await openKeptSite(
+          site.id,
+          { workspaceId, userId },
+          await readAsPerson(workspaceId, userId)
+        );
+        return archive && archive !== 'changed'
+          ? sendKeptSite(reply, archive)
+          : unavailable();
+      }
       const gone = new AbortController();
       reply.raw.on('close', () => gone.abort());
       try {
         const { stream, name } = await openSite(site, gone.signal);
-        const file = `${toDownloadName(name)}.zip`;
-        return await reply
-          .header('Content-Type', 'application/zip')
-          .header(
-            'Content-Disposition',
-            `attachment; filename="page.zip"; filename*=UTF-8''${encodeURIComponent(
-              file
-            ).replace(
-              /['()*]/g,
-              (char) => `%${char.charCodeAt(0).toString(16)}`
-            )}`
-          )
-          .send(stream);
+        return await setDownloadHeaders(reply, name).send(stream);
       } catch (error) {
         if (error instanceof SiteUnavailableError) return unavailable();
-        if (error instanceof SiteBusyError)
+        if (error instanceof SiteRefusedError)
           return reply.code(429).send({
             code: ApiErrorCode.TooManyRequests,
             message: error.message,

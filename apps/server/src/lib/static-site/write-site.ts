@@ -4,6 +4,7 @@ import {
   compareString,
   type FieldAttributes,
   generateFractionalIndex,
+  type StaticSiteProblem,
 } from '@colanode/core';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
@@ -37,8 +38,6 @@ import {
 } from '@colanode/server/templates/static-site';
 
 const logger = createLogger('server:static-site');
-
-export type SiteProblem = { page: string; file: string; reason: string };
 
 export type SiteProgress = {
   pages: number;
@@ -437,13 +436,16 @@ const createRenderer = (site: Site) => {
 };
 
 /** The files that should be in the export and are not. */
-export const listProblems = (site: Site): SiteProblem[] =>
+export const listProblems = (site: Site): StaticSiteProblem[] =>
   [...site.files.values()].flatMap((file) =>
     file.problem && !file.omitted
       ? [
           {
+            pageId: file.parentId,
             page: site.entries.get(file.parentId)?.name ?? '',
+            fileId: file.id,
             file: file.name,
+            size: file.size,
             reason: file.problem,
           },
         ]

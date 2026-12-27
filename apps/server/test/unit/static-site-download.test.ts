@@ -7,14 +7,16 @@ import {
   createSiteTicket,
   openSite,
   readSiteProgress,
-  SiteBusyError,
-  type SiteRequest,
   takeSiteTicket,
 } from '@colanode/server/lib/static-site/download';
 import {
   readSite,
   SiteUnavailableError,
 } from '@colanode/server/lib/static-site/read-site';
+import {
+  SiteRefusedError,
+  type SiteRequest,
+} from '@colanode/server/lib/static-site/run';
 import { writeSite } from '@colanode/server/lib/static-site/write-site';
 import type { ZipWriter } from '@colanode/server/lib/static-site/zip-writer';
 
@@ -36,6 +38,9 @@ vi.mock('@colanode/server/lib/logger', () => ({
 vi.mock('@colanode/server/lib/storage/stored-files', () => ({
   readStoredFile: vi.fn(),
 }));
+vi.mock('@colanode/server/lib/static-site/access', () => ({
+  readAsPerson: async () => ({}),
+}));
 vi.mock('@colanode/server/lib/static-site/read-site', () => ({
   readSite: vi.fn(),
   SiteUnavailableError: class extends Error {},
@@ -46,7 +51,11 @@ vi.mock('@colanode/server/lib/static-site/write-site', () => ({
   ZipOutputError: class extends Error {},
 }));
 
-const site = { rootId: 'page', entries: new Map([['page', { name: 'Home' }]]) };
+const site = {
+  rootId: 'page',
+  entries: new Map([['page', { name: 'Home', kind: 'page' }]]),
+  files: new Map(),
+};
 const request = (userId = 'me'): SiteRequest => ({
   id: `export-${userId}`,
   workspaceId: 'workspace',
@@ -141,9 +150,13 @@ it('writes only as fast as it is read, and stops with the reader', async () => {
 it('refuses a second export of one person and a third at all', async () => {
   vi.mocked(writeSite).mockImplementation(writeForever as never);
   const first = await openSite(request('a'), never());
-  await expect(openSite(request('a'), never())).rejects.toThrow(SiteBusyError);
+  await expect(openSite(request('a'), never())).rejects.toThrow(
+    SiteRefusedError
+  );
   const second = await openSite(request('b'), never());
-  await expect(openSite(request('c'), never())).rejects.toThrow(SiteBusyError);
+  await expect(openSite(request('c'), never())).rejects.toThrow(
+    SiteRefusedError
+  );
   expect((await progressOf('c'))?.error).toContain('Another export');
   first.stream.destroy();
   second.stream.destroy();

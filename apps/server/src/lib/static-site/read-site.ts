@@ -1,5 +1,4 @@
 import {
-  extractNodeRole,
   FileStatus,
   richTextContentSchema,
   type FieldAttributes,
@@ -9,10 +8,9 @@ import {
 } from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { canReadChatNode } from '@colanode/server/lib/chat-policy';
-import { getUserSpaceGroupRoles } from '@colanode/server/lib/groups';
 import { fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
-import { canReadExportTree } from '@colanode/server/lib/page-export';
 import { isSharedFileBlock } from '@colanode/server/lib/page-shares';
+import type { SiteReader } from '@colanode/server/lib/static-site/access';
 import {
   selectViews,
   type SelectedDatabase,
@@ -85,6 +83,10 @@ export type Site = {
   databases: Map<string, SiteDatabase>;
   files: Map<string, SiteFile>;
   people: Map<string, string>;
+  /** Whether the names of people were left out. */
+  peopleHidden: boolean;
+  /** Databases that a page shows, and that may not be read. */
+  unreadableDatabases: number;
   /** The fields of a row that was exported by itself, without its database. */
   rootRecord: {
     fields: FieldAttributes[];
@@ -155,16 +157,13 @@ const toFileName = (name: string) => {
  * those.
  */
 export const readSite = async (
+  { canRead, seesPeople }: SiteReader,
   workspaceId: string,
   userId: string,
   rootId: string,
   options: SiteOptions,
   signal?: AbortSignal
 ): Promise<Site> => {
-  const groupRoles = await getUserSpaceGroupRoles(workspaceId, userId);
-  const canRead = async (tree: Node[]) =>
-    extractNodeRole(tree, userId, groupRoles) !== null ||
-    (await canReadExportTree(tree, userId));
   const readTree = async (id: string): Promise<Node[] | null> => {
     if (!(await canReadChatNode(workspaceId, id))) return null;
     const rows = await fetchNodeTree(id);
@@ -196,6 +195,8 @@ export const readSite = async (
     databases: new Map(),
     files: new Map(),
     people: new Map(),
+    peopleHidden: !seesPeople,
+    unreadableDatabases: 0,
     rootRecord: null,
   };
   const queue = new Set<SiteEntry>();
@@ -469,6 +470,8 @@ export const readSite = async (
   }
 
   await readUploads(site, options, signal);
+  site.unreadableDatabases = unavailable.size;
+  if (!seesPeople) return site;
   const users = await database
     .selectFrom('users')
     .select(['id', 'name', 'custom_name'])
