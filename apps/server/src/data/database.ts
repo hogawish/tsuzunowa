@@ -33,11 +33,35 @@ const postgresOptions = {
       : undefined,
 };
 
-const dialect = nodeCreateDialect({ pool: new pg.Pool(postgresOptions) });
+/**
+ * A connection can be lost at any time, such as when the database restarts. An
+ * error that nobody listens for would then stop the whole server. The pool only
+ * listens on connections that are idle, so each one gets a listener of its own.
+ * Work that was using the connection fails, and the next one opens a new one.
+ */
+const createPool = (options: pg.PoolConfig) => {
+  const pool = new pg.Pool(options);
+  pool.on('connect', (client) => {
+    let lost = false;
+    client.on('error', (error: Error & { code?: string }) => {
+      if (lost) return;
+      lost = true;
+      // Not the error itself, which carries the whole connection.
+      logger.warn(
+        { code: error.code, reason: error.message },
+        'A connection to the database was lost'
+      );
+    });
+  });
+  pool.on('error', () => undefined);
+  return pool;
+};
+
+const dialect = nodeCreateDialect({ pool: createPool(postgresOptions) });
 
 // File operations can wait for storage or a client stream. Keep their locks
 // off the ordinary query pool so finalizing uploads cannot exhaust it.
-const uploadLockPool = new pg.Pool({
+const uploadLockPool = createPool({
   ...postgresOptions,
   allowExitOnIdle: true,
   max: 16,
@@ -45,12 +69,63 @@ const uploadLockPool = new pg.Pool({
 });
 
 // Migration leases do not compete with ordinary long-running file streams.
-const migrationLockPool = new pg.Pool({
+const migrationLockPool = createPool({
   ...postgresOptions,
   allowExitOnIdle: true,
   max: 4,
   connectionTimeoutMillis: 3000,
 });
+
+/** What this server is working on. */
+const lockedHere = new Set<string>();
+
+/**
+ * Does the work while one connection holds a lock. Null when it is taken.
+ *
+ * The database lets go of the lock when that connection is lost. The work goes
+ * on for a while, and no other starts here until it has ended. But a server
+ * beside this one may have started. So the work only counts as done if the
+ * transaction that took the lock was still there at the end.
+ */
+const workWithLock = async <T>(
+  client: pg.PoolClient,
+  key: string,
+  lockLost: () => Error,
+  work: () => Promise<T>
+): Promise<{ result: T } | null> => {
+  let done: { result: T } | null = null;
+  let kept = true;
+  try {
+    await client.query('begin');
+    const { rows } = await client.query<{ locked: boolean }>(
+      'select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as locked',
+      [key]
+    );
+    if (rows[0]?.locked && !lockedHere.has(key)) {
+      lockedHere.add(key);
+      try {
+        done = { result: await work() };
+      } finally {
+        lockedHere.delete(key);
+      }
+    }
+  } finally {
+    try {
+      await client.query('rollback');
+      client.release();
+    } catch {
+      kept = false;
+      client.release(true);
+    }
+  }
+  if (done && !kept) throw lockLost();
+  return done;
+};
+
+const storageLockLost = () =>
+  Object.assign(new Error('The connection that held the lock was lost.'), {
+    code: 'LOCK_LOST',
+  });
 
 const withStorageLock = async <T>(key: string, work: () => Promise<T>) => {
   let client: pg.PoolClient;
@@ -64,21 +139,7 @@ const withStorageLock = async <T>(key: string, work: () => Promise<T>) => {
       return null;
     throw error;
   }
-  try {
-    await client.query('begin');
-    const result = await client.query<{ locked: boolean }>(
-      'select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as locked',
-      [key]
-    );
-    return result.rows[0]?.locked ? { result: await work() } : null;
-  } finally {
-    try {
-      await client.query('rollback');
-      client.release();
-    } catch {
-      client.release(true);
-    }
-  }
+  return workWithLock(client, key, storageLockLost, work);
 };
 
 export const withUploadFileLock = <T>(fileId: string, work: () => Promise<T>) =>
@@ -105,26 +166,20 @@ export const withMigrationLock = async <T>(
     lost = true;
   };
   client.on('error', onError);
+  const lockLost = () => new Error('migration-lock-lost');
+  const assertLease = async () => {
+    if (lost) throw lockLost();
+    await client.query('select 1');
+  };
   try {
-    await client.query('begin');
-    const result = await client.query<{ locked: boolean }>(
-      'select pg_try_advisory_xact_lock(hashtextextended($1, 0)) as locked',
-      ['tsuzunowa:notion-migration:' + databaseId]
+    return await workWithLock(
+      client,
+      'tsuzunowa:notion-migration:' + databaseId,
+      lockLost,
+      () => work(assertLease)
     );
-    if (!result.rows[0]?.locked) return null;
-    const assertLease = async () => {
-      if (lost) throw new Error('migration-lock-lost');
-      await client.query('select 1');
-    };
-    return { result: await work(assertLease) };
   } finally {
     client.removeListener('error', onError);
-    try {
-      await client.query('rollback');
-      client.release();
-    } catch {
-      client.release(true);
-    }
   }
 };
 
