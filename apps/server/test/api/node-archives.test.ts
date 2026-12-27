@@ -3,10 +3,13 @@ import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import {
   generateId,
   IdType,
+  MutationStatus,
+  richTextContentSchema,
   type NodeAttributes,
   type SyncDocumentUpdatesInput,
   type SyncNodeUpdatesInput,
 } from '@colanode/core';
+import { encodeState, YDoc } from '@colanode/crdt';
 import { database } from '@colanode/server/data/database';
 import { refreshBodySearchBatch } from '@colanode/server/jobs/body-search-refresh';
 import { createDocument } from '@colanode/server/lib/documents';
@@ -349,6 +352,171 @@ it('leaves archives out of what people and agents find, unless asked', async () 
   ]);
   // Who asks for an archived page by its id also sees what it holds.
   expect(await children(`${f.top}/children`)).toEqual([f.child]);
+});
+
+it('refuses what an agent writes to an archive, and says why', async () => {
+  const f = await setup();
+  const key = await app.inject({
+    method: 'POST',
+    url: '/client/v1/accounts/agent-keys',
+    headers: buildAuthHeader(f.token),
+    payload: {
+      workspaceId: f.scope.workspaceId,
+      name: 'archive test',
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      scopes: { [f.space]: 'write' },
+    },
+  });
+  expect(key.statusCode, key.body).toBe(201);
+  const headers = buildAuthHeader(key.json().token);
+  const base = `/agent/v1/workspaces/${f.scope.workspaceId}`;
+  const send = (
+    method: 'POST' | 'PATCH',
+    path: string,
+    payload?: object,
+    extra: Record<string, string> = {}
+  ) =>
+    app.inject({
+      method,
+      url: base + path,
+      headers: { ...headers, ...extra },
+      payload,
+    });
+  const read = async (nodeId: string) =>
+    app.inject({ url: `${base}/nodes/${nodeId}`, headers });
+  const newFile = { name: 'plan.png', mimeType: 'image/png', size: 4 };
+  const file = (await send('POST', `/nodes/${f.child}/files`, newFile)).json()
+    .id as string;
+  const upload = () =>
+    send('POST', `/files/${file}/tus`, undefined, {
+      'Tus-Resumable': '1.0.0',
+      'Upload-Length': '4',
+    });
+  const count = async () =>
+    (
+      await database
+        .selectFrom('nodes')
+        .select('id')
+        .where('root_id', '=', f.space)
+        .execute()
+    ).length;
+  const readRevision = async () =>
+    (
+      await database
+        .selectFrom('documents')
+        .select('revision')
+        .where('id', '=', f.child)
+        .executeTakeFirstOrThrow()
+    ).revision;
+  const revision = await readRevision();
+  const append = (nodeId: string, expectedRevision: string | null) =>
+    send('POST', `/nodes/${nodeId}/body/append`, {
+      expectedRevision,
+      text: 'Hello',
+    });
+
+  await f.archive(f.top, true);
+  const before = await count();
+  const refused = [
+    await append(f.child, revision),
+    await send('POST', `/nodes/${f.top}/children`, {
+      type: 'page',
+      name: 'New',
+    }),
+    await send('POST', `/nodes/${f.grandchild}/files`, newFile),
+    await upload(),
+    await send('PATCH', `/nodes/${f.top}/name`, {
+      name: 'Renamed',
+      expectedRevision: '1',
+    }),
+    await send('POST', `/nodes/${f.child}/body/blocks`, {
+      expectedRevision: revision,
+      after: 'end',
+      blocks: [{ type: 'paragraph', text: 'Hello' }],
+    }),
+    await send('POST', `/nodes/${f.child}/databases`, { name: 'Jobs' }),
+  ];
+  for (const response of refused) {
+    expect(response.statusCode, response.body).toBe(409);
+    expect(response.json()).toEqual({
+      message: expect.stringContaining('This is archived. Restore it'),
+    });
+  }
+  expect(await count()).toBe(before);
+  expect((await read(f.child)).statusCode).toBe(200);
+  expect((await append(f.live, null)).statusCode).toBe(200);
+
+  await f.archive(f.top, false);
+  // Restoring renews the revisions, so an agent has to read again.
+  const written = await append(f.child, await readRevision());
+  expect(written.statusCode, written.body).toBe(200);
+  const started = await upload();
+  expect(started.statusCode, started.body).toBe(201);
+});
+
+it('says nothing of an archive to an agent that may not write there', async () => {
+  const f = await setup();
+  const key = await app.inject({
+    method: 'POST',
+    url: '/client/v1/accounts/agent-keys',
+    headers: buildAuthHeader(f.token),
+    payload: {
+      workspaceId: f.scope.workspaceId,
+      name: 'read only',
+      expiresAt: new Date(Date.now() + 3_600_000).toISOString(),
+      scopes: { [f.space]: 'read' },
+    },
+  });
+  await f.archive(f.top, true);
+  const response = await app.inject({
+    method: 'POST',
+    url: `/agent/v1/workspaces/${f.scope.workspaceId}/nodes/${f.child}/body/append`,
+    headers: buildAuthHeader(key.json().token),
+    payload: { expectedRevision: null, text: 'Hello' },
+  });
+  expect(response.statusCode, response.body).toBe(403);
+});
+
+it('keeps what a person writes to an archive', async () => {
+  const f = await setup();
+  await f.archive(f.top, true);
+  const blockId = generateId(IdType.Block);
+  const delta = new YDoc().update(richTextContentSchema, {
+    type: 'rich_text',
+    blocks: {
+      [blockId]: {
+        id: blockId,
+        parentId: f.grandchild,
+        index: 'a0',
+        type: 'paragraph',
+        content: [{ type: 'text', text: 'Typed offline' }],
+      },
+    },
+  });
+  const createdAt = new Date().toISOString();
+  const response = await f.post('/mutations', {
+    mutations: [
+      {
+        id: generateId(IdType.Mutation),
+        createdAt,
+        type: 'document.update',
+        data: {
+          documentId: f.grandchild,
+          updateId: generateId(IdType.Update),
+          createdAt,
+          data: encodeState(delta!),
+        },
+      },
+    ],
+  });
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.json().results[0].status).toBe(MutationStatus.OK);
+  const { content } = await database
+    .selectFrom('documents')
+    .select('content')
+    .where('id', '=', f.grandchild)
+    .executeTakeFirstOrThrow();
+  expect(JSON.stringify(content)).toContain('Typed offline');
 });
 
 it('moves nothing into, out of or with an archive', async () => {
