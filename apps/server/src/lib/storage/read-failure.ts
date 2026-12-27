@@ -9,7 +9,7 @@ const field = (error: unknown, name: string): unknown =>
     : undefined;
 
 /** What the storage calls the failure. The message can name places inside it. */
-const failureName = (error: unknown): string => {
+export const failureName = (error: unknown): string => {
   const code = field(error, 'code');
   if (typeof code === 'string' || typeof code === 'number') return `${code}`;
   const name = field(error, 'name');
