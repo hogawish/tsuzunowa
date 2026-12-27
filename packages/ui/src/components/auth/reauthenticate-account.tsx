@@ -20,7 +20,7 @@ export const ReauthenticateAccount = ({
   const [error, setError] = useState('');
 
   return (
-    <main className="grid min-h-full place-items-center px-6 py-12">
+    <main className="grid flex-1 place-items-center px-6 py-12">
       <section className="w-full max-w-sm space-y-4" aria-labelledby={id}>
         <h1 id={id} className="text-2xl font-semibold">
           Sign in again

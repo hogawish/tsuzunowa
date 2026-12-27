@@ -15,9 +15,9 @@ export const AuthLayout = () => {
   const [server, setServer] = useState<Server | null>(null);
 
   return (
-    <div className="relative flex min-h-screen w-full items-center justify-center">
+    <div className="relative flex min-h-screen w-full flex-col">
       <AuthCancel />
-      <div className="w-full flex lg:flex-row flex-col items-center justify-center lg:gap-40 gap-20">
+      <div className="w-full flex-1 flex lg:flex-row flex-col items-center justify-center lg:gap-40 gap-20">
         <div className="flex flex-col items-center justify-center bg-background px-6 py-12">
           <div className="flex flex-row items-center gap-3 lg:gap-4">
             <TsuzunowaLogo className="size-[90px] shrink-0 lg:size-[112px]" />
@@ -43,7 +43,7 @@ export const AuthLayout = () => {
           )}
         </div>
       </div>
-      <ServerNotice domain={server?.domain} floating />
+      <ServerNotice domain={server?.domain} sticky />
     </div>
   );
 };

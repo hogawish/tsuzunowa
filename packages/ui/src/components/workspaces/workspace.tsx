@@ -76,15 +76,15 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
   }
   if (!account.token) {
     return (
-      <>
+      <div className="flex min-h-full flex-col">
         <ReauthenticateAccount
           key={account.id}
           accountId={account.id}
           email={account.email}
           server={account.server}
         />
-        <ServerNotice domain={account.server} floating />
-      </>
+        <ServerNotice domain={account.server} sticky />
+      </div>
     );
   }
 
