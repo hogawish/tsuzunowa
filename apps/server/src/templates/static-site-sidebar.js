@@ -158,6 +158,32 @@ globalThis.showSidebar = (root, others) => {
       }),
       make('ul', {}, ...others.map((item) => drawItem(item, false)))
     );
+  /** The items from the top of the export down to the current one. */
+  const wayTo = (item) => {
+    if (item.path === current) return [item];
+    for (const child of item.children ?? []) {
+      const way = wayTo(child);
+      if (way) return [item, ...way];
+    }
+    return null;
+  };
+  const way =
+    wayTo(root) ??
+    others.reduce((found, item) => {
+      const inside = found ?? wayTo(item);
+      return found ?? (inside && [root, ...inside]);
+    }, null);
+  // The rest of the page is not there yet.
+  document.addEventListener('DOMContentLoaded', () => {
+    const own = new URL(location.href).pathname;
+    document.querySelector('.trail')?.prepend(
+      ...(way ?? []).flatMap(({ path, name }) => {
+        const link = make('a', { href: base + path, textContent: name });
+        return link.pathname === own ? [] : [make('li', {}, link)];
+      })
+    );
+  });
+
   // Only narrow windows show this button.
   const menu = make(
     'button',

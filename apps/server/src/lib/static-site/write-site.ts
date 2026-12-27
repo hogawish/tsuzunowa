@@ -166,7 +166,7 @@ const buildSidebar = (site: Site) => {
   const script = `${staticSiteSidebar}
 showSidebar(${JSON.stringify(root)}, ${JSON.stringify(others)});
 `;
-  return { script, lineOf };
+  return { script, lineOf, hasLine: (id: string) => lines.has(id) };
 };
 
 const isInline = (site: Site, databaseId: string, viewId: string) =>
@@ -250,19 +250,19 @@ const createRenderer = (site: Site) => {
     },
   });
 
+  /**
+   * The way back up. The sidebar adds the pages above, whose titles are only
+   * in its own file, so that a new title does not change every page below it.
+   */
   const renderTrail = (entry: SiteEntry): string => {
     const above: SiteEntry[] = [];
     const seen = new Set([entry.id]);
-    for (let id = entry.parentId; id && !seen.has(id); ) {
-      seen.add(id);
-      const parent = site.entries.get(id);
-      if (!parent) break;
-      above.unshift(parent);
-      id = parent.parentId;
+    let at = site.entries.get(entry.parentId ?? '');
+    while (at && !seen.has(at.id) && !sidebar.hasLine(at.id)) {
+      seen.add(at.id);
+      above.unshift(at);
+      at = site.entries.get(at.parentId ?? '');
     }
-    const root = site.entries.get(site.rootId)!;
-    // A database shown from elsewhere has no page above it here.
-    if (entry !== root && above[0] !== root) above.unshift(root);
     return tag(
       'ol',
       { class: 'trail' },

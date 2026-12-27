@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 import {
   FileStatus,
   richTextContentSchema,
@@ -139,11 +141,24 @@ export const readBodies = async (
 
 const forbiddenInNames = /[<>:"/\\|?*\p{Cc}]/gu;
 
-/** A name every system can unpack. The number before it keeps it unique. */
+/**
+ * A short name for something in the export of a page. It stays the same when
+ * that is renamed or moved, and does not give away the id it is made from.
+ */
+export const createSiteKey = (rootId: string, ...parts: string[]) =>
+  createHash('sha256')
+    .update([rootId, ...parts].join('\n'))
+    .digest('hex')
+    .slice(0, 20);
+
+/** A name every system can unpack. The key before it keeps it unique. */
 const toFileName = (name: string) => {
-  const clean = name.replace(forbiddenInNames, '_');
+  const clean = name
+    .toWellFormed()
+    .normalize('NFC')
+    .replace(forbiddenInNames, '_');
   const dot = clean.lastIndexOf('.');
-  const extension = dot > 0 ? clean.slice(dot).slice(0, 12) : '';
+  const extension = dot > 0 ? [...clean.slice(dot)].slice(0, 12).join('') : '';
   const stem = dot > 0 ? clean.slice(0, dot) : clean;
   return (
     [...stem].slice(0, 40).join('').trim() + extension.replace(/[. ]+$/, '')
@@ -203,6 +218,7 @@ export const readSite = async (
     unreadableDatabases: 0,
     rootRecord: null,
   };
+  const keyOf = (...parts: string[]) => createSiteKey(rootId, ...parts);
   const queue = new Set<SiteEntry>();
   const embeds: { databaseId: string; viewId: string | null }[] = [];
 
@@ -226,8 +242,7 @@ export const readSite = async (
       id: node.id,
       kind: node.type as SiteEntry['kind'],
       name: ('name' in node && node.name) || 'Untitled',
-      path:
-        node.id === rootId ? 'index.html' : `pages/${site.entries.size}.html`,
+      path: node.id === rootId ? 'index.html' : `pages/${keyOf(node.id)}.html`,
       parentId,
       children: new Set(),
       files: new Set(),
@@ -252,7 +267,9 @@ export const readSite = async (
       mimeType: node.mimeType,
       subtype: node.subtype,
       size: node.size,
-      path: `files/${site.files.size + 1}-${toFileName(node.name)}`,
+      // Another version has another name, so that it never takes the place of
+      // one that an earlier page still shows.
+      path: `files/${keyOf(node.id, node.version)}-${toFileName(node.name)}`,
       stored: null,
       ...(node.status !== FileStatus.Ready && {
         problem: 'It was never uploaded completely',

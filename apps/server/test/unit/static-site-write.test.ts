@@ -453,7 +453,6 @@ it('links pages and rows inside the export', () => {
   expect(index).toContain('href="pages/1.html#x"');
   expect(index).toContain('href="pages/3.html"');
   expect(index).toContain('Somebody');
-  expect(page('pages/3.html')).toContain('href="../pages/2.html"');
   expect(page('contents.html')).toContain('Child page');
   // Every address inside the export leads to a file that is there.
   for (const [name, content] of files) {
