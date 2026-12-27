@@ -381,7 +381,10 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
     const finishMove = async (view: EditorView, moved: PastedNode) => {
       const isDatabase = moved.type === 'database';
       const node = getNode(moved.sourceId);
-      if (node?.type !== moved.type) {
+      if (
+        node?.type !== moved.type ||
+        (node.type !== 'page' && node.type !== 'database')
+      ) {
         if (isDatabase)
           toast.warning(
             'The database was not moved, so a linked view of it was pasted.',
@@ -397,7 +400,7 @@ export const PageClipboardExtension = Extension.create<PageClipboardOptions>({
         return;
       }
       try {
-        await moveNode(userId, node.id, node.parentId, documentId);
+        await moveNode(userId, node, documentId);
         // Not before: undo could bring back a block that claims the database.
         if (
           moved.movedAttrs &&

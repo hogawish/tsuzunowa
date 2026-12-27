@@ -6,6 +6,8 @@ const farthestDays = 3650;
 export type DailySample = {
   at: Date;
   attachmentBytes: number;
+  /** The part of the attachments that is in an external storage. */
+  movedBytes: number;
   contentBytes: number;
 };
 
@@ -17,7 +19,7 @@ export const measureGrowth = (
   samples: DailySample[],
   windowDays: number,
   databaseBytes: number
-): UsageGrowth | null => {
+): Required<UsageGrowth> | null => {
   const last = samples.at(-1);
   if (!last) return null;
   const first = samples.find(
@@ -25,12 +27,14 @@ export const measureGrowth = (
   )!;
   const days = (last.at.getTime() - first.at.getTime()) / dayMs;
   if (days < 2) return null;
+  const attachments = last.attachmentBytes - first.attachmentBytes;
   const scale =
     last.contentBytes > 0 ? Math.max(1, databaseBytes / last.contentBytes) : 1;
   return {
     days,
-    attachmentBytesPerDay:
-      (last.attachmentBytes - first.attachmentBytes) / days,
+    attachmentBytesPerDay: attachments / days,
+    serverAttachmentBytesPerDay:
+      (attachments - (last.movedBytes - first.movedBytes)) / days,
     databaseBytesPerDay:
       ((last.contentBytes - first.contentBytes) / days) * scale,
   };

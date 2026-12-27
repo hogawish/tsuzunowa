@@ -367,6 +367,50 @@ it('includes an unpreviewed image using the current reader’s authorized origin
   expect(download.mock.calls[0]![0]).not.toContain('synthetic-test-token');
 });
 
+it.each([
+  ['image/vnd.adobe.photoshop', 0, false],
+  ['image/tiff', 0, false],
+  // Drawn all the same, by a browser that can or because the type is wrong.
+  ['image/tiff', 300, true],
+  ['image/png', 0, true],
+])(
+  'exports %s drawn %i wide as a picture: %s',
+  async (mimeType, naturalWidth, isPicture) => {
+    const fetch = vi.fn(async () => ({
+      ok: true,
+      // Some storages do not say what type a file has.
+      blob: async () =>
+        new Blob([isPicture ? 'BM' : '8BPS'], {
+          type: isPicture ? 'image/png' : '',
+        }),
+    }));
+    vi.stubGlobal('fetch', fetch);
+    const source = document.createElement('div');
+    source.innerHTML = '<p>Body text</p>';
+    const block = document.createElement('div');
+    block.dataset.exportImageId = 'file';
+    block.dataset.exportImageName = 'layers.psd';
+    block.dataset.exportAttachmentMime = mimeType;
+    const image = document.createElement('img');
+    image.src = 'blob:http://localhost/file';
+    Object.defineProperty(image, 'naturalWidth', { value: naturalWidth });
+    block.appendChild(image);
+    source.appendChild(block);
+    document.body.appendChild(source);
+    try {
+      const html = await exports.buildPageExport(source, 'Page', {
+        resolveImage: vi.fn().mockRejectedValue(new Error('Not a picture')),
+      });
+      expect(html).toContain('Body text');
+      expect(html).toContain('layers.psd');
+      expect(html.includes('<img ')).toBe(isPicture);
+      expect(fetch).toHaveBeenCalledTimes(isPicture ? 1 : 0);
+    } finally {
+      source.remove();
+    }
+  }
+);
+
 it('opens the record export without opening or exporting the database behind it', async () => {
   const download = vi
     .spyOn(exports, 'downloadPageHtml')

@@ -1,14 +1,26 @@
-export type ImageAlignment = 'left' | 'center' | 'right';
+export type BlockAlignment = 'left' | 'center' | 'right';
+
+export const readAlignment = (value: unknown): BlockAlignment | undefined =>
+  value === 'left' || value === 'center' || value === 'right'
+    ? value
+    : undefined;
+
+/** The alignment of text, or null where it is the usual one. */
+export const readTextAlign = (value: unknown) => {
+  const alignment = readAlignment(value);
+  return alignment === 'left' ? null : (alignment ?? null);
+};
 
 export type ImageBlockLayout = {
-  imageAlign?: ImageAlignment;
+  /** Of a file of any kind; the name is from when only images had one. */
+  imageAlign?: BlockAlignment;
   imageWidth?: string;
 };
 
 export const readImageLayout = (
   attrs?: Record<string, unknown> | null
 ): ImageBlockLayout => {
-  const imageAlign = attrs?.imageAlign;
+  const imageAlign = readAlignment(attrs?.imageAlign);
   const width = attrs?.imageWidth;
   const match =
     typeof width === 'string'
@@ -17,11 +29,7 @@ export const readImageLayout = (
   const size = match ? Number(match[1]) : 0;
   const unit = match?.[2] ?? 'px';
   return {
-    ...(imageAlign === 'left' ||
-    imageAlign === 'center' ||
-    imageAlign === 'right'
-      ? { imageAlign }
-      : {}),
+    ...(imageAlign ? { imageAlign } : {}),
     ...(match &&
     Number.isFinite(size) &&
     size > 0 &&
@@ -40,6 +48,10 @@ export const imageLayoutStyle = (layout: ImageBlockLayout) => ({
   marginRight:
     layout.imageAlign === 'center' || layout.imageAlign === 'left' ? 'auto' : 0,
 });
+
+/** Whether a file that is not an image has been moved from the left. */
+export const isMovedFile = ({ imageAlign }: ImageBlockLayout) =>
+  imageAlign === 'center' || imageAlign === 'right';
 
 export const readImportedImageLayout = (
   image: Element,

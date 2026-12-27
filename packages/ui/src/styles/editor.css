@@ -79,6 +79,31 @@
   opacity: 10;
 }
 
+/* Text in a list stays beside its marker, a cell aligns all it holds, and the
+   first line of a toggle belongs to its arrow. */
+[data-text-align]:not(
+  :is(li, td, th) *,
+  [data-type='toggle']
+    > [data-node-view-content]
+    > [data-node-view-content-react]
+    > :first-child
+) {
+  &[data-text-align='center'] {
+    text-align: center;
+  }
+
+  &[data-text-align='right'] {
+    text-align: right;
+  }
+
+  /* A line without height, so that the caret stays where text will start. */
+  .ProseMirror &.is-empty::before,
+  .ProseMirror &.is-editor-empty:first-child::before {
+    float: none;
+    display: block;
+  }
+}
+
 ul[data-type='taskList'] li > label {
   margin-right: 0.2rem;
   user-select: none;

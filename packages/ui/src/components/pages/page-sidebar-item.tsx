@@ -5,6 +5,7 @@ import { useMemo } from 'react';
 import { LocalNode, LocalPageNode } from '@colanode/client/types';
 import { Avatar } from '@colanode/ui/components/avatars/avatar';
 import { SidebarChildList } from '@colanode/ui/components/layouts/sidebars/sidebar-child-list';
+import { useDragHold } from '@colanode/ui/components/layouts/sidebars/sidebar-drag';
 import { useSidebarSpace } from '@colanode/ui/components/layouts/sidebars/use-sidebar-space';
 import {
   Collapsible,
@@ -34,6 +35,7 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
   const workspace = useWorkspace();
   const visibility = useSidebarVisibility();
   const [open, setOpen] = useBranchOpen(page.id, false);
+  const openWhenHeld = useDragHold(() => setOpen(true), !open);
   const { currentId } = useActiveNodePath();
   const space = useSidebarSpace(page.rootId);
 
@@ -79,6 +81,7 @@ export const PageSidebarItem = ({ page }: PageSidebarItemProps) => {
       >
         {({ isActive }) => (
           <div
+            {...openWhenHeld}
             className={cn(
               'group/page-row sidebar-row text-sm flex h-7 min-w-0 items-center gap-2 rounded-md px-2 text-sidebar-foreground hover:bg-sidebar-accent hover:text-sidebar-accent-foreground cursor-pointer',
               (isActive || currentId === page.id) &&

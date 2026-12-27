@@ -1,3 +1,5 @@
+import path from 'node:path';
+
 import { z } from 'zod/v4';
 
 import { resolveConfigReference } from './utils';
@@ -92,6 +94,32 @@ const externalStoragesConfigSchema = z
     'Every external storage needs an id of its own, other than "primary"'
   );
 
+/** How finished uploads are moved to an external storage, once that is on. */
+const transferConfigSchema = z
+  .object({
+    /** Files copied at the same time. */
+    parallel: z.number().int().min(1).max(16).default(2),
+    /** How long the server keeps its own copy of a file that was moved. */
+    keepCopyHours: z.number().nonnegative().default(24),
+    /**
+     * How long an external storage keeps a file that people deleted. Longer
+     * than database backups are kept, or a restored one points to nothing.
+     */
+    keepDeletedDays: z.number().nonnegative().default(30),
+    /**
+     * Where the server keeps the proof that it is the one that may change the
+     * external storages. Without it they are only read. The directory has to
+     * outlast the container, and must not be copied to another server along
+     * with the database or the files.
+     */
+    identityDirectory: z
+      .string()
+      .min(1)
+      .transform(resolveConfigReference)
+      .optional(),
+  })
+  .prefault({});
+
 export const tusLockerSchema = z
   .discriminatedUnion('type', [
     z.object({
@@ -136,7 +164,19 @@ export const storageConfigSchema = z
     tus: tusConfigSchema,
     provider: storageProviderConfigSchema,
     external: externalStoragesConfigSchema,
+    transfer: transferConfigSchema,
   })
+  .refine(({ provider, external, transfer: { identityDirectory } }) => {
+    if (!identityDirectory) return true;
+    const holdsProof = (directory: string) => {
+      const inside = path.relative(directory, identityDirectory);
+      return !path.isAbsolute(inside) && inside.split(path.sep)[0] !== '..';
+    };
+    return ![{ provider }, ...external].some(
+      ({ provider }) =>
+        provider.type === 'file' && holdsProof(provider.directory)
+    );
+  }, 'storage.transfer.identityDirectory must be outside the directories that hold files')
   .prefault({});
 
 export type TusLockerConfig = z.infer<typeof tusLockerSchema>;

@@ -1,8 +1,8 @@
-import type {
-  SpaceMoveAudience,
-  SpaceMovePreview,
-  SpaceMoveShares,
-} from '@colanode/core';
+import type { SpaceMoveAudience, SpaceMoveShares } from '@colanode/core';
+import {
+  needsAccessReview,
+  type NodeMovePreview,
+} from '@colanode/ui/lib/move-node';
 
 const SHOWN = 8;
 
@@ -76,14 +76,14 @@ const Audience = ({ audience }: { audience: SpaceMoveAudience }) => (
 const count = (amount: number, one: string, many: string) =>
   amount > 0 ? [`${amount} ${amount === 1 ? one : many}`] : [];
 
-/** What a move to another Space means, before it happens. */
-export const SpaceMoveReview = ({
+/** What a move means, before it happens. */
+export const NodeMoveReview = ({
   preview,
   shares,
   onSharesChange,
   disabled,
 }: {
-  preview: Extract<SpaceMovePreview, { status: 'ready' }>;
+  preview: NodeMovePreview;
   shares: SpaceMoveShares | undefined;
   onSharesChange: (shares: SpaceMoveShares) => void;
   disabled: boolean;
@@ -94,12 +94,34 @@ export const SpaceMoveReview = ({
     ...count(groups, 'group', 'groups'),
     ...count(invitations, 'pending invitation', 'pending invitations'),
   ];
+  const inside = preview.itemCount - 1;
+  const summary = (
+    <>
+      <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1">
+        <dt className="text-muted-foreground">From</dt>
+        <dd className="min-w-0 break-words">{preview.from.join(' › ')}</dd>
+        <dt className="text-muted-foreground">To</dt>
+        <dd className="min-w-0 break-words">{preview.to.join(' › ')}</dd>
+      </dl>
+      <p>
+        {inside === 0
+          ? 'There is nothing inside it.'
+          : `${inside} ${inside === 1 ? 'item' : 'items'} inside it will move with it.`}
+      </p>
+    </>
+  );
+  if (!needsAccessReview(preview))
+    return (
+      <div className="space-y-3 rounded border p-3 text-sm">
+        {summary}
+        <p className="text-muted-foreground">
+          The same people will be able to see it.
+        </p>
+      </div>
+    );
   return (
     <div className="space-y-3 rounded border p-3 text-sm">
-      <p>
-        {preview.itemCount} {preview.itemCount === 1 ? 'item' : 'items'} will
-        move from {preview.fromSpace} to {preview.toSpace}.
-      </p>
+      {summary}
       {shared.length > 0 && (
         <fieldset className="space-y-1" disabled={disabled}>
           <legend className="font-medium">
@@ -131,10 +153,20 @@ export const SpaceMoveReview = ({
           Choose one to see who will have access.
         </p>
       )}
-      <p className="text-muted-foreground">
-        For people who lose access, it is also removed from their devices the
-        next time they connect.
-      </p>
+      {preview.invitedAbove > 0 && (
+        <p>
+          {preview.invitedAbove}{' '}
+          {preview.invitedAbove === 1 ? 'person has' : 'people have'} been
+          invited to a page above it there. They will see it as well once they
+          accept.
+        </p>
+      )}
+      {shares && preview.audience[shares].loses.length > 0 && (
+        <p className="text-muted-foreground">
+          For people who lose access, it is also removed from their devices the
+          next time they connect.
+        </p>
+      )}
     </div>
   );
 };

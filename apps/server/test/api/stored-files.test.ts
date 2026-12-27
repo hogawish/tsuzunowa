@@ -8,10 +8,7 @@ import type { UpdateUpload } from '@colanode/server/data/schema';
 import { storageConfigSchema } from '@colanode/server/lib/config/storage';
 import { updateNode } from '@colanode/server/lib/nodes';
 import { fileStorages, storage } from '@colanode/server/lib/storage';
-import {
-  countUnreadableFiles,
-  deleteStoredFile,
-} from '@colanode/server/lib/storage/stored-files';
+import { countUnreadableFiles } from '@colanode/server/lib/storage/stored-files';
 import { cleanUpload } from '@colanode/server/lib/storage/upload-cleanup';
 
 import { buildTestApp } from '../helpers/app';
@@ -186,26 +183,39 @@ it.each<[string, UpdateUpload]>([
   expect(await countUnreadableFiles()).not.toContainEqual(counted);
 });
 
-it('never deletes from another storage, and keeps the record of the file', async () => {
-  const { change, upload } = await setup();
+it('never deletes from another storage itself, but lists what is there', async () => {
   const removed = vi.spyOn(storage, 'delete');
-  const elsewhere = await change({ storage_id: 'elsewhere' });
-  await expect(deleteStoredFile(elsewhere)).rejects.toThrow(
-    /cannot be deleted/
-  );
-  await expect(cleanUpload(upload)).rejects.toThrow(/cannot be deleted/);
+  const elsewhere = await setup();
+  await elsewhere.change({ storage_id: 'elsewhere', object_key: 'a/key' });
+  await cleanUpload(elsewhere.upload);
   expect(removed).not.toHaveBeenCalled();
 
-  await change({ storage_id: 'primary' });
-  await cleanUpload(upload);
-  expect(removed.mock.calls).toEqual([[upload.path]]);
+  const here = await setup();
+  await cleanUpload(here.upload);
+  expect(removed.mock.calls).toEqual([[here.upload.path]]);
+
+  const ids = [elsewhere.upload.file_id, here.upload.file_id];
   expect(
     await database
       .selectFrom('uploads')
       .select('file_id')
-      .where('file_id', '=', upload.file_id)
+      .where('file_id', 'in', ids)
       .execute()
   ).toEqual([]);
+  expect(
+    await database
+      .selectFrom('storage_deletions')
+      .select(['storage_id', 'object_key', 'file_id', 'reason'])
+      .where('file_id', 'in', ids)
+      .execute()
+  ).toEqual([
+    {
+      storage_id: 'elsewhere',
+      object_key: 'a/key',
+      file_id: elsewhere.upload.file_id,
+      reason: 'file_deleted',
+    },
+  ]);
 });
 
 it('has no further storages unless they are configured, each with its own id', () => {

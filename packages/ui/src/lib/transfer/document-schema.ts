@@ -42,6 +42,7 @@ import {
   TableRowNode,
   TaskItemNode,
   TaskListNode,
+  TextAlignExtension,
   TextNode,
   ToggleNode,
   UnderlineMark,
@@ -56,6 +57,7 @@ export const getDocumentSchema = () =>
   (schema ??= getSchema([
     IdExtension,
     BlockIndentExtension,
+    TextAlignExtension,
     DocumentNode,
     PageNode,
     FolderNode,

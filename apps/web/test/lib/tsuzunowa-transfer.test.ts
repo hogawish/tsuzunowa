@@ -306,7 +306,7 @@ const buildSource = () => {
   const cell = (type: string, value: string, attrs = {}) =>
     block(type, [paragraph(value)], { colspan: 1, rowspan: 1, ...attrs });
   setContent(source, root, [
-    block('heading1', [text('Heading 1')]),
+    block('heading1', [text('Heading 1')], { textAlign: 'right' }),
     block('heading2', [text('Heading 2')], { blockBackground: 'blue' }),
     block('heading3', [text('Heading 3')]),
     block('paragraph', [
@@ -323,6 +323,7 @@ const buildSource = () => {
       text('web', link('https://x.test/a?b=c#d')),
     ]),
     paragraph('Nested', { indent: 2 }),
+    paragraph('Centered', { textAlign: 'center' }),
     block('blockquote', [paragraph('Quote')]),
     block('blockquote', [paragraph('Container')], {
       container: true,

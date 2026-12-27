@@ -89,6 +89,54 @@ describe('shared page blocks', () => {
     ).not.toBeNull();
   });
 
+  it('shows the files and the text of the page where they were aligned', async () => {
+    vi.stubGlobal('colanode', {
+      executeQuery: vi.fn().mockResolvedValue({ url: '/f', headers: {} }),
+    });
+    render(
+      <SharedPageDocument
+        pageId="page"
+        content={{
+          type: 'rich_text',
+          blocks: {
+            line: {
+              id: 'line',
+              type: 'paragraph',
+              parentId: 'page',
+              index: 'a0',
+              attrs: { textAlign: 'right' },
+              content: [{ type: 'text', text: 'Aligned' }],
+            },
+          },
+        }}
+        files={[
+          { id: 'moved', name: 'Moved.pdf', subtype: 'other' },
+          { id: 'usual', name: 'Usual.pdf', subtype: 'other' },
+          { id: 'photo', name: 'Photo', subtype: 'image' },
+        ]}
+        filePlacements={[
+          { id: 'moved', parentId: 'page', index: 'a1', imageAlign: 'center' },
+          { id: 'usual', parentId: 'page', index: 'a2' },
+          {
+            id: 'photo',
+            parentId: 'page',
+            index: 'a3',
+            imageAlign: 'right',
+            imageWidth: '50%',
+          },
+        ]}
+      />
+    );
+    expect(screen.getByText('Aligned').dataset.textAlign).toBe('right');
+    const row = (name: string) => screen.getByText(name).parentElement!;
+    expect(row('Moved.pdf').style.marginLeft).toBe('auto');
+    expect(row('Moved.pdf').style.marginRight).toBe('auto');
+    expect(row('Usual.pdf').style.marginLeft).toBe('');
+    const preview = row('Photo').previousElementSibling as HTMLElement;
+    expect(preview.style.width).toBe('50%');
+    expect(preview.style.marginLeft).toBe('auto');
+  });
+
   it('shows a shared image inline using its authenticated file request', async () => {
     const query = vi
       .fn()
