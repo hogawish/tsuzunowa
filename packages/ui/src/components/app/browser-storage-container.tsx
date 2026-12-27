@@ -388,9 +388,10 @@ const ClearStorage = ({
             </AlertDialogTitle>
             <AlertDialogDescription>
               Pages and attachments are fetched from the server again when you
-              open them, and cannot be opened offline until then. Edits and
-              attachments that have not reached the server stay, and so does
-              what is open now. You stay signed in.
+              open them, and cannot be opened offline until then. This includes
+              pages you chose to keep offline. Edits and attachments that have
+              not reached the server stay, and so does what is open now. You
+              stay signed in.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

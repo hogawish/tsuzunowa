@@ -9,8 +9,8 @@ import { serverAppearanceRoutes } from '@colanode/server/api/client/routes/accou
 import { serverNoticeRoutes } from '@colanode/server/api/client/routes/accounts/server-notice';
 import { configGetRoute } from '@colanode/server/api/config';
 import { createServerAppearance } from '@colanode/server/data/migrations/00055-create-server-appearance';
-import { createServerBrowserStorage } from '@colanode/server/data/migrations/00093-create-server-browser-storage';
 import { createServerNotice } from '@colanode/server/data/migrations/00084-create-server-notice';
+import { createServerBrowserStorage } from '@colanode/server/data/migrations/00086-create-server-browser-storage';
 
 import { db, pg } from '../helpers/notion-database';
 

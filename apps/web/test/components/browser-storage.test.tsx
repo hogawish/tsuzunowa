@@ -162,7 +162,7 @@ it('asks before removing, then says what was freed and what had to stay', async 
   fireEvent.click(screen.getByRole('button', { name: 'Remove kept data' }));
   expect(executeMutation).not.toHaveBeenCalled();
   expect(screen.getByRole('alertdialog')).toHaveTextContent(
-    'cannot be opened offline until then'
+    'cannot be opened offline until then. This includes pages you chose to keep offline.'
   );
   fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
   expect(await screen.findByText(/Removed 7 MB/)).toBeInTheDocument();
