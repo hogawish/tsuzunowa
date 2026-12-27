@@ -89,6 +89,16 @@ export class MobileFileSystem implements FileSystem {
     return directory.list().map((entry) => entry.name);
   }
 
+  public async size(path: string): Promise<number> {
+    const file = new ExpoFile(path);
+
+    if (!file.exists) {
+      throw new Error(`File not found: ${path}`);
+    }
+
+    return file.size ?? 0;
+  }
+
   public async readFile(path: string): Promise<Uint8Array> {
     const file = new ExpoFile(path);
 

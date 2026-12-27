@@ -11,6 +11,7 @@ export * from './icons';
 export * from './nodes';
 export * from './radars';
 export * from './servers';
+export * from './storage';
 export * from './themes';
 export * from './undone-changes';
 export * from './users';

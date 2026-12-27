@@ -16,6 +16,7 @@ export const archiveNamespace = (userId: string) => `archive.${userId}`;
 export type ArchiveEntry = { rootId: string; at: string; by: string };
 
 const NODES_PER_STEP = 200;
+const MAX_DEPTH = 500;
 
 /**
  * Keeps what is archived out of the browser. The archived item itself stays, so
@@ -137,30 +138,42 @@ export class ArchiveService {
 
   private async removeContents(nodeId: string) {
     const { database } = this.workspace;
-    const { rows } = await sql<{ id: string }>`
-      with recursive held(id) as (
-        select id from nodes where parent_id = ${nodeId}
+    // The deepest first, to know what has to stay before what is above it.
+    const { rows } = await sql<{ id: string; parentId: string }>`
+      with recursive held(id, parent_id, depth) as (
+        select id, parent_id, 1 from nodes where parent_id = ${nodeId}
         union
-        select nodes.id from nodes join held on nodes.parent_id = held.id
+        select nodes.id, nodes.parent_id, held.depth + 1
+        from nodes join held on nodes.parent_id = held.id
+        where held.depth < ${MAX_DEPTH}
       )
-      select id from held
+      select id, parent_id as "parentId" from held order by depth desc
     `.execute(database);
     const ids = rows.map((row) => row.id);
+    const parents = new Map(rows.map((row) => [row.id, row.parentId]));
+    const kept = new Set<string>();
     // Do not take a page away from under someone. It goes at the next start.
     if (ids.length === 0 || this.workspace.synchronizer.isAnyOpen(ids)) return;
     for (let start = 0; start < ids.length; start += NODES_PER_STEP)
       await this.removeNodes(
         ids.slice(start, start + NODES_PER_STEP),
+        parents,
+        kept,
         this.archived.get(nodeId)
       );
   }
 
-  private async removeNodes(ids: string[], rootId?: string) {
+  private async removeNodes(
+    ids: string[],
+    parents: Map<string, string>,
+    kept: Set<string>,
+    rootId?: string
+  ) {
     const removed = await this.workspace.database
       .transaction()
       .execute(async (trx) => {
         // What was written here and has not reached the server stays.
-        const [nodes, documents, uploads] = [
+        const [nodes, documents, uploads, files] = [
           await trx
             .selectFrom('node_updates')
             .select('node_id as id')
@@ -177,11 +190,28 @@ export class ArchiveService {
             .where('file_id', 'in', ids)
             .where('status', '!=', UploadStatus.Completed)
             .execute(),
+          // Also a file whose upload is no longer listed.
+          await this.workspace.files.fetchUnsent(ids, trx),
         ];
-        const unsent = new Set(
-          [...nodes, ...documents, ...uploads].map((row) => row.id)
-        );
-        const gone = ids.filter((id) => !unsent.has(id));
+        const unsent = new Set([
+          ...[...nodes, ...documents, ...uploads, ...files].map(
+            (row) => row.id
+          ),
+          // An edit that could not be stored yet needs the text it was made in.
+          ...this.workspace.documents.unstoredEdits,
+        ]);
+        // So does what is above it. Without that nothing would tell that it is
+        // in an archive, and it would not be found once it has been sent.
+        for (const id of ids) {
+          if (!unsent.has(id)) continue;
+          for (
+            let above: string | undefined = id;
+            above && parents.has(above) && !kept.has(above);
+            above = parents.get(above)
+          )
+            kept.add(above);
+        }
+        const gone = ids.filter((id) => !kept.has(id));
         if (gone.length === 0) return [];
         // Reactions, read marks and activity stay. They have streams of their
         // own, which do not send them again when this is restored.

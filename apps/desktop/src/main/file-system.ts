@@ -32,6 +32,10 @@ export class DesktopFileSystem implements FileSystem {
     return fs.promises.readdir(path);
   }
 
+  public async size(path: string): Promise<number> {
+    return (await fs.promises.stat(path)).size;
+  }
+
   public readFile(path: string): Promise<Buffer> {
     return fs.promises.readFile(path);
   }

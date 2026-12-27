@@ -67,6 +67,10 @@ import {
   sharedPageRoute,
 } from '@colanode/ui/routes/workspace/shared-page';
 import {
+  browserStorageMaskRoute,
+  browserStorageRoute,
+} from '@colanode/ui/routes/workspace/storage';
+import {
   workspaceUploadsMaskRoute,
   workspaceUploadsRoute,
 } from '@colanode/ui/routes/workspace/uploads';
@@ -98,6 +102,7 @@ export const routeTree = rootRoute.addChildren([
     infoRoute,
     integrationsRoute,
     appAppearanceRoute,
+    browserStorageRoute,
   ]),
   workspaceMaskRoute.addChildren([
     workspaceRedirectMaskRoute,
@@ -116,6 +121,7 @@ export const routeTree = rootRoute.addChildren([
     infoMaskRoute,
     integrationsMaskRoute,
     appAppearanceMaskRoute,
+    browserStorageMaskRoute,
   ]),
 ]);
 

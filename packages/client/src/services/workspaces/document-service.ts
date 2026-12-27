@@ -51,12 +51,35 @@ export type CreatedDocument = {
 export class DocumentService {
   private readonly workspace: WorkspaceService;
 
+  /**
+   * Bodies with an edit that this device is storing, or failed to store and
+   * will be handed again. It can only be read on top of the body it was made
+   * in, so that body has to stay.
+   */
+  public readonly unstoredEdits = new Set<string>();
+
   constructor(workspaceService: WorkspaceService) {
     this.workspace = workspaceService;
   }
 
   /** Stores an edit on this device, or throws a `MutationError`. */
   public async updateDocument(id: string, update: Uint8Array): Promise<void> {
+    this.unstoredEdits.add(id);
+    try {
+      await this.storeUpdate(id, update);
+      this.unstoredEdits.delete(id);
+    } catch (error) {
+      // These are not tried again.
+      if (
+        error instanceof MutationError &&
+        error.code !== MutationErrorCode.DocumentUpdateFailed
+      )
+        this.unstoredEdits.delete(id);
+      throw error;
+    }
+  }
+
+  private async storeUpdate(id: string, update: Uint8Array): Promise<void> {
     const tree = await fetchNodeTree(this.workspace.database, id);
     if (!tree) {
       throw new MutationError(

@@ -1,6 +1,7 @@
 import { count, inArray, useLiveQuery } from '@tanstack/react-db';
 import {
   Download,
+  HardDrive,
   Info,
   LogOut,
   Palette,
@@ -19,9 +20,11 @@ import { Separator } from '@colanode/ui/components/ui/separator';
 import { useApp } from '@colanode/ui/contexts/app';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
 import { useQuery } from '@colanode/ui/hooks/use-query';
+import { useStorageTitle } from '@colanode/ui/hooks/use-storage-title';
 
 export const SidebarSettings = () => {
   const app = useApp();
+  const storageTitle = useStorageTitle();
   const workspace = useWorkspace();
   const serverCapability = useQuery(
     {
@@ -182,6 +185,15 @@ export const SidebarSettings = () => {
             <SidebarSettingsItem
               title="Appearance"
               icon={Palette}
+              isActive={isActive}
+            />
+          )}
+        </Link>
+        <Link from="/workspace/$userId" to="storage">
+          {({ isActive }) => (
+            <SidebarSettingsItem
+              title={storageTitle}
+              icon={HardDrive}
               isActive={isActive}
             />
           )}

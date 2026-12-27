@@ -71,7 +71,10 @@ export class WorkspaceService {
       path: account.app.path.workspaceDatabase(this.workspace.userId),
       readonly: false,
     });
-    this.browseCache = new BrowseCache(this.database);
+    this.browseCache = new BrowseCache(
+      this.database,
+      async () => (await account.app.storage.getLimits(this)).text
+    );
 
     this.nodes = new NodeService(this);
     this.nodeDuplicates = new NodeDuplicateService(this);

@@ -9,9 +9,12 @@ import type { WorkspaceDatabaseSchema } from '@colanode/client/databases/workspa
 import { buildPageSearchQuery } from '@colanode/client/lib/page-search';
 import { ArchiveService } from '@colanode/client/services/workspaces/archive-service';
 import { FileAheadService } from '@colanode/client/services/workspaces/file-ahead-service';
+import { FileService } from '@colanode/client/services/workspaces/file-service';
 import { NodeService } from '@colanode/client/services/workspaces/node-service';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
+import { DownloadStatus } from '@colanode/client/types';
 import {
+  FileStatus,
   generateId,
   getNodeModel,
   IdType,
@@ -108,6 +111,7 @@ const build = async () => {
     },
   }));
   const open = new Set<string>();
+  const unstoredEdits = new Set<string>();
   const entries = new Map<string, unknown>();
   const workspace = {
     database,
@@ -119,6 +123,7 @@ const build = async () => {
       client: { post },
       app: {
         meta: { type: 'web' },
+        path: { workspaceFiles: () => '/files' },
         database,
         metadata: {
           set: async (namespace: string, key: string, value: unknown) => {
@@ -135,6 +140,7 @@ const build = async () => {
       server: { server: { attributes: { archives: true } } },
     },
     collaborations: { getCollaboration: () => ({}) },
+    documents: { unstoredEdits },
     nodeCounters: {
       checkCountersForCreatedNode: async () => {},
       checkCountersForDeletedNode: async () => {},
@@ -149,6 +155,7 @@ const build = async () => {
   const service = workspace as unknown as WorkspaceService;
   Object.assign(workspace, {
     nodes: new NodeService(service),
+    files: new FileService(service),
     fileAhead: new FileAheadService(service),
     archives: new ArchiveService(service),
   });
@@ -177,6 +184,7 @@ const build = async () => {
     post,
     server,
     service,
+    unstoredEdits,
     workspace,
   };
 };
@@ -204,7 +212,7 @@ it('removes what is archived, and keeps the archived item to name it', async () 
   expect(f.entries.get(topId)).toEqual({ rootId, at: createdAt, by: 'owner' });
 });
 
-it('keeps what was written here and is not sent yet', async () => {
+it('keeps what was written here until it is sent, and what is above it', async () => {
   await f.database
     .insertInto('node_updates')
     .values({
@@ -215,7 +223,41 @@ it('keeps what was written here and is not sent yet', async () => {
     })
     .execute();
   await f.archive();
-  expect(await f.held()).toEqual(new Set([...outside, grandchildId]));
+  expect(await f.held()).toEqual(all);
+  await f.database.deleteFrom('node_updates').execute();
+  await new ArchiveService(f.service).init();
+  expect(await f.held()).toEqual(outside);
+});
+
+it('keeps the text of an edit that could not be stored yet', async () => {
+  f.unstoredEdits.add(childId);
+  await f.archive();
+  expect(await f.held()).toEqual(new Set([...outside, childId]));
+});
+
+it('keeps a file the server does not have, also when its upload is not listed', async () => {
+  const setStatus = (status: FileStatus) =>
+    sql`update nodes set attributes = json_set(attributes, '$.status', ${status})
+      where id = ${grandchildId}`.execute(f.database);
+  await setStatus(FileStatus.Pending);
+  await f.database
+    .insertInto('local_files')
+    .values({
+      id: grandchildId,
+      version: 'version',
+      path: '/files/one.png',
+      created_at: createdAt,
+      opened_at: createdAt,
+      download_status: DownloadStatus.Completed,
+      download_progress: 100,
+      download_retries: 0,
+    })
+    .execute();
+  await f.archive();
+  expect(await f.held()).toEqual(all);
+  await setStatus(FileStatus.Ready);
+  await f.archive();
+  expect(await f.held()).toEqual(outside);
 });
 
 it('leaves an open page alone until the next start', async () => {

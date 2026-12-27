@@ -1,6 +1,7 @@
 // Modified: export record activity derivation.
 export * from './ky';
 export * from './backoff-calculator';
+export * from './browser-storage';
 export * from './editor';
 export * from './event-bus';
 export * from './event-loop';
