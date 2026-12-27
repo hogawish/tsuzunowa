@@ -160,16 +160,18 @@ const signInOperator = async () => {
       }),
     register: (
       id: string,
-      action: 'register' | 'check' | 'repair' | 'resume' = 'register'
+      action: 'register' | 'check' | 'repair' | 'resume' = 'register',
+      payload: Record<string, unknown> = {}
     ) =>
       app.inject({
         method: 'POST',
         url: `${base}storages/${id}/${action}`,
         headers,
-        payload: {},
+        payload,
       }),
   };
 };
+const ruledOut = { originalCannotWrite: true };
 const addUpload = async (
   workspaceId: string,
   size: number,
@@ -250,7 +252,11 @@ it('is only for server operators, on every path', async () => {
     { method: 'POST', url: base + 'storages/files/register', payload: {} },
     { method: 'POST', url: base + 'storages/files/check', payload: {} },
     { method: 'POST', url: base + 'storages/files/repair', payload: {} },
-    { method: 'POST', url: base + 'storages/files/resume', payload: {} },
+    {
+      method: 'POST',
+      url: base + 'storages/files/resume',
+      payload: ruledOut,
+    },
   ] as const;
   for (const call of calls) {
     const status = async (headers?: Record<string, string>) =>
@@ -349,11 +355,19 @@ it('only reads until it is confirmed as the server that writes', async () => {
   // Another server at work is a reason to refuse, for both of them.
   await sql`UPDATE storage_checks SET other_server = true`.execute(database);
   expect((await read()).storages[0]!.canResume).toBe(false);
-  expect((await register('files', 'resume')).json().message).toContain(
-    'Stop that server first'
-  );
+  expect(
+    (await register('files', 'resume', ruledOut)).json().message
+  ).toContain('Stop that server first');
   await sql`UPDATE storage_checks SET other_server = false`.execute(database);
   expect((await read()).storages[0]!.canResume).toBe(true);
+
+  // Nothing was seen of the other one, which does not prove that it is gone.
+  for (const said of [{}, { originalCannotWrite: false }]) {
+    const unsaid = await register('files', 'resume', said);
+    expect(unsaid.statusCode).toBe(409);
+    expect(unsaid.json().message).toContain('can no longer write to it');
+  }
+  expect((await read()).storages[0]).toMatchObject({ confirmed: false });
 
   const { transfer } = config.storage;
   const { identityDirectory } = transfer;
@@ -365,13 +379,13 @@ it('only reads until it is confirmed as the server that writes', async () => {
       confirmed: false,
       canResume: false,
     });
-    const refused = await register('files', 'resume');
+    const refused = await register('files', 'resume', ruledOut);
     expect(refused.statusCode).toBe(409);
     expect(refused.json().message).toContain('identityDirectory');
   } finally {
     transfer.identityDirectory = identityDirectory;
   }
-  expect((await register('files', 'resume')).statusCode).toBe(200);
+  expect((await register('files', 'resume', ruledOut)).statusCode).toBe(200);
   expect((await read()).storages[0]).toMatchObject({ confirmed: true });
 });
 

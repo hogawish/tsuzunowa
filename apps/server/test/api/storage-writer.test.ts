@@ -18,7 +18,7 @@ useServers();
 
 const takeOver = async (server: Server, storageId: string) => {
   await server.check(storageId);
-  await server.resumeCheckedStorage(storageId);
+  await server.resumeCheckedStorage(storageId, { originalCannotWrite: true });
 };
 
 for (const storageId of ['files', 'bucket'])

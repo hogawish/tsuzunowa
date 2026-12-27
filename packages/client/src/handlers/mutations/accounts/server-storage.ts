@@ -22,7 +22,14 @@ export class ServerStorageMutationHandler implements MutationHandler<ServerStora
       if (input.operation !== 'save')
         await account.client.post(
           `${path}storages/${encodeURIComponent(input.storageId)}/${input.operation}`,
-          { json: {}, retry: 0, timeout: 60_000 }
+          {
+            json:
+              input.operation === 'resume'
+                ? { originalCannotWrite: input.originalCannotWrite }
+                : {},
+            retry: 0,
+            timeout: 60_000,
+          }
         );
       else
         await account.client.patch(path, {

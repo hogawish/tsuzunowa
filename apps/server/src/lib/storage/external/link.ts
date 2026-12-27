@@ -316,8 +316,8 @@ export const announceStart = async (storageId: string) => {
  * `checked` is what the check has seen at its beginning, and still saw some
  * minutes later. If that has changed, another server is at work, and this one
  * must not take the storage from it. A server that is running, but cannot reach
- * the storage in all that time, goes unnoticed. What keeps a test server out for
- * certain is a key that may only read.
+ * the storage in all that time, goes unnoticed. So the administrator has to make
+ * sure that its key can no longer write.
  */
 export const resumeStorage = async (
   storageId: string,

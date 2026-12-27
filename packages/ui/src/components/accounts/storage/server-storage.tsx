@@ -24,6 +24,7 @@ import {
   AlertDialogTitle,
 } from '@colanode/ui/components/ui/alert-dialog';
 import { Button } from '@colanode/ui/components/ui/button';
+import { Checkbox } from '@colanode/ui/components/ui/checkbox';
 import { useMutation } from '@colanode/ui/hooks/use-mutation';
 import { useQuery } from '@colanode/ui/hooks/use-query';
 
@@ -326,6 +327,7 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
   );
   const { mutate, isPending } = useMutation();
   const [confirm, setConfirm] = useState<Confirm>();
+  const [originalCannotWrite, setOriginalCannotWrite] = useState(false);
   const [notice, setNotice] = useState<{ text: string; failed?: boolean }>();
   const [dirty, setDirty] = useState(false);
   const overview = query.data;
@@ -335,7 +337,13 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
     const [input, text] =
       'storage' in confirm
         ? ([
-            { operation: confirm.type, storageId: confirm.storage.id },
+            confirm.type === 'resume'
+              ? {
+                  operation: confirm.type,
+                  storageId: confirm.storage.id,
+                  originalCannotWrite,
+                }
+              : { operation: confirm.type, storageId: confirm.storage.id },
             {
               register: `${confirm.storage.id} is registered.`,
               resume: `This server now writes to ${confirm.storage.id}.`,
@@ -364,6 +372,11 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
         void query.refetch();
       },
     });
+  };
+
+  const close = () => {
+    setConfirm(undefined);
+    setOriginalCannotWrite(false);
   };
 
   const registered = overview?.storages.some((storage) => storage.registered);
@@ -473,10 +486,7 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
           )}
         </>
       )}
-      <AlertDialog
-        open={!!confirm}
-        onOpenChange={(open) => !open && setConfirm(undefined)}
-      >
+      <AlertDialog open={!!confirm} onOpenChange={(open) => !open && close()}>
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
@@ -518,13 +528,27 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
                     <p>
                       The check found no other server at work. It cannot notice
                       one that is running but has lost its connection to the
-                      storage.
+                      storage. So first revoke the key of that server at the
+                      storage, and give this one a new key. This server cannot
+                      find out whether that was done.
                     </p>
                     <p>
                       This server then goes on moving files, and deletes files
                       that people deleted once their time has come. Files that
                       it does not know stay in the storage.
                     </p>
+                    <label className="flex items-start gap-2 text-foreground">
+                      <Checkbox
+                        className="mt-0.5"
+                        checked={originalCannotWrite}
+                        onCheckedChange={(checked) =>
+                          setOriginalCannotWrite(checked === true)
+                        }
+                      />
+                      The server that wrote here until now can no longer write.
+                      Its key was revoked, it will never run again, or it was
+                      this very server.
+                    </label>
                   </>
                 )}
                 {confirm?.type === 'on' && (
@@ -550,9 +574,10 @@ export const ServerStorage = ({ accountId }: { accountId: string }) => {
           <AlertDialogFooter>
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <Button
+              disabled={confirm?.type === 'resume' && !originalCannotWrite}
               onClick={() => {
                 if (confirm) run(confirm);
-                setConfirm(undefined);
+                close();
               }}
             >
               {confirm?.type === 'register'

@@ -98,18 +98,26 @@ After a restore, the database is older than the storage. The server notices, and
 only reads from the storage: attachments open, new ones stay on the server, and
 nothing is deleted outside. To go on:
 
-1. Stop the other server that uses the storage, if it still runs, and do not
-   start it again.
-2. Open **External storage** in Server administration and choose **Check
+1. At the storage, take away the right to write from the server that wrote there
+   until now: revoke its key, or its permission on the file server.
+2. Give this server a new key that may write, and restart it. Skip both steps if
+   it was this very server, or if the other one will never run again.
+3. Open **External storage** in Server administration and choose **Check
    storage**. It compares the storage with the database, and also watches for
    some minutes whether another server is still writing there. If one is, this
    server cannot take the storage over.
-3. If it offers **Reconnect files**, choose that. These were moved after the
+4. If it offers **Reconnect files**, choose that. These were moved after the
    backup and are no longer on this server.
-4. Files that are missing have to come from a backup of the storage. Put them
+5. Files that are missing have to come from a backup of the storage. Put them
    back under the name they have in `external-files.tsv`, then check again.
-5. Choose **Let this server write**. Files in the storage that the database does
-   not know, such as those added after the backup, stay there.
+6. Choose **Let this server write**, and confirm that the other server can no
+   longer write. It is refused without that. Files in the storage that the
+   database does not know, such as those added after the backup, stay there.
+
+This server cannot find out whether the other key was really revoked. The check
+only notices a server that is at work. One that is running, but cannot reach the
+storage for all of the check, goes unnoticed. If its key still works and this
+server is let write, the other one can only read from then on.
 
 The same steps let a server write that was moved to another machine, or whose
 identity directory was lost.
@@ -123,13 +131,12 @@ the storage itself refuses everything else. If the test server need not open
 them, leave the storage out of its configuration.
 
 This is what protects the files. The server also checks by itself, but that is
-only there in case the key was forgotten. It cannot notice a server that is
-running and has lost its connection to the storage for all of the check. If a
+only there in case the key was forgotten, and has the limit described above. If a
 test server got the storage by mistake, the one that people use can only read.
-New uploads stay on it. Stop the test server, then follow the steps above on the
-server that people use. Files outside that were deleted on the test server are
-still there for `storage.transfer.keepDeletedDays`, counted from the mistake at
-the earliest.
+New uploads stay on it. Revoke the key of the test server, then follow the steps
+above on the server that people use. Files outside that were deleted on the test
+server are still there for `storage.transfer.keepDeletedDays`, counted from the
+mistake at the earliest.
 
 ## Verify a fixed generation
 
