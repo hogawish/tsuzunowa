@@ -338,6 +338,8 @@ The body of the POST is optional, and so is everything in it:
   or `none`.
 - `everything`: `true` adds a table with all rows and columns to each
   database. By default the export has what the views show.
+- `previous`: the content of `export.json` from an earlier export, to get only
+  what changed. See [below](#updating-an-earlier-export).
 - `wait`: up to 50 seconds to wait for the end.
 - `download`: `true` answers with the ZIP itself if it is ready within `wait`,
   with its id in `X-Export-Id` and what is missing in `X-Export-Missing`.
@@ -364,6 +366,37 @@ are kept already, 507 when the disk is running low, 403 when the key may not
 read everything in the archive any more, and 404 for exports of other keys and
 expired ones. `static-site.request`, `static-site.download` and
 `static-site.delete` are recorded with the key's other operations.
+
+#### Updating an earlier export
+
+The server hands out a program that keeps a folder up to date. It is one file
+and needs Node.js 24 or later and nothing else:
+
+1. Save `GET /agent/v1/static-site-folder.mjs`. It needs no key.
+2. Put the key in the environment variable `TSUZUNOWA_KEY`.
+3. Run it, the first time with an empty folder and later with the same one:
+
+```
+node static-site-folder.mjs --server https://tsuzunowa.example --workspace <id> --page <id> <folder>
+```
+
+It downloads what changed, deletes what is gone or hidden, and prints how many
+files were `added`, `changed` and `removed`, with `contents` and `missing` as
+above. The exit code is 0 when the folder is up to date. Otherwise the message
+says what to do, and running it again is safe.
+`--attachments` and `--everything` are as above. `--verify` also compares the
+content of attachments that are in the folder. What happens when something
+fails is in [Export as static web pages](static-site-export.md#updating-an-earlier-export).
+
+Whoever applies an update without the program sends `previous`, and gets
+`update` in the answer:
+
+- `applied: true`: the ZIP has only new and changed files, below `new/`.
+  `update.json` in it lists files to delete (`removed`) and attachments that
+  only have another name (`renamed`, with `from` and `to`). **Unpacking the ZIP
+  over the export is not enough, as nothing is deleted then.**
+- `applied: false`: the list could not be used. `reason` is `damaged`,
+  `other-page` or `other-format`, and the ZIP is a whole export.
 
 ## Validation
 

@@ -16,7 +16,13 @@ import { finished } from 'node:stream/promises';
 
 import { sql } from 'kysely';
 
-import { generateId, IdType, type KeptStaticSite } from '@colanode/core';
+import {
+  generateId,
+  IdType,
+  type KeptStaticSite,
+  readSiteList,
+  type StaticSiteUpdate,
+} from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { redis } from '@colanode/server/data/redis';
 import { config } from '@colanode/server/lib/config';
@@ -40,6 +46,10 @@ import {
   stopRun,
   toProgress,
 } from '@colanode/server/lib/static-site/run';
+import {
+  findKnownFiles,
+  siteKeyOf,
+} from '@colanode/server/lib/static-site/write-site';
 
 const logger = createLogger('server:static-site');
 
@@ -92,6 +102,9 @@ const checkRoom = async (needed: number) => {
     );
 };
 
+const sha256 = (text: string) =>
+  createHash('sha256').update(text).digest('hex');
+
 const listContents = (site: Site): SiteContents => {
   const files = [...site.files.values()].filter(
     ({ stored, problem }) => stored && !problem
@@ -111,9 +124,9 @@ const listContents = (site: Site): SiteContents => {
 };
 
 /** Attachments are not compressed, and pages and rows are small. */
-const estimateSize = (site: Site) =>
+const estimateSize = (site: Site, known: ReadonlyMap<string, unknown>) =>
   [...site.files.values()]
-    .filter(({ stored }) => stored)
+    .filter(({ id, stored }) => stored && !known.has(id))
     .reduce((sum, { size }) => sum + size * 1.001, 0) +
   site.entries.size * 20_000 +
   50_000_000;
@@ -149,7 +162,12 @@ const writeKept = async (
   const { id } = request;
   try {
     const site = await run.read(reader);
-    const needed = estimateSize(site);
+    const previous =
+      request.previous === undefined || request.previous === null
+        ? undefined
+        : readSiteList(request.previous, sha256, siteKeyOf(site.rootId));
+    const base = typeof previous === 'object' ? previous : null;
+    const needed = estimateSize(site, findKnownFiles(site, base));
     await checkRoom(needed);
     reserved.set(id, needed);
 
@@ -162,12 +180,18 @@ const writeKept = async (
     });
     // Whoever writes next, or waits for the end, finds out.
     output.on('error', () => {});
+    let update: StaticSiteUpdate | null = null;
     try {
-      await run.write(site, output, (chunk) => {
-        hash.update(chunk);
-        size += chunk.length;
-        reserved.set(id, Math.max(0, needed - size));
-      });
+      update = await run.write(
+        site,
+        output,
+        (chunk) => {
+          hash.update(chunk);
+          size += chunk.length;
+          reserved.set(id, Math.max(0, needed - size));
+        },
+        base
+      );
       output.end();
       await finished(output);
     } finally {
@@ -181,12 +205,17 @@ const writeKept = async (
     await redis.set(contentsKey(id), JSON.stringify(listContents(site)), {
       EX: KEEP_HOURS * 60 * 60,
     });
-    await run.finish(site, {
-      name: site.entries.get(site.rootId)!.name,
-      size,
-      sha256: hash.digest('hex'),
-      expiresAt: new Date(Date.now() + KEEP_MS).toISOString(),
-    });
+    await run.finish(
+      site,
+      {
+        name: site.entries.get(site.rootId)!.name,
+        size,
+        sha256: hash.digest('hex'),
+        expiresAt: new Date(Date.now() + KEEP_MS).toISOString(),
+      },
+      update ??
+        (typeof previous === 'string' ? { reason: previous } : undefined)
+    );
   } catch (error) {
     await removeFiles(id);
     await run.fail(error);
@@ -331,7 +360,8 @@ export const openKeptSite = async (
 };
 
 /** Deletes what is too old, also what a server left behind when it stopped. */
-export const sweepKeptSites = async (now = Date.now()) => {
+export const sweepKeptSites = async () => {
+  const now = Date.now();
   const names = await readdir(directory).catch(() => []);
   for (const name of names) {
     const match = /^([a-z0-9]{28})\.(zip|part)$/.exec(name);

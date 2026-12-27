@@ -1,10 +1,17 @@
+import { createHash } from 'node:crypto';
 import type { Readable } from 'node:stream';
 
 import {
   compareString,
+  createSiteList,
   type FieldAttributes,
   generateFractionalIndex,
+  SITE_LIST,
+  SITE_UPDATE_ROOT,
+  type SiteList,
+  type SiteListFile,
   type StaticSiteProblem,
+  type StaticSiteUpdate,
 } from '@colanode/core';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
@@ -13,6 +20,7 @@ import {
   tag,
 } from '@colanode/server/lib/static-site/html';
 import {
+  createSiteKey,
   readBodies,
   type Site,
   type SiteEntry,
@@ -463,18 +471,65 @@ type WriteOptions = {
   loadBodies?: typeof readBodies;
   onProgress?: (progress: SiteProgress) => void;
   signal?: AbortSignal;
+  /** Only writes what differs from this. */
+  previous?: SiteList | null;
 };
 
+const sha256 = (content: string) =>
+  createHash('sha256').update(content).digest('hex');
+
+export const siteKeyOf = (rootId: string) => createSiteKey(rootId, 'site');
+
+/** Attachments that the list has as they are now. They need not be read. */
+export const findKnownFiles = (
+  site: Site,
+  previous: SiteList | null | undefined
+): Map<string, SiteListFile & { path: string }> => {
+  const bySource = new Map(
+    Object.entries(previous?.files ?? {}).flatMap(([path, file]) =>
+      file.source ? [[file.source, { ...file, path }] as const] : []
+    )
+  );
+  return new Map(
+    [...site.files.values()].flatMap((file) => {
+      const known = file.stored && bySource.get(file.source);
+      return known && known.size === file.size
+        ? [[file.id, known] as const]
+        : [];
+    })
+  );
+};
+
+const HOW_TO_UPDATE = `This archive holds only what changed since an earlier export. Unpacking it into
+that export does not update it: pages that were deleted or hidden would stay.
+
+In Tsuzunowa, open the page, choose Export page, and then "Update a folder".
+Agents use the program that docs/agent-api-keys.md describes.
+
+By hand: delete the files that update.json lists as "removed", rename those that
+it lists as "renamed", and copy everything in "new" over the export.
+`;
+
 /**
- * Writes the whole export. The files go first: only when one has been read to
- * its end is it certain that a page may point to it.
+ * Writes the whole export, or what differs from an earlier one. The files go
+ * first: only when one has been read to its end is it certain that a page may
+ * point to it.
  */
 export const writeSite = async (
   site: Site,
   zip: ZipWriter,
-  { openFile, loadBodies = readBodies, onProgress, signal }: WriteOptions
-): Promise<void> => {
-  const files = [...site.files.values()].filter(({ stored }) => stored);
+  {
+    openFile,
+    loadBodies = readBodies,
+    onProgress,
+    signal,
+    previous,
+  }: WriteOptions
+): Promise<StaticSiteUpdate | null> => {
+  const known = findKnownFiles(site, previous);
+  const files = [...site.files.values()].filter(
+    ({ id, stored }) => stored && !known.has(id)
+  );
   const entries = [...site.entries.values()];
   const progress: SiteProgress = {
     pages: 0,
@@ -487,26 +542,49 @@ export const writeSite = async (
   const report = () => onProgress?.({ ...progress });
   report();
 
+  const top = previous ? SITE_UPDATE_ROOT : '';
+  const written: Record<string, SiteListFile> = {};
+  const renamed: { from: string; to: string }[] = [];
+  const addText = async (path: string, text: string) => {
+    const file = { size: Buffer.byteLength(text), sha256: sha256(text) };
+    written[path] = file;
+    if (previous?.files[path]?.sha256 !== file.sha256)
+      await zip.addText(top + path, text);
+  };
+
+  for (const [id, { path: from, ...file }] of known) {
+    const { path } = site.files.get(id)!;
+    written[path] = file;
+    if (from !== path) renamed.push({ from, to: path });
+  }
   for (const file of files) {
     signal?.throwIfAborted();
     try {
       const { stream } = await openFile(file.stored!);
+      const hash = createHash('sha256');
       const counted = async function* () {
         for await (const chunk of stream) {
           signal?.throwIfAborted();
+          hash.update(chunk as Uint8Array);
           progress.bytes += chunk.length;
           report();
           yield chunk as Uint8Array;
         }
       };
       const { size, error } = await zip.addStream(
-        file.path,
+        top + file.path,
         counted(),
         file.size
       );
       if (error) throw new UnreadableFileError(error);
       if (size !== file.size)
         file.problem = 'Its content on the server is not complete';
+      else
+        written[file.path] = {
+          size,
+          sha256: hash.digest('hex'),
+          source: file.source,
+        };
     } catch (error) {
       signal?.throwIfAborted();
       // A failure to write is the end of the export, and one to read is not.
@@ -527,7 +605,7 @@ export const writeSite = async (
       part.map(({ id }) => id)
     );
     for (const entry of part) {
-      await zip.addText(
+      await addText(
         entry.path,
         renderer.renderPage(entry, bodies.get(entry.id) ?? null)
       );
@@ -535,13 +613,44 @@ export const writeSite = async (
     }
     report();
   }
-  await zip.addText(CONTENTS, renderer.renderContents());
+  await addText(CONTENTS, renderer.renderContents());
   if (listProblems(site).length)
-    await zip.addText(PROBLEMS, renderer.renderProblems());
-  await zip.addText('assets/site.css', staticSiteStyle);
-  await zip.addText('assets/site.js', staticSiteScript);
-  await zip.addText('assets/sidebar.js', renderer.sidebar);
+    await addText(PROBLEMS, renderer.renderProblems());
+  await addText('assets/site.css', staticSiteStyle);
+  await addText('assets/site.js', staticSiteScript);
+  await addText('assets/sidebar.js', renderer.sidebar);
+
+  const list = createSiteList(siteKeyOf(site.rootId), written, sha256);
+  await zip.addText(top + SITE_LIST, JSON.stringify(list, null, 1));
+  if (!previous) {
+    await zip.end();
+    return null;
+  }
+  const removed = Object.keys(previous.files).filter((path) => !written[path]);
+  await zip.addText(
+    'update.json',
+    JSON.stringify({ removed, renamed }, null, 1)
+  );
+  await zip.addText('README.txt', HOW_TO_UPDATE);
   await zip.end();
+  const paths = Object.keys(written);
+  const newNames = new Set(renamed.map(({ to }) => to));
+  const added = paths.filter(
+    (path) => !previous.files[path] && !newNames.has(path)
+  ).length;
+  const changed = paths.filter(
+    (path) =>
+      previous.files[path] &&
+      previous.files[path].sha256 !== written[path]!.sha256
+  ).length;
+  return {
+    added,
+    changed,
+    renamed: renamed.length,
+    // The old name of a renamed one goes, and the file does not.
+    removed: removed.length - renamed.length,
+    unchanged: paths.length - added - changed - renamed.length,
+  };
 };
 
 class UnreadableFileError extends Error {

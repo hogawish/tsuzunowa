@@ -15,6 +15,7 @@ import {
   hideContactDetails,
   type Node,
   richTextContentSchema,
+  SITE_LIST_LIMIT,
   UserStatus,
   pageShareSubjectSchema,
 } from '@colanode/core';
@@ -636,6 +637,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
   instance.post(
     '/:pageId/static-site',
     {
+      bodyLimit: SITE_LIST_LIMIT,
       schema: {
         params,
         body: z.object({
@@ -643,6 +645,8 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           maxFileSize: z.number().int().min(0).nullable().default(null),
           /** Writes it on the server, to be downloaded later. */
           keep: z.boolean().default(false),
+          /** The list of an earlier export, to get only what changed. */
+          previous: z.unknown().optional(),
         }),
       },
     },
@@ -663,12 +667,17 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           code: ApiErrorCode.NotFound,
           message: 'Export content is unavailable.',
         });
-      const { keep, ...options } = request.body;
-      const input = { workspaceId, userId: user.id, rootId: pageId, options };
+      const { keep, previous, ...options } = request.body;
+      const input = {
+        workspaceId,
+        userId: user.id,
+        rootId: pageId,
+        options,
+      };
       if (!keep) return createSiteTicket(input);
       try {
         const reader = await readAsPerson(workspaceId, user.id);
-        return { id: await startKeptSite(input, reader) };
+        return { id: await startKeptSite({ ...input, previous }, reader) };
       } catch (error) {
         if (!(error instanceof SiteRefusedError)) throw error;
         return reply.code(error.reason === 'room' ? 507 : 409).send({
