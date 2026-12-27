@@ -45,8 +45,21 @@ export const serverAppearanceSchema = z.object({
 });
 export type ServerAppearance = z.infer<typeof serverAppearanceSchema>;
 
+export const serverNoticeSchema = z.object({
+  /** One line of plain text. Empty when there is nothing to show. */
+  message: z
+    .string()
+    .trim()
+    .max(200)
+    .regex(/^\P{Cc}*$/u, 'Use a single line of text.'),
+  tone: z.enum(['info', 'warning']),
+  version: z.number().int().nonnegative(),
+});
+export type ServerNotice = z.infer<typeof serverNoticeSchema>;
+
 export const serverConfigSchema = z.object({
   appearance: serverAppearanceSchema.optional(),
+  notice: serverNoticeSchema.optional(),
   name: z.string(),
   avatar: z.string(),
   version: z.string(),

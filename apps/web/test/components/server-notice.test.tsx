@@ -1,0 +1,106 @@
+import {
+  createCollection,
+  localOnlyCollectionOptions,
+} from '@tanstack/react-db';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import { beforeEach, expect, it, vi } from 'vitest';
+
+import type { ServerNotice as Notice } from '@colanode/core';
+import { ServerNoticeSettings } from '@colanode/ui/components/accounts/server-notice-settings';
+import { ServerNotice } from '@colanode/ui/components/servers/server-notice';
+
+const none: Notice = { message: '', tone: 'info', version: 0 };
+const fixture = vi.hoisted(() => ({}) as Record<string, unknown>);
+const server = vi.hoisted(() => ({ attributes: {} as { notice?: unknown } }));
+vi.mock('@colanode/ui/collections', () => ({ collections: fixture }));
+vi.mock('@colanode/ui/contexts/server', () => ({ useServer: () => server }));
+
+beforeEach(() => {
+  server.attributes = { notice: none };
+});
+
+it('shows only the message of the given server and follows changes', async () => {
+  const servers = createCollection(
+    localOnlyCollectionOptions({
+      getKey: (item: { domain: string; attributes: { notice?: Notice } }) =>
+        item.domain,
+      initialData: [
+        { domain: 'old', attributes: {} },
+        { domain: 'quiet', attributes: { notice: none } },
+        {
+          domain: 'trial',
+          attributes: { notice: { ...none, message: '<b>試用です</b>' } },
+        },
+      ],
+    })
+  );
+  fixture.servers = servers;
+  const view = render(<ServerNotice />);
+  for (const domain of ['old', 'quiet', 'unknown']) {
+    view.rerender(<ServerNotice domain={domain} />);
+    expect(screen.queryByRole('note')).toBeNull();
+  }
+  view.rerender(<ServerNotice domain="trial" />);
+  expect(await screen.findByRole('note')).toHaveTextContent('<b>試用です</b>');
+  act(() => {
+    servers.update('trial', (item) => {
+      item.attributes = { notice: { ...none, version: 1 } };
+    });
+  });
+  expect(screen.queryByRole('note')).toBeNull();
+});
+
+const open = (output: Notice) => {
+  const executeMutation = vi.fn(async () => ({ success: true, output }));
+  Object.assign(window, { colanode: { executeMutation } });
+  const settings = () => <ServerNoticeSettings accountId="operator" />;
+  const view = render(settings());
+  return { executeMutation, refresh: () => view.rerender(settings()) };
+};
+
+it('saves a trimmed message with its style', async () => {
+  const { executeMutation } = open({
+    message: 'Closed at 22:00',
+    tone: 'warning',
+    version: 1,
+  });
+  const save = screen.getByRole('button', { name: 'Save notice' });
+  expect(save).toBeDisabled();
+  expect(screen.getByLabelText('Message')).toHaveAttribute('maxlength', '200');
+  fireEvent.change(screen.getByLabelText('Message'), {
+    target: { value: ' Closed at 22:00 ' },
+  });
+  fireEvent.change(screen.getByRole('combobox', { name: /Style/ }), {
+    target: { value: 'warning' },
+  });
+  fireEvent.click(save);
+  expect(await screen.findByRole('status')).toHaveTextContent('Notice saved');
+  expect(executeMutation).toHaveBeenCalledExactlyOnceWith({
+    type: 'server.notice.change',
+    accountId: 'operator',
+    message: 'Closed at 22:00',
+    tone: 'warning',
+    expectedVersion: 0,
+  });
+});
+
+it('keeps what was typed when someone else saves first', async () => {
+  const { executeMutation, refresh } = open({
+    message: 'Mine',
+    tone: 'info',
+    version: 2,
+  });
+  const message = screen.getByLabelText('Message');
+  fireEvent.change(message, { target: { value: 'Mine' } });
+  server.attributes = { notice: { ...none, message: 'Theirs', version: 1 } };
+  refresh();
+  expect(screen.getByRole('alert')).toHaveTextContent('“Theirs”');
+  expect(message).toHaveValue('Mine');
+  expect(screen.getByRole('button', { name: 'Save notice' })).toBeDisabled();
+  fireEvent.click(screen.getByRole('button', { name: 'Keep mine' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Save notice' }));
+  await screen.findByRole('status');
+  expect(executeMutation).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ message: 'Mine', expectedVersion: 1 })
+  );
+});

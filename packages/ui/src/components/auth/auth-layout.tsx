@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Server } from '@colanode/client/types';
 import { AuthCancel } from '@colanode/ui/components/auth/auth-cancel';
 import { AuthServer } from '@colanode/ui/components/auth/auth-server';
+import { ServerNotice } from '@colanode/ui/components/servers/server-notice';
 import {
   TsuzunowaLogo,
   TsuzunowaWordmark,
@@ -42,6 +43,7 @@ export const AuthLayout = () => {
           )}
         </div>
       </div>
+      <ServerNotice domain={server?.domain} floating />
     </div>
   );
 };

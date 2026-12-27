@@ -3,6 +3,7 @@ import { eq, useLiveQuery } from '@tanstack/react-db';
 import { WorkspaceKind, WorkspaceRole } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { ReauthenticateAccount } from '@colanode/ui/components/auth/reauthenticate-account';
+import { ServerNotice } from '@colanode/ui/components/servers/server-notice';
 import { ServerProvider } from '@colanode/ui/components/servers/server-provider';
 import {
   SyncStatus,
@@ -75,12 +76,15 @@ export const Workspace = ({ userId }: WorkspaceProps) => {
   }
   if (!account.token) {
     return (
-      <ReauthenticateAccount
-        key={account.id}
-        accountId={account.id}
-        email={account.email}
-        server={account.server}
-      />
+      <>
+        <ReauthenticateAccount
+          key={account.id}
+          accountId={account.id}
+          email={account.email}
+          server={account.server}
+        />
+        <ServerNotice domain={account.server} floating />
+      </>
     );
   }
 
@@ -142,7 +146,12 @@ const SignedInWorkspace = ({
       >
         <WorkspaceLocationTracker />
         <PageLinkPreferenceProvider>
-          <WorkspaceLayout />
+          <div className="flex h-full w-full flex-col">
+            <div className="min-h-0 flex-1">
+              <WorkspaceLayout />
+            </div>
+            <ServerNotice domain={server} />
+          </div>
         </PageLinkPreferenceProvider>
       </WorkspaceContext.Provider>
     </ServerProvider>
