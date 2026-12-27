@@ -90,6 +90,7 @@ import { readCapacity } from '@colanode/server/lib/usage/capacity';
 import { saveCapacity } from '@colanode/server/lib/usage/history';
 
 import { buildTestApp } from '../helpers/app';
+import { olderUsageOverviewSchema } from '../helpers/older-usage-overview';
 import {
   buildAuthHeader,
   createAccount,
@@ -611,10 +612,14 @@ it('tells apart in the usage what is on the server and what is not', async () =>
     });
 
   const usage = base.replace('storage', 'usage');
-  const overview = usageOverviewSchema.parse(
-    (await app.inject({ url: usage, headers })).json()
-  );
-  expect(overview.attachments).toEqual({
+  const response = await app.inject({ url: usage, headers });
+  const overview = usageOverviewSchema.parse(response.json());
+  expect(overview.storage).toMatchObject({
+    attachments: { files: 1, bytes: 100 },
+    external: { files: 2, bytes: 37 },
+    copyBytes: 30,
+  });
+  expect(olderUsageOverviewSchema.parse(response.json()).attachments).toEqual({
     serverFiles: 1,
     serverBytes: 100,
     movedFiles: 2,

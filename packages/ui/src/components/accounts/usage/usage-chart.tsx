@@ -38,16 +38,22 @@ export const UsageChart = ({
   buckets,
   format,
   hourly,
+  overlap = false,
 }: {
   title: string;
   series: string[];
   buckets: UsageChartBucket[];
   format: (value: number) => string;
   hourly: boolean;
+  /** Draw a larger value behind a smaller one instead of on top of it. */
+  overlap?: boolean;
 }) => {
   const [active, setActive] = useState<number>();
   const total = (bucket: UsageChartBucket) =>
-    (bucket.values ?? []).reduce((sum, value) => sum + value, 0);
+    (bucket.values ?? []).reduce(
+      (sum, value) => (overlap ? Math.max(sum, value) : sum + value),
+      0
+    );
   const top = axisTop(Math.max(...buckets.map(total), 1));
   const when = (at: string) =>
     hourly
@@ -93,7 +99,7 @@ export const UsageChart = ({
                 ? `${title}. Latest: ${series
                     .map((name, i) => `${name} ${format(last.values![i] ?? 0)}`)
                     .join(', ')}.`
-                : `${title}. Nothing recorded in this period.`
+                : `${title}. No record in this period.`
             }
             viewBox={`0 0 ${buckets.length} ${height}`}
             preserveAspectRatio="none"
@@ -132,14 +138,16 @@ export const UsageChart = ({
                   />
                 );
               let y = height;
+              const drawn = bucket.values.map((value, i) => ({ value, i }));
+              if (overlap) drawn.reverse();
               return (
                 <g
                   key={bucket.at}
                   opacity={active === undefined || active === index ? 1 : 0.55}
                 >
-                  {bucket.values.map((value, i) => {
+                  {drawn.map(({ value, i }) => {
                     const size = (value / top) * height;
-                    y -= size;
+                    y = (overlap ? height : y) - size;
                     return (
                       <rect
                         key={series[i]}
@@ -174,7 +182,7 @@ export const UsageChart = ({
                   </p>
                 ))
               ) : (
-                <p>Not recorded</p>
+                <p>No record</p>
               )}
             </div>
           )}

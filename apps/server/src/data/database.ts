@@ -13,6 +13,8 @@ import { DatabaseSchema } from '@colanode/server/data/schema';
 import { config } from '@colanode/server/lib/config';
 import { createLogger } from '@colanode/server/lib/logger';
 import { nodeCreateDialect } from '@colanode/server/lib/node-create-timing';
+import { usageEnabled } from '@colanode/server/lib/usage/collector';
+import { queryCounter } from '@colanode/server/lib/usage/readings';
 
 const logger = createLogger('server:database');
 
@@ -152,6 +154,7 @@ export const withStorageLinkLock = <T>(
 
 export const database = new Kysely<DatabaseSchema>({
   dialect,
+  log: usageEnabled() ? queryCounter.record : undefined,
 });
 
 // Upstream reads can wait for a long time. Stop a migration if the connection
