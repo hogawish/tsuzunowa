@@ -45,6 +45,31 @@ const directory = await vi.hoisted(async () => {
   return directory;
 });
 
+/** What the disk of the server looks like, and whether "outside" is on it. */
+const disk = vi.hoisted(() => ({
+  room: null as { totalBytes: number; freeBytes: number } | null,
+  outsideIsElsewhere: false,
+}));
+vi.mock('node:fs/promises', async (original) => {
+  const real = await original<typeof import('node:fs/promises')>();
+  return {
+    ...real,
+    stat: async (path: string) => {
+      const found = await real.stat(path);
+      if (disk.outsideIsElsewhere && path.endsWith('/outside')) found.dev++;
+      return found;
+    },
+    statfs: async (path: string) =>
+      disk.room
+        ? {
+            bsize: 1,
+            blocks: disk.room.totalBytes,
+            bavail: disk.room.freeBytes,
+          }
+        : real.statfs(path),
+  };
+});
+
 import {
   generateId,
   IdType,
@@ -86,6 +111,8 @@ beforeAll(async () => {
 });
 afterEach(async () => {
   setDiskLow(false);
+  disk.room = null;
+  disk.outsideIsElsewhere = false;
   config.administration.operatorAccountIds = originalOperators;
   await sql`TRUNCATE storage_links, storage_transfers, storage_deletions,
     uploads, usage_capacity`.execute(database);
@@ -316,6 +343,76 @@ it('refuses a storage that belongs to another server', async () => {
   );
 });
 
+it('only counts on room that a move really frees', async () => {
+  const mb = 1024 ** 2;
+  const { read, save, register } = await signInOperator();
+  await register('files');
+  await save(true, [rule], 0);
+  const workspace = await createWorkspace({ createdBy: 'someone' });
+  const fileId = await addUpload(workspace.id, 10 * mb);
+  const place = {
+    file_id: fileId,
+    version_id: 'version',
+    workspace_id: workspace.id,
+    object_key: 'files/' + fileId,
+  };
+  await database
+    .insertInto('storage_transfers')
+    .values({
+      ...place,
+      id: crypto.randomUUID(),
+      upload_id: fileId,
+      from_storage_id: 'primary',
+      to_storage_id: 'files',
+      status: 'pending',
+      size: String(10 * mb),
+    })
+    .execute();
+  disk.room = { totalBytes: 64 * mb, freeBytes: 14 * mb };
+  setDiskLow(true);
+
+  // Waiting to move within the disk: the copy takes what the original frees.
+  const same = await read();
+  expect(same.storages[0]).toMatchObject({
+    onUploadDisk: true,
+    waiting: { files: 1, bytes: 10 * mb },
+  });
+  expect(same.disk).toEqual({
+    totalBytes: 64 * mb,
+    freeBytes: 14 * mb,
+    floorBytes: 20 * mb,
+    uploadsWait: true,
+    freeable: { files: 0, bytes: 0 },
+  });
+
+  // Waiting to move to another disk.
+  disk.outsideIsElsewhere = true;
+  const other = await read();
+  expect(other.storages[0]!.onUploadDisk).toBe(false);
+  expect(other.disk!.freeable).toEqual({ files: 1, bytes: 10 * mb });
+
+  // Moved: the copy that is left on the server goes, on whichever disk.
+  await sql`UPDATE storage_transfers
+    SET status = 'done', finished_at = now()`.execute(database);
+  await sql`UPDATE uploads SET storage_id = 'files'`.execute(database);
+  await database
+    .insertInto('storage_deletions')
+    .values({
+      ...place,
+      storage_id: 'primary',
+      reason: 'moved',
+      delete_after: new Date(Date.now() + 86_400_000),
+    })
+    .execute();
+  for (const outsideIsElsewhere of [true, false]) {
+    disk.outsideIsElsewhere = outsideIsElsewhere;
+    expect((await read()).disk!.freeable).toEqual({
+      files: 1,
+      bytes: 10 * mb,
+    });
+  }
+});
+
 it('says why a storage is not used, and what is stuck', async () => {
   const { read, save, register } = await signInOperator();
   await register('files');
@@ -350,6 +447,7 @@ it('says why a storage is not used, and what is stuck', async () => {
       })
       .execute();
   setDiskLow(true);
+  disk.outsideIsElsewhere = true;
   const before = await read();
   expect(before.storages[0]).toMatchObject({
     connection: 'ok',

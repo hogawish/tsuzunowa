@@ -171,7 +171,16 @@ export const readStorageOverview = async (): Promise<ServerStorageOverview> => {
       )
       .map(({ id }) => id)
   );
-  const freeable = [...(settings.enabled ? moving.rows : []), ...kept.rows]
+  // A file that moves within the disk only frees the room that its copy takes.
+  const elsewhere = settings.enabled
+    ? moving.rows.filter(
+        ({ storageId }) =>
+          !storages.some(
+            ({ id, onUploadDisk }) => id === storageId && onUploadDisk
+          )
+      )
+    : [];
+  const freeable = [...elsewhere, ...kept.rows]
     .filter(({ storageId }) => usable.has(storageId))
     .reduce(
       (sum, row) => ({
