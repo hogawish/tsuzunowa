@@ -171,7 +171,13 @@ export const useRecordsQuery = (
       ...(keyword ? { keyword, manualOrder } : {}),
     };
   }, [queryKey, shown, workerRanked]);
-  const rankedResult = useRankedRecords(rankedInput, queryKey + ':' + shown);
+  // These rows do not come out of the collection, but editing one goes
+  // through it. A shared database has a collection of its own without this.
+  const rankedResult = useRankedRecords(
+    rankedInput,
+    queryKey + ':' + shown,
+    (rows) => workspace.collections.nodes.utils.hold?.(rows)
+  );
   const liveResult = useLiveQuery(
     (q) => {
       if (!enabled || workerRanked) return undefined;
