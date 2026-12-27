@@ -8,7 +8,11 @@ import {
   resolveColumnWidths,
 } from '@colanode/core';
 
-import { readImportedImageLayout } from './image-layout';
+import {
+  readImageLayout,
+  readImportedImageLayout,
+  readTextAlign,
+} from './image-layout';
 import { attachmentMime, attachmentSubtype } from './notion-attachments';
 import { readRollup, type RollupNames } from './notion-import-rollups';
 import {
@@ -1286,7 +1290,10 @@ export function readNotionBlocks({
           importAttachmentPath: path,
           ...(subtype === 'image'
             ? readImportedImageLayout(node.querySelector('img') ?? node, figure)
-            : {}),
+            : // Only an export of this app says this of other files.
+              readImageLayout({
+                imageAlign: figure?.getAttribute('data-image-align'),
+              })),
         },
       },
     ];
@@ -1943,9 +1950,12 @@ export function readNotionBlocks({
               HR: 'horizontalRule',
             } as Record<string, string>
           )[node.tagName] ?? 'paragraph';
+        // Written by an export of this app; text from Notion has none.
+        const textAlign = readTextAlign(node.getAttribute('data-text-align'));
         return [
           {
             type,
+            ...(textAlign && { attrs: { textAlign } }),
             content:
               type === 'horizontalRule' ? [] : inline(node.childNodes, base),
           },

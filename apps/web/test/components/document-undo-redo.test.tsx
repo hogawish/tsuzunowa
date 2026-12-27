@@ -15,6 +15,7 @@ import { encodeState, YDoc } from '@colanode/crdt';
 import { DocumentEditor } from '@colanode/ui/components/documents/document-editor';
 import { AppContext } from '@colanode/ui/contexts/app';
 import { WorkspaceContext } from '@colanode/ui/contexts/workspace';
+import { alignBlock } from '@colanode/ui/lib/block-align';
 
 vi.mock('@colanode/ui/components/documents/document-block-menu', () => ({
   DocumentBlockMenu: ({ children }: { children: React.ReactNode }) => children,
@@ -112,6 +113,9 @@ const open = async ({ empty = false } = {}) => {
       act(() => editor.view.dispatch(editor.state.tr.insertText(text, 1))),
     erase: (length: number) =>
       act(() => editor.view.dispatch(editor.state.tr.delete(1, 1 + length))),
+    align: (alignment: 'left' | 'center' | 'right') =>
+      act(() => void alignBlock(editor, 'block0', alignment)),
+    alignment: () => editor.state.doc.firstChild!.attrs.textAlign,
     press: (key: string) =>
       act(async () => {
         fireEvent.keyDown(editor.view.dom, { key, ctrlKey: true });
@@ -170,6 +174,25 @@ it('takes back only the last edit when an earlier one was just saved', async () 
   expect(lines()[0]).toBe('New. Mine');
   await press('z');
   expect(lines()[0]).toBe('Mine');
+});
+
+it('takes back an alignment by itself, between edits made at once', async () => {
+  const { type, align, alignment, press, lines } = await open();
+  type('New. ');
+  align('center');
+  align('right');
+  type('More. ');
+  await press('z');
+  expect([lines()[0], alignment()]).toEqual(['New. Mine', 'right']);
+  await press('z');
+  expect([lines()[0], alignment()]).toEqual(['New. Mine', 'center']);
+  await press('z');
+  expect([lines()[0], alignment()]).toEqual(['New. Mine', null]);
+  await press('z');
+  expect([lines()[0], alignment()]).toEqual(['Mine', null]);
+  await press('y');
+  await press('y');
+  expect([lines()[0], alignment()]).toEqual(['New. Mine', 'center']);
 });
 
 it('keeps what someone else wrote meanwhile', async () => {
