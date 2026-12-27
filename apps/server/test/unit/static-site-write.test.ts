@@ -391,10 +391,58 @@ it('never lets what a person wrote become part of the page', () => {
       expect(bare).not.toMatch(/\son\w+=/i);
       expect(item).not.toMatch(/(?:href|src)="\s*javascript:/i);
     }
-    expect(html.match(/<script/g)).toHaveLength(1);
+    expect(html.match(/<script/g)).toHaveLength(2);
     expect(html).toContain('Content-Security-Policy');
   }
   expect(page('index.html')).toContain('&lt;script&gt;alert(2)&lt;/script&gt;');
+});
+
+/** What the sidebar is given, as the script in the export hands it over. */
+const readSidebar = (from: Map<string, Buffer>) => {
+  const given = vi.fn();
+  const script = from.get('assets/sidebar.js')!.toString('utf8');
+  const call = script.slice(script.lastIndexOf('\nshowSidebar(') + 1);
+  new Function('showSidebar', call)(given);
+  return given.mock.calls[0]!;
+};
+
+it('gives the sidebar the exported page at the top, and no rows', () => {
+  const [root, others] = readSidebar(files);
+  expect(root).toEqual({
+    path: 'index.html',
+    name: attack,
+    kind: 'page',
+    children: [
+      { path: 'pages/1.html', name: 'Child page', kind: 'page' },
+      {
+        path: 'pages/2.html',
+        name: 'Things',
+        kind: 'database',
+        views: [
+          { name: 'View a', layout: 'table' },
+          { name: 'View b', layout: 'board' },
+          { name: 'View c', layout: 'gallery' },
+          { name: 'View d', layout: 'list' },
+        ],
+      },
+    ],
+  });
+  expect(others).toEqual([]);
+  // A row has no line of its own and belongs to its database.
+  expect(page('pages/3.html')).toContain('data-current="pages/2.html"');
+  expect(page('pages/3.html')).toContain('src="../assets/sidebar.js"');
+});
+
+it('keeps the order of the sidebar in the app', async () => {
+  const site = buildSite();
+  site.entries.get('page')!.tree = [
+    { type: 'space', children: { db: { id: 'db', index: 'Zz' } } } as never,
+  ];
+  const [root] = readSidebar(unpack(await write(site)));
+  expect(root.children.map(({ name }: { name: string }) => name)).toEqual([
+    'Things',
+    'Child page',
+  ]);
 });
 
 it('links pages and rows inside the export', () => {

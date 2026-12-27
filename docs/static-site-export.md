@@ -9,6 +9,11 @@ downloaded, so its size is not limited by the memory of the browser.
 
 - The page as `index.html`, everything below it under `pages/`, attachments
   under `files/`, and a list of all pages as `contents.html`.
+- A sidebar with the exported page at the top and everything below it, in the
+  order of the app. Databases open to their views. Rows have no line, as in the
+  app, and folders open here, which they do not in the app. What lies above or
+  beside the exported page is not named. Without scripts, `contents.html` lists
+  the same pages.
 - Every database with its views as tabs. Table, list, gallery and board look
   as they do in the app. Calendar, timeline and canvas are shown as a table,
   with a note. Rows can be filtered, sorted and searched in the browser.

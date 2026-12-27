@@ -330,18 +330,24 @@
       section.setAttribute('aria-labelledby', button.id);
       button.setAttribute('aria-controls', section.id);
       section.querySelector('.view-name').hidden = true;
-      button.onclick = () => open(index);
+      button.onclick = () => choose(index);
       button.onkeydown = (event) => {
         const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
         if (!step) return;
         event.preventDefault();
         const next = (index + step + sections.length) % sections.length;
-        open(next);
+        choose(next);
         buttons[next].focus();
       };
       return button;
     });
     tabs.append(...buttons);
+    // The sidebar leads to the views of the database that is the page.
+    const isPage = database.parentElement.localName === 'main';
+    const viewInAddress = () => {
+      const index = Number(/^#view=(\d+)$/.exec(location.hash)?.[1] ?? NaN);
+      return isPage && sections[index] ? index : null;
+    };
 
     const open = (chosen) => {
       if (!ready.has(chosen)) {
@@ -358,7 +364,16 @@
         buttons[index].tabIndex = index === chosen ? 0 : -1;
       });
     };
-    open(Number(database.dataset.database) || 0);
+    const initial = Number(database.dataset.database) || 0;
+    // Kept in the address, so that the way back leads to the same view.
+    const choose = (index) => {
+      if (isPage) location.replace(`#view=${index}`);
+      open(index);
+    };
+    addEventListener('hashchange', () => {
+      if (isPage) open(viewInAddress() ?? initial);
+    });
+    open(viewInAddress() ?? initial);
   });
 
   // A link to a block inside a closed toggle opens the way to it.

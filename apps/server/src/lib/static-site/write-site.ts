@@ -1,6 +1,10 @@
 import type { Readable } from 'node:stream';
 
-import { compareString, type FieldAttributes } from '@colanode/core';
+import {
+  compareString,
+  type FieldAttributes,
+  generateFractionalIndex,
+} from '@colanode/core';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
   escapeHtml,
@@ -28,6 +32,7 @@ import {
 import type { ZipWriter } from '@colanode/server/lib/static-site/zip-writer';
 import {
   staticSiteScript,
+  staticSiteSidebar,
   staticSiteStyle,
 } from '@colanode/server/templates/static-site';
 
@@ -61,7 +66,22 @@ const policy = [
   "form-action 'none'",
 ].join('; ');
 
-const renderShell = (path: string, title: string, body: string): string =>
+/** One line of the sidebar, as the script of the export reads it. */
+type SidebarItem = {
+  path: string;
+  name: string;
+  kind: SiteEntry['kind'];
+  views?: { name: string; layout: string }[];
+  children?: SidebarItem[];
+};
+
+const renderShell = (
+  path: string,
+  title: string,
+  body: string,
+  /** The line of the sidebar this page belongs to. */
+  current: string | null = null
+): string =>
   '<!doctype html>\n' +
   tag(
     'html',
@@ -86,13 +106,77 @@ const renderShell = (path: string, title: string, body: string): string =>
     ),
     tag(
       'body',
-      {},
+      { 'data-base': siteHref('', path), 'data-current': current },
+      tag('script', { src: siteHref('assets/sidebar.js', path) }),
       tag('main', {}, body),
       tag('script', { src: siteHref('assets/site.js', path) })
     )
   );
 
+/**
+ * The pages, folders and databases of the export as the sidebar of the app has
+ * them, with the exported page at the top. Rows have no line there. It is made
+ * of what is exported only, so that it tells nobody of anything else.
+ */
+const buildSidebar = (site: Site) => {
+  const lines = new Set<string>();
+  const build = (id: string): SidebarItem[] => {
+    const entry = site.entries.get(id);
+    if (!entry || lines.has(id)) return [];
+    lines.add(id);
+    const space = entry.tree[0];
+    const placed = space?.type === 'space' ? space.children : undefined;
+    const indexes = new Map<string, string>();
+    let last: string | null = null;
+    // The app orders them like this. See sortSpaceChildren.
+    for (const child of [...entry.children].sort(compareString)) {
+      last = generateFractionalIndex(last, null);
+      indexes.set(child, placed?.[child]?.index ?? last);
+    }
+    const children = [...indexes.keys()]
+      .sort((a, b) => compareString(indexes.get(a), indexes.get(b)))
+      .flatMap(build);
+    const views = (site.databases.get(id)?.selected.views ?? [])
+      .filter((view) => !isInline(site, id, view.id))
+      .map(({ name, layout }) => ({ name, layout }));
+    return [
+      {
+        path: entry.path,
+        name: entry.name,
+        kind: entry.kind,
+        ...(views.length && { views }),
+        ...(children.length && { children }),
+      },
+    ];
+  };
+  const [root] = build(site.rootId);
+  const others = [...site.entries.values()]
+    .filter(({ kind, followed }) => kind === 'database' && !followed)
+    .flatMap(({ id }) => build(id));
+
+  /** The page itself, or the closest one above it that has a line. */
+  const lineOf = (entry: SiteEntry): string | null => {
+    const seen = new Set<string>();
+    let at: SiteEntry | undefined = entry;
+    while (at && !lines.has(at.id) && !seen.has(at.id)) {
+      seen.add(at.id);
+      at = site.entries.get(at.parentId ?? '');
+    }
+    return at && lines.has(at.id) ? at.path : null;
+  };
+  const script = `${staticSiteSidebar}
+showSidebar(${JSON.stringify(root)}, ${JSON.stringify(others)});
+`;
+  return { script, lineOf };
+};
+
+const isInline = (site: Site, databaseId: string, viewId: string) =>
+  site.databases
+    .get(databaseId)
+    ?.views.some(({ id, inline }) => id === viewId && inline) ?? false;
+
 const createRenderer = (site: Site) => {
+  const sidebar = buildSidebar(site);
   const isThere = (id: string) => site.entries.has(id);
   const person = (id: string) => site.people.get(id) ?? 'Unknown';
 
@@ -270,7 +354,8 @@ const createRenderer = (site: Site) => {
                 'Some files could not be included in this export'
               )
             )
-          : '')
+          : ''),
+      sidebar.lineOf(entry)
     );
   };
 
@@ -343,7 +428,12 @@ const createRenderer = (site: Site) => {
         )
     );
 
-  return { renderPage, renderContents, renderProblems };
+  return {
+    renderPage,
+    renderContents,
+    renderProblems,
+    sidebar: sidebar.script,
+  };
 };
 
 /** The files that should be in the export and are not. */
@@ -444,6 +534,7 @@ export const writeSite = async (
     await zip.addText(PROBLEMS, renderer.renderProblems());
   await zip.addText('assets/site.css', staticSiteStyle);
   await zip.addText('assets/site.js', staticSiteScript);
+  await zip.addText('assets/sidebar.js', renderer.sidebar);
   await zip.end();
 };
 
