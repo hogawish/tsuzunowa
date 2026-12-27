@@ -34,6 +34,7 @@ Warnings appear only on the page. Nothing is sent by email or chat.
 ## Load
 
 - **Average** covers the whole period.
+- **Period**: the table, the chart and its CSV cover the same time, which the page names above the table. It ends when the page was loaded and starts exactly 24 hours, 7, 30 or 365 days before. The first and the last column of the chart have only the part of their hour or day that is in it.
 - **95% of readings** leaves out the busiest 5% of the readings. The time is the last reading at or above it. A year has no such value.
 - **Highest** is the highest single reading, with its time.
 - **Latest** is the last reading.

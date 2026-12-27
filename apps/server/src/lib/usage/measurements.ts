@@ -21,6 +21,7 @@ import {
 
 type Db = Kysely<DatabaseSchema>;
 type Tx = Transaction<DatabaseSchema>;
+type Sql = ReturnType<typeof sql>;
 
 const dayMs = 86_400_000;
 
@@ -57,14 +58,49 @@ export async function saveReadings(db: Db, rows: ReadingRow[]) {
  * One row for each number that was read. What a counter counted becomes a
  * rate, and weighs as many seconds as it was counted for.
  */
-const valuesFrom = (from: ReturnType<typeof sql>) => sql`
+const valuesWithin = (from: Sql, to: Sql = sql`'infinity'`) => sql`
   SELECT r.at, m.key AS measure,
     CASE WHEN m.key = ANY(${counters}) THEN m.value::float8 / r.seconds
       ELSE m.value::float8 END AS value,
     CASE WHEN m.key = ANY(${counters}) THEN r.seconds ELSE 1 END AS weight
   FROM usage_readings r CROSS JOIN LATERAL jsonb_each(r.measured) m
-  WHERE r.at >= ${from} AND jsonb_typeof(m.value) = 'number'
+  WHERE r.at >= ${from} AND r.at < ${to} AND jsonb_typeof(m.value) = 'number'
 `;
+
+const bucketsOf = (values: Sql, width: number) => {
+  const seconds = sql.lit(width * 60);
+  return sql`
+    SELECT
+      to_timestamp(floor(extract(epoch FROM at) / ${seconds}) * ${seconds}) AS bucket,
+      measure, sum(value * weight) / sum(weight) AS average,
+      sum(weight) AS weight, max(value) AS peak,
+      (array_agg(at ORDER BY value DESC, at DESC))[1] AS peak_at
+    FROM (${values}) v GROUP BY 1, 2
+  `;
+};
+
+/**
+ * The hours or days of a period, which has `from` in it but not `to`. A kept
+ * one is used only when all of it is in the period and it is complete. The
+ * rest, at both ends, is worked out from the readings that are in the period.
+ */
+const bucketsWithin = (width: number, from: Date, to: Date) => {
+  const ms = width * 60_000;
+  const at = (time: number) =>
+    sql`${new Date(time).toISOString()}::timestamptz`;
+  const first = at(Math.ceil(from.getTime() / ms) * ms);
+  const last = at(Math.floor(to.getTime() / ms) * ms);
+  // Readings may still be missing from the last one that is kept.
+  const kept = sql`(SELECT greatest(${first}, least(${last}, coalesce(max(bucket), ${first})))
+    FROM usage_measurements WHERE minutes = ${width})`;
+  return sql`
+    SELECT bucket, measure, average, weight, peak, peak_at
+    FROM usage_measurements
+    WHERE minutes = ${width} AND bucket >= ${first} AND bucket < ${kept}
+    UNION ALL ${bucketsOf(valuesWithin(at(from.getTime()), first), width)}
+    UNION ALL ${bucketsOf(valuesWithin(kept, at(to.getTime())), width)}
+  `;
+};
 
 /**
  * Works out the hours and days again from their readings, starting a little
@@ -83,12 +119,8 @@ export async function rollUpMeasurements(db: Tx) {
     await sql`/* usage */
       INSERT INTO usage_measurements
         (minutes, bucket, measure, average, weight, peak, peak_at)
-      SELECT ${width}::smallint,
-        to_timestamp(floor(extract(epoch FROM at) / ${seconds}) * ${seconds}) AS "start",
-        measure, sum(value * weight) / sum(weight), sum(weight), max(value),
-        (array_agg(at ORDER BY value DESC, at DESC))[1]
-      FROM (${valuesFrom(from)}) v
-      GROUP BY "start", measure
+      SELECT ${width}::smallint, bucket, measure, average, weight, peak, peak_at
+      FROM (${bucketsOf(valuesWithin(from), width)}) b
       ON CONFLICT (minutes, bucket, measure) DO UPDATE SET
         (average, weight, peak, peak_at) = (EXCLUDED.average,
           EXCLUDED.weight, EXCLUDED.peak, EXCLUDED.peak_at)
@@ -113,8 +145,10 @@ export const readMeasurements = async (
   range: UsageRange,
   now = new Date()
 ): Promise<ServerMeasurements> => {
-  const from = new Date(now.getTime() - days[range] * dayMs).toISOString();
+  const start = new Date(now.getTime() - days[range] * dayMs);
+  const from = start.toISOString();
   const recent = new Date(now.getTime() - 10 * 60_000).toISOString();
+  const end = sql`${now.toISOString()}::timestamptz`;
   type Row = {
     measure: string;
     average: number;
@@ -132,12 +166,11 @@ export const readMeasurements = async (
         SELECT measure, sum(average * weight) / sum(weight) AS "average",
           sum(weight) AS "weight", max(peak) AS "peak",
           (array_agg(peak_at ORDER BY peak DESC, peak_at DESC))[1] AS "peakAt"
-        FROM usage_measurements
-        WHERE minutes = 1440 AND bucket >= ${from}::timestamptz
+        FROM (${bucketsWithin(1440, start, now)}) b
         GROUP BY measure
       `
       : sql<Row>`/* usage */
-        WITH period AS MATERIALIZED (${valuesFrom(sql`${from}::timestamptz`)}),
+        WITH period AS MATERIALIZED (${valuesWithin(sql`${from}::timestamptz`, end)}),
         stats AS (
           SELECT measure, sum(value * weight) / sum(weight) AS average,
             sum(weight) AS weight, max(value) AS peak,
@@ -158,7 +191,7 @@ export const readMeasurements = async (
     `.execute(db),
     sql<{ measure: string; value: number; at: Date }>`/* usage */
       SELECT DISTINCT ON (measure) measure, value, at
-      FROM (${valuesFrom(sql`${recent}::timestamptz`)}) v
+      FROM (${valuesWithin(sql`${recent}::timestamptz`, end)}) v
       ORDER BY measure, at DESC
     `.execute(db),
     stats.execute(db),
@@ -200,10 +233,7 @@ export const readMeasurementPoints = async (
   now = new Date()
 ): Promise<ServerMeasurementPoints> => {
   const minutes = range === '1y' ? 1440 : 60;
-  const width = minutes * 60_000;
-  const last = Math.floor(now.getTime() / width) * width;
-  const from = new Date(last + width - days[range] * dayMs).toISOString();
-  const to = new Date(last + width).toISOString();
+  const from = new Date(now.getTime() - days[range] * dayMs);
   const { rows } = await sql<{
     at: Date;
     average: number;
@@ -211,17 +241,16 @@ export const readMeasurementPoints = async (
     peakAt: Date;
   }>`/* usage */
     SELECT bucket AS "at", average, peak, peak_at AS "peakAt"
-    FROM usage_measurements
-    WHERE minutes = ${minutes} AND bucket >= ${from}::timestamptz
-      AND bucket < ${to}::timestamptz AND measure = ${measure}
+    FROM (${bucketsWithin(minutes, from, now)}) b
+    WHERE measure = ${measure}
     ORDER BY bucket
   `.execute(db);
   const { per } = serverMeasures[measure]!;
   return {
     range,
     minutes,
-    from,
-    to,
+    from: from.toISOString(),
+    to: now.toISOString(),
     points: rows.map((row) => ({
       at: row.at.toISOString(),
       average: row.average / per,

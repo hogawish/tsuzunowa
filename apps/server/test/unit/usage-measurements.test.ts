@@ -1,7 +1,11 @@
 import { sql, type Transaction } from 'kysely';
 import { expect, it } from 'vitest';
 
-import { type ServerMeasurements, serverMeasures } from '@colanode/core';
+import {
+  type ServerMeasurements,
+  serverMeasures,
+  type UsageRange,
+} from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import type { DatabaseSchema } from '@colanode/server/data/schema';
 import {
@@ -17,6 +21,7 @@ import {
 } from '@colanode/server/lib/usage/measurements';
 import { rawCsv } from '@colanode/server/lib/usage/raw-csv';
 import type { ReadingRow } from '@colanode/server/lib/usage/readings';
+import { readUsageSeries } from '@colanode/server/lib/usage/report';
 
 const inScratch = (work: (trx: Transaction<DatabaseSchema>) => Promise<void>) =>
   database.transaction().execute(async (trx) => {
@@ -139,6 +144,202 @@ it('shows only what can be worked out again from the downloaded readings', () =>
     expect(
       csv.filter((line) => line.Measure!.startsWith('Slowest'))[7]!.Value
     ).toBe(String(rows[7]!.measured['query.longest']));
+  }));
+
+/** What the readings of a downloaded period come to, for one measure. */
+const workOut = (csv: Record<string, string>[], id: string) => {
+  const { label, counter, per } = serverMeasures[id]!;
+  const readings = csv
+    .filter(
+      (line) =>
+        line.Measure === label.replaceAll(',', '') &&
+        line['Counted in'] === 'Application container' &&
+        line.Value !== ''
+    )
+    .map((line) => {
+      const value = Number(line.Value);
+      const seconds = counter ? Number(line.Seconds) : 1;
+      return { value, seconds, shown: value / seconds / per, at: line.Time! };
+    });
+  const sum = (of: typeof readings, key: 'value' | 'seconds') =>
+    of.reduce((total, reading) => total + reading[key], 0);
+  const summary = (of: typeof readings) => {
+    const peak = Math.max(...of.map(({ shown }) => shown));
+    return {
+      average: sum(of, 'value') / sum(of, 'seconds') / per,
+      peak,
+      peakAt: of.findLast(({ shown }) => shown === peak)!.at,
+      total: counter ? sum(of, 'value') : null,
+    };
+  };
+  const buckets = (minutes: number) =>
+    Map.groupBy(readings, ({ at }) => {
+      const width = minutes * 60_000;
+      return new Date(Math.floor(Date.parse(at) / width) * width).toISOString();
+    });
+  return { ...summary(readings), buckets, summary, count: readings.length };
+};
+
+it('counts the part of the first day of a year that is in the period', () =>
+  inScratch(async (trx) => {
+    const at = (time: string, value: number): ReadingRow => ({
+      at: new Date(time).toISOString(),
+      startedAt: '2025-01-01T00:00:00.000Z',
+      seconds: 30,
+      measured: { 'app.memory': value },
+    });
+    await saveReadings(trx, [
+      at('2025-12-27T13:00:00Z', 300),
+      at('2025-12-28T12:00:00Z', 100),
+      at('2025-12-29T12:00:00Z', 100),
+      at('2026-12-27T11:00:00Z', 0),
+    ]);
+    await rollUpMeasurements(trx);
+    const report = await readMeasurements(
+      trx,
+      '1y',
+      new Date('2026-12-27T12:00:00Z')
+    );
+    expect(find(report, 'app.memory')).toMatchObject({
+      average: 125,
+      peak: 300,
+      peakAt: '2025-12-27T13:00:00.000Z',
+    });
+  }));
+
+const dayS = 86_400;
+const lengths: Record<UsageRange, number> = {
+  '24h': 1,
+  '7d': 7,
+  '30d': 30,
+  '1y': 365,
+};
+it.each([
+  ['at midnight', '2026-01-02T00:00:00.000Z'],
+  ['during the day', '2026-01-02T10:20:30.000Z'],
+])(
+  'gives the table, the chart and the CSV one period when it ends %s',
+  (_, end) =>
+    inScratch(async (trx) => {
+      const now = (Date.parse(end) - start) / 1000;
+      const edges = Object.values(lengths).map((days) => now - days * dayS);
+      // On both sides of each edge.
+      const seconds = [
+        ...edges.flatMap((edge) => [edge - 40, edge - 0.001, edge, edge + 40]),
+        ...[now - 40, now - 0.001, now, now + 40],
+        ...Array.from({ length: 1260 }, (_, i) => now - 366 * dayS + i * 25117),
+        ...Array.from({ length: 170 }, (_, i) => now - dayS + 100 + i * 501),
+      ].toSorted((a, b) => a - b);
+      // The highest of a period and all shorter ones is just outside of it.
+      const outside = new Map([
+        ...Object.values(lengths).map(
+          (days) => [now - days * dayS - 0.001, days * 1e10] as const
+        ),
+        [now, 1e14],
+      ]);
+      const rows = seconds.map((second, i) => {
+        const noise = Math.abs(Math.sin(i * 7.13));
+        const value = outside.get(second) ?? Math.round(noise * 1e9);
+        const kind = outside.has(second) ? 0 : i % 9;
+        return row(
+          second,
+          {
+            // A zero that was read, one that could not be read, and a restart.
+            'app.memory': kind === 1 ? 0 : kind === 2 ? null : value,
+            'app.sent': kind === 1 ? 0 : kind === 3 ? 'restart' : value,
+          },
+          30 + noise * 5
+        );
+      });
+      const check = async () => {
+        for (const range of Object.keys(lengths) as UsageRange[]) {
+          const until = new Date(end);
+          const report = await readMeasurements(trx, range, until);
+          expect(report.to).toBe(end);
+          const csv = await readCsv(
+            trx,
+            (Date.parse(report.from) - start) / 1000,
+            now
+          );
+          for (const id of ['app.memory', 'app.sent']) {
+            const expected = workOut(csv, id);
+            expect(expected.count).toBeGreaterThan(50);
+            const near = (value: number | null, wanted: number) =>
+              expect(value! / wanted).toBeCloseTo(1, 9);
+            const shown = find(report, id);
+            near(shown.average, expected.average);
+            near(shown.peak, expected.peak);
+            if (id === 'app.memory')
+              expect(shown.peak).toBeLessThan(lengths[range] * 1e10);
+            expect(shown.peakAt).toBe(expected.peakAt);
+            if (expected.total === null) expect(shown.total).toBeNull();
+            else near(shown.total, expected.total);
+
+            const chart = await readMeasurementPoints(trx, range, id, until);
+            expect(chart).toMatchObject({ from: report.from, to: report.to });
+            const buckets = expected.buckets(chart.minutes);
+            expect(chart.points.map(({ at }) => at)).toEqual([
+              ...buckets.keys(),
+            ]);
+            for (const point of chart.points) {
+              const wanted = expected.summary(buckets.get(point.at)!);
+              expect(point.average).toBeCloseTo(wanted.average, 3);
+              expect(point.peak).toBeCloseTo(wanted.peak, 3);
+              expect(point.peakAt).toBe(wanted.peakAt);
+            }
+            expect(Math.max(...chart.points.map(({ peak }) => peak))).toBe(
+              shown.peak
+            );
+          }
+        }
+      };
+      // Before anything is kept by the hour or day, with the last hours
+      // missing from it, and with everything.
+      await saveReadings(trx, rows.slice(0, -100));
+      await check();
+      await rollUpMeasurements(trx);
+      await saveReadings(trx, rows.slice(-100));
+      await check();
+      await rollUpMeasurements(trx);
+      await check();
+    }),
+  60_000
+);
+
+it('adds up the content traffic of the period that it names', () =>
+  inScratch(async (trx) => {
+    const now = new Date('2026-01-02T10:20:00.000Z');
+    const scope = { workspaceId: '', spaceId: '' };
+    for (const range of Object.keys(lengths) as UsageRange[]) {
+      const { from } = await readUsageSeries(trx, { range }, '', now);
+      const minute = (time: string) => Date.parse(time) / 60_000;
+      await saveTraffic(trx, [
+        { minute: minute(from) - 1, ...scope, rx: 1e6, tx: 0 },
+        { minute: minute(from), ...scope, rx: 3, tx: 5 },
+      ]);
+    }
+    await saveTraffic(trx, [
+      { minute: now.getTime() / 60_000 - 1, ...scope, rx: 7, tx: 11 },
+    ]);
+    for (const range of Object.keys(lengths) as UsageRange[]) {
+      const series = await readUsageSeries(trx, { range }, '', now);
+      const csv = await readCsv(
+        trx,
+        (Date.parse(series.from) - start) / 1000,
+        (now.getTime() - start) / 1000
+      );
+      const sum = (name: string) =>
+        csv
+          .filter((line) => line.Measure === name)
+          .reduce((total, line) => total + Number(line.Value), 0);
+      expect(sum('Content received')).toBeGreaterThanOrEqual(10);
+      expect(
+        series.traffic.reduce((total, { rxBytes }) => total + rxBytes, 0)
+      ).toBe(sum('Content received'));
+      expect(
+        series.traffic.reduce((total, { txBytes }) => total + txBytes, 0)
+      ).toBe(sum('Content sent'));
+    }
   }));
 
 it('marks time without a record, restarts and what could not be read', () =>

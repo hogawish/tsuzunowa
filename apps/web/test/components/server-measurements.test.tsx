@@ -62,8 +62,8 @@ const data: Measurements = {
 const points: ServerMeasurementPoints = {
   range: '7d',
   minutes: 60,
-  from: '2026-01-02T00:00:00.000Z',
-  to: '2026-01-02T03:00:00.000Z',
+  from: '2026-01-02T00:20:00.000Z',
+  to: '2026-01-02T02:40:00.000Z',
   points: [
     {
       at: '2026-01-02T01:00:00.000Z',

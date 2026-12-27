@@ -241,10 +241,11 @@ const History = ({
   if (!data) return null;
   const found = new Map(data.points.map((point) => [point.at, point]));
   const buckets: UsageChartBucket[] = [];
+  const width = data.minutes * 60_000;
   for (
-    let at = Date.parse(data.from);
+    let at = Math.floor(Date.parse(data.from) / width) * width;
     at < Date.parse(data.to);
-    at += data.minutes * 60_000
+    at += width
   ) {
     const key = new Date(at).toISOString();
     const point = found.get(key);
@@ -265,8 +266,9 @@ const History = ({
       />
       <p className="text-xs text-muted-foreground">
         Worked out from the readings of each{' '}
-        {data.minutes === 60 ? 'hour' : 'day'}. Gray means there is no record,
-        not zero.
+        {data.minutes === 60 ? 'hour' : 'day'}, for the same period as the
+        table. The first and the last column can be a part of one. Gray means
+        there is no record, not zero.
         {data.minutes !== 60 && ' Days are counted in UTC.'}
       </p>
     </>
@@ -301,7 +303,12 @@ export const ServerMeasurements = ({
   const rows = (data?.measures ?? []).filter((row) => serverMeasures[row.id]);
   const recorded = rows.filter((row) => row.average !== null);
   // A table of nothing would not tell why there is nothing.
-  if (data && !enabled && rows.every((row) => row.since === null))
+  if (
+    data &&
+    !enabled &&
+    !recorded.length &&
+    rows.every((row) => row.since === null)
+  )
     return (
       <section className="space-y-2" aria-label="Server measurements">
         <h4 className="text-lg font-semibold">Load</h4>
@@ -332,6 +339,12 @@ export const ServerMeasurements = ({
       </div>
       <RangePicker range={range} onChange={setRange} />
       {query.isError && <p role="alert">Could not load measurements.</p>}
+      {data && (
+        <p className="text-sm text-muted-foreground">
+          {new Date(data.from).toLocaleString()} to{' '}
+          {new Date(data.to).toLocaleString()}
+        </p>
+      )}
       {data && (
         <div
           className={cn(

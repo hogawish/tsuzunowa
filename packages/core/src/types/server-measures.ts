@@ -160,6 +160,10 @@ export const serverMeasurementPointsSchema = z.object({
   minutes: z.number().int().positive(),
   from: z.iso.datetime(),
   to: z.iso.datetime(),
+  /**
+   * Whole hours or days of UTC. Of the first and the last one, only what is
+   * between `from` and `to` is counted, as in the measurements.
+   */
   points: z.array(
     z.object({
       at: z.iso.datetime(),
