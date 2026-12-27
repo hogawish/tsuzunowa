@@ -23,12 +23,39 @@ const databases: string[] = [];
 export let s3: Awaited<ReturnType<typeof startFakeS3>>;
 
 // The locks have connections of their own, which nothing else can close.
-const pools = new Set<pg.Pool>();
+// With each pool, the connections that are not closed yet.
+const pools = new Map<pg.Pool, Set<pg.PoolClient>>();
 const connect = pg.Pool.prototype.connect;
 pg.Pool.prototype.connect = function (this: pg.Pool, ...input: never[]) {
-  pools.add(this);
+  if (!pools.has(this)) {
+    const open = new Set<pg.PoolClient>();
+    pools.set(this, open);
+    this.on('connect', (client) => open.add(client));
+    this.on('remove', (client) => open.delete(client));
+  }
   return connect.apply(this, input);
 } as typeof connect;
+
+/** The real one, also while a test has the timers in its hands. */
+const wait = setTimeout;
+const until = async (what: string, done: () => boolean) => {
+  const from = performance.now();
+  while (!done()) {
+    if (performance.now() - from > 50_000) throw new Error(`Not yet: ${what}`);
+    await new Promise((resolve) => wait(resolve, 1));
+  }
+};
+
+/**
+ * `end` returns while the connections are still closing. One that is cut off
+ * then, because its database is dropped, throws where nothing can catch it.
+ */
+const closePool = async (pool: pg.Pool) => {
+  const open = pools.get(pool)!;
+  if (!pool.ending) await pool.end();
+  await until('all connections are closed', () => !open.size);
+  pools.delete(pool);
+};
 
 const administer = async (statement: string) => {
   const client = new pg.Client({ connectionString: place.url });
@@ -107,16 +134,60 @@ export const startServer = async (
   const { database: db } = server;
   // Whatever would change something outside, the marks of a server included.
   const writes: string[] = [];
-  for (const [id, external] of server.externalStorages)
+  let underWay = 0;
+  const track = async <T>(work: Promise<T>) => {
+    underWay++;
+    try {
+      return await work;
+    } finally {
+      underWay--;
+    }
+  };
+  for (const [id, external] of server.externalStorages) {
     for (const method of ['put', 'create', 'remove'] as const) {
       const real = external[method].bind(external) as (
         ...input: unknown[]
-      ) => never;
+      ) => Promise<never>;
       vi.spyOn(external, method).mockImplementation((...input: unknown[]) => {
         writes.push(`${id} ${method} ${input[0]}`);
-        return real(...input);
+        return track(real(...input));
       });
     }
+    for (const method of ['size', 'readText'] as const) {
+      const real = external[method].bind(external) as (
+        key: string
+      ) => Promise<never>;
+      external[method] = (key: string) => track(real(key));
+    }
+    const list = external.list.bind(external);
+    external.list = async function* (prefix) {
+      underWay++;
+      try {
+        yield* list(prefix);
+      } finally {
+        underWay--;
+      }
+    };
+  }
+
+  /** Whether it is waiting for the database, a disk or a storage. */
+  const isBusy = () =>
+    underWay > 0 ||
+    process.getActiveResourcesInfo().some((name) => name.startsWith('FSReq')) ||
+    [...pools.keys()].some(
+      (pool) =>
+        pool.options.connectionString === url.toString() &&
+        (pool.waitingCount > 0 || pool.idleCount < pool.totalCount)
+    );
+  /** Resolves once it has done all it can do before a timer goes off. */
+  const settled = async () => {
+    for (let still = 0; still < 3; still++) {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (!isBusy()) continue;
+      await until('the server has done its work', () => !isBusy());
+      still = -1;
+    }
+  };
 
   const upload = (fileId: string) =>
     db
@@ -128,9 +199,10 @@ export const startServer = async (
     ...server,
     writes,
     upload,
+    settled,
     /** Checks the storage without the minutes of watching. */
-    check: async (storageId: string, watchMs = 0) => {
-      server.checkTimes.watchMs = watchMs;
+    check: async (storageId: string) => {
+      server.checkTimes.watchMs = 0;
       expect(await server.startStorageCheck(storageId)).toBe(true);
       await server.checksDone();
     },
@@ -182,14 +254,12 @@ export const startServer = async (
     },
     /** What an ordinary start does, for some minutes after its wait. */
     runForMinutes: async (minutes: number) => {
-      const wait = setTimeout;
       vi.useFakeTimers({ toFake: ['setTimeout', 'setInterval'] });
       const stop = server.startStorageTransfers();
       try {
         for (let half = 0; half < (3 + minutes) * 2; half++) {
           vi.advanceTimersByTime(30_000);
-          // Real time, in which the rounds can get on with their work.
-          await new Promise((resolve) => wait(resolve, half < 5 ? 0 : 150));
+          await settled();
         }
       } finally {
         vi.useRealTimers();
@@ -197,11 +267,11 @@ export const startServer = async (
       }
     },
     shutDown: async () => {
-      for (const pool of pools) {
-        if (pool.options.connectionString !== url.toString()) continue;
-        pools.delete(pool);
-        await pool.end();
-      }
+      await Promise.all(
+        [...pools.keys()]
+          .filter((pool) => pool.options.connectionString === url.toString())
+          .map(closePool)
+      );
     },
   };
 };
@@ -282,12 +352,15 @@ export const useServers = () => {
     s3 = await startFakeS3();
   });
   afterEach(async () => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     await fs.rm(outside, { recursive: true, force: true });
     s3.objects.clear();
   });
   afterAll(async () => {
     vi.unstubAllEnvs();
+    // Those of a test that failed on its way.
+    await Promise.all([...pools.keys()].map(closePool));
     await s3.close();
     // Each one waits for the disk. Together they wait for much the same.
     await Promise.all(
