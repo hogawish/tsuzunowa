@@ -614,20 +614,14 @@ it('tells apart in the usage what is on the server and what is not', async () =>
   const overview = usageOverviewSchema.parse(
     (await app.inject({ url: usage, headers })).json()
   );
-  expect(overview.attachments).toEqual({
-    serverFiles: 1,
-    serverBytes: 100,
-    movedFiles: 2,
-    movedBytes: 37,
-    keptCopyBytes: 30,
+  expect(overview.storage).toMatchObject({
+    attachments: { files: 1, bytes: 100 },
+    external: { files: 2, bytes: 37 },
+    copyBytes: 30,
   });
   expect(overview.current).toMatchObject({
     fileBytes: 137,
     movedFileBytes: 37,
-  });
-  expect(overview.growth.week).toMatchObject({
-    attachmentBytesPerDay: 10,
-    serverAttachmentBytesPerDay: 1,
   });
   const series = usageSeriesSchema.parse(
     (

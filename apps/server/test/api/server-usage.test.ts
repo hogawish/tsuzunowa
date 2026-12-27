@@ -20,11 +20,21 @@ await vi.hoisted(async () => {
   process.env.POSTGRES_URL = url.toString();
 });
 
-import { usageOverviewSchema, usageSeriesSchema } from '@colanode/core';
+import {
+  serverMeasurementPointsSchema,
+  serverMeasurementsSchema,
+  serverMeasures,
+  usageOverviewSchema,
+  usageSeriesSchema,
+} from '@colanode/core';
 import { database, migrate } from '@colanode/server/data/database';
 import { config } from '@colanode/server/lib/config';
 import { updateNode } from '@colanode/server/lib/nodes';
 import { saveCapacity, saveTraffic } from '@colanode/server/lib/usage/history';
+import {
+  rollUpMeasurements,
+  saveReadings,
+} from '@colanode/server/lib/usage/measurements';
 
 import { buildTestApp } from '../helpers/app';
 import {
@@ -48,7 +58,9 @@ afterEach(async () => {
   vi.unstubAllEnvs();
   config.administration.operatorAccountIds = originalOperators;
   Object.assign(config.usage, originalUsage);
-  await sql`TRUNCATE usage_capacity, usage_traffic`.execute(database);
+  await sql`TRUNCATE usage_capacity, usage_traffic, usage_readings, usage_measurements`.execute(
+    database
+  );
 });
 afterAll(() => app.close());
 
@@ -84,7 +96,14 @@ it('is only for server operators, on every path', async () => {
     account: owner.account,
     role: 'owner',
   });
-  const paths = [base, base + 'series?range=7d'];
+  const paths = [
+    base,
+    base + 'series?range=7d',
+    base + 'measurements?range=7d',
+    base + 'measurements/points?range=7d&measure=people',
+    base +
+      'readings.csv?from=2026-01-01T00:00:00.000Z&to=2026-01-02T00:00:00.000Z',
+  ];
   const status = async (url: string, headers?: Record<string, string>) =>
     (await app.inject({ url, headers })).statusCode;
 
@@ -142,8 +161,6 @@ it('tells off, waiting and recorded apart', async () => {
     enabled: false,
     recordingSince: null,
     current: null,
-    recentTraffic: null,
-    growth: { week: null, month: null },
   });
   vi.stubEnv('TSUZUNOWA_USAGE_ENABLED', 'true');
   expect(await read()).toMatchObject({ enabled: true, recordingSince: null });
@@ -154,13 +171,8 @@ it('tells off, waiting and recorded apart', async () => {
   const recorded = await read();
   expect(recorded.recordingSince).not.toBeNull();
   expect(recorded.current).toMatchObject({ fileBytes: 0, historyBytes: 30 });
-  expect(recorded.database.bytes).toBeGreaterThan(recorded.database.indexBytes);
-  expect(recorded.plans.map((plan) => plan.id)).toEqual([
-    'aws',
-    'google',
-    'azure',
-    'aws-r2',
-  ]);
+  const { database: files } = recorded.storage;
+  expect(files.bytes).toBeGreaterThan(files.indexBytes);
 });
 
 it('names a Space only to an operator who may open it', async () => {
@@ -260,30 +272,25 @@ it('names a Space only to an operator who may open it', async () => {
   });
 });
 
-it('warns about a configured limit and dates it from recorded growth', async () => {
+it('measures what is stored now, without any record', async () => {
   const { headers } = await signInOperator();
-  config.usage.attachmentLimitGb = 1000 / 1024 ** 3;
-  const now = Date.now();
-  await database.transaction().execute(async (trx) => {
-    for (const [daysAgo, used] of [
-      [4, 440],
-      [2, 640],
-      [0, 840],
-    ] as const)
-      await saveCapacity(
-        trx,
-        [sample('', '', used)],
-        new Date(now - daysAgo * 86_400_000)
-      );
-  });
+  config.usage.databaseLimitGb = 1 / 1024 ** 3;
   const overview = usageOverviewSchema.parse(
     (await app.inject({ url: base, headers })).json()
   );
-  const limit = overview.limits.find(({ id }) => id === 'attachments');
-  expect(limit).toMatchObject({ level: 'warning', usedBytes: 840 });
-  // 160 bytes left at 100 bytes a day.
-  const days = (Date.parse(limit!.reach!.earliest!) - now) / 86_400_000;
-  expect(days).toBeCloseTo(1.6, 1);
+  expect(overview).toMatchObject({ recordingSince: null, current: null });
+  expect(overview.storage.attachments).toEqual({ files: 0, bytes: 0 });
+  expect(overview.storage.database.bytes).toBeGreaterThan(0);
+  // Only a limit that the operator chose has a share in use.
+  expect(overview.limits).toEqual([
+    expect.objectContaining({ id: 'database', level: 'critical' }),
+  ]);
+  for (const disk of overview.disks)
+    expect(Object.keys(disk).toSorted()).toEqual([
+      'freeBytes',
+      'holds',
+      'level',
+    ]);
 });
 
 it('reads one level at a time and keeps gaps', async () => {
@@ -361,4 +368,64 @@ it('reads one level at a time and keeps gaps', async () => {
     expect(
       (await app.inject({ url: base + 'series?' + query, headers })).statusCode
     ).toBe(400);
+});
+
+it('lists every measure, one history, and the readings themselves', async () => {
+  const { headers } = await signInOperator();
+  const at = new Date(Date.now() - 60_000);
+  await database.transaction().execute(async (trx) => {
+    await saveReadings(trx, [
+      {
+        at: at.toISOString(),
+        startedAt: at.toISOString(),
+        seconds: 30,
+        measured: { people: 3, 'app.cpu': 45_000_000 },
+      },
+    ]);
+    await rollUpMeasurements(trx);
+  });
+  const get = (path: string) => app.inject({ url: base + path, headers });
+  const { measures } = serverMeasurementsSchema.parse(
+    (await get('measurements?range=30d')).json()
+  );
+  expect(measures.map(({ id }) => id)).toEqual(Object.keys(serverMeasures));
+  // Nothing about the rest of the server.
+  expect(measures.some(({ id }) => id.startsWith('server.'))).toBe(false);
+  expect(measures.find(({ id }) => id === 'app.cpu')).toMatchObject({
+    average: 1.5,
+    peak: 1.5,
+    total: 45_000_000,
+  });
+  const { points } = serverMeasurementPointsSchema.parse(
+    (await get('measurements/points?range=7d&measure=people')).json()
+  );
+  expect(points).toEqual([expect.objectContaining({ average: 3, peak: 3 })]);
+
+  const file = await get(
+    'readings.csv?' +
+      new URLSearchParams({
+        from: new Date(at.getTime() - 3_600_000).toISOString(),
+        to: new Date().toISOString(),
+      })
+  );
+  expect(file.headers['content-type']).toBe('text/csv; charset=utf-8');
+  expect(file.headers['content-disposition']).toMatch(
+    /^attachment; filename="server-readings-.+\.csv"$/
+  );
+  expect(file.body).toContain(
+    at.toISOString() +
+      ',' +
+      at.toISOString().slice(0, -1).replace('T', ' ') +
+      ',Application container,CPU,45000000,µs,Counted in these seconds,30,'
+  );
+  for (const path of [
+    'measurements',
+    'measurements?range=2d',
+    'measurements/points?range=7d',
+    'measurements/points?range=7d&measure=other',
+    'readings.csv',
+    'readings.csv?from=2026-01-02T00:00:00.000Z&to=2026-01-01T00:00:00.000Z',
+    'readings.csv?from=2020-01-01T00:00:00.000Z&to=2026-01-01T00:00:00.000Z',
+  ])
+    expect((await get(path)).statusCode, path).toBe(400);
 });

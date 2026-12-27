@@ -1,9 +1,6 @@
-import { statfs } from 'node:fs/promises';
-
 import { sql, type Kysely } from 'kysely';
 
 import {
-  AccountStatus,
   type UsageCapacity,
   type UsageLimit,
   type UsageOverview,
@@ -17,14 +14,14 @@ import {
   mapWithLimit,
 } from '@colanode/server/lib/access-monitor/access';
 import { config } from '@colanode/server/lib/config';
-import { PRIMARY_STORAGE_ID } from '@colanode/server/lib/config/storage';
 
 import { usageEnabled } from './collector';
-import { checkLimit, type DailySample, measureGrowth } from './forecast';
+import { checkLimit } from './limits';
+import { readDatabaseRights } from './sources';
+import { readDisks, readStorageUse } from './storage-use';
 
 type Db = Kysely<DatabaseSchema>;
 
-const dayMs = 86_400_000;
 const gb = 1024 ** 3;
 
 const ranges: Record<UsageRange, { minutes: number; buckets: number }> = {
@@ -43,167 +40,49 @@ const capacityColumns = sql`
   moved_file_bytes::float8 AS "movedFileBytes"
 `;
 
-/** Space on the disk that holds attachments. Null for object storage. */
-export const readDisk = async (): Promise<UsageOverview['storage']['disk']> => {
-  const provider = config.storage.provider;
-  if (provider.type !== 'file') return null;
-  try {
-    const stats = await statfs(provider.directory);
-    if (stats.blocks <= 0) return null;
-    return {
-      totalBytes: stats.blocks * stats.bsize,
-      freeBytes: stats.bavail * stats.bsize,
-    };
-  } catch {
-    // The directory is created by the first upload.
-    return null;
-  }
-};
-
-/** Where the attachments are now. Undefined while all are on the server. */
-const readAttachments = async (
-  db: Db
-): Promise<UsageOverview['attachments']> => {
-  const { rows } = await sql<NonNullable<UsageOverview['attachments']>>`
-    SELECT count(*) FILTER (WHERE here)::float8 AS "serverFiles",
-      coalesce(sum(size) FILTER (WHERE here), 0)::float8 AS "serverBytes",
-      count(*) FILTER (WHERE NOT here)::float8 AS "movedFiles",
-      coalesce(sum(size) FILTER (WHERE NOT here), 0)::float8 AS "movedBytes",
-      coalesce(sum(size) FILTER (WHERE NOT here AND EXISTS (
-        SELECT 1 FROM storage_deletions d
-        WHERE d.file_id = u.file_id AND d.deleted_at IS NULL
-          AND d.storage_id = ${PRIMARY_STORAGE_ID}
-      )), 0)::float8 AS "keptCopyBytes"
-    FROM (SELECT file_id, size, storage_id = ${PRIMARY_STORAGE_ID} AS here
-      FROM uploads WHERE uploaded_at IS NOT NULL) u
-  `.execute(db);
-  const found = rows[0]!;
-  return found.movedFiles || config.storage.external.length ? found : undefined;
-};
-
-export const readUsageOverview = async (
-  db: Db,
-  now = new Date()
-): Promise<UsageOverview> => {
-  const monthAgo = new Date(now.getTime() - 30 * dayMs).toISOString();
-  const [size, accounts, current, since, daily, traffic, disk, attachments] =
-    await Promise.all([
-      sql<{ bytes: number; indexBytes: number }>`
-        SELECT pg_database_size(current_database())::float8 AS "bytes",
-          coalesce((SELECT sum(pg_indexes_size(oid)) FROM pg_class
-            WHERE relkind = 'r' AND relnamespace = 'public'::regnamespace
-          ), 0)::float8 AS "indexBytes"
-      `.execute(db),
-      db
-        .selectFrom('accounts')
-        .select(({ fn }) => fn.countAll<string>().as('count'))
-        .where('status', '=', AccountStatus.Active)
-        .executeTakeFirstOrThrow(),
-      sql<UsageCapacity & { sampledAt: Date }>`
+export const readUsageOverview = async (db: Db): Promise<UsageOverview> => {
+  const [storage, room, current, since] = await Promise.all([
+    readDatabaseRights(db).then((rights) => readStorageUse(db, rights)),
+    readDisks(db),
+    sql<UsageCapacity & { sampledAt: Date }>`
         SELECT sampled_at AS "sampledAt", ${capacityColumns}
         FROM usage_capacity
         WHERE minutes = 60 AND workspace_id = '' AND space_id = ''
         ORDER BY bucket DESC LIMIT 1
       `.execute(db),
-      sql<{ since: Date | null }>`
+    sql<{ since: Date | null }>`
         SELECT least(
-          (SELECT min(bucket) FROM usage_capacity WHERE minutes = 1440),
-          (SELECT min(bucket) FROM usage_traffic WHERE minutes = 1440)
+          (SELECT sampled_at FROM usage_capacity WHERE minutes = 60
+            ORDER BY bucket LIMIT 1),
+          (SELECT min(bucket) FROM usage_traffic WHERE minutes = 1),
+          (SELECT min(at) FROM usage_readings)
         ) AS "since"
       `.execute(db),
-      sql<DailySample>`
-        SELECT sampled_at AS "at", file_bytes::float8 AS "attachmentBytes",
-          moved_file_bytes::float8 AS "movedBytes",
-          (node_bytes + document_bytes + history_bytes)::float8 AS "contentBytes"
-        FROM usage_capacity
-        WHERE minutes = 1440 AND workspace_id = '' AND space_id = ''
-          AND sampled_at >= ${monthAgo}::timestamptz
-        ORDER BY bucket
-      `.execute(db),
-      sql<{ first: Date | null; rxBytes: number; txBytes: number }>`
-        SELECT min(bucket) AS "first",
-          coalesce(sum(rx_bytes), 0)::float8 AS "rxBytes",
-          coalesce(sum(tx_bytes), 0)::float8 AS "txBytes"
-        FROM usage_traffic
-        WHERE minutes = 60 AND workspace_id = '' AND space_id = ''
-          AND bucket >= ${monthAgo}::timestamptz
-      `.execute(db),
-      readDisk(),
-      readAttachments(db),
-    ]);
-
-  const database = size.rows[0]!;
+  ]);
   const latest = current.rows[0];
-  const week = measureGrowth(daily.rows, 7, database.bytes);
-  const month = measureGrowth(daily.rows, 30, database.bytes);
-  const measured = [week, month].filter((growth) => growth !== null);
-  const { warnPercent, criticalPercent, attachmentLimitGb, databaseLimitGb } =
-    config.usage;
-  const attachmentRates = measured.map((g) => g.attachmentBytesPerDay);
-  const databaseRates = measured.map((g) => g.databaseBytesPerDay);
+  const { attachmentLimitGb, databaseLimitGb } = config.usage;
   const limits: UsageLimit[] = [];
-  const add = (
-    input: Pick<UsageLimit, 'id' | 'usedBytes' | 'limitBytes'>,
-    rates: number[]
-  ) =>
+  if (attachmentLimitGb)
     limits.push(
-      checkLimit(input, rates, { warnPercent, criticalPercent }, now)
-    );
-  if (disk)
-    add(
-      {
-        id: 'disk',
-        usedBytes: disk.totalBytes - disk.freeBytes,
-        limitBytes: disk.totalBytes,
-      },
-      measured.map((g) => g.serverAttachmentBytesPerDay + g.databaseBytesPerDay)
-    );
-  if (attachmentLimitGb && latest)
-    add(
-      {
-        id: 'attachments',
-        usedBytes: latest.fileBytes,
-        limitBytes: attachmentLimitGb * gb,
-      },
-      attachmentRates
+      checkLimit(
+        'attachments',
+        storage.attachments.bytes + (storage.external?.bytes ?? 0),
+        attachmentLimitGb * gb
+      )
     );
   if (databaseLimitGb)
-    add(
-      {
-        id: 'database',
-        usedBytes: database.bytes,
-        limitBytes: databaseLimitGb * gb,
-      },
-      databaseRates
+    limits.push(
+      checkLimit('database', storage.database.bytes, databaseLimitGb * gb)
     );
-
-  const total = traffic.rows[0]!;
   return {
     enabled: usageEnabled(),
     recordingSince: since.rows[0]?.since?.toISOString() ?? null,
     current: latest
       ? { ...latest, sampledAt: latest.sampledAt.toISOString() }
       : null,
-    attachments,
-    database,
-    storage: { type: config.storage.provider.type, disk },
-    activeAccounts: Number(accounts.count),
-    recentTraffic: total.first
-      ? {
-          // The first hour is whole even while it is still being filled.
-          days: Math.min(
-            30,
-            Math.max(1 / 24, (now.getTime() - total.first.getTime()) / dayMs)
-          ),
-          rxBytes: total.rxBytes,
-          txBytes: total.txBytes,
-        }
-      : null,
-    growth: { week, month },
-    warnPercent,
-    criticalPercent,
+    storage,
+    ...room,
     limits,
-    plans: config.usage.cloudPlans,
   };
 };
 

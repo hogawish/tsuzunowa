@@ -45,11 +45,19 @@ class SocketService {
 
       for (const connection of this.connections.values()) {
         // handleEvent is async; without this catch a rejection left no trace.
-        connection.handleEvent(event).catch((error) =>
-          connection.logEventFailure(error)
-        );
+        connection
+          .handleEvent(event)
+          .catch((error) => connection.logEventFailure(error));
       }
     });
+  }
+
+  /** How many are connected. Who they are does not leave this class. */
+  public count() {
+    const people = new Set<string>();
+    for (const connection of this.connections.values())
+      people.add(connection.getAccountId());
+    return { people: people.size, connections: this.connections.size };
   }
 
   public async initSocket(account: AccountContext, client: ClientContext) {

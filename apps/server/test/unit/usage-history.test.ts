@@ -25,9 +25,9 @@ it('bounds details without dropping server traffic and resets a detached batch',
   expect(c.drain()).toEqual({ rows: [], overflow: false });
 });
 
-it('adds process deltas, keeps latest capacity and expires each UTC series independently', async () => {
+it('adds process deltas, keeps latest capacity and expires every resolution at the same time', async () => {
   await database.transaction().execute(async (trx) => {
-    for (const name of ['usage_traffic', 'usage_capacity']) {
+    for (const name of ['usage_traffic', 'usage_capacity', 'usage_readings']) {
       await sql`CREATE TEMP TABLE ${sql.id(name)} (LIKE ${sql.id('public', name)} INCLUDING ALL) ON COMMIT DROP`.execute(
         trx
       );
@@ -90,14 +90,11 @@ it('adds process deltas, keeps latest capacity and expires each UTC series indep
     ]);
     const expire = (days: number) =>
       expireUsage(trx, new Date(t + days * 86400000));
-    await expire(2);
-    expect(await report()).toEqual([row(5, 2), row(60), row(1440)]);
-    await expire(8);
-    expect(await report()).toEqual([row(60), row(1440)]);
-    await expire(91);
-    expect(await report()).toEqual([row(1440)]);
-    expect(await capacity()).toEqual([gauge(1440, '12')]);
-    await expire(731);
+    // The finest rows stay for as long as what is worked out from them.
+    await expire(399);
+    expect(await report()).toHaveLength(4);
+    expect(await capacity()).toHaveLength(3);
+    await expire(402);
     expect(await report()).toEqual([]);
     expect(await capacity()).toEqual([]);
   });

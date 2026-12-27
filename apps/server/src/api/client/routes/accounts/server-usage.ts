@@ -1,10 +1,22 @@
+import { Readable } from 'node:stream';
+
 import type { FastifyReply } from 'fastify';
 import type { FastifyPluginCallbackZod } from 'fastify-type-provider-zod';
 import { z } from 'zod/v4';
 
-import { ApiErrorCode, usageRangeSchema } from '@colanode/core';
+import {
+  ApiErrorCode,
+  serverMeasures,
+  usageKeptDays,
+  usageRangeSchema,
+} from '@colanode/core';
 import { database } from '@colanode/server/data/database';
 import { canDelegateManagement } from '@colanode/server/lib/agent-management';
+import {
+  readMeasurementPoints,
+  readMeasurements,
+} from '@colanode/server/lib/usage/measurements';
+import { rawCsv } from '@colanode/server/lib/usage/raw-csv';
 import {
   readUsageOverview,
   readUsageSeries,
@@ -33,6 +45,64 @@ export const serverUsageRoutes: FastifyPluginCallbackZod = (
     (await isOperator(request.account.id))
       ? readUsageOverview(database)
       : deny(reply)
+  );
+  instance.get(
+    '/measurements',
+    { schema: { querystring: z.strictObject({ range: usageRangeSchema }) } },
+    async (request, reply) =>
+      (await isOperator(request.account.id))
+        ? readMeasurements(database, request.query.range)
+        : deny(reply)
+  );
+  instance.get(
+    '/measurements/points',
+    {
+      schema: {
+        querystring: z.strictObject({
+          range: usageRangeSchema,
+          measure: z.enum(Object.keys(serverMeasures)),
+        }),
+      },
+    },
+    async (request, reply) =>
+      (await isOperator(request.account.id))
+        ? readMeasurementPoints(
+            database,
+            request.query.range,
+            request.query.measure
+          )
+        : deny(reply)
+  );
+  instance.get(
+    '/readings.csv',
+    {
+      schema: {
+        querystring: z
+          .strictObject({ from: z.iso.datetime(), to: z.iso.datetime() })
+          .transform(({ from, to }) => ({
+            from: new Date(from),
+            to: new Date(to),
+          }))
+          .refine(
+            ({ from, to }) =>
+              from < to &&
+              to.getTime() - from.getTime() <= (usageKeptDays + 1) * 86_400_000,
+            { error: 'The period is empty or too long.' }
+          ),
+      },
+    },
+    async (request, reply) => {
+      if (!(await isOperator(request.account.id))) return deny(reply);
+      const { from, to } = request.query;
+      const name = [from, to].map((at) => at.toISOString().slice(0, 10));
+      reply.header(
+        'Content-Disposition',
+        `attachment; filename="server-readings-${name.join('-to-')}.csv"`
+      );
+      return reply
+        .type('text/csv; charset=utf-8')
+        .send(Readable.from(rawCsv(database, from, to), { objectMode: false }));
+    }
   );
   instance.get(
     '/series',
