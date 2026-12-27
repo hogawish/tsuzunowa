@@ -3,7 +3,6 @@ import { Collection } from '@tanstack/react-db';
 import { eventBus } from '@colanode/client/lib';
 import {
   Download,
-  LocalNode,
   NodeReaction,
   Upload,
   User,
@@ -12,7 +11,10 @@ import { createAccountsCollection } from '@colanode/ui/collections/accounts';
 import { createDownloadsCollection } from '@colanode/ui/collections/downloads';
 import { createMetadataCollection } from '@colanode/ui/collections/metadata';
 import { createNodeReactionsCollection } from '@colanode/ui/collections/node-reactions';
-import { createNodesCollection } from '@colanode/ui/collections/nodes';
+import {
+  createNodesCollection,
+  type NodesCollection,
+} from '@colanode/ui/collections/nodes';
 import { createServersCollection } from '@colanode/ui/collections/servers';
 import { createTabsCollection } from '@colanode/ui/collections/tabs';
 import { createTempFilesCollection } from '@colanode/ui/collections/temp-files';
@@ -26,7 +28,7 @@ export class WorkspaceCollections {
   public readonly users: Collection<User, string>;
   public readonly downloads: Collection<Download, string>;
   public readonly uploads: Collection<Upload, string>;
-  public readonly nodes: Collection<LocalNode, string>;
+  public readonly nodes: NodesCollection;
   public readonly nodeReactions: Collection<NodeReaction, string>;
 
   constructor(userId: string) {
