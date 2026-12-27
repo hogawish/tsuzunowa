@@ -27,6 +27,9 @@ An Agent key can ask for the second way too: see
 - Every database with its views as tabs. Table, list, gallery and board look
   as they do in the app. Calendar, timeline and canvas are shown as a table,
   with a note. Rows can be filtered, sorted and searched in the browser.
+- The display names of people who appear on its pages, such as in an assignee
+  column or a mention. No email addresses, pictures or ids of people, and nobody
+  who does not appear.
 - Nothing that the person who exports may not read.
 
 ## Which rows and columns are in it
@@ -62,6 +65,11 @@ the download as failed.
 Attachments above the chosen size are left out on purpose. Their place says so,
 and they are not in that list.
 
+Whether an attachment may be in an export at all is decided in one place,
+`canTakeFile` in `apps/server/src/lib/static-site/access.ts`, for people and for
+keys, when the archive is written and each time that a kept one is fetched. One
+that may not is listed like one that cannot be read.
+
 ## Security
 
 - Text is always written as text. The pages carry a content security policy that
@@ -80,8 +88,9 @@ and they are not in that list.
 - They belong to the person or the key that asked for them. Nobody else can
   fetch them, and a person does not see those of their keys.
 - **Access is checked for every page, database and row in the archive each time
-  it is fetched.** If one of them was moved out of reach, deleted, or closed to
-  the reader, the archive is not handed out any more.
+  it is fetched.** If one of them was moved out of reach or closed to the reader,
+  the archive is not handed out any more. If something was only deleted since
+  then, what was above it decides.
 - An export is refused before it starts when the disk is running low, and before
   the archive is written when the pages and attachments found would not fit. A
   tenth of the disk, or twice the largest attachment, stays free.

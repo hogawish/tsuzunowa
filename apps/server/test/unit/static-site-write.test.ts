@@ -282,6 +282,7 @@ const buildSite = (everything = false): Site => {
     ]),
     rootRecord: null,
     peopleHidden: false,
+    namedPeople: new Set(),
     unreadableDatabases: 0,
   };
 };

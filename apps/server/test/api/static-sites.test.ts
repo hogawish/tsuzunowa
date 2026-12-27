@@ -14,6 +14,7 @@ import {
 import { database } from '@colanode/server/data/database';
 import { createDocument } from '@colanode/server/lib/documents';
 import { createNode } from '@colanode/server/lib/nodes';
+import * as access from '@colanode/server/lib/static-site/access';
 import { sweepKeptSites } from '@colanode/server/lib/static-site/kept';
 import { storage } from '@colanode/server/lib/storage';
 
@@ -80,6 +81,11 @@ const setup = async () => {
     workspaceId: workspace.id,
     account,
     role: 'owner',
+  });
+  await createUser({
+    workspaceId: workspace.id,
+    account: await createAccount({ name: 'Absent Person' }),
+    role: 'collaborator',
   });
   const client = buildAuthHeader(
     (await createDevice({ accountId: account.id })).token
@@ -290,6 +296,7 @@ const setup = async () => {
     page,
     child,
     row,
+    kept,
     lost,
     otherSpace,
     issue,
@@ -328,14 +335,23 @@ it('gives a key a small export in one request, with what it may read', async () 
   expect(response.statusCode, response.body.slice(0, 300)).toBe(200);
   expect(response.headers['content-type']).toBe('application/zip');
   const text = textOf(response.rawPayload);
-  for (const name of ['Handbook', 'Child page', 'Shown row', 'attachment cont'])
+  for (const name of [
+    'Handbook',
+    'Child page',
+    'Shown row',
+    'attachment cont',
+    'Named Person',
+  ])
     expect(text).toContain(name);
   for (const name of [
     'Concealed row',
     'Elsewhere',
     'Row elsewhere',
-    'Named Person',
     'lost content',
+    // Of people, only the names of those on a page.
+    'Absent Person',
+    '@example',
+    shared.owner.userId,
   ])
     expect(text).not.toContain(name);
   expect(JSON.parse(String(response.headers['x-export-missing']))).toEqual({
@@ -344,7 +360,7 @@ it('gives a key a small export in one request, with what it may read', async () 
     attachmentsOverSize: 0,
     attachmentBytesOverSize: 0,
     unreadableDatabases: 1,
-    namesOfPeople: true,
+    namesOfPeople: false,
   });
 });
 
@@ -358,7 +374,13 @@ it('tells what is in it and what is missing, and lets it be fetched', async () =
   expect(done.json()).toMatchObject({
     id,
     state: 'done',
-    contents: { pages: 2, databases: 1, rows: 1, attachments: 1 },
+    contents: {
+      pages: 2,
+      databases: 1,
+      rows: 1,
+      attachments: 1,
+      namesOfPeople: 1,
+    },
     missing: {
       complete: false,
       attachments: [{ pageId: page, fileId: lost, file: 'lost.txt' }],
@@ -451,7 +473,48 @@ it('is not handed out once something in it is closed to the key', async () => {
     .execute();
   const refused = await fetchFile(fixture, id);
   expect(refused.statusCode).toBe(403);
-  expect(refused.json().message).toContain('moved or deleted');
+  expect(refused.json().message).toContain('may not read');
+});
+
+it('is still handed out when something in it was only deleted', async () => {
+  const fixture = await setup();
+  const { id } = (await ask(fixture)).json();
+  await database.deleteFrom('nodes').where('id', '=', fixture.child).execute();
+  expect((await fetchFile(fixture, id)).statusCode).toBe(200);
+  // What was above it says whether the key could still have read it.
+  await database
+    .updateTable('nodes')
+    .set({
+      root_id: fixture.otherSpace,
+      attributes: JSON.stringify({
+        type: 'page',
+        name: 'Handbook',
+        parentId: fixture.otherSpace,
+      }),
+    })
+    .where('id', '=', fixture.page)
+    .execute();
+  expect((await fetchFile(fixture, id)).statusCode).toBe(403);
+});
+
+it('asks one rule about each attachment, now and when it is fetched', async () => {
+  const fixture = await setup();
+  const { id } = (await ask(fixture)).json();
+  const original = access.readAsAgent;
+  const rule = vi
+    .spyOn(access, 'readAsAgent')
+    .mockImplementation((...input) => ({
+      ...original(...input),
+      canTakeFile: async ({ tree }) => tree.at(-1)?.id !== fixture.kept,
+    }));
+  try {
+    expect((await fetchFile(fixture, id)).statusCode).toBe(403);
+    const next = await ask(fixture, { wait: 30, download: true });
+    expect(textOf(next.rawPayload)).not.toContain('attachment content');
+    expect(textOf(next.rawPayload)).toContain('Downloading it is not allowed');
+  } finally {
+    rule.mockRestore();
+  }
 });
 
 it('can be deleted, and only so many are kept', async () => {

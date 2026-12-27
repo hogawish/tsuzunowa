@@ -94,6 +94,8 @@ const describeProgress = (progress: StaticSiteProgress) => {
       rows: summary.rows,
       attachments: summary.files,
       attachmentBytes: summary.fileBytes,
+      /** People whose name is written on a page. */
+      namesOfPeople: summary.namedPeople,
     },
     missing: {
       ...describeMissing(progress, summary),
@@ -181,7 +183,7 @@ export const agentStaticSiteRoutes: FastifyPluginCallbackZod = (
     if (archive === 'changed')
       return reply.code(403).send({
         message:
-          'Something in this export was moved or deleted, or this key may not read it any more. Ask for a new one.',
+          'This key may not read everything in this export any more. Ask for a new one.',
       });
     const isRecorded = await asKey(
       request,

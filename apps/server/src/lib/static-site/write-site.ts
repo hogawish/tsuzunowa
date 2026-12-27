@@ -177,7 +177,11 @@ const isInline = (site: Site, databaseId: string, viewId: string) =>
 const createRenderer = (site: Site) => {
   const sidebar = buildSidebar(site);
   const isThere = (id: string) => site.entries.has(id);
-  const person = (id: string) => site.people.get(id) ?? 'Unknown';
+  const person = (id: string) => {
+    const name = site.people.get(id);
+    if (name) site.namedPeople.add(id);
+    return name ?? 'Unknown';
+  };
 
   const link = (path: string) => (id: string) => {
     const entry = site.entries.get(id);

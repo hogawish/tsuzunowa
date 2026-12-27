@@ -14,6 +14,12 @@ import { canReadExportTree } from '@colanode/server/lib/page-export';
 /** Whoever an export is made for, and what may be in it. */
 export type SiteReader = {
   canRead: (tree: Node[]) => Promise<boolean>;
+  /**
+   * Whether an attachment that this reader can see may leave the app. This is
+   * the one place that decides it, for people and for keys, when an export is
+   * written and each time that it is fetched.
+   */
+  canTakeFile: (file: TakenFile) => Promise<boolean>;
   /** Whether the names of people may be in the export. */
   seesPeople: boolean;
 };
@@ -28,6 +34,7 @@ export const readAsPerson = async (
     canRead: async (tree) =>
       extractNodeRole(tree, userId, groupRoles) !== null ||
       (await canReadExportTree(tree, userId)),
+    canTakeFile: async () => true,
     seesPeople: true,
   };
 };
@@ -49,24 +56,45 @@ export const readAsAgent = (
       return role !== null && hasNodeRole(role, 'viewer');
     });
   },
-  // The Agent API gives the ids of people and never their names.
-  seesPeople: false,
+  canTakeFile: async () => true,
+  seesPeople: true,
 });
+
+/** An attachment, as whoever decides about it needs it. */
+export type TakenFile = {
+  /** The file and everything above it. */
+  tree: Node[];
+  /** Null once the file itself is gone. */
+  createdBy: string | null;
+};
 
 const LOOKUP_BATCH = 1000;
 const MAX_DEPTH = 256;
 
+/** Everything in an archive, and where it was when that was written. */
+export type SiteContents = {
+  ids: string[];
+  /** Attachments whose bytes are in it. */
+  fileIds: string[];
+  /** What was above each of them, up to the space. */
+  parents: Record<string, string>;
+};
+
 /**
- * Whether all of these can still be read. One that is gone cannot, because
- * nobody can tell any more who was allowed to read it.
+ * Whether everything in an archive is still open to its reader.
+ *
+ * Something that was deleted since then has no access of its own any more. It
+ * counts as readable while the closest thing above it that is left is.
  */
 export const canStillRead = async (
   reader: SiteReader,
   workspaceId: string,
-  ids: string[]
+  { ids, fileIds, parents }: SiteContents
 ): Promise<boolean> => {
   const nodes = new Map<string, Node>();
-  let missing = [...new Set(ids)];
+  const authors = new Map<string, string | null>();
+  const known = new Set<string>();
+  let missing = [...new Set([...ids, ...fileIds])];
   while (missing.length) {
     const above = new Set<string>();
     for (let start = 0; start < missing.length; start += LOOKUP_BATCH) {
@@ -77,29 +105,52 @@ export const canStillRead = async (
         .where('workspace_id', '=', workspaceId)
         .where('id', 'in', part)
         .execute();
-      if (rows.length !== part.length) return false;
       for (const row of rows) {
         nodes.set(row.id, mapNode(row));
+        authors.set(row.id, row.created_by);
         if (row.parent_id) above.add(row.parent_id);
       }
+      for (const id of part) {
+        known.add(id);
+        if (!nodes.has(id) && parents[id]) above.add(parents[id]);
+      }
     }
-    missing = [...above].filter((id) => !nodes.has(id));
+    missing = [...above].filter((id) => !known.has(id));
   }
-  for (const id of ids) {
+
+  /** The way down to it, or to what is left above it. */
+  const treeOf = (id: string): Node[] => {
+    let at: string | undefined = id;
+    for (let depth = 0; at && !nodes.has(at); at = parents[at])
+      if (++depth > MAX_DEPTH) return [];
     const tree: Node[] = [];
-    for (let at = nodes.get(id); at; ) {
-      if (tree.length >= MAX_DEPTH) return false;
-      tree.unshift(at);
+    for (let node = nodes.get(at ?? ''); node; ) {
+      if (tree.length >= MAX_DEPTH) return [];
+      tree.unshift(node);
       const parentId: string | null =
-        'parentId' in at ? (at.parentId ?? null) : null;
-      at = parentId && parentId !== at.id ? nodes.get(parentId) : undefined;
+        'parentId' in node ? (node.parentId ?? null) : null;
+      node = parentId && parentId !== node.id ? nodes.get(parentId) : undefined;
     }
+    return tree;
+  };
+  const isReadable = async (tree: Node[]) => {
+    const last = tree.at(-1);
+    if (!last) return false;
     if (
       tree.some(({ type }) => type === 'chat' || type === 'channel') &&
-      !(await canReadChatNode(workspaceId, id))
+      !(await canReadChatNode(workspaceId, last.id))
     )
       return false;
-    if (!(await reader.canRead(tree))) return false;
+    return reader.canRead(tree);
+  };
+  for (const id of ids) if (!(await isReadable(treeOf(id)))) return false;
+  for (const id of fileIds) {
+    const tree = treeOf(id);
+    if (
+      !(await isReadable(tree)) ||
+      !(await reader.canTakeFile({ tree, createdBy: authors.get(id) ?? null }))
+    )
+      return false;
   }
   return true;
 };

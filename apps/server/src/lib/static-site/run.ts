@@ -149,6 +149,7 @@ const summarize = (site: Site): StaticSiteSummary => {
     leftOutFiles: leftOut.length,
     leftOutBytes: sum(leftOut),
     unreadableDatabases: site.unreadableDatabases,
+    namedPeople: site.namedPeople.size,
     peopleHidden: site.peopleHidden,
   };
 };

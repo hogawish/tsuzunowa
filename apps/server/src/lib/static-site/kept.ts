@@ -23,6 +23,7 @@ import { config } from '@colanode/server/lib/config';
 import { createLogger } from '@colanode/server/lib/logger';
 import {
   canStillRead,
+  type SiteContents,
   type SiteReader,
 } from '@colanode/server/lib/static-site/access';
 import type { Site } from '@colanode/server/lib/static-site/read-site';
@@ -59,7 +60,7 @@ const directory = path.join(
 const archivePath = (id: string) => path.join(directory, `${id}.zip`);
 const partPath = (id: string) => path.join(directory, `${id}.part`);
 
-const entriesKey = (id: string) => `static-site:entries:${id}`;
+const contentsKey = (id: string) => `static-site:contents:${id}`;
 /** All of one person, including those made with their keys. */
 const listKey = ({ workspaceId, userId }: SiteOwner) =>
   `static-site:kept:${workspaceId}:${userId}`;
@@ -89,6 +90,24 @@ const checkRoom = async (needed: number) => {
       'room',
       'The server does not have enough free disk space for this export. Choose smaller attachments, or download it directly in the app.'
     );
+};
+
+const listContents = (site: Site): SiteContents => {
+  const files = [...site.files.values()].filter(
+    ({ stored, problem }) => stored && !problem
+  );
+  const parents: Record<string, string> = Object.fromEntries(
+    files.map(({ id, parentId }) => [id, parentId])
+  );
+  for (const { tree } of site.entries.values())
+    tree.forEach(({ id }, index) => {
+      if (index) parents[id] = tree[index - 1]!.id;
+    });
+  return {
+    ids: [...site.entries.keys()],
+    fileIds: files.map(({ id }) => id),
+    parents,
+  };
 };
 
 /** Attachments are not compressed, and pages and rows are small. */
@@ -159,7 +178,7 @@ const writeKept = async (
     }
     run.signal.throwIfAborted();
     await rename(partPath(id), archivePath(id));
-    await redis.set(entriesKey(id), JSON.stringify([...site.entries.keys()]), {
+    await redis.set(contentsKey(id), JSON.stringify(listContents(site)), {
       EX: KEEP_HOURS * 60 * 60,
     });
     await run.finish(site, {
@@ -181,7 +200,7 @@ const writeKept = async (
 
 const forget = async (id: string, owner: SiteOwner) => {
   await removeFiles(id);
-  await redis.del(entriesKey(id));
+  await redis.del(contentsKey(id));
   await redis.sRem(listKey(owner), id);
   await deleteProgress(id);
 };
@@ -272,7 +291,8 @@ export type KeptArchive = {
 
 /**
  * Opens a finished export for whoever it was made for. Everything in it must
- * still be open to them: access that was taken away since then counts.
+ * still be open to them: access that was taken away since then counts. What was
+ * only deleted since then does not.
  */
 export const openKeptSite = async (
   id: string,
@@ -280,13 +300,13 @@ export const openKeptSite = async (
   reader: SiteReader
 ): Promise<KeptArchive | 'changed' | null> => {
   const stored = await readStoredProgress(id, owner);
-  const entries = await redis.get(entriesKey(id));
-  if (!stored?.archive || !entries) return null;
+  const contents = await redis.get(contentsKey(id));
+  if (!stored?.archive || !contents) return null;
   if (
     !(await canStillRead(
       reader,
       owner.workspaceId,
-      JSON.parse(entries) as string[]
+      JSON.parse(contents) as SiteContents
     ))
   )
     return 'changed';

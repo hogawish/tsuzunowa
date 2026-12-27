@@ -721,7 +721,7 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
         return reply.code(403).send({
           code: ApiErrorCode.NotFound,
           message:
-            'Something in this export was moved or deleted, or you may not open it any more. Please export again.',
+            'You may not open everything in this export any more. Please export again.',
         });
       await opened.close();
       return {

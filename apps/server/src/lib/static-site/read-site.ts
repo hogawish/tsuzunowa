@@ -63,6 +63,7 @@ export type SiteDatabase = {
 
 export type SiteFile = {
   id: string;
+  node: Node;
   parentId: string;
   name: string;
   mimeType: string;
@@ -83,6 +84,8 @@ export type Site = {
   databases: Map<string, SiteDatabase>;
   files: Map<string, SiteFile>;
   people: Map<string, string>;
+  /** Those whose name is written on a page. */
+  namedPeople: Set<string>;
   /** Whether the names of people were left out. */
   peopleHidden: boolean;
   /** Databases that a page shows, and that may not be read. */
@@ -157,7 +160,7 @@ const toFileName = (name: string) => {
  * those.
  */
 export const readSite = async (
-  { canRead, seesPeople }: SiteReader,
+  { canRead, canTakeFile, seesPeople }: SiteReader,
   workspaceId: string,
   userId: string,
   rootId: string,
@@ -195,6 +198,7 @@ export const readSite = async (
     databases: new Map(),
     files: new Map(),
     people: new Map(),
+    namedPeople: new Set(),
     peopleHidden: !seesPeople,
     unreadableDatabases: 0,
     rootRecord: null,
@@ -242,6 +246,7 @@ export const readSite = async (
     if (site.files.has(node.id)) return;
     site.files.set(node.id, {
       id: node.id,
+      node,
       parentId: entry.id,
       name: node.name,
       mimeType: node.mimeType,
@@ -469,7 +474,7 @@ export const readSite = async (
     }
   }
 
-  await readUploads(site, options, signal);
+  await readUploads(site, options, canTakeFile, signal);
   site.unreadableDatabases = unavailable.size;
   if (!seesPeople) return site;
   const users = await database
@@ -486,6 +491,7 @@ export const readSite = async (
 const readUploads = async (
   site: Site,
   { maxFileSize }: SiteOptions,
+  canTakeFile: SiteReader['canTakeFile'],
   signal?: AbortSignal
 ) => {
   const waiting = [...site.files.values()].filter(({ problem }) => !problem);
@@ -494,7 +500,13 @@ const readUploads = async (
     const part = waiting.slice(start, start + LOOKUP_BATCH);
     const rows = await database
       .selectFrom('uploads')
-      .select(['file_id', 'size', 'uploaded_at', ...storedFileColumns])
+      .select([
+        'file_id',
+        'size',
+        'uploaded_at',
+        'created_by',
+        ...storedFileColumns,
+      ])
       .where('workspace_id', '=', site.workspaceId)
       .where(
         'file_id',
@@ -514,6 +526,14 @@ const readUploads = async (
       if (maxFileSize !== null && file.size > maxFileSize) {
         file.problem = 'Left out of this export';
         file.omitted = true;
+        continue;
+      }
+      const allowed = await canTakeFile({
+        tree: [...site.entries.get(file.parentId)!.tree, file.node],
+        createdBy: upload.created_by,
+      });
+      if (!allowed) {
+        file.problem = 'Downloading it is not allowed';
         continue;
       }
       file.stored = upload;

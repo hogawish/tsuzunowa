@@ -55,6 +55,7 @@ const site = {
   rootId: 'page',
   entries: new Map([['page', { name: 'Home', kind: 'page' }]]),
   files: new Map(),
+  namedPeople: new Set(),
 };
 const request = (userId = 'me'): SiteRequest => ({
   id: `export-${userId}`,

@@ -350,18 +350,18 @@ While it is written, the answer has `state` (`waiting`, `reading` or
 databases, rows and attachments, `file` has the size, SHA-256 and time of
 expiry, and `missing` tells what is not in it: attachments that could not be
 read (listed with their ids and the reason, the first 200), attachments above
-the chosen size, databases that a page shows and the key may not read, and the
-names of people. `complete` is true when nothing is missing. When it is
+the chosen size, and databases that a page shows and the key may not read. `complete` is true when nothing is missing. When it is
 `failed`, `error` says why.
 
-Only what the key itself may read is included. **People are shown as
-"Unknown",** because these routes give the ids of people and never their names.
-Whoever may read a page may also fetch its attachments, so there is no key that
-gets the pages and is refused the attachments.
+Only what the key itself may read is included. **Unlike the other routes, an
+export has the names of people:** the display names of those who appear on its
+pages, such as in an assignee column or a mention. `contents.namesOfPeople`
+counts them. It has no email addresses, pictures or ids of people, and names
+nobody who does not appear.
 
 Refused requests: 429 while another export is being written, 409 when five
-are kept already, 507 when the disk is running low, 403 when something in the
-archive is closed to the key by now, and 404 for exports of other keys and
+are kept already, 507 when the disk is running low, 403 when the key may not
+read everything in the archive any more, and 404 for exports of other keys and
 expired ones. `static-site.request`, `static-site.download` and
 `static-site.delete` are recorded with the key's other operations.
 

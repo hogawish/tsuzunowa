@@ -20,6 +20,8 @@ export type StaticSiteSummary = {
   leftOutBytes: number;
   /** Databases that a page shows, and that may not be read. */
   unreadableDatabases: number;
+  /** People whose name is written on a page. */
+  namedPeople: number;
   /** Whether people are shown as "Unknown". */
   peopleHidden: boolean;
 };
