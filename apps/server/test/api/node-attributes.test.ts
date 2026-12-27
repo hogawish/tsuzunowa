@@ -160,6 +160,7 @@ const setup = async () => {
     outsider,
     read,
     roleOn,
+    send,
     spaceId,
     store,
     storePage,
@@ -169,6 +170,99 @@ const setup = async () => {
 };
 
 describe('collaborators', () => {
+  it('rejects collaborator IDs outside the workspace', async () => {
+    const { create, members, read, spaceId, update } = await setup();
+    const foreignOwner = await createAccount();
+    const foreignWorkspace = await createWorkspace({
+      createdBy: foreignOwner.id,
+    });
+    const foreignUser = await createUser({
+      workspaceId: foreignWorkspace.id,
+      account: foreignOwner,
+      role: 'collaborator',
+    });
+
+    expect(
+      await update('admin', spaceId, (attributes) => ({
+        ...attributes,
+        collaborators: {
+          ...(attributes.collaborators as Record<string, NodeRole>),
+          [foreignUser.id]: 'viewer',
+        },
+      }))
+    ).toBe(MutationStatus.FORBIDDEN);
+    expect((await read(spaceId)).collaborators).not.toHaveProperty(
+      foreignUser.id
+    );
+
+    expect(
+      await create('admin', IdType.Space, {
+        type: 'space',
+        name: 'Invalid share',
+        visibility: 'private',
+        collaborators: {
+          [members.admin.id]: 'admin',
+          [foreignUser.id]: 'viewer',
+        },
+      })
+    ).toBe(MutationStatus.FORBIDDEN);
+  });
+
+  it('does not mutate a node or parent in another workspace', async () => {
+    const { create, members, read, send, update } = await setup();
+    const foreignOwner = await createAccount();
+    const foreignWorkspace = await createWorkspace({
+      createdBy: foreignOwner.id,
+    });
+    const foreignUser = await createUser({
+      workspaceId: foreignWorkspace.id,
+      account: foreignOwner,
+      role: 'collaborator',
+    });
+    const foreignSpaceId = generateId(IdType.Space);
+    expect(
+      await createNode({
+        nodeId: foreignSpaceId,
+        rootId: foreignSpaceId,
+        workspaceId: foreignWorkspace.id,
+        userId: foreignUser.id,
+        attributes: {
+          type: 'space',
+          name: 'Foreign space',
+          visibility: 'private',
+          collaborators: { [members.admin.id]: 'admin' },
+        },
+      })
+    ).toBe(true);
+
+    expect(
+      await create('admin', IdType.Page, {
+        type: 'page',
+        name: 'Wrong parent',
+        parentId: foreignSpaceId,
+      })
+    ).toBe(MutationStatus.NOT_FOUND);
+    expect(
+      await update('admin', foreignSpaceId, (attributes) => ({
+        ...attributes,
+        name: 'Changed',
+      }))
+    ).toBe(MutationStatus.NOT_FOUND);
+    expect(
+      await send('admin', {
+        id: generateId(IdType.Mutation),
+        type: 'node.delete',
+        createdAt: new Date().toISOString(),
+        data: {
+          nodeId: foreignSpaceId,
+          rootId: foreignSpaceId,
+          deletedAt: new Date().toISOString(),
+        },
+      })
+    ).toBe(MutationStatus.NOT_FOUND);
+    expect((await read(foreignSpaceId)).name).toBe('Foreign space');
+  });
+
   it('are kept on a space by its admin', async () => {
     const { members, roleOn, spaceId, update } = await setup();
     const share = (attributes: Record<string, unknown>) => ({
