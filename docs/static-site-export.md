@@ -70,6 +70,15 @@ Whether an attachment may be in an export at all is decided in one place,
 keys, when the archive is written and each time that a kept one is fetched. One
 that may not is listed like one that cannot be read.
 
+## When the download breaks off
+
+The browser shows the download as failed. **Download web pages** has to start
+over; its window says that it was interrupted. One that was prepared on the server is still there:
+**Download** fetches it again from the beginning, without writing it anew. The
+resume button of the browser does not work, as each address works once. Agent
+keys can go on where it broke off, with `Range`. For a large export over a slow
+connection, prepare it on the server first.
+
 ## Security
 
 - Text is always written as text. The pages carry a content security policy that
