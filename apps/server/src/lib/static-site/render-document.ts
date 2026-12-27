@@ -189,7 +189,10 @@ const applyMark = (
       if (target)
         return tag(
           'a',
-          { class: 'text-link', href: target.href + (block ? `#${block}` : '') },
+          {
+            class: 'text-link',
+            href: target.href + (block ? `#${block}` : ''),
+          },
           html
         );
       // An address without a site only leads somewhere inside the app.
@@ -220,8 +223,7 @@ const renderLeaf = (leaf: BlockLeaf, references: SiteReferences): string => {
       { class: 'mention' },
       escapeHtml(references.person(leaf.attrs.target))
     );
-  for (const mark of leaf.marks ?? [])
-    html = applyMark(html, mark, references);
+  for (const mark of leaf.marks ?? []) html = applyMark(html, mark, references);
   return html;
 };
 
@@ -272,8 +274,7 @@ const headingLevel = (value: unknown) =>
 const columnTracks = (widths: unknown[]) =>
   resolveColumnWidths(widths)
     ?.map(
-      (share, _, { length }) =>
-        `minmax(min(64px, ${50 / length}%), ${share}fr)`
+      (share, _, { length }) => `minmax(min(64px, ${50 / length}%), ${share}fr)`
     )
     .join(' ');
 

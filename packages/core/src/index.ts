@@ -50,6 +50,7 @@ export * from './lib/servers';
 export * from './lib/notion-source-url';
 export * from './types/auth';
 export * from './types/page-export';
+export * from './types/static-site';
 export * from './types/page-share-scope';
 export * from './types/access-monitor';
 export * from './types/space-admins';

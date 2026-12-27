@@ -31,7 +31,10 @@ import { getUserGroupGrants } from '@colanode/server/lib/groups';
 import { fetchNode, fetchNodeTree, mapNode } from '@colanode/server/lib/nodes';
 import { transferToNotion } from '@colanode/server/lib/notion-transfer';
 import { getPageTree, readPageAccess } from '@colanode/server/lib/page-access';
-import { readPageExport } from '@colanode/server/lib/page-export';
+import {
+  canReadExportTree,
+  readPageExport,
+} from '@colanode/server/lib/page-export';
 import { inviteToPage } from '@colanode/server/lib/page-invitations';
 import {
   readFolderScopePages,
@@ -47,6 +50,10 @@ import {
   mergeSharedPageBody,
   sharedPageBody,
 } from '@colanode/server/lib/page-shares';
+import {
+  createSiteTicket,
+  readSiteProgress,
+} from '@colanode/server/lib/static-site/download';
 import { readStoredFile } from '@colanode/server/lib/storage/stored-files';
 
 const params = z.object({ workspaceId: z.string(), pageId: z.string() });
@@ -613,6 +620,62 @@ export const pageSharesRoutes: FastifyPluginCallbackZod = (
           message: 'Export content is unavailable.',
         });
       return result;
+    }
+  );
+
+  instance.post(
+    '/:pageId/static-site',
+    {
+      schema: {
+        params,
+        body: z.object({
+          everything: z.boolean().default(false),
+          maxFileSize: z.number().int().min(0).nullable().default(null),
+        }),
+      },
+    },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const { id: workspaceId, user } = request.workspace;
+      const { pageId } = request.params;
+      // Refused here already, where the person can still be told why.
+      const rows = (await canReadChatNode(workspaceId, pageId))
+        ? await fetchNodeTree(pageId)
+        : [];
+      if (
+        rows.at(-1)?.id !== pageId ||
+        rows.some((row) => row.workspace_id !== workspaceId) ||
+        !(await canReadExportTree(rows.map(mapNode), user.id))
+      )
+        return reply.code(404).send({
+          code: ApiErrorCode.NotFound,
+          message: 'Export content is unavailable.',
+        });
+      return createSiteTicket({
+        workspaceId,
+        userId: user.id,
+        rootId: pageId,
+        options: request.body,
+      });
+    }
+  );
+
+  instance.get(
+    '/:pageId/static-site/:exportId',
+    { schema: { params: params.extend({ exportId: z.string().max(100) }) } },
+    async (request, reply) => {
+      reply.header('Cache-Control', 'private, no-store');
+      const progress = await readSiteProgress(
+        request.params.exportId,
+        request.workspace.id,
+        request.workspace.user.id
+      );
+      if (!progress)
+        return reply.code(404).send({
+          code: ApiErrorCode.NotFound,
+          message: 'This export is not known any more.',
+        });
+      return progress;
     }
   );
 

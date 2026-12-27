@@ -65,9 +65,7 @@ export const renderValue = (
       ? [value]
       : [];
   const people = (list: string[]): SiteValue => ({
-    html: list
-      .map((id) => choice(escapeHtml(references.person(id))))
-      .join(' '),
+    html: list.map((id) => choice(escapeHtml(references.person(id)))).join(' '),
     key: list.map(references.person).join(', '),
   });
   switch (field.type) {
@@ -210,8 +208,7 @@ const renderView = ({
       ]
     : view.fields;
   const number = new Map(view.recordIds.map((id, index) => [id, index]));
-  const rows = (ids: string[]) =>
-    ids.flatMap((id) => records.get(id) ?? []);
+  const rows = (ids: string[]) => ids.flatMap((id) => records.get(id) ?? []);
   const nameOf = (record: SortableRecord) =>
     record.name
       ? tag('span', { class: 'row-name' }, escapeHtml(record.name))
@@ -332,7 +329,8 @@ const renderView = ({
       'div',
       { class: 'gallery', 'data-rows': true },
       ...rows(view.recordIds).map((record) => {
-        const cover = mode === 'none' ? null : references.cover(record.id, mode);
+        const cover =
+          mode === 'none' ? null : references.cover(record.id, mode);
         const values = cardFields(record);
         return tag(
           'div',
@@ -396,7 +394,12 @@ const renderView = ({
               : option
                 ? tag(
                     'span',
-                    { class: classes('badge', colorClass('option', option.color)) },
+                    {
+                      class: classes(
+                        'badge',
+                        colorClass('option', option.color)
+                      ),
+                    },
                     escapeHtml(option.name)
                   )
                 : tag('span', {}, escapeHtml(references.person(value)));
@@ -465,9 +468,7 @@ const renderView = ({
         )
       : '',
     draw(),
-    view.recordIds.length
-      ? ''
-      : tag('p', { class: 'empty' }, 'No records')
+    view.recordIds.length ? '' : tag('p', { class: 'empty' }, 'No records')
   );
 };
 

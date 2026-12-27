@@ -13,7 +13,10 @@ import type {
   RichTextContent,
   SortableRecord,
 } from '@colanode/core';
-import type { Site, SiteEntry } from '@colanode/server/lib/static-site/read-site';
+import type {
+  Site,
+  SiteEntry,
+} from '@colanode/server/lib/static-site/read-site';
 import {
   selectViews,
   type SiteView,
@@ -192,8 +195,14 @@ const buildSite = (everything = false): Site => {
       groupBy: 'by',
       fields: {},
     }),
-    view('c', { layout: 'gallery', fields: { day: { id: 'day', display: true } } }),
-    view('d', { layout: 'list', fields: { link: { id: 'link', display: true } } }),
+    view('c', {
+      layout: 'gallery',
+      fields: { day: { id: 'day', display: true } },
+    }),
+    view('d', {
+      layout: 'list',
+      fields: { link: { id: 'link', display: true } },
+    }),
     view('elsewhere', { inline: true, name: 'HIDDEN-VIEW', filters: {} }),
   ];
   const selected = selectViews({
@@ -206,7 +215,13 @@ const buildSite = (everything = false): Site => {
   const rows = [...selected.records.keys()].map(
     (id, index): [string, SiteEntry] => [
       id,
-      entry(id, 'record', records.find((row) => row.id === id)!.name, 'db', index + 3),
+      entry(
+        id,
+        'record',
+        records.find((row) => row.id === id)!.name,
+        'db',
+        index + 3
+      ),
     ]
   );
   const file = (id: string, extra = {}) => ({
@@ -301,7 +316,10 @@ const bodies = new Map([
           { type: 'mention', attrs: { target: 'someone' } },
         ],
       },
-      { type: 'codeBlock', content: text('</code></pre><script>alert(5)</script>') },
+      {
+        type: 'codeBlock',
+        content: text('</code></pre><script>alert(5)</script>'),
+      },
       { type: 'page', id: 'child' },
       { type: 'database', id: 'db', attrs: { inline: true } },
       { type: 'file', id: 'good' },

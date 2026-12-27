@@ -18,6 +18,7 @@ import type {
 import type {
   PageExportSnapshot,
   PageShareFolderPreview,
+  StaticSiteProgress,
 } from '@colanode/core';
 
 export class PageShareMutationHandler
@@ -88,6 +89,32 @@ export class PageShareMutationHandler
               : readExportWithBackoff(read)),
           };
         }
+        case 'start-static-site': {
+          const { id, ticket } = await client
+            .post(`${path}/static-site`, {
+              json: {
+                everything: input.everything,
+                maxFileSize: input.maxFileSize,
+              },
+              retry: 0,
+            })
+            .json<{ id: string; ticket: string }>();
+          return {
+            action: input.action,
+            exportId: id,
+            url: `${workspace.account.server.httpBaseUrl}/v1/static-sites/${ticket}`,
+          };
+        }
+        case 'read-static-site':
+          return {
+            action: input.action,
+            progress: await client
+              .get(
+                `${path}/static-site/${encodeURIComponent(input.exportId)}`,
+                { retry: 0 }
+              )
+              .json<StaticSiteProgress>(),
+          };
         case 'read':
           return {
             action: 'read',

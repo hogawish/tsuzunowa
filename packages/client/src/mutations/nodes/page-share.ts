@@ -9,6 +9,7 @@ import type {
   PageExportSnapshot,
   PageShareSubject,
   PageShareFolderPreview,
+  StaticSiteProgress,
 } from '@colanode/core';
 
 type NamedItem = { id: string; name: string };
@@ -71,6 +72,14 @@ type PageShareAction =
        */
       reportLimit?: boolean;
     }
+  | {
+      action: 'start-static-site';
+      /** Also takes the rows and columns that no view shows. */
+      everything: boolean;
+      /** The largest attachment to take, in bytes. Null takes all. */
+      maxFileSize: number | null;
+    }
+  | { action: 'read-static-site'; exportId: string }
   | { action: 'read' }
   | { action: 'read-database'; databaseId: string }
   | { action: 'read-linked-database'; blockId: string }
@@ -114,6 +123,9 @@ export type PageShareMutationOutput =
       };
     }
   | { action: 'read-export'; snapshot: PageExportSnapshot }
+  /** The address works once, and only for a minute. */
+  | { action: 'start-static-site'; exportId: string; url: string }
+  | { action: 'read-static-site'; progress: StaticSiteProgress }
   | { action: 'read'; page: SharedPage }
   | { action: 'read-database'; database: SharedDatabase }
   | { action: 'list-user'; pages: ManagedPageShare[] }

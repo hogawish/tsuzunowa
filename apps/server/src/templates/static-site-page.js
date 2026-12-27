@@ -1,3 +1,4 @@
+/* global document, location, HTMLDetailsElement, addEventListener */
 // Runs in an exported page. The page can be read in full without it: it adds
 // tabs, filters, sorting and search to what the page already holds, and knows
 // nothing beyond that. Text is only ever set as text, never as HTML.
@@ -34,12 +35,7 @@
     if (choiceTypes.has(type))
       return [['has', 'is'], ['hasNot', 'is not'], ...emptyChecks];
     if (type === 'number')
-      return [
-        ['equal', '='],
-        ['least', '≥'],
-        ['most', '≤'],
-        ...emptyChecks,
-      ];
+      return [['equal', '='], ['least', '≥'], ['most', '≤'], ...emptyChecks];
     if (type === 'date' || type === 'created_at' || type === 'updated_at')
       return [
         ['equal', 'is'],

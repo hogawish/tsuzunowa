@@ -183,11 +183,7 @@ const createRenderer = (site: Site) => {
         tag(
           'li',
           {},
-          tag(
-            'a',
-            { href: siteHref(at.path, entry.path) },
-            escapeHtml(at.name)
-          )
+          tag('a', { href: siteHref(at.path, entry.path) }, escapeHtml(at.name))
         )
       ),
       tag(
