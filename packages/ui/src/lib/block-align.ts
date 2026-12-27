@@ -2,7 +2,6 @@
 import type { Editor } from '@tiptap/core';
 import { closeHistory } from '@tiptap/pm/history';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
-import type { EditorView } from '@tiptap/pm/view';
 
 import { EditorNodeTypes } from '@colanode/core';
 import { findFormattingBlock } from '@colanode/ui/lib/block-formatting';
@@ -70,31 +69,23 @@ export const currentAlignment = (
 };
 
 /** Unlike updateAttributes, this keeps the block selected. */
-export const alignBlockAt = (
-  view: EditorView,
-  pos: number,
-  alignment: BlockAlignment
-) => {
-  const node = view.state.doc.nodeAt(pos);
-  if (!node) return;
-  const name = alignmentAttribute(node);
-  const value = name === 'textAlign' ? readTextAlign(alignment) : alignment;
-  if (node.attrs[name] === value) return;
-  view.dispatch(
-    closeHistory(view.state.tr.setNodeAttribute(pos, name, value)).setMeta(
-      BLOCK_ALIGNED,
-      true
-    )
-  );
-};
-
 export const alignBlock = (
   editor: Editor,
   id: string | null,
   alignment: BlockAlignment
 ) => {
   const target = findFormattingBlock(editor, id);
-  if (!target || !currentAlignment(editor, id)) return false;
-  alignBlockAt(editor.view, target.pos, alignment);
+  const current = currentAlignment(editor, id);
+  if (!target || !current) return false;
+  const { node, pos } = target;
+  const name = alignmentAttribute(node);
+  const value = name === 'textAlign' ? readTextAlign(alignment) : alignment;
+  if (node.attrs[name] !== value)
+    editor.view.dispatch(
+      closeHistory(editor.state.tr.setNodeAttribute(pos, name, value)).setMeta(
+        BLOCK_ALIGNED,
+        true
+      )
+    );
   return true;
 };
