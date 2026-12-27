@@ -9,7 +9,6 @@ import {
   type UsageScopeName,
   type UsageSeries,
 } from '@colanode/core';
-import { CostEstimate } from '@colanode/ui/components/accounts/usage/cost-estimate';
 import {
   UsageChart,
   type UsageChartBucket,
@@ -409,7 +408,7 @@ export const ServerUsage = ({ accountId }: { accountId: string }) => {
     <section className="space-y-6 border-b pb-6">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <h3 className="text-xl font-semibold">Usage and cost</h3>
+          <h3 className="text-xl font-semibold">Server usage</h3>
           {overview?.current && (
             <p className="text-sm text-muted-foreground">
               Last sampled{' '}
@@ -459,7 +458,6 @@ export const ServerUsage = ({ accountId }: { accountId: string }) => {
           )}
           <Now overview={overview} />
           {!empty && <Trends accountId={accountId} />}
-          <CostEstimate accountId={accountId} overview={overview} />
         </>
       )}
     </section>

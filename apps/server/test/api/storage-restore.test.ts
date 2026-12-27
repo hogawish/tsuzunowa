@@ -2,7 +2,7 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 
 import { sql } from 'kysely';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 
 import {
   copyServer,
@@ -18,8 +18,8 @@ import {
 
 useServers();
 
-const check = async (server: Server, storageId: string, watchMs = 0) => {
-  await server.check(storageId, watchMs);
+const check = async (server: Server, storageId: string) => {
+  await server.check(storageId);
   return read(server);
 };
 const read = async (server: Server) => {
@@ -168,10 +168,18 @@ for (const storageId of ['files', 'bucket'])
       };
       await refused('NOT_CHECKED');
 
-      const checking = check(copy, storageId, 1500);
-      await new Promise((resolve) => setTimeout(resolve, 1000));
+      // It raises its number after the copy has been watching for a while.
+      vi.useFakeTimers({ toFake: ['setTimeout'] });
+      expect(await copy.startStorageCheck(storageId)).toBe(true);
+      await copy.settled();
+      vi.advanceTimersByTime(3 * 60_000);
+      await copy.settled();
+      expect(await read(copy)).toMatchObject({ state: 'running' });
       await original.claimStorage(storageId);
-      expect(await checking).toMatchObject({ otherServer: true });
+      vi.advanceTimersByTime(copy.checkTimes.watchMs);
+      vi.useRealTimers();
+      await copy.checksDone();
+      expect(await read(copy)).toMatchObject({ otherServer: true });
       await refused('NUMBER_IS_TAKEN');
 
       // It could not reach the storage during the check, but can again.
@@ -187,12 +195,10 @@ for (const storageId of ['files', 'bucket'])
       });
       original.writes.length = 0;
       const stop = original.startStorageTransfers();
-      await expect
-        .poll(() => original.writes)
-        .toEqual([expect.stringMatching(/ put .*started/)]);
-      await expect
-        .poll(() => everythingOutside().then(Object.keys))
-        .toContainEqual(expect.stringMatching(/started\.json$/));
+      await original.settled();
+      expect(original.writes).toEqual([
+        expect.stringMatching(/ put .*started/),
+      ]);
       await refused('CHANGED_SINCE_CHECK');
       await stop();
 

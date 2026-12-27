@@ -126,6 +126,7 @@ export enum MutationErrorCode {
   ServerDeleteForbidden = 'server_delete_forbidden',
   ServerUrlInvalid = 'server_url_invalid',
   ServerInitFailed = 'server_init_failed',
+  ServerNoticeChanged = 'server_notice_changed',
   ChannelNotFound = 'channel_not_found',
   ChannelUpdateForbidden = 'channel_update_forbidden',
   ChannelUpdateFailed = 'channel_update_failed',

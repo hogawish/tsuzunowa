@@ -1,6 +1,8 @@
 export type ServerSyncMutationInput = {
   type: 'server.sync';
   domain: string;
+  /** Fetches even when the server was synced within the last minute. */
+  force?: boolean;
 };
 
 export type ServerSyncMutationOutput = {

@@ -1,7 +1,15 @@
-import type { UsageGrowth, UsageLimit } from '@colanode/core';
+import type { UsageLimit } from '@colanode/core';
 
 const dayMs = 86_400_000;
 const farthestDays = 3650;
+
+/** Average change in bytes a day. */
+export type UsageGrowth = {
+  attachmentBytesPerDay: number;
+  /** The growth of what stays on the server. */
+  serverAttachmentBytesPerDay: number;
+  databaseBytesPerDay: number;
+};
 
 export type DailySample = {
   at: Date;
@@ -19,7 +27,7 @@ export const measureGrowth = (
   samples: DailySample[],
   windowDays: number,
   databaseBytes: number
-): Required<UsageGrowth> | null => {
+): UsageGrowth | null => {
   const last = samples.at(-1);
   if (!last) return null;
   const first = samples.find(
@@ -31,7 +39,6 @@ export const measureGrowth = (
   const scale =
     last.contentBytes > 0 ? Math.max(1, databaseBytes / last.contentBytes) : 1;
   return {
-    days,
     attachmentBytesPerDay: attachments / days,
     serverAttachmentBytesPerDay:
       (attachments - (last.movedBytes - first.movedBytes)) / days,

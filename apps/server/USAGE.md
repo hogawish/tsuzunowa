@@ -4,23 +4,22 @@ Set `TSUZUNOWA_USAGE_ENABLED=true` on each server process and restart to collect
 
 ## The usage page
 
-People who may manage the whole server see **Usage and cost** under Server administration. It shows sizes and traffic for the server, a workspace or a Space over 24 hours, 7 days, 30 days or a year. It also shows limits, the date each limit would be reached, and an estimate of the monthly cloud cost. The page says so when collection is off or nothing has been collected yet, and gray columns mark time without records.
+People who may manage the whole server see **Server usage** under Server administration. It shows sizes and traffic for the server, a workspace or a Space over 24 hours, 7 days, 30 days or a year. It also shows limits and the date each limit would be reached. The page says so when collection is off or nothing has been collected yet, and gray columns mark time without records.
 
 `GET /client/v1/accounts/server-administration/usage` and its `/series` return the same numbers. Both check for a server operator. Workspace owners and Agent keys are refused. The name of a Space is returned only to an operator who may open that Space, by the same check as the access history. Others get its identifier, sizes and traffic with `hidden: true`. A Space or workspace that no longer exists has `deleted: true`.
 
 Every setting in the `usage` section of the config file is optional:
 
-| Setting             | Default                                                | Meaning                                          |
-| ------------------- | ------------------------------------------------------ | ------------------------------------------------ |
-| `warnPercent`       | 80                                                     | Share of a limit that shows a warning            |
-| `criticalPercent`   | 95                                                     | Share of a limit that shows the stronger warning |
-| `attachmentLimitGb` | none                                                   | Limit for attachments                            |
-| `databaseLimitGb`   | none                                                   | Limit for the whole database                     |
-| `cloudPlans`        | [cloud-prices.json](./src/lib/usage/cloud-prices.json) | Replaces the whole price table                   |
+| Setting             | Default | Meaning                                          |
+| ------------------- | ------- | ------------------------------------------------ |
+| `warnPercent`       | 80      | Share of a limit that shows a warning            |
+| `criticalPercent`   | 95      | Share of a limit that shows the stronger warning |
+| `attachmentLimitGb` | none    | Limit for attachments                            |
+| `databaseLimitGb`   | none    | Limit for the whole database                     |
 
 The disk that holds attachments is checked without a setting when storage is local. 1 GB is 1024³ bytes.
 
-Every price names its source page and the date it was checked. Prices are list prices in US dollars. Check them again before relying on an estimate. The page adds ranges for what the records leave out: write-ahead log and free space, app files and protocol overhead, and storage requests. Tax, load balancers, public addresses, monitoring, support plans and discounts are not included.
+The page once had an estimate of cloud costs, with a `cloudPlans` setting for its prices. Both are gone. A config file that still has the setting starts as before, and the setting does nothing.
 
 Warnings appear only on the page. Nothing is sent by email or chat.
 
