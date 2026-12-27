@@ -36,6 +36,7 @@ import {
   serverIntegrationsConfigSchema,
   serverAppearanceSchema,
   serverBrowserStorageSchema,
+  serverNoticeSchema,
 } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:app');
@@ -358,6 +359,7 @@ export class AppService {
       browserStorage: serverBrowserStorageSchema.safeParse(
         config.browserStorage
       ).data,
+      notice: serverNoticeSchema.safeParse(config.notice).data,
       integrations: serverIntegrationsConfigSchema.safeParse(
         config.integrations
       ).data,

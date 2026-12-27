@@ -10,6 +10,7 @@ export * from './accounts/account-suspension';
 export * from './accounts/account-verification';
 export * from './accounts/server-appearance';
 export * from './accounts/server-browser-storage';
+export * from './accounts/server-notice';
 export * from './accounts/server-storage';
 export * from './auth/email-login';
 export * from './auth/email-password-reset-complete';

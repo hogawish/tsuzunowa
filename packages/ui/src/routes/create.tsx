@@ -1,14 +1,30 @@
+import { eq, useLiveQuery } from '@tanstack/react-db';
 import { createRoute, redirect } from '@tanstack/react-router';
 
 import { collections } from '@colanode/ui/collections';
 import { buildMetadataKey } from '@colanode/ui/collections/metadata';
+import { ServerNotice } from '@colanode/ui/components/servers/server-notice';
 import { WorkspaceCreate } from '@colanode/ui/components/workspaces/workspace-create';
 import { WorkspaceCreateTab } from '@colanode/ui/components/workspaces/workspace-create-tab';
 import { rootRoute } from '@colanode/ui/routes/root';
 
 const Component = () => {
   const { accountId } = workspaceCreateRoute.useLoaderData();
-  return <WorkspaceCreate accountId={accountId} />;
+  const account = useLiveQuery(
+    (q) =>
+      q
+        .from({ accounts: collections.accounts })
+        .where(({ accounts }) => eq(accounts.id, accountId))
+        .select(({ accounts }) => ({ server: accounts.server }))
+        .findOne(),
+    [accountId]
+  ).data;
+  return (
+    <>
+      <WorkspaceCreate accountId={accountId} />
+      <ServerNotice domain={account?.server} floating />
+    </>
+  );
 };
 
 export const workspaceCreateRoute = createRoute({

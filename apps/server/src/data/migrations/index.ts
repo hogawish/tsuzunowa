@@ -68,6 +68,7 @@ import { addUploadStorageLocation } from './00080-add-upload-storage-location';
 import { createStorageTransfers } from './00081-create-storage-transfers';
 import { addMovedFileBytes } from './00082-add-moved-file-bytes';
 import { createStorageChecks } from './00083-create-storage-checks';
+import { createServerNotice } from './00084-create-server-notice';
 import { createServerBrowserStorage } from './00093-create-server-browser-storage';
 
 export const databaseMigrations: Record<string, Migration> = {
@@ -144,5 +145,6 @@ export const databaseMigrations: Record<string, Migration> = {
   '00081_create_storage_transfers': createStorageTransfers,
   '00082_add_moved_file_bytes': addMovedFileBytes,
   '00083_create_storage_checks': createStorageChecks,
+  '00084_create_server_notice': createServerNotice,
   '00093_create_server_browser_storage': createServerBrowserStorage,
 };

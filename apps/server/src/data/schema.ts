@@ -658,6 +658,12 @@ export interface DatabaseSchema {
     policy: JSONColumnType<BrowserStoragePolicy, string, string>;
     version: number;
   };
+  server_notice: {
+    id: number;
+    message: string;
+    tone: 'info' | 'warning';
+    version: number;
+  };
   account_verification_settings: {
     id: number;
     mode: AccountVerificationType | null;

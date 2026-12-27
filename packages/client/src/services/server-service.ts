@@ -17,6 +17,7 @@ import {
   serverIntegrationsConfigSchema,
   serverAppearanceSchema,
   serverBrowserStorageSchema,
+  serverNoticeSchema,
 } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:server');
@@ -104,13 +105,15 @@ export class ServerService {
     await this.app.jobs.triggerJobSchedule(scheduleId);
   }
 
-  private appearanceRequest = 0;
-  private lastAppearanceResponse = 0;
+  private syncRequest = 0;
+  private lastSyncResponse = 0;
 
   public async sync(): Promise<boolean> {
-    const request = ++this.appearanceRequest;
+    const request = ++this.syncRequest;
     const config = await ServerService.fetchServerConfig(this.configUrl);
     if (config) {
+      // A pre-save poll can finish after the operator's refresh.
+      const late = request < this.lastSyncResponse;
       const attributes: ServerAttributes = {
         ...this.attributes,
         sha: config.sha,
@@ -119,15 +122,15 @@ export class ServerService {
         scopedDocumentSync: config.scopedDocumentSync,
         nodeStates: config.nodeStates,
         chatEnabled: config.chatEnabled,
-        // A pre-save poll can finish after the operator's refresh.
-        appearance:
-          request < this.lastAppearanceResponse
-            ? this.attributes.appearance
-            : serverAppearanceSchema.safeParse(config.appearance).data,
-        browserStorage:
-          request < this.lastAppearanceResponse
-            ? this.attributes.browserStorage
-            : serverBrowserStorageSchema.safeParse(config.browserStorage).data,
+        appearance: late
+          ? this.attributes.appearance
+          : serverAppearanceSchema.safeParse(config.appearance).data,
+        notice: late
+          ? this.attributes.notice
+          : serverNoticeSchema.safeParse(config.notice).data,
+        browserStorage: late
+          ? this.attributes.browserStorage
+          : serverBrowserStorageSchema.safeParse(config.browserStorage).data,
         integrations: serverIntegrationsConfigSchema.safeParse(
           config.integrations
         ).data,
@@ -142,10 +145,7 @@ export class ServerService {
       };
 
       this.attributes = attributes;
-      this.lastAppearanceResponse = Math.max(
-        request,
-        this.lastAppearanceResponse
-      );
+      this.lastSyncResponse = Math.max(request, this.lastSyncResponse);
       this.avatar = config.avatar;
       this.name = config.name;
       this.version = config.version;

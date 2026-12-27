@@ -16,6 +16,7 @@ import {
 } from './accounts/page-invitation-accept';
 import { ServerAppearanceMutationHandler } from './accounts/server-appearance';
 import { ServerBrowserStorageMutationHandler } from './accounts/server-browser-storage';
+import { ServerNoticeMutationHandler } from './accounts/server-notice';
 import { ServerStorageMutationHandler } from './accounts/server-storage';
 import { WorkspaceCreationGrantMutationHandler } from './accounts/workspace-creation-grant';
 import { BrowserStorageClearMutationHandler } from './apps/browser-storage-clear';
@@ -145,6 +146,7 @@ export const buildMutationHandlerMap = (
     'server.browser-storage.change': new ServerBrowserStorageMutationHandler(
       app
     ),
+    'server.notice.change': new ServerNoticeMutationHandler(app),
     'server.storage.change': new ServerStorageMutationHandler(app),
     'agent.key': new AgentKeyMutationHandler(app),
     'workspace.creation-grant': new WorkspaceCreationGrantMutationHandler(app),

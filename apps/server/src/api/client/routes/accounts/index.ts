@@ -20,6 +20,7 @@ import { ownManagementRoutes, adminManagementRoutes } from './agent-management';
 import { agentMembershipDelegationRoutes } from './agent-membership-delegations';
 import { serverAppearanceRoutes } from './server-appearance';
 import { serverBrowserStorageRoutes } from './server-browser-storage';
+import { serverNoticeRoutes } from './server-notice';
 import { serverStorageRoutes } from './server-storage';
 import { serverUsageRoutes } from './server-usage';
 import { workspaceCreationGrantRoutes } from './workspace-creation-grants';
@@ -58,6 +59,9 @@ export const accountRoutes: FastifyPluginCallback = (instance, _, done) => {
     });
     subInstance.register(agentMembershipDelegationRoutes, {
       prefix: '/server-administration/agent-membership-delegations',
+    });
+    subInstance.register(serverNoticeRoutes, {
+      prefix: '/server-administration/notice',
     });
     subInstance.register(serverAppearanceRoutes, {
       prefix: '/server-administration/appearance',

@@ -37,6 +37,11 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
           ...policy,
           version: browserStorage.version,
         },
+        notice: await database
+          .selectFrom('server_notice')
+          .select(['message', 'tone', 'version'])
+          .where('id', '=', 1)
+          .executeTakeFirstOrThrow(),
         name: config.name,
         avatar: config.avatar ?? '',
         version: build.version,

@@ -2,6 +2,7 @@ import {
   ServerAppearance,
   ServerBrowserStorage,
   ServerIntegrationsConfig,
+  ServerNotice,
 } from '@colanode/core';
 
 export type ServerAccountAttributes = {
@@ -14,6 +15,7 @@ export type ServerAccountAttributes = {
 export type ServerAttributes = {
   appearance?: ServerAppearance;
   browserStorage?: ServerBrowserStorage;
+  notice?: ServerNotice;
   pathPrefix?: string | null;
   insecure?: boolean;
   account?: ServerAccountAttributes;
