@@ -15,8 +15,10 @@ import {
   SpaceInvitationAcceptHandler,
 } from './accounts/page-invitation-accept';
 import { ServerAppearanceMutationHandler } from './accounts/server-appearance';
+import { ServerBrowserStorageMutationHandler } from './accounts/server-browser-storage';
 import { ServerStorageMutationHandler } from './accounts/server-storage';
 import { WorkspaceCreationGrantMutationHandler } from './accounts/workspace-creation-grant';
+import { BrowserStorageClearMutationHandler } from './apps/browser-storage-clear';
 import { MetadataDeleteMutationHandler } from './apps/metadata-delete';
 import { MetadataUpdateMutationHandler } from './apps/metadata-update';
 import { TabCreateMutationHandler } from './apps/tab-create';
@@ -140,12 +142,16 @@ export const buildMutationHandlerMap = (
     'account.verification-settings.change':
       new AccountVerificationMutationHandler(app),
     'server.appearance.change': new ServerAppearanceMutationHandler(app),
+    'server.browser-storage.change': new ServerBrowserStorageMutationHandler(
+      app
+    ),
     'server.storage.change': new ServerStorageMutationHandler(app),
     'agent.key': new AgentKeyMutationHandler(app),
     'workspace.creation-grant': new WorkspaceCreationGrantMutationHandler(app),
     'workspace.space-creation.set': new SpaceCreationMutationHandler(app),
     'document.update': new DocumentUpdateMutationHandler(app),
     'metadata.update': new MetadataUpdateMutationHandler(app),
+    'browser.storage.clear': new BrowserStorageClearMutationHandler(app),
     'metadata.delete': new MetadataDeleteMutationHandler(app),
     'email.password.reset.init': new EmailPasswordResetInitMutationHandler(app),
     'email.password.reset.complete':

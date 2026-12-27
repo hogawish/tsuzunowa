@@ -8,6 +8,7 @@ import { afterAll, expect, it, vi } from 'vitest';
 import { serverAppearanceRoutes } from '@colanode/server/api/client/routes/accounts/server-appearance';
 import { configGetRoute } from '@colanode/server/api/config';
 import { createServerAppearance } from '@colanode/server/data/migrations/00055-create-server-appearance';
+import { createServerBrowserStorage } from '@colanode/server/data/migrations/00093-create-server-browser-storage';
 
 import { db, pg } from '../helpers/notion-database';
 
@@ -41,6 +42,7 @@ it('persists the operator default, rejects other accounts and stale writes, and 
     "CREATE TABLE accounts (id text primary key, status integer); INSERT INTO accounts VALUES ('operator',1),('inactive',0),('member',1)"
   );
   await createServerAppearance.up(db);
+  await createServerBrowserStorage.up(db);
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
   app.addHook('onRequest', async (request) => {

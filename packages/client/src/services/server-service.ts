@@ -16,6 +16,7 @@ import {
   ServerConfig,
   serverIntegrationsConfigSchema,
   serverAppearanceSchema,
+  serverBrowserStorageSchema,
 } from '@colanode/core';
 
 const debug = createDebugger('desktop:service:server');
@@ -123,6 +124,10 @@ export class ServerService {
           request < this.lastAppearanceResponse
             ? this.attributes.appearance
             : serverAppearanceSchema.safeParse(config.appearance).data,
+        browserStorage:
+          request < this.lastAppearanceResponse
+            ? this.attributes.browserStorage
+            : serverBrowserStorageSchema.safeParse(config.browserStorage).data,
         integrations: serverIntegrationsConfigSchema.safeParse(
           config.integrations
         ).data,

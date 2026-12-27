@@ -33,9 +33,7 @@ declare module '@colanode/client/jobs' {
 
 const DOWNLOAD_RETRIES_LIMIT = 10;
 
-export class LocalFileDownloadJobHandler
-  implements JobHandler<LocalFileDownloadInput>
-{
+export class LocalFileDownloadJobHandler implements JobHandler<LocalFileDownloadInput> {
   private readonly app: AppService;
 
   constructor(app: AppService) {
@@ -116,22 +114,35 @@ export class LocalFileDownloadJobHandler
         download_completed_at: null,
       });
 
+      // One after the other, and all before the end: a page that hears of the
+      // progress last would show a download that never finishes.
+      let progressUpdates = Promise.resolve();
       const response = await workspace.account.client.get(
         `v1/workspaces/${workspace.workspaceId}/files/${file.id}`,
         {
-          onDownloadProgress: async (progress, _chunk) => {
+          onDownloadProgress: (progress) => {
             const percentage = Math.round((progress.percent || 0) * 100);
-            await this.updateLocalFile(workspace, localFile.id, {
-              download_progress: percentage,
-              download_error_code: null,
-              download_error_message: null,
-            });
+            progressUpdates = progressUpdates
+              .then(() =>
+                this.updateLocalFile(workspace, localFile.id, {
+                  download_progress: percentage,
+                  download_error_code: null,
+                  download_error_message: null,
+                })
+              )
+              .catch(() => {});
           },
         }
       );
 
-      const writeStream = await this.app.fs.writeStream(localFile.path);
-      await response.body?.pipeTo(writeStream);
+      const { files } = await this.app.storage.getLimits(workspace);
+      if (files.keep || this.app.meta.type !== 'web') {
+        const writeStream = await this.app.fs.writeStream(localFile.path);
+        await response.body?.pipeTo(writeStream);
+      } else {
+        await workspace.files.holdFile(file, await response.blob());
+      }
+      await progressUpdates;
 
       await this.updateLocalFile(workspace, localFile.id, {
         download_status: DownloadStatus.Completed,
@@ -216,7 +227,7 @@ export class LocalFileDownloadJobHandler
       return;
     }
 
-    const url = await this.app.fs.url(updatedLocalFile.path);
+    const url = await workspace.files.getFileUrl(updatedLocalFile);
     eventBus.publish({
       type: 'local.file.updated',
       workspace: {

@@ -1,4 +1,8 @@
-import { ServerAppearance, ServerIntegrationsConfig } from '@colanode/core';
+import {
+  ServerAppearance,
+  ServerBrowserStorage,
+  ServerIntegrationsConfig,
+} from '@colanode/core';
 
 export type ServerAccountAttributes = {
   google: {
@@ -9,6 +13,7 @@ export type ServerAccountAttributes = {
 
 export type ServerAttributes = {
   appearance?: ServerAppearance;
+  browserStorage?: ServerBrowserStorage;
   pathPrefix?: string | null;
   insecure?: boolean;
   account?: ServerAccountAttributes;

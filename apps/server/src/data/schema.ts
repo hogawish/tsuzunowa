@@ -15,6 +15,7 @@ import type {
   AccessState,
   AccessSubjectType,
   AccessTargetType,
+  BrowserStoragePolicy,
   ContentReviewStatus,
 } from '@colanode/core';
 import {
@@ -628,6 +629,11 @@ export interface DatabaseSchema {
   server_appearance: {
     id: number;
     theme: 'classic' | 'tsuzunowa';
+    version: number;
+  };
+  server_browser_storage: {
+    id: number;
+    policy: JSONColumnType<BrowserStoragePolicy, string, string>;
     version: number;
   };
   account_verification_settings: {
