@@ -4,11 +4,29 @@ import type { AddressInfo } from 'node:net';
 /** An S3 that lives in memory. It lists two objects at a time. */
 export const startFakeS3 = async () => {
   const objects = new Map<string, Buffer>();
-  const faults = { status: 0, ignoreIfNoneMatch: false };
+  const faults = {
+    status: 0,
+    ignoreIfNoneMatch: false,
+    /** Answers once it has every byte, not once the request is over. */
+    answerEarly: false,
+  };
   const server = createServer(async (request, response) => {
     const key = decodeURIComponent(request.url!.split('?')[0]!);
     const chunks: Buffer[] = [];
-    for await (const chunk of request) chunks.push(chunk as Buffer);
+    try {
+      for await (const chunk of request) {
+        chunks.push(chunk as Buffer);
+        const size = Number(request.headers['x-amz-decoded-content-length']);
+        if (!faults.answerEarly || response.headersSent || !size) continue;
+        const body = unchunk(Buffer.concat(chunks));
+        if (body.length < size) continue;
+        objects.set(key, body);
+        response.writeHead(200, { etag: '"x"' }).end();
+      }
+    } catch {
+      return; // The sender broke it off. Nothing is kept.
+    }
+    if (response.headersSent) return;
     const fail = (status: number, code: string) =>
       response
         .writeHead(status, { 'content-type': 'application/xml' })

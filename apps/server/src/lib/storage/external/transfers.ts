@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { type Readable, Transform } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { finished, pipeline } from 'node:stream/promises';
 
 import { sql } from 'kysely';
 
@@ -205,6 +205,9 @@ const copy = async (
         size,
         signal
       );
+      // A storage may answer as soon as it has every byte. What was sent is
+      // only known, and checked, once the file has ended here as well.
+      await finished(sent.stream, { readable: false, signal });
     } catch (error) {
       // What the storage says about a broken stream hides the cause.
       throw signal.aborted ? signal.reason : (sourceError ?? error);

@@ -1,5 +1,7 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
+import { Readable } from 'node:stream';
+import { setTimeout } from 'node:timers/promises';
 
 import { sql } from 'kysely';
 import {
@@ -649,6 +651,52 @@ it('stops one of two servers that start from the same number', async () => {
       .executeTakeFirst()
   ).toEqual({ stop_reason: 'NUMBER_IS_TAKEN' });
 });
+
+it.each([
+  ['the file', 'early', 'some content', 'bucket', null],
+  ['a longer file', 'early', 'some content+', 'primary', 'SIZE_MISMATCH'],
+  ['a longer file', 'at the end', 'some content+', 'primary', 'SIZE_MISMATCH'],
+  ['a shorter file', 'at the end', 'some', 'primary', 'SIZE_MISMATCH'],
+])(
+  'checks the end of %s when a bucket answers %s',
+  async (_, when, content, storageId, error) => {
+    const s3 = await startFakeS3();
+    externalStorages.set(
+      'bucket',
+      new ExternalS3Storage({
+        type: 's3',
+        endpoint: s3.endpoint,
+        region: 'auto',
+        accessKey: 'test',
+        secretKey: 'test',
+        bucket: 'attachments',
+        forcePathStyle: true,
+      })
+    );
+    const slow = vi.spyOn(storage, 'download').mockImplementation(async () => ({
+      stream: Readable.from(
+        (async function* () {
+          yield Buffer.from(content.slice(0, 12));
+          await setTimeout(200);
+          if (content.length > 12) yield Buffer.from(content.slice(12));
+        })()
+      ),
+    }));
+    try {
+      await linkExternalStorage('bucket');
+      await configure(true, [{ ...everything, storageId: 'bucket' }]);
+      const file = await addFile('some content');
+      s3.faults.answerEarly = when === 'early';
+      await work();
+      expect(await file.transfer()).toMatchObject({ last_error: error });
+      expect((await file.upload())?.storage_id).toBe(storageId);
+    } finally {
+      slow.mockRestore();
+      externalStorages.delete('bucket');
+      await s3.close();
+    }
+  }
+);
 
 it('moves to a bucket, and refuses one that replaces what it should keep', async () => {
   const s3 = await startFakeS3();

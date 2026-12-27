@@ -1,4 +1,4 @@
-import { Readable } from 'node:stream';
+import { PassThrough, Readable } from 'node:stream';
 
 import {
   DeleteObjectCommand,
@@ -65,15 +65,26 @@ export class ExternalS3Storage implements ExternalStorage {
         'FILE_TOO_LARGE',
         'The file is larger than this storage takes in one request.'
       );
-    await this.client.send(
-      new PutObjectCommand({
-        ...this.at(key),
-        Body: data,
-        ContentLength: size,
-        ContentType: 'application/octet-stream',
-      }),
-      { abortSignal: signal }
-    );
+    // The client leaves an error of the stream it is given unhandled, which ends
+    // the process, and never ends the request. So it gets one that has none.
+    const body = new PassThrough();
+    const broken = new AbortController();
+    data.once('error', (error) => broken.abort(error));
+    if (data.errored) throw data.errored;
+    try {
+      await this.client.send(
+        new PutObjectCommand({
+          ...this.at(key),
+          Body: data.pipe(body),
+          ContentLength: size,
+          ContentType: 'application/octet-stream',
+        }),
+        { abortSignal: AbortSignal.any([signal, broken.signal]) }
+      );
+    } catch (error) {
+      body.destroy();
+      throw data.errored ?? error;
+    }
   }
 
   async read(key: string, signal?: AbortSignal): Promise<Readable> {
