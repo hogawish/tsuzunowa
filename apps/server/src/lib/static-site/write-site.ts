@@ -1,0 +1,461 @@
+import type { Readable } from 'node:stream';
+
+import { compareString, type FieldAttributes } from '@colanode/core';
+import { createLogger } from '@colanode/server/lib/logger';
+import {
+  escapeHtml,
+  siteHref,
+  tag,
+} from '@colanode/server/lib/static-site/html';
+import {
+  readBodies,
+  type Site,
+  type SiteEntry,
+  type SiteFile,
+} from '@colanode/server/lib/static-site/read-site';
+import {
+  renderDatabase,
+  renderValue,
+  type SiteDatabaseReferences,
+} from '@colanode/server/lib/static-site/render-database';
+import {
+  renderDocument,
+  renderFile,
+  renderNodeLink,
+  type SiteFileLink,
+  type SiteReferences,
+} from '@colanode/server/lib/static-site/render-document';
+import type { ZipWriter } from '@colanode/server/lib/static-site/zip-writer';
+import {
+  staticSiteScript,
+  staticSiteStyle,
+} from '@colanode/server/templates/static-site';
+
+const logger = createLogger('server:static-site');
+
+export type SiteProblem = { page: string; file: string; reason: string };
+
+export type SiteProgress = {
+  pages: number;
+  totalPages: number;
+  files: number;
+  totalFiles: number;
+  bytes: number;
+  totalBytes: number;
+};
+
+const CONTENTS = 'contents.html';
+const PROBLEMS = 'missing-files.html';
+const BODY_BATCH = 50;
+
+// Only the files of the export run or load, apart from pictures and previews
+// that a page shows from elsewhere, as it does in the app.
+const policy = [
+  "default-src 'none'",
+  "img-src 'self' file: data: https:",
+  "media-src 'self' file:",
+  "style-src 'self' file: 'unsafe-inline'",
+  "script-src 'self' file:",
+  'frame-src https://drive.google.com',
+  "base-uri 'none'",
+  "form-action 'none'",
+].join('; ');
+
+const renderShell = (path: string, title: string, body: string): string =>
+  '<!doctype html>\n' +
+  tag(
+    'html',
+    {},
+    tag(
+      'head',
+      {},
+      tag('meta', { charset: 'utf-8' }),
+      tag('meta', {
+        name: 'viewport',
+        content: 'width=device-width, initial-scale=1',
+      }),
+      tag('meta', {
+        'http-equiv': 'Content-Security-Policy',
+        content: policy,
+      }),
+      tag('title', {}, escapeHtml(title)),
+      tag('link', {
+        rel: 'stylesheet',
+        href: siteHref('assets/site.css', path),
+      })
+    ),
+    tag(
+      'body',
+      {},
+      tag('main', {}, body),
+      tag('script', { src: siteHref('assets/site.js', path) })
+    )
+  );
+
+const createRenderer = (site: Site) => {
+  const isThere = (id: string) => site.entries.has(id);
+  const person = (id: string) => site.people.get(id) ?? 'Unknown';
+
+  const link = (path: string) => (id: string) => {
+    const entry = site.entries.get(id);
+    return entry
+      ? { href: siteHref(entry.path, path), name: entry.name, kind: entry.kind }
+      : null;
+  };
+  const fileLink = (file: SiteFile, path: string): SiteFileLink => ({
+    name: file.name,
+    mimeType: file.mimeType,
+    subtype: file.subtype,
+    size: file.size,
+    href: file.problem ? null : siteHref(file.path, path),
+    problem: file.problem,
+  });
+
+  const databaseAt = (
+    databaseId: string,
+    path: string,
+    viewId: string | null
+  ): string | null => {
+    const found = site.databases.get(databaseId);
+    if (!found) return null;
+    const references: SiteDatabaseReferences = {
+      link: link(path),
+      person,
+      cover: (recordId, mode) => {
+        const file = site.files.get(
+          site.entries.get(recordId)?.covers[mode] ?? ''
+        );
+        return file ? fileLink(file, path) : null;
+      },
+    };
+    // A view made for one place on a page is only a tab there.
+    const elsewhere = new Set(
+      found.views
+        .filter(({ id, inline }) => inline && id !== viewId)
+        .map(({ id }) => id)
+    );
+    return renderDatabase({
+      views: found.selected.views.filter(({ id }) => !elsewhere.has(id)),
+      initialViewId: viewId,
+      nameField: found.nameField,
+      records: found.records,
+      references,
+    });
+  };
+
+  const references = (path: string): SiteReferences => ({
+    link: link(path),
+    person,
+    file: (id) => {
+      const file = site.files.get(id);
+      return file ? fileLink(file, path) : null;
+    },
+    database: (id, viewId) => {
+      const html = databaseAt(id, path, viewId);
+      return (
+        html &&
+        tag(
+          'p',
+          { class: 'database-name' },
+          escapeHtml(site.entries.get(id)?.name)
+        ) + html
+      );
+    },
+  });
+
+  const renderTrail = (entry: SiteEntry): string => {
+    const above: SiteEntry[] = [];
+    const seen = new Set([entry.id]);
+    for (let id = entry.parentId; id && !seen.has(id); ) {
+      seen.add(id);
+      const parent = site.entries.get(id);
+      if (!parent) break;
+      above.unshift(parent);
+      id = parent.parentId;
+    }
+    const root = site.entries.get(site.rootId)!;
+    // A database shown from elsewhere has no page above it here.
+    if (entry !== root && above[0] !== root) above.unshift(root);
+    return tag(
+      'ol',
+      { class: 'trail' },
+      ...above.map((at) =>
+        tag(
+          'li',
+          {},
+          tag(
+            'a',
+            { href: siteHref(at.path, entry.path) },
+            escapeHtml(at.name)
+          )
+        )
+      ),
+      tag(
+        'li',
+        {},
+        tag('a', { href: siteHref(CONTENTS, entry.path) }, 'Contents')
+      )
+    );
+  };
+
+  const renderFields = (entry: SiteEntry): string => {
+    let fields: FieldAttributes[] = [];
+    let record;
+    if (site.rootRecord && entry.id === site.rootId)
+      ({ fields, record } = site.rootRecord);
+    else {
+      const found = site.databases.get(entry.parentId ?? '');
+      const shown = found?.selected.records.get(entry.id);
+      record = found?.records.get(entry.id);
+      fields = Object.values(found?.fields ?? {})
+        .filter(({ id }) => shown?.has(id))
+        .sort((a, b) => compareString(a.index, b.index));
+    }
+    if (!record || !fields.length) return '';
+    return (
+      tag(
+        'dl',
+        { class: 'fields' },
+        ...fields.map(
+          (field) =>
+            tag('dt', {}, escapeHtml(field.name)) +
+            tag(
+              'dd',
+              {},
+              renderValue(field, record, { link: link(entry.path), person })
+                .html
+            )
+        )
+      ) + tag('hr', { class: 'divider' })
+    );
+  };
+
+  const renderPage = (
+    entry: SiteEntry,
+    body: Parameters<typeof renderDocument>[1]
+  ): string => {
+    const refer = references(entry.path);
+    const placed = new Set(Object.keys(body?.blocks ?? {}));
+    // What the text does not place would otherwise have no way in.
+    const others = [...entry.children]
+      .filter((id) => isThere(id) && !placed.has(id))
+      .flatMap((id) => refer.link(id) ?? []);
+    if (entry.kind === 'folder')
+      others.sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { numeric: true })
+      );
+    const folderFiles =
+      entry.kind === 'folder'
+        ? [...entry.files].flatMap((id) => refer.file(id) ?? [])
+        : [];
+    return renderShell(
+      entry.path,
+      entry.name,
+      renderTrail(entry) +
+        tag('h1', { class: 'page-title' }, escapeHtml(entry.name)) +
+        (entry.kind === 'record' ? renderFields(entry) : '') +
+        (entry.kind === 'database'
+          ? (databaseAt(entry.id, entry.path, null) ?? '')
+          : '') +
+        tag(
+          'div',
+          { class: 'document' },
+          renderDocument(entry.id, body, refer),
+          ...others.map(renderNodeLink),
+          ...folderFiles.map((file) => renderFile(file))
+        ) +
+        (entry.id === site.rootId && listProblems(site).length
+          ? tag(
+              'p',
+              { class: 'site-foot' },
+              tag(
+                'a',
+                { href: PROBLEMS },
+                'Some files could not be included in this export'
+              )
+            )
+          : '')
+    );
+  };
+
+  const renderContents = (): string => {
+    const drawn = new Set<string>();
+    const branch = (id: string): string => {
+      const entry = site.entries.get(id);
+      if (!entry || drawn.has(id)) return '';
+      drawn.add(id);
+      // Pages kept inside rows are listed under their database.
+      const rows = site.databases.get(id)?.selected.records.keys() ?? [];
+      const below = [
+        ...entry.children,
+        ...[...rows].flatMap((row) => [
+          ...(site.entries.get(row)?.children ?? []),
+        ]),
+      ]
+        .map(branch)
+        .join('');
+      return tag(
+        'li',
+        {},
+        tag(
+          'a',
+          { href: siteHref(entry.path, CONTENTS) },
+          escapeHtml(entry.name)
+        ),
+        below && tag('ul', { class: 'contents' }, below)
+      );
+    };
+    const main = branch(site.rootId);
+    const shown = [...site.entries.values()]
+      .filter(({ kind, followed }) => kind === 'database' && !followed)
+      .map(({ id }) => branch(id))
+      .join('');
+    return renderShell(
+      CONTENTS,
+      'Contents',
+      tag('h1', { class: 'page-title' }, 'Contents') +
+        tag('ul', { class: 'contents' }, main) +
+        (shown &&
+          tag('h2', {}, 'Databases shown on these pages') +
+            tag('ul', { class: 'contents' }, shown))
+    );
+  };
+
+  const renderProblems = (): string =>
+    renderShell(
+      PROBLEMS,
+      'Files that are not included',
+      tag('h1', { class: 'page-title' }, 'Files that are not included') +
+        tag(
+          'ul',
+          { class: 'contents' },
+          ...[...site.files.values()]
+            .filter(({ problem, omitted }) => problem && !omitted)
+            .map((file) => {
+              const page = site.entries.get(file.parentId)!;
+              return tag(
+                'li',
+                {},
+                tag(
+                  'a',
+                  { href: siteHref(page.path, PROBLEMS) },
+                  escapeHtml(page.name)
+                ),
+                ` — ${escapeHtml(file.name)}: ${escapeHtml(file.problem)}`
+              );
+            })
+        )
+    );
+
+  return { renderPage, renderContents, renderProblems };
+};
+
+/** The files that should be in the export and are not. */
+export const listProblems = (site: Site): SiteProblem[] =>
+  [...site.files.values()].flatMap((file) =>
+    file.problem && !file.omitted
+      ? [
+          {
+            page: site.entries.get(file.parentId)?.name ?? '',
+            file: file.name,
+            reason: file.problem,
+          },
+        ]
+      : []
+  );
+
+type WriteOptions = {
+  openFile: (
+    file: NonNullable<SiteFile['stored']>
+  ) => Promise<{ stream: Readable }>;
+  loadBodies?: typeof readBodies;
+  onProgress?: (progress: SiteProgress) => void;
+  signal?: AbortSignal;
+};
+
+/**
+ * Writes the whole export. The files go first: only when one has been read to
+ * its end is it certain that a page may point to it.
+ */
+export const writeSite = async (
+  site: Site,
+  zip: ZipWriter,
+  { openFile, loadBodies = readBodies, onProgress, signal }: WriteOptions
+): Promise<void> => {
+  const files = [...site.files.values()].filter(({ stored }) => stored);
+  const entries = [...site.entries.values()];
+  const progress: SiteProgress = {
+    pages: 0,
+    totalPages: entries.length,
+    files: 0,
+    totalFiles: files.length,
+    bytes: 0,
+    totalBytes: files.reduce((sum, { size }) => sum + size, 0),
+  };
+  const report = () => onProgress?.({ ...progress });
+  report();
+
+  for (const file of files) {
+    signal?.throwIfAborted();
+    try {
+      const { stream } = await openFile(file.stored!);
+      const counted = async function* () {
+        for await (const chunk of stream) {
+          signal?.throwIfAborted();
+          progress.bytes += chunk.length;
+          report();
+          yield chunk as Uint8Array;
+        }
+      };
+      const { size, error } = await zip.addStream(
+        file.path,
+        counted(),
+        file.size
+      );
+      if (error) throw new UnreadableFileError(error);
+      if (size !== file.size)
+        file.problem = 'Its content on the server is not complete';
+    } catch (error) {
+      signal?.throwIfAborted();
+      // A failure to write is the end of the export, and one to read is not.
+      if (error instanceof ZipOutputError) throw error;
+      logger.warn({ err: error, fileId: file.id }, 'Could not export a file');
+      file.problem = 'It could not be read from the server';
+    }
+    progress.files++;
+    report();
+  }
+
+  const renderer = createRenderer(site);
+  for (let start = 0; start < entries.length; start += BODY_BATCH) {
+    signal?.throwIfAborted();
+    const part = entries.slice(start, start + BODY_BATCH);
+    const bodies = await loadBodies(
+      site.workspaceId,
+      part.map(({ id }) => id)
+    );
+    for (const entry of part) {
+      await zip.addText(
+        entry.path,
+        renderer.renderPage(entry, bodies.get(entry.id) ?? null)
+      );
+      progress.pages++;
+    }
+    report();
+  }
+  await zip.addText(CONTENTS, renderer.renderContents());
+  if (listProblems(site).length)
+    await zip.addText(PROBLEMS, renderer.renderProblems());
+  await zip.addText('assets/site.css', staticSiteStyle);
+  await zip.addText('assets/site.js', staticSiteScript);
+  await zip.end();
+};
+
+class UnreadableFileError extends Error {
+  constructor(cause: unknown) {
+    super('The file could not be read.', { cause });
+  }
+}
+
+/** What the output throws when it cannot take any more. */
+export class ZipOutputError extends Error {}

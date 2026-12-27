@@ -30,6 +30,14 @@ export type SelectedView = {
    * calendar, the ends of a bar.
    */
   placedBy: FieldAttributes[];
+  nameWidth: number | null;
+  wrapCells: boolean;
+  gallery?: {
+    cover: 'none' | 'first-image' | 'page-cover';
+    size: 'small' | 'medium' | 'large';
+    aspect: 'contain' | 'cover';
+    compact: boolean;
+  };
   /** Set for a board that is grouped. */
   board?: { field: FieldAttributes; columns: SiteBoardColumn[] };
 };
@@ -192,6 +200,16 @@ const selectView = (
         ? []
         : shown.map(({ id }) => id).filter((id) => !inBoard || inBoard.has(id)),
     placedBy,
+    nameWidth: view.nameWidth ?? null,
+    wrapCells: view.wrapCells === true,
+    ...(layout === 'gallery' && {
+      gallery: {
+        cover: view.galleryCover ?? 'first-image',
+        size: view.galleryCoverSize ?? 'medium',
+        aspect: view.galleryCoverAspect ?? 'cover',
+        compact: view.galleryCardLayout === 'compact',
+      },
+    }),
     ...(board && { board }),
   };
 };
