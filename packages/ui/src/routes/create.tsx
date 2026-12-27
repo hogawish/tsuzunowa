@@ -20,10 +20,12 @@ const Component = () => {
     [accountId]
   ).data;
   return (
-    <>
-      <WorkspaceCreate accountId={accountId} />
-      <ServerNotice domain={account?.server} floating />
-    </>
+    <div className="flex min-h-full flex-col">
+      <div className="flex-1">
+        <WorkspaceCreate accountId={accountId} />
+      </div>
+      <ServerNotice domain={account?.server} sticky />
+    </div>
   );
 };
 

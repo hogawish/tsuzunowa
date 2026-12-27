@@ -18,8 +18,9 @@ export const ServerNoticeSettings = ({ accountId }: { accountId: string }) => {
   // Keep what was typed when someone else saves first.
   const stale = draft !== undefined && draft.version !== settings.version;
   const shown = draft ?? settings;
+  // A draft stays based on what it was started from, until one of the two is chosen.
   const change = (next: Partial<ServerNotice>) => {
-    setDraft({ ...shown, ...next, version: settings.version });
+    setDraft({ ...shown, ...next });
     setError(undefined);
   };
   return (
@@ -102,7 +103,7 @@ export const ServerNoticeSettings = ({ accountId }: { accountId: string }) => {
               type="button"
               size="sm"
               variant="outline"
-              onClick={() => change({})}
+              onClick={() => change({ version: settings.version })}
             >
               Keep mine
             </Button>

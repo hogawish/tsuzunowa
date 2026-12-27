@@ -3,7 +3,7 @@ import {
   localOnlyCollectionOptions,
 } from '@tanstack/react-db';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { beforeEach, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ServerNotice as Notice } from '@colanode/core';
 import { ServerNoticeSettings } from '@colanode/ui/components/accounts/server-notice-settings';
@@ -51,7 +51,12 @@ it('shows only the message of the given server and follows changes', async () =>
 });
 
 const open = (output: Notice) => {
-  const executeMutation = vi.fn(async () => ({ success: true, output }));
+  const executeMutation = vi.fn(
+    async (): Promise<unknown> => ({
+      success: true,
+      output,
+    })
+  );
   Object.assign(window, { colanode: { executeMutation } });
   const settings = () => <ServerNoticeSettings accountId="operator" />;
   const view = render(settings());
@@ -84,23 +89,62 @@ it('saves a trimmed message with its style', async () => {
   });
 });
 
-it('keeps what was typed when someone else saves first', async () => {
-  const { executeMutation, refresh } = open({
-    message: 'Mine',
-    tone: 'info',
-    version: 2,
+const theirs: Notice = { message: 'Theirs', tone: 'warning', version: 1 };
+
+for (const during of ['editing', 'saving'])
+  describe(`when someone else's notice arrives while ${during}`, () => {
+    const conflict = async () => {
+      const opened = open({ message: 'Mine, too', tone: 'info', version: 2 });
+      const message = screen.getByLabelText('Message');
+      const save = screen.getByRole('button', { name: 'Save notice' });
+      fireEvent.change(message, { target: { value: 'Mine' } });
+      if (during === 'saving') {
+        opened.executeMutation.mockResolvedValueOnce({
+          success: false,
+          error: { code: 'api_error', message: 'The notice has changed.' },
+        });
+        fireEvent.click(save);
+        expect(await screen.findByRole('alert')).toHaveTextContent('changed');
+      }
+      // After a refused save, the client fetches it.
+      server.attributes = { notice: theirs };
+      opened.refresh();
+      opened.executeMutation.mockClear();
+
+      // Typing on is not a choice.
+      fireEvent.change(message, { target: { value: 'Mine, too' } });
+      fireEvent.change(screen.getByRole('combobox', { name: /Style/ }), {
+        target: { value: 'info' },
+      });
+      expect(screen.getByRole('alert')).toHaveTextContent('“Theirs”');
+      expect(message).toHaveValue('Mine, too');
+      expect(save).toBeDisabled();
+      fireEvent.submit(save.closest('form')!);
+      expect(opened.executeMutation).not.toHaveBeenCalled();
+      return { ...opened, message, save };
+    };
+
+    it('saves mine only after I chose to keep it', async () => {
+      const { executeMutation, message, save } = await conflict();
+      fireEvent.click(screen.getByRole('button', { name: 'Keep mine' }));
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(message).toHaveValue('Mine, too');
+      fireEvent.click(save);
+      await screen.findByRole('status');
+      expect(executeMutation).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: 'Mine, too', expectedVersion: 1 })
+      );
+    });
+
+    it('takes theirs', async () => {
+      const { executeMutation, message, save } = await conflict();
+      fireEvent.click(screen.getByRole('button', { name: 'Use theirs' }));
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(message).toHaveValue('Theirs');
+      expect(screen.getByRole('combobox', { name: /Style/ })).toHaveValue(
+        'warning'
+      );
+      expect(save).toBeDisabled();
+      expect(executeMutation).not.toHaveBeenCalled();
+    });
   });
-  const message = screen.getByLabelText('Message');
-  fireEvent.change(message, { target: { value: 'Mine' } });
-  server.attributes = { notice: { ...none, message: 'Theirs', version: 1 } };
-  refresh();
-  expect(screen.getByRole('alert')).toHaveTextContent('“Theirs”');
-  expect(message).toHaveValue('Mine');
-  expect(screen.getByRole('button', { name: 'Save notice' })).toBeDisabled();
-  fireEvent.click(screen.getByRole('button', { name: 'Keep mine' }));
-  fireEvent.click(screen.getByRole('button', { name: 'Save notice' }));
-  await screen.findByRole('status');
-  expect(executeMutation).toHaveBeenCalledExactlyOnceWith(
-    expect.objectContaining({ message: 'Mine', expectedVersion: 1 })
-  );
-});

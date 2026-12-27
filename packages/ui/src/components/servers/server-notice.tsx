@@ -6,11 +6,14 @@ import { cn } from '@colanode/ui/lib/utils';
 /** What the server's operators want everyone to see. */
 export const ServerNotice = ({
   domain,
-  floating,
+  sticky,
 }: {
   domain?: string;
-  /** Keep it in view on screens that scroll as a whole. */
-  floating?: boolean;
+  /**
+   * Keep it in view on screens that scroll as a whole. It must come last in a column that is at
+   * least as high as the screen: there it takes room of its own below the content.
+   */
+  sticky?: boolean;
 }) => {
   const notice = useLiveQuery(
     (q) => {
@@ -36,7 +39,7 @@ export const ServerNotice = ({
         notice.tone === 'warning'
           ? 'bg-orange-700 text-white'
           : 'border-t bg-secondary text-secondary-foreground',
-        floating && 'fixed inset-x-0 bottom-0 z-20'
+        sticky && 'sticky bottom-0 z-20'
       )}
     >
       {notice.message}
