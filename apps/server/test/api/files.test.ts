@@ -47,6 +47,49 @@ const extractPath = (location?: string) => {
 };
 
 describe('file uploads', () => {
+  it('rejects a team upload whose declared length differs from its file', async () => {
+    const account = await createAccount();
+    const workspace = await createWorkspace({ createdBy: account.id });
+    const user = await createUser({
+      workspaceId: workspace.id,
+      account,
+      role: 'owner',
+    });
+    const { token } = await createDevice({ accountId: account.id });
+    const rootId = await createSpaceNode({
+      workspaceId: workspace.id,
+      userId: user.id,
+    });
+    const fileId = await createFileNode({
+      workspaceId: workspace.id,
+      userId: user.id,
+      parentId: rootId,
+      rootId,
+      size: 4,
+      name: 'bounded.txt',
+      extension: '.txt',
+    });
+
+    const response = await app.inject({
+      method: 'POST',
+      url: `/client/v1/workspaces/${workspace.id}/files/${fileId}/tus`,
+      headers: {
+        ...buildAuthHeader(token),
+        'Tus-Resumable': '1.0.0',
+        'Upload-Length': '8',
+      },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(response.json().code).toBe(ApiErrorCode.FileSizeMismatch);
+    expect(
+      await database
+        .selectFrom('uploads')
+        .select('file_id')
+        .where('file_id', '=', fileId)
+        .executeTakeFirst()
+    ).toBeUndefined();
+  });
+
   it('marks file Ready and sets uploaded_at after TUS completion', async () => {
     const account = await createAccount({
       email: 'upload@example.com',
