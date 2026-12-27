@@ -682,6 +682,24 @@ it('copies nothing while the server cannot read an attachment', async () => {
   expect(env.bytes.size).toBe(0);
 });
 
+it('copies nothing while a file shown from elsewhere cannot be asked for', async () => {
+  const env = await setup();
+  const page = await addPage(env);
+  const file = generateId(IdType.File);
+  env.saveBody(page, content(block(page, 'a0', { id: file, type: 'file' })));
+  const fetch = vi.fn(async (by: string, _id: string) =>
+    by === 'id' ? 'failed' : 'ready'
+  );
+  Object.assign(env.workspace, { fileAhead: { fetch } });
+  const before = await env.count();
+
+  await expect(
+    env.duplicates.duplicate(page, generateId(IdType.Page))
+  ).rejects.toThrow(/not on this device/);
+  expect(fetch).toHaveBeenCalledWith('id', file);
+  expect(await env.count()).toBe(before);
+});
+
 it('writes all of the copy or none of it', async () => {
   const env = await setup();
   const page = await addPage(env);

@@ -22,7 +22,7 @@ export const findLocalNodes = async (
   const found: LocalNode[] = [];
   const unique = [...new Set(ids)];
   // A file named here may not have been opened on this device yet.
-  await Promise.all(
+  const asked = await Promise.all(
     unique
       .filter((id) => getIdType(id) === IdType.File)
       .map((id) =>
@@ -31,6 +31,11 @@ export const findLocalNodes = async (
           .catch(() => undefined)
       )
   );
+  // Without an answer it would be taken for one that is gone.
+  if (asked.some((item) => item?.success && item.output.status === 'failed'))
+    throw new Error(
+      'Some files are not on this device. Connect to the server and try again.'
+    );
   for (let start = 0; start < unique.length; start += LOOKUP_SIZE)
     found.push(
       ...(await window.colanode.executeQuery({

@@ -240,6 +240,13 @@ export class SyncService {
     );
   }
 
+  /** Whether something of a space may still be on its way here. */
+  public isReadingAny() {
+    return [...this.rootSynchronizers.values()].some(
+      ({ nodeUpdates }) => !nodeUpdates.caughtUp
+    );
+  }
+
   public leavesOutFiles(rootId: string) {
     return this.rootSynchronizers.get(rootId)?.filesAfter !== undefined;
   }

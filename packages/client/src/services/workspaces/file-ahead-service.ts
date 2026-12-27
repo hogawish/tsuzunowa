@@ -1,8 +1,11 @@
 import type { FileAheadFetchMutationOutput } from '@colanode/client/mutations/nodes/file-ahead-fetch';
+import type { NodeListQueryInput } from '@colanode/client/queries/nodes/node-list';
 import type { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import {
   createDebugger,
   fileAheadInputLimit,
+  getIdType,
+  IdType,
   type DatabaseAheadNode,
   type FileAheadInput,
   type FileAheadOutput,
@@ -117,8 +120,7 @@ export class FileAheadService {
   }
 
   public async fetch(by: By, id: string): Promise<Status> {
-    if (this.closed || !this.workspace.synchronizer.leavesOutAnyFiles())
-      return 'skipped';
+    if (this.closed || !this.mayLack(by)) return 'skipped';
     const existing = this.waiting[by].get(id) ?? this.asked[by].get(id);
     if (existing) return existing.answer;
 
@@ -134,6 +136,13 @@ export class FileAheadService {
         }, GATHER_MS)
       );
     return answer;
+  }
+
+  private mayLack(by: By) {
+    const { synchronizer } = this.workspace;
+    if (synchronizer.leavesOutAnyFiles()) return true;
+    // Where files come with the sync, one named by itself can still be late.
+    return by === 'id' && this.isSupported && synchronizer.isReadingAny();
   }
 
   private get isSupported() {
@@ -176,6 +185,27 @@ export class FileAheadService {
       .values({ key, value, created_at: new Date().toISOString() })
       .onConflict((conflict) => conflict.column('key').doNothing())
       .execute();
+  }
+
+  /**
+   * Asks for what a query is about to look for in vain. A tab that was open
+   * before an update shares this service, and does not ask by itself.
+   */
+  public noteQuery(filters: NodeListQueryInput['filters']) {
+    const named = (name: string) => {
+      const filter = filters.find(
+        ({ field, operator }) =>
+          field.length === 1 &&
+          field[0] === name &&
+          (operator === 'eq' || operator === 'in')
+      );
+      const values: unknown[] = filter ? [filter.value].flat() : [];
+      return values.filter((value) => typeof value === 'string');
+    };
+    for (const id of named('id'))
+      if (getIdType(id) === IdType.File) void this.fetch('id', id);
+    if (named('type').includes('file'))
+      for (const id of named('parentId')) void this.fetch('parent', id);
   }
 
   private async flush(by: By) {

@@ -131,6 +131,7 @@ const build = async () => {
     },
   } as unknown as WorkspaceService;
   const leftOut = new Set([rootId]);
+  const reading = { now: false };
   const service = new FileAheadService(workspace);
   Object.assign(workspace, {
     nodes: new NodeService(workspace),
@@ -138,6 +139,7 @@ const build = async () => {
     synchronizer: {
       leavesOutFiles: (id: string) => leftOut.has(id),
       leavesOutAnyFiles: () => leftOut.size > 0,
+      isReadingAny: () => reading.now,
     },
   });
   const always = () => true;
@@ -169,6 +171,7 @@ const build = async () => {
     access,
     attributes,
     leftOut,
+    reading,
     heldFiles,
     setCursor,
     onRequest: (listener: () => void) => (reached = listener),
@@ -259,6 +262,38 @@ it('asks for nothing in a space that is read whole', async () => {
   f.leftOut.clear();
   expect(await f.service.fetch('id', 'file')).toBe('skipped');
   expect(f.post).not.toHaveBeenCalled();
+});
+
+it('asks for a late file by itself where files come with the sync', async () => {
+  const file = buildFile();
+  f.server.files = [file];
+  f.leftOut.clear();
+  f.reading.now = true;
+  expect(await f.service.fetch('parent', pageId)).toBe('skipped');
+  expect(await f.service.fetch('id', file.id)).toBe('ready');
+  f.server.down = true;
+  // Without an answer it is not called gone.
+  expect(await f.service.fetch('id', buildFile().id)).toBe('failed');
+});
+
+it('asks on behalf of a screen that only looks here', async () => {
+  const [held, named] = [buildFile(), buildFile()];
+  f.server.files = [held, named];
+  const compare = (field: string, value: unknown) => ({
+    field: [field],
+    operator: 'eq' as const,
+    value,
+  });
+  // The children of a page in the sidebar are not a question about files.
+  f.service.noteQuery([compare('parentId', pageId)]);
+  f.service.noteQuery([compare('id', pageId)]);
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  expect(f.post).not.toHaveBeenCalled();
+
+  f.service.noteQuery([compare('id', named.id)]);
+  await vi.waitFor(async () => expect(await f.heldFiles()).toEqual([named.id]));
+  f.service.noteQuery([compare('type', 'file'), compare('parentId', pageId)]);
+  await vi.waitFor(async () => expect(await f.heldFiles()).toHaveLength(2));
 });
 
 it('writes nothing when access ends meanwhile', async () => {

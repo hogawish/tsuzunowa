@@ -828,7 +828,12 @@ export class NodeDuplicateService {
     ];
     if (shown.length > 0 && account.server.isAvailable)
       await nodes.catchUpNodes(shown);
-    if ((await fileAhead?.fetch('parent', source.id)) === 'failed')
+    // A file that could not be asked for is not a file that is gone.
+    const asked = await Promise.all([
+      fileAhead?.fetch('parent', source.id),
+      ...shown.map((id) => fileAhead?.fetch('id', id)),
+    ]);
+    if (asked.includes('failed'))
       throw new MutationError(
         MutationErrorCode.ApiError,
         'The files of this page are not on this device. Connect to the server and try again.'
