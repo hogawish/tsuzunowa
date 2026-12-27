@@ -9,6 +9,7 @@ export * from './accounts/account-approval';
 export * from './accounts/account-suspension';
 export * from './accounts/account-verification';
 export * from './accounts/server-appearance';
+export * from './accounts/server-notice';
 export * from './accounts/server-storage';
 export * from './auth/email-login';
 export * from './auth/email-password-reset-complete';
@@ -123,6 +124,7 @@ export enum MutationErrorCode {
   ServerDeleteForbidden = 'server_delete_forbidden',
   ServerUrlInvalid = 'server_url_invalid',
   ServerInitFailed = 'server_init_failed',
+  ServerNoticeChanged = 'server_notice_changed',
   ChannelNotFound = 'channel_not_found',
   ChannelUpdateForbidden = 'channel_update_forbidden',
   ChannelUpdateFailed = 'channel_update_failed',
