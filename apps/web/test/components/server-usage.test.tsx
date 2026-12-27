@@ -8,7 +8,11 @@ import {
 } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
-import type { UsageOverview, UsageSeries } from '@colanode/core';
+import {
+  type UsageOverview,
+  usageOverviewSchema,
+  type UsageSeries,
+} from '@colanode/core';
 import { ServerUsage } from '@colanode/ui/components/accounts/usage/server-usage';
 import { axisTop } from '@colanode/ui/components/accounts/usage/usage-chart';
 
@@ -114,6 +118,33 @@ it('warns with a dated forecast', async () => {
   expect(
     screen.getByText('A forecast needs at least two days of records.')
   ).toBeVisible();
+});
+
+it('shows use and limits without an estimate, whatever older apps are sent', async () => {
+  show(
+    usageOverviewSchema.parse({
+      ...recorded,
+      limits: [
+        {
+          id: 'attachments',
+          usedBytes: 2 * gb,
+          limitBytes: 10 * gb,
+          usedPercent: 20,
+          level: 'ok',
+          reach: null,
+        },
+      ],
+      activeAccounts: 0,
+      recentTraffic: null,
+      growth: { week: null, month: null },
+      plans: [],
+    })
+  );
+  expect(await screen.findByText(/^2 GB of 10 GB/)).toBeVisible();
+  expect(screen.getByText('Whole database').parentElement).toHaveTextContent(
+    '1 GB'
+  );
+  expect(screen.queryByText(/cost|estimate|price/i)).toBeNull();
 });
 
 it('draws gaps apart from zero and opens a Workspace', async () => {

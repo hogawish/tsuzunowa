@@ -80,6 +80,17 @@ const readAttachments = async (
   return found.movedFiles || config.storage.external.length ? found : undefined;
 };
 
+/**
+ * Apps from before the cost estimate was removed reject an overview without
+ * these. With no plans, they leave the estimate out and show the rest.
+ */
+const readByOlderApps = {
+  activeAccounts: 0,
+  recentTraffic: null,
+  growth: { week: null, month: null },
+  plans: [],
+};
+
 export const readUsageOverview = async (
   db: Db,
   now = new Date()
@@ -174,6 +185,7 @@ export const readUsageOverview = async (
     warnPercent,
     criticalPercent,
     limits,
+    ...readByOlderApps,
   };
 };
 
