@@ -2,6 +2,7 @@ import AsyncLock from 'async-lock';
 import { sql } from 'kysely';
 
 import { eventBus } from '@colanode/client/lib/event-bus';
+import { filesOnOpenCursorKey } from '@colanode/client/services/workspaces/file-ahead-service';
 import { Synchronizer } from '@colanode/client/services/workspaces/synchronizer';
 import { WorkspaceService } from '@colanode/client/services/workspaces/workspace-service';
 import { Event } from '@colanode/client/types/events';
@@ -28,6 +29,8 @@ import {
 
 interface RootSynchronizers {
   initialComplete?: boolean;
+  /** Set when files from before this revision are fetched as they are opened. */
+  filesAfter?: string;
   nodeUpdates: Synchronizer<SyncNodeUpdatesInput>;
   nodeInteractions: Synchronizer<SyncNodeInteractionsInput>;
   nodeReactions: Synchronizer<SyncNodeReactionsInput>;
@@ -62,6 +65,8 @@ export class SyncService {
   private readonly rootSynchronizers: Map<string, RootSynchronizers> =
     new Map();
 
+  // Roots whose way of reading is still being decided.
+  private readonly startingRoots = new Set<string>();
   private readonly rootFlagWrites = new AsyncLock();
   private readonly openDocuments = new Map<string, OpenDocument>();
 
@@ -235,10 +240,21 @@ export class SyncService {
     );
   }
 
+  public leavesOutFiles(rootId: string) {
+    return this.rootSynchronizers.get(rootId)?.filesAfter !== undefined;
+  }
+
+  public leavesOutAnyFiles() {
+    return [...this.rootSynchronizers.keys()].some((rootId) =>
+      this.leavesOutFiles(rootId)
+    );
+  }
+
   public destroy(): void {
     this.destroyed = true;
     this.workspace.databaseAhead?.invalidate();
     this.workspace.nodeAhead?.invalidate();
+    this.workspace.fileAhead?.invalidate();
     this.stopPriorityWatch();
     eventBus.unsubscribe(this.eventSubscriptionId);
     this.userSynchronizer?.destroy();
@@ -373,19 +389,36 @@ export class SyncService {
     rootId: string,
     fresh = false
   ): Promise<void> {
-    if (this.rootSynchronizers.has(rootId)) {
+    if (this.rootSynchronizers.has(rootId) || this.startingRoots.has(rootId)) {
       return;
+    }
+
+    let filesAfter: string | undefined;
+    if (this.workspace.account.server?.server.attributes.filesOnOpen) {
+      this.startingRoots.add(rootId);
+      try {
+        filesAfter = await this.workspace.fileAhead.chooseStart(rootId);
+      } finally {
+        this.startingRoots.delete(rootId);
+      }
+      // Access can have ended in the meantime.
+      if (
+        this.destroyed ||
+        !this.workspace.collaborations.getCollaboration(rootId)
+      )
+        return;
     }
 
     debug(
       `Initializing root synchronizers for root ${rootId} in workspace ${this.workspace.workspaceId}`
     );
 
-    const rootSynchronizers = {
-      nodeUpdates: new Synchronizer(
+    const rootSynchronizers: RootSynchronizers = {
+      filesAfter,
+      nodeUpdates: new Synchronizer<SyncNodeUpdatesInput>(
         this.workspace,
-        { type: 'node.updates', rootId },
-        `${rootId}.node.updates`,
+        { type: 'node.updates', rootId, ...(filesAfter && { filesAfter }) },
+        filesAfter ? filesOnOpenCursorKey(rootId) : `${rootId}.node.updates`,
         this.syncHandlers.nodeUpdates
       ),
       nodeInteractions: new Synchronizer(
@@ -440,12 +473,15 @@ export class SyncService {
     // A root that appears while a page is being read waits its turn too.
     if (this.priorityTimer !== undefined && this.activeRootId !== rootId)
       rootSynchronizers.nodeUpdates.defer();
-    const { nodeUpdates, ...others } = rootSynchronizers;
-    const ready = nodeUpdates.init();
+    const ready = rootSynchronizers.nodeUpdates.init();
     await Promise.all([
       ready,
       this.recordRootSync(rootId, false, { ready, fresh }),
-      ...Object.values(others).map((synchronizer) => synchronizer?.init()),
+      rootSynchronizers.nodeInteractions.init(),
+      rootSynchronizers.nodeReactions.init(),
+      rootSynchronizers.nodeTombstones.init(),
+      rootSynchronizers.documentUpdates?.init(),
+      rootSynchronizers.recordActivity?.init(),
     ]);
   }
 
@@ -590,6 +626,9 @@ export class SyncService {
       if (!synchronizers || !synchronizers.nodeUpdates.caughtUp) {
         void this.workspace.nodes.catchUpOpenNode(documentId);
       }
+      // What it holds shows without waiting for each file to be asked for, and
+      // stays here for when there is no connection.
+      void this.workspace.fileAhead?.fetch('parent', documentId);
       // Editing this node needs its state. Fetch it while the page opens, so
       // the edit does not wait for a request, and still works offline.
       void this.workspace.nodes.prepareNodeStates([documentId]);
@@ -725,6 +764,7 @@ export class SyncService {
   public async revokeRoot(rootId: string): Promise<void> {
     this.workspace.databaseAhead?.invalidate(rootId);
     this.workspace.nodeAhead?.invalidate(rootId);
+    this.workspace.fileAhead?.invalidate(rootId);
     const synchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     if (this.activeRootId === rootId) this.prioritizeRoot(undefined);
@@ -750,6 +790,7 @@ export class SyncService {
   private removeRootSynchronizers(rootId: string): void {
     this.workspace.databaseAhead?.invalidate(rootId);
     this.workspace.nodeAhead?.invalidate(rootId);
+    this.workspace.fileAhead?.invalidate(rootId);
     const rootSynchronizers = this.rootSynchronizers.get(rootId);
     this.rootSynchronizers.delete(rootId);
     void this.recordRootSync(rootId);

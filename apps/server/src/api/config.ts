@@ -37,6 +37,7 @@ export const configGetRoute: FastifyPluginCallbackZod = (instance, _, done) => {
         chatEnabled: config.chat.enabled,
         cachedNodeAccess: true,
         nodeStates: true,
+        filesOnOpen: true,
         integrations: config.integrations?.bridge
           ? { bridge: { baseUrl: config.integrations.bridge.baseUrl } }
           : undefined,

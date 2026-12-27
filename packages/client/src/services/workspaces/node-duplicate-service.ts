@@ -290,6 +290,12 @@ export class NodeDuplicateService {
         ? Promise.resolve(null)
         : this.readBody(item.source)
     );
+    // All at once, so that they go in few requests.
+    await Promise.all(
+      items.map((item) =>
+        this.workspace.fileAhead?.fetch('parent', item.source.id)
+      )
+    );
     const missing = new Map<string, string>();
     const missingFiles: string[] = [];
     const wanted: { parentId: string; source: LocalFileNode }[] = [];
@@ -812,7 +818,7 @@ export class NodeDuplicateService {
     source: SourceNode | ChildNode,
     bodyFileIds: string[]
   ) {
-    const { database, nodes, account } = this.workspace;
+    const { database, nodes, account, fileAhead } = this.workspace;
     const shown = [
       ...new Set(
         source.type === 'record' && source.coverFileId
@@ -822,6 +828,11 @@ export class NodeDuplicateService {
     ];
     if (shown.length > 0 && account.server.isAvailable)
       await nodes.catchUpNodes(shown);
+    if ((await fileAhead?.fetch('parent', source.id)) === 'failed')
+      throw new MutationError(
+        MutationErrorCode.ApiError,
+        'The files of this page are not on this device. Connect to the server and try again.'
+      );
 
     const rows = await database
       .selectFrom('nodes')

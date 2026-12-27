@@ -14,6 +14,7 @@ import { BrowseCache } from '@colanode/client/services/workspaces/browse-cache';
 import { CollaborationService } from '@colanode/client/services/workspaces/collaboration-service';
 import { DatabaseAheadService } from '@colanode/client/services/workspaces/database-ahead-service';
 import { DocumentService } from '@colanode/client/services/workspaces/document-service';
+import { FileAheadService } from '@colanode/client/services/workspaces/file-ahead-service';
 import { FileService } from '@colanode/client/services/workspaces/file-service';
 import { MutationService } from '@colanode/client/services/workspaces/mutation-service';
 import { NodeAheadService } from '@colanode/client/services/workspaces/node-ahead-service';
@@ -46,6 +47,7 @@ export class WorkspaceService {
   public readonly synchronizer: SyncService;
   public readonly databaseAhead: DatabaseAheadService;
   public readonly nodeAhead: NodeAheadService;
+  public readonly fileAhead: FileAheadService;
   public readonly radar: RadarService;
   public readonly nodeCounters: NodeCountersService;
   public readonly readOnDemand: boolean;
@@ -81,6 +83,7 @@ export class WorkspaceService {
     this.synchronizer = new SyncService(this);
     this.databaseAhead = new DatabaseAheadService(this);
     this.nodeAhead = new NodeAheadService(this);
+    this.fileAhead = new FileAheadService(this);
     this.radar = new RadarService(this);
     this.nodeCounters = new NodeCountersService(this);
 

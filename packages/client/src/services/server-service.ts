@@ -120,6 +120,7 @@ export class ServerService {
         workspaceBrowse: config.workspaceBrowse,
         scopedDocumentSync: config.scopedDocumentSync,
         nodeStates: config.nodeStates,
+        filesOnOpen: config.filesOnOpen,
         chatEnabled: config.chatEnabled,
         appearance: late
           ? this.attributes.appearance
@@ -198,6 +199,7 @@ export class ServerService {
       { cache: 'no-store', retry: 0, timeout: ms('2 seconds') }
     ).then((config) => {
       this.attributes.nodeStates = config?.nodeStates;
+      if (config) this.attributes.filesOnOpen = config.filesOnOpen;
       return config?.nodeStates === true;
     });
     return this.startupNodeStatesCheck;

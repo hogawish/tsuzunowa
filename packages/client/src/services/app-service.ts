@@ -350,6 +350,7 @@ export class AppService {
       workspaceBrowse: config.workspaceBrowse,
       scopedDocumentSync: config.scopedDocumentSync,
       nodeStates: config.nodeStates,
+      filesOnOpen: config.filesOnOpen,
       chatEnabled: config.chatEnabled,
       appearance: serverAppearanceSchema.safeParse(config.appearance).data,
       notice: serverNoticeSchema.safeParse(config.notice).data,

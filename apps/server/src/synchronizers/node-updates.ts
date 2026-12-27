@@ -1,6 +1,7 @@
 import { sql } from 'kysely';
 
 import {
+  IdType,
   SynchronizerOutputMessage,
   SyncNodeUpdatesInput,
   SyncNodeUpdateData,
@@ -47,6 +48,7 @@ export class NodeUpdatesSynchronizer extends BaseSynchronizer<SyncNodeUpdatesInp
 
     this.status = 'fetching';
 
+    const { filesAfter } = this.input;
     try {
       const nodesUpdates = await database
         .selectFrom('node_updates')
@@ -60,6 +62,14 @@ export class NodeUpdatesSynchronizer extends BaseSynchronizer<SyncNodeUpdatesInp
         .where('node_updates.root_id', '=', this.input.rootId)
         .where('node_updates.workspace_id', '=', this.user.workspaceId)
         .where('node_updates.revision', '>', this.cursor)
+        .$if(filesAfter !== undefined, (query) =>
+          query.where((eb) =>
+            eb.or([
+              eb(sql`right(node_updates.node_id, 2)`, '<>', IdType.File),
+              eb('node_updates.revision', '>', filesAfter!),
+            ])
+          )
+        )
         .where(
           chatPolicyAllowsNode(
             sql.ref('node_updates.node_id'),

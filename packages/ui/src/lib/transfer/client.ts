@@ -1,6 +1,7 @@
 import { readRetryAfter } from '@colanode/client/lib';
 import { MutationErrorCode } from '@colanode/client/mutations';
 import type { LocalNode } from '@colanode/client/types';
+import { getIdType, IdType } from '@colanode/core';
 import {
   createRequestLimit,
   Limited,
@@ -20,6 +21,16 @@ export const findLocalNodes = async (
 ): Promise<LocalNode[]> => {
   const found: LocalNode[] = [];
   const unique = [...new Set(ids)];
+  // A file named here may not have been opened on this device yet.
+  await Promise.all(
+    unique
+      .filter((id) => getIdType(id) === IdType.File)
+      .map((id) =>
+        window.colanode
+          .executeMutation({ type: 'file.ahead.fetch', userId, by: 'id', id })
+          .catch(() => undefined)
+      )
+  );
   for (let start = 0; start < unique.length; start += LOOKUP_SIZE)
     found.push(
       ...(await window.colanode.executeQuery({

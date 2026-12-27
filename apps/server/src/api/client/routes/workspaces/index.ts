@@ -10,6 +10,7 @@ import { cachedNodeAccessRoute } from './cached-node-access';
 import { contentReviewsRoutes } from './content-reviews';
 import { databaseAheadRoute } from './database-ahead';
 import { documentHistoryRoutes } from './document-history';
+import { fileAheadRoutes } from './file-ahead';
 import { fileRoutes } from './files';
 import { groupRoutes } from './groups';
 import { inviteeSearchRoute } from './invitee-search';
@@ -106,6 +107,7 @@ export const workspaceRoutes: FastifyPluginCallback = (instance, _, done) => {
       subInstance.register(databaseAheadRoute);
       subInstance.register(nodeAheadRoute);
       subInstance.register(nodeStatesRoute);
+      subInstance.register(fileAheadRoutes);
     },
     {
       prefix: '/:workspaceId',

@@ -6,6 +6,7 @@ import type { LocalFileNode, LocalRecordNode } from '@colanode/client/types';
 import { FileStatus, compareString } from '@colanode/core';
 import { useRecord } from '@colanode/ui/contexts/record';
 import { useWorkspace } from '@colanode/ui/contexts/workspace';
+import { useFilesAhead } from '@colanode/ui/hooks/use-files-ahead';
 
 export const GalleryCover = ({
   record,
@@ -50,6 +51,7 @@ const GalleryCoverQuery = ({
 }) => {
   const workspace = useWorkspace();
   const recordContext = useRecord();
+  useFilesAhead(workspace.userId, 'parent', record.id);
   // Only mounted cards run this query. No record document is opened to find a preview.
   const files = useLiveQuery(
     (q) =>

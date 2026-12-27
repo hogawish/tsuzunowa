@@ -43,6 +43,7 @@ import { CanvasUpdateMutationHandler } from './nodes/canvas-update';
 import { ContentReviewMutationHandler } from './nodes/content-review';
 import { DatabaseAheadFetchMutationHandler } from './nodes/database-ahead-fetch';
 import { DatabaseOptionsAddMutationHandler } from './nodes/database-options-add';
+import { FileAheadFetchMutationHandler } from './nodes/file-ahead-fetch';
 import { NodeAheadFetchMutationHandler } from './nodes/node-ahead-fetch';
 import { NodeCollaboratorCreateMutationHandler } from './nodes/node-collaborator-create';
 import { NodeCollaboratorDeleteMutationHandler } from './nodes/node-collaborator-delete';
@@ -111,6 +112,7 @@ export const buildMutationHandlerMap = (
     'table.order.update': new TableOrderUpdateMutationHandler(app),
     'database.ahead.fetch': new DatabaseAheadFetchMutationHandler(app),
     'node.ahead.fetch': new NodeAheadFetchMutationHandler(app),
+    'file.ahead.fetch': new FileAheadFetchMutationHandler(app),
     'record.field.set': new RecordFieldSetMutationHandler(app),
     'database.options.add': new DatabaseOptionsAddMutationHandler(app),
     'chat.create': new ChatCreateMutationHandler(app),
