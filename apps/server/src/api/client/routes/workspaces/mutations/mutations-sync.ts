@@ -27,6 +27,7 @@ import {
 } from '@colanode/server/lib/node-reactions';
 import {
   createNodeFromMutation,
+  fetchNode,
   updateNodeFromMutation,
   deleteNodeFromMutation,
 } from '@colanode/server/lib/nodes';
@@ -126,6 +127,10 @@ const handleMutation = async (
     mutation.type === 'document.update'
       ? mutation.data.documentId
       : mutation.data.nodeId;
+  const node = await fetchNode(nodeId);
+  if (node && node.workspace_id !== workspace.id) {
+    return MutationStatus.NOT_FOUND;
+  }
   if (!(await canReadChatNode(workspace.id, nodeId))) {
     return MutationStatus.FORBIDDEN;
   }

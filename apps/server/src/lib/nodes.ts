@@ -14,6 +14,7 @@ import {
   Node,
   NodeAttributes,
   MutationStatus,
+  UserStatus,
   NodeState,
   NodeCatchUpRequest,
   NodeCatchUpUpdate,
@@ -65,6 +66,23 @@ import {
 const logger = createLogger('server:lib:nodes');
 
 const UPDATE_RETRIES_LIMIT = 10;
+
+const collaboratorsBelongToWorkspace = async (
+  workspaceId: string,
+  collaboratorIds: string[],
+  connection: Kysely<DatabaseSchema> = database
+): Promise<boolean> => {
+  if (collaboratorIds.length === 0) return true;
+  const users = await connection
+    .selectFrom('users')
+    .select('id')
+    .where('id', 'in', collaboratorIds)
+    .where('workspace_id', '=', workspaceId)
+    .where('status', '=', UserStatus.Active)
+    .where('role', '!=', 'none')
+    .execute();
+  return users.length === collaboratorIds.length;
+};
 
 const canWriteNodeAttributes = async (
   workspaceId: string,
@@ -483,7 +501,9 @@ export const createNodeFromMutation = async (
   const existingNode = await fetchNode(mutation.nodeId);
   lap?.('existing');
   if (existingNode) {
-    return MutationStatus.OK;
+    return existingNode.workspace_id === workspace.id
+      ? MutationStatus.OK
+      : MutationStatus.NOT_FOUND;
   }
 
   const ydoc = new YDoc(mutation.data);
@@ -507,6 +527,13 @@ export const createNodeFromMutation = async (
 
   const tree = parentId ? await fetchNodeTree(parentId) : [];
   lap?.('ancestors');
+  if (
+    parentId &&
+    (tree.at(-1)?.id !== parentId ||
+      tree.some((node) => node.workspace_id !== workspace.id))
+  ) {
+    return MutationStatus.NOT_FOUND;
+  }
   const canCreateNodeContext: CanCreateNodeContext = {
     user: {
       id: workspace.user.id,
@@ -539,6 +566,24 @@ export const createNodeFromMutation = async (
     lap?.('authorize');
     const result = await database.transaction().execute(async (trx) => {
       lap?.('transactionStart');
+      if (
+        !(await collaboratorsBelongToWorkspace(
+          workspace.id,
+          collaborationsToCreate.map((row) => row.collaborator_id),
+          trx
+        ))
+      ) {
+        return null;
+      }
+      if (parentId) {
+        const parent = await trx
+          .selectFrom('nodes')
+          .select(['id', 'root_id'])
+          .where('id', '=', parentId)
+          .where('workspace_id', '=', workspace.id)
+          .executeTakeFirst();
+        if (!parent || parent.root_id !== rootId) return null;
+      }
       if (
         attributes.type === 'space' &&
         !(await canCreateSpace(workspace, trx))
@@ -638,7 +683,9 @@ export const updateNodeFromMutation = async (
       .executeTakeFirst();
 
     if (existingNodeUpdate) {
-      return MutationStatus.OK;
+      return existingNodeUpdate.workspace_id === workspace.id
+        ? MutationStatus.OK
+        : MutationStatus.NOT_FOUND;
     }
 
     const result = await tryUpdateNodeFromMutation(workspace, mutation);
@@ -666,6 +713,9 @@ const tryUpdateNodeFromMutation = async (
 
   const node = tree[tree.length - 1];
   if (!node || node.id !== mutation.nodeId) {
+    return { type: 'success', output: MutationStatus.NOT_FOUND };
+  }
+  if (tree.some((ancestor) => ancestor.workspace_id !== workspace.id)) {
     return { type: 'success', output: MutationStatus.NOT_FOUND };
   }
 
@@ -747,59 +797,75 @@ const tryUpdateNodeFromMutation = async (
   );
 
   try {
-    const { createdCollaborations, updatedCollaborations } = await database
-      .transaction()
-      .execute(async (trx) => {
-        const createdNodeUpdate = await trx
-          .insertInto('node_updates')
-          .returningAll()
-          .values({
-            id: mutation.updateId,
-            node_id: mutation.nodeId,
-            root_id: node.root_id,
-            workspace_id: workspace.id,
-            data: update,
-            created_at: new Date(mutation.createdAt),
-            created_by: workspace.user.id,
-          })
-          .executeTakeFirst();
+    const result = await database.transaction().execute(async (trx) => {
+      if (
+        !(await collaboratorsBelongToWorkspace(
+          workspace.id,
+          [
+            ...Object.keys(collaboratorChanges.addedCollaborators),
+            ...Object.keys(collaboratorChanges.updatedCollaborators),
+          ],
+          trx
+        ))
+      ) {
+        return null;
+      }
+      const createdNodeUpdate = await trx
+        .insertInto('node_updates')
+        .returningAll()
+        .values({
+          id: mutation.updateId,
+          node_id: mutation.nodeId,
+          root_id: node.root_id,
+          workspace_id: workspace.id,
+          data: update,
+          created_at: new Date(mutation.createdAt),
+          created_by: workspace.user.id,
+        })
+        .executeTakeFirst();
 
-        if (!createdNodeUpdate) {
-          throw new Error('Failed to create node update');
-        }
+      if (!createdNodeUpdate) {
+        throw new Error('Failed to create node update');
+      }
 
-        const updatedNode = await trx
-          .updateTable('nodes')
-          .returningAll()
-          .set({
-            attributes: attributesJson,
-            updated_at: new Date(mutation.createdAt),
-            updated_by: workspace.user.id,
-            revision: createdNodeUpdate.revision,
-          })
-          .where('id', '=', mutation.nodeId)
-          .where('revision', '=', node.revision)
-          .executeTakeFirst();
+      const updatedNode = await trx
+        .updateTable('nodes')
+        .returningAll()
+        .set({
+          attributes: attributesJson,
+          updated_at: new Date(mutation.createdAt),
+          updated_by: workspace.user.id,
+          revision: createdNodeUpdate.revision,
+        })
+        .where('id', '=', mutation.nodeId)
+        .where('workspace_id', '=', workspace.id)
+        .where('revision', '=', node.revision)
+        .executeTakeFirst();
 
-        if (!updatedNode) {
-          throw new Error('Failed to update node');
-        }
+      if (!updatedNode) {
+        throw new Error('Failed to update node');
+      }
 
-        const { createdCollaborations, updatedCollaborations } =
-          await applyCollaboratorUpdates(
-            trx,
-            mutation.nodeId,
-            workspace.user.id,
-            workspace.id,
-            collaboratorChanges
-          );
+      const { createdCollaborations, updatedCollaborations } =
+        await applyCollaboratorUpdates(
+          trx,
+          mutation.nodeId,
+          workspace.user.id,
+          workspace.id,
+          collaboratorChanges
+        );
 
-        return {
-          updatedNode,
-          createdCollaborations,
-          updatedCollaborations,
-        };
-      });
+      return {
+        updatedNode,
+        createdCollaborations,
+        updatedCollaborations,
+      };
+    });
+
+    if (!result) {
+      return { type: 'success', output: MutationStatus.FORBIDDEN };
+    }
+    const { createdCollaborations, updatedCollaborations } = result;
 
     eventBus.publish({
       type: 'node.updated',
@@ -857,6 +923,9 @@ const tryDeleteNodeFromMutation = async (
   if (!node || node.id !== mutation.nodeId) {
     return MutationStatus.OK;
   }
+  if (tree.some((ancestor) => ancestor.workspace_id !== workspace.id)) {
+    return MutationStatus.NOT_FOUND;
+  }
 
   const model = getNodeModel(node.type);
   const canDeleteNodeContext: CanDeleteNodeContext = {
@@ -881,6 +950,7 @@ const tryDeleteNodeFromMutation = async (
       .deleteFrom('nodes')
       .returningAll()
       .where('id', '=', mutation.nodeId)
+      .where('workspace_id', '=', workspace.id)
       .where('root_id', '=', node.root_id)
       .executeTakeFirst();
 
