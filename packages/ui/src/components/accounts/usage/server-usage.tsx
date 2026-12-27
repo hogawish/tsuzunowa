@@ -385,7 +385,7 @@ export const ServerUsage = ({ accountId }: { accountId: string }) => {
             </p>
           )}
           <StorageInUse storage={overview.storage} />
-          {overview.limits.map((limit) => (
+          {overview.chosenLimits.map((limit) => (
             <Limit key={limit.id} limit={limit} />
           ))}
           <FreeSpace disks={overview.disks} unseen={overview.unseen} />

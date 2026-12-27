@@ -17,6 +17,7 @@ import { config } from '@colanode/server/lib/config';
 
 import { usageEnabled } from './collector';
 import { checkLimit } from './limits';
+import { describeForOlderApps } from './older-apps';
 import { readDatabaseRights } from './sources';
 import { readDisks, readStorageUse } from './storage-use';
 
@@ -61,9 +62,9 @@ export const readUsageOverview = async (db: Db): Promise<UsageOverview> => {
   ]);
   const latest = current.rows[0];
   const { attachmentLimitGb, databaseLimitGb } = config.usage;
-  const limits: UsageLimit[] = [];
+  const chosenLimits: UsageLimit[] = [];
   if (attachmentLimitGb)
-    limits.push(
+    chosenLimits.push(
       checkLimit(
         'attachments',
         storage.attachments.bytes + (storage.external?.bytes ?? 0),
@@ -71,18 +72,18 @@ export const readUsageOverview = async (db: Db): Promise<UsageOverview> => {
       )
     );
   if (databaseLimitGb)
-    limits.push(
+    chosenLimits.push(
       checkLimit('database', storage.database.bytes, databaseLimitGb * gb)
     );
   return {
+    ...(await describeForOlderApps(storage, chosenLimits)),
     enabled: usageEnabled(),
     recordingSince: since.rows[0]?.since?.toISOString() ?? null,
     current: latest
       ? { ...latest, sampledAt: latest.sampledAt.toISOString() }
       : null,
-    storage,
     ...room,
-    limits,
+    chosenLimits,
   };
 };
 

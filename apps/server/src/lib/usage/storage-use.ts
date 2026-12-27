@@ -181,6 +181,20 @@ const readSpace = async (directory: string) => {
   }
 };
 
+/** Null for object storage, or when it could not be read. */
+export const readAttachmentDisk = async () => {
+  const { provider } = config.storage;
+  const space =
+    provider.type === 'file' &&
+    (await readSpace(path.resolve(provider.directory)));
+  return space && space.blocks > 0
+    ? {
+        totalBytes: space.blocks * space.bsize,
+        freeBytes: space.bavail * space.bsize,
+      }
+    : null;
+};
+
 /** Free space where the attachments and the database are. */
 export const readDisks = async (
   db: Db

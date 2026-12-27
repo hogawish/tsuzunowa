@@ -8,7 +8,11 @@ import {
 } from '@testing-library/react';
 import { beforeEach, expect, it, vi } from 'vitest';
 
-import type { UsageOverview, UsageSeries } from '@colanode/core';
+import {
+  type UsageOverview,
+  usageOverviewSchema,
+  type UsageSeries,
+} from '@colanode/core';
 import { ServerUsage } from '@colanode/ui/components/accounts/usage/server-usage';
 import { scopesCsv } from '@colanode/ui/components/accounts/usage/server-usage';
 import { axisTop } from '@colanode/ui/components/accounts/usage/usage-chart';
@@ -30,7 +34,7 @@ const blank: UsageOverview = {
     { holds: ['attachments', 'database'], freeBytes: 160 * gb, level: 'ok' },
   ],
   unseen: [],
-  limits: [],
+  chosenLimits: [],
 };
 const capacity = {
   nodes: 10,
@@ -138,7 +142,7 @@ it('gives free space apart from what this Tsuzunowa uses', async () => {
 it('warns about a limit that the operator chose, without a date', async () => {
   show({
     ...recorded,
-    limits: [
+    chosenLimits: [
       {
         id: 'database',
         usedBytes: 90 * gb,
@@ -192,6 +196,41 @@ it('downloads the readings of whole days', async () => {
   );
   saved.mockRestore();
   vi.unstubAllGlobals();
+});
+
+it('shows use and limits without an estimate, whatever older apps are sent', async () => {
+  show(
+    usageOverviewSchema.parse({
+      ...recorded,
+      chosenLimits: [
+        {
+          id: 'attachments',
+          usedBytes: 2 * gb,
+          limitBytes: 10 * gb,
+          usedPercent: 20,
+          level: 'ok',
+        },
+      ],
+      limits: [
+        {
+          id: 'disk',
+          usedBytes: 90 * gb,
+          limitBytes: 100 * gb,
+          usedPercent: 90,
+          level: 'warning',
+          reach: null,
+        },
+      ],
+      activeAccounts: 0,
+      recentTraffic: null,
+      growth: { week: null, month: null },
+      plans: [],
+    })
+  );
+  expect(await screen.findByText(/^2 GB of 10 GB/)).toBeVisible();
+  expect(await rowOf('Database')).toHaveTextContent('1 GB');
+  expect(screen.queryByText(/90 GB of 100 GB/)).toBeNull();
+  expect(screen.queryByText(/cost|estimate|price/i)).toBeNull();
 });
 
 it('draws gaps apart from zero and opens a Workspace', async () => {

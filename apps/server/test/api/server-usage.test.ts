@@ -37,6 +37,7 @@ import {
 } from '@colanode/server/lib/usage/measurements';
 
 import { buildTestApp } from '../helpers/app';
+import { olderUsageOverviewSchema } from '../helpers/older-usage-overview';
 import {
   buildAuthHeader,
   createAccount,
@@ -49,7 +50,11 @@ import {
 const app = buildTestApp();
 const base = '/client/v1/accounts/server-administration/usage/';
 const originalOperators = config.administration.operatorAccountIds;
-const originalUsage = { ...config.usage };
+const originalUsage = {
+  attachmentLimitGb: undefined,
+  databaseLimitGb: undefined,
+  ...config.usage,
+};
 
 beforeAll(async () => {
   await migrate();
@@ -282,7 +287,7 @@ it('measures what is stored now, without any record', async () => {
   expect(overview.storage.attachments).toEqual({ files: 0, bytes: 0 });
   expect(overview.storage.database.bytes).toBeGreaterThan(0);
   // Only a limit that the operator chose has a share in use.
-  expect(overview.limits).toEqual([
+  expect(overview.chosenLimits).toEqual([
     expect.objectContaining({ id: 'database', level: 'critical' }),
   ]);
   for (const disk of overview.disks)
@@ -291,6 +296,35 @@ it('measures what is stored now, without any record', async () => {
       'holds',
       'level',
     ]);
+});
+
+it('still answers apps from before the cost estimate was removed', async () => {
+  const { headers } = await signInOperator();
+  const read = async () =>
+    olderUsageOverviewSchema.parse(
+      (await app.inject({ url: base, headers })).json()
+    );
+  expect(await read()).toMatchObject({
+    current: null,
+    storage: { disk: { totalBytes: expect.any(Number) } },
+    limits: [{ id: 'disk', reach: null }],
+    plans: [],
+  });
+
+  config.usage.attachmentLimitGb = 1000;
+  config.usage.databaseLimitGb = 1 / 1024 ** 3;
+  await database
+    .transaction()
+    .execute((trx) => saveCapacity(trx, [sample('', '', 840)], new Date()));
+  const overview = await read();
+  expect(overview.current).toMatchObject({ files: 2, fileBytes: 840 });
+  expect(overview.database.bytes).toBeGreaterThan(0);
+  expect(overview.limits).toMatchObject([
+    { id: 'disk' },
+    { id: 'attachments', level: 'ok' },
+    { id: 'database', level: 'critical' },
+  ]);
+  expect(overview.plans).toEqual([]);
 });
 
 it('reads one level at a time and keeps gaps', async () => {

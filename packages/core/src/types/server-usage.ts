@@ -65,7 +65,8 @@ export const usageOverviewSchema = z.object({
   ),
   /** On a disk that the application cannot see. */
   unseen: z.array(heldSchema),
-  limits: z.array(usageLimitSchema),
+  /** Not `limits`, which older apps read and which also has the disk. */
+  chosenLimits: z.array(usageLimitSchema),
 });
 export type UsageOverview = z.infer<typeof usageOverviewSchema>;
 

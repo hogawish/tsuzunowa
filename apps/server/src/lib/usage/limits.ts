@@ -7,11 +7,11 @@ export const checkLevel = (usedPercent: number): UsageLimit['level'] => {
   return usedPercent >= warnPercent ? 'warning' : 'ok';
 };
 
-export const checkLimit = (
-  id: UsageLimit['id'],
+export const checkLimit = <Id extends string>(
+  id: Id,
   usedBytes: number,
   limitBytes: number
-): UsageLimit => {
+): Omit<UsageLimit, 'id'> & { id: Id } => {
   const usedPercent = (usedBytes / limitBytes) * 100;
   return {
     id,
