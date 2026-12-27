@@ -14,7 +14,7 @@ ORDER BY bucket DESC, workspace_id, space_id;
 
 -- Latest successful snapshot only. Do not carry forward deleted Spaces.
 SELECT sampled_at, workspace_id, space_id, nodes, records, files,
-       node_bytes, document_bytes, file_bytes, history_bytes
+       node_bytes, document_bytes, file_bytes, history_bytes, moved_file_bytes
 FROM usage_capacity
 WHERE minutes = 60 AND bucket = (
   SELECT max(bucket) FROM usage_capacity

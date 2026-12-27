@@ -56,7 +56,9 @@ can return an empty Workspace list while the account has no memberships.
 ### Move attachments to an external storage
 
 `storage.external` lists further storages, and new attachments can be moved to
-them in the background. This is off until it is turned on for a rule.
+them in the background. This is off until someone who manages the server
+registers a storage, adds a rule and turns it on, under **External storage** in
+Server administration.
 
 ```json
 {
@@ -85,7 +87,7 @@ Only one server may change an external storage. It keeps the proof of that in
   changes and deletes nothing there. That is how a test server on a copy of the
   database behaves, whether or not the original is running.
 - After a move to another machine, or if the volume was lost, an administrator
-  has to confirm that this server is the one that writes. The previous server
+  has to confirm this server under **External storage**. The previous server
   can then only read. This is refused when the storage has changed since the
   database was copied.
 

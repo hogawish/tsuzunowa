@@ -15,6 +15,7 @@ import {
   SpaceInvitationAcceptHandler,
 } from './accounts/page-invitation-accept';
 import { ServerAppearanceMutationHandler } from './accounts/server-appearance';
+import { ServerStorageMutationHandler } from './accounts/server-storage';
 import { WorkspaceCreationGrantMutationHandler } from './accounts/workspace-creation-grant';
 import { MetadataDeleteMutationHandler } from './apps/metadata-delete';
 import { MetadataUpdateMutationHandler } from './apps/metadata-update';
@@ -139,6 +140,7 @@ export const buildMutationHandlerMap = (
     'account.verification-settings.change':
       new AccountVerificationMutationHandler(app),
     'server.appearance.change': new ServerAppearanceMutationHandler(app),
+    'server.storage.change': new ServerStorageMutationHandler(app),
     'agent.key': new AgentKeyMutationHandler(app),
     'workspace.creation-grant': new WorkspaceCreationGrantMutationHandler(app),
     'workspace.space-creation.set': new SpaceCreationMutationHandler(app),

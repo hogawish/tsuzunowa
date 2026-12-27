@@ -17,9 +17,10 @@ import {
   mapWithLimit,
 } from '@colanode/server/lib/access-monitor/access';
 import { config } from '@colanode/server/lib/config';
+import { PRIMARY_STORAGE_ID } from '@colanode/server/lib/config/storage';
 
 import { usageEnabled } from './collector';
-import { checkLimit, measureGrowth } from './forecast';
+import { checkLimit, type DailySample, measureGrowth } from './forecast';
 
 type Db = Kysely<DatabaseSchema>;
 
@@ -38,7 +39,8 @@ const capacityColumns = sql`
   nodes::float8 AS "nodes", records::float8 AS "records",
   files::float8 AS "files", node_bytes::float8 AS "nodeBytes",
   document_bytes::float8 AS "documentBytes", file_bytes::float8 AS "fileBytes",
-  history_bytes::float8 AS "historyBytes"
+  history_bytes::float8 AS "historyBytes",
+  moved_file_bytes::float8 AS "movedFileBytes"
 `;
 
 /** Space on the disk that holds attachments. Null for object storage. */
@@ -58,12 +60,33 @@ export const readDisk = async (): Promise<UsageOverview['storage']['disk']> => {
   }
 };
 
+/** Where the attachments are now. Undefined while all are on the server. */
+const readAttachments = async (
+  db: Db
+): Promise<UsageOverview['attachments']> => {
+  const { rows } = await sql<NonNullable<UsageOverview['attachments']>>`
+    SELECT count(*) FILTER (WHERE here)::float8 AS "serverFiles",
+      coalesce(sum(size) FILTER (WHERE here), 0)::float8 AS "serverBytes",
+      count(*) FILTER (WHERE NOT here)::float8 AS "movedFiles",
+      coalesce(sum(size) FILTER (WHERE NOT here), 0)::float8 AS "movedBytes",
+      coalesce(sum(size) FILTER (WHERE NOT here AND EXISTS (
+        SELECT 1 FROM storage_deletions d
+        WHERE d.file_id = u.file_id AND d.deleted_at IS NULL
+          AND d.storage_id = ${PRIMARY_STORAGE_ID}
+      )), 0)::float8 AS "keptCopyBytes"
+    FROM (SELECT file_id, size, storage_id = ${PRIMARY_STORAGE_ID} AS here
+      FROM uploads WHERE uploaded_at IS NOT NULL) u
+  `.execute(db);
+  const found = rows[0]!;
+  return found.movedFiles || config.storage.external.length ? found : undefined;
+};
+
 export const readUsageOverview = async (
   db: Db,
   now = new Date()
 ): Promise<UsageOverview> => {
   const monthAgo = new Date(now.getTime() - 30 * dayMs).toISOString();
-  const [size, accounts, current, since, daily, traffic, disk] =
+  const [size, accounts, current, since, daily, traffic, disk, attachments] =
     await Promise.all([
       sql<{ bytes: number; indexBytes: number }>`
         SELECT pg_database_size(current_database())::float8 AS "bytes",
@@ -88,8 +111,9 @@ export const readUsageOverview = async (
           (SELECT min(bucket) FROM usage_traffic WHERE minutes = 1440)
         ) AS "since"
       `.execute(db),
-      sql<{ at: Date; attachmentBytes: number; contentBytes: number }>`
+      sql<DailySample>`
         SELECT sampled_at AS "at", file_bytes::float8 AS "attachmentBytes",
+          moved_file_bytes::float8 AS "movedBytes",
           (node_bytes + document_bytes + history_bytes)::float8 AS "contentBytes"
         FROM usage_capacity
         WHERE minutes = 1440 AND workspace_id = '' AND space_id = ''
@@ -105,6 +129,7 @@ export const readUsageOverview = async (
           AND bucket >= ${monthAgo}::timestamptz
       `.execute(db),
       readDisk(),
+      readAttachments(db),
     ]);
 
   const database = size.rows[0]!;
@@ -131,7 +156,7 @@ export const readUsageOverview = async (
         usedBytes: disk.totalBytes - disk.freeBytes,
         limitBytes: disk.totalBytes,
       },
-      attachmentRates.map((rate, index) => rate + databaseRates[index]!)
+      measured.map((g) => g.serverAttachmentBytesPerDay + g.databaseBytesPerDay)
     );
   if (attachmentLimitGb && latest)
     add(
@@ -159,6 +184,7 @@ export const readUsageOverview = async (
     current: latest
       ? { ...latest, sampledAt: latest.sampledAt.toISOString() }
       : null,
+    attachments,
     database,
     storage: { type: config.storage.provider.type, disk },
     activeAccounts: Number(accounts.count),
