@@ -102,6 +102,7 @@ const saveNodeTransaction = async (
           type: 'node.update',
           userId,
           nodeId: mutation.key,
+          before: mapNodeAttributes(cloneDeep(mutation.original as LocalNode)),
           attributes: mapNodeAttributes(cloneDeep(node)),
         });
       } else if (mutation.type === 'delete') {

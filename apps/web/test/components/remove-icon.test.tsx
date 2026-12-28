@@ -73,10 +73,10 @@ describe.each<[string, Form]>([
     await waitFor(() => expect(screen.queryByText('Pick')).toBeNull());
     fireEvent.click(screen.getByText('Update'));
     await waitFor(() =>
-      expect(onSubmit).toHaveBeenCalledExactlyOnceWith({
-        name: 'Example',
-        avatar: null,
-      })
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith(
+        { name: 'Example', avatar: null },
+        { avatar: null }
+      )
     );
   });
 

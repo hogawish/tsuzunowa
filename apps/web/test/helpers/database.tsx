@@ -13,7 +13,7 @@ import type { ReactNode } from 'react';
 import { DndProvider } from 'react-dnd';
 import { expect, vi } from 'vitest';
 
-import { buildRecordComparator } from '@colanode/client/lib';
+import { buildRecordComparator, mergeEdit } from '@colanode/client/lib';
 import type { RankedRecordsQueryInput } from '@colanode/client/queries';
 import type { FieldAttributes, FieldValue, NodeRole } from '@colanode/core';
 import { createNodesCollection } from '@colanode/ui/collections/nodes';
@@ -118,6 +118,7 @@ export const mountDatabase = async ({
       type: string;
       nodeId: string;
       duplicateId?: string;
+      before?: object;
       attributes?: object;
     }) => {
       const write = (id: string, values: object) => {
@@ -133,7 +134,16 @@ export const mountDatabase = async ({
         publish(type, node);
       };
       if (input.type === 'node.create' || input.type === 'node.update')
-        write(input.nodeId, input.attributes!);
+        write(
+          input.nodeId,
+          input.before
+            ? mergeEdit(
+                saved.get(input.nodeId)!,
+                input.before,
+                input.attributes!
+              )
+            : input.attributes!
+        );
       if (input.type === 'node.duplicate') {
         write(input.duplicateId!, saved.get(input.nodeId)!);
         return {
