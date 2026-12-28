@@ -3,6 +3,32 @@
 This fork keeps a page in its original Space. Sharing grants another member
 access to that original, including its current child pages and owned databases.
 
+## Roles
+
+People have one role in the Workspace and one in each Space they can open. The
+app shows a name for each role. Imports, CSV files, the API and Agents use the
+value.
+
+| Workspace role | Value          | What it allows                                                             |
+| -------------- | -------------- | -------------------------------------------------------------------------- |
+| Owner          | `owner`        | Change Workspace settings, choose owners and admins, delete the Workspace  |
+| Admin          | `admin`        | Invite people, manage members, guests and groups                           |
+| Member         | `collaborator` | Use the Spaces they join, as their role in each one allows                 |
+| Guest          | `guest`        | Use what is shared with them, but not create Spaces or see email addresses |
+| No access      | `none`         | Nothing: the person cannot open the Workspace                              |
+
+| Space role  | Value          | What it allows                                        |
+| ----------- | -------------- | ----------------------------------------------------- |
+| Space admin | `admin`        | Edit content, manage who has access, delete the Space |
+| Editor      | `editor`       | Create and edit content                               |
+| Contributor | `collaborator` | View content and send messages in channels            |
+| Viewer      | `viewer`       | View content                                          |
+
+Earlier versions showed both `collaborator` roles as "Collaborator", and
+`admin` in a Space as "Admin". Only the names changed. A Workspace role does not
+open a Space by itself, not even for owners and admins. Whether members can
+create Spaces is a [Workspace setting](../apps/server/README.md).
+
 ## Invite to a Space
 
 Workspace owners and administrators who also administer the Space can open
@@ -113,7 +139,7 @@ Administrators can inspect unused images for manual cleanup.
 
 The server checks Workspace membership and page/file permissions on each
 request. The sharing feature operates inside one Workspace. Workspace owner and
-Space administration are distinct roles.
+Space admin are distinct roles.
 
 ## Reference a page from another Space
 

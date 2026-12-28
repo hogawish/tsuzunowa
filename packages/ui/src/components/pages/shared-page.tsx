@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 
 import type { SharedPage } from '@colanode/client/mutations';
-import type { RichTextContent } from '@colanode/core';
+import { type RichTextContent, shareRoleNames } from '@colanode/core';
 import {
   PageExport,
   PageExportProvider,
@@ -152,7 +152,7 @@ const SharedPageContent = ({ pageId }: { pageId: string }) => {
                   {page.groupSources
                     .map(
                       (source) =>
-                        `${source.name} (${source.role === 'editor' ? 'Can edit' : 'Can view'})`
+                        `${source.name} (${shareRoleNames[source.role]})`
                     )
                     .join(', ')}
                   . Other individual or inherited permissions may also apply.

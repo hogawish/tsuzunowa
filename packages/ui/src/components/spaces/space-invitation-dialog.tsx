@@ -5,6 +5,7 @@ import type {
   SpaceInvitation,
   SpaceInvitationInput,
 } from '@colanode/client/mutations';
+import { shareRoleNames } from '@colanode/core';
 import { collections } from '@colanode/ui/collections';
 import { InvitationLinks } from '@colanode/ui/components/collaborators/invitation-links';
 import { InviteePicker } from '@colanode/ui/components/collaborators/invitee-picker';
@@ -25,11 +26,6 @@ import {
   readInvitees,
   readRemainingText,
 } from '@colanode/ui/lib/invitees';
-
-const roleLabel: Record<SpaceInvitation['role'], string> = {
-  viewer: 'Can view',
-  editor: 'Can edit',
-};
 
 export const SpaceInvitationDialog = ({
   spaceId,
@@ -174,8 +170,8 @@ export const SpaceInvitationDialog = ({
               setRole(event.target.value === 'editor' ? 'editor' : 'viewer')
             }
           >
-            <option value="viewer">Can view</option>
-            <option value="editor">Can edit</option>
+            <option value="viewer">{shareRoleNames.viewer}</option>
+            <option value="editor">{shareRoleNames.editor}</option>
           </select>
           <Button type="submit" disabled={busy || !invitees.length}>
             Invite
@@ -202,7 +198,7 @@ export const SpaceInvitationDialog = ({
                   <div className="min-w-0">
                     <p className="truncate">{pending.email}</p>
                     <p className="text-muted-foreground">
-                      {roleLabel[pending.role]} · Expires{' '}
+                      {shareRoleNames[pending.role]} · Expires{' '}
                       {new Date(pending.expiresAt).toLocaleDateString()}
                     </p>
                   </div>

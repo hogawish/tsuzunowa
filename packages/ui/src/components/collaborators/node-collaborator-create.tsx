@@ -34,6 +34,7 @@ export const NodeCollaboratorCreate = ({
       />
       <div className="flex justify-end space-x-2">
         <NodeCollaboratorRoleDropdown
+          nodeType="space"
           value={role}
           onChange={setRole}
           canEdit={true}

@@ -101,15 +101,15 @@ it('asks an owner for a reason, then shows the name', async () => {
   const executeMutation = await show(true);
   await openSpace();
   fireEvent.click(
-    await screen.findByRole('button', { name: 'Become an administrator' })
+    await screen.findByRole('button', { name: 'Become a Space admin' })
   );
   const dialog = await screen.findByRole('dialog');
   expect(dialog).toHaveTextContent('hidden-space');
   expect(dialog).toHaveTextContent(
-    'Administrators of this space can see who did it, when, and the reason'
+    'Space admins of this space can see who did it, when, and the reason'
   );
   const confirm = screen.getByRole('button', {
-    name: 'Become an administrator',
+    name: 'Become a Space admin',
   });
   expect(confirm).toBeDisabled();
   fireEvent.change(screen.getByLabelText('Reason'), {
@@ -130,7 +130,7 @@ it('asks an owner for a reason, then shows the name', async () => {
   });
   expect(screen.queryByRole('dialog')).toBeNull();
   expect(
-    screen.queryByRole('button', { name: 'Become an administrator' })
+    screen.queryByRole('button', { name: 'Become a Space admin' })
   ).toBeNull();
 });
 
@@ -138,14 +138,12 @@ it('keeps the reason when the server refuses', async () => {
   await show(true, 'Only a workspace owner can do this.');
   await openSpace();
   fireEvent.click(
-    await screen.findByRole('button', { name: 'Become an administrator' })
+    await screen.findByRole('button', { name: 'Become a Space admin' })
   );
   fireEvent.change(await screen.findByLabelText('Reason'), {
     target: { value: 'Why' },
   });
-  fireEvent.click(
-    screen.getByRole('button', { name: 'Become an administrator' })
-  );
+  fireEvent.click(screen.getByRole('button', { name: 'Become a Space admin' }));
   await screen.findByText('Only a workspace owner can do this.');
   expect(screen.getByLabelText('Reason')).toHaveValue('Why');
 });
@@ -155,7 +153,7 @@ it('offers nothing when the server says that they may not', async () => {
   await openSpace();
   await screen.findByText('No one can open this.');
   expect(
-    screen.queryByRole('button', { name: 'Become an administrator' })
+    screen.queryByRole('button', { name: 'Become a Space admin' })
   ).toBeNull();
 });
 
@@ -197,14 +195,14 @@ it('tells administrators of a space who joined them, why, and what followed', as
     { ...record, id: '2', before: 'admin', after: 'viewer', changedBy: 'Mia' },
     { ...record, id: '1', reason: 'Its administrator left' },
   ]);
-  await screen.findByText('Olive became an administrator');
+  await screen.findByText('Olive became a Space admin');
   screen.getByText('Reason: Its administrator left');
-  screen.getByText('Olive is now viewer, changed by Mia');
+  screen.getByText('Olive is now Viewer, changed by Mia');
   screen.getByText('Olive no longer has direct access');
 });
 
 it('stays silent when no owner ever joined', async () => {
   const executeQuery = showRecords([]);
   await waitFor(() => expect(executeQuery).toHaveBeenCalled());
-  expect(screen.queryByText('Owners who became administrators')).toBeNull();
+  expect(screen.queryByText('Owners who became Space admins')).toBeNull();
 });
